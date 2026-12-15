@@ -138,8 +138,8 @@ const make = Effect.gen(function* () {
     viaTool: null,
   });
 
-  const recordIngressWithPublish = (input: RecordQueueIngressInput) =>
-    Effect.gen(function* () {
+  const recordIngressWithPublish = Effect.fn("IngressProvenanceService.recordIngressWithPublish")(
+    function* (input: RecordQueueIngressInput) {
       const provenance = effectiveIngressProvenance(input.claimed, input.principal);
       const row = yield* Store.recordIngress({
         commandId: input.commandId,
@@ -161,7 +161,10 @@ const make = Effect.gen(function* () {
         },
       });
       return effective;
-    }).pipe(withSql, Effect.mapError(storageError));
+    },
+    withSql,
+    Effect.mapError(storageError),
+  );
 
   const recordQueueIngress = Effect.fn("IngressProvenanceService.recordQueueIngress")(function* (
     input: RecordQueueIngressInput,

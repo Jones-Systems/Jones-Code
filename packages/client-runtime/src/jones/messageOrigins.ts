@@ -13,6 +13,7 @@ import {
 } from "@t3tools/contracts";
 import * as Stream from "effect/Stream";
 import type { Atom } from "effect/reactivity";
+import { mFallback, msg, type M } from "gt-i18n";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { resolveUserMessagePresentation } from "../userMessage.ts";
@@ -22,7 +23,7 @@ import { createLiveEnvironmentRpcSubscriptionAtomFamily } from "./liveSubscripti
 export const MOBILE_UI_INGRESS_PROVENANCE: IngressProvenance = {
   channel: "mobile_ui",
   trustTier: "interactive_authenticated",
-  originLabel: "Mobile",
+  originLabel: mFallback(msg("Mobile")),
 };
 
 export const supportsMessageIngressProvenance = (
@@ -109,18 +110,21 @@ function isLegacyJarvisDirectMessage(message: {
  * or queue ingress. Ordinary desktop/web typed messages, automations, guests, and folded agent
  * messages return `null`.
  */
-export function resolveMessageOriginBadge(input: {
-  readonly origin?: MessageOrigin | undefined;
-  readonly message: {
-    readonly id?: string;
-    readonly role: string;
-    readonly text: string;
-    readonly createdBy?: OrchestrationV2Actor;
-    readonly creationSource?: OrchestrationV2CreationSource;
-    readonly scheduledTaskId?: ScheduledTaskId | undefined;
-    readonly context?: { readonly guest?: GuestMessageAttribution | undefined } | undefined;
-  };
-}): MessageOriginBadge | null {
+export function resolveMessageOriginBadge(
+  input: {
+    readonly origin?: MessageOrigin | undefined;
+    readonly message: {
+      readonly id?: string;
+      readonly role: string;
+      readonly text: string;
+      readonly createdBy?: OrchestrationV2Actor;
+      readonly creationSource?: OrchestrationV2CreationSource;
+      readonly scheduledTaskId?: ScheduledTaskId | undefined;
+      readonly context?: { readonly guest?: GuestMessageAttribution | undefined } | undefined;
+    };
+  },
+  resolve: M = mFallback,
+): MessageOriginBadge | null {
   const { origin, message } = input;
   if (message.role !== "user") return null;
   if (resolveUserMessagePresentation(message).attribution !== null) return null;
@@ -132,7 +136,7 @@ export function resolveMessageOriginBadge(input: {
       return {
         kind: jarvis ? "jarvis" : "voice",
         label: origin.originLabel,
-        tooltip: `Sent from ${origin.originLabel}`,
+        tooltip: resolve(msg`Sent from ${{ origin: origin.originLabel }}`),
       };
     }
     if (origin.channel === "mobile_ui") {
@@ -141,15 +145,15 @@ export function resolveMessageOriginBadge(input: {
         label: origin.originLabel,
         tooltip:
           readMobileDispatcherEnvelope(message.text) !== null && origin.originLabel === "Mobile"
-            ? "Sent from Mobile Dispatcher"
-            : `Sent from ${origin.originLabel}`,
+            ? resolve(msg("Sent from Mobile Dispatcher"))
+            : resolve(msg`Sent from ${{ origin: origin.originLabel }}`),
       };
     }
     if (origin.channel === "queue_cli") {
       return {
         kind: "queue",
         label: origin.originLabel,
-        tooltip: `Sent via ${origin.originLabel}`,
+        tooltip: resolve(msg`Sent via ${{ origin: origin.originLabel }}`),
       };
     }
   }
@@ -158,16 +162,18 @@ export function resolveMessageOriginBadge(input: {
   if (isLegacyJarvisDirectMessage(message)) {
     return {
       kind: "jarvis",
-      label: "Jarvis",
-      tooltip: "Sent from Jarvis",
+      label: resolve(msg("Jarvis")),
+      tooltip: resolve(msg("Sent from Jarvis")),
     };
   }
   if (message.creationSource === "mobile" || readMobileDispatcherEnvelope(message.text) !== null) {
     const fromDispatcher = readMobileDispatcherEnvelope(message.text) !== null;
     return {
       kind: "mobile",
-      label: "Mobile",
-      tooltip: fromDispatcher ? "Sent from Mobile Dispatcher" : "Sent from Mobile",
+      label: resolve(msg("Mobile")),
+      tooltip: fromDispatcher
+        ? resolve(msg("Sent from Mobile Dispatcher"))
+        : resolve(msg("Sent from Mobile")),
     };
   }
   return null;

@@ -3,7 +3,7 @@ import {
   type MessageOriginBadge,
 } from "@t3tools/client-runtime/jones/message-origins";
 import type { MessageId, MessageOrigin } from "@t3tools/contracts";
-import { View } from "react-native";
+import { type ColorValue, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -25,7 +25,7 @@ export function MobileMessageOriginMeta(props: {
   readonly message: Parameters<typeof resolveMessageOriginBadge>[0]["message"] & {
     readonly id: MessageId;
   };
-  readonly iconColor: string;
+  readonly iconColor: ColorValue;
 }) {
   const badge = resolveMessageOriginBadge({
     origin: props.origin,
