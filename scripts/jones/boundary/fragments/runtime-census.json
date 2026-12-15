@@ -4,7 +4,6 @@
   "jonesOwnedPaths": [
     "apps/server/src/jones/runtime/CurrentThreadRuntimeAttachment.ts",
     "apps/server/src/jones/runtime/ProviderSessionResidency.ts",
-    "apps/server/src/jones/runtime/ProviderSessionResidency.test.ts",
     "apps/server/src/jones/runtime/RuntimeCensus.ts",
     "apps/server/src/jones/runtime/RuntimeCensus.test.ts"
   ],
