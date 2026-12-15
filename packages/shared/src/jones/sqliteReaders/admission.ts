@@ -67,15 +67,25 @@ export const makeCheckpointReaderAdmission = () => {
   let progress: (() => CheckpointProgress) | undefined;
   const listeners = new Set<() => void>();
   let released = () => {};
+  // Sticky until admission reopens: "uncertain" can mask a pending reset in the published state.
+  let resetAttempted = false;
   const updateUnsafe = (next: CheckpointState) => {
     if (next.generation < generation) return;
     generation = next.generation;
     state = next.state;
+    if (state === "open" || state === "restored") resetAttempted = false;
+    else if (state === "truncate") resetAttempted = true;
+    else {
+      try {
+        if (progress?.().truncatePending) resetAttempted = true;
+      } catch {}
+    }
     for (const listener of listeners) listener();
   };
   return {
     isOpen: () => state === "open" || state === "restored",
     state: () => state,
+    resetAttempted: () => resetAttempted,
     onSnapshot: (read: () => CheckpointProgress) => {
       progress = read;
     },
@@ -100,6 +110,9 @@ export const makeCheckpointReaderAdmission = () => {
 };
 
 export type CheckpointReaderAdmission = ReturnType<typeof makeCheckpointReaderAdmission>;
+
+/** Close the pressure lane for the rest of an episode once copying stops progressing this long. */
+const PRESSURE_LANE_STALL_MS = 2000;
 
 export const makeReaderPool = Effect.fnUntraced(function* (
   options: SqliteReaderPoolOptions,
@@ -136,6 +149,7 @@ export const makeReaderPool = Effect.fnUntraced(function* (
     readonly resume: (slot: number | SqlError) => void;
     timer: ReturnType<typeof NodeTimers.setTimeout> | undefined;
     done: boolean;
+    viaPressureLane: boolean;
   };
   const queues: Record<SqliteReadPriority, Array<Waiter>> = { interactive: [], background: [] };
   const occupied = slots.map(() => false);
@@ -157,6 +171,9 @@ export const makeReaderPool = Effect.fnUntraced(function* (
     since: number;
     readonly heldMs: Record<"pressure" | "truncate" | "uncertain", number>;
     truncateAttempts: number;
+    lastCheckpointed: number | null;
+    lastProgressAt: number;
+    laneClosedBy: "reset" | "stall" | null;
     pressureLaneAdmissions: number;
     readonly timeouts: Record<SqliteReadPriority, number>;
     readonly peakQueued: Record<SqliteReadPriority, number>;
@@ -164,11 +181,24 @@ export const makeReaderPool = Effect.fnUntraced(function* (
   let episode: GateEpisode | undefined;
   let shortEpisodes = 0;
   // Pressure means the log reached its limit while copying catches up. Writes are held, so a
-  // read that starts now sees the final frame and cannot hold back that copy. Until the final
-  // reset is first tried, the reserved slot keeps taking interactive reads; background reads
-  // and shared slots stay held. After a reset attempt everything waits, so reads cannot starve it.
-  const pressureLane = () =>
-    episode !== undefined && episode.truncateAttempts === 0 && checkpoint.state() === "pressure";
+  // read that starts now normally takes a read mark at the final frame and does not hold back
+  // that copy. (With every WAL read mark taken, SQLite can share an older mark, so this is not
+  // guaranteed.) The reserved slot keeps taking interactive reads only while that holds in
+  // practice: before any reset attempt, and while copying keeps progressing. Background reads
+  // and shared slots stay held. Once the lane closes it stays closed until admission reopens.
+  const pressureLane = () => {
+    if (episode === undefined || checkpoint.state() !== "pressure") return false;
+    if (episode.laneClosedBy !== null) return false;
+    if (checkpoint.resetAttempted()) {
+      episode.laneClosedBy = "reset";
+      return false;
+    }
+    if (now() - episode.lastProgressAt > PRESSURE_LANE_STALL_MS) {
+      episode.laneClosedBy = "stall";
+      return false;
+    }
+    return true;
+  };
   const heldByCheckpoint = (priority: SqliteReadPriority) =>
     !checkpoint.isOpen() && !(priority === "interactive" && pressureLane());
   const depth = () => queues.interactive.length + queues.background.length;
@@ -195,6 +225,7 @@ export const makeReaderPool = Effect.fnUntraced(function* (
       uncertainMs: Math.round(ended.heldMs.uncertain),
       truncateAttempts: ended.truncateAttempts,
       pressureLaneAdmissions: ended.pressureLaneAdmissions,
+      pressureLaneClosedBy: ended.laneClosedBy,
       timeouts: { ...ended.timeouts },
       peakQueued: { ...ended.peakQueued },
       atClose: ended.startProgress,
@@ -211,28 +242,46 @@ export const makeReaderPool = Effect.fnUntraced(function* (
       // Diagnostics must not change admission.
     }
   };
-  const trackEpisode = (time: number) => {
+  const readProgress = (): GateEpisode["startProgress"] => {
+    try {
+      return checkpoint.snapshot().progress;
+    } catch {
+      return null;
+    }
+  };
+  /** Returns an episode that just ended, so the caller can report it after dispatch. */
+  const trackEpisode = (time: number): GateEpisode | undefined => {
     const state = checkpoint.state();
     const open = checkpoint.isOpen();
+    const progress = readProgress();
     if (episode === undefined) {
-      if (open) return;
-      let startProgress: GateEpisode["startProgress"] = null;
-      try {
-        startProgress = checkpoint.snapshot().progress;
-      } catch {}
+      if (open) return undefined;
       episode = {
         start: time,
-        startProgress,
+        startProgress: progress,
         state,
         since: time,
         heldMs: { pressure: 0, truncate: 0, uncertain: 0 },
         truncateAttempts: state === "truncate" ? 1 : 0,
+        lastCheckpointed: progress?.checkpointedFrames ?? null,
+        lastProgressAt: time,
+        laneClosedBy: null,
         pressureLaneAdmissions: 0,
         timeouts: { interactive: 0, background: 0 },
         peakQueued: { interactive: 0, background: 0 },
       };
       notePeak();
-      return;
+      return undefined;
+    }
+    const checkpointed = progress?.checkpointedFrames ?? null;
+    if (
+      checkpointed !== null &&
+      (checkpointed !== episode.lastCheckpointed ||
+        (progress?.logFrames !== null && checkpointed >= (progress?.logFrames ?? Infinity)))
+    ) {
+      // Copying moved forward, or nothing is left to copy.
+      episode.lastCheckpointed = checkpointed;
+      episode.lastProgressAt = time;
     }
     const previous = episode.state;
     if (previous === "pressure" || previous === "truncate" || previous === "uncertain") {
@@ -241,11 +290,10 @@ export const makeReaderPool = Effect.fnUntraced(function* (
     if (state === "truncate" && previous !== "truncate") episode.truncateAttempts++;
     episode.state = state;
     episode.since = time;
-    if (open) {
-      const ended = episode;
-      episode = undefined;
-      reportEpisode(ended, time);
-    }
+    if (!open) return undefined;
+    const ended = episode;
+    episode = undefined;
+    return ended;
   };
   const unlink = (waiter: Waiter) => {
     const queue = queues[waiter.priority];
@@ -331,7 +379,10 @@ export const makeReaderPool = Effect.fnUntraced(function* (
           ? elect(queues.interactive)
           : (elect(queues.background) ?? elect(queues.interactive));
       if (waiter === undefined) continue;
-      if (lane && episode !== undefined) episode.pressureLaneAdmissions++;
+      if (lane) {
+        waiter.viaPressureLane = true;
+        if (episode !== undefined) episode.pressureLaneAdmissions++;
+      }
       occupied[slot] = true;
       mark(slot, "starting");
       waiter.done = true;
@@ -371,7 +422,7 @@ export const makeReaderPool = Effect.fnUntraced(function* (
       checkpointState = checkpoint.state();
       checkpointSince = time;
     }
-    trackEpisode(time);
+    const ended = trackEpisode(time);
     for (const queue of Object.values(queues)) {
       for (const waiter of queue) {
         const held = heldByCheckpoint(waiter.priority);
@@ -384,6 +435,7 @@ export const makeReaderPool = Effect.fnUntraced(function* (
       }
     }
     dispatch();
+    if (ended !== undefined) reportEpisode(ended, time);
   });
   // A pool can open while a checkpoint already holds admission.
   trackEpisode(now());
@@ -406,6 +458,7 @@ export const makeReaderPool = Effect.fnUntraced(function* (
       Effect.gen(function* () {
         const start = now();
         let reserved: number | undefined;
+        let viaPressureLane = false;
         let active = true;
         let waiting: Waiter | undefined;
         const cancelWait = () => {
@@ -449,9 +502,11 @@ export const makeReaderPool = Effect.fnUntraced(function* (
             checkpointMs: 0,
             timer: undefined,
             done: false,
+            viaPressureLane: false,
             resume: (result) => {
               if (typeof result === "number") {
                 reserved = result;
+                viaPressureLane = waiter.viaPressureLane;
                 resume(Effect.succeed(result));
               } else resume(Effect.fail(result));
             },
@@ -511,7 +566,9 @@ export const makeReaderPool = Effect.fnUntraced(function* (
                   });
                   if (safe) occupied[slotId] = false;
                   mark(slotId, safe ? "idle" : "quarantined");
-                  yield* checkpoint.readerReleased();
+                  // A lane read started at the final frame; the checkpoint's own retry cadence
+                  // covers it, so its release must not force an extra checkpoint attempt.
+                  if (!viaPressureLane) yield* checkpoint.readerReleased();
                   dispatch();
                 }).pipe(Effect.ensuring(Effect.sync(() => NodeTimers.clearTimeout(watchdog)))),
               ).pipe(Effect.andThen(Deferred.await(released)));

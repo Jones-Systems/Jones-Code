@@ -896,3 +896,52 @@ it.effect("records each held episode once, with its phases, and batches short on
     }
   }),
 );
+
+const progress = (overrides: { checkpointedFrames?: number; truncatePending?: boolean }) => ({
+  logFrames: 100,
+  checkpointedFrames: overrides.checkpointedFrames ?? 10,
+  frameLimitReached: true,
+  lastWriterSizeLimitExceeded: false,
+  checkPending: false,
+  truncatePending: overrides.truncatePending ?? false,
+  truncateAcknowledged: false,
+});
+
+it.effect("a reset attempt masked by an uncertain state still closes the pressure lane", () =>
+  Effect.gen(function* () {
+    const bridge = makeCheckpointReaderAdmission();
+    let truncatePending = true;
+    bridge.onSnapshot(() => progress({ truncatePending }));
+    const pool = yield* makeReaderPool(options(2), [slot(), slot()], bridge);
+    // The publisher reports "uncertain" ahead of a pending reset; the reset then returns busy.
+    yield* bridge.update({ generation: 1, state: "uncertain" });
+    truncatePending = false;
+    yield* bridge.update({ generation: 2, state: "pressure" });
+    assert.isTrue(bridge.resetAttempted());
+    const next = yield* Effect.forkChild(Effect.scoped(acquire(pool, "interactive")), {
+      startImmediately: true,
+    });
+    assert.isUndefined(next.pollUnsafe());
+    yield* bridge.update({ generation: 3, state: "open" });
+    assert.isFalse(bridge.resetAttempted());
+    assert.equal((yield* Fiber.join(next)).slotId, 0);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("closes the pressure lane for the episode once copying stops progressing", () =>
+  Effect.gen(function* () {
+    const bridge = makeCheckpointReaderAdmission();
+    bridge.onSnapshot(() => progress({ checkpointedFrames: 10 }));
+    const pool = yield* makeReaderPool(options(2), [slot(), slot()], bridge);
+    yield* bridge.update({ generation: 1, state: "pressure" });
+    assert.equal((yield* Effect.scoped(acquire(pool, "interactive"))).slotId, 0);
+    yield* TestClock.adjust("2100 millis");
+    yield* bridge.update({ generation: 2, state: "pressure" });
+    const next = yield* Effect.forkChild(Effect.scoped(acquire(pool, "interactive")), {
+      startImmediately: true,
+    });
+    assert.isUndefined(next.pollUnsafe(), "a stalled copy must close the lane");
+    yield* bridge.update({ generation: 3, state: "open" });
+    assert.equal((yield* Fiber.join(next)).slotId, 0);
+  }).pipe(Effect.scoped),
+);
