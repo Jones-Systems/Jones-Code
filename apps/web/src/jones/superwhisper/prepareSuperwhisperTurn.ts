@@ -374,8 +374,7 @@ export async function prepareSuperwhisperTurn(args: {
   const derivedLockedProvider = deriveLockedProvider({
     thread,
     selectedProvider: draft.activeProvider,
-    threadProvider:
-      threadModelSelection?.instanceId ?? projectModelSelection?.instanceId ?? null,
+    threadProvider: threadModelSelection?.instanceId ?? projectModelSelection?.instanceId ?? null,
     providers,
   });
   const provider = resolveComposerProviderModel(
