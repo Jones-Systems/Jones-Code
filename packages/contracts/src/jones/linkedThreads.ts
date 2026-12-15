@@ -104,6 +104,17 @@ export const LinkedThreadsListResult = Schema.Struct({
   environmentId: EnvironmentId,
   links: Schema.Array(LinkedThreadLink),
   siblings: Schema.Array(Schema.Struct({ via: ThreadEndpointRef, link: LinkedThreadLink })),
+  /** Present when the calling thread looks up its own side conversations. */
+  sideChats: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        threadId: ThreadId,
+        title: Schema.String,
+        link: Schema.String,
+        archived: Schema.Boolean,
+      }),
+    ),
+  ),
   truncated: Schema.Boolean,
 });
 export type LinkedThreadsListResult = typeof LinkedThreadsListResult.Type;

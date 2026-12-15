@@ -6,6 +6,7 @@ import {
   writeFocusModePreferences,
   type FocusModePreferences,
 } from "./focusModePreferences";
+import type { FocusLayoutArrangement } from "./resolveFocusLayout";
 
 interface FocusModeSessionState {
   /** Native desktop fullscreen, with HTML element fullscreen already filtered out. */
@@ -15,17 +16,29 @@ interface FocusModeSessionState {
    * the preferences decide.
    */
   readonly fullscreenOverride: boolean | null;
+  /**
+   * The active Focus Mode arrangement published by the mounted `FocusShell`, or `null` while
+   * Focus Mode is inactive. Lets menus and the command palette outside the shell know whether a
+   * left gutter currently exists.
+   */
+  readonly activeArrangement: FocusLayoutArrangement | null;
 }
 
 export const useFocusModeSessionStore = create<FocusModeSessionState>(() => ({
   windowFullscreen: false,
   fullscreenOverride: null,
+  activeArrangement: null,
 }));
 
 /** Entering or leaving fullscreen starts a fresh session, so re-entering activates Focus Mode again. */
 export function setWindowFullscreen(windowFullscreen: boolean): void {
   if (useFocusModeSessionStore.getState().windowFullscreen === windowFullscreen) return;
   useFocusModeSessionStore.setState({ windowFullscreen, fullscreenOverride: null });
+}
+
+export function setActiveFocusArrangement(activeArrangement: FocusLayoutArrangement | null): void {
+  if (useFocusModeSessionStore.getState().activeArrangement === activeArrangement) return;
+  useFocusModeSessionStore.setState({ activeArrangement });
 }
 
 /**

@@ -80,12 +80,23 @@ function normalizeContextMenuItems(source: readonly ContextMenuItem[]): ContextM
       continue;
     }
 
+    const hasChildren = Array.isArray(sourceItem.children) && sourceItem.children.length > 0;
+    const accelerator =
+      !hasChildren &&
+      typeof sourceItem.accelerator === "string" &&
+      sourceItem.accelerator.trim().length > 0
+        ? sourceItem.accelerator.trim()
+        : undefined;
+
     const normalizedItem: ContextMenuItem = {
       id: sourceItem.id,
       label:
-        typeof sourceItem.detail === "string" && sourceItem.detail.length > 0
+        accelerator === undefined &&
+        typeof sourceItem.detail === "string" &&
+        sourceItem.detail.length > 0
           ? `${sourceItem.label} (${sourceItem.detail})`
           : sourceItem.label,
+      ...(accelerator !== undefined ? { accelerator } : {}),
       destructive: sourceItem.destructive === true,
       disabled: sourceItem.disabled === true,
       ...(sourceItem.separatorBefore === true ? { separatorBefore: true } : {}),
@@ -194,6 +205,10 @@ export const make = Effect.gen(function* () {
       if (item.children && item.children.length > 0) {
         itemOption.submenu = buildTemplate(item.children, complete);
       } else {
+        if (typeof item.accelerator === "string" && item.accelerator.length > 0) {
+          itemOption.accelerator = item.accelerator;
+          itemOption.registerAccelerator = false;
+        }
         itemOption.click = () => complete(Option.some(item.id));
       }
       if (item.iconImage !== undefined) {

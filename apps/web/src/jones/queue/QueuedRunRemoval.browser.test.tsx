@@ -54,6 +54,7 @@ import {
 } from "../../components/chat/QueuedRunsControl";
 
 const props = {
+  canOperateThread: true,
   editBlockedReason: null,
   timestampFormat: "locale",
   onOpenThread: vi.fn(),
@@ -127,9 +128,7 @@ describe("independent queued prompt removal", () => {
       buttons[1]!.click();
       button(view, "Steer").click();
       button(view, "Edit queued message").click();
-      button(view, "Reorder queued message (drag, or press the arrow keys)").dispatchEvent(
-        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
-      );
+      button(view, "Move down").click();
       ref.current!.steerNext(false);
       expect(ref.current!.editLatest(false)).toBe(false);
     });

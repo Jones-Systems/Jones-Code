@@ -20,6 +20,8 @@ export class ThreadMetadataReadError extends Schema.TaggedError<ThreadMetadataRe
 export interface ThreadMetadataQuery {
   readonly location?: "active" | "archive";
   readonly unsettledOnly?: boolean;
+  /** Subagents refresh after their own runs, so sweeps can skip them. */
+  readonly excludeSubagents?: boolean;
   readonly projectId?: ProjectId;
   readonly threadIds?: ReadonlyArray<ThreadId>;
   readonly worktree?: { readonly path: string; readonly branch: string };
@@ -82,6 +84,10 @@ const make = Effect.gen(function* () {
         ? sql` AND json_extract(t.payload_json, '$.settledAt') IS NULL AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'`
         : sql``
     }${
+      query.excludeSubagents
+        ? sql` AND json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'`
+        : sql``
+    }${
       query.threadIds === undefined
         ? sql``
         : query.threadIds.length === 0
@@ -110,6 +116,7 @@ const make = Effect.gen(function* () {
     Effect.annotateCurrentSpan({
       "threadMetadata.location": query.location ?? "all",
       "threadMetadata.unsettledOnly": query.unsettledOnly === true,
+      "threadMetadata.excludeSubagents": query.excludeSubagents === true,
       "threadMetadata.projectFiltered": query.projectId !== undefined,
       "threadMetadata.idsFiltered": query.threadIds !== undefined,
       "threadMetadata.worktreeFiltered": query.worktree !== undefined,

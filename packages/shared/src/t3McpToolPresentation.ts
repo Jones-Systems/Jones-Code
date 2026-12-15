@@ -137,6 +137,11 @@ const PULL_REQUEST_SEARCH = tool(
 const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
   t3_thread_links: tool(["List", "Listing", "Listed", "linked threads"], "thread-list"),
   t3_thread_link: tool(["Update", "Updating", "Updated", "thread links"], "thread-update"),
+  t3_thread_checklist_read: tool(["Read", "Reading", "Read", "thread checklist"], "thread-read"),
+  t3_thread_checklist_update: tool(
+    ["Update", "Updating", "Updated", "thread checklist"],
+    "thread-update",
+  ),
   t3_thread_handoff: tool(["Hand off", "Handing off", "Handed off", "thread work"], "thread-send"),
   link_pull_request: tool(
     ["Link", "Linking", "Linked", "a pull request"],

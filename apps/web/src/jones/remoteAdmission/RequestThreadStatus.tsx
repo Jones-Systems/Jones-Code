@@ -15,10 +15,12 @@ export function RequestThreadStatus({
   environmentId,
   threadId,
   label,
+  compact = false,
 }: {
   environmentId: EnvironmentId;
   threadId: string | null;
   label?: string;
+  compact?: boolean;
 }) {
   const shell = useThreadShell(
     threadId ? scopeThreadRef(environmentId, ThreadId.make(threadId)) : null,
@@ -27,6 +29,8 @@ export function RequestThreadStatus({
   if (!shell) return null;
   const status = resolveThreadStatusPill({ thread: shell });
   const started = resolveWorkingStartedAt(shell);
+  const showWorkingDuration =
+    status?.label === "Working" && started && Number.isFinite(Date.parse(started));
   return (
     <span
       className={
@@ -37,9 +41,11 @@ export function RequestThreadStatus({
       data-thread-status={label ? "live" : undefined}
     >
       {label ? <span className="text-muted-foreground">{label}</span> : null}
-      {status ? <ThreadStatusLabel status={status} /> : null}
-      {status?.label === "Working" && started && Number.isFinite(Date.parse(started)) ? (
-        <span className="tabular-nums">
+      {status ? (
+        <ThreadStatusLabel status={status} compact={compact && Boolean(showWorkingDuration)} />
+      ) : null}
+      {showWorkingDuration ? (
+        <span className="tabular-nums text-muted-foreground">
           {formatWorkingDurationLabel(now - Date.parse(started))}
         </span>
       ) : null}

@@ -13,12 +13,15 @@ import { observeResize } from "../../lib/observeResize";
 import { cn } from "../../lib/utils";
 import { useDelegatedUnderParent, useQuietThreadShells } from "../../state/entities";
 import { usePersonalWorkstreams } from "../../state/workstreamsPersonal";
+import { useThreadPopout } from "../../threadPopoutStore";
+import { useFocusModeLayout } from "../focusMode/FocusModeLayoutContext";
 import {
   PopoutPaneFrame,
   PopoutPaneHeader,
   PopoutPaneNotice,
   PopoutParkedNotice,
   PopoutThreadBody,
+  PopoutWindowedNotice,
   threadDropScope,
   usePopoutThreadController,
   type PopoutDropScope,
@@ -66,7 +69,9 @@ export function WorkstreamGutterPane(props: {
   const closeSlot = usePopoutSlotStore((state) => state.closeSlot);
   const selectThread = usePopoutSlotStore((state) => state.selectWorkstreamThread);
   const setSidebarOpen = usePopoutSlotStore((state) => state.setWorkstreamSidebarOpen);
+  const { layout } = useFocusModeLayout();
   const otherEntry = usePopoutSlot(slot === "left" ? "right" : "left");
+  const otherGutterMounted = slot === "left" || layout.leftGutterWidth > 0;
   const { state } = usePersonalWorkstreams();
   const shells = useQuietThreadShells();
   const delegatedUnderParent = useDelegatedUnderParent();
@@ -89,11 +94,13 @@ export function WorkstreamGutterPane(props: {
           loadedKeys: new Set(shells.map(personalThreadKey)),
         });
   // One thread has one composer, one draft and one read watermark: it stays out of this pane
-  // while the main chat or a pop-out of the other gutter shows it.
+  // while a desktop pop-out window, the main chat, or a mounted pop-out of the other gutter shows it.
+  const poppedOutInWindow = useThreadPopout(activeThreadRef) !== undefined;
   const parked =
     activeThreadRef !== null &&
-    (isSameThread(activeThreadRef, mainThreadRef) ||
-      isSameThread(activeThreadRef, popoutSlotThreadRef(otherEntry)));
+    (poppedOutInWindow ||
+      isSameThread(activeThreadRef, mainThreadRef) ||
+      (otherGutterMounted && isSameThread(activeThreadRef, popoutSlotThreadRef(otherEntry))));
   const controller = usePopoutThreadController(slot, activeThreadRef);
   const live = controller.live && !parked;
 
@@ -214,6 +221,8 @@ export function WorkstreamGutterPane(props: {
               title={gt`No active threads`}
               description={gt`This Workstream has no active threads right now. Start one from its sidebar.`}
             />
+          ) : poppedOutInWindow ? (
+            <PopoutWindowedNotice threadRef={activeThreadRef} drop={drop} hint={noticeHint} />
           ) : parked ? (
             <PopoutParkedNotice threadRef={activeThreadRef} drop={drop} hint={noticeHint} />
           ) : (

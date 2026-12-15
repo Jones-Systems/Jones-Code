@@ -6,6 +6,18 @@ for both draft and server routes. Its selected gateway and retained samples
 belong to the app session, independently of the displayed thread environment.
 The [thread/chat map](thread-chat.md) owns other entry paths.
 
+## Slow request warning
+
+The shared web and desktop warning names the machines handling slow requests
+independently of the CPU readings and the open thread. In the
+[browser fixture](../../apps/web/src/jones/hostStatus/slowRequestHosts.browser.test.tsx),
+let two Mini requests and one Laptop request cross the delay threshold while
+a VPS request finishes early. The collapsed title should name Mini and Laptop
+once each. Choose **Show requests** to check the full labels, then **Hide
+requests**. Completing one Mini request should change only the count. Completing
+the other should leave Laptop alone and the final completion should close the
+warning. The fixture uses synthetic requests and clears them on exit.
+
 ## Journey and focused evidence
 
 Use an isolated app with a configured telemetry gateway or task-owned synthetic
