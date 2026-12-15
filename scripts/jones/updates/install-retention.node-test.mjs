@@ -823,8 +823,10 @@ const databaseCrashes = {
     "if event == 'replace' and str(dst) == str(marker) and '.retiring-' in str(src): crash()",
   marker_rename:
     "if event == 'fsync' and marker.exists() and (pairs[0] / 'state.sqlite').exists(): crash()",
+  quarantine:
+    "if event == 'fsync' and marker.exists() and any(pairs[0].glob('.state.sqlite.retiring-*')): crash()",
   unlink:
-    "if event == 'fsync' and marker.exists() and not (pairs[0] / 'state.sqlite').exists(): crash()",
+    "if event == 'fsync' and marker.exists() and not (pairs[0] / 'state.sqlite').exists() and not any(pairs[0].glob('.state.sqlite.retiring-*')): crash()",
   marker_retired:
     "if event == 'fsync' and marker.exists() and read(marker)['status'] == 'retired': crash()",
   record_retired:
@@ -898,9 +900,9 @@ for (const drift of ["pair", "settings", "target", "live", "live-identity"]) {
     databasePython(String.raw`
 p = ready(); original_unlink = database_unlink
 called = False
-def unlink(pair, identity, target):
+def unlink(pair, identity, target, **options):
     global called
-    original_unlink(pair, identity, target)
+    original_unlink(pair, identity, target, **options)
     if called: return
     called = True
     if '${drift}' == 'pair':
@@ -970,11 +972,11 @@ ${publishIntent}
 path = pairs[0] / 'state.sqlite'
 info = path.stat()
 original = database_unlink
-def change_before_unlink(pair, identity, target):
+def change_before_unlink(pair, identity, target, **options):
     path.write_bytes(b'[]')
     os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
     assert path.stat().st_ino == info.st_ino and path.stat().st_size == info.st_size
-    original(pair, identity, target)
+    original(pair, identity, target, **options)
 database_unlink = change_before_unlink
 result = retire(p)
 assert result.get('reason') == 'target-content-changed', result
@@ -985,14 +987,101 @@ assert tree() == before
 `),
 );
 
-NodeTest.test("approved hashes avoid redundant reads and cannot override the plan", () =>
+NodeTest.test("an edit through a writer left open across quarantine holds after hashing", () =>
   databasePython(String.raw`
-original = database_target_digest
+p = ready()
+path = pairs[0] / 'state.sqlite'
+info = path.stat()
+original = database_stream_digest
+with path.open('r+b', buffering=0) as writer:
+    def edit(stream, metadata):
+        result = original(stream, metadata)
+        if metadata['inode'] == str(info.st_ino) and not path.exists():
+            writer.write(b'[]')
+            os.utime(writer.fileno(), ns=(info.st_atime_ns, info.st_mtime_ns))
+        return result
+    database_stream_digest = edit
+    result = retire(p)
+assert result.get('reason') == 'target-changed-after-hash', result
+assert path.read_bytes() == b'[]' and path.stat().st_ino == info.st_ino
+assert inspect()['reason'] == 'target-content-changed'
+`),
+);
+
+NodeTest.test(
+  "a replacement at the public name after stat preserves both files and holds resume",
+  () =>
+    databasePython(String.raw`
+p = ready()
+pair = pairs[0]
+path = pair / 'state.sqlite'
+info = path.stat()
+original = os.stat
+def replace(name, *args, **kwargs):
+    result = original(name, *args, **kwargs)
+    if kwargs.get('dir_fd') is not None and result.st_ino == info.st_ino:
+        with path.open('xb') as replacement: replacement.write(b'new')
+    return result
+os.stat = replace
+try: result = retire(p)
+finally: os.stat = original
+assert result.get('reason') == 'target-quarantine-conflict', result
+private, = pair.glob('.state.sqlite.retiring-*')
+assert private.stat().st_ino == info.st_ino and private.read_bytes() == b'{}'
+assert path.read_bytes() == b'new'
+before = tree()
+assert inspect()['reason'] == retire(p)['reason'] == 'target-quarantine-conflict'
+assert tree() == before
+path.rename(root / 'replacement')
+assert ready() == p
+complete(p)
+assert (root / 'replacement').read_bytes() == b'new'
+`),
+);
+
+NodeTest.test("a substituted target at isolation is restored without deleting either inode", () =>
+  databasePython(String.raw`
+p = ready()
+path = pairs[0] / 'state.sqlite'
+original = database_move_exclusive
+def replace(parent, source, destination):
+    if source == path.name:
+        path.rename(root / 'approved')
+        path.write_bytes(b'{}')
+    original(parent, source, destination)
+database_move_exclusive = replace
+result = retire(p)
+assert result.get('reason') == 'target-identity-changed', result
+assert path.read_bytes() == (root / 'approved').read_bytes() == b'{}'
+assert path.stat().st_ino != (root / 'approved').stat().st_ino
+`),
+);
+
+NodeTest.test("orphan quarantine holds generic cleanup even without pair metadata", () =>
+  databasePython(String.raw`
+p = ready()
+pair = pairs[1]
+private = pair / ('.state.sqlite.retiring-' + p + '.' + '1' * 32)
+(pair / 'state.sqlite').rename(private)
+for missing in (False, True):
+    if missing: (pair / 'pair.json').rename(root / 'saved-pair')
+    before = tree()
+    result = propose_install_retention()
+    assert result['status'] == 'held' and result['field'] == 'targets.quarantine', result
+    assert tree() == before and private.read_bytes() == b'{}'
+`),
+);
+
+NodeTest.test(
+  "approval, preflight and isolated unlink each hash once and reject forged hashes",
+  () =>
+    databasePython(String.raw`
+original = database_stream_digest
 reads = []
-def count(path, metadata, parent=None):
+def count(stream, metadata):
     reads.append(metadata['inode'])
-    return original(path, metadata, parent)
-database_target_digest = count
+    return original(stream, metadata)
+database_stream_digest = count
 install_retention_plan()
 assert not reads
 plan = database_fresh_plan(active, database_selection(selection))
@@ -1003,9 +1092,73 @@ bad = database_retirement_command(True, selection, p, approved_hashes='0' * len(
 assert bad['status'] == 'refused' and tree() == before, bad
 result = database_retirement_command(True, selection, p, approved_hashes=hashes)
 assert result['status'] == 'retired', result
-assert len(set(reads)) == 9 and all(reads.count(i) == 2 for i in reads), reads
+assert len(set(reads)) == 9 and all(reads.count(i) == 3 for i in reads), reads
 `),
 );
+
+NodeTest.test("retention cannot skip an unreadable recovery or selection gate", () =>
+  databasePython(String.raw`
+runtime = manifest_path.parent
+updates = runtime / 'jones-updates'
+warm = pairs[2].parent
+receipt = pairs[0].parent
+common = [runtime / DATABASE_RETIREMENT_STORE, runtime / 'jones-maintenance', manual, warm_root,
+          runtime / 'jones-install-retention']
+retention = [live / 'settings.json', pairs[0] / 'pair.json', receipt / MANUAL_BUNDLE_RETIREMENT,
+             manifest_path.with_name(manifest_path.name + '.superseded'), updates / 'staging', updates / 'attempt-selections']
+admission = [receipt / MANUAL_ABORT, warm / 'retirement-intent.json', warm / 'prepare-dispatched.json',
+             warm / 'journal.json', warm / 'intent.json']
+p = ready()
+assert install_retention_plan()['mode'] == 'propose'
+original = os.lstat
+before = tree()
+for failed in common + retention + admission:
+    for code in (errno.EIO, errno.EACCES):
+        def lookup(path, *args, **kwargs):
+            if path == failed: raise OSError(code, 'injected', str(failed))
+            return original(path, *args, **kwargs)
+        os.lstat = lookup
+        try:
+            if failed in common + retention:
+                result = install_retention_summary()
+                assert result['status'] == 'held', (failed, result)
+            if failed in common + admission:
+                result = retire(p)
+                assert result['status'] == 'refused', (failed, result)
+        finally: os.lstat = original
+        assert tree() == before, failed
+`),
+);
+
+for (const resumed of [false, true]) {
+  NodeTest.test(
+    `retirement preflights a changed later WAL before any effect (resumed=${resumed})`,
+    () =>
+      databasePython(String.raw`
+plan = database_fresh_plan(active, database_selection(selection))
+p = retirement_digest(plan)
+hashes = ''.join(t['sha256'] for s in plan['snapshots'] for t in s['targets'])
+if ${resumed ? "True" : "False"}:
+    directory = manifest_path.parent / DATABASE_RETIREMENT_STORE
+    directory.mkdir()
+    (directory / (p + '.json')).write_bytes(database_record(plan, p, 'intent'))
+    (pairs[0] / DATABASE_RETIREMENT_MARKER).write_bytes(database_marker(plan['snapshots'][0], p, 'retiring'))
+    (pairs[0] / 'state.sqlite').unlink()
+for pair in (pairs[0], pairs[-1]):
+    path = pair / 'state.sqlite-wal'
+    info = path.stat()
+    path.write_bytes(b'[]')
+    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+    before = tree()
+    result = database_retirement_command(True, selection, p, approved_hashes=hashes)
+    assert result.get('reason') == 'target-content-changed', result
+    assert tree() == before, result
+    path.write_bytes(b'{}')
+    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+complete(p)
+`),
+  );
+}
 
 NodeTest.test("marker and target lookup errors hold retirement", () =>
   databasePython(String.raw`
