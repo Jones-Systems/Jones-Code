@@ -483,6 +483,59 @@ describe("showContextMenu", () => {
       assert.strictEqual(popup.mock.lastCall?.[0].frame, frame);
     }),
   );
+
+  it.effect("uses native accelerators for context menu shortcuts", () =>
+    Effect.gen(function* () {
+      const window = {
+        id: 1,
+        webContents: { id: 2, getZoomFactor: () => 1 },
+      } as Electron.BrowserWindow;
+      const popup = vi.fn((options: Electron.PopupOptions) => options.callback?.());
+      buildFromTemplate.mockReturnValueOnce({ popup });
+
+      yield* showContextMenu
+        .handler({
+          items: [
+            {
+              id: "pin",
+              label: "Pin thread",
+              detail: "⇧⌘P",
+              accelerator: "Shift+Command+P",
+            },
+            {
+              id: "snooze",
+              label: "Snooze",
+              accelerator: "Shift+Command+Z",
+              children: [{ id: "snooze:hour", label: "In 1 hour", detail: "3:00 PM" }],
+            },
+          ],
+          position: { x: 10, y: 20 },
+          source: "mouse",
+        })
+        .pipe(
+          Effect.provide(
+            Layer.merge(
+              Layer.mock(ElectronWindow.ElectronWindow)({
+                focusedMainOrFirst: Effect.succeedSome(window),
+              }),
+              ElectronMenu.layer.pipe(Layer.provide(Layer.succeed(HostProcess.Platform, "darwin"))),
+            ),
+          ),
+        );
+
+      const template = buildFromTemplate.mock.lastCall?.[0] ?? [];
+      assert.strictEqual(template[0]?.label, "Pin thread");
+      assert.strictEqual(template[0]?.accelerator, "Shift+Command+P");
+      assert.strictEqual(template[0]?.registerAccelerator, false);
+      assert.strictEqual(template[1]?.label, "Snooze");
+      assert.strictEqual(template[1]?.accelerator, undefined);
+      const snoozeSubmenu = template[1]?.submenu as
+        | Electron.MenuItemConstructorOptions[]
+        | undefined;
+      assert.strictEqual(snoozeSubmenu?.[0]?.label, "In 1 hour (3:00 PM)");
+      assert.strictEqual(snoozeSubmenu?.[0]?.accelerator, undefined);
+    }),
+  );
 });
 
 describe("syncHtmlFullscreen", () => {

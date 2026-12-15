@@ -12,7 +12,7 @@ describe("command terminal idle expiry", () => {
   });
 
   it("starts a fresh interval after activity, busy or uncertain inspection", () => {
-    for (const interruption of ["activity", "busy", "unknown"] as const) {
+    for (const interruption of ["activity", "busy-or-unknown"] as const) {
       const expiry = new ShellIdleExpiry();
       const session = {},
         process = {};

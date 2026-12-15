@@ -385,6 +385,7 @@ describe("getComposerReasoningStep", () => {
     { id: "low", label: "Low" },
     { id: "medium", label: "Medium", isDefault: true },
     { id: "high", label: "High" },
+    { id: "persistent", label: "Persistent" },
   ];
   const INSTANCE = ProviderInstanceId.make("codex");
 
@@ -403,7 +404,8 @@ describe("getComposerReasoningStep", () => {
   }
 
   it.each([
-    { direction: 1, expected: "low" },
+    // Persistent is an ordinary stop in the reasoning cycle.
+    { direction: 1, expected: "persistent" },
     { direction: -1, expected: "medium" },
   ] as const)(
     "steps $direction from the displayed project default and persists the explicit choice",
@@ -451,9 +453,10 @@ describe("getComposerReasoningStep", () => {
       selectDescriptor("reasoningEffort", LEVELS),
     ]);
     for (const [from, direction, to] of [
-      ["low", -1, "high"],
+      ["low", -1, "persistent"],
       ["low", 1, "medium"],
-      ["high", 1, "low"],
+      ["high", 1, "persistent"],
+      ["persistent", 1, "low"],
       ["high", -1, "medium"],
     ] as const) {
       expect(

@@ -20,6 +20,7 @@ import {
   CommandId,
   isDelegatedAppThread,
   isOrchestrationV2WorkActive,
+  type RunId,
   ThreadId,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadShell,
@@ -44,6 +45,10 @@ import * as GitManager from "../git/GitManager.ts";
 import { withOperation } from "../jones/workspaceLifecycle/NativeOperation.ts";
 import { beforeCleanup } from "../jones/workspaceLifecycle/NativeBoundary.ts";
 import { workModeSettlementActivity } from "../jones/workMode/Settlement.ts";
+import {
+  pullRequestSettlement,
+  verifyLinkedSettlement,
+} from "../jones/orchestration/PullRequestSettlement.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
@@ -51,6 +56,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { makeForegroundWorkTracker } from "./foregroundWork.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import {
@@ -174,27 +180,26 @@ export function threadHasQueuedTurnStart(
   ].every((value) => value === null || value < messageAtMs);
 }
 
-function pullRequestSettles(
+function settlingPullRequestState(
   thread: Pick<
     ProjectionStore.ProjectionSettlementCandidate,
     "createdAt" | "latestResumingMessageAt"
   >,
   pullRequest: SettlementPullRequest,
   autoSettleOnMerge: boolean,
-): boolean {
+): "merged" | "closed" | null {
   if (pullRequest.state !== "closed" && (pullRequest.state !== "merged" || !autoSettleOnMerge)) {
-    return false;
+    return null;
   }
   const terminalAt = pullRequest.state === "merged" ? pullRequest.mergedAt : pullRequest.closedAt;
-  if (terminalAt == null) return false;
+  if (terminalAt == null) return null;
   const userAnchorMs = latestMillis([
     toMillis(thread.createdAt),
     toMillis(thread.latestResumingMessageAt),
   ]);
-  if (userAnchorMs === null) return false;
+  if (userAnchorMs === null) return null;
   const pullRequestAtMs = Date.parse(terminalAt);
-  if (Number.isNaN(pullRequestAtMs)) return false;
-  return pullRequestAtMs >= userAnchorMs;
+  return pullRequestAtMs >= userAnchorMs ? pullRequest.state : null;
 }
 
 export function isAutoSettlementCandidate(
@@ -232,6 +237,7 @@ export function resolveAutoSettlementAt(input: AutoSettlementInput): DateTime.Ut
 function resolveAutoSettlement(input: AutoSettlementInput) {
   const { thread } = input;
   let pullRequest = input.pullRequest;
+  let settlingLink: SettlementPullRequestLink | null = null;
   const visibleLinks = visibleThreadPullRequests(thread.pullRequests ?? []);
   const links = settlementPullRequestLinks(visibleLinks);
   if (links.some((link) => link.snapshot === null)) return null;
@@ -244,6 +250,7 @@ function resolveAutoSettlement(input: AutoSettlementInput) {
     const latest = links.reduce((current, candidate) =>
       linkTerminalAtMs(candidate) > linkTerminalAtMs(current) ? candidate : current,
     );
+    settlingLink = latest;
     pullRequest =
       latest.snapshot === null
         ? null
@@ -255,12 +262,14 @@ function resolveAutoSettlement(input: AutoSettlementInput) {
   }
   if (!isAutoSettlementCandidate(thread, input.nowMs)) return null;
   const activityAtMs = threadActivityAtMs(thread);
-  if (pullRequest !== null && pullRequestSettles(thread, pullRequest, input.autoSettleOnMerge)) {
+  const state =
+    pullRequest && settlingPullRequestState(thread, pullRequest, input.autoSettleOnMerge);
+  if (state !== null) {
     // A queued run hides the watch from the shell even while its final notification is owed.
     if (visibleLinks.some((link) => link.watch !== undefined)) return null;
     // A live monitor keeps Jones threads waiting even without an explicit awaited flag.
     if (thread.pendingBackgroundTasks?.some((task) => task.kind === "monitor")) return null;
-    return { settledAt: DateTime.makeUnsafe(activityAtMs), byPullRequest: true };
+    return { settledAt: DateTime.makeUnsafe(activityAtMs), pullRequestState: state, settlingLink };
   }
   // Snooze defers inactivity settlement only; a finished pull request still settles the thread.
   if (isSnoozed(thread, input.nowMs)) return null;
@@ -277,10 +286,11 @@ function resolveAutoSettlement(input: AutoSettlementInput) {
   const inactivityAtMs =
     latestMillis([activityAtMs, toMillis(thread.lastSnoozeWakeAt), timerWakeAtMs]) ?? activityAtMs;
   return inactivityAtMs < input.nowMs - input.autoSettleAfterDays * DAY_MS
-    ? { settledAt: DateTime.makeUnsafe(inactivityAtMs), byPullRequest: false }
+    ? { settledAt: DateTime.makeUnsafe(inactivityAtMs), pullRequestState: null, settlingLink: null }
     : null;
 }
 
+// Jones: exported for the retained service-level settlement suite.
 export class ThreadSettlementServiceV2 extends Context.Service<
   ThreadSettlementServiceV2,
   {
@@ -398,19 +408,21 @@ export const make = Effect.gen(function* () {
     },
   );
 
-  const pullRequestStillSettles = Effect.fn("ThreadSettlementServiceV2.pullRequestStillSettles")(
+  const revalidatePullRequest = Effect.fn("ThreadSettlementServiceV2.revalidatePullRequest")(
     function* (input: AutoSettlementInput) {
-      // Work can arrive during a shared forge lookup without advancing the millisecond
-      // timestamp. Recheck each thread and keep the original snapshot guard on dispatch.
+      // Capture before revalidation so the transaction also catches same-millisecond writes.
+      const sequence = yield* orchestrator
+        .getThreadEventSequence(input.thread.id)
+        .pipe(backgroundRead);
+      // Links and work can change during a shared forge lookup. Use the final winning link.
       const [current] = yield* projections
         .getSettlementCandidates(input.thread.id)
         .pipe(backgroundRead);
-      if (
-        current === undefined ||
-        toMillis(current.updatedAt) !== toMillis(input.thread.updatedAt) ||
-        !resolveAutoSettlement({ ...input, thread: current })?.byPullRequest
-      )
-        return false;
+      if (current === undefined || toMillis(current.updatedAt) !== toMillis(input.thread.updatedAt))
+        return null;
+      const decision = resolveAutoSettlement({ ...input, thread: current });
+      if (decision?.pullRequestState == null) return null;
+      // Settlement candidates omit provider goals regardless of the latest run's status.
       // A queued or rolled-back latest run hides work from earlier runs too.
       // Later summaries still omit follow-ups bound to a rewound run.
       const latestRolledBack = current.status === "rolled_back";
@@ -425,7 +437,7 @@ export const make = Effect.gen(function* () {
           current.id,
           hidesBackgroundWork
             ? ["subagents", "providerThreads", "turnItems", "runs"]
-            : ["subagents", "runs"],
+            : ["subagents", "providerThreads", "runs"],
           {
             omitSettledSubagents: true,
             omitSettledSubagentRecords: true,
@@ -472,7 +484,7 @@ export const make = Effect.gen(function* () {
                 endedWatches.get(threadPullRequestKeyOf(stamp)) === stamp.watchStartedAt,
             )
           )
-            return false;
+            return null;
         }
       }
       const hasHiddenDelegate = records.subagents.some((task) => {
@@ -515,45 +527,68 @@ export const make = Effect.gen(function* () {
           task.completionDelivery?.state === "claimed"
         );
       });
-      if (hasHiddenDelegate) return false;
-      if (!hidesBackgroundWork) return true;
+      if (hasHiddenDelegate) return null;
       const activeProvider = records.thread.activeProviderThreadId;
-      return !(
+      if (
         records.providerThreads.some(
           (provider) =>
             (activeProvider === null || provider.id === activeProvider) &&
-            provider.pendingBackgroundTasks?.some((task) => task.kind === "monitor"),
-        ) ||
+            ((provider.goal != null && provider.goal.status !== "complete") ||
+              provider.pendingBackgroundTasks?.some((task) => task.kind === "monitor")),
+        )
+      )
+        return null;
+      if (
+        hidesBackgroundWork &&
         records.turnItems.some(
           (item) =>
             item.type === "command_execution" &&
             item.monitor === true &&
             (item.runId === null || !rolledBack.has(item.runId)),
         )
-      );
+      )
+        return null;
+      const verifiedState =
+        decision.settlingLink === null
+          ? decision.pullRequestState
+          : yield* verifyLinkedSettlement(
+              current.projectId,
+              decision.settlingLink,
+              pullRequests.summary,
+            );
+      return { sequence, verifiedState };
     },
   );
+  // A run seen completing, kept only until the thread's next targeted sweep. A quiet check settles
+  // its thread then or never, so a guard lifted later or a restart does not settle it.
+  const completedRunIds = new Map<ThreadId, RunId>();
 
   const sweep = Effect.fn("ThreadSettlementServiceV2.sweep")(function* (
     mergedPullRequest: PullRequestService.PullRequestMergeEvent | null,
     threadId?: ThreadId,
   ) {
+    // Consume before any yield; a completion that arrives during this sweep queues a rerun.
+    const completedRunId = threadId === undefined ? undefined : completedRunIds.get(threadId);
+    if (threadId !== undefined) completedRunIds.delete(threadId);
+    const settlesWithoutTimer = (thread: ProjectionStore.ProjectionSettlementCandidate) =>
+      isDelegatedAppThread(thread) ||
+      (thread.latestRunQuiet === true && thread.latestRunId === completedRunId);
     // A thread that is not a candidate now (still running) must not keep a merged PR's quiet entry.
     if (mergedPullRequest !== null) yield* pauseQuietReads();
     const settings = yield* settingsService.getSettings;
     const automaticSettlementEnabled = autoSettlementConfigured(settings);
     const threads = yield* projections.getSettlementCandidates(threadId).pipe(backgroundRead);
     if (threads.length === 0) return;
-    const projectShells = yield* projectStore.listShells().pipe(backgroundRead);
+    let projectShells =
+      threadId === undefined ? yield* projectStore.listShells().pipe(backgroundRead) : [];
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-    const projects = new Map(projectShells.map((project) => [project.id, project]));
     for (const [key, readAtMs] of quietOpenReadAt) {
       if (nowMs - readAtMs >= QUIET_SYNC_INTERVAL_MS) quietOpenReadAt.delete(key);
     }
     // Merge events resweep all candidates because unlinked threads settle through branch lookup.
     const candidates = threads.filter(
       (thread) =>
-        (automaticSettlementEnabled || isDelegatedAppThread(thread)) &&
+        (automaticSettlementEnabled || settlesWithoutTimer(thread)) &&
         isAutoSettlementCandidate(thread, nowMs),
     );
     const settlementActivity = yield* workModeSettlementActivity(
@@ -566,9 +601,10 @@ export const make = Effect.gen(function* () {
     // Runs per candidate thread, thousands per sweep on busy servers; the sweep owns the span.
     const settleThread = Effect.fnUntraced(
       function* (thread: (typeof candidates)[number], pullRequest: SettlementPullRequest | null) {
-        // Delegated threads qualify through their own and their parent's lifecycle in the store.
-        // A task delegated from a linked environment has no local parent or PR lookup.
-        const delegated = isDelegatedAppThread(thread);
+        // Delegated threads qualify through their own and their parent's lifecycle in the store,
+        // and a quiet run seen completing settles without a timer. A task delegated from a linked
+        // environment has no local parent or PR lookup.
+        const delegated = settlesWithoutTimer(thread);
         if (delegated && isSnoozed(thread, nowMs)) return null;
         let settledAt: DateTime.Utc | undefined;
         let prDecision: AutoSettlementInput | undefined;
@@ -587,7 +623,7 @@ export const make = Effect.gen(function* () {
           };
           const decision = resolveAutoSettlement(input);
           if (decision === null) return thread;
-          if (decision.byPullRequest) prDecision = input;
+          if (decision.pullRequestState !== null) prDecision = input;
           settledAt = decision.settledAt;
         }
         // A recovery obligation can arrive after the candidate read, including during a PR lookup.
@@ -605,15 +641,17 @@ export const make = Effect.gen(function* () {
           );
           return null;
         }
-        // A terminal still running a program keeps its thread open; a later sweep settles it.
+        const settlement = prDecision ? yield* revalidatePullRequest(prDecision) : undefined;
+        if (settlement === null) return null;
+        // Terminal activity during a forge read need not advance the thread event sequence.
         if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return null;
-        if (prDecision && !(yield* pullRequestStillSettles(prDecision))) return null;
         const uuid = yield* random.uuidV4();
         yield* orchestrator.dispatch({
           type: "thread.auto-settle",
           commandId: CommandId.make(`server:auto-settle:${thread.id}:${uuid}`),
           threadId: thread.id,
           snapshotAt: thread.updatedAt,
+          ...(settlement === undefined ? {} : { [pullRequestSettlement]: settlement }),
           ...(settledAt === undefined ? {} : { settledAt }),
         });
         return null;
@@ -635,7 +673,7 @@ export const make = Effect.gen(function* () {
     const lookupCandidates = (yield* Effect.forEach(
       candidates,
       (thread) => {
-        if (isDelegatedAppThread(thread)) return settleThread(thread, null);
+        if (settlesWithoutTimer(thread)) return settleThread(thread, null);
         const projectSettings = resolveProjectSettings(settings, thread.projectId).settings;
         // Skip no-op decisions; actual settlement still reads fresh settings before dispatch.
         const settledAt = resolveAutoSettlementAt({
@@ -668,6 +706,17 @@ export const make = Effect.gen(function* () {
           thread.linkedPullRequest != null ||
           thread.branchPullRequest != null,
       );
+    const [lookup] = lookupCandidates;
+    if (threadId !== undefined && lookup !== undefined) {
+      // The checkout belongs to the thread, but its pull request can belong to another project.
+      const reference = lookup.linkedPullRequest ?? lookup.branchPullRequest;
+      const projectIds = [lookup.projectId];
+      if (reference != null && reference.projectId !== lookup.projectId) {
+        projectIds.push(reference.projectId);
+      }
+      projectShells = yield* projectStore.listShells({ projectIds }).pipe(backgroundRead);
+    }
+    const projects = new Map(projectShells.map((project) => [project.id, project]));
     const lookupCwdByThreadId = new Map<string, string>();
     yield* Effect.forEach(
       lookupCandidates,
@@ -1323,7 +1372,9 @@ export const make = Effect.gen(function* () {
           Effect.map((recover) => recover()),
         );
 
+  const isForegroundItem = makeForegroundWorkTracker();
   const processEvent = (event: OrchestrationV2DomainEvent) => {
+    const foreground = isForegroundItem(event);
     switch (event.type) {
       case "thread.settled":
         return cleanUpSettledThread({ threadId: event.threadId }).pipe(
@@ -1358,7 +1409,7 @@ export const make = Effect.gen(function* () {
         ) {
           shellClosedThreads.add(event.threadId);
         }
-        return turnItemUpdateCanEndBackgroundWork(item)
+        return !foreground && turnItemUpdateCanEndBackgroundWork(item)
           ? enqueueThread(event.threadId)
           : Effect.void;
       }
@@ -1367,6 +1418,9 @@ export const make = Effect.gen(function* () {
           ? enqueueThread(event.threadId)
           : Effect.void;
       case "run.updated":
+        if (event.payload.status === "completed") {
+          completedRunIds.set(event.threadId, event.payload.id);
+        }
         return ["completed", "interrupted", "failed", "cancelled", "rolled_back"].includes(
           event.payload.status,
         )

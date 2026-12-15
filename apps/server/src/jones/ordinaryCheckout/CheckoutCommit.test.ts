@@ -203,7 +203,7 @@ it.effect(
 );
 
 const prepareCase = Effect.gen(function* () {
-  const graph = yield* makeCommitFixture();
+  const graph = yield* makeCommitFixture({ reuseMigratedSchema: true });
   const id = ThreadId.make("witness-thread");
   const now = yield* DateTime.now;
   const iso = DateTime.formatIso(now);
@@ -343,7 +343,7 @@ it.effect.each([
               : variant === "foreign-client"
                 ? // oxlint-disable-next-line effecttsgo/nested-effect-gen-yield -- legacy Jones control flow keeps its nested generator
                   yield* Effect.gen(function* () {
-                    const foreign = yield* makeCommitFixture();
+                    const foreign = yield* makeCommitFixture({ reuseMigratedSchema: true });
                     return yield* foreign.sink.commitCommand(input).pipe(Effect.exit);
                   })
                 : yield* write.pipe(Effect.exit);

@@ -1,0 +1,59 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "thread-checklists",
+  "jonesOwnedPaths": [
+    "packages/client-runtime/src/jones/threadChecklist.ts",
+    "packages/client-runtime/src/jones/threadChecklist.test.ts",
+    "apps/server/src/jones/threadChecklists/",
+    "apps/web/src/jones/threadChecklist/",
+    "apps/mobile/src/jones/threadChecklist/"
+  ],
+  "hookPaths": ["apps/web/src/components/chat/useRightPanelActions.ts"],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "packages/contracts/src/index.ts",
+      "to": "packages/contracts/src/jones/threadChecklist.ts"
+    },
+    {
+      "from": "packages/contracts/src/index.ts",
+      "to": "packages/contracts/src/jones/threadChecklistRpc.ts"
+    },
+    {
+      "from": "packages/contracts/src/rpc.ts",
+      "to": "packages/contracts/src/jones/threadChecklistRpc.ts"
+    },
+    {
+      "from": "apps/server/src/server.ts",
+      "to": "apps/server/src/jones/threadChecklists/registration.ts"
+    },
+    {
+      "from": "apps/server/src/ws.ts",
+      "to": "apps/server/src/jones/threadChecklists/ws.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/McpHttpServer.ts",
+      "to": "apps/server/src/jones/threadChecklists/ThreadChecklistService.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/McpHttpServer.ts",
+      "to": "apps/server/src/jones/threadChecklists/mcpTools.ts"
+    },
+    {
+      "from": "apps/web/src/components/ChatView.tsx",
+      "to": "packages/client-runtime/src/jones/threadChecklist.ts"
+    },
+    {
+      "from": "apps/web/src/components/chat/ThreadDetailsPanel.tsx",
+      "to": "apps/web/src/jones/threadChecklist/ThreadDetailsChecklistControl.tsx"
+    },
+    {
+      "from": "apps/web/src/components/chat/RightPanelSurfaceContent.tsx",
+      "to": "apps/web/src/jones/threadChecklist/ThreadChecklistPanel.tsx"
+    },
+    {
+      "from": "apps/mobile/src/features/threads/ThreadDetailScreen.tsx",
+      "to": "apps/mobile/src/jones/threadChecklist/ThreadChecklistRow.tsx"
+    }
+  ]
+}

@@ -3,7 +3,7 @@ import {
   WorkQueueMetadata,
   WORK_QUEUE_METADATA_MAX_BYTES,
   type WorkQueueMetadataResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/workQueueMetadata";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

@@ -1230,3 +1230,66 @@ it("reads a selected request again after it leaves the tab and names where it mo
   expect(screen.container.textContent).not.toContain("Moved to");
   expect(f.client.mutate).not.toHaveBeenCalled();
 });
+
+it("shows the observed outcome on a pinned Current inbox row after approval removes it from held", async () => {
+  const f = setup("review-browser-pinned-outcome");
+  const sendItem: Item = {
+    ...f.item,
+    record: admissionFixture({
+      id: "pinned-send",
+      envelope: {
+        ...f.item.record.envelope,
+        operation: "t3_thread_send",
+        payload: {
+          params: {
+            title: "Deliver pinned inbox message",
+            message: "Deliver pinned inbox message",
+          },
+        },
+      },
+    }),
+  };
+  const delivered: Item = {
+    ...sendItem,
+    record: { ...sendItem.record, status: "dispatched", updatedAt: "2026-11-17T13:02:00Z" },
+    outcome: "succeeded",
+    dispatchResult: {
+      outcome: "success",
+      reasonCode: "dispatched",
+      errorCode: null,
+      message: null,
+    },
+  };
+  let heldRecords = [sendItem];
+  f.client.page = vi.fn(async (view) => ({
+    ...f.page,
+    records: view === "current" ? heldRecords : [],
+    counts: { ...f.page.counts, currentHeldAdmissions: heldRecords.length },
+  }));
+  f.client.mutate = vi.fn(async () => {
+    heldRecords = [];
+    return { item: delivered };
+  });
+  await using screen = await render(
+    <TooltipProvider>
+      <ReviewPage environmentId={f.environmentId} label="Laptop" />
+    </TooltipProvider>,
+  );
+  const rowButton = cardFor(screen.container, "Deliver pinned inbox message");
+  await act(() => rowButton.focus());
+  await act(() =>
+    reviewControllerFor(f.environmentId)!.mutate({
+      action: "decide",
+      input: {
+        id: sendItem.record.id,
+        bindingDigest: sendItem.record.bindingDigest,
+        decision: "approve",
+      },
+    }),
+  );
+  const rowArticle = rowButton.closest("article")!;
+  expect(rowArticle.querySelector('[data-request-tone="success"]')?.textContent).toBe(
+    "Message delivered",
+  );
+  expect(rowArticle.textContent).not.toContain("Resolved · refresh for current state");
+});

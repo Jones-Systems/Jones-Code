@@ -1,12 +1,12 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type RecentlySettledTrayItem,
   type RecentlySettledTraySnapshot,
   SETTLEMENT_TRAY_CAPABILITY,
   SETTLEMENT_TRAY_MAX_ITEMS,
   type SettlementJournalEntry,
-  type ThreadId,
   isSettlementStateOutcome,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/settlementJournal";
 
 import { isoAt } from "./SettlementJournal.ts";
 

@@ -1,6 +1,12 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { RegistryContext } from "@effect/atom-react";
+import { EnvironmentId, ProjectId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
+import { minuteTick } from "@t3tools/client-runtime/clock";
 import { personalThreadKey } from "@t3tools/client-runtime/jones/workstreams/personal";
+import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import { AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
@@ -54,9 +60,16 @@ vi.mock(import("../../lib/openPullRequestLink"), async (importOriginal) => ({
   useOpenPrLink: (() => openPullRequest) as never,
 }));
 
-import { render, type Screen } from "../../../test/render";
+import { render, stubGlobal, type Screen } from "../../../test/render";
+import { environmentCatalog } from "../../connection/catalog";
+import { connectionAtomRuntime } from "../../connection/runtime";
+import { environmentPresentations } from "../../state/presentation";
+import { environmentThreadShells } from "../../state/threads";
+import { makeThreadFixture } from "../../test-fixtures";
+import { AttentionNotificationCoordinator } from "./AttentionNotificationCoordinator";
 import { AttentionNotificationDock, type AttentionTombstone } from "./AttentionNotificationDock";
 import type { AttentionEntry } from "./attentionStack";
+import { getAnswerDraftStore } from "./attentionStores";
 
 const env = EnvironmentId.make("env-1");
 const pullRequest = { number: 42, url: "https://github.com/acme/app/pull/42" };
@@ -116,6 +129,71 @@ function titleButton(screen: Screen) {
     screen.container.querySelector<HTMLElement>('[data-slot="attention-thread-title"]')!,
   );
 }
+
+it("checks snooze only once for the question shared by the dock and pop-out", async () => {
+  using _minute = vi.spyOn(minuteTick, "getSnapshot").mockReturnValue("2026-12-01T10:00");
+  using _channel = stubGlobal("BroadcastChannel", undefined);
+  const other = EnvironmentId.make("env-2");
+  const waiting = makeThreadFixture({ environmentId: env, id: ThreadId.make("waiting") });
+  const question = presentThreadShell(env, {
+    ...waiting.source,
+    pendingRuntimeRequest: {
+      kind: "user_input",
+      id: RuntimeRequestId.make("question"),
+      createdAt: waiting.source.createdAt,
+    },
+  });
+  const unrelated = Array.from({ length: 60 }, (_, index) => {
+    const environmentId = index % 2 === 0 ? env : other;
+    const thread = makeThreadFixture({ environmentId, id: ThreadId.make(`busy-${index}`) });
+    return presentThreadShell(environmentId, { ...thread.source, status: "running" });
+  });
+  const snoozeReads: ThreadId[] = [];
+  const shells = [...unrelated, question].map((shell) => ({
+    ...shell,
+    get snoozedUntil() {
+      snoozeReads.push(shell.id);
+      return shell.snoozedUntil;
+    },
+  }));
+  const seeded = { skipInitialRun: true };
+  const registry = AtomRegistry.make({
+    initialValues: [
+      // Keep connection discovery from replacing the seeded shells during the browser clicks.
+      [connectionAtomRuntime.layer, Layer.effectContext(Effect.never), seeded],
+      [environmentCatalog.catalogValueAtom, { isReady: true, entries: new Map() }, seeded],
+      [environmentCatalog.networkStatusValueAtom, "online", seeded],
+      [environmentPresentations.presentationsAtom, new Map(), seeded],
+      [environmentThreadShells.threadShellsAtom, shells, seeded],
+    ],
+  });
+  try {
+    registry.mount(connectionAtomRuntime);
+    registry.mount(environmentCatalog.catalogValueAtom);
+    registry.mount(environmentCatalog.networkStatusValueAtom);
+    registry.mount(environmentPresentations.presentationsAtom);
+    registry.mount(environmentThreadShells.threadShellsAtom);
+    await using screen = await render(
+      <RegistryContext.Provider value={registry}>
+        <AttentionNotificationCoordinator />
+      </RegistryContext.Provider>,
+    );
+    const surfaces = () =>
+      Array.from(
+        screen.container.querySelectorAll<HTMLElement>('[data-slot="attention-dock"]'),
+        (element) => element.dataset.surface,
+      );
+    expect(surfaces()).toEqual(["dock"]);
+    expect(snoozeReads).toEqual([question.id]);
+    await screen.getByRole("button", { name: "Pop out" }).click();
+    expect(surfaces()).toEqual(["popout"]);
+    await screen.getByRole("button", { name: "Dock back" }).click();
+    expect(surfaces()).toEqual(["dock"]);
+  } finally {
+    registry.dispose();
+    getAnswerDraftStore().remove(`${env}:waiting:question`);
+  }
+});
 
 it("shows the first request's card with its identity and question", async () => {
   await using screen = await render(dock());

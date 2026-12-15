@@ -28,8 +28,11 @@ import {
 import {
   createProviderUpdateObservation,
   isProviderUpdateIssueDismissed,
+  type CompletedProviderUpdate,
   type ProviderUpdateIssue,
 } from "./providerUpdateObservation";
+import { providerUpdateNoticeUi, useProviderUpdateNoticeUi } from "./providerUpdateNoticeStore";
+import { buildProviderUpdateSidebarPillSnapshot } from "./providerUpdatePillView";
 import { useJonesProviderUpdates } from "./useProviderUpdates";
 
 const providerUpdateDismissalsSchema = Schema.Struct({ keys: Schema.Array(Schema.String) });
@@ -40,6 +43,11 @@ interface ActiveNotice {
   readonly id: string;
   readonly phase: NoticePhase;
   readonly expanded: boolean;
+}
+interface LatchedSuccess {
+  readonly token: number;
+  readonly completed: number;
+  readonly completedProviders: ReadonlyArray<CompletedProviderUpdate>;
 }
 
 function hasRestartInstructions(attempt: ProviderUpdateAttempt) {
@@ -73,7 +81,15 @@ export function ProviderUpdateEnvironmentRows({
           : [];
         const pending = attempt?.phase === "running" || activeProviders.length > 0;
         const groupIssues = issues.filter((issue) => issue.environmentId === group.environmentId);
-        const candidates = phase === "available" ? group.availableCandidates : group.allCandidates;
+        const issueInstanceIds = new Set(groupIssues.map((issue) => issue.provider.instanceId));
+        const candidates =
+          phase === "available"
+            ? group.availableCandidates
+            : phase === "attention" && !attempt && !pending
+              ? group.allCandidates.filter((candidate) =>
+                  issueInstanceIds.has(candidate.instanceId),
+                )
+              : group.allCandidates;
         if (phase === "available" && candidates.length === 0) return null;
         if (phase === "installing" && !pending && !attempt) return null;
         if (phase === "attention" && groupIssues.length === 0) return null;
@@ -92,10 +108,18 @@ export function ProviderUpdateEnvironmentRows({
         const retry =
           groupIssues.length > 0 ||
           (attempt && attempt.phase !== "running" && attempt.phase !== "succeeded");
+        const retrySubsetIds =
+          phase === "attention" &&
+          !attempt &&
+          !pending &&
+          candidates.length < group.allCandidates.length
+            ? issueInstanceIds
+            : undefined;
         const targets = [
           ...new Map(
             [
-              ...(attempt?.machine.candidates ?? (pending ? activeProviders : candidates)),
+              ...(attempt?.machine.candidates ??
+                (pending ? activeProviders : phase === "attention" ? [] : candidates)),
               ...groupIssues.map((issue) => issue.provider),
             ].map((target) => [target.instanceId, target]),
           ).values(),
@@ -145,7 +169,11 @@ export function ProviderUpdateEnvironmentRows({
                     variant="outline"
                     disabled={pending || disabledReason !== null}
                     onClick={() => {
-                      void updates.updateEnvironment(group.environmentId);
+                      if (retrySubsetIds) {
+                        void updates.updateEnvironment(group.environmentId, retrySubsetIds);
+                      } else {
+                        void updates.updateEnvironment(group.environmentId);
+                      }
                     }}
                   >
                     {pending ? <Spinner size="sm" /> : retry ? "Retry" : "Update"}
@@ -209,7 +237,7 @@ export function ProviderUpdateEnvironmentRows({
                         {outcome ? (
                           ` · ${outcome.status === "unchanged" ? "update could not be verified" : outcome.status}`
                         ) : issue ? (
-                          ` · ${issue.kind === "restart" ? "restart required" : issue.kind}`
+                          ` · ${issue.kind === "restart" ? "restart required" : issue.kind === "unchanged" ? "update could not be verified" : issue.kind}`
                         ) : active?.status === "queued" ? (
                           <>
                             {" "}
@@ -351,6 +379,7 @@ function ProviderUpdateToastBody({
 
 export function ProviderUpdateNotice() {
   const { noticeKey, groups, isAnySettling } = useJonesProviderUpdates();
+  const { detailsOpen } = useProviderUpdateNoticeUi();
   const [dismissed, setDismissed] = useLocalStorage(
     "t3code:provider-update-dismissals:v1",
     { keys: [] as string[] },
@@ -375,77 +404,123 @@ export function ProviderUpdateNotice() {
   const [observe] = useState(createProviderUpdateObservation);
   const active = useRef<ActiveNotice | null>(null);
   const dismissSuccess = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const [expiredSuccess, setExpiredSuccess] = useState<ActiveNotice | null>(null);
+  const successToken = useRef(0);
+  const latchedSuccess = useRef<LatchedSuccess | null>(null);
+  const [expiredSuccessToken, setExpiredSuccessToken] = useState<number | null>(null);
   const navigate = useNavigate();
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Close the imperative update toast when its mounted notice owner retires.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Close the imperative update toast and clear the sidebar pill when its mounted notice owner retires.
   useEffect(
     () => () => {
       clearTimeout(dismissSuccess.current);
       if (active.current) toastManager.close(active.current.id);
       active.current = null;
+      latchedSuccess.current = null;
+      providerUpdateNoticeUi.syncPill(null, null);
     },
     [],
   );
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronize the imperative toast manager with committed update groups and dismissal preferences.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronize the sidebar pill and click-opened details toast with committed update groups and dismissal preferences.
   useEffect(() => {
-    const { activeCount, completed, issues } = observe(groups);
+    const { activeCount, completed, completedProviders, issues } = observe(groups);
     const visibleIssues = issues.filter(
       (issue) => !isProviderUpdateIssueDismissed(issue, dismissed.keys),
     );
-    if (active.current !== null && active.current === expiredSuccess) {
-      toastManager.close(active.current.id);
-      active.current = null;
+    if (
+      latchedSuccess.current !== null &&
+      (activeCount > 0 || latchedSuccess.current.token === expiredSuccessToken)
+    ) {
+      clearTimeout(dismissSuccess.current);
+      latchedSuccess.current = null;
     }
-    const existing = active.current;
+    if (activeCount === 0 && completed > 0) {
+      clearTimeout(dismissSuccess.current);
+      const token = ++successToken.current;
+      latchedSuccess.current = { token, completed, completedProviders };
+      dismissSuccess.current = setTimeout(
+        () => setExpiredSuccessToken(token),
+        PROVIDER_UPDATE_SUCCESS_MS,
+      );
+    }
+    const successState = latchedSuccess.current;
     const available =
       noticeKey &&
       (!isAnySettling || settleGraceElapsed) &&
       !dismissed.keys.includes(noticeKey) &&
       (legacyPrimaryKey === null || !dismissed.keys.includes(legacyPrimaryKey));
-    if (existing?.phase === "success" && activeCount === 0) return;
     const phase: NoticePhase | null =
       activeCount > 0
         ? "installing"
-        : completed > 0
+        : successState !== null
           ? "success"
           : visibleIssues.length > 0
             ? "attention"
             : available
               ? "available"
               : null;
+    const existing = active.current;
     if (phase === null) {
       if (existing) toastManager.close(existing.id);
       active.current = null;
+      providerUpdateNoticeUi.syncPill(null, null);
       return;
     }
-    const key = JSON.stringify([
-      phase,
-      activeCount,
-      completed,
-      noticeKey,
-      visibleIssues.map((issue) => issue.key),
-    ]);
-    if (existing?.key === key) return;
-    clearTimeout(dismissSuccess.current);
-    const expanded =
-      phase === "installing"
-        ? existing?.phase === "installing"
-          ? existing.expanded
-          : existing?.phase === "available"
-        : true;
+    const effectiveCompleted = successState?.completed ?? 0;
+    const effectiveCompletedProviders = successState?.completedProviders ?? [];
     const dismissKeys =
       phase === "attention"
         ? visibleIssues.map((issue) => issue.key)
         : phase === "available"
           ? [noticeKey]
           : [];
+    const key = JSON.stringify([
+      phase,
+      activeCount,
+      effectiveCompleted,
+      successState?.token ?? null,
+      noticeKey,
+      visibleIssues.map((issue) => issue.key),
+    ]);
+    const pillSnapshot = buildProviderUpdateSidebarPillSnapshot({
+      phase,
+      key,
+      activeCount,
+      completed: effectiveCompleted,
+      completedProviders: effectiveCompletedProviders,
+      groups,
+      visibleIssues,
+      successDismissMs: PROVIDER_UPDATE_SUCCESS_MS,
+    });
+    const onDismissNotice = () => {
+      if (phase === "success" && successState !== null) {
+        clearTimeout(dismissSuccess.current);
+        setExpiredSuccessToken(successState.token);
+        return;
+      }
+      if (dismissKeys.length > 0) {
+        setDismissed((previous) => ({
+          keys: [...new Set([...previous.keys, ...dismissKeys])],
+        }));
+      }
+    };
+    providerUpdateNoticeUi.syncPill(pillSnapshot, onDismissNotice);
+
+    if (!detailsOpen) {
+      if (existing) {
+        toastManager.close(existing.id);
+        active.current = null;
+      }
+      return;
+    }
+
+    if (existing?.key === key) return;
+    const expanded = true;
     const title =
       phase === "installing"
         ? activeCount === 1
           ? "Installing provider update…"
           : "Installing provider updates…"
         : phase === "success"
-          ? completed === 1
+          ? effectiveCompleted === 1
             ? "Provider installed successfully"
             : "Providers installed successfully"
           : phase === "attention"
@@ -465,6 +540,7 @@ export function ProviderUpdateNotice() {
       actionProps: {
         children: "Settings",
         onClick: () => {
+          providerUpdateNoticeUi.closeDetails();
           void navigate({ to: "/settings/providers" });
         },
       },
@@ -485,27 +561,15 @@ export function ProviderUpdateNotice() {
         explicitDismissOnly: phase !== "success",
         hideCopyButton: true,
         onClose: () => {
-          clearTimeout(dismissSuccess.current);
           active.current = null;
-          if (dismissKeys.length > 0) {
-            setDismissed((previous) => ({
-              keys: [...new Set([...previous.keys, ...dismissKeys])],
-            }));
-          }
+          providerUpdateNoticeUi.closeDetails();
         },
       },
     });
     const payload = phase === "success" ? { ...options, actionProps: undefined } : options;
     const id = existing?.id ?? toastManager.add(payload);
     if (existing) toastManager.update(id, payload);
-    const next = { key, id, phase, expanded };
-    active.current = next;
-    if (phase === "success") {
-      dismissSuccess.current = setTimeout(
-        () => setExpiredSuccess(next),
-        PROVIDER_UPDATE_SUCCESS_MS,
-      );
-    }
+    active.current = { key, id, phase, expanded };
   }, [
     noticeKey,
     dismissed,
@@ -516,7 +580,8 @@ export function ProviderUpdateNotice() {
     settleGraceElapsed,
     legacyPrimaryKey,
     observe,
-    expiredSuccess,
+    expiredSuccessToken,
+    detailsOpen,
   ]);
   return null;
 }

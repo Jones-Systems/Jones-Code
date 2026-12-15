@@ -1,3 +1,4 @@
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   ObligationKind,
   THREAD_WAIT_CAPABILITY,
@@ -6,15 +7,13 @@ import {
   THREAD_WAIT_SUMMARY_MAX_LENGTH,
   WaitPrimary,
   obligationKey,
-  type EnvironmentId,
   type Obligation,
   type ObligationId,
   type RecoveryCode,
-  type ThreadId,
   type ThreadWaitCounts,
   type ThreadWaitState,
   type WaitAction,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/threadWait";
 import * as DateTime from "effect/DateTime";
 
 import {

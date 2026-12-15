@@ -3,10 +3,22 @@ import {
   groupPersonalThreads,
   personalThreadKey,
   type PersonalWorkstreamsState,
+  type PersonalWorkstreamView,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
-import { expect, it, vi } from "vite-plus/test";
-import { ThreadId } from "@t3tools/contracts";
+import { expect, it, vi, describe } from "vite-plus/test";
+import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import {
+  buildProjectActionItems,
+  buildThreadActionItems,
+  filterCommandPaletteGroups,
+  type CommandPaletteActionItem,
+} from "../../components/CommandPalette.logic";
 import { makeThreadFixture } from "../../test-fixtures";
+import {
+  buildWorkstreamCommandPaletteGroups,
+  getWorkstreamCommandPalettePlaceholder,
+} from "./useWorkstreamCommandPaletteGroups";
+import { workstreamSidebarButtonSelector } from "./workstreamSidebarFocus";
 import { placePersonalThread, type PersonalThreadPlacementInput } from "./personalThreadPlacement";
 import {
   orderPersonalUnassignedThreads,
@@ -17,6 +29,11 @@ import {
   personalSidebarUnsettledThreads,
   summarizePersonalThreads,
 } from "./personalPresentation";
+import {
+  PERSONAL_WORKSTREAM_PALETTE,
+  personalWorkstreamAutomaticColors,
+  personalWorkstreamGroupColors,
+} from "./personalRail";
 
 it("excludes snoozed input from work stream attention until wake without losing membership", () => {
   const thread = makeThreadFixture({
@@ -308,4 +325,337 @@ it("stops before the first order write when a snoozed sibling arrives during unp
     false,
     expect.objectContaining({ message: expect.stringMatching(/lane changed elsewhere/i) }),
   );
+});
+
+describe("personal Workstream group colors", () => {
+  it("keeps identity colors through reorder, rename and repeated selection", () => {
+    const items = PERSONAL_WORKSTREAM_PALETTE.map((_, index) => ({
+      id: `work-${index}`,
+      name: `Workstream ${index}`,
+      color: null,
+    }));
+    const original = personalWorkstreamAutomaticColors(items);
+    expect(new Set(original.values()).size).toBe(PERSONAL_WORKSTREAM_PALETTE.length);
+    const changed = items
+      .toReversed()
+      .map((item) => ({ ...item, name: "Renamed", color: "#ABCDEF" }));
+    expect(personalWorkstreamAutomaticColors(changed)).toEqual(original);
+  });
+
+  it("continues assigning palette colors when the number of groups exceeds the palette", () => {
+    const items = Array.from({ length: PERSONAL_WORKSTREAM_PALETTE.length + 7 }, (_, index) => ({
+      id: String(index),
+    }));
+    const assigned = personalWorkstreamAutomaticColors(items);
+    expect(assigned.size).toBe(items.length);
+    expect(new Set(assigned.values())).toEqual(
+      new Set(PERSONAL_WORKSTREAM_PALETTE.map(({ color }) => color)),
+    );
+  });
+
+  it("preserves an explicit hex selection and restores the identity color when cleared", () => {
+    const item = { id: "work-a", color: null };
+    const assigned = personalWorkstreamAutomaticColors([item]).get(item.id);
+    const automatic = personalWorkstreamGroupColors(item, assigned);
+    const custom = personalWorkstreamGroupColors({ ...item, color: "#AABBCC" }, assigned);
+    expect(custom).toEqual({
+      color: "#AABBCC",
+      automaticColor: automatic.color,
+      rail: "color-mix(in srgb, #AABBCC 70%, var(--sidebar))",
+    });
+    expect(personalWorkstreamGroupColors(item).color).toBe(custom.automaticColor);
+  });
+});
+
+describe("command palette Workstream search", () => {
+  const paletteEnvId = EnvironmentId.make("env-ws-palette");
+  const paletteProjectId = ProjectId.make("project-ws-palette");
+  const paletteNowMs = Date.parse("2026-12-14T20:00:00.000Z");
+
+  function makePaletteWorkstream(
+    overrides: Partial<PersonalWorkstreamView> & Pick<PersonalWorkstreamView, "id" | "name">,
+  ): PersonalWorkstreamView {
+    return {
+      lifecycle: "active",
+      color: null,
+      orderKey: "n",
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+      ...overrides,
+    };
+  }
+
+  function makePaletteState(
+    workstreams: readonly PersonalWorkstreamView[],
+    overrides: Partial<PersonalWorkstreamsState> = {},
+  ): PersonalWorkstreamsState {
+    return {
+      workstreams,
+      environments: [
+        {
+          environmentId: paletteEnvId,
+          status: "ready",
+          confirmed: true,
+          workstreamCount: workstreams.length,
+        },
+      ],
+      assignmentsByThreadKey: new Map(),
+      pendingThreadKeys: new Set(),
+      canCreate: true,
+      ...overrides,
+    };
+  }
+
+  function makePaletteAction(value: string, title: string): CommandPaletteActionItem {
+    return {
+      kind: "action",
+      value,
+      searchTerms: [title],
+      title,
+      icon: null,
+      run: async () => undefined,
+    };
+  }
+
+  function makePaletteThread(id: string, title: string) {
+    return makeThreadFixture({
+      id: ThreadId.make(id),
+      environmentId: paletteEnvId,
+      projectId: paletteProjectId,
+      title,
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      runtime: null,
+      messages: [],
+      proposedPlans: [],
+      createdAt: "2026-12-01T00:00:00.000Z",
+      archivedAt: null,
+      settledOverride: null,
+      settledAt: null,
+      deletedAt: null,
+      updatedAt: "2026-12-10T00:00:00.000Z",
+      latestRun: null,
+      branch: null,
+      worktreePath: null,
+    });
+  }
+
+  it("ranks matching workstreams first ahead of actions, threads, projects, and settings on equal match classes", () => {
+    const state = makePaletteState([
+      makePaletteWorkstream({ id: "ws-billing", name: "Billing Redesign" }),
+      makePaletteWorkstream({ id: "ws-mobile", name: "Mobile" }),
+    ]);
+    const leadingSearchGroups = buildWorkstreamCommandPaletteGroups({
+      state,
+      searching: true,
+      nowMs: paletteNowMs,
+      onSelectWorkstream: vi.fn(),
+    });
+    const threadSearchItems = buildThreadActionItems({
+      threads: [
+        makePaletteThread("thread-billing", "Billing retry cleanup"),
+        makePaletteThread("thread-mobile", "Mobile"),
+      ],
+      projectByKey: new Map(),
+      icon: null,
+      runThread: async () => undefined,
+    });
+    const projectSearchItems = buildProjectActionItems({
+      projects: [
+        {
+          id: paletteProjectId,
+          environmentId: paletteEnvId,
+          title: "Billing Service",
+          displayName: "Billing Service",
+          workspaceRoot: "/work/billing-service",
+          repositoryIdentity: null,
+          defaultModelSelection: null,
+          createdAt: "2026-12-01T00:00:00.000Z",
+          updatedAt: "2026-12-01T00:00:00.000Z",
+          scripts: [],
+        },
+      ],
+      valuePrefix: "project",
+      icon: () => null,
+      runProject: async () => undefined,
+    });
+    const activeGroups = [
+      {
+        value: "actions",
+        label: "Actions",
+        items: [makePaletteAction("action:billing", "Billing portal")],
+      },
+    ];
+    const settingsSearchItems = [makePaletteAction("setting:billing", "Billing preferences")];
+
+    const prefixGroups = filterCommandPaletteGroups({
+      activeGroups,
+      leadingSearchGroups,
+      query: "bill",
+      isInSubmenu: false,
+      projectSearchItems,
+      settingsSearchItems,
+      threadSearchItems,
+      now: paletteNowMs,
+    });
+    expect(prefixGroups.map((group) => group.label)).toEqual([
+      "Workstreams",
+      "Actions",
+      "Threads",
+      "Projects",
+      "Settings",
+    ]);
+    expect(prefixGroups[0]?.items.map((item) => item.value)).toEqual(["workstream:ws-billing"]);
+
+    const exactGroups = filterCommandPaletteGroups({
+      activeGroups,
+      leadingSearchGroups,
+      query: "mobile",
+      isInSubmenu: false,
+      projectSearchItems,
+      settingsSearchItems,
+      threadSearchItems,
+      now: paletteNowMs,
+    });
+    expect(exactGroups.map((group) => group.label)).toEqual(["Workstreams", "Threads"]);
+    expect(exactGroups[0]?.items.map((item) => item.value)).toEqual(["workstream:ws-mobile"]);
+
+    const typoGroups = filterCommandPaletteGroups({
+      activeGroups,
+      leadingSearchGroups,
+      query: "bililng",
+      isInSubmenu: false,
+      projectSearchItems,
+      settingsSearchItems,
+      threadSearchItems,
+      now: paletteNowMs,
+    });
+    expect(typoGroups[0]?.label).toBe("Workstreams");
+    expect(typoGroups[0]?.items.map((item) => item.value)).toEqual(["workstream:ws-billing"]);
+  });
+
+  it("omits workstreams on empty query and actions-only (>query) searches", () => {
+    const state = makePaletteState([makePaletteWorkstream({ id: "ws-new", name: "New Launch" })]);
+    const leadingSearchGroups = buildWorkstreamCommandPaletteGroups({
+      state,
+      searching: true,
+      nowMs: paletteNowMs,
+      onSelectWorkstream: vi.fn(),
+    });
+    const activeGroups = [
+      {
+        value: "actions",
+        label: "Actions",
+        items: [makePaletteAction("action:new", "New thread")],
+      },
+      {
+        value: "recent-threads",
+        label: "Recent Threads",
+        items: [makePaletteAction("thread:recent", "Recent item")],
+      },
+    ];
+
+    const emptyQueryGroups = filterCommandPaletteGroups({
+      activeGroups,
+      leadingSearchGroups,
+      query: "",
+      isInSubmenu: false,
+      projectSearchItems: [],
+      threadSearchItems: [],
+      now: paletteNowMs,
+    });
+    expect(emptyQueryGroups.map((group) => group.value)).toEqual(["actions", "recent-threads"]);
+
+    const actionsOnlyGroups = filterCommandPaletteGroups({
+      activeGroups,
+      leadingSearchGroups,
+      query: ">new",
+      isInSubmenu: false,
+      projectSearchItems: [],
+      threadSearchItems: [],
+      now: paletteNowMs,
+    });
+    expect(actionsOnlyGroups.map((group) => group.value)).toEqual(["actions"]);
+  });
+
+  it("includes open and snoozed workstreams, excludes closed and disabled environments, and describes status", () => {
+    const state = makePaletteState([
+      makePaletteWorkstream({ id: "ws-active", name: "Active Stream", lifecycle: "active" }),
+      makePaletteWorkstream({ id: "ws-paused", name: "Paused Stream", lifecycle: "paused" }),
+      makePaletteWorkstream({ id: "ws-planned", name: "Planned Stream", lifecycle: "planned" }),
+      makePaletteWorkstream({ id: "ws-deferred", name: "Deferred Stream", lifecycle: "deferred" }),
+      makePaletteWorkstream({
+        id: "ws-snoozed",
+        name: "Snoozed Stream",
+        lifecycle: "active",
+        snoozedAt: "2026-12-14T19:00:00.000Z",
+        snoozedUntil: "2026-12-15T14:00:00.000Z",
+      }),
+      makePaletteWorkstream({
+        id: "ws-completed",
+        name: "Completed Stream",
+        lifecycle: "completed",
+      }),
+      makePaletteWorkstream({
+        id: "ws-abandoned",
+        name: "Abandoned Stream",
+        lifecycle: "abandoned",
+      }),
+    ]);
+
+    const groups = buildWorkstreamCommandPaletteGroups({
+      state,
+      searching: true,
+      nowMs: paletteNowMs,
+      onSelectWorkstream: vi.fn(),
+    });
+    expect(groups).toHaveLength(1);
+    expect(
+      groups[0]?.items.map((item) => ({
+        value: item.value,
+        description: item.description,
+      })),
+    ).toEqual([
+      { value: "workstream:ws-active", description: "Focus in sidebar" },
+      { value: "workstream:ws-paused", description: "Paused" },
+      { value: "workstream:ws-planned", description: "Planned" },
+      { value: "workstream:ws-deferred", description: "Deferred" },
+      { value: "workstream:ws-snoozed", description: "Snoozed" },
+    ]);
+
+    const disabledState = makePaletteState(state.workstreams, {
+      environments: [
+        {
+          environmentId: paletteEnvId,
+          status: "update_required",
+          confirmed: true,
+          workstreamCount: 0,
+        },
+      ],
+    });
+    expect(
+      buildWorkstreamCommandPaletteGroups({
+        state: disabledState,
+        searching: true,
+        nowMs: paletteNowMs,
+        onSelectWorkstream: vi.fn(),
+      }),
+    ).toEqual([]);
+  });
+
+  it("uses the workstream placeholder only in root mode when searchable workstreams exist", () => {
+    expect(getWorkstreamCommandPalettePlaceholder("root", true)).toBe(
+      "Search commands, workstreams, projects, and threads...",
+    );
+    expect(getWorkstreamCommandPalettePlaceholder("root", false)).toBeNull();
+    expect(getWorkstreamCommandPalettePlaceholder("submenu", true)).toBeNull();
+    expect(getWorkstreamCommandPalettePlaceholder("root-browse", true)).toBeNull();
+  });
+
+  it("builds an escaped sidebar button selector for open and snoozed workstreams", () => {
+    expect(workstreamSidebarButtonSelector('ws:"quoted"')).toBe(
+      '[data-workstream-group-slot="ws:\\"quoted\\""] [data-workstream-header] button, [data-snoozed-workstream-id="ws:\\"quoted\\""] button',
+    );
+  });
 });

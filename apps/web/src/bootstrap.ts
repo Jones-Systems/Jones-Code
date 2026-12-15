@@ -1,5 +1,3 @@
-import { isElectron } from "./env";
-import { isHostedStaticApp } from "./hostedPairing";
 import { showBootError } from "./lib/bootError";
 import { chunkLoadState, handleChunkLoadErrors } from "./lib/chunkReloadGuard";
 
@@ -13,14 +11,8 @@ for (const name of ["dispose", "asyncDispose"] as const) {
 }
 
 // Shared dev chunks need the React refresh preamble first. Catch failures before React mounts.
-const standaloneQueue =
-  !isElectron &&
-  typeof window !== "undefined" &&
-  window.location?.pathname === "/work-queue" &&
-  isHostedStaticApp();
-
-export const boot = (
-  standaloneQueue ? import("./workQueuePreview") : import("./main").then(({ startup }) => startup)
-).catch((error: unknown) => {
-  if (!chunkLoadState.reloadScheduled) showBootError(error);
-});
+export const boot = import("./main")
+  .then(({ startup }) => startup)
+  .catch((error: unknown) => {
+    if (!chunkLoadState.reloadScheduled) showBootError(error);
+  });

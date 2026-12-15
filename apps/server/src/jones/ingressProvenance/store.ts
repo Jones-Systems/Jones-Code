@@ -2,6 +2,8 @@ import {
   type IngressChannel,
   IngressProvenance,
   type IngressTrustTier,
+  MessageId,
+  type MessageOrigin,
   ingressTrustTierRank,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -97,6 +99,40 @@ export const readIngressByMessage = Effect.fn("IngressProvenanceStore.readIngres
       ORDER BY recorded_at ASC, command_id ASC LIMIT 1
     `;
     return row === undefined ? undefined : yield* toIngress(row);
+  },
+);
+
+interface RawMessageOrigin {
+  messageId: string;
+  channel: IngressChannel;
+  originLabel: string;
+}
+
+/**
+ * First-recorded origin per message in a thread. Only public display fields are returned, keeping
+ * voice transcripts and capture details out of general thread reads.
+ */
+export const readOriginsByThread = Effect.fn("IngressProvenanceStore.readOriginsByThread")(
+  function* (threadId: string) {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<RawMessageOrigin>`
+      SELECT message_id AS messageId, channel, origin_label AS originLabel
+      FROM jones_ingress_provenance
+      WHERE thread_id = ${threadId} AND message_id IS NOT NULL
+      ORDER BY recorded_at ASC, command_id ASC
+    `;
+    const seen = new Set<string>();
+    const origins: Array<MessageOrigin> = [];
+    for (const row of rows) {
+      if (seen.has(row.messageId)) continue;
+      seen.add(row.messageId);
+      origins.push({
+        messageId: MessageId.make(row.messageId),
+        channel: row.channel,
+        originLabel: row.originLabel,
+      });
+    }
+    return origins;
   },
 );
 

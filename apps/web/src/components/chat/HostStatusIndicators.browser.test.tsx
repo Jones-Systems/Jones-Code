@@ -273,3 +273,55 @@ it("clears the previous environment immediately and ignores its late sample afte
     "Not configured",
   );
 });
+
+it("displays overloaded CPU demand above 100% on Linux and macOS pills with Linux CPU wait detail", async () => {
+  await using _fixture = await setupTest();
+  await act(async () =>
+    receive({
+      hosts: [
+        {
+          id: "vps",
+          status: "available",
+          cpuUsagePercent: 100,
+          cpuDemandPercent: 140,
+          cpuWaitPercent: 44,
+          logicalCpuCount: 16,
+          occupiedMemoryBytes: 24 * 1024 ** 3,
+          totalMemoryBytes: 64 * 1024 ** 3,
+          availableMemoryBytes: 40 * 1024 ** 3,
+          sampledAt: vi.getMockedSystemTime()!.toISOString(),
+        },
+        {
+          id: "mini",
+          status: "available",
+          cpuUsagePercent: 88,
+          cpuDemandPercent: 140,
+          logicalCpuCount: 12,
+          occupiedMemoryBytes: 32 * 1024 ** 3,
+          totalMemoryBytes: 64 * 1024 ** 3,
+          availableMemoryBytes: 32 * 1024 ** 3,
+          swapIoBytesPerSecond: 0.1 * 1024 ** 2,
+          sampledAt: vi.getMockedSystemTime()!.toISOString(),
+        },
+      ],
+    }),
+  );
+  const pills = container.querySelectorAll('[role="img"]');
+  const vps = pills[0];
+  const mini = pills[2];
+  expect(vps?.textContent).toBe("VPS · 140% · 40 GB");
+  expect(vps?.className).toContain("bg-red-500/8");
+  expect(vps?.querySelector("[data-host-cpu]")?.className).toContain("text-red-");
+  expect(vps?.getAttribute("aria-label")).toContain(
+    "CPU 100% busy · 140% demand (+40% over 16 cores)",
+  );
+  expect(vps?.getAttribute("aria-label")).toContain("CPU wait 4.4s / 10s (44%)");
+
+  expect(mini?.textContent).toBe("Mini · 140% · 0.1 MB/s");
+  expect(mini?.className).toContain("bg-red-500/8");
+  expect(mini?.querySelector("[data-host-cpu]")?.className).toContain("text-red-");
+  expect(mini?.getAttribute("aria-label")).toContain(
+    "CPU 88% busy · 140% demand (+40% over 12 cores)",
+  );
+  expect(mini?.getAttribute("aria-label")).not.toContain("CPU wait");
+});
