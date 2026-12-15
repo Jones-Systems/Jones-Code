@@ -13,7 +13,6 @@ import {
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
-import type { MouseEvent } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import {
   DraftId,
@@ -127,10 +126,10 @@ const environment = {
 type DispatchOptions = Parameters<typeof dispatchSuperwhisperTranscript>[1];
 type SendTurn = DispatchOptions["sendTurn"];
 
-function createOptions() {
+function createOptions(params: { environmentId?: string; threadId?: string } = {}) {
   const { bridge } = bridgeFixture();
   const navigate = vi.fn(async () => undefined);
-  const router = { state: { matches: [{ params: {} }] }, navigate };
+  const router = { state: { matches: [{ params }] }, navigate };
   const sendTurn = vi.fn<SendTurn>(async ({ beforeDispatch }) => {
     await beforeDispatch?.({} as Parameters<NonNullable<typeof beforeDispatch>>[0]);
     return AsyncResult.success({ sequence: 1 });
@@ -275,6 +274,12 @@ it.each([localId, remoteId])(
       "new-workstream",
       expect.any(Function),
     );
+    expect(options.navigate).not.toHaveBeenCalled();
+    vi.mocked(assignNewThreadWorkstream).mock.calls[0]![2]();
+    expect(options.navigate).toHaveBeenCalledExactlyOnceWith({
+      to: "/$environmentId/$threadId",
+      params: { environmentId, threadId },
+    });
     expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledExactlyOnceWith({
       armId: delivery.armId,
       deliveryId: delivery.deliveryId,
@@ -312,7 +317,7 @@ it("follows a promoted draft across a reload and queues into its busy linked thr
       hasActionableProposedPlan: false,
     }),
   );
-  const options = createOptions();
+  const options = createOptions(ref);
   await dispatchSuperwhisperTranscript(deliveryFixture(target, "existing-busy"), options);
   expect(options.sendTurn).toHaveBeenCalledWith(
     expect.objectContaining({
@@ -327,6 +332,12 @@ it("follows a promoted draft across a reload and queues into its busy linked thr
     }),
   );
   expect(options.sendTurn.mock.calls[0]?.[0].input.bootstrap).toBeUndefined();
+  const toast = vi.mocked(toastManager.add).mock.calls.at(-1)?.[0];
+  expect(toast?.type).toBe("success");
+  expect(toast?.title).toBeDefined();
+  expect(toast?.description).toBeUndefined();
+  expect(toast?.actionProps).toBeUndefined();
+  expect(options.navigate).not.toHaveBeenCalled();
 });
 
 it.each(["cancelled", "held", "expired"] as const)(
@@ -524,10 +535,10 @@ it.each(["disconnected", "rejected"] as const)(
       images: [image],
     });
     const toast = vi.mocked(toastManager.add).mock.calls.at(-1)?.[0];
-    expect(toast?.title).toBe("Couldn't send Superwhisper recording. Kept in draft.");
-    expect(toast?.actionProps?.children).toBe("Open draft");
-    toast?.actionProps?.onClick?.({} as MouseEvent<HTMLButtonElement>);
-    expect(options.navigate).toHaveBeenCalledWith({ to: "/draft/$draftId", params: { draftId } });
+    expect(toast?.type).toBe("error");
+    expect(toast?.description).toEqual(expect.any(String));
+    expect(toast?.actionProps).toBeUndefined();
+    expect(options.navigate).not.toHaveBeenCalled();
     expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledOnce();
   },
 );
