@@ -9,7 +9,7 @@ import * as Schema from "effect/Schema";
  */
 export type PopoutSlotName = "left" | "right";
 
-export const POPOUT_SLOT_NAMES: ReadonlyArray<PopoutSlotName> = ["left", "right"];
+const POPOUT_SLOT_NAMES: ReadonlyArray<PopoutSlotName> = ["left", "right"];
 
 /** One thread in a pane of its own. */
 export interface ThreadPopoutSlot {
