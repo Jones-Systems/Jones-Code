@@ -4,6 +4,13 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeTimersPromises from "node:timers/promises";
 
+// The harness stages the selected scenario at /harness/scenario.mjs beside /harness/support.
+const { closeSettingsModal, configureFollowUpBehavior } = await import(
+  new URL(import.meta.url).pathname.endsWith("/harness/scenario.mjs")
+    ? "./support/native-ui.mjs"
+    : "../support/native-ui.mjs"
+);
+
 const digest = (value) => NodeCrypto.createHash("sha256").update(value).digest("hex");
 const TABLES = {
   threads: "orchestration_v2_projection_threads",
@@ -463,6 +470,15 @@ export function assertFullQueueEvidence(fixture) {
   );
 }
 
+export async function openLocalAcpProviderForm(ctx) {
+  await ctx.page.getByRole("button", { name: "Add provider", exact: true }).first().click();
+  const dialog = ctx.page.getByRole("dialog", { name: "Add provider", exact: true });
+  await dialog.waitFor({ state: "visible" });
+  await dialog.getByRole("button", { name: "Show more", exact: true }).click();
+  await dialog.getByRole("button", { name: "Local ACP command", exact: true }).click();
+  return dialog;
+}
+
 export async function openProviderSettings(ctx) {
   const destination = new URL(ctx.page.url());
   destination.hash = "/settings/providers";
@@ -557,10 +573,10 @@ export default async function queueEditCancel(ctx, options = {}) {
         "Configure the synthetic Local ACP provider through ordinary Settings",
         async () => {
           await ctx.completeOnboarding();
+          // Follow-ups steer a running turn by default; JE-06 exercises the queue.
+          await closeSettingsModal(await configureFollowUpBehavior(ctx, "Queue"));
           await openProviderSettings(ctx);
-          await ctx.page.getByRole("button", { name: "Add provider", exact: true }).first().click();
-          const dialog = ctx.page.getByRole("dialog");
-          await dialog.getByRole("button", { name: "Local ACP command", exact: true }).click();
+          const dialog = await openLocalAcpProviderForm(ctx);
           await dialog.getByLabel("Executable", { exact: true }).fill("/usr/bin/node");
           await dialog.getByLabel("Executable", { exact: true }).press("Tab");
           const args = [agentFile, "--state-dir", directory, "--run-id", runId];

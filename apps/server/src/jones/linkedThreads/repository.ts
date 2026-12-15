@@ -1,4 +1,5 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import {
   LinkedThreadHandoff,
   LinkedThreadLink,
@@ -33,6 +34,37 @@ export interface LinkRow {
 }
 export const storageFailure = () =>
   new LinkedThreadsError({ reason: "not_found", message: "Linked thread storage is unavailable." });
+
+// Match the projection's family index, then narrow to direct children. A side chat has
+// no navigation link to mirror or unlink, and survives closing its panel.
+export const sideChats = Effect.fn("LinkedThreadsRepository.sideChats")(function* (
+  parent: ThreadEndpointRef,
+  rootThreadId: ThreadId,
+  limit: number,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{ thread_id: string; title: string; archived: number }>`
+    SELECT thread_id, json_extract(payload_json, '$.title') AS title,
+      json_extract(payload_json, '$.archivedAt') IS NOT NULL AS archived
+    FROM orchestration_v2_projection_threads
+    WHERE CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.rootThreadId') END = ${rootThreadId}
+      AND deleted_at IS NULL
+      AND json_extract(payload_json, '$.lineage.sideChat') = 1
+      AND json_extract(payload_json, '$.lineage.parentThreadId') = ${parent.threadId}
+    ORDER BY json_extract(payload_json, '$.updatedAt') DESC, thread_id DESC
+    LIMIT ${limit}`;
+  return rows.map((row) => {
+    const threadId = ThreadId.make(row.thread_id);
+    const title = row.title.slice(0, 512);
+    return {
+      threadId,
+      title,
+      archived: row.archived === 1,
+      link: formatThreadLink({ environmentId: parent.environmentId, threadId }, title),
+    };
+  });
+}, Effect.mapError(storageFailure));
+
 export const read = Effect.fn("LinkedThreadsRepository.read")(function* (linkId: string) {
   const sql = yield* SqlClient.SqlClient;
   return (yield* sql<LinkRow>`SELECT * FROM jones_thread_links WHERE link_id = ${linkId}`)[0];

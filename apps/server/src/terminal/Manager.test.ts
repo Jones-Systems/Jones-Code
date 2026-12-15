@@ -4356,7 +4356,7 @@ it.layer(
       yield* Deferred.await(exited);
       unsubExit();
 
-      // Opening another thread's terminal evicts the exited session while its debounced save is pending.
+      // The exited session was evicted. Its last save may still be in flight.
       yield* manager.open(openInput({ threadId: "thread-other", terminalId: "term-other" }));
 
       // Close thread-1 with deleteHistory; the evicted terminal's pending save must drain before erase.

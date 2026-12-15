@@ -1378,7 +1378,7 @@ export function rendererSteps(origin, sourceSha, runId) {
   capture("desktop-qualified-build-review", [
     "Review updates",
     "Jones Code build",
-    "Download selected build",
+    "Download and auto-install",
   ]);
   planCheck(
     "The qualified build review has two choices and opening it sends no update",
@@ -1389,7 +1389,7 @@ export function rendererSteps(origin, sourceSha, runId) {
     locator: 'role=combobox[name="Jones Code build"]',
     values: ["9002"],
   });
-  click('role=alertdialog >> role=button[name="Download selected build"]');
+  click('role=alertdialog >> role=button[name="Download and auto-install"]');
   wait("downloading");
   planCheck(
     "The reviewed artifact reaches the Laptop plan before any install",

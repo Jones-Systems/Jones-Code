@@ -1,9 +1,11 @@
 import { LayersIcon } from "lucide-react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useGT } from "gt-react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
+  environmentSupportsPersonalAlwaysShow,
+  isPersonalThreadAlwaysShow,
   openPersonalWorkstreams,
   personalThreadKey,
   visiblePersonalWorkstreamId,
@@ -24,8 +26,10 @@ import {
   MenuTrigger,
 } from "../../components/ui/menu";
 import { Separator } from "../../components/ui/separator";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { cn } from "../../lib/utils";
 import { usePersonalWorkstreams } from "../../state/workstreamsPersonal";
+import { togglePersonalThreadAlwaysShow } from "../workstreams/personalAlwaysShowAction";
 import { assignPersonalThread } from "../workstreams/personalThreadAssignmentMenu";
 import { DraftWorkstreamPicker, WorkstreamPicker } from "../workstreams/WorkstreamPicker";
 import { workstreamAssignDropHandlers } from "../workstreams/workstreamReferenceDrop";
@@ -78,7 +82,7 @@ export function ThreadWorkstreamPicker({
   thread,
   canOperate,
 }: {
-  thread: PersonalThreadRef & Partial<Pick<EnvironmentThreadShell, "pinnedAt">>;
+  thread: PersonalThreadRef & Partial<Pick<EnvironmentThreadShell, "pinnedAt" | "settledOverride">>;
   canOperate: boolean;
 }) {
   const gt = useGT();
@@ -93,7 +97,14 @@ export function ThreadWorkstreamPicker({
   const envReady = environment?.confirmed === true && environment.status === "ready";
   const canAssign = canOperate && envReady && controller.canAssign(thread);
   const isPending = state.pendingThreadKeys.has(threadKey);
-  if (!canAssign && value === null) return null;
+  const supportsAlwaysShow =
+    environmentSupportsPersonalAlwaysShow(state, thread.environmentId) &&
+    typeof controller.setAlwaysShow === "function";
+  const isAlwaysShow = isPersonalThreadAlwaysShow(state, thread);
+  const isAlwaysShowPending = state.pendingAlwaysShowThreadKeys?.has(threadKey) === true;
+  const showAlwaysShow = supportsAlwaysShow && (canOperate || isAlwaysShow);
+  const canToggleAlwaysShow = canOperate && envReady && supportsAlwaysShow && !isAlwaysShowPending;
+  if (!canAssign && value === null && !showAlwaysShow) return null;
 
   const onChange = (nextId: string | null) => {
     if (!canAssign || isPending || nextId === savedWorkstreamId) return;
@@ -106,6 +117,39 @@ export function ThreadWorkstreamPicker({
     );
     if (target) void assignPersonalThread(controller, thread, target.id, target.name);
   };
+
+  const alwaysShowControl = showAlwaysShow ? (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <ComposerControl
+            data-composer-always-show
+            data-composer-context-control
+            aria-label={isAlwaysShow ? gt`Always show thread: on` : gt`Always show thread: off`}
+            aria-pressed={isAlwaysShow}
+            disabled={!canToggleAlwaysShow}
+            className="min-w-6 px-1.5 font-normal text-foreground/55 aria-pressed:bg-black/15 aria-pressed:text-foreground/90 aria-pressed:hover:bg-black/20"
+            onClick={() => {
+              if (!canToggleAlwaysShow) return;
+              void togglePersonalThreadAlwaysShow({
+                controller,
+                thread,
+                alwaysShow: !isAlwaysShow,
+                isSettled: thread.settledOverride === "settled",
+              });
+            }}
+          />
+        }
+      >
+        AS
+      </TooltipTrigger>
+      <TooltipPopup>
+        {isAlwaysShow
+          ? gt`Always show: on. Keeps this thread visible even when the Workstream is collapsed.`
+          : gt`Always show: off. Click to keep this thread visible even when the Workstream is collapsed.`}
+      </TooltipPopup>
+    </Tooltip>
+  ) : null;
 
   return (
     <WorkstreamPickerPill
@@ -122,6 +166,7 @@ export function ThreadWorkstreamPicker({
       emptyAriaLabel={gt`Workstream for thread`}
       showContextDivider={style === "subtle"}
       inlineStyle={style}
+      trailingControl={alwaysShowControl}
     />
   );
 }
@@ -140,6 +185,7 @@ function WorkstreamPickerPill({
   emptyAriaLabel,
   showContextDivider,
   inlineStyle,
+  trailingControl,
 }: {
   state: ReturnType<typeof usePersonalWorkstreams>["state"];
   controller: ReturnType<typeof usePersonalWorkstreams>["controller"];
@@ -154,6 +200,7 @@ function WorkstreamPickerPill({
   emptyAriaLabel: string;
   showContextDivider: boolean;
   inlineStyle?: ComposerWorkstreamStyle;
+  trailingControl?: ReactNode;
 }) {
   const gt = useGT();
   const composerMenuProps = useComposerMenuProps();
@@ -268,6 +315,7 @@ function WorkstreamPickerPill({
       >
         {menu}
       </div>
+      {trailingControl}
       {pickerOpen ? (
         thread ? (
           <WorkstreamPicker

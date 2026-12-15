@@ -21,11 +21,18 @@ export const LinkedSendReceiptInput = Schema.flip(
 export type LinkedSendReceiptInput = typeof LinkedSendReceiptInput.Type;
 
 const { messageId, runId, status, delivery } = OrchestratorMcpThreadSendResult.fields;
+export const LINKED_SEND_REJECTION_NOTICE =
+  "This message was permanently rejected and was never delivered. Workspace changes or other work may have occurred. Do not resend.";
 export const LinkedSendReceiptResult = Schema.Union([
   Schema.Struct({
     outcome: Schema.Literal("accepted"),
     sent: Schema.Struct({ messageId, runId, status, delivery }),
   }),
-  Schema.Struct({ outcome: Schema.Literals(["rejected", "unknown"]), sent: Schema.Null }),
+  Schema.Struct({
+    outcome: Schema.Literal("rejected"),
+    sent: Schema.Null,
+    notice: Schema.Literal(LINKED_SEND_REJECTION_NOTICE),
+  }),
+  Schema.Struct({ outcome: Schema.Literal("unknown"), sent: Schema.Null }),
 ]);
 export type LinkedSendReceiptResult = typeof LinkedSendReceiptResult.Type;

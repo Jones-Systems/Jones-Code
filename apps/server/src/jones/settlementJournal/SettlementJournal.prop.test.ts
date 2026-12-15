@@ -1,3 +1,4 @@
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   RecentlySettledTraySnapshot,
   SETTLEMENT_JOURNAL_RETENTION_MS,
@@ -6,9 +7,8 @@ import {
   type SettlementJournalEntry,
   SettlementOutcome,
   SettlementPath,
-  ThreadId,
   isSettlementStateOutcome,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/settlementJournal";
 import { assert, describe, it } from "@effect/vitest";
 import * as Arbitrary from "effect/Arbitrary";
 import * as Cause from "effect/Cause";

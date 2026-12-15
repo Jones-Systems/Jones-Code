@@ -2,8 +2,9 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 
 import { isElectron } from "../../env";
 import { cn } from "../../lib/utils";
+import { useThreadPopout } from "../../threadPopoutStore";
 import { PopoutGutterDropZone } from "./PopoutGutterDropZone";
-import { PopoutParkedPane, PopoutThreadPane } from "./PopoutThreadPane";
+import { PopoutParkedPane, PopoutThreadPane, PopoutWindowedPane } from "./PopoutThreadPane";
 import { usePopoutSlot } from "./popoutSlotStore";
 import { resolvePopoutSlotPresence, type PopoutSlotName } from "./popoutSlots";
 import { useMainThreadRef } from "./useMainThreadRef";
@@ -18,6 +19,8 @@ import { WorkstreamGutterPane } from "./WorkstreamGutterPane";
 export function PopoutGutterSlot({ slot }: { readonly slot: PopoutSlotName }) {
   const entry = usePopoutSlot(slot);
   const mainThreadRef = useMainThreadRef();
+  const poppedOutInWindow =
+    useThreadPopout(entry?.kind === "thread" ? entry.ref : null) !== undefined;
   const presence = resolvePopoutSlotPresence(entry, mainThreadRef);
   if (entry === null || presence === "empty") {
     return (
@@ -51,6 +54,8 @@ export function PopoutGutterSlot({ slot }: { readonly slot: PopoutSlotName }) {
           entry={entry}
           mainThreadRef={mainThreadRef}
         />
+      ) : poppedOutInWindow ? (
+        <PopoutWindowedPane slot={slot} threadRef={entry.ref} />
       ) : presence === "parked" ? (
         <PopoutParkedPane slot={slot} threadRef={entry.ref} />
       ) : (

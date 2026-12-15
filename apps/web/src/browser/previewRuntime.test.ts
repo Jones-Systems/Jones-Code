@@ -18,7 +18,10 @@ vi.mock("~/state/entities", () => ({
   readEnvironmentSupportsServerBrowser: () => true,
   useEnvironmentSupportsServerBrowser: () => true,
 }));
-vi.mock("~/state/primaryEnvironment", () => ({ primaryEnvironmentIdAtom: "primary" }));
+vi.mock("~/state/primaryEnvironment", () => ({
+  primaryEnvironmentIdAtom: "primary",
+  localEnvironmentIdAtom: "local",
+}));
 vi.mock("../jones/previewCompanion/state", () => ({
   bindingsQuery: () => "binding",
   companionStateAtom: "companion",

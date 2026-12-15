@@ -15,11 +15,9 @@
     "apps/web/src/jones/workQueue/PromptRow.tsx",
     "apps/web/src/jones/workQueue/PromptThreadStatus.tsx",
     "apps/web/src/jones/workQueue/PromptToolbar.tsx",
-    "apps/web/src/jones/workQueue/PromptWorkstreamDetails.browser.test.tsx",
     "apps/web/src/jones/workQueue/PromptWorkstreamDetails.tsx",
     "apps/web/src/jones/workQueue/PromptsSettings.browser.test.tsx",
     "apps/web/src/jones/workQueue/PromptsSettings.tsx",
-    "apps/web/src/jones/workQueue/SentPrompts.browser.test.tsx",
     "apps/web/src/jones/workQueue/SentPrompts.tsx",
     "apps/web/src/jones/workQueue/SentWorkstreamAssignment.tsx",
     "apps/web/src/jones/workQueue/UnifiedQueuePage.browser.test.tsx",
@@ -42,7 +40,9 @@
     "apps/web/src/jones/workQueue/sentWorkstreams.ts",
     "apps/web/src/jones/workQueue/useWorkQueueMetadata.ts",
     "packages/client-runtime/src/jones/workQueueMetadata.test.ts",
-    "packages/client-runtime/src/jones/workQueueMetadata.ts"
+    "packages/client-runtime/src/jones/workQueueMetadata.ts",
+    "apps/web/src/jones/workQueue/standaloneQueuePreview.ts",
+    "apps/web/src/jones/workQueue/standaloneQueuePreview.test.ts"
   ],
   "hookPaths": ["apps/web/src/routes/_chat.settings.jones-code.tsx"],
   "tombstones": [],
@@ -54,6 +54,18 @@
     {
       "from": "packages/contracts/src/index.ts",
       "to": "packages/contracts/src/jones/workQueueMetadata.ts"
+    },
+    {
+      "from": "apps/web/src/routes/__root.tsx",
+      "to": "apps/web/src/jones/workQueue/standaloneQueuePreview.ts"
+    },
+    {
+      "from": "apps/web/src/routes/work-queue.tsx",
+      "to": "apps/web/src/jones/workQueue/standaloneQueuePreview.ts"
+    },
+    {
+      "from": "apps/web/src/routes/work-queue.tsx",
+      "to": "apps/web/src/components/workQueue/WorkQueuePreview.tsx"
     }
   ]
 }

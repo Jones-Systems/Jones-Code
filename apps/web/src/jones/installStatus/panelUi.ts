@@ -1,3 +1,4 @@
+import { migrationReview } from "./migrationLimit";
 import { randomUUID } from "../../lib/utils";
 import type { DesktopUpdateState, EnvironmentId } from "@t3tools/contracts";
 import type {
@@ -22,7 +23,11 @@ export interface InstallStatusDevice extends InstallPlanDeviceObservation {
 export interface InstallStatusSnapshot {
   readonly updatedAt: number;
   readonly previewId: string;
-  readonly previewTargetSource: string | null;
+  readonly previewLaptop: {
+    readonly autoInstall?: boolean;
+    readonly extendedMigration?: boolean;
+    readonly migrationSeconds?: number;
+  };
   readonly native: JonesInstallPlanState | null;
   readonly desktop: DesktopUpdateState | null;
   readonly devices: readonly InstallStatusDevice[];
@@ -123,11 +128,33 @@ function mergeDeviceStatus(previous: InstallStatusDevice | undefined, next: Inst
   return next;
 }
 
+// A reissued artifact can have the same source. A stale click must not authorize it.
+function previewIdentity(snapshot: InstallStatusSnapshot) {
+  const { native, desktop } = snapshot;
+  const build = desktop?.jones?.provenance;
+  return JSON.stringify([
+    native?.laptop.environmentId,
+    native?.current?.planId,
+    native?.view.laptopAutoInstall,
+    native?.view.autoInstall,
+    native && migrationReview(native, build)?.key,
+    build?.buildStartedAt,
+    build?.artifactId,
+    build?.sourceSha,
+    build?.sourceTree,
+    build?.version ??
+      desktop?.downloadedVersion ??
+      desktop?.availableVersion ??
+      desktop?.currentVersion,
+    desktop?.jones?.stagedHandle,
+  ]);
+}
+
 export function createInstallStatusStore() {
   let snapshot: InstallStatusSnapshot = {
     updatedAt: Date.now(),
     previewId: randomUUID(),
-    previewTargetSource: null,
+    previewLaptop: {},
     native: null,
     desktop: null,
     devices: [],
@@ -170,7 +197,7 @@ export function createInstallStatusStore() {
           historyPlan: null,
           historyDocumentRevision: undefined,
           previewSelection: [],
-          previewTargetSource: null,
+          previewLaptop: {},
           error: null,
           autoInstallHolds: {},
         });
@@ -212,7 +239,7 @@ export function createInstallStatusStore() {
             detail.planId === planId &&
             detail.revision >= (previous?.revision ?? 0)));
       const historyPlan = acceptsDetail ? (detail ?? null) : previous;
-      snapshot = {
+      const next = {
         ...snapshot,
         ...rest,
         updatedAt: Date.now(),
@@ -236,6 +263,10 @@ export function createInstallStatusStore() {
               ),
             }),
       };
+      snapshot =
+        previewIdentity(snapshot) !== previewIdentity(next) || (snapshot.open && !next.open)
+          ? { ...next, previewId: randomUUID(), previewSelection: [], previewLaptop: {} }
+          : next;
       for (const listener of listeners) listener();
       return !stale;
     },

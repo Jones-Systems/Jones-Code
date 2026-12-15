@@ -42,6 +42,9 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 
+// Continuation reads the accepted dispatch's events; these fixtures only inspect the command.
+const acceptedWithoutRun = { sequence: 1, storedEvents: [] } as const;
+
 // Upstream's allocator draws ids from SecureRandom.
 const layerIdAllocator = IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom));
 
@@ -237,7 +240,7 @@ it.effect.each(["completed", "waiting", "cancelled"] as const)(
               recoverDelegatedTask: () => Effect.void,
               dispatch: (command) => {
                 commands.push(command);
-                return Effect.succeed({} as never);
+                return Effect.succeed(acceptedWithoutRun);
               },
             }),
             ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true }),
@@ -812,7 +815,7 @@ const continuationDispatches = (
             recoverDelegatedTask: () => Effect.void,
             dispatch: (command) => {
               if (command.type === "message.dispatch") dispatches.push(command);
-              return Effect.succeed({} as never);
+              return Effect.succeed(acceptedWithoutRun);
             },
           }),
           ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true }),
@@ -1153,7 +1156,7 @@ it.effect.each([false, true])(
               recoverDelegatedTask: () => Effect.void,
               dispatch: (command) => {
                 commands.push(command);
-                return Effect.succeed({} as never);
+                return Effect.succeed(acceptedWithoutRun);
               },
             }),
           ),
