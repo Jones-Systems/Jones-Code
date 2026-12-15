@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Shares the native plan IPC and read-only runtime readers with the offline CLI.
+// oxlint-disable effecttsgo/node-builtin-import -- Shares the native plan IPC and read-only runtime readers with the offline CLI.
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";

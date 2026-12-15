@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Synthetic native journal fixtures exercise filesystem custody and retain exact-root cleanup.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic native journal fixtures exercise filesystem custody and retain exact-root cleanup.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -6,7 +7,7 @@ import * as NodeOS from "node:os";
 import * as NodeProcess from "node:process";
 import * as NodeUtil from "node:util";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { createFleetHostStore } from "./store.ts";
 
 vi.mock("node:fs/promises", async (importOriginal) => ({

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 // Synthetic native runtimes remain isolated and are removed by the fixture owner.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";

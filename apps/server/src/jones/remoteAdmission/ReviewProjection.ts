@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Opaque, receiver-local review cursors.
 import {
   REMOTE_ADMISSION_DEFAULT_PAGE_SIZE,
   REMOTE_ADMISSION_MAX_PAGE_SIZE,
@@ -53,12 +52,14 @@ const decodeCursor = Effect.fn("ReviewProjection.decodeCursor")(function* (curso
     catch: () => new ReviewHistoryUnavailable({}),
   });
   return yield* decodeCursorJson(json).pipe(
+    // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
     Effect.mapError(() => new ReviewHistoryUnavailable({})),
   );
 });
 const encodeCursor = Effect.fn("ReviewProjection.encodeCursor")((cursor: Cursor) =>
   encodeCursorJson(cursor).pipe(
     Effect.map((json) => NodeBuffer.Buffer.from(json).toString("base64url")),
+    // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
     Effect.mapError(() => new ReviewHistoryUnavailable({})),
   ),
 );

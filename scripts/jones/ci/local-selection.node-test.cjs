@@ -62,16 +62,19 @@ test("local selection equals CI select() for shared keys and split jobs", () => 
   }
 });
 
-test("only Jones CI selection scripts and shared Vite task-cache helpers add full qualification", () => {
+test("only Jones CI selection scripts and shared Vite helpers add full qualification", () => {
+  const full = select(null, packages);
   for (const file of [
     "scripts/jones/ci/linux-changes.cjs",
     "scripts/jones/ci/local-selection.cjs",
     "scripts/jones/server-shard-weights/select.ts",
     "scripts/jones/ci-test-progress-reporter.ts",
+    "scripts/jones/laptop-test-guard.ts",
     "scripts/jones/tsrs/task-cache.ts",
     "infra/task-cache/src/remoteCache.ts",
   ]) {
     assert.equal(requiresFullQualification([file]), true, file);
+    assert.deepEqual(select([file], packages), full, file);
     assert.deepEqual(
       localSelection([file]),
       Object.fromEntries(
@@ -83,6 +86,7 @@ test("only Jones CI selection scripts and shared Vite task-cache helpers add ful
   for (const file of [
     "scripts/jones/boundary/inventory.json",
     "scripts/jones/ci-test-progress-reporter.test.ts",
+    "scripts/jones/test-scratch/laptop-test-guard.node-test.mjs",
     "scripts/check-changed.ts",
     "scripts/jones/tsrs/typecheck.ts",
     "infra/task-cache/src/Cache.ts",

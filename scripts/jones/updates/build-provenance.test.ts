@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Synthetic owned-checkout fixtures, never a build or release.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic owned-checkout fixtures, never a build or release.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";

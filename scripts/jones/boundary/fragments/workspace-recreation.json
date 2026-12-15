@@ -37,18 +37,6 @@
       "to": "packages/contracts/src/jones/workspaceRecreation.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-      "to": "apps/server/src/jones/workspaceRetirement/Filesystem.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-      "to": "apps/server/src/jones/workspaceRetirement/OutputAttestation.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-      "to": "apps/server/src/jones/workspaceRecreation/Native.testkit.ts"
-    },
-    {
       "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
       "to": "apps/server/src/jones/workspaceRecreation/Runtime.ts"
     },
@@ -71,14 +59,6 @@
     {
       "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
       "to": "apps/server/src/jones/workspaceRecreation/PreSessionFailure.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-      "to": "apps/server/src/jones/workspaceRecreation/PreSessionFailure.testkit.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-      "to": "apps/server/src/jones/workspaceRecreation/BindingCommit.ts"
     }
   ]
 }

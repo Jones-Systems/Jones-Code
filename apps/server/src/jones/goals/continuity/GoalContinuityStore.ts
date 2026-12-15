@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Mint a sparse record identity synchronously inside the SQL transaction.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Mint a sparse record identity synchronously inside the SQL transaction.
 import * as NodeCrypto from "node:crypto";
 import {
   ContinuitySnapshot,

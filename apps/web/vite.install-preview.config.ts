@@ -1,3 +1,4 @@
+// oxlint-disable effecttsgo/node-builtin-import -- A Vite config runs in Node before any Effect runtime exists.
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import { defineConfig, mergeConfig, type Plugin } from "vite-plus";

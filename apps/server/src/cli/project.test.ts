@@ -1,6 +1,6 @@
 import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
 import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
-// @effect-diagnostics nodeBuiltinImport:off - CLI integration uses temporary Node paths.
+// oxlint-disable effecttsgo/node-builtin-import -- CLI integration uses temporary Node paths.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -53,7 +53,12 @@ import { ProjectLiveServerUndeclaredStatusError } from "./project.ts";
 import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
 
-const layerCliRuntime = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer);
+const layerCliRuntime = Layer.mergeAll(
+  NodeServices.layer,
+  NodeCrypto.layer,
+  NetService.layer,
+  FetchHttpClient.layer,
+);
 const runCli = (args: ReadonlyArray<string>) =>
   Command.runWith(cli, { version: "0.0.0" })(args).pipe(Effect.provide(layerCliRuntime));
 
@@ -553,6 +558,27 @@ const readNativeThreadState = Effect.fn("ProjectCliTest.readNativeThreadState")(
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
   "project deletion with native V2 threads",
   (it) => {
+    it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+      "does not remove a project from a sibling whose name ends in a space",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const { baseDir, workspaceRoot, project } = yield* makeProjectLookupFixture();
+          const sibling = `${workspaceRoot} `;
+          yield* fs.makeDirectory(sibling);
+          const threadId = ThreadId.make("sibling-thread");
+          yield* seedNativeThreads(baseDir, [
+            { id: threadId, projectId: project.id, archived: false },
+          ]);
+
+          const result = yield* Effect.result(
+            runCli(["project", "remove", sibling, "--force", "--base-dir", baseDir]),
+          );
+          assert.isNull((yield* readNativeThreadState(baseDir, threadId)).thread.deletedAt);
+          assert.equal(result._tag, "Failure");
+        }),
+    );
+
     it.effect.each([
       { label: "an active thread", archived: false, missing: false },
       {
@@ -583,6 +609,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         );
 
         assert.include(error.message, "not empty");
+        assert.include(error.message, "--force");
         assert.deepEqual(
           (yield* readProjects(baseDir)).projects.map((entry) => entry.id),
           [project.id],

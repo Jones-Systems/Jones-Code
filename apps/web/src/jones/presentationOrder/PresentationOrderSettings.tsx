@@ -48,6 +48,8 @@ export function PresentationOrderSettings() {
       isPrimary: environment.environmentId === primaryId,
     })),
     environmentOrder,
+    // The order editor shows the saved order itself; pickers apply it within the pinned sections.
+    { pinnedFirst: false },
   );
   const showEnvironments = projectGroupsSpanEnvironments(groups);
   return (

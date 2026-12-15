@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Captured bigint directory identity must match the actual canonical physical workspace, outside SQL.
+// oxlint-disable effecttsgo/node-builtin-import -- Captured bigint directory identity must match the actual canonical physical workspace, outside SQL.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";

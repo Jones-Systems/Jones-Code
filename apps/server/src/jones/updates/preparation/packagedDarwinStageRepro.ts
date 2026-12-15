@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 // Hosted-only reproduction for Jones-Code #873. Both cases use the same synthetic
 // installed binding and exact qualified Actions payload.
 import * as NodeChildProcess from "node:child_process";
@@ -30,6 +30,7 @@ import {
   type PreparationWorkerExit,
 } from "./supervisor.ts";
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 class ReproError extends Error {}
 
 const producer = {

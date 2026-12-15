@@ -35,14 +35,21 @@ export function isThreadReplayBehindRefresh(
   item: ShellDelta,
   refreshedAt?: ReadonlyMap<ThreadId, number>,
 ): boolean {
-  if (item.kind !== "thread.updated" && item.kind !== "thread.removed") return false;
-  const threadId = item.kind === "thread.removed" ? item.threadId : item.thread.id;
+  if (
+    item.kind !== "thread.updated" &&
+    item.kind !== "thread.patched" &&
+    item.kind !== "thread.removed"
+  )
+    return false;
+  const threadId = item.kind === "thread.updated" ? item.thread.id : item.threadId;
   const sequence = refreshedAt?.get(threadId);
-  // Derived refresh facts win a same-sequence row replay; removal still wins ties.
+  // Derived refresh facts win a same-sequence row replay or patch; removal still wins ties.
   return (
     sequence !== undefined &&
     (item.sequence < sequence ||
-      (item.sequence === sequence && item.kind === "thread.updated" && item.location === "active"))
+      (item.sequence === sequence &&
+        (item.kind === "thread.updated" || item.kind === "thread.patched") &&
+        item.location === "active"))
   );
 }
 

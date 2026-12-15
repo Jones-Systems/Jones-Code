@@ -1,6 +1,6 @@
-// @effect-diagnostics nodeBuiltinImport:off
-// @effect-diagnostics globalTimers:off
-// @effect-diagnostics globalDate:off
+// oxlint-disable effecttsgo/node-builtin-import -- the launcher must survive unloadable server versions, so it uses Node built-ins without Effect
+// oxlint-disable effecttsgo/global-timers -- the launcher has no Effect runtime; its kill grace, lock retries and polls are plain timers
+// oxlint-disable effecttsgo/global-date -- the launcher has no Effect clock for its deadlines and timestamps
 // The launcher supervises the server child for the boot service and must keep
 // working across server versions, so it stays on Node built-ins with no Effect
 // runtime: it is the one part of the executable that cannot depend on the
@@ -110,7 +110,7 @@ import * as NodeUtil from "node:util";
 import { acquireServiceSelectionLock } from "./cloud/serviceSelectionLock.ts";
 import { RESTORE_OOMD_WATCH_SCRIPT } from "./cloud/userManagerOom.ts";
 import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
-import { isNoCopyOnWrite, markNoCopyOnWrite } from "./noCopyOnWrite.ts";
+import { isNoCopyOnWrite, markNoCopyOnWrite, setNoCopyOnWrite } from "./noCopyOnWrite.ts";
 
 import type {
   PendingServiceUpdate,
@@ -199,6 +199,7 @@ const runtimePaths = (baseDir: string, version: string) => {
   };
 };
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 class QualifiedCandidatePreflightError extends Error {}
 
 const runRuntimeServicePreflight = (
@@ -461,14 +462,14 @@ function repointServiceUnit(contents: string, version: string, qualified = false
   return contents;
 }
 
-const SERVICE_LOG_MAX_BYTES = 10 * 1024 * 1024;
-const SERVICE_LOG_CHECK_INTERVAL_MS = 10 * 60_000;
+export const SERVICE_LOG_MAX_BYTES = 10 * 1024 * 1024;
+export const SERVICE_LOG_CHECK_INTERVAL_MS = 10 * 60_000;
 
 /**
  * The service manager holds the log open for appending, so it is copied aside and emptied in
  * place rather than renamed. The copy is best effort: on a full disk the truncate frees space.
  */
-async function boundServiceLog(logPath: string): Promise<void> {
+export async function boundServiceLog(logPath: string): Promise<void> {
   const size = await NodeFSP.stat(logPath).then(
     (stats) => stats.size,
     () => 0,
@@ -678,19 +679,31 @@ async function backupCanClone(dbPath: string, backupRoot: string): Promise<boole
     );
   }
   if (platform !== "linux") return false;
-  const probe = NodePath.join(backupRoot, `.clone-probe-${NodeCrypto.randomUUID()}`);
+  // Reflinking the database itself takes as long as the backup on fragmented files, so reflink
+  // small files from its directory instead; btrfs refuses reflinks across differing No_COW flags.
+  const resolved = await NodeFSP.realpath(dbPath);
+  const noCopyOnWrite = new Set<boolean>();
+  for (const suffix of DB_FILE_SUFFIXES) {
+    const source = `${resolved}${suffix}`;
+    if (suffix !== "" && !(await pathExists(source))) continue;
+    noCopyOnWrite.add(await isNoCopyOnWrite(source));
+  }
+  const probeName = `.clone-probe-${NodeCrypto.randomUUID()}`;
+  const probes: Array<string> = [];
   try {
-    const resolved = await NodeFSP.realpath(dbPath);
-    for (const suffix of DB_FILE_SUFFIXES) {
-      const source = `${resolved}${suffix}`;
-      if (suffix !== "" && !(await pathExists(source))) continue;
-      if (!(await runCp(["--reflink=always", source, `${probe}${suffix}`]))) return false;
+    for (const enabled of noCopyOnWrite) {
+      const source = NodePath.join(NodePath.dirname(resolved), `${probeName}-${enabled}`);
+      const destination = NodePath.join(backupRoot, `${probeName}-${enabled}`);
+      probes.push(source, destination);
+      await NodeFSP.writeFile(source, "", { flag: "wx", mode: 0o600 });
+      await setNoCopyOnWrite(source, enabled);
+      // Larger than a block, so btrfs cannot store it inline.
+      await NodeFSP.writeFile(source, NodeCrypto.randomBytes(64 * 1024));
+      if (!(await runCp(["--reflink=always", source, destination]))) return false;
     }
     return true;
   } finally {
-    for (const suffix of DB_FILE_SUFFIXES) {
-      await NodeFSP.rm(`${probe}${suffix}`, { force: true }).catch(() => undefined);
-    }
+    for (const probe of probes) await NodeFSP.rm(probe, { force: true }).catch(() => undefined);
   }
 }
 
@@ -1116,9 +1129,13 @@ async function restoreDatabaseBackup(
 
 async function discardDatabaseBackup(baseDir: string, updateId: string): Promise<void> {
   const backupDir = databaseBackupDir(baseDir, updateId);
-  if (!(await pathExists(backupDir))) return;
-  await NodeFSP.rm(backupDir, { recursive: true, force: true });
-  await syncDirectory(NodePath.dirname(backupDir));
+  const stagingDir = `${backupDir}.staging`;
+  // Recovery trusts the published directory as a complete snapshot while the update is pending.
+  if (await pathExists(backupDir)) {
+    await NodeFSP.rename(backupDir, stagingDir);
+    await syncDirectory(NodePath.dirname(backupDir));
+  }
+  await NodeFSP.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
 }
 
 function recoveryCleanupCategory(cause: unknown): string {
@@ -1981,21 +1998,35 @@ export class Launcher {
     return true;
   }
 
-  async #withCurrentSelection<A>(operation: () => Promise<A>): Promise<A> {
+  async #withCurrentSelection<A>(operation: () => Promise<A>, next?: ServiceState): Promise<A> {
     const release = await this.#recoveryIO.selectionLock(this.#statePath);
     try {
       const selected = await readServiceState(this.#statePath);
+      const restartPending = restartPendingPath(this.#baseDir);
+      // A local install that deferred its restart selects its version and leaves the marker;
+      // an update to exactly that version takes over the restart with the usual trial.
+      const takesOverDeferredInstall =
+        next?.update?.status === "pending" &&
+        selected.update === undefined &&
+        selected.activeVersion === next.update.targetVersion &&
+        (await NodeFSP.readFile(restartPending, "utf8").catch(() => undefined))?.trim() ===
+          next.update.targetVersion;
       // Local installs replace the selection and clear its update record. An old
       // launcher must not restore its own selection when asked to update again.
       if (
-        selected.activeVersion !== this.#state.activeVersion ||
-        selected.update?.id !== this.#state.update?.id ||
-        selected.update?.status !== this.#state.update?.status ||
-        !NodeUtil.isDeepStrictEqual(selected.update, this.#state.update)
+        !takesOverDeferredInstall &&
+        (selected.activeVersion !== this.#state.activeVersion ||
+          selected.update?.id !== this.#state.update?.id ||
+          selected.update?.status !== this.#state.update?.status ||
+          !NodeUtil.isDeepStrictEqual(selected.update, this.#state.update))
       ) {
         throw new Error("Service selection changed. Restart the service before updating.");
       }
-      return await operation();
+      const result = await operation();
+      if (takesOverDeferredInstall) {
+        await NodeFSP.rm(restartPending, { force: true }).catch(() => undefined);
+      }
+      return result;
     } finally {
       release();
     }
@@ -2010,7 +2041,7 @@ export class Launcher {
       beforeWrite?.();
       await writeState(this.#statePath, next);
       this.#state = next;
-    });
+    }, next);
   }
 
   async #recover(): Promise<void> {

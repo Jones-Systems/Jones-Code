@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 // The launcher has no Effect runtime; this shared boundary uses Node durability primitives.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";

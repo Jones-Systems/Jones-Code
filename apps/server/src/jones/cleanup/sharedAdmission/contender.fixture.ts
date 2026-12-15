@@ -1,6 +1,6 @@
 // Executed only by the independent-process test. One JSON input, one result,
 // owned synthetic SQLite connections, then normal scoped shutdown.
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- The standalone contender reads its one input from inherited descriptor 0; FileSystem.readFileString accepts paths, not that retained descriptor.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The standalone contender reads its one input from inherited descriptor 0; FileSystem.readFileString accepts paths, not that retained descriptor.
 import * as NodeFS from "node:fs";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

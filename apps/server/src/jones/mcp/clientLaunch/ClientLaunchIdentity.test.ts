@@ -14,7 +14,7 @@ it("uses RFC 8785 ordering, numbers and escaping", () => {
       literals: [null, true, false],
     }),
   ).toBe(
-    '{"literals":[null,true,false],"numbers":[333333333.3333333,1e+30,4.5,0.002,1e-27],"string":"€$\\u000f\\nA\'B\\\"\\\\\\\"/"}',
+    '{"literals":[null,true,false],"numbers":[333333333.3333333,1e+30,4.5,0.002,1e-27],"string":"€$\\u000f\\nA\'B\\"\\\\\\"/"}',
   );
   expect(canonicalRequestJson({ "€": 1, "\r": 2, "😀": 3, "1": 4, ö: 5, "\u0080": 6, דּ: 7 })).toBe(
     '{"\\r":2,"1":4,"\u0080":6,"ö":5,"€":1,"😀":3,"דּ":7}',

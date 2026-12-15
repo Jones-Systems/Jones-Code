@@ -1,17 +1,16 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
   ObligationId,
   ObligationKind,
   RecoveryCode,
   THREAD_WAIT_LABEL_MAX_LENGTH,
   THREAD_WAIT_MAX_OBLIGATIONS,
   THREAD_WAIT_SUMMARY_MAX_LENGTH,
-  ThreadId,
   ThreadWaitState,
   WaitPrimary,
   obligationKey,
   type WaitActionability,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/threadWait";
 import { describe, expect, it } from "@effect/vitest";
 import * as Arbitrary from "effect/Arbitrary";
 import * as Schema from "effect/Schema";

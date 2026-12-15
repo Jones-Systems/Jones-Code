@@ -53,7 +53,7 @@ import {
 import * as ShellSnapshotLoader from "./shellSnapshotHttp.ts";
 import type { DeferredShellSnapshot } from "./shellPullRequests.ts";
 import {
-  applyShellStreamEvents,
+  applyShellStreamEventsWithStatus,
   applyShellStreamEvent,
   type ShellStreamEvent,
   mergeShellSnapshotProjects,
@@ -263,7 +263,15 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
   const cache = yield* Persistence.EnvironmentCacheStore;
   const snapshotLoader = yield* ShellSnapshotLoader.ShellSnapshotLoader;
   const wakeups = yield* Effect.serviceOption(ConnectionWakeups.ConnectionWakeups);
+  const registry = yield* Effect.serviceOption(EnvironmentRegistry.EnvironmentRegistry);
   const environmentId = supervisor.target.environmentId;
+  const inRegistry = Option.match(registry, {
+    onNone: () => Effect.succeed(true),
+    onSome: (service) =>
+      SubscriptionRef.get(service.entries).pipe(Effect.map((map) => map.has(environmentId))),
+  });
+  // Only a removal counts: an environment the registry never listed still saves its cache.
+  const isEnvironmentRegistered = (yield* inRegistry) ? inRegistry : Effect.succeed(true);
   const cached = yield* cache.loadShell(environmentId).pipe(
     Effect.catch((error) =>
       Effect.logWarning("Could not load cached environment shell.").pipe(
@@ -319,6 +327,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     flush: boolean,
   ) {
     while (true) {
+      if (!(yield* isEnvironmentRegistered)) return;
       const latest = yield* Ref.get(latestLive);
       if (Option.isNone(latest) || latest.value === lastPersisted) return;
       const { snapshot, origin } = latest.value;
@@ -561,10 +570,10 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
       }
       const session = readSession();
       let waiting = Ref.getUnsafe(awaitingCompletion);
-      const observeLiveThreadTime = (thread: OrchestrationV2ThreadShell) => {
+      const observeLiveTime = (updatedAt: DateTime.Utc | undefined) => {
         // Replayed rows can predate a backward host clock correction.
-        if (!waiting && !fromHttp) {
-          observeServerTime(environmentId, DateTime.toEpochMillis(thread.updatedAt), now);
+        if (updatedAt !== undefined && !waiting && !fromHttp) {
+          observeServerTime(environmentId, DateTime.toEpochMillis(updatedAt), now);
         }
       };
       let snapshotRequired = false;
@@ -590,8 +599,6 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
           item.kind !== "thread.omitted"
         ) {
           const batch: ShellStreamEvent[] = [];
-          let sequence = next.snapshot.value.snapshotSequence;
-          let removals: Map<ThreadId, number> | undefined;
           while (itemIndex < items.length) {
             const delta = items[itemIndex]!;
             if (
@@ -603,34 +610,53 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
             )
               break;
             batch.push(delta);
-            if (
-              delta.sequence > sequence &&
-              (delta.kind === "thread.removed" ||
-                delta.kind === "thread.updated" ||
-                delta.kind === "project.updated" ||
-                delta.kind === "project.removed")
-            ) {
-              if (delta.kind === "thread.updated") observeLiveThreadTime(delta.thread);
-              if (
-                delta.kind === "thread.removed" ||
-                (delta.kind === "thread.updated" && delta.location === "archive")
-              ) {
-                removals ??= new Map(next.removedAt);
-                removals.set(
-                  delta.kind === "thread.removed" ? delta.threadId : delta.thread.id,
-                  delta.sequence,
-                );
-              }
-              sequence = delta.sequence;
-            }
             itemIndex++;
           }
           // Deltas that precede `snapshot-required` are discarded with the rows they describe.
           const discarded = items[itemIndex]?.kind === "snapshot-required";
           itemIndex--;
           if (discarded) continue;
+          const applied = applyShellStreamEventsWithStatus(next.snapshot.value, batch);
+          if (applied.missingPatchTarget) {
+            // A patch for a row this client lacks cannot apply; reload instead.
+            snapshotRequired = true;
+            break;
+          }
+          const appliedSequence = applied.snapshot.snapshotSequence;
+          let sequence = next.snapshot.value.snapshotSequence;
+          let removals: Map<ThreadId, number> | undefined;
+          for (const delta of batch) {
+            if (delta.sequence <= sequence || delta.sequence > appliedSequence) continue;
+            switch (delta.kind) {
+              case "thread.updated":
+                observeLiveTime(delta.thread.updatedAt);
+                if (delta.location === "archive") {
+                  removals ??= new Map(next.removedAt);
+                  removals.set(delta.thread.id, delta.sequence);
+                }
+                break;
+              case "thread.patched":
+                observeLiveTime(delta.patch.updatedAt);
+                if (delta.location === "archive") {
+                  removals ??= new Map(next.removedAt);
+                  removals.set(delta.threadId, delta.sequence);
+                }
+                break;
+              case "thread.removed":
+                removals ??= new Map(next.removedAt);
+                removals.set(delta.threadId, delta.sequence);
+                break;
+              case "cursor":
+              case "project.updated":
+              case "project.removed":
+                break;
+              default:
+                continue;
+            }
+            sequence = delta.sequence;
+          }
           next = Object.assign({}, next, {
-            snapshot: Option.some(applyShellStreamEvents(next.snapshot.value, batch)),
+            snapshot: Option.some(applied.snapshot),
             removedAt: removals ?? next.removedAt,
             status:
               fromHttp && disconnected ? "cached" : waiting || fromHttp ? "synchronizing" : "live",
@@ -669,11 +695,39 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         }
         const authoritative =
           item.kind === "snapshot" && item.resolvedRepositoryIdentityRoots === undefined;
+        const previousSnapshot = Option.getOrNull(next.snapshot);
+        if (
+          item.kind === "thread.patched" &&
+          item.location === "active" &&
+          previousSnapshot !== null &&
+          item.sequence > previousSnapshot.snapshotSequence &&
+          !isThreadReplayBehindRefresh(item, refreshedAt) &&
+          !previousSnapshot.threads.some((thread) => thread.id === item.threadId)
+        ) {
+          // A patch for a row this client lacks cannot apply; reload instead.
+          snapshotRequired = true;
+          break;
+        }
         const nextSnapshot =
           item.kind === "snapshot"
             ? mergeShellSnapshotProjects(
-                Option.getOrNull(next.snapshot),
-                item.snapshot,
+                previousSnapshot,
+                // Socket rows carry their links. Rows still waiting for deferred HTTP links are
+                // replaced, so a late fill cannot reach them.
+                authoritative && !fromHttp
+                  ? reuseUnchangedThreadShells(
+                      previousSnapshot === null || pendingLinkRows.size === 0
+                        ? previousSnapshot
+                        : {
+                            ...previousSnapshot,
+                            threads: previousSnapshot.threads.filter(
+                              (thread) => !pendingLinkRows.has(thread),
+                            ),
+                          },
+                      item.snapshot,
+                      false,
+                    )
+                  : item.snapshot,
                 item.resolvedRepositoryIdentityRoots === undefined
                   ? undefined
                   : { resolvedRepositoryIdentityRoots: item.resolvedRepositoryIdentityRoots },
@@ -690,8 +744,9 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         const advancesCursor =
           item.kind !== "snapshot" &&
           Option.exists(next.snapshot, (snapshot) => item.sequence > snapshot.snapshotSequence);
-        if (item.kind === "thread.updated" && advancesCursor && !replayBehindRefresh) {
-          observeLiveThreadTime(item.thread);
+        if (advancesCursor && !replayBehindRefresh) {
+          if (item.kind === "thread.updated") observeLiveTime(item.thread.updatedAt);
+          if (item.kind === "thread.patched") observeLiveTime(item.patch.updatedAt);
         }
         const omission =
           item.kind !== "snapshot" && Option.isSome(next.snapshot)
@@ -700,11 +755,12 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         const removal =
           omission ??
           ((item.kind === "thread.removed" ||
-            (item.kind === "thread.updated" && item.location === "archive")) &&
+            ((item.kind === "thread.updated" || item.kind === "thread.patched") &&
+              item.location === "archive")) &&
           !replayBehindRefresh &&
           advancesCursor
             ? {
-                threadId: item.kind === "thread.removed" ? item.threadId : item.thread.id,
+                threadId: item.kind === "thread.updated" ? item.thread.id : item.threadId,
                 sequence: item.sequence,
               }
             : null);
@@ -1278,6 +1334,9 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
           ...refreshSubscription,
           ...(omitIdleSubagents ? { omitIdleSubagents: true as const } : {}),
           ...(omitOlderSettled ? { omitOlderSettled: true as const } : {}),
+          compactShell: true as const,
+          compactIds: true as const,
+          acceptShellDeltas: true as const,
         };
         const completionMarker = supportsCompletionMarker
           ? { requestCompletionMarker: true as const }
@@ -1487,6 +1546,8 @@ function mapsEqual<K, V>(left: ReadonlyMap<K, V>, right: ReadonlyMap<K, V>): boo
 export function createEnvironmentShellSummaryAtom(input: {
   readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;
   readonly shellStateValueAtom: (environmentId: EnvironmentId) => Atom.Atom<EnvironmentShellState>;
+  /** `createWorkspaceConnectionAtoms`'s machines that the workspace does not wait for. */
+  readonly leftOutEnvironmentIdsAtom: Atom.Atom<ReadonlySet<EnvironmentId>>;
 }) {
   let previousSummary = EMPTY_ENVIRONMENT_SHELL_SUMMARY;
   return Atom.make((get) => {
@@ -1496,9 +1557,13 @@ export function createEnvironmentShellSummaryAtom(input: {
 
     for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
       const state = get(input.shellStateValueAtom(environmentId));
-      hasSynchronizingShell ||= state.status === "synchronizing";
-      if (firstError === null) {
-        firstError = Option.getOrNull(state.error);
+      // Each retry leaves the shell synchronizing. A machine the workspace leaves out is not
+      // waited for; its cached rows still count.
+      if (!get(input.leftOutEnvironmentIdsAtom).has(environmentId)) {
+        hasSynchronizingShell ||= state.status === "synchronizing";
+        if (firstError === null) {
+          firstError = Option.getOrNull(state.error);
+        }
       }
       if (Option.isNone(state.snapshot)) {
         continue;

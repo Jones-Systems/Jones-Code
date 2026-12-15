@@ -1,7 +1,7 @@
-// @effect-diagnostics nodeBuiltinImport:off - hashes inputs with node:crypto and sizes the budget with node:os.
-// Runs CI's fast checks for this branch's changes: format and lint of the
-// changed files, knip, generated GraphQL operations, i18n catalogs, typecheck of the affected
-// packages and their dependents, the test files beside the changed files, and
+// oxlint-disable effecttsgo/node-builtin-import -- hashes inputs with node:crypto and sizes the budget with node:os.
+// Runs CI's fast checks for this branch's changes: format of the
+// changed files, knip, generated GraphQL operations, i18n catalogs, lint, type check and TSRS typecheck of the
+// affected packages and their dependents, the test files beside the changed files, and
 // the cross-file checks those miss (agent context budget, React Compiler
 // coverage of the changed client files).
 // A dependency change also gets the unused-patch install check below. CI still
@@ -611,6 +611,16 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const runI18n = ["@t3tools/desktop", "@t3tools/mobile", "@t3tools/web"].some((app) =>
     affected.includes(app),
   );
+  // The affected packages include dependents, so a change is checked against its callers too.
+  // A change that affects every package checks the whole workspace, root files included.
+  const affectedDirs = packages.filter((pkg) => affected.includes(pkg.name)).map((pkg) => pkg.dir);
+  const checkPaths =
+    affectedDirs.length === packages.length
+      ? []
+      : [
+          ...affectedDirs,
+          ...code.filter((file) => !affectedDirs.some((dir) => file.startsWith(`${dir}/`))),
+        ];
   const filters = (names: ReadonlyArray<string>) => names.flatMap((name) => ["--filter", name]);
   const typecheckWorkers = Math.min(concurrency, affected.length);
   const compilerFiles = compilerApps.reduce((count, app) => count + app.names.length, 0);
@@ -620,18 +630,34 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     ...(preResults.length === 0 && present.length > 0
       ? [command("format", ["fmt", "--check", "--no-error-on-unmatched-pattern", ...present])]
       : []),
-    ...(code.length > 0
-      ? [command("lint", ["lint", "--no-error-on-unmatched-pattern", ...code])]
+    ...(code.length > 0 || affected.length > 0
+      ? [
+          {
+            // Lint rules, type errors and the Effect rules, which only this build of Oxlint has.
+            ...command("check", [
+              "exec",
+              "effect-tsgo",
+              "vp",
+              "check",
+              "--no-fmt",
+              "--no-error-on-unmatched-pattern",
+              ...checkPaths,
+            ]),
+            weight: concurrency,
+          },
+        ]
       : []),
     ...(runKnip ? [command("knip", ["run", "knip:check"])] : []),
     ...graphql.map((dir) =>
       command(`graphql (${dir})`, ["run", "--filter", `./${dir}`, "generate", "--check"]),
     ),
     ...(runI18n ? [command("i18n", ["run", "i18n:check"])] : []),
+    // Jones keeps the verified Effect TSRS typecheck beside `check`; CI runs both. The affected
+    // packages' `typecheck` tasks include marketing's `astro check`.
     ...(affected.length > 0
       ? [
           {
-            // `effect-tsgo tsrs --noEmit` writes nothing another package reads, so dependency order
+            // The TSRS typecheck writes nothing another package reads, so dependency order
             // only made dependents wait: --parallel cut a contracts change from 13 s to 9 s.
             ...command(`typecheck (${affected.length} packages)`, [
               "run",

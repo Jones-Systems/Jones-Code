@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as ThreadMetadataReads from "../../orchestration/threadMetadataReads.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, describe, it, vi } from "@effect/vitest";
@@ -54,6 +55,9 @@ import {
   resolveDelegatedTaskProject,
   resolveExplicitDelegatedTaskWorkspace,
 } from "./DelegatedTaskWorkspace.ts";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocator = IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom));
 
 const projectId = ProjectId.make("project:delegated-workspace");
 const project = { id: projectId, workspaceRoot: "/repo" };
@@ -420,6 +424,8 @@ function makeHarness(
     Layer.mock(CheckpointStore.CheckpointStore)({ isGitRepository: () => Effect.succeed(true) }),
     Layer.succeed(ProjectService.ProjectService, {
       create: () => Effect.die("unused"),
+      finishClone: () => Effect.die("unused"),
+      topologyRevision: Effect.succeed(0),
       bootstrap: () => Effect.die("unused"),
       update: () => Effect.die("unused"),
       delete: () => Effect.die("unused"),
@@ -517,7 +523,7 @@ function makeHarness(
         externalServices,
         threadManagement,
         receipts,
-        IdAllocator.layer,
+        layerIdAllocator,
         outbox,
         orchestrator,
         events,

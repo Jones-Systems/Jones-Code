@@ -41,6 +41,31 @@ const ICON_PATHS: Record<string, ReadonlyArray<{ tag: string; attrs: Record<stri
     { tag: "rect", attrs: { width: "14", height: "14", x: "8", y: "8", rx: "2", ry: "2" } },
     { tag: "path", attrs: { d: "M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" } },
   ],
+  eye: [
+    {
+      tag: "path",
+      attrs: {
+        d: "M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0",
+      },
+    },
+    { tag: "circle", attrs: { cx: "12", cy: "12", r: "3" } },
+  ],
+  "eye-off": [
+    {
+      tag: "path",
+      attrs: {
+        d: "M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49",
+      },
+    },
+    { tag: "path", attrs: { d: "M14.084 14.158a3 3 0 0 1-4.242-4.242" } },
+    {
+      tag: "path",
+      attrs: {
+        d: "M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143",
+      },
+    },
+    { tag: "path", attrs: { d: "m2 2 20 20" } },
+  ],
   folder: [
     {
       tag: "path",
@@ -60,6 +85,13 @@ const ICON_PATHS: Record<string, ReadonlyArray<{ tag: string; attrs: Record<stri
     { tag: "line", attrs: { x1: "4", x2: "20", y1: "15", y2: "15" } },
     { tag: "line", attrs: { x1: "10", x2: "8", y1: "3", y2: "21" } },
     { tag: "line", attrs: { x1: "16", x2: "14", y1: "3", y2: "21" } },
+  ],
+  "list-tree": [
+    { tag: "path", attrs: { d: "M21 12h-8" } },
+    { tag: "path", attrs: { d: "M21 6H8" } },
+    { tag: "path", attrs: { d: "M21 18h-8" } },
+    { tag: "path", attrs: { d: "M3 6v4c0 1.1.9 2 2 2h3" } },
+    { tag: "path", attrs: { d: "M3 10v6c0 1.1.9 2 2 2h3" } },
   ],
   "mail-open": [
     {
@@ -122,6 +154,10 @@ const ICON_PATHS: Record<string, ReadonlyArray<{ tag: string; attrs: Record<stri
       },
     },
     { tag: "circle", attrs: { cx: "12", cy: "12", r: "3" } },
+  ],
+  ungroup: [
+    { tag: "rect", attrs: { width: "8", height: "6", x: "5", y: "4", rx: "1" } },
+    { tag: "rect", attrs: { width: "8", height: "6", x: "11", y: "14", rx: "1" } },
   ],
   "user-plus": [
     { tag: "path", attrs: { d: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" } },
@@ -529,18 +565,38 @@ export function showContextMenuFallback<T extends string>(
 
         const label = document.createElement("span");
         label.className = "min-w-0 flex-1 truncate";
+        label.style.cssText =
+          "min-width:0;flex:1 1 0%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
         label.textContent = item.label;
         button.appendChild(label);
 
-        if (item.detail) {
-          // The comma gives screen readers a pause between label and detail.
-          button.setAttribute("aria-label", `${item.label}, ${item.detail}`);
-          const detail = document.createElement("span");
-          detail.className = "ms-auto shrink-0 ps-4 text-muted-foreground text-xs";
-          detail.style.cssText =
-            "margin-inline-start:auto;flex-shrink:0;padding-inline-start:1rem;color:var(--contrast-muted-foreground);font-size:0.75rem;";
-          detail.textContent = item.detail;
-          button.appendChild(detail);
+        const accelerator =
+          !hasChildren && typeof item.accelerator === "string" && item.accelerator.trim().length > 0
+            ? item.accelerator.trim()
+            : undefined;
+        const trailingText = item.detail || accelerator;
+        if (trailingText) {
+          // The comma gives screen readers a pause between label and detail or shortcut.
+          button.setAttribute("aria-label", `${item.label}, ${trailingText}`);
+          if (accelerator !== undefined) {
+            button.setAttribute("aria-keyshortcuts", accelerator);
+            const shortcut = document.createElement("kbd");
+            shortcut.dataset.slot = "menu-shortcut";
+            shortcut.className =
+              "ms-auto shrink-0 ps-4 font-medium font-sans text-secondary-label text-xs tracking-widest";
+            shortcut.style.cssText =
+              "margin-inline-start:auto;flex-shrink:0;padding-inline-start:1rem;color:var(--contrast-secondary-label,var(--contrast-muted-foreground));font-family:var(--font-sans,system-ui,sans-serif);font-size:0.75rem;font-weight:500;letter-spacing:0.1em;text-align:right;";
+            shortcut.textContent = trailingText;
+            button.appendChild(shortcut);
+          } else {
+            const detail = document.createElement("span");
+            detail.dataset.slot = "menu-item-detail";
+            detail.className = "ms-auto shrink-0 ps-4 text-muted-foreground text-xs";
+            detail.style.cssText =
+              "margin-inline-start:auto;flex-shrink:0;padding-inline-start:1rem;color:var(--contrast-muted-foreground);font-size:0.75rem;";
+            detail.textContent = trailingText;
+            button.appendChild(detail);
+          }
         }
 
         if (hasChildren) {

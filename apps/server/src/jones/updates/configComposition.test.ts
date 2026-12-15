@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Real symlinks and permission reads exercise authority placement.
+// oxlint-disable effecttsgo/node-builtin-import -- Real symlinks and permission reads exercise authority placement.
 import * as NodeFS from "node:fs";
 
 import { expect, it } from "@effect/vitest";

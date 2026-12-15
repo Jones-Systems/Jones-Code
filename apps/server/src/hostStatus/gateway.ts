@@ -36,7 +36,9 @@ export function hostStatusConfigFromEnv(
   );
 }
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 class InvalidResponse extends Error {}
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 class StaleResponse extends Error {}
 class CollectorDisconnected extends StaleResponse {}
 
@@ -239,7 +241,7 @@ async function readHost(
 ): Promise<HostStatus> {
   if (!config) return { id, status: "unavailable", reason: "not_configured" };
   const controller = new AbortController();
-  // @effect-diagnostics-next-line globalTimers:off - native fetch deadline; cleared on every completion.
+  // oxlint-disable-next-line effecttsgo/global-timers -- native fetch deadline; cleared on every completion.
   const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
     const base = new URL(config.url);
@@ -280,8 +282,34 @@ async function readHost(
         group_by: "dimension",
       });
     const cpuRequest = getMetric("system.cpu", "*");
-    // Start optional storage as soon as CPU identifies the platform, alongside the RAM reads.
-    // Every attempt shares the existing host deadline; unavailable storage cannot reject CPU.
+    const cpuDemandRequest = getMetric("system.load", "load1")
+      .then((payload) => {
+        const load = metric(payload, "load", now());
+        const load1 = load.values.get("load1");
+        if (load.values.size !== 1 || load1 === undefined) throw new InvalidResponse();
+        const demandPercent = (load1 / node.logicalCpuCount) * 100;
+        if (!Number.isFinite(demandPercent) || demandPercent < 0) throw new InvalidResponse();
+        return demandPercent;
+      })
+      .catch(() => undefined);
+    // Start optional storage and Linux CPU PSI wait as soon as CPU identifies the platform.
+    // Every attempt shares the existing host deadline; unavailable optional charts cannot reject CPU.
+    const cpuWaitRequest = cpuRequest
+      .then(async (payload) => {
+        const isMac = !metric(payload, "percentage", now()).values.has("irq");
+        if (isMac) return undefined;
+        const pressure = metric(
+          await getMetric("system.cpu_some_pressure", "some 10"),
+          "percentage",
+          now(),
+        );
+        const waitPercent = pressure.values.get("some 10");
+        if (pressure.values.size !== 1 || waitPercent === undefined || waitPercent > 100) {
+          throw new InvalidResponse();
+        }
+        return waitPercent;
+      })
+      .catch(() => undefined);
     const storageRequest = cpuRequest
       .then(async (payload) => {
         const isMac = !metric(payload, "percentage", now()).values.has("irq");
@@ -379,11 +407,17 @@ async function readHost(
         // Missing or invalid optional swap data must not turn an unknown rate into zero.
       }
     }
-    const storage = await storageRequest;
+    const [storage, cpuDemandPercent, cpuWaitPercent] = await Promise.all([
+      storageRequest,
+      cpuDemandRequest,
+      cpuWaitRequest,
+    ]);
     return {
       id,
       status: "available",
       cpuUsagePercent,
+      ...(cpuDemandPercent === undefined ? {} : { cpuDemandPercent }),
+      ...(cpuWaitPercent === undefined ? {} : { cpuWaitPercent }),
       logicalCpuCount: node.logicalCpuCount,
       occupiedMemoryBytes: node.totalMemoryBytes - freeMemoryBytes,
       ...(availableMemoryBytes === undefined ? {} : { availableMemoryBytes }),

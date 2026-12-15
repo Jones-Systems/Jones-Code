@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The CI reporter appends runner-local timing records synchronously, outside any Effect runtime.
+// oxlint-disable effecttsgo/node-builtin-import -- The CI reporter appends runner-local timing records synchronously, outside any Effect runtime.
 import * as NodeFS from "node:fs";
 
 import type { WeightsInput } from "./envelope.ts";

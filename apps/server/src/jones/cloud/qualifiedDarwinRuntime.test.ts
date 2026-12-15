@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFSP from "node:fs/promises";

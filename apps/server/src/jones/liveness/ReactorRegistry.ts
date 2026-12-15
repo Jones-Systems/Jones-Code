@@ -1,4 +1,5 @@
-import { ObligationKind, TrimmedNonEmptyString } from "@t3tools/contracts";
+import { TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
+import { ObligationKind } from "@t3tools/contracts/jones/threadWait";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -128,6 +129,7 @@ export interface LivenessSweep {
 /** What happened to a beat. Only `accepted` refreshes liveness. */
 export type BeatOutcome = "accepted" | "unknown_reactor" | "not_running" | "invalid_progress";
 
+// oxlint-disable-next-line effecttsgo/prefer-schema-tagged-error -- legacy Jones error class predates schema tagged errors
 export class ReactorRegistrationError extends Data.TaggedError("ReactorRegistrationError")<{
   readonly reactorId: string;
   readonly reason: "duplicate" | "invalid_spec";

@@ -1,4 +1,4 @@
-// @effect-diagnostics globalTimers:off globalDate:off
+// oxlint-disable effecttsgo/global-timers, effecttsgo/global-date -- deliberate host timer outside the Effect clock; reads the host wall clock deliberately
 // Promise boundary is also exercised without an Effect runtime; timers drive subscriptions and installation progress.
 import type {
   JonesOperationReceipt,
@@ -207,6 +207,7 @@ export interface JonesPreparationOperation {
   readonly onAdopting: () => Promise<void>;
   readonly onDowngradeRefusal?: (installedSource: string, message: string) => void;
 }
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class PreparationStopRequested extends Error {
   readonly operationId: string;
   constructor(operationId: string) {
@@ -222,6 +223,7 @@ const STALE_LEADER_REPORT =
 const OLDER_TARGET_REFUSAL =
   "The requested build is older than the build running on this host. Jones Code does not downgrade.";
 /** A follower's laptop moved on; the unaccepted preparation of its earlier build is dropped. */
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 class PreparationSuperseded extends Error {
   constructor() {
     super("The laptop source reported to this host changed during preparation.");

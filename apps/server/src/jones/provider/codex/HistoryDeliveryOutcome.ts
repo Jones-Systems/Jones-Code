@@ -516,6 +516,7 @@ export const makeHistoryDeliveryOutcome = <T, E>(
     unsent,
     protect: <A, E2>(effect: Effect.Effect<A, E2>) =>
       effect.pipe(
+        // oxlint-disable-next-line effecttsgo/on-exit-failure-to-on-error -- legacy Jones finalizer inspects the whole exit
         Effect.onExit((exit) =>
           Exit.isFailure(exit)
             ? unsent.pipe(

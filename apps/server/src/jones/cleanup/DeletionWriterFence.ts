@@ -53,6 +53,15 @@ interface Mutation {
   readonly entity?: { readonly kind: keyof typeof entities; readonly id: string };
 }
 
+/** A statement for a writer batch prepared outside its transaction; run it only
+ * where `jones_deletion_worktree_admissions` exists. While any reservation is open it
+ * fails, rolling back the whole batch, and the caller rewrites through `assertEvent`,
+ * which decides whether the reservation applies. */
+export const reservationGuard = (sql: SqlClient.SqlClient) =>
+  // SQLite has no RAISE outside triggers: json() rejects this text for each open row.
+  sql`SELECT json('deletion reservation open: ' || COALESCE(effect_id, ''))
+    FROM jones_deletion_worktree_admissions WHERE state!='completed' LIMIT 1`;
+
 /** SQL only. Every hook executes this against its owning writer transaction.
  * It refuses changes to a reserved snapshot; it grants no deletion authority. */
 export const make = Effect.gen(function* () {
@@ -243,5 +252,18 @@ export const make = Effect.gen(function* () {
             : [event.payload.workspaceRoot],
     });
   });
-  return { assertMutation, assertEvent, assertProject, excludeReservedThreads };
+  const hasOpenReservation = Effect.fn("DeletionWriterFence.hasOpenReservation")(function* () {
+    if (!(yield* hasTable("jones_deletion_worktree_admissions"))) return false;
+    const rows =
+      yield* sql`SELECT 1 FROM jones_deletion_worktree_admissions WHERE state!='completed' LIMIT 1`;
+    return rows.length > 0;
+  }, Effect.mapError(fenceError));
+
+  return {
+    assertMutation,
+    assertEvent,
+    assertProject,
+    excludeReservedThreads,
+    hasOpenReservation,
+  };
 });

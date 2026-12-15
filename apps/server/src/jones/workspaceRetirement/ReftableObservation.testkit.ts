@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Valid native Git fixtures and reader failure seams only; every allocation has exact finally cleanup.
+// oxlint-disable effecttsgo/node-builtin-import -- Valid native Git fixtures and reader failure seams only; every allocation has exact finally cleanup.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -128,7 +128,7 @@ export const reftableReaderCases: Record<string, () => Promise<void>> = {
       await command(repo, ["pack-refs", "--all"]);
       const observedStart = performance.now();
       const result = await complete(directory);
-      // @effect-diagnostics-next-line globalConsole:off -- Shared native/Vitest fixture reports only bounded aggregate cost as qualification evidence.
+      // oxlint-disable-next-line effecttsgo/global-console -- Shared native/Vitest fixture reports only bounded aggregate cost as qualification evidence.
       console.info(
         JSON.stringify({
           fixture: "native-small-blocks",

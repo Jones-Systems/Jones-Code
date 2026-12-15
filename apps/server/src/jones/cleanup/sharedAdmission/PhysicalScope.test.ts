@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Physical alias and inode-replacement fixtures deliberately mutate exact owned native directories.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Physical alias and inode-replacement fixtures deliberately mutate exact owned native directories.
 import * as NodeFS from "node:fs";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Native fixture setup/teardown shares synchronous host paths with its retained file/process handles and keeps the existing fixture context.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Native fixture setup/teardown shares synchronous host paths with its retained file/process handles and keeps the existing fixture context.
 import * as NodePath from "node:path";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";

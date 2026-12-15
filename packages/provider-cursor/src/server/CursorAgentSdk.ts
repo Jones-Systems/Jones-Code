@@ -777,7 +777,7 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
           },
         });
         return { storePlatform: resolvedStorePlatform, agent: openedAgent };
-      }).pipe(Effect.onExit((exit) => (Exit.isFailure(exit) ? disposeOwnedStore : Effect.void)));
+      }).pipe(Effect.onError(() => disposeOwnedStore));
       let shellListener: ((event: CursorBackgroundShellEvent) => void) | undefined;
 
       const runOptions = {

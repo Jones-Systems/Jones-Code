@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - In-memory Electron lifecycle doubles; no host windows or files are created.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import type { BrowserWindow, IpcMainInvokeEvent } from "electron";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { ThreadMonitorHost } from "./host.ts";

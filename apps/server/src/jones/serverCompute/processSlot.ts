@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off -- Captured child callbacks and independent deadline/control transport require Node primitives.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers, effecttsgo/global-date -- Captured child callbacks and independent deadline/control transport require Node primitives.
 import { SearchProbeBinding, type SearchProbePort } from "./searchProbeBinding.ts";
 import type {
   DiagnosticEvent,
@@ -558,6 +558,7 @@ export class ProcessSlot implements ComputeChild {
           ? {}
           : { parentContinuationMs: performance.now() - pending.receivedMs }),
       });
+      // oxlint-disable-next-line eslint/no-unsafe-finally -- legacy Jones cleanup deliberately overrides the pending completion
       if (succeeded && probeEndFailure !== undefined) throw probeEndFailure;
     }
   }

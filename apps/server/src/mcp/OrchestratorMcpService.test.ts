@@ -311,7 +311,9 @@ describe("OrchestratorMcpService", () => {
           available = false;
           const retained = yield* service.taskStatus(scope, taskId);
           assert.deepEqual(retained.remoteObservation, pending.remoteObservation);
-          assert.equal(retained.latestTerminalSummary, latestTerminalSummary);
+          // The original run's answer is the summary, so it is not repeated.
+          assert.isNull(retained.latestTerminalSummary);
+          assert.equal(retained.summary, latestTerminalSummary);
           assert.equal(acknowledgements, 1);
           available = true;
           current = {
@@ -1857,9 +1859,14 @@ describe("OrchestratorMcpService provider resolution", () => {
           hasReceipt: () => Effect.succeed(false),
           assertProviderInstanceEnabled: () => Effect.void,
           isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+          getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
           getThreadRecords: (threadId) =>
             Effect.succeed(
               threadId === parentThreadId ? parentProjection([task]) : childProjection,
+            ),
+          getProjectThreadRecords: (input) =>
+            Effect.succeed(
+              input.threadId === parentThreadId ? parentProjection([task]) : childProjection,
             ),
           getThreadEventSequence: () => Effect.succeed(0),
           delegatedTaskResultPending: () => Effect.succeed(false),
@@ -1914,8 +1921,40 @@ describe("OrchestratorMcpService provider resolution", () => {
           completionWake: "always",
         });
 
-        yield* service.waitForThread(scope, { threadId: parentThreadId, ...budget });
-        assert.deepEqual(yield* Ref.get(threadWaitBudgets), [scenario.budgetMs]);
+        if (scenario.timeoutMs === undefined) {
+          yield* service.waitForThread(scope, { threadId: parentThreadId });
+          assert.deepEqual(yield* Ref.get(threadWaitBudgets), [scenario.budgetMs]);
+        } else {
+          const overCap = yield* service
+            .waitForThread(scope, { threadId: parentThreadId, timeoutMs: scenario.timeoutMs })
+            .pipe(Effect.flip);
+          assert.equal(overCap.code, "invalid_request");
+          assert.include(overCap.message, "45000");
+          const nonPositive = yield* service
+            .waitForThread(scope, { threadId: parentThreadId, timeoutMs: 0 })
+            .pipe(Effect.flip);
+          assert.equal(nonPositive.code, "invalid_request");
+          assert.include(nonPositive.message, "45000");
+          assert.deepEqual(yield* Ref.get(threadWaitBudgets), []);
+
+          yield* service.waitForThread(scope, {
+            threadId: parentThreadId,
+            timeoutMs: scenario.budgetMs,
+          });
+          // Older linked peers still send 50 s slices and stay compatible.
+          yield* service.waitForThread(
+            {
+              ...scope,
+              thread: undefined,
+              client: { sessionId: "peer", label: "peer", access: "auto", linked: true },
+            },
+            { threadId: parentThreadId, timeoutMs: 50_000 },
+          );
+          assert.deepEqual(yield* Ref.get(threadWaitBudgets), [
+            scenario.budgetMs,
+            scenario.budgetMs,
+          ]);
+        }
       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
     }),
   );
@@ -2383,7 +2422,12 @@ describe("OrchestratorMcpService provider resolution", () => {
           driver: ProviderDriverKind.make("opencode"),
         }),
         models: [
-          ...opencodeSlugs.map((slug) => model(slug, { isLegacy: slug === "oc/m03" })),
+          ...opencodeSlugs.map((slug) =>
+            model(slug, {
+              isLegacy: slug === "oc/m03",
+              ...(slug === "oc/m10" ? { aliases: ["oc/m10-previous"] } : {}),
+            }),
+          ),
           model("oc-custom", { isCustom: true }),
         ],
       },
@@ -2409,7 +2453,7 @@ describe("OrchestratorMcpService provider resolution", () => {
                 ServerSettings.layerTest({
                   favorites: [
                     { provider: codexInstanceId, model: "gpt-4" },
-                    { provider: opencodeInstanceId, model: "oc/m10" },
+                    { provider: opencodeInstanceId, model: "oc/m10-previous" },
                   ],
                   providerModelPreferences: {
                     [opencodeInstanceId]: { hiddenModels: ["oc/m02"], modelOrder: ["oc/m12"] },
@@ -2495,6 +2539,24 @@ describe("OrchestratorMcpService provider resolution", () => {
           models: ["gpt-5"],
           omitted: 0,
         });
+      }),
+    );
+
+    it.effect("search matches accents written precomposed or with combining marks", () =>
+      Effect.gen(function* () {
+        // The name is decomposed (NFD); searches arrive in either form, or as an unaccented prefix.
+        const [codex, opencode] = catalog;
+        const providers = [
+          { ...codex!, models: [...codex!.models, model("gpt-7", { name: "Cafe\u0301" })] },
+          opencode!,
+        ];
+        for (const search of ["cafe", "caf\u00e9", "CAFE\u0301"]) {
+          assert.deepEqual(listing(yield* capabilitiesWith(search, providers))[0], {
+            id: codexInstanceId,
+            models: ["gpt-7"],
+            omitted: 0,
+          });
+        }
       }),
     );
 
@@ -2608,6 +2670,62 @@ describe("OrchestratorMcpService provider resolution", () => {
           );
         }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
       }),
+  );
+
+  it.effect("re-probes a signed-out provider before reporting it unable to run a child task", () =>
+    Effect.gen(function* () {
+      const piInstanceId = ProviderInstanceId.make("pi");
+      const pi = providerSnapshot({
+        instanceId: piInstanceId,
+        driver: ProviderDriverKind.make("pi"),
+        model: "pi-model",
+      });
+      const codex = providerSnapshot({
+        instanceId: codexInstanceId,
+        driver: ProviderDriverKind.make("codex"),
+        model: "gpt-5.4",
+      });
+      let providers: ReadonlyArray<ServerProvider> = [
+        codex,
+        { ...pi, status: "warning", auth: { status: "unauthenticated" } },
+      ];
+      const refreshedInstances: Array<ProviderInstanceId> = [];
+      const dependencies = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadRecords: () => Effect.succeed(parentProjection([])),
+        }),
+        ServerSettings.layerTest({
+          providerInstances: {
+            [piInstanceId]: { driver: ProviderDriverKind.make("pi"), enabled: true },
+          },
+        }),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.sync(() => providers),
+          refreshInstance: (instanceId) =>
+            Effect.sync(() => {
+              refreshedInstances.push(instanceId);
+              providers = [codex, pi];
+              return providers;
+            }),
+        }),
+        adapterRegistryLayer([codexInstanceId, piInstanceId]),
+        Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const capabilities = yield* service.capabilities(scope);
+        const entry = capabilities.providers.find(
+          (provider) => provider.providerInstanceId === piInstanceId,
+        );
+        assert.equal(entry?.canRunChildTask, true);
+        assert.deepEqual(refreshedInstances, [piInstanceId]);
+      }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+    }),
   );
 
   it.effect("delegates to a model only the parent project's folder config advertises", () =>
@@ -2776,7 +2894,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({
             isNonGitProject: () => Effect.succeed(true),
             // The service returns `undefined` when no repository choice applies, not void.
-            // @effect-diagnostics-next-line effectSucceedWithVoid:off
+            // oxlint-disable-next-line effecttsgo/effect-succeed-with-undefined -- this optional result requires undefined, not the wider void type.
             childWorktreeRepositories: () => Effect.succeed(undefined),
           }),
         ),
@@ -4908,6 +5026,26 @@ describe("OrchestratorMcpService provider resolution", () => {
           listed.tasks.map((summary) => [summary.webhookUrl, summary.webhookSignature]),
           [[undefined, "none"]],
         );
+      }),
+    );
+
+    it.effect("lists tasks without their prompts unless one task is named", () =>
+      Effect.gen(function* () {
+        const upserted = yield* Ref.make(0);
+        const named = task({});
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+          Effect.provide(service([named], null, upserted)),
+        );
+        const listed = yield* mcp.listScheduledTasks(supervisedClient, { projectId });
+        assert.deepEqual(
+          listed.tasks.map((summary) => [summary.scheduledTaskId, summary.prompt]),
+          [[named.id, undefined]],
+        );
+        const one = yield* mcp.listScheduledTasks(supervisedClient, {
+          projectId,
+          scheduledTaskId: named.id,
+        });
+        assert.equal(one.tasks[0]?.prompt, named.prompt);
       }),
     );
 

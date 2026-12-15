@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- a deterministic command identity also serves synchronous receipt lookup.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- a deterministic command identity also serves synchronous receipt lookup.
 import * as NodeCrypto from "node:crypto";
 
 import {

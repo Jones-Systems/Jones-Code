@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- server code uses Node built-ins directly; deliberate host timer outside the Effect clock
 // Qualified staging of one downloaded artifact. It runs only inside the preparation worker,
 // so extraction, tree hashes and candidate validation never use the serving event loop.
 import { makePrivateDirectory } from "@t3tools/shared/jones/privateUpdateDirectory";

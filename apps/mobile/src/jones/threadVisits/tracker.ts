@@ -1,4 +1,3 @@
-// @effect-diagnostics globalDate:off - Atom subscriptions own view lifetime outside an Effect runtime.
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import {
   createThreadReadDwell,

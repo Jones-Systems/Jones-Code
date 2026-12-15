@@ -148,6 +148,20 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(layerSessionStore(), TestClock.layer()))),
   );
 
+  it.effect("refuses a session that expired during socket setup", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionStore.SessionStore;
+      const client = yield* sessions.issue(relaySessionInput);
+      const watch = yield* sessions.watchInvalidation(
+        client.sessionId,
+        relaySessionInput.proofKeyThumbprint,
+      );
+      expect(watch).not.toBeNull();
+      yield* TestClock.adjust(relaySessionInput.ttl);
+      expect(yield* watch!.admit).toBe(false);
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layerSessionStore(), TestClock.layer()))),
+  );
+
   it.effect(
     "keeps sockets on a matching renewal past original expiry and closes the original chain on revocation",
     () =>
@@ -509,6 +523,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
           error.expiresAt.epochMilliseconds,
         );
       }
+
+      yield* sessions.revoke(issued.sessionId);
+      expect((yield* Effect.flip(sessions.verify(issued.token)))._tag).toBe(
+        "SessionTokenRevokedError",
+      );
+      expect((yield* Effect.flip(sessions.verifyWebSocketToken(websocket.token)))._tag).toBe(
+        "WebSocketSessionRevokedError",
+      );
     }).pipe(Effect.provide(Layer.merge(layerSessionStore(), TestClock.layer()))),
   );
 

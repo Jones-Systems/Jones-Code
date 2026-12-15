@@ -12,6 +12,11 @@ function trackedFiles() {
 export function typecheckTask(command: string) {
   return {
     command,
-    cache: { input: trackedFiles(), output: trackedFiles() },
+    cache: {
+      // The hosted Mac marker affects compiler admission, leaving typecheck results unchanged.
+      untrackedEnv: ["GITHUB_ACTIONS"],
+      input: trackedFiles(),
+      output: trackedFiles(),
+    },
   };
 }

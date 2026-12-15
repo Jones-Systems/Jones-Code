@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 import * as NodeStream from "node:stream";
 
 import { describe, expect, it } from "@effect/vitest";

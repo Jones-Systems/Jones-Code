@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers, effecttsgo/global-date -- server code uses Node built-ins directly; deliberate host timer outside the Effect clock; reads the host wall clock deliberately
 // Parent side of off-process update preparation. The serving process only spawns, watches and
 // reads bounded results; every hash, extraction and validation runs in the worker's group.
 import { makePrivateDirectory } from "@t3tools/shared/jones/privateUpdateDirectory";
@@ -94,6 +94,7 @@ export type PreparationStopReason =
   | "spawn-failed";
 
 /** Why a worker did not produce a usable result; its message is safe to publish. */
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class PreparationWorkerError extends Error {
   readonly reason:
     | PreparationStopReason

@@ -72,6 +72,7 @@ describe("mobile connection catalog storage", () => {
       });
       const relay = new RelayConnectionTarget({ environmentId: first, label: "First" });
       const other = new RelayConnectionTarget({ environmentId: second, label: "Second" });
+      // oxlint-disable-next-line effecttsgo/schema-sync-in-effect -- Encodes a synthetic stored document; these fixture values cannot fail to encode.
       const encode = Schema.encodeSync(Schema.fromJsonString(ConnectionCatalogDocument));
       const memory = makeStorage({
         [CONNECTION_CATALOG_KEY]: encode({

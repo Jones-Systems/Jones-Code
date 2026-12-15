@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- server code uses Node built-ins directly; reads the host wall clock deliberately
 // Synthetic homes, Actions artifacts and stand-in tools for the preparation tests and the packaged
 // worker smoke. Nothing here reads real state, credentials or the network.
 import * as NodeCrypto from "node:crypto";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Deterministic task-owned command digests; no native bridge, fetch or private storage is accessed.
+// oxlint-disable effecttsgo/node-builtin-import -- Deterministic task-owned command digests; no native bridge, fetch or private storage is accessed.
 import * as NodeCrypto from "node:crypto";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { EnvironmentId } from "@t3tools/contracts";

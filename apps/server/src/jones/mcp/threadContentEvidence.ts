@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Deterministic synchronous UTF-16LE hashing keeps this bounded helper pure, without a runtime service.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Deterministic synchronous UTF-16LE hashing keeps this bounded helper pure, without a runtime service.
 import * as NodeCrypto from "node:crypto";
 import {
   type EnvironmentId,
@@ -153,7 +153,8 @@ export function prepareThreadContentEvidence(input: {
       ...item,
       text: text === null ? null : text.slice(offset, offset + maxChars),
       textTruncated,
-      nextTextOffset: textTruncated ? offset + maxChars : null,
+      // Like the ordinary read, a complete window omits the continuation offset.
+      ...(textTruncated ? { nextTextOffset: offset + maxChars } : {}),
       ...(contentEvidence === undefined ? {} : { contentEvidence }),
     });
   }

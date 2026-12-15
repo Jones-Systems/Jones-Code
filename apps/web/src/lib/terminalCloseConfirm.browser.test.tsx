@@ -16,7 +16,7 @@ describe("terminal close confirmation", () => {
         <button
           type="button"
           onClick={() => {
-            confirmation = confirmTerminalClose(["Terminal 1"]);
+            confirmation = confirmTerminalClose(["Terminal 1"], window);
           }}
         >
           Close terminal

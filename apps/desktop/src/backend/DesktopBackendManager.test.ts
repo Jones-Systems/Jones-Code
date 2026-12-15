@@ -1,4 +1,5 @@
 import {
+  SERVER_EXIT_CODE_INCOMPATIBLE_DATABASE,
   SERVER_EXIT_CODE_MANAGED_POLICY,
   SERVER_EXIT_CODE_STATE_DIR_OWNED,
   DesktopBackendBootstrap,
@@ -11,9 +12,9 @@ import {
   DATABASE_MIGRATIONS_STARTED_MESSAGE,
 } from "@t3tools/shared/databaseMigrationLog";
 import { SERVER_CHILD_SHUTDOWN_GRACE_MS } from "@t3tools/shared/jones/shutdownBudget";
-import { assert, describe, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import * as Net from "@t3tools/shared/Net";
+import * as NetService from "@t3tools/shared/Net";
+import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -32,9 +33,9 @@ import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Creating layer owns the compiled custody fixture and its scratch tree.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Creating layer owns the compiled custody fixture and its scratch tree.
 import * as NodeFSP from "node:fs/promises";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Fixture source and output paths are fixed beneath its owned root.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Fixture source and output paths are fixed beneath its owned root.
 import * as NodePath from "node:path";
 // The fixture uses the selected supported test interpreter.
 import * as NodeProcess from "node:process";
@@ -51,6 +52,7 @@ import {
   AppNapBlocker,
   type PowerSaveBlockerPort,
 } from "../jones/backendAppNap/backendAppNapGuard.ts";
+import { resolveTailscaleAdvertisedEndpoints } from "./tailscaleEndpointProvider.ts";
 import * as DesktopObservability from "../app/DesktopObservability.ts";
 import * as DesktopTelemetryPublisher from "../telemetry/DesktopTelemetryPublisher.ts";
 import * as DesktopBrowserHost from "../preview/DesktopBrowserHost.ts";
@@ -201,6 +203,7 @@ function makeTestInstance(input: MakeInstanceInput) {
     }),
     input.spawnerLayer,
     input.httpClientLayer ?? layerHealthyHttpClient,
+    Layer.mock(NetService.NetService, {}),
     Layer.succeed(DesktopObservability.DesktopBackendOutputLogFactory, {
       forInstance: () => Effect.succeed(stubLog),
     } satisfies DesktopObservability.DesktopBackendOutputLogFactory["Service"]),
@@ -326,6 +329,7 @@ try {
   FileSystem.layerNoop({exists:()=>Effect.succeed(true)}),
   FixtureLayer.succeed(ChildProcessSpawner.ChildProcessSpawner,ChildProcessSpawner.make(()=>Effect.sync(()=>{warmSpawns++;throw new Error('Unexpected warm spawn');}))),
   FixtureLayer.succeed(HttpClient.HttpClient,HttpClient.make(()=>Effect.never)),
+  FixtureLayer.succeed(NetService.NetService,{}),
   FixtureLayer.succeed(DesktopObservability.DesktopBackendOutputLogFactory,{forInstance:()=>Effect.succeed(log)}),
   FixtureLayer.succeed(DesktopTelemetryPublisher.DesktopTelemetryPublisher,{latest:Effect.succeedNone,changes:Stream.empty,encoded:Stream.empty,handleControlForSource:()=>Effect.void,removeControlSource:()=>Effect.void,publishUpdateReport:()=>Effect.void,updateRequests:Stream.empty,updateCommits:Stream.empty,updateCancellations:Stream.empty}),
   DesktopBrowserHost.layer,DesktopWslEnvironment.layerTest({}));
@@ -700,13 +704,141 @@ describe("DesktopBackendManager", () => {
         ...baseConfig,
         desktopTelemetryStream: Stream.empty,
         onExitObserved: () => Deferred.succeed(exitObserved, void 0).pipe(Effect.asVoid),
-      }).pipe(Effect.provide(Layer.merge(layerSpawner, layerHealthyHttpClient)), Effect.forkChild);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            layerSpawner,
+            layerHealthyHttpClient,
+            Layer.mock(NetService.NetService, {}),
+          ),
+        ),
+        Effect.forkChild,
+      );
 
       yield* Deferred.await(exitObserved);
       assert.isUndefined(runFiber.pollUnsafe());
 
       yield* Deferred.succeed(finishOutputDrain, void 0);
       assert.equal((yield* Fiber.join(runFiber)).code.pipe(Option.getOrUndefined), 1);
+    }),
+  );
+
+  it.effect("publishes the WSL backend on Windows Tailscale once loopback forwarding is up", () =>
+    Effect.gen(function* () {
+      const backendExit = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
+      const published = yield* Deferred.make<void>();
+      const loopbackProbed = yield* Ref.make(false);
+      const firstLoopbackProbe = yield* Deferred.make<void>();
+      const forwarding = yield* Ref.make(false);
+      const activeTarget = yield* Ref.make<string | null>(null);
+      const serveStatus = Ref.get(activeTarget).pipe(
+        Effect.map((proxy) =>
+          proxy === null
+            ? "{}"
+            : JSON.stringify({
+                TCP: { "8443": { HTTPS: true } },
+                Web: { "windows.example.ts.net:8443": { Handlers: { "/": { Proxy: proxy } } } },
+              }),
+        ),
+      );
+      const spawner = ChildProcessSpawner.make((command) =>
+        Effect.gen(function* () {
+          assert.isTrue(ChildProcess.isStandardCommand(command));
+          if (!ChildProcess.isStandardCommand(command)) return yield* Effect.die(command);
+          if (command.command === "wsl.exe") {
+            return makeProcess({ exitCode: Deferred.await(backendExit) });
+          }
+          assert.equal(command.command, "tailscale.exe");
+          const args = command.args;
+          let stdout = "";
+          if (args[0] === "status") {
+            stdout =
+              '{"BackendState":"Running","Self":{"DNSName":"windows.example.ts.net.","TailscaleIPs":[],"CapMap":{"https":null}}}';
+          } else if (args[1] === "status") {
+            stdout = yield* serveStatus;
+          } else if (args[args.length - 1] === "off") {
+            assert.deepEqual(args, ["serve", "--https=8443", "--set-path=/", "off"]);
+            yield* Ref.set(activeTarget, null);
+          } else {
+            assert.isTrue(yield* Ref.get(loopbackProbed));
+            assert.deepEqual(args, ["serve", "--bg", "--https=8443", "http://127.0.0.1:3773"]);
+            yield* Ref.set(activeTarget, "http://127.0.0.1:3773");
+            yield* Deferred.succeed(published, undefined);
+          }
+          return makeProcess({ stdout: Stream.encodeText(Stream.make(stdout)) });
+        }),
+      );
+      const httpClientLayer = layerHttpClient((request) =>
+        Effect.gen(function* () {
+          const url = new URL(request.url);
+          if (url.pathname === "/launch-proof") {
+            if (url.hostname === "127.0.0.1") {
+              yield* Deferred.succeed(firstLoopbackProbe, undefined);
+              if (!(yield* Ref.get(forwarding))) {
+                return HttpClientResponse.fromWeb(request, new Response("wrong launch"));
+              }
+              yield* Ref.set(loopbackProbed, true);
+            }
+            return HttpClientResponse.fromWeb(request, new Response("current launch"));
+          }
+          if (url.protocol === "https:") {
+            assert.equal(url.origin, "https://windows.example.ts.net:8443");
+            if ((yield* Ref.get(activeTarget)) !== "http://127.0.0.1:3773") {
+              return responseForRequest(request, 502);
+            }
+          }
+          return HttpClientResponse.fromWeb(
+            request,
+            Response.json({
+              environmentId: "wsl-backend",
+              label: "WSL backend",
+              platform: { os: "linux", arch: "x64" },
+              serverVersion: "0.1.9",
+              capabilities: { repositoryIdentity: true },
+            }),
+          );
+        }),
+      );
+      const services = Layer.mergeAll(
+        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Layer.succeed(HostProcess.Platform, "win32"),
+        Layer.mock(NetService.NetService, {
+          hasListenerOnHost: (port) => Effect.succeed(port === 3773),
+        }),
+        httpClientLayer,
+      );
+      yield* Effect.gen(function* () {
+        const backend = yield* DesktopBackendManager.runBackendProcess({
+          ...pollingConfig,
+          executablePath: "wsl.exe",
+          httpBaseUrl: new URL("http://172.27.0.99:3773"),
+          readinessProbe: Effect.succeed({
+            path: "/launch-proof",
+            accept: (body) => Effect.succeed(body === "current launch"),
+          }),
+          hostTailscaleServe: { tailscaleServeEnabled: true, tailscaleServePort: 8443 },
+          desktopTelemetryStream: Stream.empty,
+        }).pipe(Effect.scoped, Effect.forkChild);
+        yield* Deferred.await(firstLoopbackProbe);
+        yield* TestClock.adjust(Duration.seconds(11));
+        assert.isFalse(yield* Deferred.isDone(published));
+        yield* Ref.set(forwarding, true);
+        yield* TestClock.adjust(Duration.seconds(1));
+        yield* Deferred.await(published);
+        const endpoints = yield* resolveTailscaleAdvertisedEndpoints({
+          networkInterfaces: {},
+          port: 3773,
+          serveEnabled: true,
+          servePort: 8443,
+        });
+        assert.deepEqual(
+          endpoints.map(({ httpBaseUrl, status }) => [httpBaseUrl, status]),
+          [["https://windows.example.ts.net:8443/", "available"]],
+        );
+        yield* Deferred.succeed(backendExit, ChildProcessSpawner.ExitCode(0));
+        yield* Fiber.join(backend);
+        assert.isNull(yield* Ref.get(activeTarget));
+      }).pipe(Effect.provide(services));
     }),
   );
 
@@ -945,13 +1077,18 @@ describe("DesktopBackendManager", () => {
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
-  // A policy refusal is reported on the first exit, since retrying cannot fix it.
   it.effect.each([
-    { code: 1, exits: 3, managedPolicy: false },
-    { code: SERVER_EXIT_CODE_MANAGED_POLICY, exits: 1, managedPolicy: true },
+    { code: 1, exits: 3, kind: "generic", retry: true },
+    { code: SERVER_EXIT_CODE_MANAGED_POLICY, exits: 1, kind: "managed-policy", retry: true },
+    {
+      code: SERVER_EXIT_CODE_INCOMPATIBLE_DATABASE,
+      exits: 1,
+      kind: "incompatible-database",
+      retry: false,
+    },
   ])(
     "reports exit $code with the server output after $exits exits",
-    ({ code, exits, managedPolicy }) =>
+    ({ code, exits, kind, retry }) =>
       Effect.gen(function* () {
         const message = `${DATABASE_MIGRATION_PROGRESS_MESSAGE} (1 of 3)\n  progress: 1 of 3\nError: Cannot find module 'zod/v4' in /Users/René`;
         const progress: Array<{ current: number; total: number } | null> = [];
@@ -1000,8 +1137,12 @@ describe("DesktopBackendManager", () => {
         yield* TestClock.adjust(Duration.minutes(1));
         const { exitCount: exitsWhenReported, failure } = yield* Queue.take(reports);
         assert.equal(exitsWhenReported, exits);
-        assert.equal(failure.reason, `The server could not start (code=${code}).`);
-        assert.equal(failure.managedPolicy, managedPolicy);
+        if (retry) assert.equal(failure.reason, `The server could not start (code=${code}).`);
+        assert.equal(failure.kind, kind);
+        const snapshot = yield* instance.snapshot;
+        assert.equal(snapshot.desiredRunning, retry);
+        assert.equal(snapshot.restartScheduled, retry);
+        if (!retry) assert.equal(exitCount, 1);
         assert.isTrue(failure.output.endsWith(message));
         assert.isTrue(failure.output.isWellFormed());
         assert.isTrue(progress.some((value) => value?.current === 1 && value.total === 3));
@@ -1228,7 +1369,7 @@ describe("backend supervision", () => {
         });
         const configResolve = refreshBackendPort(configuredPort, exposure).pipe(
           Effect.provide(
-            Layer.mock(Net.NetService, {
+            Layer.mock(NetService.NetService, {
               canListenOnHost: (port) => Effect.sync(() => port !== 3773 || !portOccupied),
             }),
           ),

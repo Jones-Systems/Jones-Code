@@ -71,6 +71,8 @@ export function makeReviewService(
   signals?: ReviewChanges["Service"],
 ) {
   const recovery = makeRecoveryStore(sql, admissions, evidence);
+  // Linked environments are always on unless a managed policy turns them off.
+  const linksAllowed = settings.managedPolicy?.limits?.linkedEnvironments !== false;
   const nowIso = DateTime.now.pipe(Effect.map(DateTime.formatIso));
   const owner = (principal: EnvironmentSessionPrincipalShape) =>
     isRemoteAdmissionOwner(principal) ? Effect.void : Effect.fail(forbidden);
@@ -295,8 +297,8 @@ export function makeReviewService(
       ),
     );
   const locked = <A, E>(effect: Effect.Effect<A, E>) =>
-    settings.withSettingsSnapshot((s): Effect.Effect<A, E | DTO.RemoteAdmissionReviewConflict> =>
-      s.linkedEnvironmentsEnabled
+    settings.withSettingsSnapshot((): Effect.Effect<A, E | DTO.RemoteAdmissionReviewConflict> =>
+      linksAllowed
         ? effect
         : Effect.fail({
             code: "conflict",
@@ -320,7 +322,10 @@ export function makeReviewService(
           liveDestinations: readers.liveDestinations,
           validLeaseIds: linkedEnabled ? readers.validLeaseIds : () => Effect.succeed([]),
           projectItem: (id: string) =>
-            item(id).pipe(Effect.mapError(() => new ReviewHistoryUnavailable({}))),
+            item(id).pipe(
+              Effect.tapError(Effect.logDebug),
+              Effect.mapError(() => new ReviewHistoryUnavailable({})),
+            ),
         };
         const projected = yield* admissions.review.page({
           ...shared,
@@ -397,11 +402,14 @@ export function makeReviewService(
     if (input.after) {
       const cursor = yield* decodeChangesCursorJson(
         NodeBuffer.Buffer.from(input.after, "base64url").toString("utf8"),
-      ).pipe(Effect.mapError(() => new ReviewHistoryUnavailable({})));
+      ).pipe(
+        Effect.tapError(Effect.logDebug),
+        Effect.mapError(() => new ReviewHistoryUnavailable({})),
+      );
       if (cursor.scope !== p.sessionId) return yield* new ReviewHistoryUnavailable({});
       after = cursor.revision;
     } else after = (yield* admissions.review.revision()).revision;
-    const read = settings.withSettingsSnapshot((currentSettings) =>
+    const read = settings.withSettingsSnapshot(() =>
       sql.withTransaction(
         Effect.gen(function* () {
           if (signals) {
@@ -417,11 +425,7 @@ export function makeReviewService(
               } satisfies DTO.RemoteAdmissionReviewUnauthorized);
           }
           const delta = yield* admissions.review.changes(after);
-          const snapshot = yield* page(
-            { view: "current", limit: 1 },
-            p,
-            currentSettings.linkedEnvironmentsEnabled,
-          );
+          const snapshot = yield* page({ view: "current", limit: 1 }, p, linksAllowed);
           return {
             after: encode(delta.next),
             snapshotRevision: String(delta.revision),
@@ -478,9 +482,7 @@ export function makeReviewService(
         principal: { canDecide: isRemoteAdmissionOwner(principal) },
       } satisfies DTO.RemoteAdmissionReviewCapabilities),
     page: (q: DTO.RemoteAdmissionReviewQuery, p: EnvironmentSessionPrincipalShape) =>
-      mapFailure(
-        settings.withSettingsSnapshot((current) => page(q, p, current.linkedEnvironmentsEnabled)),
-      ),
+      mapFailure(settings.withSettingsSnapshot(() => page(q, p, linksAllowed))),
     item: (id: string, p: EnvironmentSessionPrincipalShape) =>
       mapFailure(owner(p).pipe(Effect.andThen(sql.withTransaction(item(id)))), id),
     decide: (input: DTO.RemoteAdmissionReviewDecision, p: EnvironmentSessionPrincipalShape) =>
@@ -627,6 +629,8 @@ export function makeReviewService(
                         )
                       );
                     },
+                    Effect.tapError(Effect.logDebug),
+                    // oxlint-disable-next-line t3code/require-error-cause -- receiver access failures stay opaque; the tapError above logs the cause.
                     Effect.mapError(() => new ReceiverAccessUnavailable({})),
                   ),
                 });

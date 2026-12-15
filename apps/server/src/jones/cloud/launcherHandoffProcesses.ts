@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 // Manager membership is inspected only at a fenced handoff, never on ordinary startup.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";

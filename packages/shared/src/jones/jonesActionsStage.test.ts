@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Isolated real-filesystem completion publication and recovery fixtures.
+// oxlint-disable effecttsgo/node-builtin-import -- Isolated real-filesystem completion publication and recovery fixtures.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 // Notification-delivery cases dropped when the upstream test file replaced Jones's, plus the
 // worker-level case the executor cases cannot reach: an unknown notification delivery settles as
 // a failed outbox row and is never requeued for replay.
@@ -87,6 +88,7 @@ function layerExecutorFor(input: {
       ProviderSessionManager.ProviderSessionManagerV2,
       ProviderSessionManager.ProviderSessionManagerV2.of({
         shutdown: Effect.void,
+        holdForTurnStart: (_input, effect) => effect,
         open: () => Effect.die("unused open"),
         get: () => Effect.succeedNone,
         isLive: () => Effect.succeed(false),

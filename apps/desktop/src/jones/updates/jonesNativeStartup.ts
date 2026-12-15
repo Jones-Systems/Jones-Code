@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Runs synchronously in boot before profile configuration.
+// oxlint-disable effecttsgo/node-builtin-import -- Runs synchronously in boot before profile configuration.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";

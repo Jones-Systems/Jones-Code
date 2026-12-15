@@ -1,4 +1,5 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- The integration test runs only the immutable synthetic collector fixture.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The integration test runs only the immutable synthetic collector fixture.
 import * as NodeChildProcess from "node:child_process";
 // The fixture path is resolved without touching application state.
 import * as NodeURL from "node:url";
@@ -249,6 +250,7 @@ it.effect("keeps other collector sources and cannot promote unsupported Workstre
                 values: { total: 99, active: 99 },
               },
             },
+            // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
           }).pipe(Effect.mapError(() => new CollectorFailure("collector_failed"))),
       },
     );

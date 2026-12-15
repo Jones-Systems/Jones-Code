@@ -42,6 +42,7 @@ it.effect(
 );
 
 it.effect("another thread or outside client cannot supply an own-agent identity", () =>
+  // oxlint-disable-next-line eslint/require-yield -- legacy Jones generator keeps the Effect.gen shape
   Effect.gen(function* () {
     const { scope } = fixture();
     assert.isUndefined(Caller.capture(scope, ThreadId.make("different-thread")));

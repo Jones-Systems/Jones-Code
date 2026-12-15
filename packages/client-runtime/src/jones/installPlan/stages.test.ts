@@ -1,4 +1,3 @@
-// @effect-diagnostics globalDate:off - Fixed timestamps exercise lease expiry and step durations.
 import { expect, it } from "vite-plus/test";
 import { EnvironmentId } from "@t3tools/contracts";
 import type {

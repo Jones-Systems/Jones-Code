@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Disposable repositories exercise project root recovery through real Git processes.
+// oxlint-disable effecttsgo/node-builtin-import -- Disposable repositories exercise project root recovery through real Git processes.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";

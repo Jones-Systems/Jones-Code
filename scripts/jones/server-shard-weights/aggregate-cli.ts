@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The one-shot CI aggregate step reads downloaded captures and writes step outputs before any Effect runtime exists.
+// oxlint-disable effecttsgo/node-builtin-import -- The one-shot CI aggregate step reads downloaded captures and writes step outputs before any Effect runtime exists.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- server code uses Node built-ins directly; reads the host wall clock deliberately
 // Promise adapter owned by JonesUpdates, sharing its existing updater and native operation engine.
 import * as NodeCrypto from "node:crypto";
 import type {

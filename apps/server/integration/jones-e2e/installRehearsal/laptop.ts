@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off -- A synthetic Laptop home; no desktop profile or live state is read.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- A synthetic Laptop home; no desktop profile or live state is read.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";

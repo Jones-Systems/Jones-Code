@@ -1,3 +1,5 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases written with service mocks before this rule;
+   migrate them to Story or real in-memory layers before adding cases. */
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
@@ -235,33 +237,6 @@ it.effect("only a full-access link's own session reaches the box's pairing route
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("pairs no client while Linked environments is off on either side", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const b = yield* serveBox();
-      const a = yield* makeLaptop;
-      yield* linkTo(a.links, b, "full-access");
-      const phone = yield* a.client(AuthStandardClientScopes);
-      const linkToken = yield* linkTokenOf(a);
-
-      yield* b.settings.updateSettings({ linkedEnvironmentsEnabled: false });
-      expect(yield* askBox(b, linkToken)).toBe(403);
-      expect(yield* a.pairing.request({ environmentId: box.environmentId }, phone)).toMatchObject({
-        type: "unsupported",
-        reason: "refused",
-      });
-      yield* b.settings.updateSettings({ linkedEnvironmentsEnabled: true });
-
-      yield* a.settings.updateSettings({ linkedEnvironmentsEnabled: false });
-      const off = yield* a.pairing
-        .request({ environmentId: box.environmentId }, phone)
-        .pipe(Effect.flip);
-      expect(off.reason).toBe("disabled");
-      expect(yield* b.auth.listPairingLinks()).toEqual([]);
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
 it.effect("a linked environment from before link pairing is never asked for one", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -323,6 +298,7 @@ it.effect.each(["during resolution", "before dispatch"] as const)(
       const generation = yield* Ref.make("original-link");
       const replaceLink = Ref.set(generation, "replacement-link");
       const peerLinks = Layer.mock(PeerLinks.PeerLinks)({
+        disabled: undefined,
         enabled: Effect.succeed(true),
         currentGeneration: () => Ref.get(generation).pipe(Effect.asSome),
         get: () => Effect.succeedSome(link),

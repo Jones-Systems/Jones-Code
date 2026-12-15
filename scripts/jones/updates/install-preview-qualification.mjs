@@ -1,3 +1,4 @@
+// oxlint-disable eslint/no-unsafe-finally -- Cleanup that cannot be proved complete deliberately fails the run from `finally`, even after an earlier result.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
@@ -914,7 +915,13 @@ export async function indexedDbBrowserProof(phase, syntheticOrigin) {
         await state.removeTemporary();
       } catch (cleanupError) {
         if (failure)
-          throw new AggregateError([failure, cleanupError], "IndexedDB control and cleanup failed");
+          throw new AggregateError(
+            [failure, cleanupError],
+            "IndexedDB control and cleanup failed",
+            {
+              cause: cleanupError,
+            },
+          );
         throw cleanupError;
       }
     }
@@ -1943,6 +1950,7 @@ export async function waitProviderReady(rpc, instanceId) {
         throw new AggregateError(
           [failure, cleanupError],
           "Native provider readiness and subscription cleanup failed",
+          { cause: cleanupError },
         );
       throw cleanupError;
     }
@@ -2017,6 +2025,7 @@ export async function waitInactive(rpc, threadId, { signal, failedRunId } = {}) 
         throw new AggregateError(
           [failure, cleanupError],
           "Native inactivity observation and subscription cleanup failed",
+          { cause: cleanupError },
         );
       throw cleanupError;
     }

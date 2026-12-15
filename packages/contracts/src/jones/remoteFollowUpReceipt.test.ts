@@ -3,6 +3,9 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { ThreadId, TrimmedNonEmptyString } from "../baseSchemas.ts";
 import {
+  LINKED_SEND_RECEIPT_VERSION,
+  LinkedSendPeerReceipt,
+  PeerSendReceiptResult,
   OrchestratorMcpCapabilitiesResult,
   OrchestratorMcpClientRequestId,
   OrchestratorMcpEnvironmentTarget,
@@ -85,6 +88,7 @@ const sent = {
   delivery: "queued",
 };
 const accepted = { ...receiptIdentity, outcome: "accepted", sent };
+const decodeCapabilities = Schema.decodeUnknownSync(OrchestratorMcpCapabilitiesResult);
 const decodeLookup = Schema.decodeUnknownSync(OrchestratorMcpThreadSendReceiptLookupInput);
 const decodeReceipt = Schema.decodeUnknownSync(OrchestratorMcpThreadSendReceiptLookupResult);
 const receiptJson = Schema.fromJsonString(
@@ -131,7 +135,6 @@ describe("remote follow-up SEND fence compatibility", () => {
 });
 
 describe("remote follow-up capability compatibility", () => {
-  const decodeCapabilities = Schema.decodeUnknownSync(OrchestratorMcpCapabilitiesResult);
   const capabilitiesJson = Schema.fromJsonString(
     Schema.toCodecJson(OrchestratorMcpCapabilitiesResult),
   );
@@ -234,4 +237,27 @@ describe("remote follow-up receipt identity and strict results", () => {
     expect(() => decodeReceipt(input)).toThrow();
     expect(() => Schema.decodeSync(receiptJson)(JSON.stringify(input))).toThrow();
   });
+});
+
+it("negotiates linked message proof independently and keeps v1 refusals out of v2", () => {
+  const features = {
+    ...oldCapabilities.features,
+    linkedSendReceiptVersion: LINKED_SEND_RECEIPT_VERSION,
+  };
+  expect(decodeCapabilities({ ...oldCapabilities, features }).features).toEqual(features);
+  expect(decodePreviousFeatures(features)).toEqual(oldCapabilities.features);
+  const request = { ...lookup, receiptVersion: LINKED_SEND_RECEIPT_VERSION };
+  expect(decodeLookup(request)).toEqual(request);
+  expect(() => decodeLookup({ ...request, receiptVersion: "future" })).toThrow();
+  expect(() => decodeLookup({ ...request, originNamespace: "forged" })).toThrow();
+  const refusal = { ...receiptIdentity, outcome: "rejected", sent: null };
+  const proof = { ...refusal, version: LINKED_SEND_RECEIPT_VERSION };
+  const decodeLinked = Schema.decodeUnknownSync(LinkedSendPeerReceipt);
+  expect(() => decodeReceipt(proof)).toThrow();
+  expect(() => decodeLinked(refusal)).toThrow();
+  expect(() => decodeLinked({ ...proof, message: "private" })).toThrow();
+  const wire = Schema.fromJsonString(Schema.toCodecJson(PeerSendReceiptResult));
+  for (const result of [refusal, proof, { ...accepted, version: LINKED_SEND_RECEIPT_VERSION }]) {
+    expect(Schema.decodeSync(wire)(JSON.stringify(result))).toEqual(result);
+  }
 });

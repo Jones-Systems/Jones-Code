@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - synchronous workflow-presence check during test discovery, outside any Effect runtime.
+// oxlint-disable effecttsgo/node-builtin-import -- synchronous workflow-presence check during test discovery, outside any Effect runtime.
 import * as NodeFS from "node:fs";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";

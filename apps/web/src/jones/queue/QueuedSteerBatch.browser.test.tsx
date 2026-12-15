@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { act, render as renderTest } from "../../../test/render";
 import { createRef } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -140,6 +141,7 @@ function setupTest() {
 async function render(props: Partial<React.ComponentProps<typeof QueuedRunsControl>> = {}) {
   return renderTest(
     <QueuedRunsControl
+      canOperateThread
       environmentId={"environment:test" as never}
       threadId={"thread:test" as never}
       optimisticMessages={[]}
@@ -208,7 +210,9 @@ describe("queue header batch action", () => {
       "Edit queued message",
       "Remove queued message",
       "Steer",
-      "Reorder queued message (drag, or press the arrow keys)",
+      "Drag to reorder queued message",
+      "Move up",
+      "Move down",
     ]) {
       expect(button(view, label)?.disabled).toBe(true);
     }
@@ -420,7 +424,7 @@ it("keeps queue controls grouped and contained at narrow widths", async () => {
     const container = screen.container;
     container.style.width = "640px";
     const row = container.querySelector("li")!;
-    const grip = button(row, "Reorder queued message (drag, or press the arrow keys)")!;
+    const grip = button(row, "Drag to reorder queued message")!;
     const edit = button(row, "Edit queued message")!;
     const remove = button(row, "Remove queued message")!;
     const center = (node: Element) => {

@@ -3,7 +3,9 @@ export * from "./jones/taskContinuation.ts";
 export * from "./jones/delegatedTaskNativeSession.ts";
 export * from "./jones/delegatedTaskLiveness.ts";
 export * from "./jones/taskRoster.ts";
+export * from "./jones/linkedSendReceipt.ts";
 export * from "./jones/slotPool.ts";
+export * from "./canonicalDigest.ts";
 export * from "./assistantCitations.ts";
 export * from "./composerContext.ts";
 export * from "./composerContextClipboard.ts";
@@ -153,12 +155,17 @@ export * from "./jones/storageCleanupReport.ts";
 export * from "./jones/accountRouting.ts";
 export * from "./jones/superwhisper.ts";
 export * from "./jones/jarvisStatus.ts";
+export * from "./jones/uiVariations.ts";
 export * from "./jones/dispatcher.ts";
 export * from "./jones/ingressProvenance.ts";
 export * from "./jones/destructiveGuardHold.ts";
 export * from "./jones/attentionInbox.ts";
 export * from "./jones/attentionInboxRpc.ts";
+export * from "./jones/threadChecklist.ts";
+export * from "./jones/threadChecklistRpc.ts";
 
 export * from "./jones/threadWait.ts";
 export * from "./jones/progressTripwire.ts";
 export * from "./jones/settlementJournal.ts";
+
+export * from "./readAloud.ts";

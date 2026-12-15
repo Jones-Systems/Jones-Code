@@ -33,6 +33,7 @@ import * as RemoteAdmissionProtocol from "../remoteAdmissionIntegration/protocol
 import type { LinkedMessageOrigin } from "./LinkedMessageOrigin.ts";
 import { isPeerTransportFailure } from "./PeerMcpTransport.ts";
 import { canonicalJson, sortKeys } from "../testing/PinnedFixtures.testkit.ts";
+import { layerCallingEnvironment } from "./CallingEnvironment.testkit.ts";
 
 /**
  * Pinned peer MCP wire exchanges: what one environment's `PeerMcpTransport` sends to a linked
@@ -327,10 +328,10 @@ export const serveReceiver = (toolNames: ReadonlyArray<string>) =>
         McpToolAccess.toLayer(toolkit, declarations as never),
       ),
     ).pipe(
-      Layer.provide(ServerSettings.layerTest({ linkedEnvironmentsEnabled: true })),
+      Layer.provide(ServerSettings.layerTest()),
       Layer.provide(
         Layer.mock(McpSessionRegistry.McpSessionRegistry)({
-          // @effect-diagnostics-next-line effectSucceedWithVoid:off - This optional result requires undefined, not the wider void type.
+          // oxlint-disable-next-line effecttsgo/effect-succeed-with-undefined -- this optional result requires undefined, not the wider void type.
           resolve: () => Effect.succeed(undefined),
         }),
       ),
@@ -481,6 +482,7 @@ export const clientLayer = (
   PeerMcpClient.layer.pipe(
     Layer.provide(linkLayer(origin, outcomes)),
     Layer.provide(Layer.succeed(HttpClient.HttpClient, http)),
+    Layer.provide(layerCallingEnvironment),
   );
 
 const encodeSuccess = (tool: string, value: unknown) =>

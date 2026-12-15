@@ -65,7 +65,7 @@ describe("organizing prompts", () => {
     const groups = groupPromptItems(sorted, "pending", "default", context);
     expect(groups.map((group) => [group.label, group.items.length])).toEqual([
       ["Needs you", 1],
-      ["Releasing", 2],
+      ["In review", 2],
       ["Paused", 1],
     ]);
   });

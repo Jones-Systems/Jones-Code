@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { act, fakeTimers, render as renderTest, type Screen } from "../../../test/render";
 
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -355,16 +356,17 @@ describe("recent voice prompt interactions", () => {
     metadata.workstreams.mockImplementation(() => held(threadRegistryWorkstreamsFixture));
     await act(() => vi.advanceTimersByTimeAsync(10_000));
     expect(metadata.recent).toHaveBeenCalledTimes(2);
-    // The poll read started before this check, so the check waits for one read after it.
+    // The poll read started before this check, so the check starts its own read at once
+    // instead of waiting behind it; only reads started after the check reconcile.
     await act(() => button("Check current workstreams").click());
-    expect(metadata.recent).toHaveBeenCalledTimes(2);
+    expect(metadata.recent).toHaveBeenCalledTimes(3);
+    expect(metadata.registry).toHaveBeenCalledTimes(3);
+    expect(metadata.workstreams).toHaveBeenCalledTimes(3);
+    expect(remove().getAttribute("aria-disabled")).toBe("true");
+    // A poll tick never adds a read while these run.
     await act(() => vi.advanceTimersByTimeAsync(10_000));
-    expect(metadata.recent).toHaveBeenCalledTimes(2);
-    await finishReads();
     expect(metadata.recent).toHaveBeenCalledTimes(3);
     expect(remove().getAttribute("aria-disabled")).toBe("true");
-    await act(() => vi.advanceTimersByTimeAsync(10_000));
-    expect(metadata.recent).toHaveBeenCalledTimes(3);
     await finishReads();
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(remove().getAttribute("aria-disabled")).toBe("false");

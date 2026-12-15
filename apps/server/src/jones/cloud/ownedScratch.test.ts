@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 import { it } from "@effect/vitest";
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFSP from "node:fs/promises";
@@ -28,6 +28,7 @@ async function fixture(body: (parent: string) => Promise<void>): Promise<void> {
       await NodeAssert.rejects(NodeFSP.lstat(parent), { code: "ENOENT" });
     } catch (cleanup) {
       // The primary failure stays visible; cleanup only fails the test when nothing else did.
+      // oxlint-disable-next-line eslint/no-unsafe-finally -- legacy Jones cleanup deliberately overrides the pending completion
       if (!failed) throw cleanup;
     }
   }

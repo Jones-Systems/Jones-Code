@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Local Unix socket inspection requires Node fs and net APIs.
+// oxlint-disable effecttsgo/node-builtin-import -- Local Unix socket inspection requires Node fs and net APIs.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeNet from "node:net";
@@ -139,7 +139,7 @@ export async function probeJarvisControlSocket(options: {
     };
 
     const socket = NodeNet.createConnection({ path: options.socketPath });
-    // @effect-diagnostics-next-line globalTimers:off -- Bounded socket timeout ensures a stalled peer cannot block polling.
+    // oxlint-disable-next-line effecttsgo/global-timers -- Bounded socket timeout ensures a stalled peer cannot block polling.
     const timer = setTimeout(() => finish(OFFLINE_JARVIS_STATUS, socket), timeoutMs);
     timer.unref();
 

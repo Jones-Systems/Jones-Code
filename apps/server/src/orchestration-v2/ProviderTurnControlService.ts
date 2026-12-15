@@ -5,6 +5,7 @@ import {
 } from "../jones/goals/GoalNotificationDelivery.ts";
 import { planQueuedSteerBatch } from "@t3tools/shared/jones/queuedSteerBatch";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
+import { Quiescence } from "@t3tools/shared/Quiescence";
 import {
   MessageId,
   ModelSelection,
@@ -249,6 +250,8 @@ export const layer: Layer.Layer<
       };
     });
 
+    const quiescence = yield* Quiescence;
+
     const awaitSettled = Effect.fn("ProviderTurnControlService.awaitSettled")(function* (
       threadId: ThreadId,
       target: ProjectionStore.ProjectionProviderControlTarget,
@@ -265,14 +268,16 @@ export const layer: Layer.Layer<
         );
       const afterSequence = yield* eventSink.latestSequence({ threadId });
       if (yield* isSettled) return true;
-      const settled = yield* eventSink.stream({ threadId, afterSequence }).pipe(
-        Stream.filter(
-          ({ event }) =>
-            event.type === "provider-turn.updated" || event.type === "run-attempt.updated",
+      const settled = yield* quiescence.waiting(
+        eventSink.stream({ threadId, afterSequence }).pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "provider-turn.updated" || event.type === "run-attempt.updated",
+          ),
+          Stream.mapEffect(() => isSettled),
+          Stream.filter((settled) => settled),
+          Stream.runHead,
         ),
-        Stream.mapEffect(() => isSettled),
-        Stream.filter((settled) => settled),
-        Stream.runHead,
       );
       return Option.isSome(settled);
     });

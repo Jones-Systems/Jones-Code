@@ -113,7 +113,13 @@ class FailureFixturePty implements PtyAdapter.PtyProcess {
 const decodeLegacyNoTerminalControl = Schema.decodeEffect(LegacyNoTerminalControl);
 const encodeOrchestrationV2ThreadStreamItem = Schema.encodeEffect(OrchestrationV2ThreadStreamItem);
 
-it.layer(NodeServices.layer, { excludeTestServices: true })(
+// Keep the template's setup layer separate from each file's WAL initialization.
+const legacyFailureFixtures = Layer.merge(
+  NodeServices.layer,
+  Layer.fresh(SqlitePersistence.layerMemory),
+);
+
+it.layer(legacyFailureFixtures, { excludeTestServices: true })(
   "Legacy absent C actual owner and SQL",
   (it) => {
     it.effect.each([
@@ -161,7 +167,11 @@ it.layer(NodeServices.layer, { excludeTestServices: true })(
                   : Effect.die("Actual no-control D must never spawn"),
             },
           }).pipe(Effect.provide(ProcessRunner.layer));
-          const database = SqlitePersistence.layerFromPath(`${root}/journal.sqlite`).pipe(
+          // Copy the migrated schema and seed rows. Restart cases reopen their own file.
+          const template = yield* SqlClient.SqlClient;
+          const filename = `${root}/journal.sqlite`;
+          yield* template`VACUUM INTO ${filename}`;
+          const database = SqlitePersistence.layerFromPath(filename).pipe(
             Layer.provide(NodeServices.layer),
           );
           const registry = ProviderAdapterRegistry.layerFromAdapters([adapter]);

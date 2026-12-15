@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off preferSchemaOverJson:off globalConsole:off - A standalone CLI over child test runs and test-owned trace files.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- A standalone CLI over child test runs and test-owned trace files.
 /**
  * The install rehearsal ladder as one command: L0 static gates, L1 headless fleet, L2 macOS lab
  * and L3 Install status UI each run serially in a child process, joined into one trace.
@@ -456,7 +456,7 @@ export function compareTraces(
   const flatten = (trace: InstallRehearsalTrace) =>
     new Map(
       trace.layers.flatMap((layer) => [
-        [`${layer.layer}`, layer.status] as const,
+        [layer.layer, layer.status] as const,
         ...layer.scenarios.map(
           (s) =>
             [

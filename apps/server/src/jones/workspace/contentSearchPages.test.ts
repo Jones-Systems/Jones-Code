@@ -142,11 +142,12 @@ it.effect(
           truncated: false,
         });
         expect(grep).toHaveBeenCalledTimes(2);
+        // fff's plain search folds ASCII only, so an accented query is searched as a folded regex.
         expect(grep).toHaveBeenCalledWith(
-          "café",
+          "[cC][aA][fF](?:É|é)",
           expect.objectContaining({
-            mode: "plain",
-            smartCase: true,
+            mode: "regex",
+            smartCase: false,
             pageSize: 2,
             // One past the per-file cap, so a file with more hits than it reports truncation.
             maxMatchesPerFile: 3,
@@ -269,20 +270,27 @@ it.effect("preserves the result limit and first regex fallback across empty page
       expect(result.matches).toHaveLength(2);
       expect(result.truncated).toBe(true);
       expect(result.regexFallbackError).toBe("first compile failure");
-      // An invalid case-insensitive regex retries the same page literally, so `(?i)` is not searched.
-      expect(grep).toHaveBeenCalledTimes(3);
+      // The whole-word wrapper is used only after fff compiles the regex as typed; it reports the
+      // invalid regex, so pages search the typed regex and then, literally, the same page.
+      expect(grep).toHaveBeenCalledTimes(4);
       expect(grep).toHaveBeenNthCalledWith(
         1,
+        "(?i)[",
+        expect.objectContaining({ mode: "regex", smartCase: false, pageSize: 1 }),
+      );
+      // An invalid case-insensitive regex retries the same page literally, so `(?i)` is not searched.
+      expect(grep).toHaveBeenNthCalledWith(
+        2,
         "(?i)[",
         expect.objectContaining({ mode: "regex", smartCase: false, cursor: null }),
       );
       expect(grep).toHaveBeenNthCalledWith(
-        2,
+        3,
         "[",
         expect.objectContaining({ mode: "plain", smartCase: true, cursor: null }),
       );
       expect(grep).toHaveBeenNthCalledWith(
-        3,
+        4,
         "[",
         expect.objectContaining({ mode: "plain", smartCase: true, cursor: next }),
       );

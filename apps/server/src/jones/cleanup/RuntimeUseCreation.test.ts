@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as PtyAdapter from "@t3tools/shared/PtyAdapter";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -34,6 +35,7 @@ import * as Git from "../../vcs/GitVcsDriver.ts";
 import * as Projects from "../../orchestration-v2/ProjectStore.ts";
 import * as Settings from "../../serverSettings.ts";
 import { runMigrations } from "../../persistence/Migrations.ts";
+import { withTestMigrationTemplate } from "../persistence/migrationTemplate.ts";
 import * as Repository from "../nativeCreation/NativeCreationRepository.ts";
 import * as RepositorySqlite from "../nativeCreation/NativeCreationRepositorySqlite.ts";
 import * as Physical from "../nativeCreation/NativeWorkspacePhysicalPorts.ts";
@@ -189,7 +191,7 @@ const physicalFixture = <A, E>(
       const persistence = Layer.effectDiscard(
         Effect.gen(function* () {
           yield* Incarnation.bindOpen(open);
-          yield* runMigrations();
+          yield* withTestMigrationTemplate(runMigrations());
           yield* Incarnation.revalidateOpen(open);
         }),
       ).pipe(
@@ -348,6 +350,7 @@ const physicalFixture = <A, E>(
           Effect.provideService(AgentScope, {
             wrap: ({ command, args }) => Effect.succeed({ command, args }),
             oomKilled: () => Effect.succeed(false),
+            hold: () => Effect.void,
             controlGroups: Effect.undefined,
             stop: () => Effect.void,
             kill: () => Effect.succeed(false),

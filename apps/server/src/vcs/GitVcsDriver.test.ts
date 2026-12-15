@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 import * as NodeNet from "node:net";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -3486,6 +3487,62 @@ it.effect("restores a checkpoint before the first commit without staging its fil
       });
       assert.strictEqual(staged.stdout.trim(), nested ? "outside.txt" : "");
     }
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+// Fails only on a case-insensitive volume (Windows, macOS), where Git sets core.ignorecase.
+it.effect("restores files renamed afterwards to a lowercase spelling", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const repository = yield* fileSystem.makeTempDirectoryScoped({
+      prefix: "t3-case-rename-repository-",
+    });
+    yield* runGit(repository, ["init"]);
+    yield* runGit(repository, ["config", "user.email", "test@test.com"]);
+    yield* runGit(repository, ["config", "user.name", "Test"]);
+    yield* fileSystem.makeDirectory(path.join(repository, "Components"));
+    yield* fileSystem.writeFileString(
+      path.join(repository, "Components", "Button.tsx"),
+      "button\n",
+    );
+    yield* fileSystem.writeFileString(path.join(repository, "Components", "Card.tsx"), "card\n");
+    yield* fileSystem.writeFileString(path.join(repository, "Utils.ts"), "utils\n");
+    yield* runGit(repository, ["add", "-A"]);
+    yield* runGit(repository, ["commit", "-m", "initial"]);
+    // Jones checkpoints refuse Git's primary checkout, so the task runs in a linked worktree.
+    const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-case-rename-restore-" });
+    const cwd = path.join(root, "checkout");
+    yield* runGit(repository, ["worktree", "add", "-b", "checkpoint-test", cwd]);
+    yield* fileSystem.writeFileString(path.join(cwd, "Components", "Button.tsx"), "edited\n");
+    const checkpointRef = CheckpointRef.make("refs/t3/checkpoints/case-rename");
+    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+    // A one-step case-only `git mv` of a folder fails on a case-insensitive volume.
+    yield* runGit(cwd, ["mv", "Components", "renaming"]);
+    yield* runGit(cwd, ["mv", "renaming", "components"]);
+    yield* runGit(cwd, ["mv", "Utils.ts", "renaming.ts"]);
+    yield* runGit(cwd, ["mv", "renaming.ts", "utils.ts"]);
+    yield* runGit(cwd, ["commit", "-m", "lowercase"]);
+
+    assert.isTrue(
+      yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef, fallbackToHead: false }),
+    );
+
+    assert.deepStrictEqual((yield* fileSystem.readDirectory(cwd)).toSorted(), [
+      ".git",
+      "Components",
+      "Utils.ts",
+    ]);
+    assert.strictEqual(
+      yield* fileSystem.readFileString(path.join(cwd, "Components", "Button.tsx")),
+      "edited\n",
+    );
+    assert.strictEqual(
+      yield* fileSystem.readFileString(path.join(cwd, "Components", "Card.tsx")),
+      "card\n",
+    );
+    assert.strictEqual(yield* fileSystem.readFileString(path.join(cwd, "Utils.ts")), "utils\n");
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 

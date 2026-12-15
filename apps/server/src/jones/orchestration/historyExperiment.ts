@@ -1,7 +1,7 @@
 import { isArrayNonEmpty } from "effect/Array";
-// @effect-diagnostics nodeBuiltinImport:off -- The immutable benchmark source identity is hashed synchronously at module initialization before runtime acquisition.
+// oxlint-disable effecttsgo/node-builtin-import -- The immutable benchmark source identity is hashed synchronously at module initialization before runtime acquisition.
 import * as NodeCrypto from "node:crypto";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - Synchronous source binding hashes the exact SQL owner file before the frozen query experiment runs.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Synchronous source binding hashes the exact SQL owner file before the frozen query experiment runs.
 import * as NodeFS from "node:fs";
 import * as NodeAssert from "node:assert/strict";
 import {

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Build jobs stamp their explicit checkout through native Node adapters.
+// oxlint-disable effecttsgo/node-builtin-import -- Build jobs stamp their explicit checkout through native Node adapters.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 import { assert, describe, it } from "@effect/vitest";
 import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
 import * as ModelManifest from "./ModelManifest.ts";
@@ -22,6 +23,7 @@ import * as Ref from "effect/Ref";
 import * as ServerConfig from "../config.ts";
 import * as Stream from "effect/Stream";
 import { makeManualOnlyProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
+import * as ServerSettings from "../serverSettings.ts";
 const driver = ProviderDriverKind.make("codex");
 const policy: ProviderCompatibilityPolicy = {
   driver,
@@ -254,6 +256,8 @@ it.effect("a remote policy refresh preserves a newer health result on the regist
     }).pipe(
       Effect.provide(
         ProviderRegistry.layer.pipe(
+          // Upstream reads whether provider update checks are enabled.
+          Layer.provide(ServerSettings.layerTest()),
           Layer.provide(layerDependencies),
           Layer.provide(
             Layer.mock(ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator)({}),

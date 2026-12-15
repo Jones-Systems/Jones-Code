@@ -1,4 +1,4 @@
-// @effect-diagnostics globalTimers:off - Review controller backoff runs in the client, outside an Effect runtime.
+// oxlint-disable effecttsgo/global-timers -- Review controller backoff runs in the client, outside an Effect runtime.
 import { mFallback, msg } from "gt-i18n";
 import type { RemoteAdmissionDecision, RemoteAdmissionRecord } from "@t3tools/contracts";
 import type {
@@ -204,6 +204,8 @@ export interface ReviewState {
   uncertain: ReadonlySet<string>;
   /** Inconclusive Recheck explanations by exact binding key; they never lock the action. */
   recheckNotices: Readonly<Record<string, RecheckNotice>>;
+  /** Latest observed non-held items by exact binding key, so pinned rows show real outcomes. */
+  resolvedItems: Readonly<Record<string, Item>>;
   results: readonly Item[];
   policyBarrier: boolean;
   loadFailed: boolean;
@@ -223,6 +225,67 @@ export interface BulkDecisionResult {
 export interface ClearOlderResult extends BulkDecisionResult {
   readonly matched: number;
 }
+const MAX_RESOLVED_ITEMS = 64;
+
+const isTerminalOutcome = (outcome: Item["outcome"]) =>
+  outcome === "succeeded" ||
+  outcome === "created" ||
+  outcome === "failed" ||
+  outcome === "not_created";
+
+function shouldReplaceObservedItem(existing: Item | undefined, incoming: Item) {
+  if (!existing) return true;
+  if (incoming.record.updatedAt < existing.record.updatedAt) return false;
+  if (
+    incoming.record.updatedAt === existing.record.updatedAt &&
+    isTerminalOutcome(existing.outcome) &&
+    (incoming.outcome === null || incoming.outcome === "awaiting")
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function rememberResolved(
+  current: Readonly<Record<string, Item>>,
+  items: readonly Item[],
+): Readonly<Record<string, Item>> {
+  let next: Record<string, Item> | null = null;
+  for (const item of items) {
+    if (item.record.status === "held") continue;
+    const key = bindingKey(item.record);
+    const base = next ?? current;
+    if (!shouldReplaceObservedItem(base[key], item)) continue;
+    if (!next) next = { ...current };
+    delete next[key];
+    next[key] = item;
+  }
+  if (!next) return current;
+  const keys = Object.keys(next);
+  if (keys.length > MAX_RESOLVED_ITEMS) {
+    for (const key of keys.slice(0, keys.length - MAX_RESOLVED_ITEMS)) {
+      delete next[key];
+    }
+  }
+  return next;
+}
+
+function forgetResolved(
+  current: Readonly<Record<string, Item>>,
+  matches: (item: Item) => boolean,
+): Readonly<Record<string, Item>> {
+  let changed = false;
+  const next: Record<string, Item> = {};
+  for (const [key, item] of Object.entries(current)) {
+    if (matches(item)) {
+      changed = true;
+      continue;
+    }
+    next[key] = item;
+  }
+  return changed ? next : current;
+}
+
 function waitForAbortOrDelay(ms: number, signal: AbortSignal): Promise<boolean> {
   if (signal.aborted) return Promise.resolve(false);
   return new Promise<boolean>((resolve) => {
@@ -254,6 +317,7 @@ export function createReviewController(
     pending: new Set(),
     uncertain: new Set(),
     recheckNotices: {},
+    resolvedItems: {},
     results: [],
     policyBarrier: false,
     loadFailed: false,
@@ -308,6 +372,7 @@ export function createReviewController(
       selectedAccessFromId: null,
       incoming: [],
       recheckNotices: {},
+      resolvedItems: {},
       currentHeldCount: 0,
       loading: false,
       loadFailed: capabilities !== null,
@@ -333,6 +398,7 @@ export function createReviewController(
     const page = state.page;
     publish({
       uncertain,
+      resolvedItems: rememberResolved(state.resolvedItems, [item]),
       ...(notice && notice.attempt !== item.attempt
         ? { recheckNotices: withoutNotice(state.recheckNotices, key) }
         : {}),
@@ -483,6 +549,7 @@ export function createReviewController(
         page: { ...page, records, access },
         policyRevision: page.policyRevision,
         uncertain,
+        resolvedItems: rememberResolved(state.resolvedItems, observed),
         loadFailed: false,
         currentHeldCount: page.counts.currentHeldAdmissions,
         ...(view === "current" && !older
@@ -874,6 +941,7 @@ export function createReviewController(
               unavailableItem: binding,
               ...(state.selectedItem && matches(state.selectedItem) ? { selectedItem: null } : {}),
               incoming: state.incoming.filter((entry) => !matches(entry)),
+              resolvedItems: forgetResolved(state.resolvedItems, matches),
               ...(page
                 ? { page: { ...page, records: page.records.filter((entry) => !matches(entry)) } }
                 : {}),
@@ -973,12 +1041,36 @@ export function createReviewController(
               item,
             ]),
           );
-          // Only a launch's creation result is a "thread created" notification. A message
-          // delivery or other operation result belongs to its request, never to this feed.
-          for (const item of batch.results)
+          // Only launch creation results enter `results`; all non-held items update `resolvedItems`
+          // and any matching `selectedItem` so pinned rows show their observed outcome.
+          const resolvedItems = rememberResolved(state.resolvedItems, batch.results);
+          const uncertain = new Set(state.uncertain);
+          let uncertainChanged = false;
+          let selectedItem = state.selectedItem;
+          const selectedKey = selectedItem ? bindingKey(selectedItem.record) : null;
+          let recheckNotices = state.recheckNotices;
+          for (const item of batch.results) {
+            const key = bindingKey(item.record);
+            if (item.record.status !== "held" && uncertain.delete(key)) {
+              uncertainChanged = true;
+            }
+            if (selectedKey === key && shouldReplaceObservedItem(selectedItem ?? undefined, item)) {
+              selectedItem = item;
+            }
+            const notice = recheckNotices[key];
+            if (notice && notice.attempt !== item.attempt) {
+              recheckNotices = withoutNotice(recheckNotices, key);
+            }
             if (isLaunchResultItem(item) && item.outcome && item.outcome !== "awaiting")
-              results.set(JSON.stringify([bindingKey(item.record), item.attempt]), item);
-          publish({ results: [...results.values()] });
+              results.set(JSON.stringify([key, item.attempt]), item);
+          }
+          publish({
+            results: [...results.values()],
+            resolvedItems,
+            ...(uncertainChanged ? { uncertain } : {}),
+            ...(selectedItem !== state.selectedItem ? { selectedItem } : {}),
+            ...(recheckNotices !== state.recheckNotices ? { recheckNotices } : {}),
+          });
           persistAttention();
           await reconcileFeed(owner.signal);
         }

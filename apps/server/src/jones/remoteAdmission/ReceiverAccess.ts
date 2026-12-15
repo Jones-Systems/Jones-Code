@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Receiver-local IDs and canonical command fingerprints.
+// oxlint-disable effecttsgo/node-builtin-import -- Receiver-local IDs and canonical command fingerprints.
 import * as NodeCrypto from "node:crypto";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

@@ -1,3 +1,5 @@
+import * as Layer from "effect/Layer";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { ProviderDriverKind, type ProviderReplayEntry } from "@t3tools/contracts";
@@ -17,6 +19,11 @@ import {
   materializeFixtureInput,
 } from "../../../orchestration-v2/testkit/fixtures/shared.ts";
 import { CODEX_EVENT_UNDECODABLE } from "./CodexUndecodableLifecycle.ts";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
 
 type CompletedFrame = {
   method: "turn/completed";
@@ -81,7 +88,7 @@ const runDriftedCompletion = (
       fixtureInput: simpleInput(),
       driver: ProviderDriverKind.make("codex"),
       modelSelection: CODEX_MODEL_SELECTION,
-    }).pipe(Effect.provide(IdAllocator.layer));
+    }).pipe(Effect.provide(layerIdAllocatorWithRandom));
     const threadId = materialized.projectionThreadIds[0]!;
     const result = yield* runOrchestratorV2ProviderReplayScenario(
       {
@@ -100,7 +107,7 @@ const runDriftedCompletion = (
 const provideReplay = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(
     Effect.scoped,
-    Effect.provide(IdAllocator.layer),
+    Effect.provide(layerIdAllocatorWithRandom),
     provideDeterministicTestRuntime,
     Effect.provide(NodeServices.layer),
   );

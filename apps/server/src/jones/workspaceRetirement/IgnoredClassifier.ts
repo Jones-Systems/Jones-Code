@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Bounded metadata/proof adapter; no removal or owner authentication.
+// oxlint-disable effecttsgo/node-builtin-import -- Bounded metadata/proof adapter; no removal or owner authentication.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import {

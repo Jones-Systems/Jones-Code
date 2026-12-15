@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Standalone operator CLI; it stages files and prints commands, never installs.
+// oxlint-disable effecttsgo/node-builtin-import -- Standalone operator CLI; it stages files and prints commands, never installs.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";

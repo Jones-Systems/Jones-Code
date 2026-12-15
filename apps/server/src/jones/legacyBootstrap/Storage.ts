@@ -3,6 +3,7 @@ import {
   type EventId,
   type RunId,
   type ThreadId,
+  type OrchestrationV2DomainEvent,
   OrchestrationV2DomainEventJson,
   OrchestrationV2PrivateEvent,
   QueueDispatchCommand,
@@ -112,7 +113,15 @@ const decodeReceiptStatus = Schema.decodeUnknownEffect(Schema.Literals(["accepte
 const decodeReceipt = Schema.decodeEffect(receiptFields);
 
 // Bind the same public payload encoded by appendAgentEvents.
-const publicEvent = Schema.encodeEffect(OrchestrationV2DomainEventJson);
+const encodePublicEvent = Schema.encodeEffect(OrchestrationV2DomainEventJson);
+const decodePublicEvent = Schema.decodeUnknownEffect(OrchestrationV2DomainEventJson);
+// Upstream writers can omit fields that decoding fills with defaults, so digest the
+// decoded form: a written event and its stored row then compare equal.
+const publicEvent = (event: OrchestrationV2DomainEvent) =>
+  encodePublicEvent(event).pipe(
+    Effect.flatMap(decodePublicEvent),
+    Effect.flatMap(encodePublicEvent),
+  );
 const eventRunId = (stored: RecordedStoredLifecycleEvent) =>
   stored.event.type === "run.created" || stored.event.type === "run.updated"
     ? stored.event.payload.id
@@ -1011,6 +1020,7 @@ export const make = (
           birthCommandId: yield* decodeCommandId(birth.commandId),
         },
         metadata: M.runMetadata(run),
+        // oxlint-disable-next-line effecttsgo/nested-effect-gen-yield -- legacy Jones control flow keeps its nested generator
         metadataEvent: yield* Effect.gen(function* () {
           const history =
             yield* sql`SELECT sequence,event_id,command_id,stream_id,event_type,occurred_at,payload_json,metadata_json FROM orchestration_events
@@ -1031,7 +1041,7 @@ export const make = (
     }, Effect.mapError(normalize));
     const commitPreflight = Effect.fn("LegacyStorage.commitPreflight")(function* (input: {
       readonly commandId: CommandId;
-      readonly event: typeof OrchestrationV2PrivateEvent.Type;
+      readonly event: OrchestrationV2PrivateEvent;
     }) {
       yield* check;
       const event = yield* decodePrivateEventInput(input.event);

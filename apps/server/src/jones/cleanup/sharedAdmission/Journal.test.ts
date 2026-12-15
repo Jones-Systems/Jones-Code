@@ -1,9 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- The contender test retains the exact spawned process and native stream/close handles for interruption-safe joining.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The contender test retains the exact spawned process and native stream/close handles for interruption-safe joining.
 import * as NodeChildProcess from "node:child_process";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Owned native fixtures exercise real destructive removal and independent-process journal coordination.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Owned native fixtures exercise real destructive removal and independent-process journal coordination.
 import * as NodeFS from "node:fs";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Native fixture setup/teardown shares synchronous host paths with its retained file/process handles and keeps the existing fixture context.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Native fixture setup/teardown shares synchronous host paths with its retained file/process handles and keeps the existing fixture context.
 import * as NodePath from "node:path";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";

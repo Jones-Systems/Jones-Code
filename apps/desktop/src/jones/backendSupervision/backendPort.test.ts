@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { assert, it } from "@effect/vitest";
 import * as Net from "@t3tools/shared/Net";
 import * as Effect from "effect/Effect";

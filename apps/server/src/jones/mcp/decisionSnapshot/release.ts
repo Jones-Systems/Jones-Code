@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Custody validation requires no-follow open flags and inode identities unavailable through FileSystem.
+// oxlint-disable effecttsgo/node-builtin-import -- Custody validation requires no-follow open flags and inode identities unavailable through FileSystem.
 import * as NodeFS from "node:fs";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
@@ -103,6 +103,7 @@ export interface VerifiedRelease {
   readonly entrypoint: string;
   readonly fingerprint: string;
 }
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 class ReleaseMismatch extends Error {}
 
 async function readBounded(path: string, maximum: number): Promise<Buffer> {

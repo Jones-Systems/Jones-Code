@@ -30,6 +30,7 @@ import { CodexProviderCapabilitiesV2 } from "../../../orchestration-v2/Adapters/
 import * as CommandReceiptStore from "../../../orchestration-v2/CommandReceiptStore.ts";
 import * as EffectOutbox from "../../../orchestration-v2/EffectOutbox.ts";
 import * as EventStore from "../../../orchestration-v2/EventStore.ts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type { ProviderAdapterV2Shape } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -38,6 +39,9 @@ import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts"
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadTitleRegeneration from "../../../orchestration-v2/ThreadTitleRegenerationService.ts";
 import * as ProviderReplayHarness from "../../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocator = IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom));
 
 const projectId = ProjectId.make("project:launch-test");
 const otherProjectId = ProjectId.make("project:launch-other");
@@ -177,6 +181,8 @@ export function makeClientLaunchHarness(options: ClientLaunchHarnessOptions = {}
     }),
     Layer.succeed(ProjectService.ProjectService, {
       create: () => Effect.die("unused"),
+      finishClone: () => Effect.die("unused"),
+      topologyRevision: Effect.succeed(0),
       bootstrap: () => Effect.die("unused"),
       update: () => Effect.die("unused"),
       delete: () => Effect.die("unused"),
@@ -251,7 +257,7 @@ export function makeClientLaunchHarness(options: ClientLaunchHarnessOptions = {}
         externalServices,
         threadManagement,
         receipts,
-        IdAllocator.layer,
+        layerIdAllocator,
         outbox,
         orchestrator,
         EventStore.layer.pipe(Layer.provide(database)),

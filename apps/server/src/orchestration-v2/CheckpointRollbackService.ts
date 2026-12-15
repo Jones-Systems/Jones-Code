@@ -2,6 +2,7 @@ import {
   CheckpointId,
   CheckpointScopeId,
   type CommandId,
+  isIntermediateCheckpointBaseline,
   latestProviderTurnForAttempt,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2RunAttempt,
@@ -193,6 +194,14 @@ export const layer: Layer.Layer<
       });
       const context = yield* projections.getCheckpointRollbackContext(input.threadId, input);
       if (context.thread.deletedAt !== null) return;
+      if (context.hasActiveRun === true) {
+        return yield* new CheckpointRollbackExecutionError({
+          reason: "rollback-target-invalid",
+          threadId: input.threadId,
+          providerThreadId: input.providerThreadId,
+          checkpointId: input.checkpointId,
+        });
+      }
       const { providerThread, checkpoint, scope, targetAttempt, runsToRollback, staleCheckpoints } =
         context;
       const restoreFiles = input.restoreFiles !== false;
@@ -318,7 +327,12 @@ export const layer: Layer.Layer<
         yield* checkClaim;
         if (publishedHere) admittedGeneration = generation;
       });
-      const targetOrdinal = checkpoint.appRunOrdinal ?? 0;
+      const intermediateBaseline = isIntermediateCheckpointBaseline(checkpoint);
+      const rewindHandoff = context.rewindHandoff;
+      if (intermediateBaseline && (restoreFiles || rewindHandoff?.delivery?.status !== "inline")) {
+        return yield* invalidTarget();
+      }
+      const targetOrdinal = checkpoint.appRunOrdinal ?? checkpoint.ordinalWithinScope;
       // The rollback context carries only the target attempt's identity; the full attempt the
       // provider control read returns is the one whose settlement the rollback clears.
       const {
@@ -328,7 +342,7 @@ export const layer: Layer.Layer<
         readonly rollbackTarget: ProviderAdapter.ProviderAdapterV2RollbackTarget;
         readonly targetRunAttempt: OrchestrationV2RunAttempt | undefined;
       } =
-        targetOrdinal === 0
+        targetOrdinal === 0 || intermediateBaseline
           ? {
               rollbackTarget: {
                 type: "thread_start",
@@ -337,7 +351,8 @@ export const layer: Layer.Layer<
               },
               targetRunAttempt: undefined,
             }
-          : yield* Effect.gen(function* () {
+          : // oxlint-disable-next-line effecttsgo/nested-effect-gen-yield -- legacy Jones control flow keeps its nested generator
+            yield* Effect.gen(function* () {
               const targetTurn =
                 latestProviderTurnForAttempt(context.providerTurns, targetAttempt?.id) ??
                 context.providerTurns.find((turn) => turn.id === targetAttempt?.providerTurnId);
@@ -601,6 +616,7 @@ export const layer: Layer.Layer<
       });
       if (setAside !== undefined) {
         const { aside } = setAside;
+
         setAside = undefined;
         // The original folder is kept, never removed: it may hold files the person still needs.
         yield* Effect.logWarning("Edit from here preserved the original worktree folder", {
@@ -669,6 +685,11 @@ export const layer: Layer.Layer<
               occurredAt: now,
               payload: {
                 ...snapshot.providerThread,
+                // Usage measured before the rewind counts discarded turns; the kept turns' reports remain.
+                contextUsage: null,
+                ...(intermediateBaseline
+                  ? { firstRunOrdinal: providerThread.firstRunOrdinal }
+                  : {}),
                 lastRunOrdinal: targetOrdinal === 0 ? null : targetOrdinal,
                 updatedAt: now,
               },
@@ -689,6 +710,29 @@ export const layer: Layer.Layer<
                 payload: {
                   ...thread,
                   ...(rollbackUnrestored === undefined ? {} : { rollbackUnrestored }),
+                  updatedAt: now,
+                },
+              }),
+            );
+          }
+          const handoffsToClear = [
+            ...(rewindHandoff === undefined ? [] : [rewindHandoff]),
+            ...(context.discardedInlineHandoffs ?? []).filter(
+              (candidate) => candidate.id !== rewindHandoff?.id,
+            ),
+          ];
+          for (const discarded of handoffsToClear) {
+            // Inline history was part of the discarded prompt, even if the native session kept its id.
+            const { delivery: _discarded, ...handoff } = discarded;
+            events.push(
+              yield* makeEvent({
+                type: "context-handoff.updated",
+                threadId: input.threadId,
+                providerInstanceId: providerThread.providerInstanceId,
+                occurredAt: now,
+                payload: {
+                  ...handoff,
+                  toProviderThreadId: snapshot.providerThread.id,
                   updatedAt: now,
                 },
               }),
@@ -717,6 +761,20 @@ export const layer: Layer.Layer<
                 providerInstanceId: targetRunAttempt.providerInstanceId,
                 occurredAt: now,
                 payload: { ...targetRunAttempt, providerSettlement: null },
+              }),
+            );
+          }
+          // Every reader skips superseded plans, so the discarded turn's tasks and plan stop showing.
+          for (const plan of context.discardedPlans ?? []) {
+            events.push(
+              yield* makeEvent({
+                type: "plan.updated",
+                threadId: input.threadId,
+                ...(plan.runId === null ? {} : { runId: plan.runId }),
+                nodeId: plan.nodeId,
+                providerInstanceId: providerThread.providerInstanceId,
+                occurredAt: now,
+                payload: { ...plan, status: "superseded" },
               }),
             );
           }

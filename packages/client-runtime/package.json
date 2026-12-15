@@ -7,6 +7,10 @@
       "types": "./src/jones/dispatcher/deriveDispatcherFailureRecovery.ts",
       "default": "./src/jones/dispatcher/deriveDispatcherFailureRecovery.ts"
     },
+    "./jones/prompt-sync": {
+      "types": "./src/jones/promptSync/index.ts",
+      "default": "./src/jones/promptSync/index.ts"
+    },
     "./jones/historyMirror": {
       "types": "./src/jones/historyMirror/index.ts",
       "import": "./src/jones/historyMirror/index.ts"
@@ -19,6 +23,10 @@
       "types": "./src/jones/worktreePublish/http.ts",
       "import": "./src/jones/worktreePublish/http.ts"
     },
+    "./mobile-terminal-input": "./src/mobileTerminalInput.ts",
+    "./mobile-thread-title": "./src/mobileThreadTitle.ts",
+    "./read-aloud": "./src/readAloud.ts",
+    "./welcome-motion": "./src/welcomeMotion.ts",
     "./navigation-entries": {
       "types": "./src/navigationEntries.ts",
       "default": "./src/navigationEntries.ts"
@@ -162,6 +170,10 @@
     "./link-request": {
       "types": "./src/linkRequest.ts",
       "default": "./src/linkRequest.ts"
+    },
+    "./scheduled-task-destination": {
+      "types": "./src/scheduledTaskDestination.ts",
+      "default": "./src/scheduledTaskDestination.ts"
     },
     "./linked-thread": {
       "types": "./src/linkedThread.ts",
@@ -459,6 +471,10 @@
       "types": "./src/state/shell.ts",
       "default": "./src/state/shell.ts"
     },
+    "./state/unstarted-thread-model": {
+      "types": "./src/state/unstartedThreadModel.ts",
+      "default": "./src/state/unstartedThreadModel.ts"
+    },
     "./state/issue-trackers": {
       "types": "./src/state/issueTrackers.ts",
       "default": "./src/state/issueTrackers.ts"
@@ -499,9 +515,17 @@
       "types": "./src/state/workspace.ts",
       "default": "./src/state/workspace.ts"
     },
+    "./state/thread-groups": {
+      "types": "./src/state/threadGroups.ts",
+      "default": "./src/state/threadGroups.ts"
+    },
     "./state/thread-list": {
       "types": "./src/state/threadList.ts",
       "default": "./src/state/threadList.ts"
+    },
+    "./state/thread-selection": {
+      "types": "./src/state/threadSelection.ts",
+      "default": "./src/state/threadSelection.ts"
     },
     "./state/thread-status": {
       "types": "./src/state/threadStatus.ts",
@@ -955,6 +979,10 @@
       "types": "./src/jones/repoFreshness.ts",
       "default": "./src/jones/repoFreshness.ts"
     },
+    "./jones/thread-checklist": {
+      "types": "./src/jones/threadChecklist.ts",
+      "default": "./src/jones/threadChecklist.ts"
+    },
     "./jones/remoteAdmission/adapter": {
       "types": "./src/jones/remoteAdmission/adapter.ts",
       "default": "./src/jones/remoteAdmission/adapter.ts"
@@ -991,6 +1019,7 @@
     "@t3tools/source-control-definitions": "workspace:*",
     "@zip.js/zip.js": "2.25.0",
     "effect": "catalog:",
+    "emojibase-data": "18.0.0",
     "gt-i18n": "2.0.0-samsara.15",
     "jszip": "3.10.1",
     "three": "0.180.0",

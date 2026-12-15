@@ -8,9 +8,11 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServiceLauncherClient from "../../cloud/serviceLauncherClient.ts";
+import * as ProcessRunner from "../../processRunner.ts";
 import {
   decodeServiceLauncherChildMessage,
   decodeServiceLauncherContext,
@@ -77,7 +79,7 @@ const makeClient = (host: FakeLauncherProcess, currentVersion: string) =>
       Effect.provideService(UpdateAdmission.UpdateAdmissionFence, fence),
       Effect.provideService(ServiceLauncherClient.ServiceLauncherHostProcess, host),
       Effect.provideService(HostProcess.Environment, host.env),
-      Effect.provide(NodeServices.layer),
+      Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(NodeServices.layer))),
     );
   });
 

@@ -405,6 +405,41 @@ describe("readMedia", () => {
       });
     }),
   );
+  it.effect("rejects a declared oversized Content-Length without reading the body", () =>
+    Effect.gen(function* () {
+      let pulls = 0;
+      let cancelled = false;
+      const body = new ReadableStream<Uint8Array>({
+        pull: (controller) => {
+          pulls++;
+          controller.enqueue(new Uint8Array(1024 * 1024));
+        },
+        cancel: () => {
+          cancelled = true;
+        },
+      });
+      const fetch = vi.fn(
+        async () =>
+          new Response(body, { headers: { "content-length": String(1024 * 1024 * 1024) } }),
+      );
+      const main = {
+        webContents: { id: 1, session: { fetch } },
+      } as unknown as Electron.BrowserWindow;
+
+      const result = yield* readMedia
+        .handler("https://example.com/huge.mp4", { sender: { id: 1 } })
+        .pipe(
+          Effect.provide(
+            Layer.mock(ElectronWindow.ElectronWindow)({ main: Effect.succeedSome(main) }),
+          ),
+        );
+
+      assert.deepEqual(result, { status: 413, mimeType: "", data: new Uint8Array() });
+      assert.isTrue(cancelled);
+      // The stream pulls once to fill its queue before anyone reads.
+      assert.isAtMost(pulls, 1);
+    }),
+  );
 });
 
 describe("showContextMenu", () => {
@@ -446,6 +481,59 @@ describe("showContextMenu", () => {
       );
       assert.strictEqual(template[1]?.enabled, true);
       assert.strictEqual(popup.mock.lastCall?.[0].frame, frame);
+    }),
+  );
+
+  it.effect("uses native accelerators for context menu shortcuts", () =>
+    Effect.gen(function* () {
+      const window = {
+        id: 1,
+        webContents: { id: 2, getZoomFactor: () => 1 },
+      } as Electron.BrowserWindow;
+      const popup = vi.fn((options: Electron.PopupOptions) => options.callback?.());
+      buildFromTemplate.mockReturnValueOnce({ popup });
+
+      yield* showContextMenu
+        .handler({
+          items: [
+            {
+              id: "pin",
+              label: "Pin thread",
+              detail: "⇧⌘P",
+              accelerator: "Shift+Command+P",
+            },
+            {
+              id: "snooze",
+              label: "Snooze",
+              accelerator: "Shift+Command+Z",
+              children: [{ id: "snooze:hour", label: "In 1 hour", detail: "3:00 PM" }],
+            },
+          ],
+          position: { x: 10, y: 20 },
+          source: "mouse",
+        })
+        .pipe(
+          Effect.provide(
+            Layer.merge(
+              Layer.mock(ElectronWindow.ElectronWindow)({
+                focusedMainOrFirst: Effect.succeedSome(window),
+              }),
+              ElectronMenu.layer.pipe(Layer.provide(Layer.succeed(HostProcess.Platform, "darwin"))),
+            ),
+          ),
+        );
+
+      const template = buildFromTemplate.mock.lastCall?.[0] ?? [];
+      assert.strictEqual(template[0]?.label, "Pin thread");
+      assert.strictEqual(template[0]?.accelerator, "Shift+Command+P");
+      assert.strictEqual(template[0]?.registerAccelerator, false);
+      assert.strictEqual(template[1]?.label, "Snooze");
+      assert.strictEqual(template[1]?.accelerator, undefined);
+      const snoozeSubmenu = template[1]?.submenu as
+        | Electron.MenuItemConstructorOptions[]
+        | undefined;
+      assert.strictEqual(snoozeSubmenu?.[0]?.label, "In 1 hour (3:00 PM)");
+      assert.strictEqual(snoozeSubmenu?.[0]?.accelerator, undefined);
     }),
   );
 });
@@ -603,6 +691,8 @@ describe("getPreviewAutomationRuntimeIdentity", () => {
   it("exposes an async preload getter using the identity channel", async () => {
     vi.stubGlobal("window", { addEventListener: vi.fn() });
     vi.stubGlobal("document", Object.assign(new EventTarget(), { fullscreenElement: null }));
+    // The build injects the connect config; a test run has no build.
+    vi.stubGlobal("__T3CODE_BUILD_CONNECT_CONFIG__", null);
     try {
       await import("../../preload.ts");
       const bridge = exposeInMainWorld.mock.calls.find(

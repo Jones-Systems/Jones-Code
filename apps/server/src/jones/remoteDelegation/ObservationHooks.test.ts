@@ -1,3 +1,5 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import {
@@ -31,6 +33,11 @@ import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExec
 import * as SupersededTerminalTrace from "../orchestration/SupersededTerminalTrace.ts";
 import migration from "../persistence/Migrations/121_JonesRemoteTaskObservations.ts";
 import * as ObservationHooks from "./ObservationHooks.ts";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
 
 const parentThreadId = ThreadId.make("thread:observation-parent");
 const taskId = NodeId.make("task:observation-child");
@@ -91,7 +98,7 @@ const fixture = Effect.gen(function* () {
   const dispatch = (command: OrchestrationV2ServerCommand) =>
     Ref.update(commands, (seen) => [...seen, command]);
   const dependencies = Layer.mergeAll(
-    IdAllocator.layer,
+    layerIdAllocatorWithRandom,
     Layer.effect(
       ThreadCommandExecutor.ThreadCommandExecutor,
       Effect.gen(function* () {

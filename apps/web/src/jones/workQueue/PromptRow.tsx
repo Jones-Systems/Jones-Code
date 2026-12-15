@@ -1,5 +1,5 @@
 import type { EnvironmentId } from "@t3tools/contracts";
-import { T } from "gt-react";
+import { T, useGT } from "gt-react";
 import { ArrowUpRightIcon, LinkIcon } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { Badge } from "../../components/ui/badge";
@@ -57,6 +57,13 @@ export interface PromptRowView {
   readonly dirty: boolean;
   /** The row left this stage while the list was held still. */
   readonly gone: false;
+  /**
+   * "prompt" leads with the prompt text and moves the destination to the details line, for
+   * pending prompts whose destination is often not chosen yet. Defaults to the destination.
+   */
+  readonly lead?: "destination" | "prompt" | undefined;
+  /** Share of the review countdown still left, 0–1, while a prompt waits to send. */
+  readonly countdown?: number | null | undefined;
 }
 
 export type VisiblePromptRow = PromptRowView | { readonly key: string; readonly gone: true };
@@ -98,6 +105,8 @@ export function PromptRow({
           <span className="text-sm text-muted-foreground">
             <T>Moved · refresh for current state</T>
           </span>
+        ) : row.lead === "prompt" ? (
+          <PromptLedContent row={row} formatTime={formatTime} />
         ) : (
           <>
             <span className="flex min-w-0 flex-wrap items-start gap-x-2 gap-y-1">
@@ -131,7 +140,7 @@ export function PromptRow({
             </span>
             <span
               className={cn(
-                "line-clamp-2 block text-xs wrap-anywhere",
+                "line-clamp-2 text-xs wrap-anywhere",
                 row.previewMuted ? "text-muted-foreground italic" : "text-foreground",
               )}
             >
@@ -169,6 +178,19 @@ export function PromptRow({
               </a>
             ) : null}
           </span>
+          {row.countdown !== null && row.countdown !== undefined ? (
+            <span
+              aria-hidden
+              className="col-span-full mt-1 block h-0.5 overflow-hidden rounded-full bg-muted"
+            >
+              <span
+                className="block h-full rounded-full bg-info/70 transition-[width] duration-1000 ease-linear motion-reduce:transition-none"
+                style={{
+                  width: `${Math.round(Math.min(1, Math.max(0, row.countdown)) * 1000) / 10}%`,
+                }}
+              />
+            </span>
+          ) : null}
           {row.workstreams.length > 0 ? (
             <div className="col-span-full flex min-w-0 flex-wrap items-center gap-1">
               {row.workstreams.map((line) =>
@@ -192,5 +214,61 @@ export function PromptRow({
         </>
       )}
     </div>
+  );
+}
+
+/** Pending layout: what was said first, then where it goes, how it arrived and when. */
+function PromptLedContent({
+  row,
+  formatTime,
+}: {
+  readonly row: PromptRowView;
+  readonly formatTime: (ms: number) => string;
+}) {
+  const gt = useGT();
+  return (
+    <>
+      <span
+        className={cn(
+          "line-clamp-2 min-w-0 text-sm wrap-anywhere",
+          row.previewMuted ? "text-muted-foreground italic" : "text-foreground",
+        )}
+      >
+        {row.dirty ? (
+          <span
+            aria-label={gt`Unsaved or unconfirmed work`}
+            role="img"
+            className="me-1.5 inline-block size-1.5 rounded-full bg-warning align-middle"
+          />
+        ) : null}
+        {row.preview}
+      </span>
+      <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground">
+        <Badge
+          size="sm"
+          variant={toneVariant[row.status.tone]}
+          className="h-auto min-h-5 max-w-full sm:h-auto sm:min-h-4"
+        >
+          <span className="tabular-nums wrap-anywhere">{row.status.label}</span>
+        </Badge>
+        <span className="min-w-0 truncate">
+          <bdi>
+            <PromptThreadTitle
+              environmentId={row.environmentId}
+              threadId={row.threadId}
+              fallback={row.fallbackTitle}
+            />
+          </bdi>
+        </span>
+        <span aria-hidden>·</span>
+        <span>{row.source}</span>
+        {row.time !== null ? (
+          <>
+            <span aria-hidden>·</span>
+            <time dateTime={new Date(row.time).toISOString()}>{formatTime(row.time)}</time>
+          </>
+        ) : null}
+      </span>
+    </>
   );
 }

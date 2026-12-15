@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Root and mode enumeration share the native recording-file checks.
+// oxlint-disable effecttsgo/node-builtin-import -- Root and mode enumeration share the native recording-file checks.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 

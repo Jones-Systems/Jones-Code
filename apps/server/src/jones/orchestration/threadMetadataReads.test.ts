@@ -360,6 +360,7 @@ it.effect("rows and watermark share a WAL snapshot across an intervening writer 
         yield* Deferred.succeed(committed, undefined);
         return sequence;
       }).pipe(
+        // oxlint-disable-next-line effecttsgo/on-exit-failure-to-on-error -- legacy Jones finalizer inspects the whole exit
         Effect.onExit((exit) =>
           Exit.isFailure(exit) ? Deferred.failCause(committed, exit.cause) : Effect.void,
         ),

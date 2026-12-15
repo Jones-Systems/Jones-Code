@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 // This module is also imported by the standalone service launcher. Keep its
 // runtime dependencies limited to Node built-ins.
 import * as NodeCrypto from "node:crypto";
@@ -32,6 +32,7 @@ export type NativeStoreAuthorityErrorCode =
   | "generation_regression"
   | "source_unavailable";
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class NativeStoreAuthorityPersistenceError extends Error {
   readonly code: NativeStoreAuthorityErrorCode;
   override readonly cause: unknown;
@@ -89,9 +90,12 @@ export const nativeStoreAuthorityPaths = (authorityStateDir: string) => ({
   lockDatabasePath: NodePath.join(authorityStateDir, `${NATIVE_STORE_AUTHORITY_LOCK_FILE}.sqlite`),
 });
 
-/** The launcher has only the T3 home, so it uses the same explicit override as the server. */
-const nativeStoreAuthorityStateDirForBaseDir = (baseDir: string): string => {
-  const configured = process.env.T3CODE_NATIVE_AUTHORITY_STATE_DIR?.trim();
+/** The launcher and desktop restore command use the same explicit override as the server. */
+export const nativeStoreAuthorityStateDirForBaseDir = (
+  baseDir: string,
+  override = process.env.T3CODE_NATIVE_AUTHORITY_STATE_DIR,
+): string => {
+  const configured = override?.trim();
   const expanded =
     configured === undefined || configured === ""
       ? NodePath.join(baseDir, "native-store-authority")

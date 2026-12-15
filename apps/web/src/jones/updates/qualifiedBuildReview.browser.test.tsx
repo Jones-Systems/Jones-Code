@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 import { useSyncExternalStore } from "react";
@@ -47,7 +48,8 @@ vi.mock("../../state/environments", async (original) => ({
   ...(await original<typeof import("../../state/environments")>()),
   useEnvironments: () => ({ environments: [] }),
 }));
-vi.mock("../../components/ProviderUpdatesAction", () => ({
+vi.mock("../../components/ProviderUpdatesAction", async (original) => ({
+  ...(await original<typeof import("../../components/ProviderUpdatesAction")>()),
   useCheckProviderUpdates: () => mocks.checkProviders,
   useProviderUpdates: () => ({
     machines: mocks.providers

@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
 import { EnvironmentId, ProjectId, ServerConfig } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
@@ -49,6 +50,7 @@ const environments: EnvironmentPresentation[] = [
     displayLabel: "Desk",
     displayUrl: "http://localhost:12345",
     relayManaged: false,
+    pinned: false,
     entry: {
       target: new PrimaryConnectionTarget({
         environmentId,
@@ -114,7 +116,12 @@ const [group] = buildSidebarProjectSnapshots({
 it("shows Boring sidebar device preferences read-only while a project is selected", async () => {
   await ensureClientSettingsHydrated();
   await persistClientSettingsPatch(
-    { boringSidebarEnabled: true, boringSidebarMultilineRows: false },
+    {
+      // Labs now asks once per device before showing its settings.
+      labsWarningAccepted: true,
+      boringSidebarEnabled: true,
+      boringSidebarMultilineRows: false,
+    },
     async () => {},
   );
   await using screen = await render(

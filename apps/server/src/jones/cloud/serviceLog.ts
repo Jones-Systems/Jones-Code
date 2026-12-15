@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off -- The standalone launcher uses native descriptors and timers.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- The standalone launcher uses native descriptors and timers.
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import type * as NodeStream from "node:stream";

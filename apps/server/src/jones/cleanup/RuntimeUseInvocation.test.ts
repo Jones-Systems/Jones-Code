@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Isolated native owner and SQLite fixtures, with no provider or installed state.
+// oxlint-disable effecttsgo/node-builtin-import -- Isolated native owner and SQLite fixtures, with no provider or installed state.
 import * as NodePath from "node:path";
 import * as NodeFSP from "node:fs/promises";
 import { assert, describe, it } from "@effect/vitest";

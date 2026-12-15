@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Synthetic native journal fixtures exercise filesystem custody and retain exact-root cleanup.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic native journal fixtures exercise filesystem custody and retain exact-root cleanup.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

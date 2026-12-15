@@ -190,7 +190,10 @@ describe("desktop monitor IPC boundary", () => {
           type: "setViewState",
           state: {
             ...state,
-            list: { scrollTop: 0, anchors: Array(9).fill({ key: "row", offset: 0 }) },
+            list: {
+              scrollTop: 0,
+              anchors: Array.from({ length: 9 }, () => ({ key: "row", offset: 0 })),
+            },
           },
         }),
       ),

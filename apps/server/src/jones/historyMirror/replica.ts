@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- The replica is a separate, synchronous SQLite file owned by this module.
+// oxlint-disable effecttsgo/node-builtin-import -- The replica is a separate, synchronous SQLite file owned by this module.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
@@ -81,6 +81,7 @@ CREATE TABLE IF NOT EXISTS mirror_reader_policies (
 ) STRICT;
 `;
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class ReplicaCorruptError extends Error {
   constructor(cause: unknown) {
     super("The history mirror replica is corrupt.", { cause });

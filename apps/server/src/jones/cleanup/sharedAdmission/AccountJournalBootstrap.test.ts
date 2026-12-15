@@ -1,10 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- The independent-process race needs fork IPC and the exact captured ChildProcess close handle; Effect ChildProcess does not expose this fork/message protocol.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The independent-process race needs fork IPC and the exact captured ChildProcess close handle; Effect ChildProcess does not expose this fork/message protocol.
 import * as NodeChildProcess from "node:child_process";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Owned native bootstrap fixtures deliberately inspect link counts and stage physical crash states synchronously.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Owned native bootstrap fixtures deliberately inspect link counts and stage physical crash states synchronously.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Native fixture setup/teardown shares synchronous host paths with its retained file/process handles and keeps the existing fixture context.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Native fixture setup/teardown shares synchronous host paths with its retained file/process handles and keeps the existing fixture context.
 import * as NodePath from "node:path";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";

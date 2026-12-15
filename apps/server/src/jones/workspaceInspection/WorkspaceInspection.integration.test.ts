@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Synthetic filesystem and Git repository for a no-write assertion.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic filesystem and Git repository for a no-write assertion.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";

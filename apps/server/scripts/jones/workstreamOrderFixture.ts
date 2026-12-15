@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalFetch:off globalTimers:off globalConsole:off -- This dev-only CLI owns its subprocess, synthetic home, and startup deadline.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch, effecttsgo/global-console -- This dev-only CLI owns its subprocess, synthetic home, and startup deadline.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -34,12 +34,31 @@ const fixtureEnvironment = {
 };
 const fixtureMarker = "workstream-order-fixture.json";
 const alphaId = "workstream-order-alpha";
-const baseline = [
-  { title: "A1", orderKey: "m", workstreamId: alphaId },
-  { title: "A2", orderKey: "m", workstreamId: alphaId },
-  { title: "A3", orderKey: "n", workstreamId: alphaId },
-  { title: "U1", orderKey: "t", workstreamId: null },
-] as const;
+const primary = ProjectId.make("workstream-order-primary");
+const secondary = ProjectId.make("workstream-order-secondary");
+const unassigned = {
+  title: "U1",
+  projectId: primary,
+  orderKey: "t",
+  workstreamId: null,
+  snoozed: false,
+};
+const scenarios = {
+  tied: [
+    { title: "A1", projectId: primary, orderKey: "m", workstreamId: alphaId, snoozed: false },
+    { title: "A2", projectId: primary, orderKey: "m", workstreamId: alphaId, snoozed: false },
+    { title: "A3", projectId: secondary, orderKey: "n", workstreamId: alphaId, snoozed: true },
+    unassigned,
+  ],
+  keyless: [
+    // Newest first, then ID on a timestamp tie. Creating A2 first puts A1 above it either way.
+    { title: "A2", projectId: secondary, orderKey: null, workstreamId: alphaId, snoozed: false },
+    { title: "A1", projectId: primary, orderKey: null, workstreamId: alphaId, snoozed: false },
+    { title: "A3", projectId: primary, orderKey: "m", workstreamId: alphaId, snoozed: false },
+    unassigned,
+  ],
+} as const;
+type Scenario = keyof typeof scenarios;
 const threadId = (title: string) => ThreadId.make(`workstream-order-${title.toLowerCase()}`);
 const commandId = (step: string) => CommandId.make(`workstream-order-fixture:${step}`);
 const runtimeFile = (home: string) => NodePath.join(home, "userdata", "server-runtime.json");
@@ -48,18 +67,27 @@ type Expected = "refused" | "placed";
 type FixtureRow = {
   readonly id: string;
   readonly title: string;
+  readonly projectId: string;
+  readonly anchorEpochMs: number;
+  readonly snoozed: boolean;
   readonly orderKey: string | null;
   readonly workstreamId: string | null;
 };
 
-export function verifyWorkstreamOrder(rows: readonly FixtureRow[], expected: Expected) {
-  for (const seed of baseline) {
+export function verifyWorkstreamOrder(
+  rows: readonly FixtureRow[],
+  expected: Expected,
+  scenario: Scenario = "tied",
+) {
+  for (const seed of scenarios[scenario]) {
     const matches = rows.filter(({ id }) => id === threadId(seed.title));
     const row = matches[0];
     const moved = expected === "placed" && seed.title === "U1";
     if (
       matches.length !== 1 ||
       row?.title !== seed.title ||
+      row.projectId !== seed.projectId ||
+      row.snoozed !== seed.snoozed ||
       row.orderKey !== (moved ? "g" : seed.orderKey) ||
       row.workstreamId !== (moved ? alphaId : seed.workstreamId)
     ) {
@@ -68,17 +96,19 @@ export function verifyWorkstreamOrder(rows: readonly FixtureRow[], expected: Exp
   }
   const order = rows
     .filter(({ workstreamId }) => workstreamId === alphaId)
-    .sort((left, right) =>
-      left.orderKey === right.orderKey
-        ? left.id.localeCompare(right.id)
-        : (left.orderKey ?? "") < (right.orderKey ?? "")
-          ? -1
-          : 1,
-    )
+    .sort((left, right) => {
+      if (left.orderKey !== right.orderKey)
+        return (left.orderKey ?? "") < (right.orderKey ?? "") ? -1 : 1;
+      if (left.orderKey === null && left.anchorEpochMs !== right.anchorEpochMs)
+        return right.anchorEpochMs - left.anchorEpochMs;
+      return left.id.localeCompare(right.id);
+    })
     .map(({ title }) => title)
     .join(",");
-  if (order !== (expected === "placed" ? "U1,A1,A2,A3" : "A1,A2,A3"))
-    throw new Error(`Unexpected saved Alpha order: ${order}.`);
+  const placedOrder = scenario === "keyless" ? "A1,A2,U1,A3" : "U1,A1,A2,A3";
+  const expectedOrder = expected === "placed" ? placedOrder : "A1,A2,A3";
+  if (order !== expectedOrder)
+    throw new Error(`Unexpected saved Alpha order: ${order}. Expected ${expectedOrder}.`);
 }
 
 export async function resolveWorkstreamFixtureHome(worktree: string, dir: string) {
@@ -116,6 +146,7 @@ export function workstreamFixtureOrigin(runtime: PersistedServerRuntimeState) {
 const fixtureIdentity = Schema.Struct({
   pid: Schema.Int,
   startedAt: Schema.String,
+  scenario: Schema.Literals(["tied", "keyless"]),
 });
 const decodeTicket = Schema.decodeUnknownSync(Schema.Struct({ ticket: Schema.String }));
 const decodeIdentity = Schema.decodeUnknownSync(Schema.fromJsonString(fixtureIdentity));
@@ -170,8 +201,10 @@ async function operate(
   home: string,
   runtime: PersistedServerRuntimeState,
   signal: AbortSignal,
+  scenario: Scenario,
   expected?: Expected,
 ) {
+  const baseline = scenarios[scenario];
   signal = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
   const origin = workstreamFixtureOrigin(runtime);
   const { stdout } = await execFile(
@@ -204,12 +237,11 @@ async function operate(
   socket.protocol = "ws:";
   socket.searchParams.set("orchestrationProtocol", String(ORCHESTRATION_PROTOCOL_VERSION));
   socket.searchParams.set("wsTicket", ticket);
-  const projects = ["Primary", "Secondary"].map((title) => ({
-    id: ProjectId.make(`workstream-order-${title.toLowerCase()}`),
-    title,
-    cwd: NodePath.join(home, "projects", title),
-  }));
   if (expected === undefined) {
+    const projects = [
+      { id: primary, title: "Primary", cwd: NodePath.join(home, "projects", "Primary") },
+      { id: secondary, title: "Secondary", cwd: NodePath.join(home, "projects", "Secondary") },
+    ];
     for (const project of projects) {
       await NodeFSP.mkdir(project.cwd, { recursive: true });
       // Separate repositories keep the sidebar project filter from coalescing both fixture projects.
@@ -251,7 +283,7 @@ async function operate(
           type: "thread.create",
           commandId: commandId(`create:${id}`),
           threadId: id,
-          projectId: projects[seed.title === "A3" ? 1 : 0]!.id,
+          projectId: seed.projectId,
           title: seed.title,
           titleRenamed: true,
           modelSelection: {
@@ -265,19 +297,20 @@ async function operate(
           createdBy: "user",
           creationSource: "web",
         });
-        yield* dispatch({
-          type: "thread.active.reorder",
-          commandId: commandId(`order:${id}`),
-          threadId: id,
-          orderKey: seed.orderKey,
-        });
+        if (seed.orderKey !== null)
+          yield* dispatch({
+            type: "thread.active.reorder",
+            commandId: commandId(`order:${id}`),
+            threadId: id,
+            orderKey: seed.orderKey,
+          });
         if (seed.workstreamId !== null)
           yield* client["workstreamsPersonal.assign"]({
             threadId: id,
             workstream,
             expectedRevision: 0,
           });
-        if (seed.title === "A3")
+        if (seed.snoozed)
           yield* dispatch({
             type: "thread.snooze",
             commandId: commandId(`snooze:${id}`),
@@ -315,16 +348,22 @@ async function operate(
   )
     throw new Error("Unexpected member in Alpha.");
   const rows = projections.map(({ thread, messages, runs }) => {
-    if (messages.length || runs.length || (thread.id === threadId("A3") && !thread.snoozedUntil))
-      throw new Error(`Unexpected fixture history or snooze for ${thread.title}.`);
+    if (messages.length || runs.length || thread.pinnedAt != null)
+      throw new Error(`Unexpected fixture history or pin for ${thread.title}.`);
     return {
       id: thread.id,
       title: thread.title,
+      projectId: thread.projectId,
+      anchorEpochMs: Math.max(
+        DateTime.toEpochMillis(thread.createdAt),
+        thread.unsettledAt == null ? 0 : DateTime.toEpochMillis(thread.unsettledAt),
+      ),
+      snoozed: thread.snoozedUntil != null,
       orderKey: thread.activeOrderKey ?? null,
       workstreamId: assignments.get(thread.id) ?? null,
     };
   });
-  verifyWorkstreamOrder(rows, expected ?? "refused");
+  verifyWorkstreamOrder(rows, expected ?? "refused", scenario);
 }
 
 async function stopFixtureRunner(
@@ -341,7 +380,7 @@ async function stopFixtureRunner(
   await exited;
 }
 
-async function serve(home: string) {
+async function serve(home: string, scenario: Scenario) {
   // Exclusive mkdir rejects files, directories, and dangling symlinks at the destination.
   await NodeFSP.mkdir(home, { mode: 0o700 });
   const controller = new AbortController();
@@ -380,11 +419,19 @@ async function serve(home: string) {
     });
     const runtime = await Promise.race([waitForRuntime(home, signal), earlyExit]);
     // Only publish a usable fixture marker after the server readback agrees with the baseline.
-    await Promise.race([operate(home, runtime, signal), earlyExit]);
-    await NodeFSP.writeFile(NodePath.join(home, fixtureMarker), encodeIdentity(runtime), {
-      flag: "wx",
-    });
+    await Promise.race([operate(home, runtime, signal, scenario), earlyExit]);
+    await NodeFSP.writeFile(
+      NodePath.join(home, fixtureMarker),
+      encodeIdentity({ ...runtime, scenario }),
+      {
+        flag: "wx",
+      },
+    );
     console.log(`Workstream order fixture ready at ${runtime.devUrl ?? runtime.origin}`);
+    if (scenario === "keyless")
+      console.log(
+        "Disable the Working section. Filter to Primary and drop U1 before A1 (refused). Select All projects and drop U1 after A2 (placed). Reload to see A1,A2,U1,A3.",
+      );
     await Promise.race([
       earlyExit,
       new Promise<void>((resolve) => {
@@ -412,24 +459,32 @@ async function main() {
     positionals: [action, ...rest],
     values,
   } = NodeUtil.parseArgs({
-    options: { "home-dir": { type: "string" }, expect: { type: "string" } },
+    options: {
+      "home-dir": { type: "string" },
+      expect: { type: "string" },
+      scenario: { type: "string" },
+    },
     allowPositionals: true,
   });
   const dir = values["home-dir"];
   const expected = values.expect;
+  const scenario = values.scenario ?? "tied";
   if (
     !dir ||
     rest.length ||
+    (scenario !== "tied" && scenario !== "keyless") ||
     !(
       (action === "serve" && expected === undefined) ||
-      (action === "verify" && (expected === "refused" || expected === "placed"))
+      (action === "verify" &&
+        values.scenario === undefined &&
+        (expected === "refused" || expected === "placed"))
     )
   )
     throw new Error(
-      "Use serve --home-dir <dir> or verify --home-dir <dir> --expect refused|placed.",
+      "Use serve --home-dir <dir> [--scenario tied|keyless] or verify --home-dir <dir> --expect refused|placed.",
     );
   const home = await resolveWorkstreamFixtureHome(root, dir);
-  if (action === "serve") return serve(home);
+  if (action === "serve") return serve(home, scenario);
   if ((await NodeFSP.realpath(home)) !== home)
     throw new Error("The fixture home must not be symlinked.");
   const runtime = await readRuntime(home);
@@ -439,7 +494,13 @@ async function main() {
   const identity = decodeIdentity(await NodeFSP.readFile(marker, "utf8"));
   if (identity.pid !== runtime.pid || identity.startedAt !== runtime.startedAt)
     throw new Error("The runtime no longer matches the seeded fixture.");
-  await operate(home, runtime, AbortSignal.timeout(30_000), expected as Expected);
+  await operate(
+    home,
+    runtime,
+    AbortSignal.timeout(30_000),
+    identity.scenario,
+    expected as Expected,
+  );
   console.log(`Verified saved Workstream order (${expected}).`);
 }
 

@@ -90,14 +90,24 @@ const update = (
     },
     commandId,
   );
-function fixture(preparation = false) {
+function fixture({
+  preparation = false,
+  queuedProvider = instanceId,
+  beforeStart = false,
+  code = "provider_failed",
+} = {}) {
   const source = {
-    ...run("source", 1, "running"),
+    ...run("source", 1, beforeStart ? "starting" : "running"),
+    startedAt: beforeStart ? null : now,
     ...(preparation
       ? { workspacePreparation: { type: "worktree" as const, baseRef: "main" } }
       : {}),
   };
-  const queued = run("queued", 2, "queued");
+  const queued = {
+    ...run("queued", 2, "queued"),
+    providerInstanceId: queuedProvider,
+    modelSelection: { ...thread.modelSelection, instanceId: queuedProvider },
+  };
   const held = { ...queued, queueHeld: true };
   const failed = { ...source, status: "failed" as const, completedAt: now };
   const recovery = run("recovery", 3, "completed");
@@ -137,7 +147,7 @@ function fixture(preparation = false) {
         failure: {
           class: preparation ? "validation_error" : "provider_error",
           message: "Synthetic failure",
-          code: preparation ? "workspace_preparation_failed" : "provider_failed",
+          code: preparation ? "workspace_preparation_failed" : code,
           retryable: false,
         },
       },
@@ -170,6 +180,16 @@ describe("automatic queue hold recorded provenance", () => {
   it("proves automatic recovery with equal timestamps using exact execution and event sequence", () => {
     const f = fixture();
     expect(eligible(f)).toEqual([f.queued.id]);
+  });
+  it("recognizes a cross-provider hold only for checkout loss before startup", () => {
+    const queuedProvider = ProviderInstanceId.make("claudeAgent");
+    const code = "checkout_source_unavailable";
+    const f = fixture({ queuedProvider, beforeStart: true, code });
+    expect(eligible(f)).toEqual([f.queued.id]);
+    expect(eligible(fixture({ queuedProvider, code }))).toEqual([]);
+    expect(
+      eligible(fixture({ queuedProvider, beforeStart: true, code: "workspace_preflight_failed" })),
+    ).toEqual([]);
   });
   it("retains a failure-held row acquired by a later accepted Stop without a new hold event", () => {
     const f = fixture();
@@ -220,6 +240,28 @@ describe("automatic queue hold recorded provenance", () => {
     ).toEqual([]);
     expect(eligible(f, f.events, f.receipts, { ...completion, sequence: 9 })).toEqual([]);
   });
+  it("proves recovery from the completion repeated when its checkpoint capture commits", () => {
+    const f = fixture();
+    const first = f.events.at(-1)!;
+    const captured = update(9, { ...f.recovery, checkpointId: null });
+    const events = [...f.events, captured];
+    expect(eligible(f, events, f.receipts, captured)).toEqual([f.queued.id]);
+    // The first completion is no longer the current one once the capture repeated it.
+    expect(eligible(f, events, f.receipts, first)).toEqual([]);
+    // A repeat for a different attempt is not the same execution's completion.
+    const replaced = update(9, {
+      ...f.recovery,
+      activeAttemptId: RunAttemptId.make("replacement"),
+    });
+    expect(
+      eligible(
+        { ...f, recovery: { ...f.recovery, activeAttemptId: RunAttemptId.make("replacement") } },
+        [...f.events, replaced],
+        f.receipts,
+        replaced,
+      ),
+    ).toEqual([]);
+  });
   it("later bookkeeping on an earlier execution cannot demonstrate recovery", () => {
     const f = fixture();
     const earlier = run("recovery", 1, "completed");
@@ -248,7 +290,7 @@ describe("automatic queue hold recorded provenance", () => {
     ]).toEqual([]);
   });
   it("explicit preparation retry recovers only its proved cohort alongside older unknown holds", () => {
-    const f = fixture(true);
+    const f = fixture({ preparation: true });
     const old = { ...run("older", 1, "queued"), queueHeld: true };
     const events = [f.events[0]!, update(1.5, old, "run.created"), ...f.events.slice(1, 6)];
     expect([

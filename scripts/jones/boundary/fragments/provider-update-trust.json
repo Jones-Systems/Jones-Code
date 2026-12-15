@@ -8,11 +8,14 @@
     "apps/server/src/jones/provider/authFleetClaudeMaintenance.test.ts",
     "apps/server/src/jones/provider/providerUpdateVerification.ts",
     "apps/server/src/jones/provider/providerUpdateVerification.test.ts",
+    "apps/web/src/jones/updates/JonesSidebarProviderUpdatePill.tsx",
     "apps/web/src/jones/updates/ProviderUpdateEnvironmentRows.test.tsx",
     "apps/web/src/jones/updates/ProviderUpdateNotice.browser.test.tsx",
     "apps/web/src/jones/updates/ProviderUpdateNotice.tsx",
     "apps/web/src/jones/updates/providerUpdateController.test.ts",
     "apps/web/src/jones/updates/providerUpdateController.ts",
+    "apps/web/src/jones/updates/providerUpdateNoticeStore.ts",
+    "apps/web/src/jones/updates/providerUpdatePillView.ts",
     "apps/web/src/jones/updates/useProviderUpdates.tsx",
     "apps/server/src/jones/provider/providerAutoUpdater.test.ts",
     "apps/server/src/jones/provider/providerAutoUpdater.ts",
@@ -53,6 +56,10 @@
     {
       "from": "apps/web/src/components/ProviderUpdatesAction.tsx",
       "to": "apps/web/src/jones/updates/useProviderUpdates.tsx"
+    },
+    {
+      "from": "apps/web/src/components/sidebar/SidebarChrome.tsx",
+      "to": "apps/web/src/jones/updates/JonesSidebarProviderUpdatePill.tsx"
     },
     {
       "from": "apps/web/src/routes/__root.tsx",

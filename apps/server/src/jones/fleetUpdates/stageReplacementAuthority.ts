@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off
 import * as NodeUtil from "node:util";
 import type { FleetEnrollment } from "@t3tools/contracts/jones/fleet-updates";
 import type { StagedQualifiedRuntime } from "../cloud/qualifiedRuntime.ts";

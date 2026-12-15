@@ -6,9 +6,7 @@
     "apps/server/src/jones/provider/UnsentStartProof.ts",
     "apps/server/src/jones/provider/UnsentStartProof.test.ts",
     "apps/server/src/jones/provider/UnsentStartRecovery.integration.test.ts",
-    "apps/server/src/jones/startRefusal/Store.prefix.test.ts",
     "apps/server/src/jones/startRefusal/Orchestrator.integration.test.ts",
-    "apps/server/src/jones/startRefusal/Probe.test.ts",
     "apps/server/src/jones/startRefusal/Probe.ts",
     "apps/server/src/jones/startRefusal/Store.test.ts",
     "apps/server/src/jones/startRefusal/Store.ts",
@@ -88,14 +86,6 @@
     {
       "from": "apps/server/src/orchestration-v2/runtimeLayer.ts",
       "to": "apps/server/src/jones/startRefusal/Probe.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-      "to": "packages/shared/src/jones/sqliteReaders/admissionFailure.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-      "to": "apps/server/src/jones/startRefusal/Store.ts"
     },
     {
       "from": "apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts",

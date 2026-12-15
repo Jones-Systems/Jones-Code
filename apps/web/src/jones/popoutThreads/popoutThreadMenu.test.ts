@@ -2,6 +2,7 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ThreadId, type ContextMenuItem } from "@t3tools/contracts";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 
+import { setActiveFocusArrangement } from "../focusMode/focusModeSession";
 import { usePopoutSlotStore } from "./popoutSlotStore";
 import {
   isThreadPopoutMenuId,
@@ -25,6 +26,7 @@ const baseItems: ReadonlyArray<ContextMenuItem> = [
 
 beforeEach(() => {
   usePopoutSlotStore.setState({ left: null, right: null });
+  setActiveFocusArrangement(null);
 });
 
 describe("withThreadPopoutMenu", () => {
@@ -75,6 +77,39 @@ describe("withThreadPopoutMenu", () => {
     for (const item of withThreadPopoutMenu(baseItems, a)) {
       if (isThreadPopoutMenuId(item.id)) expect(item.disabled).toBeUndefined();
     }
+  });
+
+  it("places gutter actions directly below Stop thread in the sidebar section without a duplicate separator", () => {
+    const sidebarItems: ReadonlyArray<ContextMenuItem> = [
+      { id: "move-workspace", label: "Move to project…" },
+      { id: "stop-thread", label: "Stop thread", separatorBefore: true },
+      { id: "copy", label: "Copy", separatorBefore: true },
+      { id: "archive", label: "Archive", separatorBefore: true },
+    ];
+    const items = withThreadPopoutMenu(sidebarItems, a);
+    expect(items.map((item) => [item.id, Boolean(item.separatorBefore)])).toEqual([
+      ["move-workspace", false],
+      ["stop-thread", true],
+      [POPOUT_LEFT_MENU_ID, false],
+      [POPOUT_RIGHT_MENU_ID, false],
+      ["copy", true],
+      ["archive", true],
+    ]);
+  });
+
+  it("offers only the right gutter when left-aligned Focus Mode is active", () => {
+    setActiveFocusArrangement("left-aligned");
+    const items = withThreadPopoutMenu(baseItems, a);
+    expect(items.map((item) => item.id)).toEqual([
+      "rename",
+      POPOUT_RIGHT_MENU_ID,
+      "copy",
+      "archive",
+    ]);
+    expect(items.find((item) => item.id === POPOUT_RIGHT_MENU_ID)).toMatchObject({
+      label: "Open in Right Gutter",
+      separatorBefore: true,
+    });
   });
 });
 

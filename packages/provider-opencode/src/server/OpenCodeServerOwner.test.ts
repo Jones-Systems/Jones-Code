@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -140,6 +141,36 @@ it.effect("shares concurrent borrowers and closes after the idle TTL", () =>
       }),
     ).pipe(Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, testRuntime.runtime));
   }).pipe(Effect.provide(TestClock.layer())),
+);
+
+it.effect("closeIdle stops an idle server at once but leaves a borrowed one running", () =>
+  Effect.gen(function* () {
+    const testRuntime = yield* makeRuntime;
+    const release = yield* Deferred.make<void>();
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const owner = yield* OpenCodeServerOwner.make({
+          binaryPath: "opencode",
+          directory: "/project",
+        });
+        const borrowed = yield* owner
+          .withServer(() => Deferred.await(release))
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(testRuntime.started);
+        yield* owner.closeIdle;
+        expect(yield* Ref.get(testRuntime.closes)).toBe(0);
+
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(borrowed);
+        yield* owner.closeIdle;
+        expect(yield* Ref.get(testRuntime.closes)).toBe(1);
+
+        expect(yield* owner.withServer((server) => Effect.succeed(server.url))).toBe(
+          "http://127.0.0.1:2",
+        );
+      }),
+    ).pipe(Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, testRuntime.runtime));
+  }),
 );
 
 it.effect("retries a failed start and closes on owner scope shutdown", () =>
@@ -667,6 +698,7 @@ const makeSyntheticProductionRuntime = Effect.gen(function* () {
     Effect.provide(
       OpenCodeRuntime.layer.pipe(
         Layer.provide(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+        Layer.provide(NodeCrypto.layerSecureRandom),
         Layer.provide(
           Layer.succeed(
             OpenCodeServerLedger.OpenCodeServerLedger,

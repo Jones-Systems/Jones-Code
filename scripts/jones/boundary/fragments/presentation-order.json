@@ -10,7 +10,8 @@
     "apps/web/src/jones/presentationOrder/projectOrder.test.ts",
     "apps/web/src/jones/presentationOrder/projectOrder.ts",
     "apps/web/src/jones/projects/ProjectPickerList.tsx",
-    "apps/web/src/jones/projects/ProjectScopePopoverControls.tsx"
+    "apps/web/src/jones/projects/ProjectScopePopoverControls.tsx",
+    "apps/web/src/jones/projects/SidebarProjectScopePicker.tsx"
   ],
   "hookPaths": [
     "apps/web/src/components/ProjectComboboxRow.tsx",
@@ -36,7 +37,7 @@
     },
     {
       "from": "apps/web/src/components/Sidebar.tsx",
-      "to": "apps/web/src/jones/projects/ProjectPickerList.tsx"
+      "to": "apps/web/src/jones/projects/SidebarProjectScopePicker.tsx"
     },
     {
       "from": "apps/web/src/components/chat/DraftHeroHeadline.tsx",

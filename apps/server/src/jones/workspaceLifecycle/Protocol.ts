@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- The frozen V3 contract uses absolute lexical paths, independently of filesystem observations.
+// oxlint-disable effecttsgo/node-builtin-import -- The frozen V3 contract uses absolute lexical paths, independently of filesystem observations.
 import * as NodePath from "node:path";
 import * as Schema from "effect/Schema";
 import { Target, Utc } from "../ordinaryCheckout/CheckoutProtocol.ts";

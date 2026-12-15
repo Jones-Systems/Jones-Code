@@ -90,7 +90,7 @@ type ServerCommandCoverage<
 > = A;
 type CheckoutCommand =
   | ServerCommandCoverage<OrchestrationV2ServerCommand>
-  | typeof ImportedHistoryStart.Type
+  | ImportedHistoryStart
   | typeof SelfConfigurationCommand.Type
   | typeof PrivateDeleteCommand.Type;
 const CheckoutCommand = Schema.Union([

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Runs the pinned Electron executable as Node over a fixture-only scratch tree.
+// oxlint-disable effecttsgo/node-builtin-import -- Runs the pinned Electron executable as Node over a fixture-only scratch tree.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
@@ -119,6 +119,7 @@ it.skipIf(electron === undefined && !isCi)(
         await expect(NodeFSP.lstat(root)).rejects.toMatchObject({ code: "ENOENT" });
       } catch (cleanup) {
         // Keep the primary failure; cleanup only fails the test when nothing else did.
+        // oxlint-disable-next-line eslint/no-unsafe-finally -- Cleanup fails the test only when nothing else did.
         if (!failed) throw cleanup;
       }
     }

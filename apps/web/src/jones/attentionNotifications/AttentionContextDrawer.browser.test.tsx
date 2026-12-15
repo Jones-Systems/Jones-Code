@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -52,36 +53,26 @@ function drawer() {
   return <AttentionContextDrawer threadRef={threadRef} requestId="request-1" cwd={undefined} />;
 }
 
-it("shows a neutral Context pill, closed, and reads no message text yet", async () => {
+it("defers reading the preceding message until the neutral Context pill is opened, then lets it close", async () => {
   using _seeded = seed();
   await using screen = await render(drawer());
   const toggle = screen.getByRole("button", { name: "Context" });
   await expect.element(toggle).toBeVisible();
+  expect(toggle.element().className).toContain("bg-secondary");
+  expect(toggle.element().className).not.toMatch(/destructive|error|red/);
   expect(toggle.element().getAttribute("aria-expanded")).toBe("false");
   expect(screen.container.querySelector('[data-slot="attention-context-body"]')).toBeNull();
   expect(state.textReads.every((id) => id === undefined)).toBe(true);
-});
 
-it("uses the secondary surface, not an alarm colour", async () => {
-  using _seeded = seed();
-  await using screen = await render(drawer());
-  const toggle = screen.getByRole("button", { name: "Context" }).element();
-  expect(toggle.className).toContain("bg-secondary");
-  expect(toggle.className).not.toMatch(/destructive|error|red/);
-});
-
-it("opens the assistant message that led to the question, not a later one", async () => {
-  using _seeded = seed();
-  await using screen = await render(drawer());
-  await screen.getByRole("button", { name: "Context" }).click();
-
+  await toggle.click();
   await expect
     .element(screen.getByTestId("markdown"))
     .toHaveTextContent("I can ship this two ways. Which do you prefer?");
   expect(screen.container.textContent).not.toContain("A later message.");
-  expect(
-    screen.getByRole("button", { name: "Context" }).element().getAttribute("aria-expanded"),
-  ).toBe("true");
+  expect(toggle.element().getAttribute("aria-expanded")).toBe("true");
+
+  await toggle.click();
+  expect(screen.container.querySelector('[data-slot="attention-context-body"]')).toBeNull();
 });
 
 it("scrolls inside a bounded drawer instead of growing the card", async () => {
@@ -92,14 +83,6 @@ it("scrolls inside a bounded drawer instead of growing the card", async () => {
   const body = screen.container.querySelector<HTMLElement>('[data-slot="attention-context-body"]')!;
   expect(body.className).toContain("max-h-48");
   expect(body.className).toContain("overflow-y-auto");
-});
-
-it("closes again", async () => {
-  using _seeded = seed();
-  await using screen = await render(drawer());
-  await screen.getByRole("button", { name: "Context" }).click();
-  await screen.getByRole("button", { name: "Context" }).click();
-  expect(screen.container.querySelector('[data-slot="attention-context-body"]')).toBeNull();
 });
 
 it("says so when the message text is not available", async () => {

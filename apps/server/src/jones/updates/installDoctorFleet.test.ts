@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Serves follower probes over real loopback HTTP and builds a read-only links database.
+// oxlint-disable effecttsgo/node-builtin-import -- Serves follower probes over real loopback HTTP and builds a read-only links database.
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import type * as NodeNet from "node:net";

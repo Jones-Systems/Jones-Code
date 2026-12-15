@@ -1,6 +1,6 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import * as Layer from "effect/Layer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-// @effect-diagnostics nodeBuiltinImport:off - Synthetic Electron guests only.
 import { expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Deferred from "effect/Deferred";
@@ -51,6 +51,7 @@ it.effect(
           pickFolder: unexpectedDialog,
           pickFiles: unexpectedDialog,
           showMessageBox: clipboardDialog,
+          showMessageBoxSync: unexpectedDialog,
           showErrorBox: unexpectedDialog,
         }),
       );

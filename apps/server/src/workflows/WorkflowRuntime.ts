@@ -3,7 +3,7 @@
 // not keeps its last good version running. With no definitions there is no engine, unless runs
 // from before are kept: then one with nothing registered serves their history.
 import * as NodeAsyncHooks from "node:async_hooks";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- the CommonJS cache is cleared in the same tick as the import.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- the CommonJS cache is cleared in the same tick as the import.
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 import * as NodeURL from "node:url";
@@ -164,7 +164,7 @@ const forget = (file: string) => {
 const within = <A>(work: Promise<A>, ms: number): Promise<A | undefined> => {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<undefined>((resolve) => {
-    // @effect-diagnostics-next-line globalTimers:off -- an import runs on real time, not a test clock.
+    // oxlint-disable-next-line effecttsgo/global-timers -- an import runs on real time, not a test clock.
     timer = setTimeout(resolve, ms, undefined);
   });
   return Promise.race([work, late]).finally(() => clearTimeout(timer));
@@ -293,6 +293,7 @@ export const loadDefinitions = Effect.fn("WorkflowRuntime.loadDefinitions")(func
               }),
             )
             .pipe(
+              // oxlint-disable-next-line effecttsgo/on-exit-failure-to-on-error -- legacy Jones finalizer inspects the whole exit
               Effect.onExit((exit) =>
                 Exit.isFailure(exit) ? Deferred.done(reported, exit) : Effect.void,
               ),
@@ -320,9 +321,10 @@ const loadProblem = (
   const cause = error.cause;
   const stack = cause instanceof Error ? (cause.stack ?? "") : "";
   const name = loadedFrom.split(/[\\/]/).at(-1) ?? loadedFrom;
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   // Node names the place as `file:///…/name.ts:12` or `…/name.ts:12:5`, with a `?n` when reloaded.
-  const at = stack.split(name).find((rest) => /^(\?\d+)?:\d+/.test(rest));
-  const line = at === undefined ? undefined : Number(/^(?:\?\d+)?:(\d+)/.exec(at)?.[1]);
+  const match = new RegExp(`(?:^|[\\\\/])${escaped}(?:\\?\\d+)?:(\\d+)`).exec(stack);
+  const line = match === null ? undefined : Number(match[1]);
   return { message: text(cause), file, ...(line === undefined ? {} : { line }) };
 };
 
@@ -806,6 +808,12 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
   const writable = readyForWrite.pipe(
     Effect.mapError((error) => new Workflows.WorkflowInputError({ problem: error.message })),
   );
+  // Refuse during startup before waiting for the reload lock. Once inside, select the engine
+  // again and keep it through the run insert and dispatch, so validation sees the new run.
+  const dispatch = <A, E, E2>(
+    select: Effect.Effect<Workflows.Workflows["Service"], E>,
+    start: (live: Workflows.Workflows["Service"]) => Effect.Effect<A, E2>,
+  ) => Effect.andThen(select, lock.withPermits(1)(Effect.flatMap(select, start)));
   // A watcher outlives the engine it began on: each reload hands it the next one's stream.
   const followed = <A>(pick: (service: Workflows.Workflows["Service"]) => Stream.Stream<A>) =>
     SubscriptionRef.changes(state).pipe(
@@ -815,7 +823,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     );
   const service = Workflows.Workflows.of({
     start: Effect.fn("Workflows.start")(function* (...input) {
-      return yield* (yield* writable).start(...input);
+      return yield* dispatch(writable, (live) => live.start(...input));
     }),
     signal: Effect.fn("Workflows.signal")(function* (...input) {
       return yield* (yield* writable).signal(...input);
@@ -861,7 +869,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     unfinished: Effect.flatMap(current, (live) => live.unfinished),
     hooks: Effect.flatMap(current, (live) => live.hooks),
     deliver: Effect.fn("Workflows.deliver")(function* (...input) {
-      return yield* (yield* readyForWrite).deliver(...input);
+      return yield* dispatch(readyForWrite, (live) => live.deliver(...input));
     }),
     stored: Effect.fn("Workflows.stored")(function* (...input) {
       return yield* (yield* current).stored(...input);
