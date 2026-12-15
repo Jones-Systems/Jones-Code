@@ -22,23 +22,26 @@ const MOBILE_DISPATCHER_REQUEST_PREFIX =
 
 export type MessageOriginReader = Pick<IngressProvenanceService["Service"], "readMessageOrigin">;
 
-interface MessageOriginPromptMessage {
-  readonly id?: MessageId;
-  readonly messageId?: MessageId;
+type MessageOriginPromptMessage = (
+  | { readonly messageId: MessageId; readonly id?: unknown }
+  | { readonly id: MessageId; readonly messageId?: undefined }
+) & {
   readonly text: string;
   readonly createdBy: OrchestrationV2Actor;
   readonly creationSource: OrchestrationV2CreationSource;
   readonly scheduledTaskId?: ScheduledTaskId | undefined;
   readonly senderThreadId?: ThreadId | undefined;
   readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
+};
+
+function promptMessageId(message: MessageOriginPromptMessage): MessageId {
+  return message.messageId !== undefined ? message.messageId : message.id;
 }
 
 function sanitizeOriginLabel(label: string): string {
   const cleaned = label.replaceAll(LINE_BREAKING, " ").replaceAll(/\s+/g, " ").trim();
   if (cleaned.length === 0) return "unknown";
-  return cleaned.length > MAX_LABEL_LENGTH
-    ? `${cleaned.slice(0, MAX_LABEL_LENGTH - 1)}…`
-    : cleaned;
+  return cleaned.length > MAX_LABEL_LENGTH ? `${cleaned.slice(0, MAX_LABEL_LENGTH - 1)}…` : cleaned;
 }
 
 function formatOriginMarker(channel: string, label: string): string {
@@ -46,11 +49,8 @@ function formatOriginMarker(channel: string, label: string): string {
   return `[Jones Code message origin: channel=${channel}, label=${encoded}]`;
 }
 
-function isLegacyJarvisDirectMessage(
-  message: Pick<MessageOriginPromptMessage, "id" | "messageId" | "text">,
-): boolean {
-  const messageId = message.id ?? message.messageId;
-  if (messageId?.startsWith(VCP_DIRECT_MESSAGE_PREFIX)) return true;
+function isLegacyJarvisDirectMessage(message: MessageOriginPromptMessage): boolean {
+  if (promptMessageId(message).startsWith(VCP_DIRECT_MESSAGE_PREFIX)) return true;
   return message.text.includes(VCP_CONTINUATION_MARKER);
 }
 
@@ -110,9 +110,9 @@ export const resolveMessageOriginNote = Effect.fn("IngressProvenance.resolveMess
     readonly message: MessageOriginPromptMessage;
     readonly ingressProvenance?: MessageOriginReader | undefined;
   }) {
-    const messageId = input.message.id ?? input.message.messageId;
+    const messageId = promptMessageId(input.message);
     const origin =
-      messageId !== undefined && input.ingressProvenance !== undefined
+      input.ingressProvenance !== undefined
         ? yield* input.ingressProvenance
             .readMessageOrigin(messageId)
             .pipe(Effect.orElseSucceed(() => undefined))

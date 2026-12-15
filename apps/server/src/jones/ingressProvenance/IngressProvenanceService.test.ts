@@ -591,6 +591,23 @@ describe("IngressProvenanceService message origins", () => {
           '[Jones Code message origin: channel=voice_wake, label="Jarvis · MacBook spoof"]\n\nhey uh check the build logs',
         );
 
+        // Carried steer turn items resolve via messageId rather than their TurnItemId.
+        const carriedSteerPrompt = yield* withMessageOriginNote({
+          message: {
+            id: "turn-item-1",
+            messageId: jarvisMessageId,
+            text: "wait hold on",
+            createdBy: "user",
+            creationSource: "server",
+          },
+          text: "wait hold on",
+          ingressProvenance: service,
+        });
+        assert.equal(
+          carriedSteerPrompt,
+          '[Jones Code message origin: channel=voice_wake, label="Jarvis · MacBook spoof"]\n\nwait hold on',
+        );
+
         // Recorded Mobile message gets mobile_ui marker; recorded desktop stays untouched.
         const mobilePrompt = yield* withMessageOriginNote({
           message: {
