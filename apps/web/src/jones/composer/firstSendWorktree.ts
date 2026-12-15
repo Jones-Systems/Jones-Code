@@ -20,11 +20,15 @@ export function resolveFirstSendWorktreePreparation(input: {
   sendEnvMode: DraftThreadEnvMode;
   worktreePath: string | null;
   projectCwd: string;
-  projectIsGitRepo: boolean;
+  /** Undefined while Git status is still unknown. */
+  projectIsGitRepo: boolean | undefined;
   tracksGitRepositories: boolean;
   hasCustomLayout?: boolean;
   repositories?: ReadonlyArray<{ readonly path: string }> | undefined;
-  baseBranch: string | null;
+  /** Undefined omits the base so the server detects a plain folder and picks one itself. */
+  baseBranch: string | null | undefined;
+  /** For a plain folder: the branch its repositories start from where they have it. */
+  plainProjectBaseBranch?: string | undefined;
   startFromOrigin: boolean;
   verifiedDefault?: boolean;
 }): NonNullable<StartThreadTurnInput["bootstrap"]>["prepareWorktree"] {
@@ -35,9 +39,18 @@ export function resolveFirstSendWorktreePreparation(input: {
     projectCwd: input.projectCwd,
     ...(input.repositories === undefined ? {} : { repositories: input.repositories }),
   };
+  if (input.baseBranch === undefined) {
+    return {
+      ...preparation,
+      ...(input.plainProjectBaseBranch
+        ? { plainProjectBaseBranch: input.plainProjectBaseBranch }
+        : {}),
+      ...(input.startFromOrigin ? { startFromOrigin: true } : {}),
+    };
+  }
   if (
     input.verifiedDefault &&
-    input.projectIsGitRepo &&
+    input.projectIsGitRepo === true &&
     !input.tracksGitRepositories &&
     !input.hasCustomLayout &&
     (input.repositories?.length ?? 0) === 0 &&

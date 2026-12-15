@@ -12,8 +12,14 @@ import { THREAD_SIDEBAR_WIDTH_STORAGE_KEY } from "../../components/threadSidebar
 import { act, render } from "../../../test/render";
 import { useReportFocusRightPanel } from "./FocusModeLayoutContext";
 import { FocusShell } from "./FocusShell";
+import {
+  resetFocusDisplayCacheForTests,
+  type FocusDisplayBridge,
+  type FocusDisplayInfo,
+} from "./focusDisplayBridge";
 import { FOCUS_MODE_PREFERENCES_KEY, writeFocusModePreferences } from "./focusModePreferences";
 import { toggleFocusMode, useFocusModeSessionStore } from "./focusModeSession";
+import type { FocusModeLayoutPreference } from "./resolveFocusLayout";
 import { FOCUS_SIDEBAR_WIDTH_STORAGE_KEY } from "./useFocusSidebarLayout";
 
 // The thread list is its own feature; the sidebar chrome around it is real.
@@ -139,15 +145,30 @@ function resetState() {
   localStorage.removeItem(PANEL_WIDTH_STORAGE_KEY);
   localStorage.removeItem(SIDEBAR_OPEN_STORAGE_KEY);
   localStorage.setItem(THREAD_SIDEBAR_WIDTH_STORAGE_KEY, String(WINDOWED_SIDEBAR_WIDTH));
-  useFocusModeSessionStore.setState({ windowFullscreen: false, fullscreenOverride: null });
+  useFocusModeSessionStore.setState({
+    windowFullscreen: false,
+    fullscreenOverride: null,
+    activeArrangement: null,
+  });
+  delete (window as unknown as Record<string, unknown>).jonesFocusDisplay;
+  resetFocusDisplayCacheForTests();
 }
 
 /** Sets up preferences and viewport for one test, and restores everything when disposed. */
-async function focusFixture(options: { readonly viewport: number; readonly manual?: boolean }) {
+async function focusFixture(options: {
+  readonly viewport: number;
+  readonly manual?: boolean;
+  readonly layout?: FocusModeLayoutPreference;
+}) {
   const original = { width: window.innerWidth, height: window.innerHeight };
   mounts = 0;
   resetState();
-  if (options.manual === true) writeFocusModePreferences({ manualFocusModeEnabled: true });
+  if (options.manual === true || options.layout !== undefined) {
+    writeFocusModePreferences({
+      ...(options.manual === true ? { manualFocusModeEnabled: true } : {}),
+      ...(options.layout === undefined ? {} : { focusModeLayout: options.layout }),
+    });
+  }
   await setViewport(options.viewport);
   return {
     async [Symbol.asyncDispose]() {
@@ -211,18 +232,35 @@ describe("FocusShell layout", () => {
   });
 
   it.each([
-    { viewport: 1512, left: 453, core: 605, right: 454, sidebarWidth: 245 },
-    { viewport: 1920, left: 576, core: 768, right: 576, sidebarWidth: 256 },
+    {
+      viewport: 1512,
+      layout: "centered" as const,
+      left: 453,
+      core: 605,
+      right: 454,
+      sidebarWidth: 245,
+    },
+    {
+      viewport: 1920,
+      layout: "auto" as const,
+      left: 576,
+      core: 768,
+      right: 576,
+      sidebarWidth: 256,
+    },
   ])(
-    "centers the workspace at $viewport px and anchors the sidebar to it",
-    async ({ viewport, left, core, right, sidebarWidth }) => {
-      await using _fixture = await focusFixture({ viewport, manual: true });
+    "centers the workspace at $viewport px ($layout) and anchors the sidebar to it",
+    async ({ viewport, layout, left, core, right, sidebarWidth }) => {
+      await using _fixture = await focusFixture({ viewport, manual: true, layout });
       await using _screen = await render(<App panelOpen={false} maximized={false} />, {
         router: "/",
       });
       await expect
         .poll(() => document.querySelector("[data-focus-shell]")?.getAttribute("data-focus-mode"))
         .toBe("active");
+      expect(
+        document.querySelector("[data-focus-shell]")?.getAttribute("data-focus-arrangement"),
+      ).toBe("centered");
 
       expect(rect('[data-focus-gutter="left"]')).toMatchObject({ left: 0, width: left });
       expect(rect("[data-focus-core]")).toMatchObject({ left, width: core });
@@ -240,6 +278,67 @@ describe("FocusShell layout", () => {
       );
     },
   );
+
+  it("left-aligns at 55%/45% with a single right gutter on laptop-sized viewports", async () => {
+    await using _fixture = await focusFixture({ viewport: 1512, manual: true });
+    await using _screen = await render(<App panelOpen={false} maximized={false} />, {
+      router: "/",
+    });
+    await expect
+      .poll(() => document.querySelector("[data-focus-shell]")?.getAttribute("data-focus-mode"))
+      .toBe("active");
+    expect(
+      document.querySelector("[data-focus-shell]")?.getAttribute("data-focus-arrangement"),
+    ).toBe("left-aligned");
+    expect(document.querySelector('[data-focus-gutter="left"]')).toBeNull();
+    expect(rect("[data-focus-core]")).toMatchObject({ left: 0, width: 832 });
+    expect(rect('[data-focus-gutter="right"]')).toMatchObject({ left: 832, width: 680 });
+    expect(sidebar()).toMatchObject({ left: 0, width: 256 });
+    expect(chatColumn()).toMatchObject({ left: 256, width: 576 });
+  });
+
+  it("uses left-aligned mode when the desktop bridge reports a built-in laptop display and updates live", async () => {
+    await using _fixture = await focusFixture({ viewport: 1920, manual: true });
+    let listener: ((info: FocusDisplayInfo) => void) | null = null;
+    let current: FocusDisplayInfo = { isLaptopDisplay: true, displayWidth: 1920 };
+    const bridge: FocusDisplayBridge = {
+      getDisplayInfo: () => current,
+      onDisplayInfoChange: (cb) => {
+        listener = cb;
+        return () => {
+          listener = null;
+        };
+      },
+    };
+    (window as unknown as Record<string, unknown>).jonesFocusDisplay = bridge;
+    resetFocusDisplayCacheForTests();
+
+    await using _screen = await render(<App panelOpen={false} maximized={false} />, {
+      router: "/",
+    });
+    await expect
+      .poll(() =>
+        document.querySelector("[data-focus-shell]")?.getAttribute("data-focus-arrangement"),
+      )
+      .toBe("left-aligned");
+    expect(document.querySelector('[data-focus-gutter="left"]')).toBeNull();
+    expect(rect("[data-focus-core]")).toMatchObject({ left: 0, width: 1056 });
+    expect(rect('[data-focus-gutter="right"]')).toMatchObject({ left: 1056, width: 864 });
+
+    // Moving the window onto an external monitor switches live to centered three-column Focus Mode.
+    current = { isLaptopDisplay: false, displayWidth: 1920 };
+    await act(() => {
+      listener?.(current);
+    });
+    await expect
+      .poll(() =>
+        document.querySelector("[data-focus-shell]")?.getAttribute("data-focus-arrangement"),
+      )
+      .toBe("centered");
+    expect(rect('[data-focus-gutter="left"]')).toMatchObject({ left: 0, width: 576 });
+    expect(rect("[data-focus-core]")).toMatchObject({ left: 576, width: 768 });
+    expect(rect('[data-focus-gutter="right"]')).toMatchObject({ left: 1344, width: 576 });
+  });
 
   it.each([1512, 1920])(
     "keeps the chat column exactly where it is while the right panel opens in the gutter at %i px",
@@ -301,8 +400,8 @@ describe("FocusShell layout", () => {
     },
   );
 
-  it("maximizes across all three tracks and restores cleanly", async () => {
-    await using _fixture = await focusFixture({ viewport: 1512, manual: true });
+  it("maximizes across all three tracks and restores cleanly in centered mode", async () => {
+    await using _fixture = await focusFixture({ viewport: 1512, manual: true, layout: "centered" });
     await using screen = await render(<App panelOpen maximized={false} />, { router: "/" });
     await expect.poll(() => document.querySelector("[data-preview-panel-mode]")).not.toBeNull();
     await expect.poll(() => rightPanel().width).toBe(454);
@@ -328,6 +427,32 @@ describe("FocusShell layout", () => {
     await expect.poll(chatColumn).toEqual(beforeChat);
     expect(sidebar()).toMatchObject({ left: beforeSidebar.left, width: beforeSidebar.width });
     expect(rightPanel().width).toBe(454);
+  });
+
+  it("maximizes across both tracks and restores cleanly in left-aligned mode", async () => {
+    await using _fixture = await focusFixture({ viewport: 1512, manual: true });
+    await using screen = await render(<App panelOpen maximized={false} />, { router: "/" });
+    await expect.poll(() => document.querySelector("[data-preview-panel-mode]")).not.toBeNull();
+    await expect.poll(() => rightPanel().width).toBe(680);
+    const beforeChat = chatColumn();
+    const beforeSidebar = sidebar();
+
+    await act(async () => {
+      await screen.rerender(<App panelOpen maximized />);
+    });
+    await expect.poll(() => rect("[data-focus-core]").width).toBe(1512);
+    expect(rect("[data-focus-core]").left).toBe(0);
+    expect(document.querySelector('[data-focus-gutter="left"]')).toBeNull();
+    expect(document.querySelector<HTMLElement>('[data-focus-gutter="right"]')?.hidden).toBe(true);
+    expect(rightPanel()).toMatchObject({ left: sidebar().width, right: 1512 });
+    expect(chatColumn().width).toBe(0);
+
+    await act(async () => {
+      await screen.rerender(<App panelOpen maximized={false} />);
+    });
+    await expect.poll(() => rightPanel().width).toBe(680);
+    await expect.poll(chatColumn).toEqual(beforeChat);
+    expect(sidebar()).toMatchObject({ left: beforeSidebar.left, width: beforeSidebar.width });
   });
 
   it("is layout-neutral when off, and toggling does not remount the app", async () => {
@@ -382,11 +507,23 @@ describe("FocusShell layout", () => {
     await expect
       .poll(() => document.querySelector("[data-focus-shell]")?.getAttribute("data-focus-mode"))
       .toBe("active");
-    expect(sidebar().left).toBe(453);
+    expect(
+      document.querySelector("[data-focus-shell]")?.getAttribute("data-focus-arrangement"),
+    ).toBe("left-aligned");
+    expect(sidebar().left).toBe(0);
+    expect(rect('[data-focus-gutter="right"]').width).toBe(680);
+
+    await setViewport(1920);
+    await expect
+      .poll(() =>
+        document.querySelector("[data-focus-shell]")?.getAttribute("data-focus-arrangement"),
+      )
+      .toBe("centered");
+    expect(sidebar().left).toBe(576);
   });
 
   it("keeps the sidebar anchored to the workspace when it is collapsed and restored", async () => {
-    await using _fixture = await focusFixture({ viewport: 1512, manual: true });
+    await using _fixture = await focusFixture({ viewport: 1512, manual: true, layout: "centered" });
     await using _screen = await render(<App panelOpen={false} maximized={false} />, {
       router: "/",
     });

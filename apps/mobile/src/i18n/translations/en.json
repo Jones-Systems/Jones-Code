@@ -14267,5 +14267,268 @@
   "88ce790ab2ad728f": "Runs before each scheduled run. The agent starts only if it exits 0.",
   "b751a2090c6d9411": "Runs before each scheduled run. The agent starts only if it exits 0.",
   "41c31c6ea26aba37": "Organize",
-  "cdba86ce40c29852": "Hand off"
+  "cdba86ce40c29852": "Hand off",
+  "50b334d6f70f8d11": "Raw audio",
+  "e5b62c3f63ffccc9": "Attach a recording instead of transcribing it when the model supports audio.",
+  "a412efdadf33bfca": "This model accepts audio. You can turn on raw audio in Voice settings.",
+  "86e2b95d33827ca8": "Voice settings",
+  "2f88c222a37f8bb1": "Tap another line to select a range",
+  "96d0a9d0e6ec43e4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " line"],
+        "other": [["count"], " lines"]
+      }
+    ]
+  ],
+  "1d693f240f41851d": "Quote",
+  "742ebcf8df19d4d8": "Comment",
+  "33e4f8947262aec9": "Quoted in draft",
+  "c7cdc09400dfe9c4": ["Welcome to ", ["product"]],
+  "c6dc5a0c83a29571": "Sign in once to connect to all your computers.",
+  "7359ca37864018a9": "Connect locally instead",
+  "099277a4acd415fa": "Pair with a QR code or address",
+  "51152091b17b1cf2": "Connect to all your computers automatically.",
+  "f98291ef4a631feb": ["On desktop, open Sharing & access or run ", ["command"], "."],
+  "be83fe1c42b81898": "Or enter the address and code",
+  "bfe8496c33b2169d": "Background compaction",
+  "3d73d849ff490318": "Enable dictation",
+  "bb69bfede12c1c8b": "Delete",
+  "52326d7a70b668ee": ["Delete ", ["model"], "?"],
+  "601c3677eaed3bf5": [
+    "This removes the model from ",
+    ["environment"],
+    ". If it’s linked, the original file stays on disk."
+  ],
+  "2d3af88fb4399ee0": [["environment"], " will stop using ", ["path"], ". The file stays on disk."],
+  "17fa7b92208c0ff6": [
+    ["environment"],
+    " will free ",
+    ["size"],
+    " and need to download it again to use it."
+  ],
+  "3a77f85dc1edd82f": ["Delete ", ["model"]],
+  "80495e728ff94d05": [["statusLabel"], ". It runs on its own and cannot take messages."],
+  "65ad422d24f5314e": "Select all that apply",
+  "d168aa43f84324d6": "Check project and base branch",
+  "fb8d1b27c581abb5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["formatted"], " session"],
+        "other": [["formatted"], " sessions"]
+      }
+    ]
+  ],
+  "b8edb943bfbbf168": [["share"], " of cost"],
+  "c7450e8d6a3fcc4a": [["share"], " of tokens"],
+  "d818fe0e2e529c56": "API estimate",
+  "caba8b8c1ca63a47": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["tokens"], " token"],
+        "other": [["tokens"], " tokens"]
+      }
+    ]
+  ],
+  "b3f11f03195b5d6b": "Weekly",
+  "e55b6868eba798d4": "Session",
+  "9cdef6d684681d39": "Monthly",
+  "bc16681dd895f297": [["ready"], " of ", ["total"], " ready now"],
+  "1d3c43da6f19c73b": "Refresh needed",
+  "e3850871b1b234e2": "Incomplete reading",
+  "fc18083961f52b71": "Some models available",
+  "2b6ecc8373491465": [["limit"], " limit reached"],
+  "9977241166f6d901": "Ready now",
+  "8d5e528dbc9f8bd6": [["percent"], "% locked"],
+  "6fbe3421e2527dd8": "Reset time unknown",
+  "c869bd16674a6906": [["ready"], " ready · ", ["blocked"], " blocked"],
+  "c56ece1ac6850be6": [["current"], " of ", ["accounts"], " reporting"],
+  "ee67c737bd70c2ea": [["ready"], "/", ["accounts"], " ready"],
+  "c89b3fb569acc63f": [["current"], " of ", ["accounts"], " current"],
+  "d6139ba34dc6f626": [["percent"], "% available"],
+  "ccef55b7b4072319": [["amount"], " of ", ["capacity"], " ", ["plan"], " equivalents"],
+  "de16fd676666f667": [["amount"], "× a full account"],
+  "306dd5e42c1a131d": "Weighted by plan",
+  "3072c40642c7d8b0": [["current"], "/", ["accounts"], " current"],
+  "97c571f70aed6998": "Last reported",
+  "0f0acb687c7477c6": ["Unlocks ", ["time"]],
+  "5fa0a44d11531c75": "Unlock time unknown",
+  "4bf6211e5871f29b": ["Refills ", ["time"]],
+  "6bbf019322d4310a": "$0 cap",
+  "bb6aa9672acc773d": "Reset later than usual",
+  "864a3c4e018e6a72": "Low",
+  "ee52e0a89639448b": "Over pace",
+  "5cbeab7bc06cd98b": "Unlocks",
+  "9119efe941b9fc8c": "Locked",
+  "276acd81f29d4716": "Time elapsed",
+  "167d2f02c9a0f1d7": "Time left",
+  "bf936b6d699babfd": [["provider"], " · Schedule"],
+  "52e452daee895624": "Schedule",
+  "1457610d73b621a6": "Assumes no further use",
+  "b1f90e0f1b4b84fc": "Pool average",
+  "380fb413605f5c81": "Find account",
+  "8f9fffc1bb483d73": [["count"], " machines"],
+  "194095a54a185d97": ["Latest from ", ["machine"]],
+  "ccb97879b506c43f": "No matching accounts",
+  "e8a75e18a8125e39": ["Show all ", ["count"], " accounts"],
+  "87d200a35fe8a47f": "Hide emails",
+  "1c398ff47bd0c86e": "Show emails",
+  "77b53011404ee47b": "Quota used",
+  "4dfd4d0da31e7372": "Quota left",
+  "b56f8aa608e67c48": "Reset time",
+  "ea9e126a6642207e": "Countdown",
+  "82a7e6d3551f8e04": "Counted",
+  "56391cb324474b10": "Other reading",
+  "df402692553d8fd4": "Other output",
+  "b40f317a248dc666": "Recording",
+  "7f077a6f7a5a8548": [
+    "Prepare context while the agent works with ",
+    ["providers"],
+    ". In Codex tests, pauses fell from 7–8 seconds to about 20 ms. Codex requires remote compaction v2 and applies changes on the next turn."
+  ],
+  "127f416f5b8ac336": "macOS can include local agents and their tools in T3 Code’s memory total.",
+  "0720c6a62e83b5b4": [
+    "Local agents and their tools use about ",
+    ["usage"],
+    ". macOS can include this in T3 Code’s memory total."
+  ],
+  "ae5217891f33d8de": "Agent access for 24h",
+  "e2e8254c030c566c": "Hidden from agent",
+  "ae183d0f5f35342f": "Route",
+  "bb65b41e1b95fb8b": "Direct",
+  "d9f6965d342cec70": "App version",
+  "575601234743a0b1": "Host version",
+  "7ce5c72d71db3d27": "Error",
+  "66185fb44d236449": "Trace ID",
+  "e76a38e390ab5ba8": "ended",
+  "9fe5d463353fda2c": "Copy thought",
+  "a8241e5e113bd569": "Select line",
+  "3febc68d653d9a80": "Select line range",
+  "fc09b2c29743bc12": "Clear line selection",
+  "dcb66ca96253d444": "Quote selection in composer",
+  "d1e9fedec3944e77": "Comment on selection",
+  "d5fee41d56b41893": "File excerpt",
+  "ceaff808ba0d18b9": ["PR #", ["number"], " review"],
+  "3acb3ded546dd009": [
+    "Version ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "356b52cd742988fa": "background compaction",
+  "d6b5637818cf8693": "Select all that apply",
+  "36cb362e5532a52c": "Turn off boring sidebar",
+  "2538540e3b2f58ed": "Turn on boring sidebar",
+  "e383e5fef833243b": "Rename group",
+  "016a8894ec3445da": "Ungroup threads",
+  "0d3c18666db35887": ["Group actions for ", ["name"]],
+  "f5deed8066f7edd5": "Move to group",
+  "56b266bf0bdd0a1c": "Add to group",
+  "f5abe37d221769d7": "New group…",
+  "78b96e6088c4cb45": "Remove from group",
+  "e94e473de6830d10": "Group",
+  "a65290b28738cfdc": "Could not update group",
+  "fd27cb192580730f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " thread could not be updated"],
+        "other": [["count"], " threads could not be updated"]
+      }
+    ]
+  ],
+  "c2cb29128044e0d2": "New group",
+  "2cec26b48868bb17": "Create",
+  "24f4b84c739c460f": ["Ungroup ", ["name"], "?"],
+  "3399ff8d8652ca56": "Threads stay in their current lists.",
+  "9f93cd2411723c4a": "Long-press a thread. Choose More → Add to group, or More → Group if already grouped. Forks and agent-started threads join automatically. Subagents stay separate.",
+  "3842b7c563d94e76": "Long-press a thread. Under More (then Organize if shown), choose Add to group or Move to group. Forks and agent-started threads join automatically. Subagents stay separate.",
+  "47cd1f3aafc890ef": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["shown"], " thread"],
+        "other": [["shown"], " threads"]
+      }
+    ]
+  ],
+  "079c938b15263152": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["shown"], " thread with a pull request"],
+        "other": [["shown"], " threads with a pull request"]
+      }
+    ]
+  ],
+  "3e9a8eef15d24479": "Shows the group's threads.",
+  "5de57696f3ecc2e5": "Hides the group's threads.",
+  "1055bdbfa8f7525f": "Threads in a group list together, also across projects and machines.",
+  "1d712cbfb1c36bc6": "Group name",
+  "45fa5f7cada5d246": "In the web or desktop sidebar, choose Add to group… or Move to group… (under Organize if shown). Forks and agent-started threads join automatically. Subagents stay separate.",
+  "2f50aa20dc2b1bf0": "Thread groups",
+  "675ace56292fd9f2": "Filter by project",
+  "291741e84bb0c0fd": "Resize image attachments",
+  "602d54948e55dfc7": "Scale attached images to at most 2000px on the longest edge. Turn off to keep original dimensions up to 10 MB; some providers reject oversized images in long threads.",
+  "4daec1de835dc173": "attachments",
+  "5af6e43fb2e80520": "resize image attachments",
+  "5875fe560386f2e8": "image resizing",
+  "dc0b6c3b3e9d9c2c": "downscale",
+  "b871ee0fa3883270": "2000px",
+  "ff76abc4460e9be7": "full resolution",
+  "d54b1c23533a3a4c": "original size",
+  "652e3e4292197762": "Only when a thread needs you",
+  "c484a6192b725afd": "Approvals, questions and failures. Finished turns stay quiet.",
+  "733b1f24386eec96": "Couldn't update notifications",
+  "4c4d9a8e710982ea": [
+    "Your choice is saved, but this device could not reach ",
+    ["product"],
+    ". It will apply the next time you open the app."
+  ],
+  "1957ad8996a70911": [
+    "Queued (#",
+    ["position"],
+    ", ",
+    [
+      "state",
+      "select",
+      {
+        "locked": "locked",
+        "mergeable": "ready to merge",
+        "other": "awaiting checks",
+        "queued": "waiting",
+        "unmergeable": "cannot merge"
+      }
+    ],
+    ")"
+  ],
+  "c868b348e6b2f4b0": "Remove from queue",
+  "a8edc9a3b31cf829": "Remove from queue?",
+  "eaf3beb8101eccd9": "None selected",
+  "dea49c81fa97b424": "Labs features are not stable",
+  "1e238b283c385d38": "Turn on only what you want to try. You can turn any of them off here later.",
+  "2d4a87c5a5983b82": "I understand",
+  "73620f3c287e81a6": "Still being built",
+  "0c4be7438a3bdded": "Features here can change or go away in any update.",
+  "7d2f836f6eff012a": "Things can break",
+  "a5c40a364c408a84": "Some act on your threads and machines, so expect rough edges.",
+  "d0a912f64f4ba86f": "You stay in control",
+  "a6a0b3a2fd82fcfe": "Full swipe",
+  "53e02d9eaab60f5a": "Second button",
+  "d3ce7a072d357cf3": "Swipe actions",
+  "86542df2932ed704": "A full swipe runs the first button. Snooze opens a time picker.",
+  "a244ed9424fae977": "Reset swipe actions",
+  "2e7e31ce49484ffa": ["Opens the thread. Swipe left for ", ["actions"], "."],
+  "21b356f469c39669": "Unread",
+  "32f0cde520fa2f89": "Open automation"
 }

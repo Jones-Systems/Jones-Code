@@ -1,9 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
-import {
-  ThreadId,
-  type StorageCleanupReport,
-  type StorageCleanupReportEntry,
-} from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { StorageCleanupReport, StorageCleanupReportEntry } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { mergeRetirementReport, retainOwnerReport } from "./RetirementReport.ts";

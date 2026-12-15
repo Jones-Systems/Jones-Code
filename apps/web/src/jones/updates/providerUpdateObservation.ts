@@ -1,4 +1,4 @@
-import type { EnvironmentId, ServerProvider } from "@t3tools/contracts";
+import type { EnvironmentId, ProviderDriverKind, ServerProvider } from "@t3tools/contracts";
 import { isProviderUpdateActive } from "@t3tools/client-runtime/jones/provider-updates";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import {
@@ -13,6 +13,10 @@ type Group = ProviderUpdateGroups[number];
 type Provider = Pick<ServerProvider, "driver" | "instanceId">;
 type IssueKind = "failed" | "unchanged" | "interrupted" | "restart";
 const UNKNOWN_UPDATE_RESULT = "The server has not reported the provider update result.";
+export interface CompletedProviderUpdate {
+  readonly driver: ProviderDriverKind;
+  readonly version: string | null;
+}
 export interface ProviderUpdateIssue {
   readonly key: string;
   readonly dismissalPrefix: string;
@@ -119,7 +123,7 @@ function manualIssues(group: Group) {
 export function createProviderUpdateObservation() {
   const server = new Map<string, { group: Group; provider: ServerProvider; done: boolean }>();
   const manual = new Map<EnvironmentId, Group>();
-  const installations = new Set<string>();
+  const installations = new Map<string, CompletedProviderUpdate>();
   const retainedIssues = new Map<string, ProviderUpdateIssue>();
   let batchHadIssue = false;
 
@@ -191,12 +195,16 @@ export function createProviderUpdateObservation() {
         batchHadIssue = true;
         retainedIssues.set(target, failure);
       }
-      installations.add(operationKey(current.group, current.provider));
+      installations.set(operationKey(current.group, current.provider), {
+        driver: current.provider.driver,
+        version: current.provider.installedVersion ?? current.provider.version,
+      });
       server.set(target, { ...current, done: true });
     }
 
     const activeCount = active.size || (manualRunning ? Math.max(1, manualActive.size) : 0);
     let completed = 0;
+    let completedProviders: ReadonlyArray<CompletedProviderUpdate> = [];
     if (activeCount === 0 && (server.size > 0 || manual.size > 0)) {
       for (const [target, run] of server) {
         if (run.done) continue;
@@ -257,10 +265,16 @@ export function createProviderUpdateObservation() {
                   (provider) => provider.instanceId === run.instanceId,
                 )
               : undefined;
-          installations.add(snapshot ? operationKey(group, snapshot) : target);
+          installations.set(snapshot ? operationKey(group, snapshot) : target, {
+            driver: run.driver,
+            version: snapshot?.installedVersion ?? snapshot?.version ?? null,
+          });
         }
       }
-      if (!batchHadIssue) completed = installations.size;
+      if (!batchHadIssue) {
+        completed = installations.size;
+        completedProviders = [...installations.values()];
+      }
       server.clear();
       manual.clear();
       installations.clear();
@@ -270,6 +284,7 @@ export function createProviderUpdateObservation() {
     return {
       activeCount,
       completed,
+      completedProviders,
       issues: [...new Map([...retainedIssues, ...issues]).values()],
     };
   };

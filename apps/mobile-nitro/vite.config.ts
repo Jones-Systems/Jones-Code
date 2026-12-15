@@ -1,3 +1,4 @@
+import { localVitestWorkers } from "../../scripts/jones/ci/local-vitest-workers.ts";
 import { guardLaptopTests } from "../../scripts/jones/laptop-test-guard.ts";
 import { typecheckTask } from "../../scripts/jones/tsrs/task-cache.ts";
 import "vite-plus/test/config";
@@ -22,6 +23,7 @@ export default defineConfig({
     },
   },
   test: {
+    ...localVitestWorkers(),
     environment: "node",
     include: ["src/**/*.test.ts", "scripts/**/*.test.ts"],
   },

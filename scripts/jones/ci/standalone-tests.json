@@ -122,6 +122,11 @@
       "runner": "scripts/package.json"
     },
     {
+      "glob": "scripts/jones/pr-visuals/*.node-test.mjs",
+      "kind": "ci",
+      "runner": "scripts/package.json"
+    },
+    {
       "glob": "scripts/jones/serverParallelism/*.node-test.mjs",
       "kind": "advisory",
       "runner": "scripts/jones/serverParallelism/ci-run.mjs"
