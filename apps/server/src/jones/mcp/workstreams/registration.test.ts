@@ -1,5 +1,6 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as InProcessMcp from "../../../mcp/McpHttpServer.ts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import { EnvironmentId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -45,6 +46,7 @@ it.effect(
     let reads = 0;
     const registration = McpHttpServer.layerWorkstreamToolkit.pipe(
       Layer.provideMerge(InProcessMcp.layerInProcessMcpServer),
+      Layer.provide(NodeCrypto.layerSecureRandom),
       Layer.provide(
         Layer.mock(Personal.PersonalWorkstreams)({
           snapshot: () =>

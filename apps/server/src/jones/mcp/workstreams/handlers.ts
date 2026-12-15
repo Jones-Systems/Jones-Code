@@ -2,7 +2,6 @@ import { CommandId, type ThreadId } from "@t3tools/contracts";
 import * as P from "@t3tools/contracts/jones/workstreamsPersonal";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import { requireMcpCapability } from "../../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../../mcp/McpToolAccess.ts";
 import { ThreadManagementService } from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -83,7 +82,7 @@ export const handlers = McpToolAccess.toLayer(
           Effect.gen(function* () {
             const id = yield* thread(input.threadId);
             const threads = yield* ThreadManagementService;
-            const random = yield* Effect.serviceOption(SecureRandom.SecureRandom);
+            const random = yield* SecureRandom.SecureRandom;
             const updated = yield* setThreadAlwaysShow(
               { threadId: id, alwaysShow: input.alwaysShow },
               {
@@ -105,18 +104,12 @@ export const handlers = McpToolAccess.toLayer(
                       Effect.orElseSucceed(() => false),
                     ),
                 makeCommandId: () =>
-                  Option.isSome(random)
-                    ? random.value.uuidV4().pipe(
-                        Effect.orDie,
-                        Effect.map((uuid) =>
-                          CommandId.make(`mcp:workstreams-always-show-unsettle:${uuid}`),
-                        ),
-                      )
-                    : Effect.sync(() =>
-                        CommandId.make(
-                          `mcp:workstreams-always-show-unsettle:${crypto.randomUUID()}`,
-                        ),
-                      ),
+                  random.uuidV4().pipe(
+                    Effect.orDie,
+                    Effect.map((uuid) =>
+                      CommandId.make(`mcp:workstreams-always-show-unsettle:${uuid}`),
+                    ),
+                  ),
                 setAlwaysShow: service.setAlwaysShow,
               },
             );

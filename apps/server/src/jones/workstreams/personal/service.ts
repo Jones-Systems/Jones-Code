@@ -1279,15 +1279,14 @@ const make = Effect.gen(function* () {
           const decision = (yield* autoRoute.available) ? yield* autoRoute.latest(id) : undefined;
           const hasAlwaysShowTable = yield* tables("jones_personal_workstream_always_show");
           const alwaysShow = hasAlwaysShowTable
-            ? (
-                yield* sql<{ thread_id: string }>`
+            ? (yield* sql<{ thread_id: string }>`
                   SELECT s.thread_id
                   FROM jones_personal_workstream_always_show s
                   JOIN orchestration_v2_projection_threads t ON t.thread_id = s.thread_id
                   WHERE s.thread_id = ${id}
                     AND t.deleted_at IS NULL
-                    AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'`
-              ).length > 0
+                    AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'`)
+                .length > 0
             : undefined;
           return {
             assignment: current,

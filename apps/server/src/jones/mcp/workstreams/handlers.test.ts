@@ -188,7 +188,7 @@ const routedCall = (
           .pipe(Stream.unwrap, Stream.runCollect);
       }
     }
-  });
+  }).pipe(Effect.provide(NodeCrypto.layerSecureRandom));
 
 interface RoutedObservation {
   readonly environmentId: EnvironmentId;
@@ -543,7 +543,7 @@ it.effect(
             if ("threadId" in command) {
               dispatched.push({ type: command.type, threadId: command.threadId });
             }
-            return { sequence: 10 };
+            return { sequence: 10, storedEvents: [] };
           }),
       });
       const toolkit = yield* build(calls);
@@ -590,5 +590,5 @@ it.effect(
         ["alwaysShow", { threadId: otherId, alwaysShow: false }],
         ["alwaysShow", { threadId: otherId, alwaysShow: true }],
       ]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
 );

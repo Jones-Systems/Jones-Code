@@ -5,6 +5,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as P from "@t3tools/contracts/jones/workstreamsPersonal";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
 import { Tool, Toolkit } from "effect/ai";
 import { McpInvocationContext } from "../../../mcp/McpInvocationContext.ts";
@@ -134,6 +135,6 @@ export const WorkstreamToolkit = Toolkit.make(
     success: alwaysShowResult,
     failure,
     failureMode: "return",
-    dependencies,
+    dependencies: [...dependencies, SecureRandom.SecureRandom],
   }).annotate(Tool.Readonly, false),
 );
