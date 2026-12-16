@@ -1189,18 +1189,18 @@ async function checkPanel(
     });
   };
   const snapshot = await services.observe(environmentId);
-  const direct = async (base: InstallStatusDevice) => {
+  const direct = async (base: InstallStatusDevice): Promise<InstallStatusDevice> => {
     if (services.readStatus === undefined) return base;
     const state = await services.readStatus(environmentId);
     if (state?.environmentId !== environmentId)
       throw new Error("Could not read current status for this device.");
     return {
       ...base,
-      directStatus: true as const,
-      observation: { state, freshness: "fresh" as const, heardAt: services.now() },
+      directStatus: true,
+      observation: { state, freshness: "fresh", heardAt: services.now() },
     };
   };
-  let observed;
+  let observed: InstallStatusDevice;
   try {
     observed = await direct(snapshot);
     if (

@@ -24611,5 +24611,16 @@
   "3ecf62d4a3fbb6d6": [["description"], " Use Always show on the thread to recover."],
   "62787dfc0d7753b7": "Always show is unavailable in this environment.",
   "51193c00b6c7443c": "This environment",
-  "e3ba2b12a7b6d7a7": "Couldn't confirm Always show. Check the thread's current setting."
+  "e3ba2b12a7b6d7a7": "Couldn't confirm Always show. Check the thread's current setting.",
+  "8822be9126a985da": "Dernière vérification d’intégration",
+  "42ffac30ebf527b9": [["code"], " · Actif depuis ", ["time"]],
+  "18660cf4b86c562f": [["code"], " · Résolu à ", ["time"]],
+  "9971ae2cae1008af": "Vérification de l’état",
+  "65cc15382cc0ff4a": "Vérification de l’accès",
+  "7cbdaa5e5b82439a": "État obsolète",
+  "312fd14abb741b80": "Vérification impossible",
+  "f6df6fd9b0976840": [
+    "Effectuez la mise à jour depuis Connexions après la vérification de l’ordinateur portable : ",
+    ["reason"]
+  ]
 }

@@ -569,7 +569,9 @@ export async function handOffJonesTargets(
         results.push({
           ...entry,
           handedOff: false,
-          message: `Update from Connections after Laptop is verified: ${route.selectable ? "unavailable" : route.reason}`,
+          message: m(
+            msg`Update from Connections after Laptop is verified: ${{ reason: route.selectable ? m(msg("Unavailable")) : route.reason }}`,
+          ),
         });
       } else if (match?.requireFollower && selection.route !== "follower-operations") {
         results.push({

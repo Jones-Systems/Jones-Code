@@ -113,7 +113,11 @@ export function startInstallStatusPoller(
         const stillShowing = () =>
           stillCurrent() && store.historySelection() === selection && openArchiveId() === planId;
         const history = await readTargetPlan(binding, { planId, archived: true });
-        if (stillShowing() && history.plan !== null && nativePlanIssue(history.result) === undefined)
+        if (
+          stillShowing() &&
+          history.plan !== null &&
+          nativePlanIssue(history.result) === undefined
+        )
           await refreshArchivedDeviceEvidence(
             binding,
             environmentId,

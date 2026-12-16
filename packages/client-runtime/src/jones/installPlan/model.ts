@@ -476,7 +476,8 @@ export function selectability(
     return joinBlocked(
       "status_stale",
       "info",
-      observation.message ?? "Update status is stale. Check the connection, then choose Refresh now.",
+      observation.message ??
+        "Update status is stale. Check the connection, then choose Refresh now.",
     );
   if (!supportsInstallPlanMutations(state.capability))
     return joinBlocked(
@@ -508,8 +509,7 @@ export function selectability(
           "info",
           "Device is online; still checking how it receives updates. Choose Refresh now if this doesn't clear.",
         );
-  if (hostIdentityChanged(state.environmentId, state, fleetStatus))
-    return joinIdentityChanged();
+  if (hostIdentityChanged(state.environmentId, state, fleetStatus)) return joinIdentityChanged();
   const enrollment = fleetStatus?.enrollment;
   if (enrollment?.enabled) {
     if (fleetStatus?.planDirectiveProtocol !== 1)

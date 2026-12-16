@@ -206,12 +206,16 @@ describe("Install Status diagnostics", () => {
     const blocker = {
       code: "enrollment_read_failed" as const,
       category: "info" as const,
-      reason: "Device is online, but couldn't read its update enrollment status. Choose Refresh now.",
+      reason:
+        "Device is online, but couldn't read its update enrollment status. Choose Refresh now.",
       firstSeenAt: at,
       lastSeenAt: at,
     };
     const cleared = { ...blocker, clearedAt: "2026-12-08T13:01:00.000Z" };
-    const supportedState = { ...state, capability: { ...state.capability, operations: 1 as const } };
+    const supportedState = {
+      ...state,
+      capability: { ...state.capability, operations: 1 as const },
+    };
     const failed = {
       ...miniRow,
       headline: "Can't verify",

@@ -31,7 +31,8 @@ const state = (
 
 describe("join check history", () => {
   it("keeps one blocker for each current device and restarts its clock when the code changes", () => {
-    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(plan.createdAt));
+    const firstSeenAt = "2026-10-27T04:00:00.000Z";
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(firstSeenAt));
     try {
       const store = createInstallStatusStore();
       const id = EnvironmentId.make("mini");
@@ -44,15 +45,15 @@ describe("join check history", () => {
       const record = () => store.get().joinCheckHistory[id];
       store.update({ devices: [device] });
       const first = record();
-      expect(first).toMatchObject({ code: "status_loading", firstSeenAt: plan.createdAt });
+      expect(first).toMatchObject({ code: "status_loading", firstSeenAt });
       store.update({ devices: [device] });
       expect(record()).toBe(first);
 
-      const next = Date.parse(plan.createdAt) + 1000;
+      const next = Date.parse(firstSeenAt) + 1000;
       clock.mockReturnValue(next);
       store.update({ devices: [device] });
       expect(record()).toMatchObject({
-        firstSeenAt: plan.createdAt,
+        firstSeenAt,
         lastSeenAt: new Date(next).toISOString(),
       });
       const stale = { ...device, observation: { freshness: "stale" as const, state: null } };

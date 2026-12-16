@@ -208,7 +208,9 @@ describe("install plan join eligibility", () => {
   });
 
   it("gives active work and recovery priority over missing device status", () => {
-    expect(evaluateDeviceJoinability(undefined, { locked: true, recoveryHeld: true })).toMatchObject({
+    expect(
+      evaluateDeviceJoinability(undefined, { locked: true, recoveryHeld: true }),
+    ).toMatchObject({
       code: "locked_active_work",
       category: "unresolved_work",
     });

@@ -23477,5 +23477,13 @@
   "3ecf62d4a3fbb6d6": [["description"], " Use Always show on the thread to recover."],
   "62787dfc0d7753b7": "Always show is unavailable in this environment.",
   "51193c00b6c7443c": "This environment",
-  "e3ba2b12a7b6d7a7": "Couldn't confirm Always show. Check the thread's current setting."
+  "e3ba2b12a7b6d7a7": "Couldn't confirm Always show. Check the thread's current setting.",
+  "8822be9126a985da": "参加可否の最終確認",
+  "42ffac30ebf527b9": [["code"], " · 有効になった日時：", ["time"]],
+  "18660cf4b86c562f": [["code"], " · 解消日時：", ["time"]],
+  "9971ae2cae1008af": "ステータスを確認中",
+  "65cc15382cc0ff4a": "アクセスを確認中",
+  "7cbdaa5e5b82439a": "ステータスが古い",
+  "312fd14abb741b80": "確認できません",
+  "f6df6fd9b0976840": ["Laptop の確認後に「接続」から更新してください：", ["reason"]]
 }
