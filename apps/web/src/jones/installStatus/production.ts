@@ -1,9 +1,9 @@
 import type { DesktopBridge, EnvironmentId } from "@t3tools/contracts";
-import { AuthOrchestrationOperateScope, sessionGrantsScope } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import { isJonesOperationNotSentError } from "@t3tools/client-runtime/jones/updates";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { environmentSession } from "../../state/session";
+import { readEnvironmentScopeAccess } from "../../state/session";
 import type { EnvironmentPresentation } from "../../state/environments";
 import { jonesUpdates } from "../updates/jonesUpdates";
 import { fleetHost } from "../fleetUpdates/runtime";
@@ -33,8 +33,9 @@ export function productionInstallPlanServices(
   const observed = new Map<EnvironmentId, InstallStatusDevice>();
   const device = (environmentId: EnvironmentId): InstallStatusDevice => {
     const environment = environments().find((e) => e.environmentId === environmentId);
-    const session = appAtomRegistry.get(environmentSession.sessionStateAtom(environmentId));
+    const access = readEnvironmentScopeAccess(environmentId, AuthOrchestrationOperateScope);
     const observation = appAtomRegistry.get(jonesUpdates.observation(environmentId));
+    const cached = observed.get(environmentId);
 
     // Display only: the environment ID stays the key for routing, IPC and recovery.
     const name = installDeviceName(
@@ -46,18 +47,16 @@ export function productionInstallPlanServices(
       label: name.known ? name.short : (environment?.displayLabel ?? name.short),
       fullLabel: name.full,
       observation,
-      canOperate:
-        session._tag === "Success" &&
-        !session.waiting &&
-        session.value.authenticated &&
-        sessionGrantsScope(session.value, AuthOrchestrationOperateScope),
-      ...(observed.get(environmentId)?.lastObservedAt === undefined
+      canOperate: access.status === "granted",
+      sessionAccess: access.status,
+      fleetStatusState:
+        observation.freshness === "fresh"
+          ? (cached?.fleetStatusState ?? (cached?.fleetStatus !== undefined ? "ready" : "pending"))
+          : "pending",
+      ...(cached?.lastObservedAt === undefined ? {} : { lastObservedAt: cached.lastObservedAt }),
+      ...(observation.freshness !== "fresh" || cached?.fleetStatus === undefined
         ? {}
-        : { lastObservedAt: observed.get(environmentId)!.lastObservedAt! }),
-      ...(observation.freshness !== "fresh" ||
-      observed.get(environmentId)?.fleetStatus === undefined
-        ? {}
-        : { fleetStatus: observed.get(environmentId)!.fleetStatus! }),
+        : { fleetStatus: cached.fleetStatus }),
     };
   };
   return {
@@ -74,22 +73,27 @@ export function productionInstallPlanServices(
       if (result._tag !== "Success") throw new Error("Current running build is unavailable.");
       return result.value;
     },
-    observe: async (id) => {
+    observe: async (id, options) => {
       const initial = device(id);
-      if (initial.observation.freshness !== "fresh") return initial;
+      const currentObservation = options?.observation ?? initial.observation;
+      if (currentObservation.freshness !== "fresh") return initial;
       // A failed fleet read stays unknown. It must never become assumed manual enrollment.
       const fleetStatus = await fleetHost(id, { action: "status" }).catch(() => undefined);
-      const fresh = {
-        ...device(id),
-        ...(fleetStatus === undefined
-          ? {}
-          : { fleetStatus, lastObservedAt: new Date().toISOString() }),
+      const latestDevice = device(id);
+      const { fleetStatus: _previous, ...latest } = latestDevice;
+      const nextObservation =
+        options?.observation !== undefined && latestDevice.observation.freshness !== "fresh"
+          ? options.observation
+          : latestDevice.observation;
+      const fresh: InstallStatusDevice = {
+        ...latest,
+        observation: nextObservation,
+        ...(nextObservation.freshness !== "fresh"
+          ? { fleetStatusState: "pending" }
+          : fleetStatus === undefined
+            ? { fleetStatusState: "failed" }
+            : { fleetStatus, fleetStatusState: "ready", lastObservedAt: new Date().toISOString() }),
       };
-      if (fleetStatus === undefined) {
-        const { fleetStatus: _previous, ...withoutEnrollment } = fresh;
-        observed.set(id, withoutEnrollment);
-        return withoutEnrollment;
-      }
       observed.set(id, fresh);
       return fresh;
     },

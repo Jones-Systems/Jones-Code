@@ -105,31 +105,36 @@ export function startInstallStatusPoller(
     if (observed.observation.freshness !== "fresh")
       throw new Error("Status for this device is not fresh.");
     const read = await requestInstallPlan({ type: "read" }, binding);
-    if (!stillCurrent() || nativePlanIssue(read) !== undefined) return;
-    const planId = openArchiveId();
-    if (planId !== undefined && pendingArchiveDevice(id, planId)) {
-      const selection = store.historySelection();
-      const stillShowing = () =>
-        stillCurrent() && store.historySelection() === selection && openArchiveId() === planId;
-      const history = await readTargetPlan(binding, { planId, archived: true });
-      if (stillShowing() && history.plan !== null && nativePlanIssue(history.result) === undefined)
-        await refreshArchivedDeviceEvidence(
-          binding,
-          environmentId,
-          history.plan,
-          observed,
-          stillShowing,
-        );
+    if (!stillCurrent()) return;
+    if (nativePlanIssue(read) === undefined) {
+      const planId = openArchiveId();
+      if (planId !== undefined && pendingArchiveDevice(id, planId)) {
+        const selection = store.historySelection();
+        const stillShowing = () =>
+          stillCurrent() && store.historySelection() === selection && openArchiveId() === planId;
+        const history = await readTargetPlan(binding, { planId, archived: true });
+        if (stillShowing() && history.plan !== null && nativePlanIssue(history.result) === undefined)
+          await refreshArchivedDeviceEvidence(
+            binding,
+            environmentId,
+            history.plan,
+            observed,
+            stillShowing,
+          );
+      }
+      const plan = read.state.current;
+      if (plan !== null) {
+        const stillPollingPlan = () =>
+          stillCurrent() && store.get().native?.current?.planId === plan.planId;
+        if (stillPollingPlan())
+          await refreshDeviceEvidence(binding, environmentId, plan, observed, {
+            refreshInstallOutcome: false,
+            stillCurrent: stillPollingPlan,
+          });
+      }
     }
-    const plan = read.state.current;
-    if (plan === null) return;
-    const stillPollingPlan = () =>
-      stillCurrent() && store.get().native?.current?.planId === plan.planId;
-    if (stillPollingPlan())
-      await refreshDeviceEvidence(binding, environmentId, plan, observed, {
-        refreshInstallOutcome: false,
-        stillCurrent: stillPollingPlan,
-      });
+    if (stillCurrent() && observed.fleetStatusState === "failed")
+      throw new Error("Could not read fleet enrollment status for this device.");
   };
   const poller = createStatusPoller({
     ...options.poller,
