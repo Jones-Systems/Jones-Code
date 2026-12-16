@@ -24512,5 +24512,13 @@
   "3ecf62d4a3fbb6d6": [["description"], " Use Always show on the thread to recover."],
   "62787dfc0d7753b7": "Always show is unavailable in this environment.",
   "51193c00b6c7443c": "This environment",
-  "e3ba2b12a7b6d7a7": "Couldn't confirm Always show. Check the thread's current setting."
+  "e3ba2b12a7b6d7a7": "Couldn't confirm Always show. Check the thread's current setting.",
+  "8822be9126a985da": "Última verificação de entrada no plano",
+  "42ffac30ebf527b9": [["code"], " · Ativo desde ", ["time"]],
+  "18660cf4b86c562f": [["code"], " · Resolvido às ", ["time"]],
+  "9971ae2cae1008af": "Verificando status",
+  "65cc15382cc0ff4a": "Verificando acesso",
+  "7cbdaa5e5b82439a": "Status desatualizado",
+  "312fd14abb741b80": "Não foi possível verificar",
+  "f6df6fd9b0976840": ["Atualize em Conexões após verificar o laptop: ", ["reason"]]
 }

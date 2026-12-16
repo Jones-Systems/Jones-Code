@@ -51,6 +51,7 @@ import { ProgressSteps } from "./ProgressSteps";
 import { StageTimeline, stageTimelineHasData } from "./StageTimeline";
 import {
   desktopCanPreviewInstallPlan,
+  joinEvaluationFor,
   retainedRecoveryIssue,
   retainedRecoveryPlan,
   selectionFor,
@@ -454,17 +455,13 @@ function InstallStatusPlan({
       !locked &&
       (view.preview || member?.membership !== "selected") &&
       retainedRecoveryIssue(native, environmentId) !== undefined;
-    const selection = device === undefined || recoveryHeld ? undefined : selectionFor(device);
-    const reason = locked
-      ? "Open device details for recovery options."
-      : recoveryHeld
-        ? messages(msg("Review this device in Recovery history first."))
-        : selection === undefined
-          ? (device?.observation.message ??
-            (device?.canOperate === false
-              ? "This session cannot change updates."
-              : "Fresh operations and enrollment capability are required."))
-          : undefined;
+    const join = joinEvaluationFor(device, {
+      locked,
+      recoveryHeld,
+      recoveryMessage: messages(msg("Review this device in Recovery history first.")),
+    });
+    const selection = join.selectable && device !== undefined ? selectionFor(device) : undefined;
+    const reason = join.selectable ? undefined : join.reason;
     const row = view.rows.find((r) => r.environmentId === environmentId);
     const active = deviceStatusActive(device?.observation, member);
     const health = snapshot.pollHealth[environmentId];
@@ -483,7 +480,7 @@ function InstallStatusPlan({
         ? "Setup unconfirmed"
         : row?.phase === "not-started" && view.laptop?.gateIssue?.phase === "gateClosed"
           ? "Not started · queue closed"
-          : (row?.text ?? (reason === undefined ? "Not in plan" : `Can't join · ${reason}`));
+          : (row?.text ?? reason ?? gt`Not in plan`);
     const lineText =
       silent &&
       !row?.launcherOutcomeUnconfirmed &&
@@ -510,6 +507,8 @@ function InstallStatusPlan({
       locked,
       recoveryHeld,
       reason,
+      join,
+      lastJoinBlock: snapshot.joinCheckHistory[environmentId],
       row,
       device,
     };
@@ -540,8 +539,12 @@ function InstallStatusPlan({
             }),
         ...(silent && "text" in attention && lineText === attention.text ? { attention } : {}),
         recoveryHeld: choice.recoveryHeld,
-        ...(row === undefined && choice.reason !== undefined && !choice.recoveryHeld
-          ? { joinReason: choice.reason }
+        ...(!choice.join.selectable
+          ? {
+              joinReason: choice.join.reason,
+              joinCode: choice.join.code,
+              joinCategory: choice.join.category,
+            }
           : {}),
         currency: choice.currency,
         ...(row?.code === undefined ? {} : { code: row.code }),
@@ -1058,6 +1061,14 @@ function InstallStatusPlan({
             observation: choice.device,
             heardAt: choice.heardAt,
             lastObservedAt: choice.device?.lastObservedAt,
+            lastJoinBlock: choice.lastJoinBlock,
+            ...(!choice.join.selectable
+              ? {
+                  joinCode: choice.join.code,
+                  joinCategory: choice.join.category,
+                  joinReason: choice.join.reason,
+                }
+              : {}),
             selectedAttempt:
               view.archived && focusedDevice === choice.environmentId
                 ? recovery.operation
@@ -2099,6 +2110,7 @@ function InstallStatusPlan({
               const shownSummary: StatusSummary = focusedAttempt
                 ? { tone: "warning", headline: gt`Needs review`, detail: gt`Recovery pending` }
                 : rowSummary;
+              const { lastJoinBlock } = choice;
               const deviceDetails: TechnicalDetail[] = [
                 { label: gt`Device`, value: choice.fullLabel },
                 { label: gt`Environment ID`, value: environmentId },
@@ -2137,6 +2149,18 @@ function InstallStatusPlan({
                       {
                         label: gt`Last heard`,
                         value: formatHeard(choice.heardAt, gt),
+                        copy: false,
+                      },
+                    ]),
+                ...(lastJoinBlock === undefined
+                  ? []
+                  : [
+                      {
+                        label: gt`Last join check`,
+                        value:
+                          lastJoinBlock.clearedAt === undefined
+                            ? gt`${{ code: lastJoinBlock.code }} · Active since ${{ time: joinCheckTime.format(new Date(lastJoinBlock.firstSeenAt)) }}`
+                            : gt`${{ code: lastJoinBlock.code }} · Cleared at ${{ time: joinCheckTime.format(new Date(lastJoinBlock.clearedAt)) }}`,
                         copy: false,
                       },
                     ]),
@@ -3165,6 +3189,14 @@ const heardTime = new Intl.DateTimeFormat("en-US", {
   hour: "numeric",
   minute: "2-digit",
   second: "2-digit",
+});
+const joinCheckTime = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  second: "2-digit",
+  timeZoneName: "short",
 });
 
 function formatHeard(at: number, gt: ReturnType<typeof useGT>) {

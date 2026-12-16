@@ -231,6 +231,27 @@ describe("SidebarUpdatePill update everything", () => {
         await expect.element(automatic).toBeVisible();
       };
       await open.click();
+      await expectAllOn();
+      const { fleetStatus: _fleet, ...deviceWithoutEnrollment } = device;
+      await act(() =>
+        installStatusStore.update({
+          devices: [{ ...deviceWithoutEnrollment, fleetStatusState: "failed" }],
+        }),
+      );
+      await expect.element(includeMini).not.toBeInTheDocument();
+      await page.getByRole("button", { name: "1 skipped" }).click();
+      await expect
+        .element(
+          page.getByText(
+            "Device is online, but couldn't read its update enrollment status. Choose Refresh now.",
+            { exact: true },
+          ),
+        )
+        .toBeVisible();
+      await expect
+        .element(page.getByText("Waiting for verified update access"))
+        .not.toBeInTheDocument();
+      await act(() => installStatusStore.update({ devices: [device] }));
       // Every eligible machine starts with auto-install on; Laptop timing lives on its own details.
       await expectAllOn();
       await expect.element(warning).toBeVisible();

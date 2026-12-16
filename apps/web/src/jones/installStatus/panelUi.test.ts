@@ -1,8 +1,8 @@
 import { EnvironmentId } from "@t3tools/contracts";
 import type { JonesInstallPlanState } from "@t3tools/contracts/jones/installPlan";
 import { startPlan } from "@t3tools/client-runtime/jones/install-plan";
-import { describe, expect, it } from "vite-plus/test";
-import { createInstallStatusStore } from "./panelUi";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { createInstallStatusStore, type InstallStatusDevice } from "./panelUi";
 
 const plan = startPlan({
   planId: "11111111-1111-4111-8111-111111111111",
@@ -28,6 +28,49 @@ const state = (
   laptop: { observedAt: "2026-10-27T04:00:00Z", activationBlocked: false },
   view: { complete: false },
 });
+
+describe("join check history", () => {
+  it("keeps one blocker for each current device and restarts its clock when the code changes", () => {
+    const firstSeenAt = "2026-10-27T04:00:00.000Z";
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(firstSeenAt));
+    try {
+      const store = createInstallStatusStore();
+      const id = EnvironmentId.make("mini");
+      const device: InstallStatusDevice = {
+        environmentId: id,
+        label: "Mini",
+        canOperate: false,
+        observation: { freshness: "loading", state: null },
+      };
+      const record = () => store.get().joinCheckHistory[id];
+      store.update({ devices: [device] });
+      const first = record();
+      expect(first).toMatchObject({ code: "status_loading", firstSeenAt });
+      store.update({ devices: [device] });
+      expect(record()).toBe(first);
+
+      const next = Date.parse(firstSeenAt) + 1000;
+      clock.mockReturnValue(next);
+      store.update({ devices: [device] });
+      expect(record()).toMatchObject({
+        firstSeenAt,
+        lastSeenAt: new Date(next).toISOString(),
+      });
+      const stale = { ...device, observation: { freshness: "stale" as const, state: null } };
+      store.update({ devices: [stale] });
+      expect(record()).toMatchObject({
+        code: "status_stale",
+        firstSeenAt: new Date(next).toISOString(),
+        lastSeenAt: new Date(next).toISOString(),
+      });
+      store.update({ devices: [] });
+      expect(store.get().joinCheckHistory).toEqual({});
+    } finally {
+      clock.mockRestore();
+    }
+  });
+});
+
 describe("renderer read ordering", () => {
   it("keeps newer membership when an earlier native read replies after an Edit event", () => {
     const store = createInstallStatusStore();

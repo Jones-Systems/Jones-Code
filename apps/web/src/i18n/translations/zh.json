@@ -22930,5 +22930,13 @@
   "3ecf62d4a3fbb6d6": [["description"], " Use Always show on the thread to recover."],
   "62787dfc0d7753b7": "Always show is unavailable in this environment.",
   "51193c00b6c7443c": "This environment",
-  "e3ba2b12a7b6d7a7": "Couldn't confirm Always show. Check the thread's current setting."
+  "e3ba2b12a7b6d7a7": "Couldn't confirm Always show. Check the thread's current setting.",
+  "8822be9126a985da": "上次加入检查",
+  "42ffac30ebf527b9": [["code"], " · 生效时间：", ["time"]],
+  "18660cf4b86c562f": [["code"], " · 解除时间：", ["time"]],
+  "9971ae2cae1008af": "正在检查状态",
+  "65cc15382cc0ff4a": "正在检查访问权限",
+  "7cbdaa5e5b82439a": "状态已过时",
+  "312fd14abb741b80": "无法验证",
+  "f6df6fd9b0976840": ["验证 Laptop 后，请在“连接”中更新：", ["reason"]]
 }
