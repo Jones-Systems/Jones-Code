@@ -35,6 +35,12 @@ import { toastManager } from "../ui/toast";
 import { pendingDraftWork } from "./pendingDraftWork";
 import { useComposerContextImport } from "./useComposerContextImport";
 
+// This harness supplies its own mocked environment connections and stubs global fetch;
+// no local primary environment belongs to it. Keep unrelated bootstrap polling out of its HTTP oracle.
+vi.mock("~/localEnvironment", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/localEnvironment")>()),
+  isLocalEnvironmentDisabled: () => true,
+}));
 vi.mock("~/state/use-atom-query-runner", async (importOriginal) => ({
   ...(await importOriginal<typeof import("~/state/use-atom-query-runner")>()),
   useAtomQueryRunner: () => async () => ({ _tag: "Success", value: { relativeUrl: "/file" } }),
