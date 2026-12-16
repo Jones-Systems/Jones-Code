@@ -516,7 +516,7 @@ export function selectability(
       return joinBlocked(
         "missing_directive_support",
         "capability",
-        "This enrolled host needs a newer build with plan directive support.",
+        "This enrolled host needs plan directive support from a newer build.",
       );
     return {
       selectable: true,
