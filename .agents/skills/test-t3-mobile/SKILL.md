@@ -1,6 +1,6 @@
 ---
 name: test-t3-mobile
-description: Test T3 Code's native iOS and Android app through its Device panel and returned AgentDevice command. Use for mobile verification, native-client builds, Metro launch, and mobile pairing against isolated development state.
+description: Test T3 Code's native iOS and Android app through its Device panel and typed device tools. Use for mobile verification, native-client builds, Metro launch, and mobile pairing against isolated development state.
 ---
 
 # Test T3 Mobile
@@ -9,8 +9,11 @@ description: Test T3 Code's native iOS and Android app through its Device panel 
 
 Call `device_list`, then `device_open` with the selected host and device IDs.
 T3 boots the device and shows its live stream in the Device panel. Follow its
-returned `quickStart`, using the exact `agentDevice.command` and all `targetArgs`
-on every operation. Use `device_screenshot` to inspect the screen.
+returned `quickStart`. Launch or relaunch the app with `device_open_app`, get
+element refs with `device_snapshot`, and interact with `device_press`,
+`device_fill`, and `device_scroll`. Use `device_screenshot` to inspect the screen.
+For actions outside the typed tools, such as pairing deep links, alerts,
+settings, recording, and install, use the exact returned `agentDevice.command`.
 
 If T3 device tools or the selected device are unavailable, report the blocker
 and stop verification. Do not install or switch to another automation system.

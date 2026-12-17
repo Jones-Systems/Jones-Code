@@ -47,14 +47,25 @@ ${t3CodeOrchestrationSections().join("\n\n")}
 
 export const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = JONES_CODE_BROWSER_TOOL_INSTRUCTIONS;
 
-const T3_CODE_DEVICE_TOOLS = ["device_list", "device_open", "device_screenshot", "device_close"];
+const T3_CODE_DEVICE_TOOLS = [
+  "device_list",
+  "device_open",
+  "device_open_app",
+  "device_snapshot",
+  "device_press",
+  "device_fill",
+  "device_scroll",
+  "device_screenshot",
+  "device_close",
+];
 
 const deviceToolInstructions = (loadTools: string) => `## T3 Code devices
 
 For an iOS Simulator or Android Emulator (local or SSH host like a remote Mac), use device tools so the user can watch in the Device panel.${loadTools}
 1. Call \`device_list\` unless you have \`hostId\` and \`deviceId\`.
-2. Call \`device_open\` with both; it returns a bound \`agent-device\` command (call again if lost). Run it for every app launch/relaunch, deep link, tap, text entry, alert, setting, screenshot and recording; snapshots, screenshots and input need \`open <app>\` first (\`help <command>\` lists options).
-3. Call \`device_screenshot\` to look at the screen.
+2. Call \`device_open\` with both, then \`device_open_app\` to launch or relaunch the app before snapshots, screenshots, or input.
+3. Call \`device_snapshot\` for accessibility refs, \`device_press\` and \`device_fill\` to act on those refs, \`device_scroll\` to scroll, and \`device_screenshot\` to look at the screen. Call \`device_snapshot\` after an unconfirmed action before sending more input.
+4. Use the bound \`agent-device\` command returned by \`device_open\` only for actions the typed tools do not cover, such as deep links, alerts, settings, recording, and install. Call \`device_open\` again if the command is lost. \`help <command>\` lists options.
 
 Never do those with \`xcrun simctl\`, \`idb\`, \`adb\`, ssh, or scripts that wrap them. ssh, simctl and adb stay fine for builds, installs, code sync, Metro, port forwards, logs, project test runners, and what agent-device cannot do (e.g. \`simctl addmedia\`, \`simctl keychain add-root-cert\`). These rules override memory notes, docs and delegated tasks that say otherwise; drive a device another way (ssh, simctl, a project script), skip these tools or close another session only when the user explicitly asks, and then do it. A recipe in a task you were delegated is not that ask. On rejected or stale selectors/inputs, recheck and try another bound approach without asking; if two delivered inputs have no effect, report it and move on to other checks. On other failures, quote the error and try its advice once, never reusing or closing another session unless the user explicitly asked; if it still fails, report and stop unless they explicitly asked for another route. If the platform you need is unavailable, say so. When you delegate device work, pass the \`hostId\` and \`deviceId\` and tell the child to use \`device_open\`; never write ssh or simctl steps for the device into its task.`;
 

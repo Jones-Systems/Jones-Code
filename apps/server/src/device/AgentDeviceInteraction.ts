@@ -16,10 +16,7 @@ import * as Schema from "effect/Schema";
 import * as ProcessRunner from "../processRunner.ts";
 import * as DeviceService from "./DeviceService.ts";
 
-export const agentDeviceTargetArgs = (target: {
-  platform: DeviceSession["platform"];
-  id: string;
-}) =>
+const agentDeviceTargetArgs = (target: { platform: DeviceSession["platform"]; id: string }) =>
   target.platform === "ios"
     ? ["--platform", "ios", "--udid", target.id]
     : ["--platform", "android", "--serial", target.id];
@@ -145,7 +142,10 @@ function renderSnapshot(
   } satisfies typeof DeviceToolSnapshotResult.Type;
 }
 
-type InteractionState = { busy: boolean; awaitingSnapshot: Set<DeviceSession["threadId"]> };
+type InteractionState = Pick<DeviceSession, "hostId" | "deviceId"> & {
+  active?: { threadId: DeviceSession["threadId"]; closed: boolean };
+  awaitingSnapshot: Map<DeviceSession["threadId"], Mutation["kind"]>;
+};
 // Serialize access to a device. An ambiguous dispatch belongs to the calling thread, even
 // if device_open replaces that thread's panel session.
 const interactions = new WeakMap<
@@ -156,7 +156,8 @@ const interactions = new WeakMap<
 const dispatch = Effect.fn("AgentDeviceInteraction.dispatch")(function* (
   session: DeviceSession,
   action: Interaction,
-  awaitingSnapshot: Set<DeviceSession["threadId"]>,
+  awaitingSnapshot: InteractionState["awaitingSnapshot"],
+  onSpawn: () => void,
 ) {
   const devices = yield* DeviceService.DeviceService;
   const runner = yield* ProcessRunner.ProcessRunner;
@@ -211,9 +212,7 @@ const dispatch = Effect.fn("AgentDeviceInteraction.dispatch")(function* (
       timeout: action.kind === "open" ? "180 seconds" : "25 seconds",
       timeoutBehavior: "timedOutResult",
       maxOutputBytes: 512 * 1024,
-      onSpawn: () => {
-        if (action.kind !== "snapshot") awaitingSnapshot.add(threadId);
-      },
+      onSpawn,
     })
     .pipe(
       Effect.mapError(
@@ -238,7 +237,10 @@ const dispatch = Effect.fn("AgentDeviceInteraction.dispatch")(function* (
   if (Option.isSome(reply) && !reply.value.success) {
     switch (reply.value.error.code) {
       case "SESSION_NOT_FOUND":
-        if (action.kind !== "snapshot") awaitingSnapshot.delete(threadId);
+        // A missing app session permits another launch, but cannot confirm an input.
+        if (action.kind !== "snapshot" || awaitingSnapshot.get(threadId) === "open") {
+          awaitingSnapshot.delete(threadId);
+        }
         return yield* unavailable(
           awaitingSnapshot.has(threadId)
             ? "No app session could be observed. The prior action remains unconfirmed."
@@ -255,12 +257,17 @@ const dispatch = Effect.fn("AgentDeviceInteraction.dispatch")(function* (
         );
     }
   }
-  if (result.code !== 0 || Option.isNone(reply) || !reply.value.success)
+  if (result.code !== 0 || Option.isNone(reply) || !reply.value.success) {
+    const reason = awaitingSnapshot.has(threadId)
+      ? "The device action could not be confirmed. Call device_snapshot before another action."
+      : "agent-device did not return a valid result. Check the device and try a snapshot.";
+    const stderr = result.stderr.trim();
     return yield* unavailable(
-      awaitingSnapshot.has(threadId)
-        ? "The device action could not be confirmed. Call device_snapshot before another action."
-        : "agent-device did not return a valid result. Check the device and try a snapshot.",
+      stderr === ""
+        ? reason
+        : `${reason} Launcher stderr: ${stderr.slice(0, 1_000).toWellFormed()}${stderr.length > 1_000 || result.stderrTruncated ? "…" : ""}`,
     );
+  }
   return reply.value.data;
 });
 
@@ -275,26 +282,33 @@ const interact = Effect.fn("AgentDeviceInteraction.interact")(function* <A, E, R
   const key = interactionKey(session);
   const acquire = Effect.suspend(() => {
     const byTarget = interactions.get(devices) ?? new Map<string, InteractionState>();
-    const state = byTarget.get(key) ?? {
-      busy: false,
-      awaitingSnapshot: new Set<DeviceSession["threadId"]>(),
+    const state: InteractionState = byTarget.get(key) ?? {
+      hostId: session.hostId,
+      deviceId: session.deviceId,
+      awaitingSnapshot: new Map(),
     };
-    if (state.busy) return Effect.fail(unavailable("A device interaction is already in progress."));
+    if (state.active)
+      return Effect.fail(unavailable("A device interaction is already in progress."));
     if (state.awaitingSnapshot.has(session.threadId) && action.kind !== "snapshot")
       return Effect.fail(
         unavailable(
           "The prior device action has an unknown effect. Call device_snapshot before another action.",
         ),
       );
-    state.busy = true;
+    const active = { threadId: session.threadId, closed: false };
+    state.active = active;
     interactions.set(devices, byTarget);
     byTarget.set(key, state);
-    return Effect.succeed({ byTarget, state });
+    return Effect.succeed({ byTarget, state, active });
   });
   return yield* Effect.acquireUseRelease(
     acquire,
-    ({ state }) =>
-      dispatch(session, action, state.awaitingSnapshot).pipe(
+    ({ state, active }) =>
+      dispatch(session, action, state.awaitingSnapshot, () => {
+        if (action.kind !== "snapshot" && !active.closed) {
+          state.awaitingSnapshot.set(session.threadId, action.kind);
+        }
+      }).pipe(
         Effect.flatMap(readResult),
         Effect.tap(() =>
           Effect.sync(() => {
@@ -304,10 +318,27 @@ const interact = Effect.fn("AgentDeviceInteraction.interact")(function* <A, E, R
       ),
     ({ byTarget, state }) =>
       Effect.sync(() => {
-        state.busy = false;
+        delete state.active;
         if (state.awaitingSnapshot.size === 0) byTarget.delete(key);
       }),
   );
+});
+
+export const close = Effect.fn("AgentDeviceInteraction.close")(function* (
+  input: Parameters<DeviceService.DeviceService["Service"]["close"]>[0],
+) {
+  const devices = yield* DeviceService.DeviceService;
+  yield* devices.close(input);
+  const byTarget = interactions.get(devices);
+  if (!byTarget) return;
+  for (const [key, state] of byTarget) {
+    if (input.hostId !== undefined && input.hostId !== state.hostId) continue;
+    if (input.deviceId !== undefined && input.deviceId !== state.deviceId) continue;
+    state.awaitingSnapshot.delete(input.threadId);
+    // A close can finish before an in-flight launcher's onSpawn fires.
+    if (state.active?.threadId === input.threadId) state.active.closed = true;
+    if (!state.active && state.awaitingSnapshot.size === 0) byTarget.delete(key);
+  }
 });
 
 export const snapshot = (session: DeviceSession) =>
