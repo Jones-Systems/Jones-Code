@@ -136,7 +136,10 @@ export function scratch(t) {
   return directory;
 }
 
-export function githubStub(t, { runs, ancestors = [commit], comparisons = {}, artifacts = {} }) {
+export function githubStub(
+  t,
+  { runs, ancestors = [commit], comparisons = {}, artifacts = {}, jobs = {} },
+) {
   return serve(t, (request, response) => {
     const url = new URL(request.url, "http://stub");
     const json = (value) =>
@@ -154,12 +157,16 @@ export function githubStub(t, { runs, ancestors = [commit], comparisons = {}, ar
             : { status: "behind", ahead_by: 0, behind_by: index + 1 }),
       );
     }
-    const match = /\/actions\/runs\/(\d+)\/artifacts$/.exec(url.pathname);
+    const match = /\/actions\/runs\/(\d+)\/(artifacts|attempts\/(\d+)\/jobs)$/.exec(url.pathname);
     if (match) {
+      const [, run, , attempt] = match;
       const page = Number(url.searchParams.get("page") ?? "1");
       const size = Number(url.searchParams.get("per_page") ?? "30");
-      const all = artifacts[match[1]] ?? [];
-      return json({ artifacts: all.slice((page - 1) * size, page * size) });
+      const all = (attempt ? jobs[run]?.[attempt] : artifacts[run]) ?? [];
+      return json({
+        total_count: all.length,
+        [attempt ? "jobs" : "artifacts"]: all.slice((page - 1) * size, page * size),
+      });
     }
     send(response, 404, "not found");
   });
@@ -181,6 +188,12 @@ export const marker = (sha, attempt = "1", digest = sha256("manifest"), override
   expired: false,
   ...overrides,
 });
+
+export const successfulServerJobs = () =>
+  [
+    ...Array.from({ length: 8 }, (_, i) => `Test Server ${i + 1}`),
+    "Server Cache (main R2 publisher)",
+  ].map((name) => ({ name, status: "completed", conclusion: "success" }));
 
 export const planned = [
   "src/a.test.ts",

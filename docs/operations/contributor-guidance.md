@@ -663,10 +663,14 @@ failing main.
 A trusted same-repository pull request shard (not a fork or Dependabot, with
 `T3_TASK_CACHE_READ_TOKEN` present) uses the first parent of the checked-out
 PR merge commit as its base when the second parent matches the event's PR head.
-Otherwise it uses the event's base SHA. It checks up to five successful
-canonical main `ci.yml` pushes for a marker and chooses the closest related
-commit. An ancestor wins a tie, and descendants may be at most 20 commits
-ahead. It makes one `/fetch`, requires the bytes to hash
+Otherwise it uses the event's base SHA. It checks up to ten completed canonical
+main `ci.yml` pushes with a conclusion of `success` or `failure` for an unexpired
+immutable marker and chooses the closest related commit. For a failed workflow,
+it uses the newest marker attempt on which `Test Server 1` through `Test Server 8` and
+`Server Cache (main R2 publisher)` completed successfully. An unsuccessful or
+incomplete extra or duplicate server shard disqualifies that attempt. A successful
+workflow needs only the marker and skips job lookups. An ancestor wins a tie,
+and descendants may be at most 20 commits ahead. It makes one `/fetch`, requires the bytes to hash
 to the marker's SHA-256, and requires the manifest's repository, commit, run,
 attempt, Node, platform and architecture to match. Files whose current input
 digest equals the manifest's are reused. The shard then runs every other file,
