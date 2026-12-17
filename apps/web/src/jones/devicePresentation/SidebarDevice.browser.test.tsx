@@ -1,10 +1,13 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
+import { EnvironmentId, type EnvironmentMachineKind } from "@t3tools/contracts";
 import type { ComponentProps } from "react";
 import { expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
 import { act, render } from "../../../test/render";
 import { makeThreadFixture } from "../../test-fixtures";
 import type { SidebarThreadSummary } from "../../types";
 import { NonSortableThreadRow } from "../../components/sidebar/SidebarThreadRow";
+import { EnvironmentBadgeAppearanceSettings } from "../sidebarAppearance/EnvironmentBadgeAppearanceSettings";
 
 vi.mock("../../hooks/useSupportsMultiplePullRequests", () => ({
   useSupportsMultiplePullRequests: () => true,
@@ -15,8 +18,32 @@ const state = vi.hoisted(() => ({
   displayLabel: "Mini",
   present: true,
 }));
+const officeId = EnvironmentId.make("environment-badge-office-fixture");
+const labId = EnvironmentId.make("environment-badge-lab-fixture");
+const badgeEnvironments = [
+  {
+    environmentId: officeId,
+    label: "Studio",
+    displayLabel: "Studio",
+    displayUrl: "https://office.example",
+    serverConfig: null,
+  },
+  {
+    environmentId: labId,
+    label: "Studio",
+    displayLabel: "Studio",
+    displayUrl: "https://lab.example",
+    serverConfig: null,
+  },
+];
+const badgeMachineKinds = new Map<EnvironmentId, EnvironmentMachineKind>([
+  [officeId, "cloud"],
+  [labId, "mac-mini"],
+]);
 vi.mock("../../state/environments", async (original) => ({
   ...(await original<typeof import("../../state/environments")>()),
+  useEnvironments: () => ({ environments: badgeEnvironments }),
+  useEnvironmentMachines: () => badgeMachineKinds,
   useEnvironment: () =>
     state.present
       ? {
@@ -40,28 +67,9 @@ vi.mock("../../state/entities", async (original) => ({
   useThreadShell: () => state.live,
 }));
 
-it("keeps the local device subtitle, propagates names and exposes attached worktree details without branch subtitle text", async () => {
-  state.live = null;
-  const thread = makeThreadFixture({
-    title: "Quiet shell title",
-    branch: "feature/attached",
-    worktreePath: "/synthetic/worktree",
-    pullRequests: [
-      {
-        host: "github.com",
-        repository: "example/repo",
-        number: 7,
-        url: "https://github.com/example/repo/pull/7",
-        source: "manual",
-        linkedAt: "2026-01-01T00:00:00Z",
-        stack: null,
-        snapshot: null,
-      },
-    ],
-  });
-  const click = vi.fn();
+function rowProps(thread: SidebarThreadSummary): ComponentProps<typeof NonSortableThreadRow> {
   const noop = () => undefined;
-  const props: ComponentProps<typeof NonSortableThreadRow> = {
+  return {
     thread,
     variant: "card",
     variantAction: "settle",
@@ -85,7 +93,7 @@ it("keeps the local device subtitle, propagates names and exposes attached workt
     projectDisplayName: null,
     providerEntryByInstanceId: new Map(),
     timestampFormat: "locale",
-    onThreadClick: click,
+    onThreadClick: noop,
     onThreadActivate: noop,
     onStartRename: noop,
     onRenameTitleChange: noop,
@@ -102,6 +110,29 @@ it("keeps the local device subtitle, propagates names and exposes attached workt
     onUnpin: noop,
     onAcknowledgeWoke: noop,
   };
+}
+
+it("keeps the local device subtitle, propagates names and exposes attached worktree details without branch subtitle text", async () => {
+  state.live = null;
+  const thread = makeThreadFixture({
+    title: "Quiet shell title",
+    branch: "feature/attached",
+    worktreePath: "/synthetic/worktree",
+    pullRequests: [
+      {
+        host: "github.com",
+        repository: "example/repo",
+        number: 7,
+        url: "https://github.com/example/repo/pull/7",
+        source: "manual",
+        linkedAt: "2026-01-01T00:00:00Z",
+        stack: null,
+        snapshot: null,
+      },
+    ],
+  });
+  const click = vi.fn();
+  const props = { ...rowProps(thread), onThreadClick: click };
   try {
     await using screen = await render(
       <ul>
@@ -166,5 +197,79 @@ it("keeps the local device subtitle, propagates names and exposes attached workt
   } finally {
     state.live = null;
     state.present = true;
+  }
+});
+
+it("applies badge display and fill independently to same-named environments and keeps changes on remount", async () => {
+  const row = (environmentId: EnvironmentId, environmentMachine: EnvironmentMachineKind) => (
+    <NonSortableThreadRow
+      {...rowProps(makeThreadFixture({ environmentId }))}
+      environmentLabel="Studio"
+      environmentMachine={environmentMachine}
+    />
+  );
+  const board = (
+    <ul>
+      <li data-testid="office">
+        <ul>{row(officeId, "cloud")}</ul>
+      </li>
+      <li data-testid="lab">
+        <ul>{row(labId, "mac-mini")}</ul>
+      </li>
+    </ul>
+  );
+  const select = async (control: string, option: string) => {
+    await page.getByRole("combobox", { name: control }).click();
+    await page.getByRole("option", { name: option, exact: true }).click();
+  };
+  const badge = (name: "office" | "lab", field: "icon" | "label") =>
+    page.getByTestId(name).element().querySelector<SVGSVGElement>(`[data-jones-device-${field}]`);
+  state.present = false;
+  try {
+    {
+      await using screen = await render(
+        <>
+          {board}
+          <EnvironmentBadgeAppearanceSettings />
+        </>,
+      );
+      expect(badge("office", "label")?.textContent).toBe("Studio");
+      expect(badge("lab", "icon")?.getAttribute("fill")).toBe("currentColor");
+
+      await select("Badge display for Studio · office.example", "Icon only");
+      await select("Icon style for Studio · office.example", "Filled");
+      await select("Icon style for Studio · lab.example", "Outline");
+      expect(badge("office", "label")?.textContent).toBe("");
+      expect(badge("office", "icon")?.style.fill).toContain("color-mix");
+      expect(badge("lab", "label")?.textContent).toBe("Mini");
+      expect(badge("lab", "icon")?.getAttribute("fill")).toBe("none");
+      await expect
+        .element(screen.getByTestId("office").getByRole("button", { name: /Studio/ }))
+        .toBeVisible();
+      await select("Badge display for Studio · lab.example", "Name only");
+      expect(badge("lab", "icon")).toBeNull();
+    }
+    await using remounted = await render(
+      <>
+        {board}
+        <EnvironmentBadgeAppearanceSettings />
+      </>,
+    );
+    expect(badge("office", "label")?.textContent).toBe("");
+    expect(badge("office", "icon")?.style.fill).toContain("color-mix");
+    expect(badge("lab", "icon")).toBeNull();
+    await select("Badge display for Studio · lab.example", "Icon and name");
+    expect(badge("lab", "icon")?.getAttribute("fill")).toBe("none");
+    await select("Badge display for Studio · office.example", "Use default");
+    expect(badge("office", "label")?.textContent).toBe("Studio");
+    expect(badge("office", "icon")?.style.fill).toContain("color-mix");
+    await expect
+      .element(remounted.getByRole("combobox", { name: /Badge display.*office/ }))
+      .toHaveTextContent("Use default");
+  } finally {
+    state.present = true;
+    for (const environmentId of [officeId, labId]) {
+      localStorage.removeItem(`jones:thread-board-environment-badge:v1:${environmentId}`);
+    }
   }
 });

@@ -614,7 +614,7 @@
     },
     {
       "from": "apps/mobile-nitro/Modules/T3UIKit/src/T3UIKit.nitro.ts",
-      "sourceSha256": "32cf4b477eb02da9b344b16196db8dbb614a30b0fcb109f42552084fcd020a72",
+      "sourceSha256": "1cd5fa378d694316c3180410ee96a30ff9b9e5cdba7f6619b88d8b99f1ae7eb1",
       "expression": "\"#nitro/T3UIKit\"",
       "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
       "anchors": [],

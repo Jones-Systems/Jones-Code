@@ -11,11 +11,7 @@ import {
   type EnvironmentThreadSearchMatch,
   type ShownOrder,
 } from "@t3tools/client-runtime/state/thread-search";
-import {
-  type EnvironmentId,
-  type ScopedThreadRef,
-  THREAD_JUMP_KEYBINDING_COMMANDS,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import {
   foldSearchQuery,
   PALETTE_MESSAGE_LIMIT,
@@ -84,7 +80,7 @@ import {
   filterCommandPaletteItems,
   nextPaletteIndex,
 } from "./commandPaletteItems.ts";
-import { type HardwareKeyboardCommand, threadJumpIndex } from "./hardwareKeyboardCommands.ts";
+import type { HardwareKeyboardCommand } from "./hardwareKeyboardCommands.ts";
 
 export const PALETTE_HARDWARE_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> = [
   "commandPalette",
@@ -92,7 +88,6 @@ export const PALETTE_HARDWARE_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> =
   "paletteNext",
   "palettePrevious",
   "paletteSubmit",
-  ...THREAD_JUMP_KEYBINDING_COMMANDS,
 ];
 
 export const commandPaletteOpenAtom = Atom.make(false).pipe(
@@ -143,7 +138,6 @@ type PaletteListRow = {
   section: { readonly title: string };
   item: {
     readonly item: CommandPaletteResult;
-    readonly index: number;
     readonly selected: boolean;
     readonly detail: string | null;
   };
@@ -160,7 +154,7 @@ const PaletteHandlersContext = createContext<React.RefObject<PaletteHandlers> | 
 function PaletteRowView(props: PaletteListRow["item"]) {
   const theme = useTheme();
   const handlers = useContext(PaletteHandlersContext);
-  const { item, index, selected, detail } = props;
+  const { item, selected, detail } = props;
   const fg = theme.foreground;
   const muted = theme.muted;
 
@@ -171,7 +165,6 @@ function PaletteRowView(props: PaletteListRow["item"]) {
         layout={{
           flexDirection: "row",
           alignItems: "center",
-          gap: 12,
           minHeight: ROW_MIN_HEIGHT,
           paddingLeft: 12,
           paddingRight: 12,
@@ -227,11 +220,6 @@ function PaletteRowView(props: PaletteListRow["item"]) {
             </View>
           ) : null}
         </View>
-        {index < 9 ? (
-          <Text fontSize={14} color={muted} textAlign="end" layout={{ minWidth: 32 }}>
-            {`⌘${index + 1}`}
-          </Text>
-        ) : null}
       </Pressable>
     </View>
   );
@@ -741,12 +729,6 @@ function CommandPaletteContent() {
           results.length,
         );
         appAtomRegistry.set(selectionAtom, results[nextIdx]?.key ?? null);
-        return;
-      }
-      const jump = threadJumpIndex(command);
-      if (jump >= 0) {
-        const picked = results[jump];
-        if (picked) closeWithAction(() => runResult(picked));
       }
     };
   });
@@ -760,7 +742,6 @@ function CommandPaletteContent() {
         item: (left, right) =>
           left.data.item.key === right.data.item.key &&
           left.data.item.title === right.data.item.title &&
-          left.data.index === right.data.index &&
           left.data.selected === right.data.selected &&
           left.data.detail === right.data.detail,
       },
@@ -806,7 +787,6 @@ function CommandPaletteContent() {
           key: item.key,
           data: {
             item,
-            index,
             selected: index === selectedIndex,
             detail,
           },

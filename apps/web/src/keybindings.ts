@@ -28,7 +28,10 @@ import { isElectron } from "./env";
 import { isEditableFocused } from "./lib/editableFocus";
 import { projectScriptIdFromCommand } from "./projectScripts";
 import { getKeyboardLayoutMap } from "./keyboardLayout";
-import { SIDEBAR_THREAD_JUMP_ENABLED } from "./jones/navigation/threadJumpPolicy";
+import {
+  isThreadJumpCommand,
+  SIDEBAR_THREAD_JUMP_ENABLED,
+} from "./jones/navigation/threadJumpPolicy";
 
 export type { ShortcutModifierStateLike } from "@t3tools/shared/keybindings";
 export function shortcutKeyFromEvent(
@@ -67,6 +70,8 @@ interface ShortcutMatchOptions {
 }
 
 interface ShortcutResolveOptions extends ShortcutMatchOptions {
+  /** Legacy numbered bindings are used only to select a project or SSH host. */
+  allowNumberedPickerShortcuts?: boolean;
   /** Context that is costly to read; only read once a shortcut matches the key. */
   readContext?: () => Partial<ShortcutMatchContext>;
   /** The commands the caller handles; when no binding for the key is one, context is never read. */
@@ -321,6 +326,7 @@ function matchShortcutCommand(
   for (const index of candidates) {
     const binding = keybindings[index];
     if (!binding) continue;
+    if (!options?.allowNumberedPickerShortcuts && isThreadJumpCommand(binding.command)) continue;
     if (!matchesKey(binding)) continue;
     const bindingContext = readContext();
     const contextDependent = resolveShortcutForComposerModifier(binding, true) !== binding.shortcut;

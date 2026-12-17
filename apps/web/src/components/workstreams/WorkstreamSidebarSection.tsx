@@ -74,7 +74,10 @@ import {
   PersonalSidebarGroupHeader,
   PersonalStatusFilterIcon,
   personalStatusFilterLabels,
+  WorkstreamRailToggle,
 } from "../../jones/workstreams/PersonalSidebarGroupHeader";
+import { useSidebarAppearancePresentation } from "../../jones/sidebarAppearance/SidebarAppearanceContext";
+import { useStoredThreadBoardAppearance } from "../../jones/sidebarAppearance/useThreadBoardAppearance";
 import {
   formatPersonalThreadCount,
   type PersonalThreadSummary,
@@ -362,6 +365,9 @@ export function WorkstreamGroup<T extends PersonalThreadRef>({
 }) {
   const state = useAtomValue(controller.state);
   const colors = personalWorkstreamGroupColors(item, automaticColor);
+  const { clickRailToCollapse } = useStoredThreadBoardAppearance();
+  const accentLine = useSidebarAppearancePresentation()?.workstreamAccentLine;
+  const railToggleEnabled = clickRailToCollapse !== false && accentLine !== "hidden";
   const [storedCollapsed, setStoredCollapsed] = useLocalStorage(
     personalGroupCollapsedKey(item.id),
     false,
@@ -490,6 +496,16 @@ export function WorkstreamGroup<T extends PersonalThreadRef>({
       </MenuItem>
     </>
   );
+  const toggleCollapsed = () => {
+    if (!collapsed) onMinimize(routedArrivals);
+    // The sidebar's row window is its own; a gutter's toggle never touches it.
+    if (!gutter) threadWindow.setExpanded(false);
+    setCollapsed((value) => !value);
+    return () => {
+      setCollapsed(collapsed);
+      if (!gutter) threadWindow.setExpanded(threadWindow.expanded);
+    };
+  };
   const index = openWorkstreams.findIndex((entry) => entry.id === item.id);
   return (
     <section
@@ -523,16 +539,7 @@ export function WorkstreamGroup<T extends PersonalThreadRef>({
           nameIcon={nameIconProject ? <ProjectFavicon project={nameIconProject} /> : null}
           collapsed={collapsed}
           deferTitleToggle={!collapsed && (routedArrivals.length > 0 || retainedThreadKey !== null)}
-          onToggle={() => {
-            if (!collapsed) onMinimize(routedArrivals);
-            // The sidebar's row window is its own; a gutter's toggle never touches it.
-            if (!gutter) threadWindow.setExpanded(false);
-            setCollapsed((value) => !value);
-            return () => {
-              setCollapsed(collapsed);
-              if (!gutter) threadWindow.setExpanded(threadWindow.expanded);
-            };
-          }}
+          onToggle={toggleCollapsed}
           summary={summary}
           rosterTotal={rosterTotal}
           forceFilterButtons={gutter !== undefined}
@@ -634,6 +641,9 @@ export function WorkstreamGroup<T extends PersonalThreadRef>({
           }
         />
       </div>
+      {railToggleEnabled ? (
+        <WorkstreamRailToggle name={item.name} collapsed={collapsed} onToggle={toggleCollapsed} />
+      ) : null}
       <Menu open={contextMenu.open} onOpenChange={contextMenu.onOpenChange}>
         <MenuPopup
           aria-label={`Workstream actions for ${item.name}`}

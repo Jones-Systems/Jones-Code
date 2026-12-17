@@ -252,18 +252,20 @@ describe("split/new/close terminal shortcuts", () => {
 });
 
 describe("thread navigation helpers", () => {
-  it("keeps default thread jumps off the web so the browser can switch tabs", () => {
+  it("keeps legacy numbered picker bindings off the web so the browser can switch tabs", () => {
     const input = event({ key: "1", metaKey: true });
     assert.isNull(
       resolveShortcutCommand(input, DEFAULT_RESOLVED_KEYBINDINGS, {
         platform: "MacIntel",
         context: { isDesktop: false },
+        allowNumberedPickerShortcuts: true,
       }),
     );
     assert.strictEqual(
       resolveShortcutCommand(input, DEFAULT_RESOLVED_KEYBINDINGS, {
         platform: "MacIntel",
         context: { isDesktop: true },
+        allowNumberedPickerShortcuts: true,
       }),
       "thread.jump.1",
     );
@@ -333,6 +335,7 @@ describe("model picker navigation helpers", () => {
       resolveShortcutCommand(input, DEFAULT_RESOLVED_KEYBINDINGS, {
         platform: "MacIntel",
         context: { isDesktop: true, modelPickerOpen: false },
+        allowNumberedPickerShortcuts: true,
       }),
       "thread.jump.3",
     );
