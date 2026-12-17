@@ -3,8 +3,10 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   describeJarvisDeliveryReason,
   resolveJarvisDeliveryBadge,
+  resolveJarvisDispatcherStage,
   resolveJarvisPillState,
   type JarvisControlRequest,
+  type JarvisDispatcherTarget,
   type JarvisStatusSnapshot,
 } from "@t3tools/contracts";
 import { BotIcon, MicIcon } from "lucide-react";
@@ -37,6 +39,42 @@ import {
 } from "./model";
 import { runningAgentsByEnvironmentAtom } from "./state";
 
+const deliveryActionClassName =
+  "rounded-sm px-1 whitespace-nowrap underline underline-offset-2 outline-hidden hover:no-underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
+
+type DispatcherAction =
+  | { readonly target: JarvisDispatcherTarget; readonly note?: undefined }
+  | { readonly target: null; readonly note: string };
+
+/**
+ * Decides whether a held delivery offers its original Dispatcher. It never substitutes the
+ * current Dispatcher: after a rotation or failover that would be a different thread.
+ */
+function resolveDispatcherAction(
+  delivery: NonNullable<JarvisStatusSnapshot["lastDelivery"]>,
+  summary: RunningAgentsSummary,
+  gt: ReturnType<typeof useGT>,
+): DispatcherAction | null {
+  const stage = resolveJarvisDispatcherStage(delivery.code);
+  if (stage === "none") return null;
+  const target = delivery.dispatcherTarget;
+  if (target === undefined) {
+    // While routing, no Dispatcher thread may have been chosen, so there is nothing to miss.
+    return stage === "dispatched"
+      ? { target: null, note: gt`Original Dispatcher thread unavailable for this alert.` }
+      : null;
+  }
+  // Saved machines include disconnected and disabled ones, whose thread view explains the
+  // state. A machine this app does not know would open an empty route instead.
+  if (!summary.machines.some((machine) => machine.environmentId === target.environmentId)) {
+    return {
+      target: null,
+      note: gt`Original Dispatcher is on an environment this app does not know.`,
+    };
+  }
+  return { target };
+}
+
 function describeJarvisStatus(
   status: JarvisStatusSnapshot | null,
   gt: ReturnType<typeof useGT>,
@@ -62,7 +100,11 @@ function describeJarvisStatus(
 }
 
 /** Agents running across every saved machine, with a per-machine breakdown on hover. */
-export function SidebarRunningAgentsPill() {
+export function SidebarRunningAgentsPill({
+  onOpenDispatcher,
+}: {
+  onOpenDispatcher?: ((target: JarvisDispatcherTarget) => void) | undefined;
+}) {
   const countsByEnvironment = useAtomValue(runningAgentsByEnvironmentAtom);
   const { environments } = useEnvironments();
   const jarvisStatus = useDesktopJarvisStatus();
@@ -83,6 +125,7 @@ export function SidebarRunningAgentsPill() {
       jarvisStatus={jarvisStatus}
       appearance={resolveRunningAgentsPillAppearance(storedBoard)}
       enableJarvisControls
+      onOpenDispatcher={onOpenDispatcher}
     />
   );
 }
@@ -92,11 +135,14 @@ export function RunningAgentsPill({
   jarvisStatus = null,
   appearance,
   enableJarvisControls = false,
+  onOpenDispatcher,
 }: {
   summary: RunningAgentsSummary;
   jarvisStatus?: JarvisStatusSnapshot | null | undefined;
   appearance?: ResolvedRunningAgentsPillAppearance | undefined;
   enableJarvisControls?: boolean;
+  /** Opens the original Dispatcher thread. Navigation only: the alert stays until dismissed. */
+  onOpenDispatcher?: ((target: JarvisDispatcherTarget) => void) | undefined;
 }) {
   const gt = useGT();
   const storedBoard = useStoredThreadBoardAppearance();
@@ -113,6 +159,10 @@ export function RunningAgentsPill({
   const pillBadge = jarvisPillState === "recording" ? null : deliveryBadge;
   const deliveryLabel =
     deliveryBadge === "amber" ? gt`Last delivery held` : gt`Last delivery failed`;
+  const dispatcherAction =
+    onOpenDispatcher && activeDelivery
+      ? resolveDispatcherAction(activeDelivery, summary, gt)
+      : null;
 
   const hasJarvisControl =
     enableJarvisControls &&
@@ -123,6 +173,7 @@ export function RunningAgentsPill({
   const [menuOpen, setMenuOpen] = useState(false);
   const [controlPending, setControlPending] = useState(false);
   const triggerId = useId();
+  const dispatcherNoteId = useId();
   const pillRef = useRef<HTMLSpanElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -315,27 +366,65 @@ export function RunningAgentsPill({
             ) : null}
             {activeDelivery && deliveryBadge ? (
               <div
+                data-jarvis-delivery-card=""
                 className={cn(
-                  "grid max-w-64 grid-cols-[1fr_auto] items-start gap-x-2 gap-y-0.5 rounded-md border px-2 py-1.5",
+                  "flex max-w-72 flex-col gap-0.5 rounded-md border px-2 py-1.5",
                   deliveryBadge === "amber"
                     ? "border-warning/25 bg-warning-surface text-warning-foreground"
                     : "border-destructive/25 bg-destructive/10 text-destructive-foreground",
                 )}
               >
-                <span className="font-medium">{deliveryLabel}</span>
-                <button
-                  type="button"
-                  className="rounded-sm px-1 underline underline-offset-2 outline-hidden hover:no-underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                  onClick={() => {
-                    pillRef.current?.focus();
-                    dismissJarvisDelivery(activeDelivery.captureId);
-                  }}
-                >
-                  {gt`Dismiss`}
-                </button>
-                <span className="col-span-2 text-popover-foreground">
+                <div className="flex flex-wrap items-start gap-x-2 gap-y-0.5">
+                  <span className="min-w-0 flex-1 font-medium">{deliveryLabel}</span>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {dispatcherAction ? (
+                      <button
+                        type="button"
+                        data-jarvis-open-dispatcher=""
+                        aria-disabled={dispatcherAction.target === null ? "true" : undefined}
+                        aria-describedby={
+                          dispatcherAction.target === null ? dispatcherNoteId : undefined
+                        }
+                        className={cn(
+                          deliveryActionClassName,
+                          dispatcherAction.target === null &&
+                            "cursor-not-allowed no-underline opacity-60",
+                        )}
+                        onClick={() => {
+                          const target = dispatcherAction.target;
+                          if (target === null || onOpenDispatcher === undefined) return;
+                          // Navigation only: the alert stays until the owner dismisses it.
+                          closePopover();
+                          onOpenDispatcher(target);
+                        }}
+                      >
+                        {gt`Open Dispatcher`}
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className={deliveryActionClassName}
+                      onClick={() => {
+                        pillRef.current?.focus();
+                        dismissJarvisDelivery(activeDelivery.captureId);
+                      }}
+                    >
+                      {gt`Dismiss`}
+                    </button>
+                  </div>
+                </div>
+                <span className="text-popover-foreground">
                   {describeJarvisDeliveryReason(activeDelivery.code)}
                 </span>
+                {dispatcherAction?.target === null ? (
+                  <span
+                    id={dispatcherNoteId}
+                    data-jarvis-dispatcher-unavailable=""
+                    className="text-muted-foreground"
+                  >
+                    {dispatcherAction.note}
+                  </span>
+                ) : null}
               </div>
             ) : null}
             {hasJarvisControl ? (

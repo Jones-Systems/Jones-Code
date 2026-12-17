@@ -1,8 +1,11 @@
 import "../../index.css";
 import {
   EnvironmentId,
+  ThreadId,
+  describeJarvisDeliveryReason,
   type DesktopJarvisStatusBridge,
   type JarvisControlRequest,
+  type JarvisDispatcherTarget,
   type JarvisStatusSnapshot,
 } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
@@ -47,6 +50,7 @@ async function renderPill(
   options?: {
     jarvisStatus?: JarvisStatusSnapshot | null;
     appearance?: ResolvedRunningAgentsPillAppearance;
+    onOpenDispatcher?: (target: JarvisDispatcherTarget) => void;
   },
 ) {
   const container = document.createElement("div");
@@ -56,6 +60,7 @@ async function renderPill(
       summary={summary}
       jarvisStatus={jarvisStatus}
       appearance={options?.appearance}
+      onOpenDispatcher={options?.onOpenDispatcher}
     />
   );
   const screen = await render(fixture(options?.jarvisStatus ?? null), { container, router: false });
@@ -217,6 +222,201 @@ it("keeps the hover card open for Dismiss and displays the next failed capture",
   expect(pill.querySelector("[data-jarvis-delivery-indicator]")).toBeNull();
   await userEvent.keyboard("{Escape}");
   await expect.poll(() => popup()).toBeNull();
+});
+
+const dispatcherTarget = {
+  environmentId: EnvironmentId.make("office-box"),
+  threadId: ThreadId.make("dispatcher-thread-1"),
+} satisfies JarvisDispatcherTarget;
+
+let nextDeliveryNumber = 0;
+
+// Each status names a fresh capture, since a dismissal persists for its capture ID.
+function heldDelivery(
+  code: NonNullable<JarvisStatusSnapshot["lastDelivery"]>["code"],
+  target?: JarvisDispatcherTarget,
+): JarvisStatusSnapshot {
+  return {
+    availability: "connected",
+    captureState: "ready",
+    lastDelivery: {
+      captureId: `capture-${code}-${++nextDeliveryNumber}`,
+      code,
+      retryAllowed: false,
+      ...(target ? { dispatcherTarget: target } : {}),
+    },
+  };
+}
+
+const openDispatcherButton = () =>
+  popup()?.querySelector<HTMLButtonElement>("[data-jarvis-open-dispatcher]") ?? null;
+const dispatcherNote = () =>
+  popup()?.querySelector<HTMLElement>("[data-jarvis-dispatcher-unavailable]") ?? null;
+
+it("opens the original Dispatcher beside Dismiss without dismissing the alert", async () => {
+  const onOpenDispatcher = vi.fn<(target: JarvisDispatcherTarget) => void>();
+  const { screen, pill } = await renderPill([machine("Office Box", null)], {
+    jarvisStatus: heldDelivery("dispatch_outcome_unknown", dispatcherTarget),
+    onOpenDispatcher,
+  });
+  await using _screen = screen;
+
+  expect(pill.dataset.jarvisDeliveryAlert).toBe("amber");
+  await userEvent.hover(pill);
+  await expect.poll(() => popup()?.textContent).toContain("Dispatcher outcome unknown");
+  const open = screen.getByRole("button", { name: "Open Dispatcher" });
+  const dismiss = screen.getByRole("button", { name: "Dismiss" });
+  await expect.element(open).toBeVisible();
+  await expect.element(dismiss).toBeVisible();
+  expect(openDispatcherButton()?.getAttribute("aria-disabled")).toBeNull();
+  expect(dispatcherNote()).toBeNull();
+  // Beside Dismiss in one action row, Open Dispatcher first.
+  const openBox = openDispatcherButton()!.getBoundingClientRect();
+  const dismissBox = dismiss.element().getBoundingClientRect();
+  expect(openDispatcherButton()!.parentElement).toBe(dismiss.element().parentElement);
+  expect(Math.abs(openBox.top - dismissBox.top)).toBeLessThan(2);
+  expect(openBox.right).toBeLessThanOrEqual(dismissBox.left);
+
+  // Moving onto the button keeps the sticky card open.
+  {
+    using _timers = fakeTimers();
+    await userEvent.hover(open);
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+  }
+  expect(openDispatcherButton()).not.toBeNull();
+
+  await open.click();
+  expect(onOpenDispatcher).toHaveBeenCalledExactlyOnceWith(dispatcherTarget);
+  await expect.poll(() => popup()).toBeNull();
+  // Navigation only: the alert, its indicator and its card remain until dismissed.
+  expect(pill.dataset.jarvisDeliveryAlert).toBe("amber");
+  await act(async () => pill.focus());
+  await expect.poll(() => popup()?.textContent).toContain("Last delivery held");
+  expect(openDispatcherButton()).not.toBeNull();
+
+  await userEvent.tab();
+  await expect.element(open).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  expect(onOpenDispatcher).toHaveBeenCalledTimes(2);
+  expect(onOpenDispatcher).toHaveBeenLastCalledWith(dispatcherTarget);
+  expect(pill.dataset.jarvisDeliveryAlert).toBe("amber");
+});
+
+it("disables Open Dispatcher honestly when the original target is missing or unknown", async () => {
+  const onOpenDispatcher = vi.fn<(target: JarvisDispatcherTarget) => void>();
+  const { screen, pill, setStatus } = await renderPill([machine("Office Box", null)], {
+    jarvisStatus: heldDelivery("dispatch_rejected"),
+    onOpenDispatcher,
+  });
+  await using _screen = screen;
+
+  await act(async () => pill.focus());
+  await expect.poll(() => popup()?.textContent).toContain("Last delivery failed");
+  const open = screen.getByRole("button", { name: "Open Dispatcher" });
+  await expect.element(open).toHaveAttribute("aria-disabled", "true");
+  expect(dispatcherNote()?.textContent).toBe(
+    "Original Dispatcher thread unavailable for this alert.",
+  );
+  expect(openDispatcherButton()?.getAttribute("aria-describedby")).toBe(dispatcherNote()?.id);
+  // Still focusable so the reason is reachable from the keyboard, but inert.
+  await userEvent.tab();
+  await expect.element(open).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  await act(async () => openDispatcherButton()!.click());
+  expect(onOpenDispatcher).not.toHaveBeenCalled();
+  expect(popup()).not.toBeNull();
+  expect(pill.dataset.jarvisDeliveryAlert).toBe("red");
+
+  // A recorded target on an environment this app has never saved is not guessed at either.
+  await setStatus(
+    heldDelivery("dispatch_outcome_unknown", {
+      environmentId: EnvironmentId.make("removed-environment"),
+      threadId: ThreadId.make("dispatcher-thread-1"),
+    }),
+  );
+  await expect
+    .poll(() => dispatcherNote()?.textContent)
+    .toBe("Original Dispatcher is on an environment this app does not know.");
+  await expect.element(open).toHaveAttribute("aria-disabled", "true");
+  await act(async () => openDispatcherButton()!.click());
+  expect(onOpenDispatcher).not.toHaveBeenCalled();
+
+  // Dismiss stays available and independent.
+  await screen.getByRole("button", { name: "Dismiss" }).click();
+  await expect.poll(() => pill.dataset.jarvisDeliveryAlert).toBeUndefined();
+});
+
+it("offers Open Dispatcher only for alerts that reached the Dispatcher stage", async () => {
+  const onOpenDispatcher = vi.fn<(target: JarvisDispatcherTarget) => void>();
+  const { screen, pill, setStatus } = await renderPill([machine("Office Box", null)], {
+    jarvisStatus: heldDelivery("transcript_held", dispatcherTarget),
+    onOpenDispatcher,
+  });
+  await using _screen = screen;
+
+  await act(async () => pill.focus());
+  for (const code of [
+    "transcript_held",
+    "transcript_markers_held",
+    "transcript_mode_held",
+    "turn_held",
+    "transcription_failed",
+    "upload_unknown",
+    "screenshot_stage_failed",
+    "queue_full",
+    "capture_expired",
+    "lifecycle_failed",
+  ] as const) {
+    await setStatus(heldDelivery(code, dispatcherTarget));
+    await expect.poll(() => popup()?.textContent).toContain(describeJarvisDeliveryReason(code));
+    expect(openDispatcherButton(), code).toBeNull();
+    expect(screen.getByRole("button", { name: "Dismiss" }).element()).toBeVisible();
+  }
+
+  // Routing-stage alerts open a recorded target, and say nothing when none was chosen.
+  for (const code of [
+    "no_dispatcher_reachable",
+    "broker_failed",
+    "broker_unknown",
+    "review_blocked",
+  ] as const) {
+    await setStatus(heldDelivery(code, dispatcherTarget));
+    await expect
+      .poll(() => openDispatcherButton()?.getAttribute("aria-disabled"), { message: code })
+      .toBeNull();
+    expect(openDispatcherButton(), code).not.toBeNull();
+    await setStatus(heldDelivery(code));
+    await expect.poll(() => openDispatcherButton(), { message: code }).toBeNull();
+    expect(dispatcherNote(), code).toBeNull();
+  }
+
+  for (const code of [
+    "dispatch_outcome_unknown",
+    "dispatch_rejected",
+    "dispatcher_needs_setup",
+    "dispatcher_needs_reset",
+    "dispatcher_needs_checkout",
+  ] as const) {
+    await setStatus(heldDelivery(code, dispatcherTarget));
+    await expect
+      .poll(() => openDispatcherButton()?.getAttribute("aria-disabled"), { message: code })
+      .toBeNull();
+    await setStatus(heldDelivery(code));
+    await expect
+      .poll(() => openDispatcherButton()?.getAttribute("aria-disabled"), { message: code })
+      .toBe("true");
+  }
+  expect(onOpenDispatcher).not.toHaveBeenCalled();
+});
+
+it("shows no Open Dispatcher where no navigation is wired", async () => {
+  const { screen, pill } = await renderPill([machine("Office Box", null)], {
+    jarvisStatus: heldDelivery("dispatch_outcome_unknown", dispatcherTarget),
+  });
+  await using _screen = screen;
+  await act(async () => pill.focus());
+  await expect.poll(() => popup()?.textContent).toContain("Last delivery held");
+  expect(openDispatcherButton()).toBeNull();
 });
 
 function installJarvisBridge(jarvisStatus: DesktopJarvisStatusBridge) {

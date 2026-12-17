@@ -4620,6 +4620,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           onCycleStatusFilter={cycleStatusFilter}
           onHideWorkingThreads={hideWorkingThreads}
           onFilterPinnedThreads={filterPinnedThreads}
+          onOpenJarvisDispatcher={(target) =>
+            void navigateToThread(scopeThreadRef(target.environmentId, target.threadId))
+          }
         />
         <SidebarContent
           ref={sidebarContentRef}

@@ -11,14 +11,25 @@ const PRELOAD_JARVIS_STATUS_CHANNELS = {
 const AVAILABILITIES = new Set(["connected", "offline", "unsupported"]);
 const CAPTURE_STATES = new Set(["starting", "ready", "recording", "busy", "muted", "held", "off"]);
 
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
+function isDispatcherTarget(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return isNonEmptyString(record.environmentId) && isNonEmptyString(record.threadId);
+}
+
 function isDeliverySnapshot(value: unknown): boolean {
   if (typeof value !== "object" || value === null) return false;
   const record = value as Record<string, unknown>;
-  // Main validates the closed delivery code set before it broadcasts a snapshot.
+  // Main validates the closed delivery code set and target bounds before it broadcasts.
   return (
     typeof record.captureId === "string" &&
     typeof record.code === "string" &&
-    typeof record.retryAllowed === "boolean"
+    typeof record.retryAllowed === "boolean" &&
+    (record.dispatcherTarget === undefined || isDispatcherTarget(record.dispatcherTarget))
   );
 }
 

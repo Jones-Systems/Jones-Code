@@ -6,6 +6,8 @@ import * as NodePath from "node:path";
 
 import {
   DESKTOP_JARVIS_STATUS_CHANNELS,
+  EnvironmentId,
+  ThreadId,
   resolveJarvisPillState,
   type JarvisStatusSnapshot,
 } from "@t3tools/contracts";
@@ -29,6 +31,14 @@ const tempDirs: string[] = [];
 const captureId = "c78fef68-7ed0-43e1-95b5-0ef032f86146";
 const nextCaptureId = "648c6fec-3e5a-46f4-9021-030822e1dd17";
 const lastDelivery = { captureId, code: "transcript_held", retryAllowed: false } as const;
+const dispatcherTarget = {
+  environmentId: EnvironmentId.make("env-dispatcher-a"),
+  threadId: ThreadId.make("thread-dispatcher-a"),
+};
+const rawDispatcherTarget = {
+  environment_id: "env-dispatcher-a",
+  thread_id: "thread-dispatcher-a",
+};
 
 async function makeTempDir(): Promise<string> {
   const dir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jc-jarvis-"));
@@ -179,6 +189,167 @@ describe("jarvisSocketClient", () => {
       activeCaptureId: null,
       lastDelivery: null,
     });
+  });
+});
+
+describe("Dispatcher delivery target", () => {
+  const unknownDelivery = {
+    capture_id: captureId,
+    code: "dispatch_outcome_unknown",
+    retry_allowed: false,
+  };
+  const heldDelivery = {
+    captureId,
+    code: "dispatch_outcome_unknown",
+    retryAllowed: false,
+  } as const;
+
+  it("parses a valid target and omits a missing or malformed one without losing the delivery", () => {
+    const parse = (target: unknown) =>
+      parseJarvisStatusFrame(
+        JSON.stringify({
+          ok: true,
+          capture_state: "ready",
+          last_delivery: { ...unknownDelivery, dispatcher_target: target },
+        }),
+      );
+    const withoutTarget = {
+      availability: "connected",
+      captureState: "ready",
+      lastDelivery: heldDelivery,
+    };
+    expect(parse(rawDispatcherTarget)).toEqual({
+      ...withoutTarget,
+      lastDelivery: { ...heldDelivery, dispatcherTarget },
+    });
+    expect(
+      parseJarvisStatusFrame(
+        JSON.stringify({ ok: true, capture_state: "ready", last_delivery: unknownDelivery }),
+      ),
+    ).toEqual(withoutTarget);
+    for (const malformed of [
+      null,
+      "env-dispatcher-a",
+      [rawDispatcherTarget],
+      { thread_id: "thread-dispatcher-a" },
+      { environment_id: "env-dispatcher-a" },
+      { ...rawDispatcherTarget, environment_id: "" },
+      { ...rawDispatcherTarget, thread_id: "   " },
+      { ...rawDispatcherTarget, thread_id: " thread-dispatcher-a" },
+      { ...rawDispatcherTarget, environment_id: "env\u0000a" },
+      { ...rawDispatcherTarget, thread_id: "thread\na" },
+      { ...rawDispatcherTarget, thread_id: "t".repeat(257) },
+      { ...rawDispatcherTarget, environment_id: 7 },
+    ]) {
+      expect(parse(malformed)).toEqual(withoutTarget);
+    }
+    expect(parse({ ...rawDispatcherTarget, thread_id: "t".repeat(256) })).toMatchObject({
+      lastDelivery: { dispatcherTarget: { threadId: "t".repeat(256) } },
+    });
+  });
+
+  async function startStatusFixture(
+    respond: (request: Record<string, unknown>) => Record<string, unknown> | null,
+  ) {
+    const dir = await makeTempDir();
+    const socketPath = NodePath.join(dir, "control.sock");
+    const requests: Record<string, unknown>[] = [];
+    const server = await startMockJarvisServer(socketPath, (request) => {
+      requests.push(request);
+      const response = respond(request);
+      return response ? JSON.stringify(response) + "\n" : "";
+    });
+    return {
+      socketPath,
+      requests,
+      get optIns() {
+        return requests.map((request) => request.include_delivery_target ?? null);
+      },
+      async [Symbol.asyncDispose]() {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      },
+    };
+  }
+
+  it("opts in to the delivery target on every status request to a current supervisor", async () => {
+    await using socket = await startStatusFixture(() => ({
+      ok: true,
+      capture_state: "ready",
+      last_delivery: { ...unknownDelivery, dispatcher_target: rawDispatcherTarget },
+    }));
+    expect(await probeJarvisControlSocket(socket)).toEqual({
+      availability: "connected",
+      captureState: "ready",
+      lastDelivery: { ...heldDelivery, dispatcherTarget },
+    });
+    await probeJarvisControlSocket(socket);
+    expect(socket.requests).toHaveLength(2);
+    for (const request of socket.requests) {
+      expect(request).toMatchObject({
+        command: "status",
+        revision: 0,
+        limit: 20,
+        capture_id: null,
+        diagnostic: false,
+        include_delivery_target: true,
+      });
+    }
+  });
+
+  it("falls back to plain status when an older supervisor refuses the opt-in field", async () => {
+    let now = 1_000;
+    let upgraded = false;
+    // An older supervisor's strict decoder drops the connection on an unknown field.
+    await using socket = await startStatusFixture((request) =>
+      request.include_delivery_target === true && !upgraded
+        ? null
+        : {
+            ok: true,
+            capture_state: "ready",
+            last_delivery: upgraded
+              ? { ...unknownDelivery, dispatcher_target: rawDispatcherTarget }
+              : unknownDelivery,
+          },
+    );
+    const options = { socketPath: socket.socketPath, now: () => now };
+    const legacy = {
+      availability: "connected",
+      captureState: "ready",
+      lastDelivery: heldDelivery,
+    } as const;
+    expect(await probeJarvisControlSocket(options)).toEqual(legacy);
+    expect(socket.optIns).toEqual([true, null]);
+    // Later polls skip the opt-in instead of paying for a refused request each time.
+    now += 59_999;
+    expect(await probeJarvisControlSocket(options)).toEqual(legacy);
+    expect(socket.optIns).toEqual([true, null, null]);
+    // After the recheck interval an upgraded supervisor is asked again.
+    now += 1;
+    upgraded = true;
+    expect(await probeJarvisControlSocket(options)).toEqual({
+      ...legacy,
+      lastDelivery: { ...heldDelivery, dispatcherTarget },
+    });
+    expect(socket.optIns).toEqual([true, null, null, true]);
+  });
+
+  it("retries a non-ok opt-in answer as plain status and stays offline when both fail", async () => {
+    await using rejecting = await startStatusFixture((request) =>
+      request.include_delivery_target === true
+        ? { ok: false }
+        : { ok: true, capture_state: "muted" },
+    );
+    expect(await probeJarvisControlSocket(rejecting)).toEqual({
+      availability: "connected",
+      captureState: "muted",
+    });
+    expect(rejecting.optIns).toEqual([true, null]);
+
+    await using silent = await startStatusFixture(() => null);
+    expect(await probeJarvisControlSocket(silent)).toEqual(OFFLINE_JARVIS_STATUS);
+    expect(await probeJarvisControlSocket(silent)).toEqual(OFFLINE_JARVIS_STATUS);
+    // Without a plain success the supervisor is not marked as an older one.
+    expect(silent.optIns).toEqual([true, null, true, null]);
   });
 });
 
@@ -503,6 +674,61 @@ describe("DesktopJarvisStatusService", () => {
   );
 });
 
+describe("DesktopJarvisStatusService dispatcher target", () => {
+  effectIt.effect("broadcasts when a delivery's Dispatcher target arrives or changes", () =>
+    Effect.gen(function* () {
+      const held = {
+        availability: "connected",
+        captureState: "ready",
+        lastDelivery: { captureId, code: "dispatch_outcome_unknown", retryAllowed: false },
+      } as const satisfies JarvisStatusSnapshot;
+      const targeted = { ...held, lastDelivery: { ...held.lastDelivery, dispatcherTarget } };
+      const otherThread = {
+        ...held,
+        lastDelivery: {
+          ...held.lastDelivery,
+          dispatcherTarget: { ...dispatcherTarget, threadId: ThreadId.make("thread-dispatcher-b") },
+        },
+      };
+      const otherEnvironment = {
+        ...held,
+        lastDelivery: {
+          ...held.lastDelivery,
+          dispatcherTarget: {
+            ...dispatcherTarget,
+            environmentId: EnvironmentId.make("env-dispatcher-b"),
+          },
+        },
+      };
+      const sequence: JarvisStatusSnapshot[] = [
+        held,
+        targeted,
+        { ...targeted, lastDelivery: { ...targeted.lastDelivery } },
+        otherThread,
+        otherEnvironment,
+        held,
+      ];
+      let index = 0;
+      const broadcasts: JarvisStatusSnapshot[] = [];
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const service = yield* makeDesktopJarvisStatusService({
+            platform: "darwin",
+            homeDir: "/tmp",
+            connectedPollIntervalMs: 0,
+            offlinePollIntervalMs: 0,
+            probe: async () => sequence[Math.min(index++, sequence.length - 1)]!,
+            onBroadcast: (status) => broadcasts.push(status),
+          });
+          yield* service.getStatus;
+          for (let poll = 1; poll < sequence.length; poll++) yield* service.pollNow;
+        }),
+      );
+      expect(broadcasts).toEqual([held, targeted, otherThread, otherEnvironment, held]);
+    }),
+  );
+});
+
 describe("createJarvisStatusBridge", () => {
   it("validates incoming status snapshots and removes listeners on unsubscribe", async () => {
     const handlers = new Map<string, (...args: unknown[]) => void>();
@@ -544,6 +770,29 @@ describe("createJarvisStatusBridge", () => {
     );
     listener?.({}, { availability: "connected", captureState: "recording", activeCaptureId: 1 });
     listener?.({}, { availability: "connected", captureState: "recording", lastDelivery: {} });
+    listener?.(
+      {},
+      {
+        availability: "connected",
+        captureState: "ready",
+        lastDelivery: { ...lastDelivery, dispatcherTarget },
+      },
+    );
+    for (const malformedTarget of [
+      null,
+      { environmentId: "env-dispatcher-a" },
+      { environmentId: "", threadId: "thread-dispatcher-a" },
+      { environmentId: "env-dispatcher-a", threadId: 7 },
+    ]) {
+      listener?.(
+        {},
+        {
+          availability: "connected",
+          captureState: "ready",
+          lastDelivery: { ...lastDelivery, dispatcherTarget: malformedTarget },
+        },
+      );
+    }
     listener?.({}, { availability: "offline", captureState: null });
 
     expect(seen).toEqual([
@@ -553,6 +802,11 @@ describe("createJarvisStatusBridge", () => {
         captureState: "recording",
         activeCaptureId: captureId,
         lastDelivery,
+      },
+      {
+        availability: "connected",
+        captureState: "ready",
+        lastDelivery: { ...lastDelivery, dispatcherTarget },
       },
       { availability: "offline", captureState: null },
     ]);
