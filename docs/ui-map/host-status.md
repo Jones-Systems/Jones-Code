@@ -27,8 +27,8 @@ response and switch between a server thread and a draft using the sidebar and
 navigation within the polling interval should not issue another telemetry
 request. Also hide/show the tab within that interval, open/close a chat panel,
 and navigate to Settings and back. Check source removal separately: it must
-discard retained readings. Hold a response beyond the sample's 30-second
-deadline to verify that retained values become unavailable rather than staying
+discard retained readings. Hold a response beyond the sample's 90-second
+client freshness deadline to verify that retained values become unavailable rather than staying
 apparently current. Restore the fixture route and remove only task-owned response
 overrides when finished.
 
