@@ -94,7 +94,7 @@ const key = (root, overrides = {}) =>
   Image.computeKey({
     root,
     env: { ...hosted, ...overrides.env },
-    nodeVersion: overrides.node ?? "26.13.1",
+    nodeVersion: overrides.node ?? "26.15.1",
     helperSource: overrides.helperSource ?? helperSource,
   }).key;
 
@@ -210,7 +210,7 @@ NodeTest.describe("cache key", () => {
     NodeAssert.equal(first, key(root));
     NodeAssert.match(
       first,
-      /^jones-nm-sqsh-v1-linux-x64-ubuntu24-node26\.13\.1-pnpm12\.14\.0-el-unset-[0-9a-f]{32}$/,
+      /^jones-nm-sqsh-v1-linux-x64-ubuntu24-node26\.15\.1-pnpm12\.14\.0-el-unset-[0-9a-f]{32}$/,
     );
   });
 
@@ -218,7 +218,7 @@ NodeTest.describe("cache key", () => {
     const root = makeWorkspace();
     const base = key(root);
     const variants = {
-      node: key(root, { node: "26.13.2" }),
+      node: key(root, { node: "26.15.2" }),
       arch: key(root, { env: { RUNNER_ARCH: "ARM64" } }),
       imageOs: key(root, { env: { ImageOS: "ubuntu26" } }),
       electron: key(root, { env: { ELECTRON_SKIP_BINARY_DOWNLOAD: "1" } }),
@@ -384,7 +384,7 @@ NodeTest.describe("discovery and manifest", () => {
       root,
       key: "k",
       env: { ...hosted, GITHUB_WORKSPACE: root },
-      nodeVersion: "26.13.1",
+      nodeVersion: "26.15.1",
       dirs: Image.discoverNodeModules({ root }),
       uid: 1001,
       gid: 1001,
@@ -411,7 +411,7 @@ NodeTest.describe("discovery and manifest", () => {
       root,
       key: "k",
       env,
-      nodeVersion: "26.13.1",
+      nodeVersion: "26.15.1",
       dirs,
       uid: 1001,
       gid: 1001,
@@ -485,7 +485,7 @@ const MANIFEST = {
   os: "linux",
   arch: "x64",
   imageOs: "ubuntu24",
-  node: "26.13.1",
+  node: "26.15.1",
   pnpm: "12.14.0",
   electron: "unset",
   compression: { ...Image.COMPRESSION },
@@ -822,7 +822,7 @@ NodeTest.describe("verification of a merged tree", () => {
       root,
       key: "k",
       env,
-      nodeVersion: "26.13.1",
+      nodeVersion: "26.15.1",
       dirs: Image.discoverNodeModules({ root }),
       uid: 1,
       gid: 1,
@@ -898,7 +898,7 @@ NodeTest.describe("commands", () => {
       ]) {
         const { outputs, log } = runCommand(Image.commandKey, {
           ...env,
-          JONES_NM_NODE_VERSION: "26.13.1",
+          JONES_NM_NODE_VERSION: "26.15.1",
         });
         NodeAssert.deepEqual(outputs, { enabled: "false" });
         NodeAssert.match(log, /^::notice::SquashFS node_modules image disabled: /);
@@ -912,12 +912,12 @@ NodeTest.describe("commands", () => {
     const { outputs } = runCommand(Image.commandKey, {
       ...hosted,
       GITHUB_WORKSPACE: workspace,
-      JONES_NM_NODE_VERSION: "26.13.1",
+      JONES_NM_NODE_VERSION: "26.15.1",
     });
     NodeAssert.equal(outputs.enabled, "true");
     NodeAssert.match(
       outputs.key,
-      /^jones-nm-sqsh-v1-linux-x64-ubuntu24-node26\.13\.1-pnpm12\.14\.0-el-unset-[0-9a-f]{32}$/,
+      /^jones-nm-sqsh-v1-linux-x64-ubuntu24-node26\.15\.1-pnpm12\.14\.0-el-unset-[0-9a-f]{32}$/,
     );
   });
 
@@ -926,7 +926,7 @@ NodeTest.describe("commands", () => {
     const { outputs, log } = runCommand(Image.commandKey, {
       ...hosted,
       GITHUB_WORKSPACE: empty,
-      JONES_NM_NODE_VERSION: "26.13.1",
+      JONES_NM_NODE_VERSION: "26.15.1",
     });
     NodeAssert.deepEqual(outputs, { enabled: "false" });
     NodeAssert.match(
@@ -953,7 +953,7 @@ NodeTest.describe("commands", () => {
       const common = {
         JONES_NM_KEY: "k",
         JONES_NM_CACHE_HIT: "true",
-        JONES_NM_NODE_VERSION: "26.13.1",
+        JONES_NM_NODE_VERSION: "26.15.1",
       };
       for (const env of [
         { ...hosted, ...common, RUNNER_ENVIRONMENT: "self-hosted" },
@@ -980,7 +980,7 @@ NodeTest.describe("commands", () => {
         RUNNER_TEMP: temp,
         JONES_NM_KEY: "k",
         JONES_NM_CACHE_HIT: "true",
-        JONES_NM_NODE_VERSION: "26.13.1",
+        JONES_NM_NODE_VERSION: "26.15.1",
       };
 
       let result = runCommand(Image.commandMount, env);
@@ -1217,7 +1217,7 @@ NodeTest.describe(
       const root = installedWorkspace();
       const outDir = NodePath.join(scratch(), "out");
       const env = { ...hosted, GITHUB_WORKSPACE: root };
-      const built = Image.buildImage({ root, outDir, env, nodeVersion: "26.13.1", key: "k" });
+      const built = Image.buildImage({ root, outDir, env, nodeVersion: "26.15.1", key: "k" });
       NodeAssert.equal(built.manifest.dirs.length, 4);
       NodeAssert.equal(NodeFS.statSync(built.image).size, built.imageBytes);
       NodeAssert.deepEqual(Image.validateManifest(built.manifest, { ...built.manifest }), []);
@@ -1268,7 +1268,7 @@ NodeTest.describe(
             root,
             outDir,
             env: { ...hosted, GITHUB_WORKSPACE: root },
-            nodeVersion: "26.13.1",
+            nodeVersion: "26.15.1",
             key: "k",
             spawn: () => ({ status: 2, stdout: "", stderr: "sqfstar: no space left" }),
           }),

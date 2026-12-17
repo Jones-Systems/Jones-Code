@@ -18,7 +18,7 @@ import {
 } from "./server-result-manifest.mjs";
 
 const toolchain = {
-  node: "v26.13.1",
+  node: "v26.15.1",
   platform: "linux",
   arch: "x64",
   vitePlus: "1.9.0",
@@ -176,7 +176,7 @@ NodeTest.test("the toolchain and the digest implementation are inputs", (t) => {
   const root = repository(t);
   const before = digest(root);
   for (const change of [
-    { node: "v26.14.0" },
+    { node: "v26.15.2" },
     { platform: "darwin" },
     { arch: "arm64" },
     { vitePlus: "1.10.0" },

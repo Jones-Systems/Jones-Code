@@ -7,7 +7,7 @@ const path = require("node:path");
 const os = require("node:os");
 const { isBuiltin } = require("node:module");
 const { spawnSync } = require("node:child_process");
-const { bundleHostProcess, bundle } = require("./build.cjs");
+const { assertBuildNode, bundleHostProcess, bundle } = require("./build.cjs");
 const { readHostProcess } = require("./host-process.mjs");
 
 test("compiled canonical bridge is synchronous, builtin-only and matches source identity", () => {
@@ -46,4 +46,23 @@ test("existing loader dispatches the complete bundle away from source and depend
   }
   assert.deepEqual(run(entry), run(path.join(__dirname, "cli.cjs")));
   assert.deepEqual(fs.readdirSync(root), ["bundle.cjs"]);
+});
+
+test("packaging rejects Node 26 before the CVE-2026-143945 fix and unparseable versions", () => {
+  for (const version of ["24.22.1", "25.9.0"])
+    assert.throws(
+      () => assertBuildNode(version),
+      /^Error: Standalone packaging requires Node 26 or newer/,
+    );
+  for (const version of ["26.0.0", "26.8.2", "26.13.1", "26.14.0", "26.15.0"])
+    assert.throws(
+      () => assertBuildNode(version),
+      new RegExp(
+        `requires Node 26\\.15\\.1 or newer \\(CVE-2026-143945\\); found ${version.replace(/\./g, "\\.")}$`,
+      ),
+    );
+  for (const version of ["26.15", "v26.15.1", "26.15.1-pre", ""])
+    assert.throws(() => assertBuildNode(version), /Unrecognized Node version/);
+  for (const version of ["26.15.1", "26.15.2", "26.16.0", "27.0.0"])
+    assert.doesNotThrow(() => assertBuildNode(version));
 });

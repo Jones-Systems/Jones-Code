@@ -154,7 +154,7 @@
         },
         {
           "path": "scripts/package.json",
-          "sha256": "3904b4a0600c185b22485cfedc81d48a1d621c4b22d274d12d354531ce309e17"
+          "sha256": "bb1f313808824f5419a38d80fc366c8bf10a457fb1cfda2d5c09a2707bc545a9"
         }
       ],
       "targets": []
@@ -245,11 +245,7 @@
         },
         {
           "path": "apps/server/scripts/cli.ts",
-          "sha256": "46b8e83084480c104d2af92de413093fc38455f3a2cff2fae63600947585145d"
-        },
-        {
-          "path": "scripts/lib/linux-arm64-sea.ts",
-          "sha256": "cbfd1b5b551ac1053cd63c259bae5a2e857936eedf79fefe674bddd6e519e026"
+          "sha256": "ca97ad36276c3464d08855c39a759baffeadbf6268936226ac017a1b6d56d8d2"
         }
       ],
       "targets": ["apps/server/src/binMain.ts", "apps/server/src/jones/serverCompute/worker.ts"]

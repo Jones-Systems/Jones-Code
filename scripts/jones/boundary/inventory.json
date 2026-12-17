@@ -314,6 +314,7 @@
     ".agents/skills/test-t3-app/references/sqlite-fixtures.md": "policy",
     ".agents/skills/test-t3-app/references/voice-review-fixture.md": "policy",
     ".agents/skills/test-t3-mobile/SKILL.md": "policy",
+    ".devcontainer/devcontainer.json": "accepted-shared",
     ".github/VOUCHED.td": "accepted-shared",
     ".github/actions/setup-apt-mirrors/action.yml": "upstream-deleted",
     ".github/actions/setup-ci-deps/action.yml": "accepted-shared",

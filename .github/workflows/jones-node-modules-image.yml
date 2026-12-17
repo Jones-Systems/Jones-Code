@@ -51,7 +51,7 @@ jobs:
       key: ${{ steps.key.outputs.key }}
     env:
       # The same version jones-setup-vp installs; a test keeps them equal.
-      JONES_NM_NODE_VERSION: "26.13.1"
+      JONES_NM_NODE_VERSION: "26.15.1"
     steps:
       - name: Checkout anonymously
         shell: bash
@@ -121,7 +121,7 @@ jobs:
         if: steps.key.outputs.enabled == 'true' && steps.restore.outputs.cache-hit != 'true'
         uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
-          node-version: 26.13.1
+          node-version: 26.15.1
           cache: true
           run-install: true
 

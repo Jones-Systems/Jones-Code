@@ -15,7 +15,7 @@ import {
 export const commit = "a".repeat(40);
 export const baseCommit = "b".repeat(40);
 export const producer = { repository: canonicalRepository, commit, run: "500", attempt: "1" };
-export const runtime = { node: "v26.13.1", platform: "linux", arch: "x64" };
+export const runtime = { node: "v26.15.1", platform: "linux", arch: "x64" };
 export const token = "reader-token-0123456789abcdef0123456789";
 
 // An independent CBOR writer: the module under test must not be its own oracle.
