@@ -628,6 +628,33 @@ describe("ClaudeAdapterV2 query policy, launch args, MCP config & redaction", ()
     assert.isNull(bare.extraArgs?.["plugin-dir"]);
   });
 
+  it("uses typed Claude launch options over conflicting flags in the SDK query", () => {
+    const options = ClaudeAdapterV2.makeClaudeQueryOptions({
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      nativeThreadId: "native-typed-launch-options",
+      resume: false,
+      cwd: "/workspace",
+      settings: {
+        ...AUTO_COMPACT_CLAUDE_SETTINGS,
+        launchArgs: "--chrome --add-dir ../legacy --plugin-dir --append-system-prompt legacy",
+        launchOptions: {
+          chrome: false,
+          additionalDirectories: ["../typed"],
+          pluginDirectories: [],
+          appendSystemPrompt: "typed prompt",
+        },
+      },
+    });
+    assert.deepEqual(options.additionalDirectories, ["/workspace", "../typed"]);
+    assert.isUndefined(options.plugins);
+    assert.isUndefined(options.extraArgs?.["plugin-dir"]);
+    assert.isUndefined(options.extraArgs?.chrome);
+    assert.isNull(options.extraArgs?.["no-chrome"]);
+    const { append } = options.systemPrompt as { readonly append: string };
+    assert.include(append, "typed prompt");
+    assert.notInclude(append, "legacy");
+  });
+
   it("makes a resumed Claude session wait for its MCP servers before the first request", () => {
     const appThread = {
       lineage: {
