@@ -191,6 +191,7 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
       assert.deepEqual(providers?.lockedInstanceFields?.[ProviderDriverKind.make("claudeAgent")], [
         "config.binaryPath",
         "config.launchArgs",
+        "config.launchOptions",
         "config.homePath",
         "environment",
       ]);

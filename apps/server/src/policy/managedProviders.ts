@@ -90,6 +90,7 @@ type PinnedConfigField = (typeof PINNED_CONFIG_FIELDS)[number];
 const LAUNCH_CONFIG_FIELDS = [
   "binaryPath",
   "launchArgs",
+  "launchOptions",
   "homePath",
   "shadowHomePath",
   "commandPath",
@@ -360,10 +361,19 @@ export function makeManagedProviders(
         (pin.environment ?? []).some(
           (variable) => variableKey(variable.name) === variableKey(home.variable),
         );
+      const lockedLaunchOptions =
+        pin.launchArgs !== undefined && known.configFields.has("launchOptions")
+          ? ["launchOptions"]
+          : [];
       rules.set(driver, {
         pin,
         config: pin.locked
-          ? [...pinnedFields(pin), ...bypasses, ...(homeLocked ? home.fields : [])]
+          ? [
+              ...pinnedFields(pin),
+              ...lockedLaunchOptions,
+              ...bypasses,
+              ...(homeLocked ? home.fields : []),
+            ]
           : [],
         fill: pin.locked ? [] : pinnedFields(pin),
         environment: pin.locked ? "locked" : "fill",

@@ -159,12 +159,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     });
     // The vendor install script puts `claude` where the default binary path finds it.
     const canInstall = ["", "claude"].includes(config.binaryPath.trim());
+    const supportsRemoteRequestEvaluation =
+      classifyClaudeEvaluatorLaunchArgs(effectiveConfig).qualified;
     const stampIdentity = (provider: Parameters<typeof stampInstanceIdentity>[0]) => ({
       ...stampInstanceIdentity({
         ...provider,
-        supportsRemoteRequestEvaluation: classifyClaudeEvaluatorLaunchArgs(
-          effectiveConfig.launchArgs,
-        ).qualified,
+        supportsRemoteRequestEvaluation,
       }),
       setup: { canAuthenticate: true, canInstall },
     });
