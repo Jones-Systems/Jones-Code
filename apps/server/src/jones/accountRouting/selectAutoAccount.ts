@@ -1,3 +1,4 @@
+import type { AccountRoutingDropReason, ProviderInstanceId } from "@t3tools/contracts";
 import {
   resolveProjectProviderInstanceEnabled,
   textGeneratorForSelection,
@@ -178,11 +179,11 @@ export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAc
   ) =>
     resolveProjectProviderInstanceEnabled(settings, input.projectId, instanceId) &&
     textGeneratorForSelection(settings, instanceId) === undefined;
-  const candidates = instances.filter(
-    (instance) =>
-      instance.driverKind === family.driverKind &&
-      instance.enabled &&
-      projectEnabled(instance.instanceId, initialSettings),
+  const configured = instances.filter(
+    (instance) => instance.driverKind === family.driverKind && instance.enabled,
+  );
+  const candidates = configured.filter(({ instanceId }) =>
+    projectEnabled(instanceId, initialSettings),
   );
   // One fresh observation per candidate and one deadline for the whole pool.
   // Scoped observations never consult cached usage merges or start a conversation.
@@ -191,22 +192,33 @@ export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAc
   const completed = yield* Ref.make<
     ReadonlyArray<{ readonly index: number; readonly entry: CandidateObservation }>
   >([]);
+  const drops = yield* Ref.make<
+    ReadonlyArray<{
+      readonly instanceId: ProviderInstanceId;
+      readonly reason: AccountRoutingDropReason;
+    }>
+  >([]);
   const traversal = yield* Effect.forEach(
     candidates,
     Effect.fnUntraced(function* (instance, index) {
+      const { instanceId } = instance;
+      const drop = (reason: AccountRoutingDropReason) =>
+        Ref.update(drops, (entries) => [...entries, { instanceId, reason }]);
       const adapter = familyAdapterFor(instance);
-      if (!adapter) return;
+      if (!adapter) return yield* drop("providerUnavailable");
       const snapshot = yield* instance.snapshot.getSnapshot;
+      if (snapshot.availability === "unavailable") return yield* drop("providerUnavailable");
       if (
-        snapshot.availability === "unavailable" ||
         snapshot.supportedRuntimeModes?.includes(input.runtimeMode) === false ||
         (input.interactionMode === "plan" && snapshot.showInteractionModeToggle === false)
       )
-        return;
+        return yield* drop("modeUnsupported");
       const observation = yield* adapter.observe(physicalCwd, input.runtimeMode, snapshot);
-      if (observation === undefined) return;
+      if (observation === undefined) return yield* drop("identityUnverified");
+      if (typeof observation === "string") return yield* drop(observation);
       const limits = yield* instance.runtimeModeLimitsForCwd?.(physicalCwd) ?? Effect.succeed([]);
-      if (limits.some((limit) => limit.mode === input.runtimeMode)) return;
+      if (limits.some((limit) => limit.mode === input.runtimeMode))
+        return yield* drop("modeUnsupported");
       yield* Ref.update(completed, (entries) => [
         ...entries,
         { index, entry: { instance, snapshot, observation } },
@@ -237,12 +249,24 @@ export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAc
   const now = yield* Clock.currentTimeMillis;
   const members = [];
   const accounts = [];
+  const dropReasons = new Map(
+    (yield* Ref.get(drops)).map(({ instanceId, reason }) => [instanceId, reason]),
+  );
+  if (deadlineReached) {
+    const observedIds = new Set(observations.map(({ instance }) => instance.instanceId));
+    for (const { instanceId } of candidates) {
+      if (!observedIds.has(instanceId) && !dropReasons.has(instanceId))
+        dropReasons.set(instanceId, "probeTimeout");
+    }
+  }
   for (const { instance, snapshot, observation } of observations) {
     if (
       !projectEnabled(instance.instanceId, settings) ||
       !Object.is(registry.getCatalogSource(instance.instanceId), instance)
-    )
+    ) {
+      dropReasons.set(instance.instanceId, "providerUnavailable");
       continue;
+    }
     const provider: ServerProvider = {
       ...snapshot,
       installed: true, // The contextual native probe started this exact executable.
@@ -269,8 +293,10 @@ export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAc
         projectId: input.projectId,
       }) ||
       input.candidateAllowed?.(provider, selection) === false
-    )
+    ) {
+      dropReasons.set(instance.instanceId, "modelUnsupported");
       continue;
+    }
     const allowance = observation.allowance(selection.model, now);
     if (allowance !== undefined) {
       const evidence = readRoutingEvidence(allowance);
@@ -285,11 +311,19 @@ export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAc
         ...(evidence === undefined ? {} : { evidence }),
         selection,
       });
+    } else {
+      dropReasons.set(instance.instanceId, "probeError");
     }
   }
 
   return {
     accounts,
+    candidateDrops: configured.flatMap(({ instanceId }) => {
+      const reason = projectEnabled(instanceId, settings)
+        ? dropReasons.get(instanceId)
+        : ("settingsOverride" as const);
+      return reason === undefined ? [] : [{ instanceId, reason }];
+    }),
     members,
     family: family.driverKind,
     traits: family,
@@ -351,7 +385,7 @@ const assess = Effect.fn("AccountRouting.assess")(function* (
     ...(input.agentPinHint === undefined ? {} : { agentPinHint: input.agentPinHint }),
   };
   const winner = evaluation.decision;
-  if (observed.deadlineReached) {
+  if (mode === "launch" && observed.deadlineReached) {
     if ("instanceId" in winner && winner.allowanceVerified) {
       yield* Effect.logWarning(
         "Auto account routing chose among completed verified observations after its deadline",
