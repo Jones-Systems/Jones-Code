@@ -8,7 +8,7 @@ export interface PendingUserInputPriorityInput {
 }
 
 /** A checkout recovery request holds a new turn before its thread can start. */
-export function isCheckoutRecoveryUserInput(
+function isCheckoutRecoveryUserInput(
   request: Pick<PendingUserInputPriorityInput, "requestId" | "questions">,
 ): boolean {
   return (
