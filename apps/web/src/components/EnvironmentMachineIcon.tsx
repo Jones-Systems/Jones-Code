@@ -1,4 +1,7 @@
-import { PersonalMachineSymbol } from "../jones/devicePresentation/PersonalMachineSymbol";
+import {
+  PersonalMachineSymbol,
+  type MachineSymbolFill,
+} from "../jones/devicePresentation/PersonalMachineSymbol";
 import type { EnvironmentMachineKind } from "@t3tools/contracts";
 import { msg, type Msg } from "gt-react";
 import { CloudIcon, LaptopIcon, MonitorIcon, ServerIcon, type LucideProps } from "lucide-react";
@@ -75,6 +78,7 @@ export function EnvironmentMachineIcon({
   readonly kind: EnvironmentMachineKind;
   readonly label?: string | null | undefined;
   readonly override?: boolean | undefined;
+  readonly symbolFill?: MachineSymbolFill | undefined;
 }) {
   const Icon = ICON_BY_KIND[kind];
   return (

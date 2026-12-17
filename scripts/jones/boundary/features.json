@@ -134,10 +134,9 @@
       "id": "remove-thread-jump-shortcuts",
       "tests": [
         "apps/web/src/jones/navigation/threadJumpPolicy.test.ts",
-        "apps/web/src/jones/navigation/threadJumpPolicy.browser.test.tsx",
-        "apps/mobile/src/jones/navigation/threadJumpPolicy.test.ts"
+        "apps/web/src/jones/navigation/threadJumpPolicy.browser.test.tsx"
       ],
-      "scope": "Removes the Command+1..9 thread-jump feature and Command-hold hotkey hint badges on sidebar thread and draft rows, stops terminal/composer from yielding thread.jump.* chords to the sidebar, hides thread.jump.* from Settings -> Keybindings and Settings Search, and disables hardware-keyboard thread-jump registration on mobile and mobile-nitro thread lists while keeping contracts, keybindings.json decoding, adjacent thread traversal, and numbered pickers (Command Palette, SSH host suggestions) intact."
+      "scope": "Removes the Command+1..9 thread-jump feature and Command-hold hotkey hint badges on sidebar thread and draft rows, stops terminal/composer from yielding thread.jump.* chords to the sidebar, hides thread.jump.* from Settings -> Keybindings and Settings Search, and removes numbered thread commands from native keyboard registration and both mobile palettes. Legacy binding IDs still decode and can select projects or SSH hosts inside their web and desktop pickers. Adjacent thread traversal and model shortcuts are preserved."
     },
     {
       "id": "account-routing-claude-antigravity",
@@ -4618,9 +4617,10 @@
         "apps/web/src/jones/sidebarAppearance/sidebarAppearanceCards.browser.test.tsx",
         "apps/web/src/jones/sidebarAppearance/ThreadTitleBrightnessSettings.browser.test.tsx",
         "apps/web/src/jones/sidebarAppearance/ThreadBoardAppearanceSettings.browser.test.tsx",
+        "apps/web/src/jones/devicePresentation/SidebarDevice.browser.test.tsx",
         "apps/web/src/jones/sidebarAppearance/sidebarAppearanceWorkstreams.browser.test.tsx"
       ],
-      "scope": "Device-local sidebar appearance preferences with Selected/Original presets and a Jones Code Appearance settings page. Board-only controls adjust card and section outlines, tint, backgrounds, typography, sizing, and adaptive or fixed filter spacing. Shared sidebar hooks mount the host and launcher and expose semantic card slots. Lifted cards copy allowlisted attributes and variables. The renderer uses existing sidebar context, Workstream color persistence, and theme tokens."
+      "scope": "Device-local sidebar appearance preferences with Selected/Original presets and a Jones Code Appearance settings page. Board-only controls adjust card and section outlines, tint, backgrounds, typography, sizing, and adaptive or fixed filter spacing. Shared sidebar hooks mount the host and launcher and expose semantic card slots. Lifted cards copy allowlisted attributes and variables. The renderer uses existing sidebar context, Workstream color persistence, and theme tokens. Color bars can collapse and expand Workstreams. Thread badges can override display and fill independently by environment ID."
     },
     {
       "id": "subagent-thread-links",

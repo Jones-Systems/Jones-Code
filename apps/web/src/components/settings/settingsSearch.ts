@@ -321,8 +321,14 @@ const SETTINGS_SEARCH_ITEMS = [
     title: msg("Thread board appearance"),
     to: "/settings/jones-code/appearance",
     searchTerms: [
-      "sidebar thread card border outline tint opacity brightness background workstream color font size weight density padding spacing counts filters fixed adaptive",
+      "sidebar thread card border outline tint opacity brightness background workstream color font size weight density padding spacing counts filters fixed adaptive collapse color bar",
     ],
+  },
+  {
+    id: "thread-board-environment-badges",
+    title: msg("Thread environment badges"),
+    to: "/settings/jones-code/appearance",
+    searchTerms: ["machine host per-environment icon name fill filled outline"],
   },
   {
     id: "focus-mode",

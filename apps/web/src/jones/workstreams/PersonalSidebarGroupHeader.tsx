@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, type ReactNode } from "react";
 import { BanIcon, PinIcon } from "lucide-react";
+import { useGT } from "gt-react";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { observeResize } from "../../lib/observeResize";
@@ -42,6 +43,32 @@ export function PersonalStatusFilterIcon({ filter }: { filter: ActivePersonalSta
     <BanIcon aria-hidden="true" className={`size-3 shrink-0 ${color}`} />
   ) : (
     <span aria-hidden="true" className={`size-2 shrink-0 rounded-full bg-current ${color}`} />
+  );
+}
+
+export function WorkstreamRailToggle({
+  name,
+  collapsed,
+  onToggle,
+}: {
+  name: string;
+  collapsed: boolean;
+  onToggle: () => void;
+}) {
+  const gt = useGT();
+  return (
+    <button
+      type="button"
+      data-workstream-rail-toggle
+      aria-label={
+        collapsed
+          ? gt`Expand ${{ name }} from the color bar`
+          : gt`Collapse ${{ name }} from the color bar`
+      }
+      aria-expanded={!collapsed}
+      onClick={onToggle}
+      className="absolute inset-y-0 -left-0.5 z-2 w-2 cursor-pointer rounded-l-lg hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+    />
   );
 }
 

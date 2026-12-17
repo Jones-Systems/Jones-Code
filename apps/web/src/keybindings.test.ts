@@ -252,8 +252,16 @@ describe("split/new/close terminal shortcuts", () => {
 });
 
 describe("thread navigation helpers", () => {
-  it("keeps default thread jumps off the web so the browser can switch tabs", () => {
+  it("resolves legacy numbered bindings only inside the project and SSH host pickers", () => {
     const input = event({ key: "1", metaKey: true });
+    for (const key of "123456789") {
+      assert.isNull(
+        resolveShortcutCommand(event({ key, metaKey: true }), DEFAULT_RESOLVED_KEYBINDINGS, {
+          platform: "MacIntel",
+          context: { isDesktop: true },
+        }),
+      );
+    }
     assert.isNull(
       resolveShortcutCommand(input, DEFAULT_RESOLVED_KEYBINDINGS, {
         platform: "MacIntel",
@@ -264,6 +272,7 @@ describe("thread navigation helpers", () => {
       resolveShortcutCommand(input, DEFAULT_RESOLVED_KEYBINDINGS, {
         platform: "MacIntel",
         context: { isDesktop: true },
+        allowNumberedPickerShortcuts: true,
       }),
       "thread.jump.1",
     );
@@ -329,12 +338,11 @@ describe("model picker navigation helpers", () => {
       }),
       "modelPicker.jump.3",
     );
-    assert.strictEqual(
+    assert.isNull(
       resolveShortcutCommand(input, DEFAULT_RESOLVED_KEYBINDINGS, {
         platform: "MacIntel",
         context: { isDesktop: true, modelPickerOpen: false },
       }),
-      "thread.jump.3",
     );
   });
 });

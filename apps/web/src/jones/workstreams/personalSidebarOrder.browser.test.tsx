@@ -383,6 +383,22 @@ it("lays out Unassigned before named Workstreams and traverses that order both w
   });
 });
 
+it("collapses and reopens just the named Workstream from its left color bar", async () => {
+  await withSidebar(async ({ rows }) => {
+    const initial = rows();
+    const collapse = page.getByRole("button", {
+      name: "Collapse alpha from the color bar",
+      exact: true,
+    });
+    await collapse.click();
+    await vi.waitFor(() => expect(rows()).toEqual(initial.filter((id) => !id.startsWith("a"))));
+    await page
+      .getByRole("button", { name: "Expand alpha from the color bar", exact: true })
+      .click();
+    await vi.waitFor(() => expect(rows()).toEqual(initial));
+  });
+});
+
 it("places drafts beneath the Workstreams header and visits them before Unassigned", async () => {
   await withSidebar(async ({ router, rows, visit, step }) => {
     const draftId = DraftId.make("workstreams-draft");

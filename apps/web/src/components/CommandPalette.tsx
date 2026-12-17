@@ -3202,6 +3202,7 @@ function OpenCommandPaletteDialog(props: {
     const command = resolveShortcutCommand(event, keybindings, {
       platform: navigator.platform,
       context: { modelPickerOpen: false, editableFocus: true },
+      allowNumberedPickerShortcuts: true,
     });
     if (command === "thread.pin") {
       const highlightedItem = findHighlightedCommandPaletteItem(
@@ -3230,13 +3231,11 @@ function OpenCommandPaletteDialog(props: {
             .flatMap((group) => group.items)
             .find((item) => item.shortcutCommand === command)
         : undefined;
-    if (isJump || matchingItem) {
+    if (matchingItem) {
       (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
       event.preventDefault();
       event.stopPropagation();
-      if (matchingItem) {
-        executeItem(matchingItem);
-      }
+      executeItem(matchingItem);
       return;
     }
     if (command === "thread.copyReference") {

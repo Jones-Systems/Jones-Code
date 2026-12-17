@@ -45,7 +45,6 @@ import type { MenuAction } from "@react-native-menu/menu";
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";
 import { makeRawThreadShell, makeThreadShellFixture } from "../../test-fixtures";
-import { threadJumpTarget } from "../keyboard/threadKeyboardShortcuts";
 import {
   buildThreadListV2Items,
   buildThreadListV2ListItems,
@@ -823,7 +822,8 @@ describe("buildThreadListV2ListItems", () => {
               : "settled-shelf",
       ),
     ).toEqual(["unsent", "queued-1", "queued-2", "active", "settled-shelf", "settled"]);
-    expect(threadJumpTarget(items, "thread.jump.1")).toMatchObject({
+    expect(items[0]).toMatchObject({
+      type: "v2-pending",
       pendingTask: { draftKey: "new-task:unsent" },
     });
     expect(
@@ -1292,12 +1292,6 @@ describe("mobile Workstream projection", () => {
     expect(
       result.filter((item) => item.type === "v2-thread").map((item) => key(item.item.thread)),
     ).toEqual([key(otherEnvironment), key(first), key(second)]);
-    const shortcut = threadJumpTarget(result, "thread.jump.3");
-    expect(shortcut?.type === "v2-thread" ? shortcut.item.thread : null).toBe(second);
-    const otherShortcut = threadJumpTarget(result, "thread.jump.1");
-    expect(otherShortcut?.type === "v2-thread" ? otherShortcut.item.thread : null).toBe(
-      otherEnvironment,
-    );
     expect(
       result.find((item) => item.type === "v2-thread" && item.item.thread === first),
     ).toMatchObject({ secondaryWorkstreamLabel: "Related" });
@@ -1335,7 +1329,6 @@ describe("mobile Workstream projection", () => {
     expect(result).toHaveLength(2);
     expect(result[0]).toMatchObject({ type: "v2-workstream", count: 3, expanded: false });
     expect(result[1]).toMatchObject({ type: "v2-thread", item: { thread: first } });
-    expect(threadJumpTarget(result, "thread.jump.1")).toBe(result[1]);
   });
 
   it("keeps conflicting membership unassigned and preserves native shelves", () => {
