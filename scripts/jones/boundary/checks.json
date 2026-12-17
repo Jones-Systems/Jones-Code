@@ -1770,10 +1770,11 @@
       "tests": [
         "apps/desktop/src/jones/jarvis/DesktopJarvisStatusService.test.ts",
         "apps/web/src/jones/runningAgents/model.test.ts",
-        "apps/web/src/jones/runningAgents/RunningAgentsPill.browser.test.tsx"
+        "apps/web/src/jones/runningAgents/RunningAgentsPill.browser.test.tsx",
+        "packages/contracts/src/jones/jarvisStatus.test.ts"
       ],
       "commands": [
-        "vp test run apps/desktop/src/jones/jarvis/DesktopJarvisStatusService.test.ts apps/web/src/jones/runningAgents/model.test.ts",
+        "vp test run apps/desktop/src/jones/jarvis/DesktopJarvisStatusService.test.ts apps/web/src/jones/runningAgents/model.test.ts packages/contracts/src/jones/jarvisStatus.test.ts",
         "vp run --filter @t3tools/web test src/jones/runningAgents/RunningAgentsPill.browser.test.tsx",
         "vp run --filter @t3tools/contracts --filter @t3tools/desktop --filter @t3tools/web typecheck",
         "node apps/desktop/scripts/verify-preload-bundle.mjs",

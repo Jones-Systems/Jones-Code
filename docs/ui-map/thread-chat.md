@@ -157,6 +157,17 @@ in the sidebar header to see machine counts and Jarvis status. Move into the
 card to dismiss a delivery alert, then verify a different capture can show a
 new alert. Right-click the pill or press Shift+F10 for desktop Jarvis controls.
 Exercise ready, muted, recording, off, and offline with a synthetic bridge.
+
+A Dispatcher-stage alert, such as an unknown dispatch outcome, shows
+**Open Dispatcher** beside **Dismiss** when Jarvis recorded the Dispatcher
+thread that received the original delivery. It opens that thread in the main
+window through the sidebar's thread navigation and leaves the alert in place;
+it never dismisses, retries or resends the delivery. A dispatched alert with no
+recorded thread, or one on an environment this app does not know, keeps the
+button disabled with an inline reason instead of opening the current
+Dispatcher. Local capture alerts such as a missing wake word offer **Dismiss**
+only. A saved but disconnected environment opens the thread view's own
+unavailable state.
 The Appearance previews share the pill and show its configured icons and styles.
 
 ### Sidebar build label

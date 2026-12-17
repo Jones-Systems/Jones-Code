@@ -8,6 +8,7 @@ import * as NodePath from "node:path";
 import {
   JARVIS_CAPTURE_STATES,
   JarvisDeliverySnapshotSchema,
+  JarvisDispatcherTargetSchema,
   type JarvisCaptureState,
   type JarvisControlOutcome,
   type JarvisControlRequest,
@@ -23,11 +24,17 @@ const OFF_TIMEOUT_MS = 7_000; // The supervisor waits up to five seconds for its
 const CAPTURE_STATE_SET: ReadonlySet<string> = new Set(JARVIS_CAPTURE_STATES);
 const CAPTURE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const isDeliverySnapshot = Schema.is(JarvisDeliverySnapshotSchema);
+const isDispatcherTarget = Schema.is(JarvisDispatcherTargetSchema);
+// After an older supervisor refuses the delivery-target opt-in, poll it with the plain status
+// request and ask again only after this interval, so an upgraded supervisor is picked up.
+const LEGACY_STATUS_RECHECK_MS = 60_000;
+const legacyStatusUntilBySocket = new Map<string, number>();
 
 interface SocketOptions {
   readonly socketPath: string;
   readonly timeoutMs?: number;
   readonly expectedUid?: number | null;
+  readonly now?: () => number;
 }
 
 type SocketCommand = "status" | "mute" | "unmute" | "cancel" | "off" | "on";
@@ -127,10 +134,18 @@ function parseStatus(record: Record<string, unknown> | null): JarvisStatusSnapsh
     return OFFLINE_JARVIS_STATUS;
   }
   const rawDelivery = asRecord(record.last_delivery);
+  const rawTarget = asRecord(rawDelivery?.dispatcher_target);
+  const dispatcherTarget = {
+    environmentId: rawTarget?.environment_id,
+    threadId: rawTarget?.thread_id,
+  };
+  // A missing or malformed target leaves the rest of the delivery intact; the renderer then
+  // reports the original Dispatcher as unavailable instead of guessing one.
   const delivery = {
     captureId: rawDelivery?.capture_id,
     code: rawDelivery?.code,
     retryAllowed: rawDelivery?.retry_allowed,
+    ...(isDispatcherTarget(dispatcherTarget) ? { dispatcherTarget } : {}),
   };
   return {
     availability: "connected",
@@ -165,6 +180,7 @@ async function requestSocket(
   command: SocketCommand,
   revision = 0,
   captureId: string | null = null,
+  includeDeliveryTarget = false,
 ): Promise<SocketResponse> {
   if (!NodePath.isAbsolute(options.socketPath) || options.socketPath.includes("\0")) {
     return NO_RESPONSE;
@@ -197,6 +213,7 @@ async function requestSocket(
       limit: 20,
       capture_id: captureId,
       diagnostic: false,
+      ...(includeDeliveryTarget ? { include_delivery_target: true } : {}),
     }) + "\n";
 
   return await new Promise<SocketResponse>((resolve) => {
@@ -245,8 +262,28 @@ async function requestSocket(
   });
 }
 
+async function requestStatus(options: SocketOptions): Promise<SocketResponse> {
+  const now = options.now ?? Date.now;
+  const legacyUntil = legacyStatusUntilBySocket.get(options.socketPath);
+  if (legacyUntil !== undefined && now() < legacyUntil) {
+    return requestSocket(options, "status");
+  }
+  const optedIn = await requestSocket(options, "status", 0, null, true);
+  if (optedIn.offline || optedIn.frame?.ok === true) {
+    legacyStatusUntilBySocket.delete(options.socketPath);
+    return optedIn;
+  }
+  // An older supervisor rejects the unknown field by closing without an answer, or a newer one
+  // may answer ok: false. Status is read-only, so asking again without the opt-in is safe.
+  const plain = await requestSocket(options, "status");
+  if (plain.frame?.ok === true) {
+    legacyStatusUntilBySocket.set(options.socketPath, now() + LEGACY_STATUS_RECHECK_MS);
+  }
+  return plain;
+}
+
 export async function readJarvisControlStatus(options: SocketOptions) {
-  const response = await requestSocket(options, "status");
+  const response = await requestStatus(options);
   const status = parseStatus(response.frame);
   const revision = asRecord(response.frame?.intent)?.revision;
   return {

@@ -1,5 +1,7 @@
 import * as Schema from "effect/Schema";
 
+import { EnvironmentId, ThreadId } from "../baseSchemas.ts";
+
 export const DESKTOP_JARVIS_STATUS_CHANNELS = {
   getStatus: "desktop:jarvis:get-status",
   statusChanged: "desktop:jarvis:status-changed",
@@ -53,10 +55,26 @@ const JARVIS_DELIVERY_CODES = [
 export const JarvisDeliveryCodeSchema = Schema.Literals(JARVIS_DELIVERY_CODES);
 export type JarvisDeliveryCode = typeof JarvisDeliveryCodeSchema.Type;
 
+export const JARVIS_DISPATCHER_TARGET_ID_MAX_CHARS = 256;
+// Bounded, trimmed and non-empty, with no control characters.
+const dispatcherTargetIdChecks = [
+  Schema.isTrimmed(),
+  Schema.isMaxLength(JARVIS_DISPATCHER_TARGET_ID_MAX_CHARS),
+  Schema.isPattern(/^[^\u0000-\u001f\u007f]+$/),
+] as const;
+
+/** The Dispatcher thread that received the original delivery, as Voice Control Plane recorded it. */
+export const JarvisDispatcherTargetSchema = Schema.Struct({
+  environmentId: EnvironmentId.check(...dispatcherTargetIdChecks),
+  threadId: ThreadId.check(...dispatcherTargetIdChecks),
+});
+export type JarvisDispatcherTarget = typeof JarvisDispatcherTargetSchema.Type;
+
 export const JarvisDeliverySnapshotSchema = Schema.Struct({
   captureId: Schema.String,
   code: JarvisDeliveryCodeSchema,
   retryAllowed: Schema.Boolean,
+  dispatcherTarget: Schema.optionalKey(JarvisDispatcherTargetSchema),
 });
 export type JarvisDeliverySnapshot = typeof JarvisDeliverySnapshotSchema.Type;
 export type JarvisDeliveryBadge = "amber" | "red" | null;
@@ -97,6 +115,30 @@ export function resolveJarvisDeliveryBadge(
   return delivery ? (deliveryDetails[delivery.code]?.[0] ?? null) : null;
 }
 
+/**
+ * How a held delivery relates to a Dispatcher thread:
+ * - `dispatched`: a Dispatcher thread was chosen for the send, so its absence is worth stating.
+ * - `routing`: the alert arose while routing toward a Dispatcher, which may not have been chosen.
+ * - `none`: local capture, transcription or queue work that never reached a Dispatcher.
+ */
+export type JarvisDispatcherStage = "dispatched" | "routing" | "none";
+
+const dispatcherStages: Partial<Record<JarvisDeliveryCode, JarvisDispatcherStage>> = {
+  dispatch_outcome_unknown: "dispatched",
+  dispatch_rejected: "dispatched",
+  dispatcher_needs_setup: "dispatched",
+  dispatcher_needs_reset: "dispatched",
+  dispatcher_needs_checkout: "dispatched",
+  no_dispatcher_reachable: "routing",
+  broker_failed: "routing",
+  broker_unknown: "routing",
+  review_blocked: "routing",
+};
+
+export function resolveJarvisDispatcherStage(code: JarvisDeliveryCode): JarvisDispatcherStage {
+  return dispatcherStages[code] ?? "none";
+}
+
 export function describeJarvisDeliveryReason(code: JarvisDeliveryCode): string {
   return deliveryDetails[code][1];
 }
@@ -119,7 +161,10 @@ export function sameJarvisStatus(
     a?.activeCaptureId === b?.activeCaptureId &&
     a?.lastDelivery?.captureId === b?.lastDelivery?.captureId &&
     a?.lastDelivery?.code === b?.lastDelivery?.code &&
-    a?.lastDelivery?.retryAllowed === b?.lastDelivery?.retryAllowed
+    a?.lastDelivery?.retryAllowed === b?.lastDelivery?.retryAllowed &&
+    a?.lastDelivery?.dispatcherTarget?.environmentId ===
+      b?.lastDelivery?.dispatcherTarget?.environmentId &&
+    a?.lastDelivery?.dispatcherTarget?.threadId === b?.lastDelivery?.dispatcherTarget?.threadId
   );
 }
 
