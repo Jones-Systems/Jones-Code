@@ -2,13 +2,19 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { parseSync } from "vite-plus";
 
+// Pull requests and canonical main pushes share one lane layout, so the evidence a main shard
+// publishes comes from the same execution a pull request shard audits. Any other event, ref or
+// repository stays on the ordinary serial shard.
 export function hostedServer(env) {
   return (
     env.RUNNER_ENVIRONMENT === "github-hosted" &&
     env.RUNNER_OS === "Linux" &&
     env.ImageOS === "ubuntu24" &&
     env.GITHUB_JOB === "test_server" &&
-    env.GITHUB_EVENT_NAME === "pull_request"
+    (env.GITHUB_EVENT_NAME === "pull_request" ||
+      (env.GITHUB_EVENT_NAME === "push" &&
+        env.GITHUB_REF === "refs/heads/main" &&
+        env.GITHUB_REPOSITORY === "Jones-Systems/Jones-Code"))
   );
 }
 

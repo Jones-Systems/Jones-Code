@@ -1243,6 +1243,17 @@
       ]
     },
     {
+      "id": "jones-main-tree-replay",
+      "tests": [
+        "scripts/jones/ci/main-tree-replay.node-test.cjs",
+        "scripts/jones/ci/server-hosted-main.node-test.mjs",
+        "scripts/jones/ci/test-receipt.node-test.cjs"
+      ],
+      "commands": [
+        "node --test --test-concurrency=1 scripts/jones/ci/main-tree-replay.node-test.cjs scripts/jones/ci/server-hosted-main.node-test.mjs scripts/jones/ci/test-receipt.node-test.cjs"
+      ]
+    },
+    {
       "id": "jones-update-qualification-gates",
       "tests": ["scripts/jones/ci/update-qualification-gates.node-test.mjs"],
       "commands": [

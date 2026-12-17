@@ -311,6 +311,31 @@ export function writeReceipts(directory, shards, overrides = {}) {
   });
 }
 
+/**
+ * Per-shard overrides that turn `writeReceipts` output into v2 receipts: the execution mode with
+ * its matching command, a fresh timestamp and one timing per reported file. `extra(index)` adds
+ * or replaces fields for a single shard.
+ */
+export function v2Receipts(shards, mode, extra = () => ({})) {
+  const count = shards.length;
+  return shards.map((files, index) => ({
+    schema: "jones.ci-test-receipt/v2",
+    command:
+      mode === "parallel"
+        ? `node scripts/jones/ci/server-hosted-run.mjs --shard ${index + 1}/${count}`
+        : `vp run --filter t3 test --shard ${index + 1}/${count} --reporter=default`,
+    executionMode: mode,
+    freshProducedAt: "2026-12-17T09:30:00.000Z",
+    fileTimings: Object.fromEntries(
+      files.map(([name], position) => [
+        "apps/server/" + name.replace(/^.*\/apps\/server\//, ""),
+        100 + position,
+      ]),
+    ),
+    ...extra(index),
+  }));
+}
+
 export const server = (directory) => NodePath.join(directory, "apps/server");
 export const runEnvironment = (directory, extra = {}) => ({
   GITHUB_REPOSITORY: canonicalRepository,

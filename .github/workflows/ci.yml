@@ -71,6 +71,7 @@ jobs:
       test_server: ${{ steps.detect.outputs.test_server }}
       server_cache_pilot: ${{ steps.detect.outputs.server_cache_pilot }}
       server_cache_eligible: ${{ steps.detect.outputs.server_cache_eligible }}
+      main_tree_replay: ${{ steps.detect.outputs.main_tree_replay }}
       test_desktop: ${{ steps.detect.outputs.test_desktop }}
       test_mobile: ${{ steps.detect.outputs.test_mobile }}
       test_client_runtime: ${{ steps.detect.outputs.test_client_runtime }}
@@ -126,10 +127,13 @@ jobs:
           git checkout --detach "$JONES_CHECKOUT_SHA"
           test "$(git rev-parse HEAD)" = "$JONES_CHECKOUT_SHA"
 
+      # A canonical main push may replay the exact tree a same-repository pull request already
+      # qualified. Set the repository variable JONES_MAIN_TREE_REPLAY to off for full qualification.
       - name: Select Linux jobs
         id: detect
         env:
           GH_TOKEN: ${{ github.token }}
+          JONES_MAIN_TREE_REPLAY: ${{ vars.JONES_MAIN_TREE_REPLAY }}
         run: node scripts/jones/ci/linux-changes.cjs
 
       - name: Select the Typecheck cache writer
@@ -1026,6 +1030,10 @@ jobs:
         shard: ${{ fromJSON(needs.linux_changes.outputs.server_shards || '[1]') }}
     env:
       JONES_RESULT_CACHE_SHARDS: ${{ strategy.job-total }}
+      # Canonical main runs the hosted lanes pull requests use. The repository variable
+      # JONES_SERVER_MAIN_PARALLEL=off restores the serial shard, and the legacy archive seed, which
+      # reads a serial capture, keeps it on main while that path is enabled.
+      JONES_SERVER_MAIN_SERIAL: ${{ vars.JONES_SERVER_MAIN_PARALLEL == 'off' || (vars.JONES_SERVER_RESULT_CACHE == 'on' && !(vars.JONES_TASK_CACHE_URL != '' && vars.JONES_SERVER_R2_CACHE != 'off')) }}
       TEST_COMMAND: vp run --filter t3 test --shard ${{ matrix.shard }}/${{ strategy.job-total }} --reporter=default --reporter=github-actions --reporter=../../scripts/jones/ci-test-progress-reporter.ts --reporter=json --outputFile.json="$RUNNER_TEMP/test-results.json"
     steps:
       - &server_checkout
@@ -1271,6 +1279,8 @@ jobs:
         env:
           JONES_TASK_CACHE_URL: ${{ vars.JONES_TASK_CACHE_URL }}
           JONES_SERVER_R2_CACHE: ${{ vars.JONES_SERVER_R2_CACHE }}
+          # Bumping the epoch invalidates every cached result, on both sides of the cache.
+          JONES_SERVER_R2_CACHE_EPOCH: ${{ vars.JONES_SERVER_R2_CACHE_EPOCH || '' }}
           T3_TASK_CACHE_READ_TOKEN: ${{ secrets.T3_TASK_CACHE_READ_TOKEN }}
           GH_TOKEN: ${{ github.token }}
         run: node scripts/jones/ci/server-result-manifest.mjs fetch
@@ -1296,6 +1306,8 @@ jobs:
           # which skip without it. Those cases reject scratch under /tmp.
           JONES_CHECKOUT_TEST_SCRATCH: ${{ runner.temp }}/jones-checkout-scratch
           JONES_SERVER_MANIFEST_READY: ${{ steps.server_manifest.outcome == 'success' }}
+          # Main's receipts fingerprint the epoch; the scrubbed Vitest environment never sees it.
+          JONES_SERVER_R2_CACHE_EPOCH: ${{ vars.JONES_SERVER_R2_CACHE_EPOCH || '' }}
         run: |
           # pipefail keeps the test command's exit status through the filter.
           set -o pipefail
@@ -1313,7 +1325,10 @@ jobs:
               env -u JONES_SERVER_SHARD_TIMINGS_PATH VITE_CACHE_PATH="$JONES_RESULT_CACHE_PATH" VP_REMOTE_CACHE=off \
                 node scripts/jones/ci/server-result-cache.mjs run-rollout
             elif [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_OS" == Linux && "${ImageOS:-}" == ubuntu24 &&
-                    "$GITHUB_EVENT_NAME" == pull_request && "$JONES_SERVER_FRESH_CONTROL" != true ]]; then
+                    "$JONES_SERVER_FRESH_CONTROL" != true &&
+                    ( "$GITHUB_EVENT_NAME" == pull_request ||
+                      ( "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main &&
+                        "$GITHUB_REPOSITORY" == Jones-Systems/Jones-Code && "$JONES_SERVER_MAIN_SERIAL" != true ) ) ]]; then
               echo "TEST_COMMAND=node scripts/jones/ci/server-hosted-run.mjs --shard ${{ matrix.shard }}/${{ strategy.job-total }}" >> "$GITHUB_ENV"
               local manifest=""
               if [[ "$JONES_SERVER_MANIFEST_READY" == true ]]; then
@@ -1448,6 +1463,7 @@ jobs:
         id: publish
         env:
           JONES_TASK_CACHE_URL: ${{ vars.JONES_TASK_CACHE_URL }}
+          JONES_SERVER_R2_CACHE_EPOCH: ${{ vars.JONES_SERVER_R2_CACHE_EPOCH || '' }}
           JONES_SERVER_RECEIPTS_DIR: ${{ runner.temp }}/server-receipts
         run: node scripts/jones/ci/server-result-manifest.mjs publish --expected-shards 8
 
@@ -2375,3 +2391,29 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs) }}
         run: node scripts/jones/ci/check-results.cjs
+
+      # Only a passing same-repository pull request run gets here. GitHub drops the tested merge
+      # commit after the merge, so this marker records the tree Check qualified. A main push
+      # replays it only when its own tree, parents, workflow and Check history all agree.
+      # Advisory: a failure here never fails Check, and main then runs full qualification.
+      - name: Record the qualified pull request tree
+        id: tested_tree
+        if: >-
+          ${{ github.event_name == 'pull_request' && github.repository == 'Jones-Systems/Jones-Code' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              github.event.pull_request.base.ref == github.event.repository.default_branch &&
+              vars.JONES_MAIN_TREE_REPLAY != 'off' }}
+        continue-on-error: true
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: node scripts/jones/ci/main-tree-replay.cjs marker
+
+      - name: Upload the qualified pull request tree
+        if: ${{ steps.tested_tree.outputs.marker_name != '' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ steps.tested_tree.outputs.marker_name }}
+          path: ${{ steps.tested_tree.outputs.marker_path }}
+          if-no-files-found: error
+          retention-days: 2

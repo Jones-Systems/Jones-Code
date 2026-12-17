@@ -130,8 +130,14 @@ Release, deployment, sudo, branch/worktree deletion, and bypasses are excluded.
 Ordinary PR merges require the required `Check` job to pass on the current
 head; other checks are advisory and never hold a merge. `Check` rejects failed
 classifiers and unexplained skips; a job may skip only when its successful
-classifier explicitly selects it out. Main pushes and unknown or complete-stack
-changes retain full Linux qualification. Keep the macOS enrollment path gates.
+classifier explicitly selects it out. Unknown or complete-stack changes retain
+full Linux qualification. Main pushes do too, with one owner-approved exception:
+a canonical `push` to `main` whose exact tree already passed a same-repository
+PR `Check` replays that run instead of repeating the Linux suites, backed by the
+nightly uncached serial oracle. Moved trees, `workflow_dispatch` and any doubt
+keep full qualification. See
+[main tree replay](docs/operations/contributor-guidance.md#replaying-a-qualified-tree-on-main).
+Keep the macOS enrollment path gates.
 Native E2E and artifact workflows are advisory and use their declared nightly,
 label, manual or packaging-path triggers. Every retained test must run on a
 suitable trigger. See

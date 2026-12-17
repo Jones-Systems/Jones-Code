@@ -27,8 +27,32 @@ const REQUIRED_JOBS = [
   ...Object.keys(NATIVE_GATES),
 ];
 
-function failures(results) {
+// A main push or manual run selects every one of these Linux suites unless it replays the exact
+// tree a pull request qualified. Test Web Install Rehearsal is selected only when the web shards
+// are not, and Typecheck has its own main cache writer route, so neither belongs here.
+const FULL_MAIN_GATES = new Set([
+  "build",
+  "test_web",
+  "test_server",
+  "test_desktop",
+  "test_mobile",
+  "test_client_runtime",
+  "rust",
+  "release_smoke",
+]);
+
+/**
+ * `event` is the workflow event when the caller knows it. Outside a pull request it removes the
+ * classifier's authority to skip a full-qualification suite unless it declared a main tree replay,
+ * which only a push may do.
+ */
+function failures(results, { event } = {}) {
   const failed = new Set(REQUIRED_JOBS.filter((name) => !results[name]));
+  const replay = results.linux_changes?.outputs?.main_tree_replay;
+  if (event && (!["true", "false"].includes(replay) || (replay === "true" && event !== "push"))) {
+    failed.add("linux_changes");
+  }
+  const replayed = event === "push" && replay === "true";
   for (const [classifier, gates] of [
     ["linux_changes", LINUX_GATES],
     ["native_changes", NATIVE_GATES],
@@ -49,8 +73,10 @@ function failures(results) {
         ? "native_changes"
         : null;
     const output = LINUX_GATES[name] ?? NATIVE_GATES[name];
+    const mustRun = event && event !== "pull_request" && FULL_MAIN_GATES.has(LINUX_GATES[name]);
     if (
       job.result === "skipped" &&
+      (!mustRun || replayed) &&
       classifier &&
       results[classifier]?.result === "success" &&
       results[classifier]?.outputs?.[output] === "false" &&
@@ -67,7 +93,7 @@ function failures(results) {
 function main() {
   const results = JSON.parse(process.env.RESULTS);
   for (const [name, job] of Object.entries(results)) console.log(`${name}: ${job.result}`);
-  const failed = failures(results);
+  const failed = failures(results, { event: process.env.GITHUB_EVENT_NAME });
   if (failed.length) {
     console.error(`Required jobs did not pass: ${failed.join(", ")}`);
     process.exitCode = 1;

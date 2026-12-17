@@ -126,6 +126,158 @@ test("Check requires the active Typecheck route and authorizes a skip from the c
   }
 });
 
+// The suites a main push or manual run must run in full, and the jobs that carry them.
+const FULL_MAIN_JOBS = [
+  "build",
+  "test_web",
+  "test_server",
+  "transfer-report",
+  "test_desktop",
+  "test_mobile",
+  "test_client_runtime",
+  "rust",
+  "release_smoke",
+];
+
+function onEvent(event, replay, change = () => {}) {
+  const results = green();
+  results.linux_changes.outputs.main_tree_replay = replay;
+  change(results);
+  return failures(results, { event });
+}
+
+function selectOut(results, job) {
+  results[job].result = "skipped";
+  results.linux_changes.outputs[LINUX_GATES[job]] = "false";
+}
+
+test("a main push or manual run cannot select out a full suite unless it declared an exact-tree replay", () => {
+  for (const event of ["push", "workflow_dispatch", "schedule", "merge_group"]) {
+    assert.deepEqual(onEvent(event, "false"), [], event);
+    for (const job of FULL_MAIN_JOBS)
+      assert.deepEqual(
+        onEvent(event, "false", (results) => selectOut(results, job)),
+        [job],
+        `${event} ${job}`,
+      );
+    // The same skip is still the classifier's to make for a job outside the full set.
+    assert.deepEqual(
+      onEvent(event, "false", (results) => selectOut(results, "test_web_install_rehearsal")),
+      [],
+      event,
+    );
+  }
+  // A pull request keeps its narrowed selection.
+  assert.deepEqual(
+    onEvent("pull_request", "false", (r) => FULL_MAIN_JOBS.forEach((job) => selectOut(r, job))),
+    [],
+  );
+  // Without an event the legacy rules apply unchanged, with no replay output at all.
+  const legacy = green();
+  FULL_MAIN_JOBS.forEach((job) => selectOut(legacy, job));
+  assert.deepEqual(failures(legacy), []);
+  assert.deepEqual(failures(legacy, {}), []);
+});
+
+test("an exact-tree replay on a push selects out every full suite and nothing else", () => {
+  const replayAll = (results) => FULL_MAIN_JOBS.forEach((job) => selectOut(results, job));
+  assert.deepEqual(onEvent("push", "true", replayAll), []);
+  assert.deepEqual(onEvent("push", "true"), [], "a replay whose jobs all ran is still green");
+  // The replayed jobs may skip only on an explicit false from a successful classifier.
+  assert.deepEqual(
+    onEvent("push", "true", (results) => {
+      replayAll(results);
+      results.linux_changes.outputs.test_server = "true";
+    }).sort(),
+    ["test_server", "transfer-report"],
+  );
+  assert.ok(
+    onEvent("push", "true", (results) => {
+      replayAll(results);
+      results.linux_changes.result = "failure";
+    }).includes("linux_changes"),
+  );
+  // A replay never excuses an unselected skip, a failure, Typecheck, Lint, Test or native jobs.
+  for (const job of ["lint", "test", "typecheck_writer", "mobile_native_static_analysis"])
+    for (const result of ["failure", "cancelled", "skipped"])
+      assert.ok(
+        onEvent("push", "true", (results) => {
+          replayAll(results);
+          results[job].result = result;
+        }).includes(job),
+        `${job}: ${result}`,
+      );
+  for (const job of FULL_MAIN_JOBS)
+    for (const result of ["failure", "cancelled"])
+      assert.deepEqual(
+        onEvent("push", "true", (results) => {
+          replayAll(results);
+          results[job].result = result;
+        }),
+        [job],
+        `${job}: ${result}`,
+      );
+  // Selecting a suite out through Linux selection leaves the Linux enrollment follow-up as
+  // the classifiers already govern it: it may skip only when the native classifier agrees.
+  assert.deepEqual(
+    onEvent("push", "true", (results) => {
+      replayAll(results);
+      results.native_enrollment_qualification.result = "skipped";
+    }),
+    ["native_enrollment_qualification"],
+  );
+  assert.deepEqual(
+    onEvent("push", "true", (results) => {
+      replayAll(results);
+      results.native_enrollment_qualification.result = "skipped";
+      results.native_changes.outputs.enrollment = "false";
+    }),
+    [],
+  );
+});
+
+test("only a push can claim a replay, and every event must say whether it did", () => {
+  const replayAll = (results) => FULL_MAIN_JOBS.forEach((job) => selectOut(results, job));
+  for (const event of ["workflow_dispatch", "pull_request", "schedule", "merge_group"]) {
+    assert.deepEqual(onEvent(event, "true"), ["linux_changes"], event);
+    assert.ok(onEvent(event, "true", replayAll).includes("linux_changes"), event);
+  }
+  // A manual run that claims a replay also loses the skips it claimed.
+  assert.ok(onEvent("workflow_dispatch", "true", replayAll).includes("test_server"));
+  for (const claim of [undefined, "", "TRUE", "True", "yes", "1", true, false, null, "off"])
+    for (const event of ["push", "workflow_dispatch", "pull_request"])
+      assert.ok(onEvent(event, claim).includes("linux_changes"), `${event}: ${String(claim)}`);
+  // A classifier that never reported the claim, or never ran, cannot be trusted either.
+  const missing = green();
+  assert.ok(failures(missing, { event: "push" }).includes("linux_changes"));
+  delete missing.linux_changes;
+  assert.ok(failures(missing, { event: "push" }).includes("linux_changes"));
+  // Callers that name no event keep the earlier contract.
+  assert.deepEqual(failures(green()), []);
+});
+
+test("the Check command applies the workflow event to a replay claim", () => {
+  const run = (event, replay, change = () => {}) => {
+    const results = green();
+    results.linux_changes.outputs.main_tree_replay = replay;
+    change(results);
+    return spawnSync(process.execPath, [join(__dirname, "check-results.cjs")], {
+      env: { PATH: process.env.PATH, GITHUB_EVENT_NAME: event, RESULTS: JSON.stringify(results) },
+      encoding: "utf8",
+    });
+  };
+  const replayAll = (results) => FULL_MAIN_JOBS.forEach((job) => selectOut(results, job));
+  assert.equal(run("push", "true", replayAll).status, 0);
+  assert.equal(run("push", "false").status, 0);
+  const skipped = run("push", "false", replayAll);
+  assert.equal(skipped.status, 1);
+  assert.match(skipped.stderr, /Required jobs did not pass: .*test_server/);
+  const dispatched = run("workflow_dispatch", "true", replayAll);
+  assert.equal(dispatched.status, 1);
+  assert.match(dispatched.stderr, /Required jobs did not pass: .*linux_changes/);
+  assert.equal(run("pull_request", "false", replayAll).status, 0);
+});
+
 function workflowJobs() {
   const workflow = readFileSync(
     new URL("../../../.github/workflows/ci.yml", `file://${__filename}`),
@@ -230,6 +382,70 @@ test("workflow enrolls every required job in Check and keeps timing and cache jo
     assert.ok(jobs.native_enrollment_qualification.includes(node));
     assert.ok(jobs.native_enrollment_qualification_macos.includes(node));
   }
+});
+
+function step(job, name) {
+  const found = job.match(
+    new RegExp(
+      `^      - name: ${name}\\n([\\s\\S]*?)(?=^      - name: |^      # |(?![\\s\\S]))`,
+      "m",
+    ),
+  );
+  assert.ok(found, name);
+  return found[1];
+}
+
+test("the workflow classifies main replay in Linux Changes and records the qualified tree in Check", () => {
+  const jobs = workflowJobs();
+  assert.match(
+    jobs.linux_changes,
+    /^      main_tree_replay: \$\{\{ steps\.detect\.outputs\.main_tree_replay \}\}$/m,
+  );
+  const select = step(jobs.linux_changes, "Select Linux jobs");
+  assert.match(select, /id: detect/);
+  assert.match(select, /^ +JONES_MAIN_TREE_REPLAY: \$\{\{ vars\.JONES_MAIN_TREE_REPLAY \}\}$/m);
+  assert.match(select, /run: node scripts\/jones\/ci\/linux-changes\.cjs$/m);
+  // Replay reads Actions metadata with the job's own read token and has no write authority.
+  assert.match(jobs.linux_changes, /^      actions: read$/m);
+  assert.match(jobs.linux_changes, /^      contents: read$/m);
+  assert.doesNotMatch(jobs.linux_changes, /id-token|: write/);
+  // Only the classifier and the Check marker read the kill switch; no suite runs under it.
+  for (const [name, body] of Object.entries(jobs))
+    if (name !== "linux_changes" && name !== "check")
+      assert.doesNotMatch(body, /JONES_MAIN_TREE_REPLAY/, name);
+
+  const names = [...jobs.check.matchAll(/^      - name: (.+)$/gm)].map((match) => match[1]);
+  const required = names.indexOf("Require selected jobs to pass");
+  assert.deepEqual(names.slice(required), [
+    "Require selected jobs to pass",
+    "Record the qualified pull request tree",
+    "Upload the qualified pull request tree",
+  ]);
+  // The marker steps follow a passing check-results step, and no later step can fail Check.
+  const record = step(jobs.check, "Record the qualified pull request tree");
+  assert.match(record, /id: tested_tree/);
+  assert.match(record, /^ +continue-on-error: true$/m);
+  assert.match(record, /^ +RESULTS: \$\{\{ toJSON\(needs\) \}\}$/m);
+  assert.match(record, /run: node scripts\/jones\/ci\/main-tree-replay\.cjs marker$/m);
+  for (const condition of [
+    "github.event_name == 'pull_request'",
+    "github.repository == 'Jones-Systems/Jones-Code'",
+    "github.event.pull_request.head.repo.full_name == github.repository",
+    "github.event.pull_request.base.ref == github.event.repository.default_branch",
+    "vars.JONES_MAIN_TREE_REPLAY != 'off'",
+  ])
+    assert.ok(record.includes(condition), condition);
+  const upload = step(jobs.check, "Upload the qualified pull request tree");
+  assert.match(upload, /^ +if: \$\{\{ steps\.tested_tree\.outputs\.marker_name != '' \}\}$/m);
+  assert.match(upload, /^ +continue-on-error: true$/m);
+  assert.match(upload, /uses: actions\/upload-artifact@[0-9a-f]{40} # v\d+$/m);
+  assert.match(upload, /^ +name: \$\{\{ steps\.tested_tree\.outputs\.marker_name \}\}$/m);
+  assert.match(upload, /^ +path: \$\{\{ steps\.tested_tree\.outputs\.marker_path \}\}$/m);
+  assert.match(upload, /^ +if-no-files-found: error$/m);
+  assert.match(upload, /^ +retention-days: 2$/m);
+  // A fork pull request, which has no secrets and no write token, can never reach the marker, and
+  // Check itself holds no secret or elevated permission.
+  assert.doesNotMatch(jobs.check, /secrets\.|id-token|: write/);
 });
 
 test("Typecheck grants OIDC only to the canonical writer and shares one checkout bootstrap", () => {
