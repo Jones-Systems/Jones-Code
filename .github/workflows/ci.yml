@@ -163,7 +163,7 @@ jobs:
         if: steps.detect.outputs.test_server != 'false'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 26.13.1
+          node-version: 26.15.1
           package-manager-cache: false
 
       - name: Select server shard weights
@@ -1650,7 +1650,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 26.13.1
+          node-version: 26.15.1
           package-manager-cache: false
 
       # The combine step decides whether every shard arrived, so a failed
@@ -1944,7 +1944,7 @@ jobs:
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
-          node-version: 26.13.1
+          node-version: 26.15.1
           cache: false
           run-install: |
             args:
@@ -1966,8 +1966,8 @@ jobs:
         include:
           - node: "24.22.1"
             sqlite: "3.53.4"
-          - node: "26.8.2"
-            sqlite: "3.53.4"
+          - node: "26.15.1"
+            sqlite: "3.54.1"
     needs: [native_changes, linux_changes]
     # Server changes can reach enrollment through imports outside its source
     # paths. Full Linux qualification also selects the server.
@@ -2024,7 +2024,7 @@ jobs:
       - name: Install dependencies on the supported development runtime
         uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
-          node-version: 26.13.1
+          node-version: 26.15.1
           cache: ${{ runner.os != 'macOS' }}
           run-install: true
 
@@ -2078,8 +2078,8 @@ jobs:
         include:
           - node: "24.22.1"
             sqlite: "3.53.4"
-          - node: "26.8.2"
-            sqlite: "3.53.4"
+          - node: "26.15.1"
+            sqlite: "3.54.1"
     needs: native_changes
     # Skip only on an explicit "no", as for the mobile lint.
     if: ${{ !cancelled() && needs.native_changes.outputs.enrollment != 'false' }}
@@ -2105,7 +2105,7 @@ jobs:
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
-          node-version: 26.13.1
+          node-version: 26.15.1
           cache: false
           run-install: true
 
@@ -2270,7 +2270,7 @@ jobs:
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
-          node-version: 26.13.1
+          node-version: 26.15.1
           cache: true
           run-install: |
             args:

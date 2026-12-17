@@ -378,7 +378,7 @@ test("workflow enrolls every required job in Check and keeps timing and cache jo
   );
   assert.doesNotMatch(rehearsal, /matrix:|--shard/);
   assert.match(rehearsal, /\*web_verify_chromium/);
-  for (const node of ["24.22.1", "26.8.2"]) {
+  for (const node of ["24.22.1", "26.15.1"]) {
     assert.ok(jobs.native_enrollment_qualification.includes(node));
     assert.ok(jobs.native_enrollment_qualification_macos.includes(node));
   }

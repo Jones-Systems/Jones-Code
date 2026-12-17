@@ -236,7 +236,9 @@ Run the focused package tests serially:
 node --test --test-concurrency=1 apps/server-swap-cli/*.test.cjs
 ```
 
-Build on the target OS/architecture using Node 26 or newer:
+Build on the target OS/architecture using Node 26.15.1 or newer. The single
+executable embeds the building runtime, so the build rejects Node 26 releases
+before 26.15.1, which CVE-2026-143945 affects, and any version it cannot parse:
 
 ```sh
 node apps/server-swap-cli/build.cjs /absolute/new-artifacts/server-swap
@@ -253,7 +255,8 @@ overwritten. Build natively for Linux x86_64 and macOS arm64.
 Linux arm64 source remains available. A Node SEA regression introduced in
 26.9.0 affects kernels with 16 KiB or 64 KiB pages, depending on the Node version
 ([Node issue 67048](https://github.com/nodejs/node/issues/67048)). Node 26.8.2
-predates the reported regression; this package has not qualified Linux arm64.
+predates the reported regression but is below the 26.15.1 build floor; this
+package has not qualified Linux arm64.
 It does not apply the application server's separate arm64 workaround. Packaging
 and synthetic manager tests are distinct from live fleet qualification and
 exact-version data compatibility evidence.
