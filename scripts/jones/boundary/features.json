@@ -3139,6 +3139,17 @@
       "scope": "Generated worktrees for one project share a folder named after the project and a digest of its resolved root, so projects whose folders share a name stay apart. The Git driver, native bootstrap and conversation-layout recovery use the same name, and native bootstrap also adds a branch digest so branches differing only by slash and dash stay apart. Worktrees created under the earlier bare-name folders keep their recorded paths and stay managed. Jones tests cover folder naming and live temporary Git repositories."
     },
     {
+      "id": "cli-output-decoders",
+      "tests": [
+        "apps/server/src/textGeneration/ClaudeTextGeneration.test.ts",
+        "apps/server/src/jones/git/worktreePorcelain.test.ts",
+        "apps/server/src/project/worktreeContainer.test.ts",
+        "apps/server/src/vcs/GitVcsDriverCore.test.ts",
+        "apps/server/src/vcs/GitVcsDriver.test.ts"
+      ],
+      "scope": "Claude text generation validates terminal result frames for its image stream. The shared Git driver and project worktree container use a Jones-owned decoder for NUL-delimited and C-quoted line records. Tests cover the CLI adapter behavior, quoted paths and incomplete records."
+    },
+    {
       "id": "full-clone-guard",
       "tests": ["apps/server/src/jones/git/fullClone.test.ts"],
       "scope": "Project clones stay full. The source-control clone and project-root recovery clone refuse partial-clone filters, partial-clone settings passed as Git configuration and shallow-clone options before Git runs, including abbreviated long options. A read-only check reports whether an existing repository is shallow or a partial clone. Jones tests cover the refused forms, the production argument vectors and temporary Git repositories."

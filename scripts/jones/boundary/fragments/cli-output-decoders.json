@@ -1,0 +1,20 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "cli-output-decoders",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/git/worktreePorcelain.ts",
+    "apps/server/src/jones/git/worktreePorcelain.test.ts"
+  ],
+  "hookPaths": ["apps/server/src/project/worktreeContainer.ts"],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/project/worktreeContainer.ts",
+      "to": "apps/server/src/jones/git/worktreePorcelain.ts"
+    },
+    {
+      "from": "apps/server/src/vcs/GitVcsDriverCore.ts",
+      "to": "apps/server/src/jones/git/worktreePorcelain.ts"
+    }
+  ]
+}

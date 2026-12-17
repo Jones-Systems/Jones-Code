@@ -4794,6 +4794,21 @@
       ]
     },
     {
+      "id": "jones-cli-output-decoders",
+      "tests": [
+        "apps/server/src/textGeneration/ClaudeTextGeneration.test.ts",
+        "apps/server/src/jones/git/worktreePorcelain.test.ts",
+        "apps/server/src/project/worktreeContainer.test.ts",
+        "apps/server/src/vcs/GitVcsDriverCore.test.ts",
+        "apps/server/src/vcs/GitVcsDriver.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/server/src/textGeneration/ClaudeTextGeneration.test.ts apps/server/src/jones/git/worktreePorcelain.test.ts apps/server/src/project/worktreeContainer.test.ts apps/server/src/vcs/GitVcsDriverCore.test.ts apps/server/src/vcs/GitVcsDriver.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-full-clone-guard",
       "tests": [
         "apps/server/src/jones/git/fullClone.test.ts",

@@ -109,10 +109,30 @@ const ClaudeErrorResult = Schema.Struct({
 });
 const isClaudeErrorResult = Schema.is(ClaudeErrorResult);
 const decodeJsonOption = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+const isClaudeResultFrame = Schema.is(Schema.Struct({ type: Schema.Literal("result") }));
+const decodeClaudeTerminalFrame = Schema.decodeUnknownOption(
+  Schema.Struct({
+    type: Schema.Literal("result"),
+    subtype: Schema.String,
+    is_error: Schema.Boolean,
+    structured_output: Schema.optionalKey(Schema.Unknown),
+    result: Schema.optionalKey(Schema.Unknown),
+    errors: Schema.optionalKey(Schema.Unknown),
+  }),
+);
+
+function decodeClaudeStreamResult(stdout: string) {
+  for (const line of stdout.split("\n").reverse()) {
+    const frame = Option.getOrUndefined(decodeJsonOption(line));
+    if (!isClaudeResultFrame(frame)) continue;
+    const result = Option.getOrUndefined(decodeClaudeTerminalFrame(frame));
+    return result?.is_error || result?.subtype === "success" ? result : undefined;
+  }
+  return undefined;
+}
 
 // Claude reports JSON errors on stdout; stderr may contain only wrapper notices.
-function claudeErrorResult(stdout: string, surfaceErrorList: boolean): string | undefined {
-  const output = Option.getOrUndefined(decodeJsonOption(stdout));
+function claudeErrorResult(output: unknown, surfaceErrorList: boolean): string | undefined {
   const messages: ReadonlyArray<unknown> = Array.isArray(output) ? output : [output];
   const errors = messages.filter(isClaudeErrorResult);
   const details = errors.map((message) => {
@@ -423,12 +443,16 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
         { concurrency: "unbounded" },
       );
 
-      // stream-json prints one message per line and ends with the result message.
-      return {
-        stdout: streamJson ? (stdout.trim().split("\n").at(-1) ?? "") : stdout,
-        stderr,
-        exitCode,
-      };
+      const output = streamJson
+        ? { mode: "stream-json" as const, terminal: decodeClaudeStreamResult(stdout) }
+        : { mode: "json" as const, stdout };
+      const reportedError = claudeErrorResult(
+        output.mode === "stream-json"
+          ? output.terminal
+          : Option.getOrUndefined(decodeJsonOption(output.stdout)),
+        !isEvaluation,
+      );
+      return { output, stderr, exitCode, reportedError };
     });
 
     const runClaudeAttempt = (withImages: boolean) =>
@@ -440,7 +464,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
         ),
       );
 
-    const rawStdout = yield* runClaudeAttempt(true).pipe(
+    const output = yield* runClaudeAttempt(true).pipe(
       // Text-only models (custom models behind Anthropic-compatible endpoints) reject image blocks.
       Effect.filterOrElse(
         (result) => result.exitCode === 0 || imageStdin === undefined,
@@ -448,7 +472,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
           runClaudeAttempt(false).pipe(
             Effect.tap((result) =>
               Effect.sync(() => {
-                const imageFailure = `${imageResult.stdout}\n${imageResult.stderr}`;
+                const imageFailure = `${imageResult.reportedError ?? ""}\n${imageResult.stderr}`;
                 if (result.exitCode === 0 && IMAGES_UNSUPPORTED.test(imageFailure)) {
                   textOnlyModels.add(apiModelId);
                 }
@@ -456,15 +480,15 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
             ),
           ),
       ),
-      Effect.flatMap(({ stdout, stderr, exitCode }) => {
+      Effect.flatMap(({ output, stderr, exitCode, reportedError }) => {
         const detail = claudeCommandFailure({
-          stdout,
+          stdout: output.mode === "json" ? output.stdout : "",
           stderr,
           exitCode,
-          reportedError: claudeErrorResult(stdout, !isEvaluation),
+          reportedError,
         });
         return detail === undefined
-          ? Effect.succeed(stdout)
+          ? Effect.succeed(output)
           : Effect.fail(new TextGenerationError({ operation, detail }));
       }),
       Effect.scoped,
@@ -482,21 +506,23 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       ),
     );
 
-    const output = yield* decodeClaudeOutput(rawStdout).pipe(
-      Effect.catchTags({
-        SchemaError: (cause) =>
-          Effect.fail(
-            new TextGenerationError({
-              operation,
-              detail: "Claude CLI returned unexpected output format.",
-              cause,
-            }),
-          ),
-      }),
-    );
-    const envelope = isClaudeOutputEnvelope(output)
-      ? output
-      : output.findLast((message) => message.type === "result");
+    const unexpectedOutput = "Claude CLI returned unexpected output format.";
+    let envelope;
+    if (output.mode === "stream-json") {
+      if (output.terminal === undefined) {
+        return yield* new TextGenerationError({ operation, detail: unexpectedOutput });
+      }
+      envelope = output.terminal;
+    } else {
+      const json = yield* decodeClaudeOutput(output.stdout).pipe(
+        Effect.mapError(
+          (cause) => new TextGenerationError({ operation, detail: unexpectedOutput, cause }),
+        ),
+      );
+      envelope = isClaudeOutputEnvelope(json)
+        ? json
+        : json.findLast((message) => message.type === "result");
+    }
 
     const decodeOutput = Schema.decodeEffect(outputSchemaJson);
     return yield* decodeOutput(envelope?.structured_output).pipe(

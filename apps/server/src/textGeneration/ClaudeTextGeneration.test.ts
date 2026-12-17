@@ -74,6 +74,7 @@ function makeFakeClaudeBinary(dir: string, lifecyclePort?: number) {
 function withFakeClaudeEnv<A, E, R>(
   input: {
     output: string;
+    streamOutput?: string;
     rejectsNoSessionPersistence?: boolean;
     lifecyclePort?: number;
     exitCode?: number;
@@ -104,6 +105,7 @@ function withFakeClaudeEnv<A, E, R>(
     const hostEnv = yield* HostProcess.Environment;
     const fakeClaudeEnv: Record<string, string | undefined> = {
       T3_FAKE_CLAUDE_OUTPUT: input.output,
+      T3_FAKE_CLAUDE_STREAM_OUTPUT: input.streamOutput,
       T3_FAKE_CLAUDE_REJECTS_NO_SESSION_PERSISTENCE: input.rejectsNoSessionPersistence
         ? "1"
         : undefined,
@@ -443,6 +445,90 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
             },
           });
           expect(generated.transcription).toBe("Did anything cause this reboot?");
+        }),
+    ),
+  );
+
+  const terminalResult = {
+    type: "result",
+    subtype: "success",
+    is_error: false,
+    structured_output: { branch: "fix/login-button" },
+  };
+  it.effect.each([
+    {
+      label: "uses the terminal result despite unknown events and trailing output",
+      frames: [
+        JSON.stringify({ type: "future_event", payload: { arbitrary: true } }),
+        JSON.stringify(terminalResult),
+        JSON.stringify({ type: "system", subtype: "late_notice" }),
+        "wrapper notice",
+      ],
+      expected: { branch: "fix/login-button" },
+    },
+    {
+      label: "requires a terminal result",
+      frames: [JSON.stringify({ ...terminalResult, type: "assistant" })],
+      expected: "Claude CLI returned unexpected output format.",
+    },
+    {
+      label: "rejects a malformed terminal frame",
+      frames: [JSON.stringify({ ...terminalResult, is_error: "false" })],
+      expected: "Claude CLI returned unexpected output format.",
+    },
+    {
+      label: "rejects a terminal frame with invalid JSON",
+      frames: ['{"type":"result","subtype":'],
+      expected: "Claude CLI returned unexpected output format.",
+    },
+    {
+      label: "validates the terminal structured output against the caller schema",
+      frames: [JSON.stringify({ ...terminalResult, structured_output: { branch: 123 } })],
+      expected: "Claude returned invalid structured output.",
+    },
+    {
+      label: "reports an exit-zero terminal error ahead of stderr and trailing output",
+      frames: [
+        JSON.stringify({
+          ...terminalResult,
+          subtype: "error_during_execution",
+          is_error: true,
+          errors: ["[ede_diagnostic] internal data", "request failed"],
+        }),
+        "wrapper notice",
+      ],
+      expected: "Claude CLI command failed: request failed",
+    },
+  ])("stream-json $label", ({ frames, expected }) =>
+    withFakeClaudeEnv(
+      {
+        output: "",
+        streamOutput: frames.join("\n") + "\n",
+        stdinMustContain: '"type":"image"',
+        stderr: "stderr notice",
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+          const id = "claude-stream-json-attachment";
+          yield* fs.makeDirectory(attachmentsDir, { recursive: true });
+          yield* fs.writeFile(path.join(attachmentsDir, `${id}.png`), Buffer.from("hello"));
+          const result = textGeneration.generateBranchName({
+            cwd: process.cwd(),
+            message: "fix this",
+            attachments: [
+              { type: "image", id, name: "screen.png", mimeType: "image/png", sizeBytes: 5 },
+            ],
+            modelSelection: reviewGuideInput.modelSelection,
+          });
+          if (typeof expected === "string") {
+            const error = yield* Effect.flip(result);
+            expect(error.detail).toBe(expected);
+          } else {
+            expect(yield* result).toMatchObject(expected);
+          }
         }),
     ),
   );
