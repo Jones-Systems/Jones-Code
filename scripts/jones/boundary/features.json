@@ -4,6 +4,22 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "attachment-upload-recovery",
+      "tests": [
+        "packages/client-runtime/src/rpc/http.test.ts",
+        "packages/client-runtime/src/jones/connection/betterRouteRecovery.test.ts",
+        "apps/web/src/observability/browserTraceExporter.test.ts",
+        "apps/web/src/lib/attachmentUploadQueue.test.ts",
+        "apps/web/src/jones/pendingSends/send.test.ts",
+        "packages/client-runtime/src/connection/supervisor.test.ts",
+        "apps/desktop/src/window/DesktopWindow.test.ts",
+        "apps/desktop/src/jones/networkDiagnostics.test.ts",
+        "apps/desktop/src/window/RemoteRequestHeaders.test.ts",
+        "apps/web/src/components/ChatView.logic.test.ts"
+      ],
+      "scope": "Release unread client responses, recover held uploads on HTTP route changes, allow checked Relay fallback, surface upload failures and trace sanitized main-window network errors."
+    },
+    {
       "id": "claude-typed-launch-options",
       "tests": [
         "apps/server/src/jones/provider/claudeLaunchOptions.test.ts",

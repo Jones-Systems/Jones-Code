@@ -11100,6 +11100,7 @@
   ],
   "9148aa99d92e4736": "Failed to revert thread state.",
   "c1432981b7df3abf": ["Provider for ", ["model"], " is unavailable."],
+  "20994f4f38cc6e05": ["Attachment '", ["name"], "' failed to upload: ", ["reason"]],
   "bce2fc5cb332bb18": ["Attachment '", ["name"], "' failed to upload."],
   "bb01141792e41958": "Could not load the cited response",
   "cc6576da11011395": "Load earlier turns, then click the citation to try again. Your saved quote is unchanged.",

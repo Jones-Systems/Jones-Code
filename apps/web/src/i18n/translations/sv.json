@@ -11210,6 +11210,7 @@
   ],
   "9148aa99d92e4736": "Det gick inte att återställa trådens tillstånd.",
   "c1432981b7df3abf": ["Leverantören för ", ["model"], " är inte tillgänglig."],
+  "20994f4f38cc6e05": ["Bilagan '", ["name"], "' kunde inte laddas upp: ", ["reason"]],
   "bce2fc5cb332bb18": ["Bilagan '", ["name"], "' kunde inte laddas upp."],
   "bb01141792e41958": "Kunde inte läsa in det citerade svaret",
   "cc6576da11011395": "Läs in tidigare omgångar och klicka sedan på citatet för att försöka igen. Ditt sparade citat är oförändrat.",

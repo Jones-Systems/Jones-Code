@@ -11293,6 +11293,7 @@
   ],
   "9148aa99d92e4736": "Falha ao reverter o estado da thread.",
   "c1432981b7df3abf": ["O provedor de ", ["model"], " não está disponível."],
+  "20994f4f38cc6e05": ["Falha ao enviar o anexo '", ["name"], "': ", ["reason"]],
   "bce2fc5cb332bb18": ["Falha ao enviar o anexo '", ["name"], "'."],
   "bb01141792e41958": "Não foi possível carregar a resposta citada",
   "cc6576da11011395": "Carregue os turnos anteriores e clique na citação para tentar novamente. Sua citação salva não mudou.",

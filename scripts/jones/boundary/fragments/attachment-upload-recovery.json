@@ -1,0 +1,21 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "attachment-upload-recovery",
+  "jonesOwnedPaths": [
+    "apps/desktop/src/jones/networkDiagnostics.ts",
+    "apps/desktop/src/jones/networkDiagnostics.test.ts",
+    "apps/web/src/jones/attachmentUploadRecovery.ts"
+  ],
+  "hookPaths": ["apps/web/src/lib/attachmentUploadQueue.ts"],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/desktop/src/window/DesktopWindow.ts",
+      "to": "apps/desktop/src/jones/networkDiagnostics.ts"
+    },
+    {
+      "from": "apps/web/src/lib/attachmentUploadQueue.ts",
+      "to": "apps/web/src/jones/attachmentUploadRecovery.ts"
+    }
+  ]
+}

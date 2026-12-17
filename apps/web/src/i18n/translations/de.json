@@ -11380,6 +11380,7 @@
   ],
   "9148aa99d92e4736": "Thread-Zustand konnte nicht zurückgesetzt werden.",
   "c1432981b7df3abf": ["Der Anbieter für ", ["model"], " ist nicht verfügbar."],
+  "20994f4f38cc6e05": ["Anhang '", ["name"], "' konnte nicht hochgeladen werden: ", ["reason"]],
   "bce2fc5cb332bb18": ["Anhang '", ["name"], "' konnte nicht hochgeladen werden."],
   "bb01141792e41958": "Die zitierte Antwort konnte nicht geladen werden",
   "cc6576da11011395": "Lade frühere Runden und klicke dann erneut auf das Zitat. Dein gespeichertes Zitat bleibt unverändert.",
