@@ -9,6 +9,7 @@ import { getDocumentActivity, subscribeDocumentActivity } from "../../lib/docume
 import { refreshArchivedDeviceEvidence, refreshDeviceEvidence } from "./actions";
 import { targetForDesktop } from "./entrypoints";
 import { installStatusStore, selectedHistoryPlan, type InstallStatusStore } from "./panelUi";
+import type { InstallObservationOptions } from "./production";
 import {
   installPlanServices,
   nativePlanIssue,
@@ -96,7 +97,8 @@ export function startInstallStatusPoller(
     const before = services.devices().find((d) => d.environmentId === environmentId);
     if (before !== undefined && before.observation.freshness !== "fresh")
       services.kick?.(environmentId);
-    const observed = await services.observe(environmentId);
+    const observationOptions: InstallObservationOptions = { signal };
+    const observed = await services.observe(environmentId, observationOptions);
     if (!stillCurrent()) return;
     store.update({
       devices: store.get().devices.map((d) => (d.environmentId === environmentId ? observed : d)),
@@ -140,9 +142,16 @@ export function startInstallStatusPoller(
     if (stillCurrent() && observed.fleetStatusState === "failed")
       throw new Error("Could not read fleet enrollment status for this device.");
   };
+  const remoteIds = () => {
+    const laptopId = store.get().native?.laptop.environmentId;
+    return services
+      .devices()
+      .map((device) => device.environmentId)
+      .filter((id) => id !== laptopId);
+  };
   const poller = createStatusPoller({
     ...options.poller,
-    devices: () => services.devices().map((d) => d.environmentId),
+    devices: remoteIds,
     isActive,
     attention,
     tick,
@@ -162,7 +171,7 @@ export function startInstallStatusPoller(
   // Device work or the device list changing moves a device between cadence tiers.
   let tiers = "";
   const stopStore = store.subscribe(() => {
-    const ids = services.devices().map((d) => d.environmentId);
+    const ids = remoteIds();
     const next = `${ids.join(",")}|${ids.filter(isActive).join(",")}|${store.get().historyPlanId ?? ""}`;
     if (next === tiers) return;
     tiers = next;

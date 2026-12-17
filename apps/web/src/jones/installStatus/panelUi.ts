@@ -113,10 +113,33 @@ export function statusTurn(observation: InstallStatusDevice["observation"]) {
   return observation.unsupportedAt ?? observation.heardAt ?? Number.NEGATIVE_INFINITY;
 }
 
-function mergeDeviceStatus(previous: InstallStatusDevice | undefined, next: InstallStatusDevice) {
-  if (previous === undefined) return next;
+function mergeDeviceStatus(
+  previous: InstallStatusDevice | undefined,
+  next: InstallStatusDevice,
+): InstallStatusDevice {
+  if (previous === undefined || previous === next) return next;
   const before = statusTurn(previous.observation);
   const after = statusTurn(next.observation);
+  // The update stream and enrollment reads have independent clocks.
+  const olderEnrollment =
+    previous.observation.freshness === "fresh" &&
+    previous.lastObservedAt !== undefined &&
+    next.lastObservedAt !== undefined &&
+    Date.parse(next.lastObservedAt) < Date.parse(previous.lastObservedAt);
+  const placeholder =
+    next.fleetStatus === undefined &&
+    next.fleetStatusState === "pending" &&
+    previous.fleetStatus !== undefined;
+  if (next.observation.freshness === "fresh" && (olderEnrollment || placeholder)) {
+    const { fleetStatus: _status, fleetStatusState: _state, lastObservedAt: _at, ...rest } = next;
+    const { fleetStatus, fleetStatusState, lastObservedAt } = previous;
+    next = {
+      ...rest,
+      ...(fleetStatus === undefined ? {} : { fleetStatus }),
+      ...(fleetStatusState === undefined ? {} : { fleetStatusState }),
+      ...(lastObservedAt === undefined ? {} : { lastObservedAt }),
+    };
+  }
   if (
     after < before &&
     (previous.directStatus ||

@@ -56,7 +56,10 @@ export interface InstallPlanServices {
   readonly devices: () => readonly InstallStatusDevice[];
   readonly observe: (
     environmentId: EnvironmentId,
-    options?: { readonly observation?: JonesUpdateObservation },
+    options?: {
+      readonly observation?: JonesUpdateObservation;
+      readonly signal?: AbortSignal;
+    },
   ) => Promise<InstallStatusDevice>;
   /** Current read scope for receipt reads and late reporting over the authenticated transport. */
   readonly canReadReceipts?: (environmentId: EnvironmentId) => boolean;

@@ -43,7 +43,7 @@ export function startInstallPlanController(
   let eventRevision = 0;
   let lastSeenPlanId: string | undefined;
   let lastSeenRevision: number | undefined;
-  let observedThisPass = new Map<InstallStatusDevice["environmentId"], InstallStatusDevice>();
+  const observedThisPass = new Set<InstallStatusDevice["environmentId"]>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const driver: InstallPlanDriver = {
     claimant: `window:${claimantId()}`,
@@ -69,7 +69,12 @@ export function startInstallPlanController(
       return result;
     },
     observe: async (id) => {
-      const observed = observedThisPass.get(id) ?? (await services.observe(id));
+      // A poll or manual refresh may have superseded this pass while another host was slow.
+      if (observedThisPass.has(id)) {
+        const current = store.get().devices.find((device) => device.environmentId === id);
+        if (current !== undefined) return current;
+      }
+      const observed = await services.observe(id);
       if (!cancelled)
         store.update({
           devices: store.get().devices.map((d) => (d.environmentId === id ? observed : d)),
@@ -131,25 +136,24 @@ export function startInstallPlanController(
     void (async () => {
       const revision = eventRevision;
       const desktop = await services.bridge.getUpdateState();
-      if (!cancelled && revision === eventRevision) store.update({ desktop });
+      if (cancelled) return;
+      if (revision === eventRevision) store.update({ desktop });
       const devices = services.devices();
-      const observations = await Promise.allSettled(
-        devices.slice(0, 16).map((d) => services.observe(d.environmentId)),
-      );
-      observedThisPass = new Map(
-        observations.flatMap((result) =>
-          result.status === "fulfilled"
-            ? [[result.value.environmentId, result.value] as const]
-            : [],
-        ),
-      );
-      if (!cancelled)
-        store.update({
-          devices: devices.map((device, index) => {
-            const result = observations[index];
-            return result?.status === "fulfilled" ? result.value : device;
+      store.update({ devices });
+      // On first mount, learn Laptop's local IPC identity before probing remote hosts.
+      if (store.get().native === null && devices.length > 0) await driver.desktop({ type: "read" });
+      if (cancelled) return;
+      const laptopId = store.get().native?.laptop.environmentId;
+      observedThisPass.clear();
+      await Promise.allSettled(
+        devices
+          .filter((device) => device.environmentId !== laptopId)
+          .slice(0, 16)
+          .map(async ({ environmentId }) => {
+            await driver.observe(environmentId);
+            observedThisPass.add(environmentId);
           }),
-        });
+      );
       if (!cancelled) await advanceInstallPlan(driver);
       if (!cancelled) {
         await webJonesJournal.load();

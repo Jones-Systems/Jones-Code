@@ -46,7 +46,7 @@ printf '%s %s\\n' '${version}' "$*" >> "$JONES_TEST_CALLS"
 case "$1 $2" in
   '__ssh-helper runtime-port')
     [ -z "\${JONES_TEST_PORT_MISSING:-}" ] || exit 1
-    printf '42 3774\\n'
+    printf '%s\\n' "\${JONES_TEST_RUNTIME_INFO-42 3774 127.0.0.1}"
     ;;
   '__ssh-helper wait-ready')
     # Fail the first JONES_TEST_READY_FAILURES probes, then follow JONES_TEST_READY_EXIT.
@@ -106,6 +106,50 @@ esac
         `${hostVersion} __ssh-helper runtime-port`,
       );
       assert.notInclude(invokedCommands(home), "serve");
+    });
+  });
+
+  for (const info of ["42 3774", "42 3774 127.0.0.1", "42 3774 ::1"]) {
+    it(`probes and forwards the loopback endpoint from "${info}"`, () => {
+      withHost((home) => {
+        const result = run(home, buildHostRuntimeAttachScript(), { JONES_TEST_RUNTIME_INFO: info });
+        assert.equal(result.status, 0, result.stderr);
+        const ipv6 = info.endsWith(" ::1");
+        assert.deepEqual(JSON.parse(result.stdout), {
+          remotePort: 3774,
+          ...(ipv6 ? { remoteHost: "::1" } : {}),
+          serverKind: "external",
+        });
+        const calls = NodeFS.readFileSync(NodePath.join(home, "calls"), "utf8").split("\n");
+        assert.include(
+          calls,
+          `${hostVersion} __ssh-helper wait-ready 3774 3000 1000${ipv6 ? " ::1" : ""}`,
+        );
+      });
+    });
+  }
+
+  it("rejects malformed runtime endpoints before probing readiness", () => {
+    withHost((home) => {
+      for (const info of [
+        "",
+        "42",
+        " 3774",
+        "bad 3774",
+        "0 3774",
+        "42 bad",
+        "42 0",
+        "42 03774",
+        "42 65536",
+        "42 3774 0.0.0.0",
+        "42 3774 ::1 extra",
+      ]) {
+        const result = run(home, buildHostRuntimeAttachScript(), { JONES_TEST_RUNTIME_INFO: info });
+        assert.equal(result.status, 1, info);
+        assert.include(result.stderr, "Set up Jones Code on this host", info);
+        assert.equal(result.stdout, "", info);
+      }
+      assert.notInclude(NodeFS.readFileSync(NodePath.join(home, "calls"), "utf8"), "wait-ready");
     });
   });
 
