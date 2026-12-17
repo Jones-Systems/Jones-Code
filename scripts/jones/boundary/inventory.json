@@ -4001,6 +4001,7 @@
     "apps/web/src/components/preview/PreviewView.tsx": "hook",
     "apps/mobile/src/features/settings/environment-maintenance.test.ts": "hook",
     "packages/source-control-github/src/server/GitHubSourceControlProvider.ts": "hook",
+    "packages/source-control-github/src/server/gitHubAuthStatus.ts": "accepted-shared",
     "apps/desktop/src/app/DesktopClerk.ts": "hook",
     "apps/web/src/components/chat/restingComposerControlsMeasurement.ts": "hook",
     "apps/desktop/src/backend/DesktopBackendManager.ts": "hook",
