@@ -1,4 +1,4 @@
-import type { DesktopBridge, EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import { isJonesOperationNotSentError } from "@t3tools/client-runtime/jones/updates";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
@@ -12,6 +12,12 @@ import type { InstallStatusDevice } from "./panelUi";
 import type { InstallPlanServices } from "./services";
 import { chooseRecoveryPolicy } from "./recoveryReview";
 import { installDeviceName } from "./deviceNames";
+
+export type InstallObservationOptions = NonNullable<
+  Parameters<InstallPlanServices["observe"]>[1]
+> & {
+  readonly signal?: AbortSignal;
+};
 
 export const runJonesOperation: InstallPlanServices["operation"] = async (environmentId, input) => {
   const result = await runAtomCommand(
@@ -27,15 +33,19 @@ export const runJonesOperation: InstallPlanServices["operation"] = async (enviro
 };
 
 export function productionInstallPlanServices(
-  bridge: DesktopBridge,
-  environments: () => readonly EnvironmentPresentation[],
+  bridge: InstallPlanServices["bridge"],
+  environments: () => readonly Pick<
+    EnvironmentPresentation,
+    "environmentId" | "label" | "displayLabel" | "serverConfig"
+  >[],
 ): InstallPlanServices {
-  const observed = new Map<EnvironmentId, InstallStatusDevice>();
+  let sequence = 0;
+  const observed = new Map<EnvironmentId, { sequence: number; device: InstallStatusDevice }>();
   const device = (environmentId: EnvironmentId): InstallStatusDevice => {
     const environment = environments().find((e) => e.environmentId === environmentId);
     const access = readEnvironmentScopeAccess(environmentId, AuthOrchestrationOperateScope);
     const observation = appAtomRegistry.get(jonesUpdates.observation(environmentId));
-    const cached = observed.get(environmentId);
+    const cached = observed.get(environmentId)?.device;
 
     // Display only: the environment ID stays the key for routing, IPC and recovery.
     const name = installDeviceName(
@@ -73,13 +83,21 @@ export function productionInstallPlanServices(
       if (result._tag !== "Success") throw new Error("Current running build is unavailable.");
       return result.value;
     },
-    observe: async (id, options) => {
+    observe: async (id, options?: InstallObservationOptions) => {
+      options?.signal?.throwIfAborted();
+      const started = ++sequence;
       const initial = device(id);
       const currentObservation = options?.observation ?? initial.observation;
-      if (currentObservation.freshness !== "fresh") return initial;
+      if (currentObservation.freshness !== "fresh") {
+        observed.set(id, { sequence: started, device: initial });
+        return initial;
+      }
       // A failed fleet read stays unknown. It must never become assumed manual enrollment.
       const fleetStatus = await fleetHost(id, { action: "status" }).catch(() => undefined);
+      options?.signal?.throwIfAborted();
       const latestDevice = device(id);
+      // A newer completed read wins even if this reply was delayed in the host queue.
+      if ((observed.get(id)?.sequence ?? 0) > started) return latestDevice;
       const { fleetStatus: _previous, ...latest } = latestDevice;
       const nextObservation =
         options?.observation !== undefined && latestDevice.observation.freshness !== "fresh"
@@ -94,7 +112,7 @@ export function productionInstallPlanServices(
             ? { fleetStatusState: "failed" }
             : { fleetStatus, fleetStatusState: "ready", lastObservedAt: new Date().toISOString() }),
       };
-      observed.set(id, fresh);
+      observed.set(id, { sequence: started, device: fresh });
       return fresh;
     },
     legacy: async (environmentId, input) => {

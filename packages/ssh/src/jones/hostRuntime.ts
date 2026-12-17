@@ -138,10 +138,28 @@ jones_probe_server() {
   JONES_INFO=$("$JONES_RUNTIME" __ssh-helper runtime-port "$JONES_BASE_DIR/userdata/server-runtime.json") || { JONES_REASON='managed server is not running'; return 1; }
   JONES_PID="\${JONES_INFO%% *}"
   JONES_PORT="\${JONES_INFO#* }"
+  [ "$JONES_PORT" != "$JONES_INFO" ] || jones_setup_required 'managed server port is missing'
+  JONES_HOST="127.0.0.1"
+  case "$JONES_PORT" in
+    *" "*)
+      JONES_HOST="\${JONES_PORT#* }"
+      JONES_PORT="\${JONES_PORT%% *}"
+      ;;
+  esac
   case "$JONES_PID" in ''|*[!0-9]*) jones_setup_required 'managed server PID is invalid' ;; esac
-  case "$JONES_PORT" in ''|*[!0-9]*) jones_setup_required 'managed server port is invalid' ;; esac
-  [ "$JONES_PID" -gt 0 ] && [ "$JONES_PORT" -gt 0 ] && [ "$JONES_PORT" -le 65535 ] || jones_setup_required 'managed server endpoint is invalid'
-  "$JONES_RUNTIME" __ssh-helper wait-ready "$JONES_PORT" ${ATTACH_READY_WAIT_MS} ${ATTACH_READY_PROBE_MS} || { JONES_REASON='managed server is not ready; inspect it on the host if this persists'; return 1; }
+  case "$JONES_PORT" in ''|0*|*[!0-9]*) jones_setup_required 'managed server port is invalid' ;; esac
+  [ "$JONES_PID" -gt 0 ] && [ "$JONES_PORT" -le 65535 ] || jones_setup_required 'managed server endpoint is invalid'
+  # Keep the legacy three-argument call for IPv4, the default on both sides.
+  set -- "$JONES_PORT" ${ATTACH_READY_WAIT_MS} ${ATTACH_READY_PROBE_MS}
+  case "$JONES_HOST" in
+    127.0.0.1) JONES_HOST_FIELD='' ;;
+    ::1)
+      set -- "$@" "$JONES_HOST"
+      JONES_HOST_FIELD='"remoteHost":"::1",'
+      ;;
+    *) jones_setup_required 'managed server host is invalid' ;;
+  esac
+  "$JONES_RUNTIME" __ssh-helper wait-ready "$@" || { JONES_REASON='managed server is not ready; inspect it on the host if this persists'; return 1; }
 }
 JONES_ATTEMPT=0
 JONES_REASON=''
@@ -150,7 +168,7 @@ until jones_probe_server; do
   [ "$JONES_ATTEMPT" -lt ${attempts} ] || jones_not_ready "$JONES_REASON"
   sleep ${delay}
 done
-printf '{"remotePort":%s,"serverKind":"external"}\\n' "$JONES_PORT"
+printf '{"remotePort":%s,%s"serverKind":"external"}\\n' "$JONES_PORT" "$JONES_HOST_FIELD"
 `;
 }
 
