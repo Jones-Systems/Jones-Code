@@ -5558,6 +5558,22 @@
       ]
     },
     {
+      "id": "typed-device-mcp",
+      "tests": [
+        "apps/server/src/device/AgentDeviceInteraction.test.ts",
+        "apps/server/src/device/DeviceService.test.ts",
+        "apps/server/src/mcp/McpDeviceToolkit.test.ts",
+        "apps/server/src/mcp/McpHttpServer.test.ts",
+        "apps/server/src/mcp/toolkits/device/handlers.test.ts",
+        "apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts",
+        "apps/server/src/provider/AgentContextBudget.test.ts"
+      ],
+      "commands": [
+        "cd apps/server && vp test run src/device/AgentDeviceInteraction.test.ts src/device/DeviceService.test.ts src/mcp/McpDeviceToolkit.test.ts src/mcp/McpHttpServer.test.ts src/mcp/toolkits/device/handlers.test.ts src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts src/provider/AgentContextBudget.test.ts --maxWorkers=1 --no-file-parallelism",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-xcode-device-readiness",
       "tests": [
         "apps/server/src/jones/device/xcodeReadiness.test.ts",
