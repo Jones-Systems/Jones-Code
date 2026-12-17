@@ -210,11 +210,9 @@ it.effect("registers the device tools and returns the screenshot as image conten
         quickStart: openedContent.quickStart,
       });
       expect(openedContent.quickStart).toContain(
-        `${openedContent.agentDevice.command} snapshot -i`,
+        `${openedContent.agentDevice.command} open <bundle-or-package-id> <deep-link-url>`,
       );
-      expect(openedContent.quickStart).toContain(
-        `${openedContent.agentDevice.command} screenshot /tmp/shot.png --pixel-density <native-density> --scale 1 --json`,
-      );
+      expect(openedContent.quickStart).toContain("device_screenshot to look at the screen");
       const shot = yield* server
         .callTool({ name: "device_screenshot", arguments: { deviceId: "UDID-1" } })
         .pipe(callWith(["device"]), Effect.provideService(McpSchema.McpServerClient, client));
@@ -593,7 +591,7 @@ describe("device targeting across hosts", () => {
           const result = yield* call("device_open", { platform: "android", hostId: "local" });
           const { quickStart } = result.structuredContent as { quickStart: string };
           expect(quickStart).toContain(
-            "  & 'C:\\Users\\O''Neil\\T3 Code\\agent-device.cmd' snapshot -i  #",
+            "  & 'C:\\Users\\O''Neil\\T3 Code\\agent-device.cmd' alert accept",
           );
         }),
       {
