@@ -59,7 +59,7 @@ describe("resolveClaudeLaunchOptions", () => {
       "--append-system-prompt --literal --append-system-prompt-file=old.md",
       `--settings '{"env":{}}' --unknown="keep me"`,
     ].join(" ");
-    const launch = resolveClaudeLaunchOptions({ launchOptions, launchArgs });
+    const launch = resolveClaudeLaunchOptions({ launchArgs });
     expect(launch.launchArgs).toBe(launchArgs);
     expect(launch.additionalDirectories).toEqual(["first", "second", "third"]);
     expect(launch.pluginDirectories).toEqual(["./old plugin", "other"]);
@@ -71,12 +71,42 @@ describe("resolveClaudeLaunchOptions", () => {
     });
     expect(launch.flags["no-chrome"]).toBeUndefined();
     expect(launch.settingsOverride).toEqual({ kind: "inline", value: '{"env":{}}' });
+    expect(launch.overriddenLegacyFlags).toEqual([]);
   });
 
-  it("leaves explicit missing and empty legacy values in control", () => {
+  it("uses typed options for every overlap and records only the affected flag names", () => {
+    const launch = resolveClaudeLaunchOptions({
+      launchArgs: [
+        "--chrome --no-chrome --add-dir legacy --plugin-dir legacy",
+        "--append-system-prompt legacy --append-system-prompt-file=legacy.md",
+        `--settings '{"env":{"SYNTHETIC":"private-value"}}' --unknown=keep`,
+      ].join(" "),
+      launchOptions,
+    });
+    expect(launch.additionalDirectories).toEqual(launchOptions.additionalDirectories);
+    expect(launch.pluginDirectories).toEqual(launchOptions.pluginDirectories);
+    expect(launch.flags).not.toHaveProperty("chrome");
+    expect(launch.flags).toMatchObject({
+      "no-chrome": null,
+      "append-system-prompt": launchOptions.appendSystemPrompt,
+      "append-system-prompt-file": launchOptions.appendSystemPromptFile,
+      unknown: "keep",
+    });
+    expect(launch.settingsOverride).toEqual({ kind: "file", value: launchOptions.settingsFile });
+    expect(launch.overriddenLegacyFlags).toEqual([
+      "--chrome",
+      "--no-chrome",
+      "--add-dir",
+      "--plugin-dir",
+      "--append-system-prompt",
+      "--append-system-prompt-file",
+      "--settings",
+    ]);
+  });
+
+  it("retains missing and empty legacy values when no typed option overlaps", () => {
     const launch = resolveClaudeLaunchOptions({
       launchArgs: "--add-dir --plugin-dir --append-system-prompt-file= --settings",
-      launchOptions,
     });
     expect(launch.additionalDirectories).toEqual([]);
     expect(launch.pluginDirectories).toEqual([]);
@@ -84,10 +114,26 @@ describe("resolveClaudeLaunchOptions", () => {
     expect(launch.flags["append-system-prompt-file"]).toBe("");
     expect(launch.settingsOverride).toEqual({ kind: "file", value: "" });
     expect(
-      resolveClaudeLaunchOptions({ launchArgs: '--append-system-prompt ""', launchOptions }).flags[
+      resolveClaudeLaunchOptions({ launchArgs: '--append-system-prompt ""' }).flags[
         "append-system-prompt"
       ],
     ).toBe("");
+  });
+
+  it("lets explicitly empty typed values clear legacy groups", () => {
+    const launch = resolveClaudeLaunchOptions({
+      launchArgs: "--add-dir legacy --plugin-dir --append-system-prompt legacy",
+      launchOptions: { additionalDirectories: [], pluginDirectories: [], appendSystemPrompt: "" },
+    });
+    expect(launch.additionalDirectories).toEqual([]);
+    expect(launch.pluginDirectories).toEqual([]);
+    expect(launch.flags["plugin-dir"]).toBeUndefined();
+    expect(launch.flags["append-system-prompt"]).toBe("");
+    expect(launch.overriddenLegacyFlags).toEqual([
+      "--add-dir",
+      "--plugin-dir",
+      "--append-system-prompt",
+    ]);
   });
 
   it("resolves typed settings as a literal path and rejects remote evaluation", () => {
@@ -125,6 +171,7 @@ describe("resolveClaudeLaunchOptions", () => {
       expect(launch.flags.chrome).toBe(rule === "pin" ? null : undefined);
       expect(launch.settingsOverride).toBeUndefined();
       expect(launch.pluginDirectories).toEqual([]);
+      expect(launch.overriddenLegacyFlags).toEqual([]);
       expect(policy.providers.vetWrite(stored, effective)).toEqual({
         _tag: "Allowed",
         settings: stored,
