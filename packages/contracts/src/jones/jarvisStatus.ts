@@ -55,7 +55,7 @@ const JARVIS_DELIVERY_CODES = [
 export const JarvisDeliveryCodeSchema = Schema.Literals(JARVIS_DELIVERY_CODES);
 export type JarvisDeliveryCode = typeof JarvisDeliveryCodeSchema.Type;
 
-export const JARVIS_DISPATCHER_TARGET_ID_MAX_CHARS = 256;
+const JARVIS_DISPATCHER_TARGET_ID_MAX_CHARS = 256;
 // Bounded, trimmed and non-empty, with no control characters.
 const dispatcherTargetIdChecks = [
   Schema.isTrimmed(),
