@@ -24521,5 +24521,6 @@
   "65cc15382cc0ff4a": "Verificando acesso",
   "7cbdaa5e5b82439a": "Status desatualizado",
   "312fd14abb741b80": "Não foi possível verificar",
-  "f6df6fd9b0976840": ["Atualize em Conexões após verificar o laptop: ", ["reason"]]
+  "f6df6fd9b0976840": ["Atualize em Conexões após verificar o laptop: ", ["reason"]],
+  "76d72ecebc92e91f": "Sobre o limite de migração do laptop"
 }

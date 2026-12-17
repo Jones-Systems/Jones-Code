@@ -101,6 +101,7 @@ import {
   laptopStatusSummary,
   planStatus,
   withoutStatusCode,
+  WAITING_ON_LAPTOP_DETAIL,
   type BuildCurrency,
   type StatusSummary,
   type StatusTone,
@@ -555,6 +556,7 @@ function InstallStatusPlan({
     );
   };
   const summaries = new Map(choices.map((choice) => [choice.environmentId, summaryFor(choice)]));
+  const waitingOnLaptopDetail = messages(WAITING_ON_LAPTOP_DETAIL);
   const perform = async (key: string, work: () => Promise<void>) => {
     if (pending.has(key)) return;
     if (binding === undefined || installPlanServices() !== binding) {
@@ -1325,7 +1327,15 @@ function InstallStatusPlan({
         ) : null}
         {canAutoInstallLaptop ? (
           <UnavailableAction label={gt`Auto-install Laptop`} reason={laptopBusyReason}>
-            <label className="flex cursor-pointer items-center gap-1.5 text-foreground">
+            <label
+              className={cn(
+                "flex cursor-pointer items-center gap-1.5",
+                // On All it lines up with the other devices' compact auto-install checkboxes.
+                overview
+                  ? "w-fit pl-6 text-2xs text-muted-foreground hover:text-foreground"
+                  : "text-foreground",
+              )}
+            >
               <Checkbox
                 aria-label={gt`Auto-install Laptop`}
                 checked={laptopAuto}
@@ -1333,7 +1343,8 @@ function InstallStatusPlan({
                 onCheckedChange={(checked) => updateLaptop({ autoInstall: checked === true })}
               />
               <span>
-                <T>Auto-install on Laptop when downloaded</T>
+                {/* The overview row already names Laptop; its own details spell out when. */}
+                {overview ? <T>Auto-install</T> : <T>Auto-install on Laptop when downloaded</T>}
               </span>
             </label>
           </UnavailableAction>
@@ -1396,12 +1407,6 @@ function InstallStatusPlan({
               </label>
             </UnavailableAction>
           )
-        ) : null}
-        {canChangeMigration ? (
-          <p>
-            <T>Installing restarts Jones Code and can interrupt active work.</T>
-            {laptopAuto ? <T> Laptop may make a full backup copy first.</T> : null}
-          </p>
         ) : null}
       </div>
     ) : null;
@@ -2802,7 +2807,13 @@ function InstallStatusPlan({
                           <ChevronRightIcon className="size-3 shrink-0 text-muted-foreground" />
                         </span>
                         <RowDetail
-                          text={shownSummary.detail}
+                          text={
+                            // The "Waiting on Laptop" badge already says this; the tooltip and
+                            // the device's details keep the full line.
+                            shownSummary.detail === waitingOnLaptopDetail
+                              ? undefined
+                              : shownSummary.detail
+                          }
                           headline={shownSummary.headline}
                           timer={focusedAttempt ? undefined : timer}
                         />
@@ -2847,7 +2858,7 @@ function InstallStatusPlan({
                       label={gt`Auto-install ${{ label }}`}
                       reason={laptopBusyReason}
                     >
-                      <label className="flex cursor-pointer items-center gap-1.5 px-2 pb-1.5 pl-8 text-2xs text-muted-foreground hover:text-foreground">
+                      <label className="flex w-fit cursor-pointer items-center gap-1.5 px-2 pb-1.5 pl-8 text-2xs text-muted-foreground hover:text-foreground">
                         <Checkbox
                           aria-label={gt`Auto-install ${{ label }}`}
                           checked={autoInstallChecked}
@@ -2855,7 +2866,7 @@ function InstallStatusPlan({
                           onCheckedChange={(checked) => setAutoInstall(checked === true)}
                         />
                         <span>
-                          <T>Auto-install when downloaded</T>
+                          <T>Auto-install</T>
                         </span>
                       </label>
                     </UnavailableAction>

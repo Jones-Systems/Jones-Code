@@ -24223,5 +24223,6 @@
   "65cc15382cc0ff4a": "Checking access",
   "7cbdaa5e5b82439a": "Status stale",
   "312fd14abb741b80": "Can't verify",
-  "f6df6fd9b0976840": ["Update from Connections after Laptop is verified: ", ["reason"]]
+  "f6df6fd9b0976840": ["Update from Connections after Laptop is verified: ", ["reason"]],
+  "76d72ecebc92e91f": "About the Laptop migration limit"
 }

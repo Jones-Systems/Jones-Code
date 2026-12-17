@@ -92,6 +92,9 @@ export interface DeviceStatusInput {
 
 const SILENT = new Set(["unreachable", "restart-silent"]);
 
+/** A queued device's detail under "Waiting on Laptop"; overview rows omit it beside that badge. */
+export const WAITING_ON_LAPTOP_DETAIL = msg("Starts after Laptop updates");
+
 function capitalize(text: string) {
   return text.length === 0 ? text : text[0]!.toUpperCase() + text.slice(1);
 }
@@ -285,7 +288,7 @@ function deviceSummary(input: DeviceStatusInput, resolve: MessageResolver): Stat
         : {
             tone: "warning",
             headline: resolve(msg("Waiting on Laptop")),
-            detail: resolve(msg("Starts after Laptop updates")),
+            detail: resolve(WAITING_ON_LAPTOP_DETAIL),
           };
     case "directive":
     case "reserved":
