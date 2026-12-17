@@ -70,6 +70,7 @@ export function serverInputDefaults(root) {
       "scripts/lib/sharded-tests.ts",
       "scripts/jones/ci/server-hosted-lanes.mjs",
       "scripts/jones/ci/server-hosted-parallel.vitest.mjs",
+      "scripts/jones/ci/server-hosted-pure-leaks.setup.mjs",
     ],
     // The global setup, setup files and the environment they receive run in every test.
     globalRoots: [

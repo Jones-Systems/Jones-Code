@@ -559,6 +559,7 @@ NodeTest.test(
     for (const file of [
       "server-hosted-lanes.mjs",
       "server-hosted-parallel.vitest.mjs",
+      "server-hosted-pure-leaks.setup.mjs",
       "server-hosted-run.mjs",
       "server-result-cache.mjs",
       "server-result-manifest.mjs",

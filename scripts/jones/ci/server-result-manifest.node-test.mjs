@@ -66,6 +66,27 @@ import {
   writeReceipts,
 } from "./server-result-stubs.node-test-support.mjs";
 
+NodeTest.test(
+  "an explicit cache epoch salts the environment digest without changing the default",
+  () => {
+    const env = { CI: "true", GITHUB_ACTIONS: "true", NODE_ENV: "test", ImageVersion: "1" };
+    const original = sha256(
+      JSON.stringify(["true", "true", "test", null, null, null, null, "1", null]),
+    );
+    NodeAssert.equal(serverEnvironmentDigest(env), original);
+    NodeAssert.equal(
+      serverEnvironmentDigest({ ...env, JONES_SERVER_R2_CACHE_EPOCH: "" }),
+      original,
+    );
+    const bumped = serverEnvironmentDigest({ ...env, JONES_SERVER_R2_CACHE_EPOCH: "2" });
+    NodeAssert.notEqual(bumped, original);
+    NodeAssert.notEqual(
+      serverEnvironmentDigest({ ...env, JONES_SERVER_R2_CACHE_EPOCH: "3" }),
+      bumped,
+    );
+  },
+);
+
 async function planShard(options) {
   return planPreparedShard({ ...options, prepared: await prepareManifest(options) });
 }
