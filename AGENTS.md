@@ -69,6 +69,11 @@ Jones-owned tables keyed by upstream IDs, without references to upstream tables.
 - Never start a development server against live `~/.t3/userdata`, open that
   state read-write, or clean it up. Reading or copying private state requires
   exact authorization; its presence on this machine is not permission.
+- M Jones grants standing read-only permission to inspect `~/.t3/userdata/logs/`
+  and desktop app logs without asking per task. Redact secrets and tokens in
+  reports. Modifying, truncating, or deleting logs and accessing any other
+  private state under `~/.t3/userdata`, databases, or credentials still require
+  explicit authorization.
 - M Jones grants standing browser and computer-use permission for behavioral
   testing of owner-built local apps, including Jones Code and T3 Code. Do not
   ask again per task; follow [local app testing permission](docs/operations/contributor-guidance.md#local-app-testing-permission)

@@ -20,6 +20,7 @@ import { m } from "../../i18n/messages";
 import { readLocalApi } from "../../localApi";
 import {
   getUploadedAttachments,
+  readAttachmentUpload,
   refreshExpiredAttachmentUploads,
 } from "../../lib/attachmentUploadQueue";
 import { findRevertCheckpoint } from "@t3tools/client-runtime/state/thread-checkpoints";
@@ -533,6 +534,18 @@ export function prepareTurnAttachments(input: {
         });
         const uploaded = getUploadedAttachments({ environmentId, images: [attachment] })?.[0];
         if (!uploaded) {
+          const upload = readAttachmentUpload(attachment.id);
+          if (
+            upload?.status === "failed" &&
+            upload.environmentId === environmentId &&
+            upload.reason.trim()
+          ) {
+            throw new Error(
+              m(
+                msg`Attachment '${{ name: attachment.name }}' failed to upload: ${{ reason: upload.reason }}`,
+              ),
+            );
+          }
           throw new Error(m(msg`Attachment '${{ name: attachment.name }}' failed to upload.`));
         }
         return uploaded;
