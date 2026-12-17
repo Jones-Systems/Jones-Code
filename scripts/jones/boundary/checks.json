@@ -1254,6 +1254,14 @@
       ]
     },
     {
+      "id": "jones-ci-node-modules-image",
+      "tests": ["scripts/jones/ci/squashfs-node-modules.node-test.mjs"],
+      "commands": [
+        "node --test --test-concurrency=1 scripts/jones/ci/squashfs-node-modules.node-test.mjs scripts/jones/ci/anonymous-checkout.node-test.mjs scripts/jones/ci/action-pins.node-test.mjs",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-update-qualification-gates",
       "tests": ["scripts/jones/ci/update-qualification-gates.node-test.mjs"],
       "commands": [

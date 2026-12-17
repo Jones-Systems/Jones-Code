@@ -13,6 +13,7 @@ const workflowNames = [
   "native-enrollment-candidate",
   "jones-thread-monitor-native",
   "jones-nightly-oracle",
+  "jones-node-modules-image",
 ];
 const steps = [];
 for (const workflow of workflowNames) {
@@ -37,9 +38,9 @@ for (const workflow of workflowNames) {
   }
 }
 
-NodeTest.test("all 23 bootstraps preserve merge/head, depth, history and sparse selection", () => {
-  NodeAssert.equal(steps.length, 23);
-  const expectedDepths = [2, 0, ...Array(14).fill(1), 0, 0, 0, 0, 1, 1, 1];
+NodeTest.test("all 24 bootstraps preserve merge/head, depth, history and sparse selection", () => {
+  NodeAssert.equal(steps.length, 24);
+  const expectedDepths = [2, 0, ...Array(14).fill(1), 0, 0, 0, 0, 1, 1, 1, 1];
   for (const [index, item] of steps.entries()) {
     NodeAssert.equal(item.run, script);
     NodeAssert.match(item.step, /shell: bash/);
@@ -72,6 +73,7 @@ NodeTest.test("all 23 bootstraps preserve merge/head, depth, history and sparse 
     ["native-enrollment-candidate", 1],
     ["jones-thread-monitor-native", 1],
     ["jones-nightly-oracle", 1],
+    ["jones-node-modules-image", 1],
   ])
     NodeAssert.equal(steps.filter((item) => item.workflow === workflow).length, count);
 });

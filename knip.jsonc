@@ -67,6 +67,9 @@
         "jones/ci/server-nightly-oracle.vitest.mjs",
         "jones/ci/server-result-cache.mjs",
         "jones/ci/server-result-cache.node-test.mjs",
+        // Workflows run the node_modules image helper by path.
+        "jones/ci/squashfs-node-modules.mjs",
+        "jones/ci/squashfs-node-modules.node-test.mjs",
         "jones/pr-visuals/cli.mjs",
         "jones/pr-visuals/*.node-test.mjs",
         // Companion declarations for the CommonJS selection module check-changed.ts imports.
