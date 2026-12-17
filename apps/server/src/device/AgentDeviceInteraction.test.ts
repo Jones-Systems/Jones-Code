@@ -89,6 +89,24 @@ const fixtureServices = Layer.mergeAll(
   NodeServices.layer,
 );
 
+const cliOutput = (overrides: Partial<ProcessRunner.ProcessRunOutput> = {}) =>
+  ({
+    timedOut: false,
+    code: ChildProcessSpawner.ExitCode(0),
+    stdout: JSON.stringify({ success: true, data: {} }),
+    stderr: "",
+    stdoutTruncated: false,
+    stderrTruncated: false,
+    stdoutInvalidUtf8: false,
+    stderrInvalidUtf8: false,
+    ...overrides,
+  }) satisfies ProcessRunner.ProcessRunOutput;
+
+const missingAppSession = cliOutput({
+  code: ChildProcessSpawner.ExitCode(1),
+  stdout: JSON.stringify({ success: false, error: { code: "SESSION_NOT_FOUND" } }),
+});
+
 it.effect(
   "passes fill text unchanged through the bound Node launcher, including a Windows binding",
   () =>
@@ -160,23 +178,19 @@ it.effect("requires a valid fresh snapshot after a timed-out input, including af
         Effect.sync(() => {
           launches++;
           input.onSpawn?.();
+          if (launches === 2) return missingAppSession;
           const body =
-            launches === 2
+            launches === 3
               ? { nodes: "bad" }
               : {
                   refsGeneration: 3,
                   nodes: [{ ref: "e7", kind: "Button", label: "Save" }],
                 };
-          return {
+          return cliOutput({
             timedOut: launches === 1,
             code: launches === 1 ? null : ChildProcessSpawner.ExitCode(0),
             stdout: JSON.stringify({ success: true, data: body }),
-            stderr: "",
-            stdoutTruncated: false,
-            stderrTruncated: false,
-            stdoutInvalidUtf8: false,
-            stderrInvalidUtf8: false,
-          } satisfies ProcessRunner.ProcessRunOutput;
+          });
         }),
     });
     yield* Effect.gen(function* () {
@@ -185,6 +199,10 @@ it.effect("requires a valid fresh snapshot after a timed-out input, including af
       live = yield* devices.open(target);
       expect((yield* Effect.flip(press())).message).toMatch(/prior device action.*unknown/);
       expect(launches).toBe(1);
+      expect((yield* Effect.flip(Interaction.snapshot(live))).message).toContain(
+        "prior action remains unconfirmed",
+      );
+      expect((yield* Effect.flip(press())).message).toContain("device_snapshot");
       expect((yield* Effect.flip(Interaction.snapshot(live))).message).toMatch(
         /invalid accessibility snapshot/,
       );
@@ -197,11 +215,89 @@ it.effect("requires a valid fresh snapshot after a timed-out input, including af
         truncated: false,
       });
       yield* press();
-      expect(launches).toBe(4);
+      expect(launches).toBe(5);
     }).pipe(
       Effect.provideService(DeviceService.DeviceService, devices),
       Effect.provideService(ProcessRunner.ProcessRunner, runner),
     );
+  }).pipe(Effect.provide(fixtureServices)),
+);
+
+it.effect("allows another app launch when a timed-out launch left no app session", () =>
+  Effect.gen(function* () {
+    const devices = yield* fixture(() => Effect.succeed("/bound/agent-device"));
+    const session = yield* devices.open(target);
+    let launches = 0;
+    yield* Effect.gen(function* () {
+      const open = Interaction.mutate(session, { kind: "open", appId: "test.app" });
+      expect((yield* Effect.flip(open)).message).toContain("timed out");
+      expect((yield* Effect.flip(open)).message).toContain("unknown effect");
+      expect((yield* Effect.flip(Interaction.snapshot(session))).message).toContain(
+        "No app session is open. Start one with device_open_app.",
+      );
+      yield* open;
+      expect(launches).toBe(3);
+    }).pipe(
+      Effect.provideService(DeviceService.DeviceService, devices),
+      Effect.provideService(ProcessRunner.ProcessRunner, {
+        run: (input) =>
+          Effect.sync(() => {
+            input.onSpawn?.();
+            launches++;
+            if (launches === 1) return cliOutput({ timedOut: true, code: null });
+            return launches === 2 ? missingAppSession : cliOutput();
+          }),
+      }),
+    );
+  }).pipe(Effect.provide(fixtureServices)),
+);
+
+it.effect("clears the input fence when the thread closes and reopens the device", () =>
+  Effect.gen(function* () {
+    const devices = yield* fixture(() => Effect.succeed("/bound/agent-device"));
+    let launches = 0;
+    yield* Effect.gen(function* () {
+      const session = yield* devices.open(target);
+      const press = Interaction.mutate(session, { kind: "press", ref: "@e7-s3" });
+      expect((yield* Effect.flip(press)).message).toContain("timed out");
+      expect((yield* Effect.flip(press)).message).toContain("unknown effect");
+      yield* Interaction.close({ threadId: target.threadId, hostId: target.hostId });
+      const reopened = yield* devices.open(target);
+      yield* Interaction.mutate(reopened, { kind: "open", appId: "test.app" });
+      expect(launches).toBe(2);
+    }).pipe(
+      Effect.provideService(DeviceService.DeviceService, devices),
+      Effect.provideService(ProcessRunner.ProcessRunner, {
+        run: (input) =>
+          Effect.sync(() => {
+            input.onSpawn?.();
+            return ++launches === 1 ? cliOutput({ timedOut: true, code: null }) : cliOutput();
+          }),
+      }),
+    );
+  }).pipe(Effect.provide(fixtureServices)),
+);
+
+it.effect("includes bounded launcher stderr when the launcher returns an invalid result", () =>
+  Effect.gen(function* () {
+    const devices = yield* fixture(() => Effect.succeed("/bound/agent-device"));
+    const session = yield* devices.open(target);
+    const error = yield* Effect.flip(Interaction.snapshot(session)).pipe(
+      Effect.provideService(DeviceService.DeviceService, devices),
+      Effect.provideService(ProcessRunner.ProcessRunner, {
+        run: () =>
+          Effect.succeed(
+            cliOutput({
+              code: ChildProcessSpawner.ExitCode(1),
+              stdout: "invalid JSON",
+              stderr: `Launcher missing its binding. ${"x".repeat(1_200)} end of stderr`,
+            }),
+          ),
+      }),
+    );
+    expect(error.message).toContain("Launcher stderr: Launcher missing its binding.");
+    expect(error.message).toMatch(/x…$/);
+    expect(error.message).not.toContain("end of stderr");
   }).pipe(Effect.provide(fixtureServices)),
 );
 
