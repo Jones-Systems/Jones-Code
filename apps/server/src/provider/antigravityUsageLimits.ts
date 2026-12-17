@@ -48,36 +48,39 @@ const UsageBucket = Schema.Struct({
   id: Schema.String,
   name: Schema.optional(Schema.String),
   window: Schema.optional(Schema.String),
-  remaining_fraction: Schema.optional(Schema.Number),
+  disabled: Schema.optional(Schema.Boolean),
+  remaining_fraction: Schema.Number,
   reset_time: Schema.optional(Schema.String),
 });
 
+const UsageGroup = Schema.Struct({
+  name: Schema.optional(Schema.String),
+  buckets: Schema.optional(Schema.Array(Schema.Unknown)),
+});
+
 const UsageOutput = Schema.Struct({
-  status: Schema.String,
+  status: Schema.Literal("SUCCESS"),
   command: Schema.Struct({
     name: Schema.Literal("usage"),
     data: Schema.Struct({
-      groups: Schema.Array(
-        Schema.Struct({
-          name: Schema.optional(Schema.String),
-          buckets: Schema.optional(Schema.Array(UsageBucket)),
-        }),
-      ),
+      groups: Schema.Array(Schema.Unknown),
     }),
   }),
 });
 const decodeUsageOutput = Schema.decodeUnknownOption(Schema.fromJsonString(UsageOutput));
+const decodeUsageGroup = Schema.decodeUnknownOption(UsageGroup);
+const decodeUsageBucket = Schema.decodeUnknownOption(UsageBucket);
 const decodeTokenEmail = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ id_token_email: Schema.optional(Schema.String) })),
 );
 
-const WINDOWS: Record<
+const WINDOWS = new Map<
   string,
   { kind: ServerProviderUsageWindow["kind"]; label: string; mins: number }
-> = {
-  "5h": { kind: "session", label: "Session", mins: 5 * 60 },
-  weekly: { kind: "weekly", label: "Weekly", mins: 7 * 24 * 60 },
-};
+>([
+  ["5h", { kind: "session", label: "Session", mins: 5 * 60 }],
+  ["weekly", { kind: "weekly", label: "Weekly", mins: 7 * 24 * 60 }],
+]);
 
 /** Maps `agy usage --json` output; groups such as Gemini and Claude/GPT are metered apart. */
 function antigravityUsageOutputToLimits(
@@ -85,7 +88,7 @@ function antigravityUsageOutputToLimits(
   checkedAt: string,
 ): ServerProviderUsageLimits {
   const decoded = decodeUsageOutput(stdout.trim());
-  if (Option.isNone(decoded) || decoded.value.status !== "SUCCESS") {
+  if (Option.isNone(decoded)) {
     return makeUnavailableUsageLimits({
       checkedAt,
       reason: "probeFailed",
@@ -93,12 +96,25 @@ function antigravityUsageOutputToLimits(
     });
   }
   const windows: ServerProviderUsageWindow[] = [];
-  for (const group of decoded.value.command.data.groups) {
-    const name = group.name?.trim().replace(/^(gemini|claude and gpt)\s+models$/i, "$1");
-    for (const bucket of group.buckets ?? []) {
+  for (const rawGroup of decoded.value.command.data.groups) {
+    const group = decodeUsageGroup(rawGroup);
+    if (Option.isNone(group)) continue;
+    const name = group.value.name?.trim().replace(/^(gemini|claude and gpt)\s+models$/i, "$1");
+    for (const rawBucket of group.value.buckets ?? []) {
+      const decodedBucket = decodeUsageBucket(rawBucket);
+      if (Option.isNone(decodedBucket)) continue;
+      const bucket = decodedBucket.value;
       const fraction = bucket.remaining_fraction;
-      if (fraction === undefined || !Number.isFinite(fraction)) continue;
-      const window = WINDOWS[bucket.window ?? ""];
+      if (
+        bucket.disabled ||
+        !bucket.id.trim() ||
+        !Number.isFinite(fraction) ||
+        fraction < 0 ||
+        fraction > 1
+      ) {
+        continue;
+      }
+      const window = WINDOWS.get(bucket.window ?? "");
       const family =
         name ||
         (bucket.id.startsWith("gemini-")

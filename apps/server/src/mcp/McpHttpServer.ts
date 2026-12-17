@@ -1778,7 +1778,7 @@ const layerIssuesToolkit = toolkitRegistration(IssuesToolkit, IssuesHandlers.lay
 const layerDeviceStandardToolkitRegistration = toolkitRegistration(
   DeviceStandardToolkit,
   DeviceHandlers.layerStandard,
-);
+).pipe(Layer.provide(ProcessRunner.layer));
 
 const layerDeviceScreenshotRegistration = imageToolRegistration(
   registerDeviceScreenshot(),

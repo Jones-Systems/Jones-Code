@@ -23,12 +23,10 @@ one tool, sorted by name:
 
 ## Provenance
 
-Generated on 2026-12-15 by the write mode of `ToolCatalog.golden.test.ts`
-on `feat/thread-checklists-cli-and-polish`, based on `e0d9658ba6`.
-The catalog contains 187 tools; `t3_thread_checklist_read` and
-`t3_thread_checklist_update` were updated for outside-client CLI access,
-`checked` shorthand on `set`/`add_items`, and strict `additionalProperties: false`
-argument validation.
+Generated on 2026-12-16 EST by the write mode of `ToolCatalog.golden.test.ts`
+on `feat/typed-device-mcp-actions`, based on `045b355240`.
+The catalog contains 192 tools. This update adds five typed device interactions
+with the same thread-only visibility as the existing device tools.
 
 The catalog comes from the registrations of `McpHttpServer.layer`, which the
 test mirrors: `layerTools`, the workstream fleet peer tools, delegated launch

@@ -126,8 +126,22 @@ export function parseGitHubAuth(
   input: SourceControlAuthProbeInput,
   settings: GitHubClient.GitHubSettings = readSourceControlHostSettings(GitHubClient.settings, {}),
 ) {
-  const output = combinedAuthOutput(input);
   const authStatus = parseGitHubAuthStatus(input.stdout);
+  if (authStatus.completeness === "unparsed") {
+    // gh before 2.81.0 rejects --json with a nonzero exit that resembles a signed-out CLI.
+    if (input.exitCode !== 0 && combinedAuthOutput(input).includes("unknown flag: --json")) {
+      return providerAuth({
+        status: "unknown",
+        detail:
+          "GitHub CLI is too old to report sign-in status. Update `gh` to 2.81.0 or newer (for example `brew upgrade gh`) and rescan.",
+      });
+    }
+    return providerAuth({
+      status: "unknown",
+      detail: firstSafeAuthLine(input.stderr) ?? "GitHub CLI auth status could not be parsed.",
+    });
+  }
+
   const hosts = [...new Set(authStatus.accounts.map((entry) => entry.host))];
   const fallback = findAuthenticatedGitHubAccount(authStatus.accounts);
   const orderedHosts = fallback
@@ -136,21 +150,30 @@ export function parseGitHubAuth(
   const chosen = orderedHosts
     .map((host) => effectiveGitHubAccount(host, authStatus.accounts, settings))
     .find((entry) => entry !== undefined);
-  const accounts = authStatus.parsed ? { accounts: authAccounts(authStatus.accounts) } : {};
+  const accounts = authAccounts(authStatus.accounts);
+  const incompleteDetail =
+    authStatus.completeness === "incomplete"
+      ? "GitHub CLI auth status is incomplete. Some accounts could not be read."
+      : undefined;
 
   if (chosen) {
+    const environmentDetail =
+      chosen.environmentVariable === null
+        ? undefined
+        : `Using ${chosen.environmentVariable} from the server environment; it overrides the account chosen in Settings.`;
     return {
       ...providerAuth({
         status: "authenticated",
         account: chosen.account,
         host: chosen.host,
-        detail:
-          chosen.environmentVariable === null
-            ? undefined
-            : `Using ${chosen.environmentVariable} from the server environment; it overrides the account chosen in Settings.`,
+        detail: [environmentDetail, incompleteDetail].filter(Boolean).join(" "),
       }),
-      ...accounts,
+      accounts,
     };
+  }
+
+  if (incompleteDetail !== undefined) {
+    return { ...providerAuth({ status: "unknown", detail: incompleteDetail }), accounts };
   }
 
   if (fallback) {
@@ -161,44 +184,21 @@ export function parseGitHubAuth(
         detail:
           "Every GitHub host gh is signed in to is turned off in Settings → Source control & issues.",
       }),
-      ...accounts,
+      accounts,
     };
   }
 
   const failedAccount = authStatus.accounts.find((entry) => entry.active) ?? authStatus.accounts[0];
-  if (authStatus.parsed) {
-    return {
-      ...providerAuth({
-        status: "unauthenticated",
-        host: failedAccount?.host,
-        detail:
-          failedAccount?.error ??
-          "Run `gh auth login` to authenticate GitHub CLI with an active account.",
-      }),
-      ...accounts,
-    };
-  }
-
-  // gh before 2.81.0 rejects --json with a nonzero exit that resembles a signed-out CLI.
-  if (input.exitCode !== 0 && output.includes("unknown flag: --json")) {
-    return providerAuth({
-      status: "unknown",
-      detail:
-        "GitHub CLI is too old to report sign-in status. Update `gh` to 2.81.0 or newer (for example `brew upgrade gh`) and rescan.",
-    });
-  }
-
-  if (input.exitCode !== 0) {
-    return providerAuth({
+  return {
+    ...providerAuth({
       status: "unauthenticated",
-      detail: firstSafeAuthLine(output) ?? "Run `gh auth login` to authenticate GitHub CLI.",
-    });
-  }
-
-  return providerAuth({
-    status: "unknown",
-    detail: firstSafeAuthLine(output) ?? "GitHub CLI auth status could not be parsed.",
-  });
+      host: failedAccount?.host,
+      detail:
+        failedAccount?.error ??
+        "Run `gh auth login` to authenticate GitHub CLI with an active account.",
+    }),
+    accounts,
+  };
 }
 
 export const discovery = {
