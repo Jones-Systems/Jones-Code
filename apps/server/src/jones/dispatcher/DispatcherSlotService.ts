@@ -97,9 +97,9 @@ export function nextDispatcherThreadTitle(
   now: DateTime.Utc,
   previousTitle?: string | null,
 ): string {
-  const date = new Date(DateTime.toEpochMillis(now));
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
+  const parts = DateTime.toParts(DateTime.setZone(now, DateTime.zoneMakeLocal()));
+  const month = String(parts.month).padStart(2, "0");
+  const day = String(parts.day).padStart(2, "0");
   const base = `Dispatcher-${month}/${day}`;
   const prior = previousTitle?.trim();
   if (prior === base) return `${base} (2)`;
