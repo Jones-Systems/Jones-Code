@@ -932,7 +932,12 @@ describe("retained host-status cache", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     resolve(snapshot);
     await vi.advanceTimersByTimeAsync(0);
-    expect(cache).toEqual({ snapshot, settledAt: vi.getMockedSystemTime()!.getTime() });
+    expect(cache).toEqual({
+      snapshot,
+      settledAt: vi.getMockedSystemTime()!.getTime(),
+      consecutiveFailures: 0,
+      lastRefreshFailed: false,
+    });
     visibility.set("visible");
     await vi.advanceTimersByTimeAsync(9_999);
     expect(request).toHaveBeenCalledTimes(1);
