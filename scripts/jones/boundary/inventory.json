@@ -81,7 +81,7 @@
     "apps/web/src/state/sourceControlActions.ts": "accepted-shared",
     "apps/mobile/src/state/query.test.ts": "jones-tests-in-upstream",
     "scripts/jones/boundary/fragments/remove-thread-jump-shortcuts.json": "jones-owned",
-    "apps/web/src/keybindings.test.ts": "jones-tests-in-upstream",
+    "apps/web/src/keybindings.test.ts": "accepted-shared",
     "docs/user/keybindings.md": "accepted-shared",
     "apps/mobile-nitro/Modules/T3UIKit/android/src/main/java/com/margelo/nitro/app/t3uikit/HybridT3UIKit.kt": "accepted-shared",
     "apps/mobile-nitro/Modules/T3UIKit/ios/HardwareKeyboardManager.swift": "accepted-shared",
