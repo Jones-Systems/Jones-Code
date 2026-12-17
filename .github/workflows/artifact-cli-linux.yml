@@ -27,8 +27,8 @@ permissions:
   actions: read
 
 concurrency:
-  group: artifact-cli-linux-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: artifact-cli-linux-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   build:

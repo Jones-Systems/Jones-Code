@@ -104,8 +104,21 @@ NodeTest.test("schedule and manual builds cannot cancel the sole compatibility p
   const push = evaluate(context("push"));
   NodeAssert.notEqual(push, evaluate(context("schedule")));
   NodeAssert.notEqual(push, evaluate(context("workflow_dispatch")));
-  NodeAssert.equal(push, evaluate(context("push")), "new main pushes may supersede older pushes");
-  NodeAssert.match(workflow, /cancel-in-progress: true/);
+  NodeAssert.equal(
+    push,
+    evaluate(context("push")),
+    "new main pushes share one concurrency group so pending merges collapse to latest",
+  );
+  const cancelInProgress = workflow.match(/\n  cancel-in-progress: \$\{\{(.*)\}\}\n/)?.[1];
+  NodeAssert.ok(cancelInProgress, "cancel-in-progress must be an event-gated expression");
+  NodeAssert.equal(
+    expression(cancelInProgress, context("push")),
+    false,
+    "in-flight main push builds must finish instead of starving on consecutive merges",
+  );
+  for (const event of ["pull_request", "schedule", "workflow_dispatch"]) {
+    NodeAssert.equal(expression(cancelInProgress, context(event)), true, event);
+  }
 });
 
 // Git-object snapshots keep CI independent of shallow history and future consumer changes.
