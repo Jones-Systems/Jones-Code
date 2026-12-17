@@ -1,6 +1,6 @@
 import { resolveSettings } from "@anthropic-ai/claude-agent-sdk";
 import type { ClaudeSettings, ServerProviderModel } from "@t3tools/contracts";
-import { tokenizeCliArgs } from "@t3tools/shared/cliArgs";
+import { resolveClaudeLaunchOptions } from "../provider/claudeLaunchOptions.ts";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -355,9 +355,9 @@ export const observeClaudeNativeAccount = Effect.fn("AccountRouting.observeClaud
     readonly catalog: ClaudeModelCatalog;
   }) {
     if (!input.settings.enabled) return undefined;
-    const args = classifyClaudeEvaluatorLaunchArgs(input.settings.launchArgs);
+    const args = classifyClaudeEvaluatorLaunchArgs(input.settings);
     // Auto's promptless probe owns its setting sources and model selection.
-    const modelOverridden = tokenizeCliArgs(input.settings.launchArgs).some((arg) =>
+    const modelOverridden = resolveClaudeLaunchOptions(input.settings).tokens.some((arg) =>
       /^--(?:fallback-)?model(?:=|$)/.test(arg),
     );
     if (!args.qualified || args.args.length > 0 || modelOverridden) return undefined;

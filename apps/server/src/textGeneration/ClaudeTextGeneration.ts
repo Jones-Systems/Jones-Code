@@ -230,7 +230,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
   > {
     const isEvaluation = operation === "evaluateRemoteRequest";
     const evaluatorLaunch = isEvaluation
-      ? classifyClaudeEvaluatorLaunchArgs(claudeSettings.launchArgs)
+      ? classifyClaudeEvaluatorLaunchArgs(claudeSettings)
       : undefined;
     if (evaluatorLaunch?.qualified === false) {
       return yield* new TextGenerationError({ operation, detail: evaluatorLaunch.detail });

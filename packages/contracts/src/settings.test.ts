@@ -38,6 +38,9 @@ const decodeServerSettingsPatch = Schema.decodeUnknownSync(ServerSettingsPatch);
 const encodeServerSettings = Schema.encodeSync(ServerSettings);
 const encodeServerSettingsPatch = Schema.encodeSync(ServerSettingsPatch);
 const decodeClaudeSettings = Schema.decodeUnknownSync(ClaudeSettings);
+const encodeClaudeSettings = Schema.encodeSync(ClaudeSettings);
+const { launchOptions: _launchOptions, ...legacyClaudeFields } = ClaudeSettings.fields;
+const decodeLegacyClaudeSettings = Schema.decodeUnknownSync(Schema.Struct(legacyClaudeFields));
 
 it("defaults Dispatcher failure alerts on independently of general thread notifications", () => {
   expect(decodeClientSettings({})).toMatchObject({
@@ -196,6 +199,34 @@ describe("ServerSettings secret providers", () => {
         decodeServerSettings({ providerInstances: providerInstances(invalid) }),
       ).toThrow();
     }
+  });
+});
+
+describe("Claude launch options", () => {
+  const launchOptions = {
+    chrome: false,
+    additionalDirectories: ["./shared files", "../tools"],
+    pluginDirectories: ["./plugins/review"],
+    appendSystemPrompt: "Preserve spacing.\n",
+    appendSystemPromptFile: "./prompt.md",
+    settingsFile: "./claude settings.json",
+  };
+
+  it("keeps legacy launch arguments verbatim and typed fields optional", () => {
+    const launchArgs = '  --unknown "value with spaces" --append-system-prompt "unclosed';
+    const stored = decodeClaudeSettings({ launchArgs, launchOptions });
+    expect(stored.launchArgs).toBe(launchArgs);
+    expect(decodeClaudeSettings(encodeClaudeSettings(stored))).toEqual(stored);
+    expect(decodeClaudeSettings({ launchArgs }).launchOptions).toBeUndefined();
+
+    expect(decodeLegacyClaudeSettings(stored)).toEqual(decodeClaudeSettings({ launchArgs }));
+  });
+
+  it("requires typed field values", () => {
+    expect(() => decodeClaudeSettings({ launchOptions: { chrome: "false" } })).toThrow();
+    expect(() =>
+      decodeClaudeSettings({ launchOptions: { pluginDirectories: "./plugins" } }),
+    ).toThrow();
   });
 });
 

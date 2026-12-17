@@ -4,6 +4,22 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "claude-typed-launch-options",
+      "tests": [
+        "apps/server/src/jones/provider/claudeLaunchOptions.test.ts",
+        "packages/contracts/src/settings.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+        "apps/server/src/provider/Drivers/ClaudeSkills.test.ts",
+        "apps/server/src/provider/Drivers/ClaudeDriver.test.ts",
+        "apps/server/src/jones/accountRouting/claudeEvidence.test.ts",
+        "apps/server/src/policy/ManagedPolicy.test.ts",
+        "apps/server/src/ServerSettingsPersistence.test.ts",
+        "apps/server/src/textGeneration/jones/claudeEvaluatorLaunch.test.ts",
+        "apps/server/src/textGeneration/ClaudeTextGeneration.test.ts"
+      ],
+      "scope": "Optional typed Claude launch settings use one server resolver for legacy precedence, directory groups, prompts, Chrome, and settings files. Shared schema and settings-test edits retain the existing provider decode seam. The Claude adapter, skill scan, probe, driver, evaluator execution, and managed-policy hooks keep their existing SDK, filesystem and policy ownership. The launch lock also owns typed options and retains their stored values for policy removal. Remote qualification strips typed task options and refuses settings files that could change account identity."
+    },
+    {
       "id": "thread-checklists",
       "tests": [
         "packages/contracts/src/jones/threadChecklist.test.ts",

@@ -7,6 +7,10 @@
   },
   "baseline": "597f909ce78fcea2bbd7081f89d66c003ceeb50a",
   "paths": {
+    "scripts/jones/boundary/fragments/claude-typed-launch-options.json": "jones-owned",
+    "apps/server/src/provider/Drivers/ClaudeSkills.ts": "accepted-shared",
+    "apps/server/src/policy/managedProviders.ts": "accepted-shared",
+    "apps/server/src/policy/ManagedPolicy.test.ts": "jones-tests-in-upstream",
     "scripts/jones/boundary/fragments/homebrew-api-latest-version.json": "jones-owned",
     "scripts/jones/boundary/fragments/agent-settings.json": "jones-owned",
     "apps/server/src/environmentTheme.ts": "accepted-shared",
