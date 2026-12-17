@@ -41,6 +41,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { useBarInset } from "../../components/ui/useBarInset";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
+import { useBoundDispatcherThreadKeys } from "../../jones/mobileOrchestrator/dispatcherSync";
 import { useProjects } from "../../state/entities";
 import {
   searchThreadShellsAtom,
@@ -384,6 +385,14 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     useThreadListV2SnoozePresets(snoozePresetsByEnvironmentId, now);
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
+  const boundDispatcherThreadKeys = useBoundDispatcherThreadKeys(workspaceEnvironments);
+  const listThreads =
+    props.searchQuery.trim().length > 0 || boundDispatcherThreadKeys.size === 0
+      ? launchingThreads
+      : launchingThreads.filter(
+          (thread) =>
+            !boundDispatcherThreadKeys.has(scopedThreadKey(thread.environmentId, thread.id)),
+        );
   const {
     layout: threadListV2Layout,
     items: nativeThreadListV2Items,
@@ -391,7 +400,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     olderSettledShelf,
     olderSettledFailed,
   } = useThreadListV2({
-    threads: launchingThreads,
+    threads: listThreads,
     pendingTasks,
     environmentId: options.selectedEnvironmentId,
     projectRefs: selectedProjectScope === null ? null : selectedProjectScope.projectRefs,

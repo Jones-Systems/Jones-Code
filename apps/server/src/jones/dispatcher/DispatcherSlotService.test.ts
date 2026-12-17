@@ -390,7 +390,18 @@ it.effect("binds, observes live run and model changes, then rotates with a durab
     assert.deepEqual(yield* Queue.take(updates), rotated);
     assert.deepEqual(yield* projections.getThread(threadId), prior);
     const replacement = yield* projections.getThread(rotated.binding!.threadId);
-    assert.strictEqual(replacement.title, "Dispatcher");
+    const expectedTitle = Dispatcher.nextDispatcherThreadTitle(yield* DateTime.now, prior.title);
+    assert.strictEqual(replacement.title, expectedTitle);
+    assert.strictEqual(rotated.binding?.threadTitle, expectedTitle);
+    assert.match(replacement.title, /^Dispatcher-\d{2}\/\d{2}$/);
+    assert.strictEqual(
+      Dispatcher.nextDispatcherThreadTitle(yield* DateTime.now, expectedTitle),
+      `${expectedTitle} (2)`,
+    );
+    assert.strictEqual(
+      Dispatcher.nextDispatcherThreadTitle(yield* DateTime.now, `${expectedTitle} (2)`),
+      `${expectedTitle} (3)`,
+    );
     assert.deepEqual(replacement.modelSelection, edited);
     assert.deepEqual(yield* dispatcher.rotate(rotate), rotated);
     assert.deepEqual(yield* dispatcher.bind(bind), bound);

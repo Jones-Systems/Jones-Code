@@ -58,6 +58,7 @@ import { FloatingActionButton } from "../../components/ui/FloatingActionButton";
 import type { WorkspaceEnvironment, WorkspaceState } from "../../state/workspaceModel";
 import { useSavedEnvironmentLabels } from "../../state/use-remote-environment-registry";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
+import { useBoundDispatcherThreadKeys } from "../../jones/mobileOrchestrator/dispatcherSync";
 import {
   NativePrimaryColumnContext,
   NativeWorkspaceTabActivityContext,
@@ -540,6 +541,14 @@ export function HomeScreen(props: HomeScreenProps) {
     useThreadListV2SnoozePresets(snoozePresetsByEnvironmentId, now);
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
+  const boundDispatcherThreadKeys = useBoundDispatcherThreadKeys(props.environments);
+  const listThreads =
+    props.searchQuery.trim().length > 0 || boundDispatcherThreadKeys.size === 0
+      ? props.threads
+      : props.threads.filter(
+          (thread) =>
+            !boundDispatcherThreadKeys.has(scopedThreadKey(thread.environmentId, thread.id)),
+        );
   const {
     layout: threadListV2Layout,
     items: nativeThreadListV2Items,
@@ -547,7 +556,7 @@ export function HomeScreen(props: HomeScreenProps) {
     olderSettledShelf,
     olderSettledFailed,
   } = useThreadListV2({
-    threads: props.threads,
+    threads: listThreads,
     pendingTasks: props.pendingTasks,
     environmentId: props.selectedEnvironmentId,
     projectRefs: v2ScopedProjectGroup === null ? null : v2ScopedProjectGroup.projectRefs,

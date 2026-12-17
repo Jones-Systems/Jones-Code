@@ -81,6 +81,7 @@ export const DispatcherSlotState = Schema.Struct({
       threadCreatedAt: IsoDateTime,
       projectId: ProjectId,
       updatedAt: IsoDateTime,
+      threadTitle: Schema.optionalKey(Schema.String),
     }),
   ),
   previousThreadId: Schema.NullOr(ThreadId),
