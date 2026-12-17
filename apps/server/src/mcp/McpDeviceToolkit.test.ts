@@ -22,6 +22,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccessTestkit from "./McpToolAccess.testkit.ts";
+import { agentDeviceQuickStart } from "./toolkits/device/handlers.ts";
 
 const environmentId = EnvironmentId.make("environment-device-test");
 const threadId = ThreadId.make("thread-device-test");
@@ -159,6 +160,29 @@ const layerTest = McpHttpServer.layerDeviceToolkit.pipe(
   Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-device-toolkit-test-" })),
   Layer.provide(NodeServices.layer),
 );
+
+it("routes app interaction through typed tools and keeps the launcher for other actions", () => {
+  const command = "/fixture path/agent-device";
+  const quickStart = agentDeviceQuickStart(
+    {
+      hostId: "local",
+      id: DeviceId.make("iphone"),
+      platform: "ios",
+      name: "Test iPhone",
+      version: "27.0",
+      booted: true,
+      physical: false,
+    },
+    command,
+    undefined,
+    "darwin",
+  );
+  expect(quickStart).toMatch(
+    /Use device_open_app.*\nUse device_snapshot.*device_press.*device_fill.*device_scroll.*device_screenshot/,
+  );
+  expect(quickStart).toContain(`'${command}' open <bundle-or-package-id> <deep-link-url>`);
+  expect(quickStart).not.toMatch(/agent-device' (?:snapshot|press|fill|scroll|screenshot) /);
+});
 
 it.effect("registers the device tools and returns the screenshot as image content", () =>
   Effect.scoped(

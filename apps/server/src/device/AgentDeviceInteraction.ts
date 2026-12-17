@@ -16,10 +16,7 @@ import * as Schema from "effect/Schema";
 import * as ProcessRunner from "../processRunner.ts";
 import * as DeviceService from "./DeviceService.ts";
 
-export const agentDeviceTargetArgs = (target: {
-  platform: DeviceSession["platform"];
-  id: string;
-}) =>
+const agentDeviceTargetArgs = (target: { platform: DeviceSession["platform"]; id: string }) =>
   target.platform === "ios"
     ? ["--platform", "ios", "--udid", target.id]
     : ["--platform", "android", "--serial", target.id];
