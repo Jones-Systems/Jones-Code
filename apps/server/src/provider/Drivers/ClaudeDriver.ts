@@ -444,8 +444,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
               fileSystem,
               path,
             }).pipe(Effect.orElseSucceed(() => undefined));
-            if (!modes || (runtimeMode === "auto" ? modes.autoDisabled : modes.bypassDisabled))
-              return undefined;
+            if (!modes) return "probeError" as const;
+            if (runtimeMode === "auto" ? modes.autoDisabled : modes.bypassDisabled)
+              return "modeUnsupported" as const;
           }
           return yield* observeClaudeNativeAccount({
             cwd,

@@ -1,7 +1,12 @@
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
-import { RoutingLaunchSelection, AccountRoutingUpdateInput } from "./accountRouting.ts";
+import {
+  RoutingLaunchSelection,
+  AccountRoutingUpdateInput,
+  AccountRoutingAgentUpdateInput,
+  AccountRoutingPreview,
+} from "./accountRouting.ts";
 import { ModelSelection } from "../modelSelection.ts";
 import { OrchestratorMcpTarget } from "../orchestratorMcp.ts";
 import { ExecutionEnvironmentCapabilities } from "../environment.ts";
@@ -21,6 +26,10 @@ const decodeRoutingLaunch = Schema.decodeUnknownSync(RoutingLaunchSelection);
 const decodeModel = Schema.decodeUnknownSync(ModelSelection);
 const decodeDelegateTarget = Schema.decodeUnknownSync(OrchestratorMcpTarget);
 const decodeUpdate = Schema.decodeUnknownSync(AccountRoutingUpdateInput);
+const decodeAgentUpdate = Schema.decodeUnknownSync(AccountRoutingAgentUpdateInput);
+const decodePreview = Schema.decodeUnknownSync(AccountRoutingPreview);
+const { candidateDrops: _drops, ...legacyPreviewFields } = AccountRoutingPreview.fields;
+const decodeLegacyPreview = Schema.decodeUnknownSync(Schema.Struct(legacyPreviewFields));
 
 const decodeLaunch = Schema.decodeUnknownSync(OrchestrationV2ThreadLaunchInput);
 const decodeCapabilities = Schema.decodeUnknownSync(ExecutionEnvironmentCapabilities);
@@ -95,4 +104,32 @@ it("requires an expected revision and accepts only supported routing families", 
   const antigravityUpdate = { ...update, family: "antigravity" };
   expect(decodeUpdate(antigravityUpdate)).toEqual(antigravityUpdate);
   expect(() => decodeUpdate({ ...update, family: "cursor" })).toThrow();
+});
+
+it("accepts billing actions in owner updates and rejects them in agent updates", () => {
+  for (const action of [
+    { type: "attest", accountKey: "account", expiresAt: "2026-06-12T00:00:00Z" },
+    { type: "revokeAttestation", accountKey: "account" },
+  ]) {
+    const update = { family: "claudeAgent", expectedRevision: 3, action };
+    expect(decodeUpdate(update)).toEqual(update);
+    expect(() => decodeAgentUpdate(update)).toThrow();
+  }
+});
+
+it("round-trips preview drop reasons without needing an unverified account key", () => {
+  const preview = {
+    eligible: false,
+    selectedInstanceId: null,
+    preferredAccounts: [],
+    policyRevision: 0,
+    familyEpoch: 0,
+    ruleId: null,
+    phaseIndex: null,
+    reason: "noAllowance",
+    nextReset: null,
+    candidateDrops: [{ instanceId: "claude_umich", reason: "identityMissing" }],
+  };
+  expect(decodePreview(preview)).toEqual(preview);
+  expect(decodeLegacyPreview(preview)).not.toHaveProperty("candidateDrops");
 });
