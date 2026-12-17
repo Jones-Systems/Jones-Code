@@ -1,0 +1,54 @@
+name: Jones Vite+ setup
+description: >-
+  Install Vite+ and the workspace dependencies. A job on a GitHub-hosted Linux runner first tries the
+  node_modules SquashFS image that jones-node-modules-image.yml publishes from main, and skips the pnpm
+  store restore and `vp install` when it mounts. A miss, a rejected manifest, a failed mount or the
+  repository variable JONES_CI_SQUASHFS_NM=off installs the original way. See
+  scripts/jones/ci/squashfs-node-modules.mjs.
+inputs:
+  node-version:
+    description: Node.js version Vite+ installs. It is part of the image key.
+    default: "26.13.1"
+runs:
+  using: composite
+  steps:
+    # Runs on the runner's own Node.js, before Vite+ installs the pinned one. A failure here
+    # (no usable Node.js, unreadable checkout) only disables the image.
+    - name: Resolve node_modules image key
+      id: key
+      continue-on-error: true
+      shell: bash
+      env:
+        JONES_NM_NODE_VERSION: ${{ inputs.node-version }}
+      run: node scripts/jones/ci/squashfs-node-modules.mjs key
+
+    # Exact key only. A fallback key would restore an install for different dependencies.
+    - name: Restore node_modules image
+      id: restore
+      if: steps.key.outputs.enabled == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: ${{ runner.temp }}/jones-node-modules-image
+        key: ${{ steps.key.outputs.key }}
+
+    # Mounts only on an ephemeral GitHub-hosted Linux runner and unmounts anything it mounted
+    # before reporting a failure.
+    - name: Mount node_modules image
+      id: mount
+      if: steps.key.outputs.enabled == 'true'
+      continue-on-error: true
+      shell: bash
+      env:
+        JONES_NM_NODE_VERSION: ${{ inputs.node-version }}
+        JONES_NM_KEY: ${{ steps.key.outputs.key }}
+        JONES_NM_CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
+      run: node scripts/jones/ci/squashfs-node-modules.mjs mount
+
+    # Without a mounted image this is exactly the setup every job ran before: the pnpm store
+    # cache and `vp install`.
+    - name: Setup Vite+
+      uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
+      with:
+        node-version: ${{ inputs.node-version }}
+        cache: ${{ steps.mount.outputs.mounted != 'true' }}
+        run-install: ${{ steps.mount.outputs.mounted != 'true' }}

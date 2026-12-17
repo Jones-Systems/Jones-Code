@@ -742,6 +742,46 @@ A replayed push writes no server manifest or weights, so later pull requests use
 the closest earlier marker. Set the repository variable `JONES_MAIN_TREE_REPLAY`
 to `off` to restore full qualification on every main push.
 
+#### Node modules image
+
+The nine Linux jobs that run a full workspace install (Lint, Typecheck, Build,
+Test, Test Desktop, Test Mobile, Test Client Runtime, Test Web and Test Server)
+set up dependencies through
+[`jones-setup-vp`](../../.github/actions/jones-setup-vp/action.yml). On a
+GitHub-hosted Linux runner it restores one SquashFS image of every pnpm
+`node_modules` directory by exact cache key and mounts each directory at its
+repository path with OverlayFS, upper and work directories in `RUNNER_TEMP`.
+The job then skips the pnpm store restore and `vp install`. Only the kernel
+`squashfs` and `overlay` drivers and `mount` are used, and the helper's single
+guarded `sudo` call refuses to run on anything but a GitHub-hosted Linux runner.
+
+[`jones-node-modules-image.yml`](../../.github/workflows/jones-node-modules-image.yml)
+is the only writer. It runs for a push to `main` that touches an install input, daily
+to keep the entry from being evicted, and on demand. It installs as a job
+without an image does, mounts the new image to prove it works on that
+kernel, saves it, and keeps the newest two on `main`. Pull requests read `main`'s
+entries through ordinary cache scoping and never save one, so a pull request that
+changes the lockfile or a manifest misses and installs the original way until
+its change lands.
+
+The key in [`squashfs-node-modules.mjs`](../../scripts/jones/ci/squashfs-node-modules.mjs)
+names the runner OS, architecture and image, Node.js, pnpm and Electron download
+state, and hashes the helper, the lockfile, workspace file, pnpmfile, patches and
+every tracked `package.json`. It also hashes the contents of `file:` directory
+dependencies (`apps/mobile/modules/*`): pnpm copies them into `node_modules`, and
+the lockfile names only their path. A new input that changes installed contents
+belongs in `computeKey` and the builder's push `paths`.
+
+Everything else falls back to the original install: a miss, a manifest that does
+not match the job, a workspace that already has an install, a failed mount or a
+failed check of the mounted tree. The helper unmounts what it mounted first.
+Set the repository variable `JONES_CI_SQUASHFS_NM` to `off` to stop both
+publishing and use. The nightly oracle, macOS jobs and filtered installs keep
+their own installs. The image holds no Electron binary; `ensure:electron` writes
+into the overlay. Jobs register no post step, because the hosted VM is discarded.
+Each image is about 1.3 GiB. They live in `main`'s scope, outside the PR cache
+capacity cleanup.
+
 ### Standing delivery and merge contract
 
 M Jones authorizes ordinary scoped task delivery in the canonical
