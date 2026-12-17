@@ -483,6 +483,33 @@ async function runArtifacts(api, repository, run, options) {
   return artifacts;
 }
 
+const publisherJob = "Server Cache (main R2 publisher)";
+
+async function hasSuccessfulServerJobs(api, repository, run, attempt, options) {
+  const missing = new Set([
+    publisherJob,
+    ...Array.from({ length: 8 }, (_, i) => `Test Server ${i + 1}`),
+  ]);
+  for (let page = 1; page <= 5; page += 1) {
+    const listing = await githubJson(
+      api,
+      `/repos/${repository}/actions/runs/${run}/attempts/${attempt}/jobs?per_page=100&page=${page}`,
+      options,
+    );
+    if (!Array.isArray(listing?.jobs)) return false;
+    for (const job of listing.jobs) {
+      const name = job?.name;
+      if (typeof name !== "string" || (name !== publisherJob && !name.startsWith("Test Server ")))
+        continue;
+      if (job.status !== "completed" || job.conclusion !== "success") return false;
+      missing.delete(name);
+    }
+    if (listing.jobs.length < 100 || listing.total_count === page * 100) return missing.size === 0;
+  }
+  // An uninspected page could contain another server job that did not pass.
+  return false;
+}
+
 // A branch can advance while the PR checkout waits for a runner. Use GitHub's
 // reachability and commit counts instead of positions in a paginated history.
 async function producerDistance(api, repository, baseSha, commit, options) {
@@ -500,7 +527,7 @@ async function producerDistance(api, repository, baseSha, commit, options) {
   return null;
 }
 
-/** The closest successful canonical main push with an immutable manifest marker. */
+/** The closest canonical main push with an immutable marker and successful server results. */
 export async function resolveProducer({
   api,
   repository,
@@ -509,12 +536,12 @@ export async function resolveProducer({
   fetchImpl,
   timeoutMs,
   lookback = 20,
-  candidates = 5,
+  candidates = 10,
 }) {
   const options = { token, fetchImpl, timeoutMs };
   const runs = await githubJson(
     api,
-    `/repos/${repository}/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=${lookback}`,
+    `/repos/${repository}/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=${lookback}`,
     options,
   );
   if (!Array.isArray(runs?.workflow_runs)) throw new CacheFallback("github-malformed", "runs");
@@ -526,7 +553,7 @@ export async function resolveProducer({
       run?.head_branch !== "main" ||
       run.event !== "push" ||
       run.status !== "completed" ||
-      run.conclusion !== "success" ||
+      (run.conclusion !== "success" && run.conclusion !== "failure") ||
       !canonicalPaths.includes(run.path) ||
       run.repository?.full_name !== repository ||
       !commitPattern.test(run.head_sha ?? "") ||
@@ -540,8 +567,20 @@ export async function resolveProducer({
       .map((artifact) => parseMarkerName(artifact.name))
       .filter((marker) => marker?.commit12 === run.head_sha.slice(0, 12))
       .sort((a, b) => Number(b.attempt) - Number(a.attempt));
-    const newest = markers[0];
-    if (!newest) continue;
+    let verified;
+    const checkedAttempts = new Set();
+    for (const marker of markers) {
+      if (checkedAttempts.has(marker.attempt)) continue;
+      checkedAttempts.add(marker.attempt);
+      if (
+        run.conclusion === "success" ||
+        (await hasSuccessfulServerJobs(api, repository, run.id, marker.attempt, options))
+      ) {
+        verified = marker;
+        break;
+      }
+    }
+    if (!verified) continue;
     const distance = await producerDistance(api, repository, baseSha, run.head_sha, options);
     if (distance === null) continue;
     const closer = Math.abs(distance) < Math.abs(closestDistance);
@@ -551,8 +590,8 @@ export async function resolveProducer({
       repository,
       commit: run.head_sha,
       run: String(run.id),
-      attempt: newest.attempt,
-      manifestSha256: newest.sha256,
+      attempt: verified.attempt,
+      manifestSha256: verified.sha256,
     };
     closestDistance = distance;
     if (distance === 0) break;

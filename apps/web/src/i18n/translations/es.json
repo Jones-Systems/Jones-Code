@@ -11257,6 +11257,7 @@
   ],
   "9148aa99d92e4736": "No se pudo revertir el estado del hilo.",
   "c1432981b7df3abf": ["El proveedor de ", ["model"], " no está disponible."],
+  "20994f4f38cc6e05": ["No se pudo subir el adjunto '", ["name"], "': ", ["reason"]],
   "bce2fc5cb332bb18": ["No se pudo subir el adjunto '", ["name"], "'."],
   "bb01141792e41958": "No se pudo cargar la respuesta citada",
   "cc6576da11011395": "Carga los turnos anteriores y vuelve a hacer clic en la cita. Tu cita guardada no cambia.",

@@ -3299,7 +3299,14 @@ export const readClaudeLaunchArgSettings = Effect.fn("ClaudeAdapterV2.readLaunch
     readonly fileSystem: FileSystem.FileSystem;
     readonly path: Path.Path;
   }) {
-    const override = resolveClaudeLaunchOptions(input.settings).settingsOverride;
+    const { settingsOverride: override, overriddenLegacyFlags } = resolveClaudeLaunchOptions(
+      input.settings,
+    );
+    if (overriddenLegacyFlags.length > 0) {
+      yield* Effect.logWarning("Claude launchOptions override overlapping launchArgs flags", {
+        flags: overriddenLegacyFlags,
+      });
+    }
     if (override === undefined) return undefined;
     const { kind, value } = override;
     if (value.length === 0) return yield* new ClaudeSettingsLaunchArgError({});

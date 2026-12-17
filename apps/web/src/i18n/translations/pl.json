@@ -12279,6 +12279,7 @@
   ],
   "9148aa99d92e4736": "Nie udało się przywrócić stanu wątku.",
   "c1432981b7df3abf": ["Dostawca dla ", ["model"], " jest niedostępny."],
+  "20994f4f38cc6e05": ["Nie udało się przesłać załącznika '", ["name"], "': ", ["reason"]],
   "bce2fc5cb332bb18": ["Nie udało się przesłać załącznika '", ["name"], "'."],
   "bb01141792e41958": "Nie udało się wczytać cytowanej odpowiedzi",
   "cc6576da11011395": "Wczytaj wcześniejsze tury, a potem kliknij cytat, aby spróbować ponownie. Zapisany cytat jest bez zmian.",

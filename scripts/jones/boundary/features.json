@@ -4,6 +4,22 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "attachment-upload-recovery",
+      "tests": [
+        "packages/client-runtime/src/rpc/http.test.ts",
+        "packages/client-runtime/src/jones/connection/betterRouteRecovery.test.ts",
+        "apps/web/src/observability/browserTraceExporter.test.ts",
+        "apps/web/src/lib/attachmentUploadQueue.test.ts",
+        "apps/web/src/jones/pendingSends/send.test.ts",
+        "packages/client-runtime/src/connection/supervisor.test.ts",
+        "apps/desktop/src/window/DesktopWindow.test.ts",
+        "apps/desktop/src/jones/networkDiagnostics.test.ts",
+        "apps/desktop/src/window/RemoteRequestHeaders.test.ts",
+        "apps/web/src/components/ChatView.logic.test.ts"
+      ],
+      "scope": "Release unread client responses, recover held uploads on HTTP route changes, allow checked Relay fallback, surface upload failures and trace sanitized main-window network errors."
+    },
+    {
       "id": "claude-typed-launch-options",
       "tests": [
         "apps/server/src/jones/provider/claudeLaunchOptions.test.ts",
@@ -5242,6 +5258,15 @@
         "apps/server/src/peer/RemoteDelegation.test.ts"
       ],
       "scope": "MCP and ACP callers whose tool calls send a boolean model option such as fastMode or ultracode as the text \"true\" or \"false\" have it read as the boolean where the model's descriptor declares a boolean. validateModelOptions applies it for local delegate_task, t3_thread_launch and create_threads, and on the destination of a remote delegate_task; the scheduled-task model edit, the account router's candidate admission and t3_thread_configure apply it too. Any other text, such as \"maybe\", \"1\" or \"True\", is still refused, and select options keep their text. The source of a remote task forwards options unchanged, because the destination's catalog decides them. No wire schema, tool description, persisted event or stored selection decoding changes."
+    },
+    {
+      "id": "pending-input-priority",
+      "tests": [
+        "packages/client-runtime/src/state/threadRequests.test.ts",
+        "apps/web/src/pendingUserInput.test.ts",
+        "apps/mobile/src/jones/questionAnswer/requestSelection.test.ts"
+      ],
+      "scope": "Pending user-input requests are ordered by urgency before chronology on every client: checkout recovery (a requestId starting checkout-recovery: or a checkout-recovery question) first because it blocks the thread from starting, then live requests that pause a running turn, then message requests such as t3_request_user_response cards, then requests that can no longer resume; ties stay oldest first. packages/client-runtime/src/jones/pendingUserInputPriority.ts owns the rule. threadRequests.ts sorts derivePendingThreadRequests userInputs through it and re-exports it, so mobile-nitro and the web monitor, which show userInputs[0], follow it. The accepted-shared web session-logic derivePendingUserInputs uses the same sort instead of raw createdAt order. Mobile request selection jumps to a newly arrived request that outranks the open one and otherwise keeps manual paging. The server shell summary is unchanged: it already prefers the newest pending input request. No wire, schema or persisted event change."
     }
   ]
 }

@@ -36,6 +36,7 @@ import {
 import { CloudSession } from "../platform/capabilities.ts";
 import {
   makeBetterRouteRecovery,
+  preflightHttpAlternate,
   type BetterRouteEntryOwner,
   type BetterRouteObservation,
 } from "../jones/connection/betterRouteRecovery.ts";
@@ -760,7 +761,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     if (alternates.length === 0) return;
     const results = yield* Effect.forEach(
       alternates,
-      (route: ConnectionRoute) => driver.preflight(latest, route),
+      (route: ConnectionRoute) => preflightHttpAlternate(driver, latest, route, cloudIdentity),
       { concurrency: "unbounded" },
     );
     if (!(yield* isLiveLease(lease))) return;

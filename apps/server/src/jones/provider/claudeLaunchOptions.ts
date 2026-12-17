@@ -46,54 +46,53 @@ function legacyPluginDirectories(tokens: ReadonlyArray<string>): ReadonlyArray<s
   return directories;
 }
 
-/** Interpret legacy arguments as before, then fill groups the legacy input leaves unset. */
+/** Resolve typed options over legacy user arguments after managed policy applies its locks. */
 export function resolveClaudeLaunchOptions(config?: ClaudeLaunchConfig) {
   const launchArgs = config?.launchArgs ?? "";
   const tokens = tokenizeCliArgs(launchArgs);
   const { flags } = parseCliArgs(tokens, claudeLaunchArgParseOptions);
   const typed = config?.launchOptions;
-  const additionalDirectories = legacyAdditionalDirectories(tokens);
-  const pluginDirectories = legacyPluginDirectories(tokens);
   const legacySettings = flags.settings?.trim() ?? "";
   const settingsOverride =
-    flags.settings !== undefined
-      ? {
-          kind: legacySettings.startsWith("{") ? ("inline" as const) : ("file" as const),
-          value: legacySettings,
-        }
-      : typed?.settingsFile !== undefined
-        ? { kind: "file" as const, value: typed.settingsFile }
+    typed?.settingsFile !== undefined
+      ? { kind: "file" as const, value: typed.settingsFile }
+      : flags.settings !== undefined
+        ? {
+            kind: legacySettings.startsWith("{") ? ("inline" as const) : ("file" as const),
+            value: legacySettings,
+          }
         : undefined;
 
-  if (
-    typed?.chrome !== undefined &&
-    flags.chrome === undefined &&
-    flags["no-chrome"] === undefined
-  ) {
+  const overriddenLegacyFlags: string[] = [];
+  const discardLegacyFlag = (flag: string) => {
+    if (flags[flag] === undefined) return;
+    overriddenLegacyFlags.push(`--${flag}`);
+    delete flags[flag];
+  };
+  if (typed?.chrome !== undefined) {
+    discardLegacyFlag("chrome");
+    discardLegacyFlag("no-chrome");
     flags[typed.chrome ? "chrome" : "no-chrome"] = null;
   }
-  if (typed?.appendSystemPrompt !== undefined && flags["append-system-prompt"] === undefined) {
+  if (typed?.additionalDirectories !== undefined) discardLegacyFlag("add-dir");
+  if (typed?.pluginDirectories !== undefined) discardLegacyFlag("plugin-dir");
+  if (typed?.appendSystemPrompt !== undefined) {
+    discardLegacyFlag("append-system-prompt");
     flags["append-system-prompt"] = typed.appendSystemPrompt;
   }
-  if (
-    typed?.appendSystemPromptFile !== undefined &&
-    flags["append-system-prompt-file"] === undefined
-  ) {
+  if (typed?.appendSystemPromptFile !== undefined) {
+    discardLegacyFlag("append-system-prompt-file");
     flags["append-system-prompt-file"] = typed.appendSystemPromptFile;
   }
+  if (typed?.settingsFile !== undefined) discardLegacyFlag("settings");
 
   return {
     launchArgs,
     tokens,
     flags,
     settingsOverride,
-    additionalDirectories:
-      flags["add-dir"] === undefined && additionalDirectories.length === 0
-        ? (typed?.additionalDirectories ?? [])
-        : additionalDirectories,
-    pluginDirectories:
-      flags["plugin-dir"] === undefined && pluginDirectories.length === 0
-        ? (typed?.pluginDirectories ?? [])
-        : pluginDirectories,
+    additionalDirectories: typed?.additionalDirectories ?? legacyAdditionalDirectories(tokens),
+    pluginDirectories: typed?.pluginDirectories ?? legacyPluginDirectories(tokens),
+    overriddenLegacyFlags,
   };
 }

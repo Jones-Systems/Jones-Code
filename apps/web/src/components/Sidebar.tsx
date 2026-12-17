@@ -56,6 +56,11 @@ import { discardComposerDraft } from "../lib/discardComposerDraft";
 import { WorkstreamCreateForm } from "./workstreams/WorkstreamSidebarSection";
 import { DispatcherSidebarCard } from "../jones/dispatcher/DispatcherSidebarCard";
 import {
+  collectBoundDispatcherThreadKeys,
+  filterOutBoundDispatcherThreads,
+} from "../jones/dispatcher/model";
+import { useDispatcherHosts } from "../jones/dispatcher/useDispatcherHosts";
+import {
   dropPinnedThreadOnWorkstream,
   isWorkstreamDropLane,
   reorderPersonalGroupPin,
@@ -584,6 +589,7 @@ function useSidebarThreads(input: {
   readonly connectedEnvironmentIds: readonly EnvironmentId[];
   readonly optimisticDrop: SidebarOptimisticDrop | null;
   readonly threads: readonly EnvironmentThreadShell[];
+  readonly boundDispatcherThreadKeys: ReadonlySet<string>;
   readonly delegatedUnderParent: ReadonlySet<string>;
   readonly routeRowThreadKey: string | null;
   readonly departingThreadKey: string | null;
@@ -617,10 +623,9 @@ function useSidebarThreads(input: {
   );
   const nowMinute = useNowMinute();
   const environmentThreads = filterSidebarEnvironmentThreads(threads, input.excludedEnvironmentIds);
-  const scopedThreads = filterSidebarV2VisibleThreads(
-    environmentThreads,
-    scopedProjectKeys,
-    delegatedUnderParent,
+  const scopedThreads = filterOutBoundDispatcherThreads(
+    filterSidebarV2VisibleThreads(environmentThreads, scopedProjectKeys, delegatedUnderParent),
+    input.boundDispatcherThreadKeys,
   );
   const settledResetKey = JSON.stringify([projectScopeKey, input.excludedEnvironmentKey]);
 
@@ -1658,6 +1663,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // Workstreams own grouping when enabled, so the Boring folder setting applies only in Project mode.
   // Resolve that before folders, shelves, ordering and traversal so it never hides the Working shelf.
   const projectFoldersEnabled = boringSidebarEnabled && !workstreamsEnabled;
+  const { hosts: dispatcherHosts } = useDispatcherHosts();
+  const boundDispatcherThreadKeys = collectBoundDispatcherThreadKeys(dispatcherHosts);
+  const dispatcherThreadTitleByKey =
+    boundDispatcherThreadKeys.size === 0
+      ? undefined
+      : new Map(
+          listedThreads.flatMap((thread) => {
+            const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+            return boundDispatcherThreadKeys.has(key) ? ([[key, thread.title]] as const) : [];
+          }),
+        );
   const {
     workingShelfEnabled,
     pinnedThreads,
@@ -1716,6 +1732,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     connectedEnvironmentIds,
     optimisticDrop,
     threads: listedThreads,
+    boundDispatcherThreadKeys,
     delegatedUnderParent,
     routeRowThreadKey,
     departingThreadKey,
@@ -5051,6 +5068,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           <DispatcherSidebarCard
                             activeThread={routeThreadRef}
                             onOpenThread={navigateToThread}
+                            threadTitleByKey={dispatcherThreadTitleByKey}
                           />
                         );
                         const items: ReactNode[] = [

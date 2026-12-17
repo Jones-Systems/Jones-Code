@@ -21,6 +21,7 @@ import { AppState, type AppStateStatus } from "react-native";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentCatalog } from "../../connection/catalog";
 import { connectionAtomRuntime } from "../../connection/runtime";
+import { scopedThreadKey } from "../../lib/scopedEntities";
 import type { Preferences } from "../../persistence/mobile-preferences";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { environmentServerConfigsAtom } from "../../state/server";
@@ -105,6 +106,40 @@ export function subscribeDispatcherForeground(
     if (state === "active") wake();
   });
   return () => subscription.remove();
+}
+
+export function useBoundDispatcherThreadKeys(
+  environments: ReadonlyArray<
+    Pick<WorkspaceEnvironment, "environmentId" | "connectionState"> & {
+      readonly isEnabled?: boolean;
+    }
+  >,
+): ReadonlySet<string> {
+  const readable = useEnvironmentsWithScope(environments, AuthOrchestrationReadScope);
+  const keysAtom = useMemo(
+    () =>
+      Atom.make((get) => {
+        if (!get(dispatcherSlotsEnabledAtom)) return new Set<string>() as ReadonlySet<string>;
+        const configs = get(environmentServerConfigsAtom);
+        const keys = new Set<string>();
+        for (const { environmentId, connectionState, isEnabled } of environments) {
+          if (isEnabled === false || connectionState !== "connected") continue;
+          if (!readable.has(environmentId)) continue;
+          const config = configs.get(environmentId);
+          if (config?.environment.capabilities.dispatcherSlotVersion !== DISPATCHER_SLOT_VERSION) {
+            continue;
+          }
+          const threadId = get(dispatcherSlotObservationAtom(environmentId))?.slot?.binding
+            ?.threadId;
+          if (threadId !== undefined) {
+            keys.add(scopedThreadKey(environmentId, threadId));
+          }
+        }
+        return keys as ReadonlySet<string>;
+      }),
+    [environments, readable],
+  );
+  return useAtomValue(keysAtom);
 }
 
 export function useDispatcherSlots(
