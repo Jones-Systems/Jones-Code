@@ -2,6 +2,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as NodePath from "@effect/platform-node/NodePath";
 import {
+  AccountRoutingDropReason,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -71,7 +72,7 @@ const eligible: AccountAllowance = {
 
 interface Candidate {
   readonly id: string;
-  readonly observe: Effect.Effect<AccountObservation | undefined>;
+  readonly observe: Effect.Effect<AccountObservation | AccountRoutingDropReason | undefined>;
 }
 
 const observation = (
@@ -417,11 +418,15 @@ describe("selectAutoAccount deadline", () => {
   );
 });
 
-const routingControlFixture = (candidates: ReadonlyArray<Candidate>) =>
+const routingControlFixture = (
+  candidates: ReadonlyArray<Candidate>,
+  family = driver,
+  traits?: FamilyRoutingTraits,
+) =>
   RoutingControl.layer.pipe(
     Layer.provideMerge(
       Layer.mergeAll(
-        routingFixture(candidates),
+        routingFixture(candidates, family, traits),
         Layer.effect(
           RoutingPolicyStore,
           Effect.gen(function* () {
@@ -823,4 +828,110 @@ it.effect(
       const unavailable = yield* fail(select([excluded, signedOut, apiKey]));
       assert.equal(unavailable.code, "no_verified_account");
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
+
+it.effect(
+  "diagnoses dropped Claude candidates and writes only fresh account-bound attestations",
+  () => {
+    const family = "claudeAgent";
+    const candidate = (
+      id: string,
+      billing: ObservedPaidSafety,
+      unsupported = false,
+    ): Candidate => ({
+      id,
+      observe: Effect.succeed({
+        ...observation(id, { status: "unknown" }),
+        ...(unsupported ? { models: [] } : {}),
+        billingSafety: () => billing,
+      }),
+    });
+    const layer = routingControlFixture(
+      [
+        { id: "claude_missing", observe: Effect.succeed("identityMissing") },
+        { id: "claude_settings", observe: Effect.succeed("settingsOverride") },
+        { id: "claude_probe", observe: Effect.succeed("probeError") },
+        candidate("claude_model", { status: "verified_off" }, true),
+        candidate("claude_fleet", { status: "unknown", attestationAllowed: true }),
+        candidate("claude_paid", { status: "on" }),
+      ],
+      ProviderDriverKind.make(family),
+      { requiresPaidSafety: true },
+    );
+    return Effect.gen(function* () {
+      const rpc = yield* makeAccountRoutingRpcHandlers;
+      const preview = () =>
+        rpc[WS_METHODS.serverPreviewAccountRouting]({ family, projectId, model });
+      const update = rpc[WS_METHODS.serverUpdateAccountRoutingPolicy];
+      const initial = yield* preview();
+      assert.isFalse(initial.eligible);
+      assert.sameDeepMembers(initial.candidateDrops ?? [], [
+        { instanceId: "claude_missing", reason: "identityMissing" },
+        { instanceId: "claude_settings", reason: "settingsOverride" },
+        { instanceId: "claude_probe", reason: "probeError" },
+        { instanceId: "claude_model", reason: "modelUnsupported" },
+        { instanceId: "claude_fleet", reason: "billingSafetyUnverified" },
+        { instanceId: "claude_paid", reason: "paidUsageEnabled" },
+      ]);
+      const accountKey = accountIdentityDigest(family, "claude_fleet");
+      const change = {
+        family,
+        expectedRevision: 0,
+        context: { projectId, model },
+        action: {
+          type: "attest",
+          accountKey,
+          expiresAt: DateTime.formatIso(DateTime.makeUnsafe(DAY_MS)),
+        },
+      } as const;
+      for (const action of [
+        { ...change.action, accountKey: accountIdentityDigest(family, "claude_paid") },
+        { ...change.action, accountKey: "unverified" },
+        { ...change.action, expiresAt: DateTime.formatIso(DateTime.makeUnsafe(31 * DAY_MS)) },
+      ]) {
+        assert.equal((yield* Effect.flip(update({ ...change, action }))).code, "invalid_request");
+      }
+      const saved = yield* update(change);
+      assert.equal(saved.revision, 1);
+      assert.deepEqual(saved.policy?.billingSafetyAttestations, [
+        {
+          accountKey,
+          paidSafety: "owner_attested_off",
+          issuedAt: DateTime.formatIso(DateTime.makeUnsafe(0)),
+          expiresAt: change.action.expiresAt,
+        },
+      ]);
+      assert.equal((yield* preview()).selectedInstanceId, "claude_fleet");
+      assert.equal((yield* Effect.flip(update(change))).code, "revision_conflict");
+      const revoked = yield* update({
+        family,
+        expectedRevision: 1,
+        action: { type: "revokeAttestation", accountKey },
+      });
+      assert.deepEqual(revoked.policy?.billingSafetyAttestations, []);
+      assert.isFalse((yield* preview()).eligible);
+    }).pipe(Effect.provide(layer));
+  },
+);
+
+it.effect("reports a timed-out candidate without previewing an unverified launch", () =>
+  Effect.gen(function* () {
+    const control = yield* RoutingControl.AccountRoutingControlService;
+    const checking = yield* control
+      .preview({ family: "codex", projectId, model })
+      .pipe(Effect.forkChild({ startImmediately: true }));
+    yield* TestClock.adjust("45 seconds");
+    const preview = yield* Fiber.join(checking);
+    assert.isFalse(preview.eligible);
+    assert.deepEqual(preview.candidateDrops, [
+      { instanceId: "codex_late", reason: "probeTimeout" },
+    ]);
+  }).pipe(
+    Effect.provide(
+      routingControlFixture([
+        fast("codex_unverified", { status: "unknown" }),
+        lagging("codex_late"),
+      ]),
+    ),
+  ),
 );
