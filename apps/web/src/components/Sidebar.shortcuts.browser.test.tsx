@@ -17,7 +17,8 @@ import {
   threadWithHistory,
   type FakeDriver,
 } from "../../test/fakeEnvironment";
-import { act, render } from "../../test/render";
+import { act, fakeTimers, render } from "../../test/render";
+import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
 
 // The socket is the only fake layer; see test/appScenarios.renders.tsx.
 vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
@@ -37,16 +38,15 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
 vi.mock(import("~/state/server"), async (original) => {
   const actual = await original();
   const { Atom } = await import("effect/reactivity");
-  const { compileResolvedKeybindingRule, compileResolvedKeybindingsConfig } =
-    await import("@t3tools/shared/keybindings");
+  const { compileResolvedKeybindingsConfig } = await import("@t3tools/shared/keybindings");
   const keybindings = compileResolvedKeybindingsConfig([
     { key: "mod+shift+]", command: "thread.next", when: "!previewFocus && !previewOpen" },
+    { key: "mod+1", command: "thread.jump.1", when: "!previewFocus" },
   ]);
-  const legacyBinding = compileResolvedKeybindingRule({ key: "mod+1", command: "thread.jump.1" })!;
-  return { ...actual, primaryServerKeybindingsAtom: Atom.make([...keybindings, legacyBinding]) };
+  return { ...actual, primaryServerKeybindingsAtom: Atom.make(keybindings) };
 });
 
-it("leaves traversal to the preview and ignores retired numbered thread bindings", async () => {
+it("leaves thread shortcuts and their hints to the preview when their rules exclude it", async () => {
   const [first, second] = [threadWithHistory("thread-a", 1), threadWithHistory("thread-b", 1)];
   using _environment = installFakeEnvironment([first, second]);
   using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
@@ -73,12 +73,22 @@ it("leaves traversal to the preview and ignores retired numbered thread bindings
 
   const press = () => userEvent.keyboard("{Control>}{Shift>}]{/Shift}{/Control}");
   const jumpHint = () => document.querySelector("[data-jump-hint]");
+  const whileHoldingControl = async (assertJumpHints: () => void) => {
+    using _timers = fakeTimers();
+    await userEvent.keyboard("{Control>}");
+    try {
+      await act(() => vi.advanceTimersByTime(THREAD_JUMP_HINT_SHOW_DELAY_MS));
+      await vi.waitFor(assertJumpHints);
+    } finally {
+      await userEvent.keyboard("{/Control}");
+    }
+  };
   const firstPath = `/${ENVIRONMENT_ID}/${first.id}`;
 
   await userEvent.click(page.getByRole("button", { name: "Reload" }));
   await press();
   expect(router.history.location.pathname).toBe(firstPath);
-  expect(jumpHint()).toBeNull();
+  await whileHoldingControl(() => expect(jumpHint()).toBeNull());
 
   const firstRef = scopeThreadRef(ENVIRONMENT_ID, first.id);
   await act(() => useRightPanelStore.getState().openBrowser(firstRef, null));
@@ -91,8 +101,5 @@ it("leaves traversal to the preview and ignores retired numbered thread bindings
   await vi.waitFor(() =>
     expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/${second.id}`),
   );
-  await userEvent.keyboard("{Control>}1");
-  expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/${second.id}`);
-  expect(jumpHint()).toBeNull();
-  await userEvent.keyboard("{/Control}");
+  await whileHoldingControl(() => expect(jumpHint()).not.toBeNull());
 });

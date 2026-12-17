@@ -15,7 +15,7 @@ export interface ShortcutEventLike {
   altKey: boolean;
 }
 
-interface ShortcutModifierStateLike {
+export interface ShortcutModifierStateLike {
   metaKey: boolean;
   ctrlKey: boolean;
   shiftKey: boolean;
@@ -79,7 +79,7 @@ export function resolveEventKeys(event: ShortcutEventLike): Set<string> {
   return keys;
 }
 
-function matchesKeybindingShortcutModifiers(
+export function matchesKeybindingShortcutModifiers(
   event: ShortcutModifierStateLike,
   shortcut: KeybindingShortcut,
   platform: string,

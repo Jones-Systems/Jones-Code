@@ -270,11 +270,7 @@ import { openUseInAnotherApp } from "./mcp/UseInAnotherAppDialog";
 import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog";
 import { settingsForThisPlatform, SETTINGS_SECTION_LABELS } from "./settings/settingsSearch";
 import { primaryServerKeybindingsAtom } from "../state/server";
-import {
-  addNumberedPickerShortcuts,
-  numberedPickerIndexFromCommand,
-  resolveShortcutCommand,
-} from "../keybindings";
+import { resolveShortcutCommand, threadJumpIndexFromCommand } from "../keybindings";
 import { CommandDialog, CommandDialogPopup, CommandFooterAction } from "./ui/command";
 import { Button } from "./ui/button";
 import { stackedThreadToast, toastManager } from "./ui/toast";
@@ -534,7 +530,7 @@ function OpenCommandPaletteDialog(props: {
         delegatedUnderParent,
       ),
   );
-  const keybindings = addNumberedPickerShortcuts(useAtomValue(primaryServerKeybindingsAtom));
+  const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const providersByEnvironment = useEnvironmentProviders();
   const { changeThemeItem, changeAppearanceItem, themeEditorItem } = useCommandPaletteThemeItems();
   const currentView = viewStack.at(-1)?.view ?? null;
@@ -2589,6 +2585,7 @@ function OpenCommandPaletteDialog(props: {
       }
     }
     // Global new-thread handlers ignore shortcuts while the palette is open.
+    const isJump = threadJumpIndexFromCommand(command ?? "") !== null;
     const isNewThread =
       !event.nativeEvent.isComposing &&
       event.keyCode !== 229 &&
@@ -2596,16 +2593,18 @@ function OpenCommandPaletteDialog(props: {
         command === "chat.newLocal" ||
         command === "chat.newWithoutProject");
     const matchingItem =
-      isNewThread || numberedPickerIndexFromCommand(command ?? "") !== null
+      isJump || isNewThread
         ? displayedGroups
             .flatMap((group) => group.items)
             .find((item) => item.shortcutCommand === command)
         : undefined;
-    if (matchingItem) {
+    if (isJump || matchingItem) {
       (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
       event.preventDefault();
       event.stopPropagation();
-      executeItem(matchingItem);
+      if (matchingItem) {
+        executeItem(matchingItem);
+      }
       return;
     }
     if (command === "thread.copyReference") {

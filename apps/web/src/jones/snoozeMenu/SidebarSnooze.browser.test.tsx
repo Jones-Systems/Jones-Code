@@ -51,6 +51,7 @@ it.each(
     isActive: false,
     isRouteThread: false,
     readOpensPullRequestsInRightPanel: () => false,
+    jumpLabel: null,
     currentEnvironmentId: thread.environmentId,
     environmentLabel: "Synthetic environment",
     environmentMachine: "server",
