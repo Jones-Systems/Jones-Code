@@ -257,6 +257,6 @@ Linux arm64 source remains available. A Node SEA regression introduced in
 ([Node issue 67048](https://github.com/nodejs/node/issues/67048)). Node 26.8.2
 predates the reported regression but is below the 26.15.1 build floor; this
 package has not qualified Linux arm64.
-It does not apply the application server's separate arm64 workaround. Packaging
+The application server archive's Linux arm64 page check does not cover it. Packaging
 and synthetic manager tests are distinct from live fleet qualification and
 exact-version data compatibility evidence.
