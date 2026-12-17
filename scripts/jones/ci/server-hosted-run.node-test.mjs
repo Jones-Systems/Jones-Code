@@ -9,6 +9,7 @@ import {
   cacheEnvironment,
   prepareManifest,
   canonicalRepository,
+  serverEnvironmentDigest,
   sha256,
 } from "./server-result-manifest.mjs";
 import {
@@ -72,7 +73,7 @@ function spawnDouble(directory, { status = 0, mutate } = {}) {
   const calls = [];
   const spawn = (command, args, options) => {
     calls.push({ command, args, options });
-    if (status === 0) {
+    if (status === 0 || mutate) {
       const { files } = JSON.parse(options.env.JONES_HOSTED_SERVER_PLAN);
       NodeFS.writeFileSync(
         NodePath.join(options.env.RUNNER_TEMP, "test-results.json"),
@@ -256,18 +257,53 @@ NodeTest.test(
         manifestFor(directory, (entry) => ({ ...entry, caseDigest: "e".repeat(64) })),
     });
     const double = spawnDouble(setup.directory);
-    await NodeAssert.rejects(run(setup, double), (error) => {
-      NodeAssert.match(
-        error.message,
-        /Fresh audit disagreed with the cached result for src\/[a-f]\.test\.ts \(caseDigest\)/,
-      );
-      return true;
-    });
+    const log = t.mock.method(console, "log", () => {});
+    await NodeAssert.rejects(
+      run(
+        setup,
+        double,
+        { JONES_SERVER_R2_CACHE_EPOCH: "epoch-2" },
+        {
+          inputsFor: async (_root, sanitized, environmentDigest) => {
+            NodeAssert.equal(sanitized.JONES_SERVER_R2_CACHE_EPOCH, undefined);
+            NodeAssert.equal(
+              environmentDigest,
+              serverEnvironmentDigest({
+                ...sanitized,
+                JONES_SERVER_R2_CACHE_EPOCH: "epoch-2",
+              }),
+            );
+            return stubInputs();
+          },
+        },
+      ),
+      (error) => {
+        NodeAssert.match(
+          error.message,
+          /Fresh audit disagreed with the cached result for src\/[a-f]\.test\.ts \(caseDigest\)/,
+        );
+        return true;
+      },
+    );
     const evidence = JSON.parse(
       NodeFS.readFileSync(NodePath.join(setup.directory, "temp/server-result-cache.json"), "utf8"),
     );
     NodeAssert.equal(evidence.audit.matched, false);
     NodeAssert.equal(double.calls.length, 1);
+    const alarms = log.mock.calls.flatMap(({ arguments: [line] }) =>
+      line.startsWith('{"event":"jones_ci_cache_escape_alarm"') ? [JSON.parse(line)] : [],
+    );
+    NodeAssert.equal(alarms.length, 1);
+    const [alarm] = alarms;
+    NodeAssert.equal(alarm.severity, "P0");
+    NodeAssert.equal(alarm.file, evidence.audit.file);
+    NodeAssert.equal(alarm.inputDigest, digestFor(alarm.file));
+    NodeAssert.equal(alarm.cachedProducer.commit, commit);
+    NodeAssert.equal(alarm.freshRun.run, "900");
+    NodeAssert.deepEqual(alarm.freshRun.differing, ["caseDigest"]);
+    NodeAssert.deepEqual(alarm.executionMode, { cache: "r2", lane: "stateful", isolate: true });
+    NodeAssert.equal(alarm.cacheEpoch, "epoch-2");
+    NodeAssert.match(alarm.remediation, /JONES_SERVER_R2_CACHE_EPOCH/);
 
     // A different count disagrees as well.
     const counts = await environment(t, {
@@ -275,6 +311,32 @@ NodeTest.test(
         manifestFor(directory, (entry) => ({ ...entry, passed: entry.passed + 1 })),
     });
     await NodeAssert.rejects(run(counts, spawnDouble(counts.directory)), /disagreed.*\(passed\)/);
+  },
+);
+
+NodeTest.test(
+  "a failed audit file emits an escape alarm without accepting the failed report",
+  async (t) => {
+    const setup = await environment(t);
+    const log = t.mock.method(console, "log", () => {});
+    const double = spawnDouble(setup.directory, {
+      status: 1,
+      mutate: (value) => ({
+        ...value,
+        success: false,
+        testResults: value.testResults.map((module) => ({ ...module, status: "failed" })),
+      }),
+    });
+    await NodeAssert.rejects(run(setup, double), /Server shard failed: 1/);
+    const [alarm] = log.mock.calls.flatMap(({ arguments: [line] }) =>
+      line.startsWith('{"event":"jones_ci_cache_escape_alarm"') ? [JSON.parse(line)] : [],
+    );
+    NodeAssert.deepEqual(alarm.freshRun.outcome, { moduleStatus: "failed" });
+    NodeAssert.equal(alarm.cacheEpoch, null);
+    NodeAssert.equal(
+      NodeFS.existsSync(NodePath.join(setup.directory, "temp/server-result-cache.json")),
+      false,
+    );
   },
 );
 
@@ -446,7 +508,11 @@ async function realVitest(t) {
     NodePath.join(directory, "node_modules"),
     "dir",
   );
-  for (const file of ["server-hosted-lanes.mjs", "server-hosted-parallel.vitest.mjs"])
+  for (const file of [
+    "server-hosted-lanes.mjs",
+    "server-hosted-parallel.vitest.mjs",
+    "server-hosted-pure-leaks.setup.mjs",
+  ])
     NodeFS.copyFileSync(
       NodePath.join(import.meta.dirname, file),
       NodePath.join(directory, "scripts/jones/ci", file),
@@ -465,7 +531,7 @@ async function realVitest(t) {
   const calls = [];
   const spawn = (command, args, options) => {
     calls.push(options.env);
-    const result = NodeChildProcess.spawnSync(command, args, {
+    const result = NodeChildProcess.spawnSync(command, [...args, "--no-file-parallelism"], {
       ...options,
       stdio: "pipe",
       encoding: "utf8",
@@ -499,6 +565,25 @@ async function realVitest(t) {
   };
   return { directory, files, calls, run };
 }
+
+NodeTest.test(
+  "the real pure worker rejects a persistent prototype descriptor change",
+  async (t) => {
+    const { directory, files, run } = await realVitest(t);
+    NodeFS.writeFileSync(
+      NodePath.join(server(directory), files[0]),
+      'test("runs", () => { Object["prototype"].jonesLeakFixture = true; });',
+    );
+    const log = t.mock.method(console, "log", () => {});
+    const none = { github: "http://127.0.0.1:1", worker: "http://127.0.0.1:1" };
+    await NodeAssert.rejects(run(none, { JONES_SERVER_R2_CACHE: "off" }), /Server shard failed: 1/);
+    NodeAssert.ok(
+      log.mock.calls.some(({ arguments: [line] }) =>
+        line.includes("Pure server test leaked worker state: Object.prototype"),
+      ),
+    );
+  },
+);
 
 NodeTest.test(
   "real Vitest runs only the audit when every other file has a verified hit",

@@ -604,6 +604,7 @@ export async function resolveProducer({
 // paths and credentials must never enter the environment fingerprint.
 export function serverEnvironmentDigest(env) {
   const scratch = env.JONES_CHECKOUT_TEST_SCRATCH;
+  const epoch = cacheEpoch(env);
   const mode =
     scratch &&
     env.RUNNER_TEMP &&
@@ -623,8 +624,13 @@ export function serverEnvironmentDigest(env) {
       env.LC_ALL,
       env.ImageVersion,
       mode,
+      ...(epoch ? [epoch] : []),
     ]),
   );
+}
+
+export function cacheEpoch(env) {
+  return env.JONES_SERVER_R2_CACHE_EPOCH || null;
 }
 
 function checkoutBaseSha(pull, cwd) {
@@ -733,7 +739,12 @@ export async function prepareManifest({ env, runtime, fetchImpl, allowLoopbackHt
       timeoutMs,
     });
     parseManifest(bytes, producer, runtime);
-    return { producer, value: bytes.toString("base64") };
+    const epoch = cacheEpoch(env);
+    return {
+      producer,
+      value: bytes.toString("base64"),
+      ...(epoch ? { cacheEpoch: epoch } : {}),
+    };
   } catch (error) {
     return { reason: error instanceof CacheFallback ? error.reason : "prepare-error" };
   }
@@ -826,6 +837,34 @@ export function verifyAudit(plan, outcomes) {
   const cached = plan.manifest.files[plan.audit];
   const differing = auditFields.filter((field) => fresh[field] !== cached[field]);
   return { file: plan.audit, matched: differing.length === 0, differing };
+}
+
+// A failing file (including an afterAll leak) cannot produce passing cache evidence.
+// It can still prove a disagreement with the cached pass.
+export function failedAudit(plan, report, serverRoot) {
+  const module = report?.testResults?.find(
+    (result) =>
+      typeof result.name === "string" &&
+      NodePath.relative(serverRoot, moduleName(result.name, serverRoot)) === plan.audit,
+  );
+  return module?.status === "failed" ? { file: plan.audit, differing: ["moduleStatus"] } : null;
+}
+
+export function cacheEscapeAlarm({ plan, audit, outcome, consumer, shard, epoch, lane }) {
+  const { file, differing } = audit;
+  const cached = plan.manifest.files[file];
+  return {
+    event: "jones_ci_cache_escape_alarm",
+    severity: "P0",
+    file,
+    inputDigest: cached.inputDigest,
+    cachedProducer: { ...plan.producer, outcome: cached },
+    freshRun: { ...consumer, shard, outcome, differing },
+    executionMode: { cache: plan.mode, lane, isolate: lane !== "pure" },
+    cacheEpoch: epoch,
+    remediation:
+      "Bump JONES_SERVER_R2_CACHE_EPOCH in CI, rerun the shard fresh, and investigate the disagreement before reusing results.",
+  };
 }
 
 /** `server-result-cache.json`: how each file of the shard was satisfied, for Server Timings. */

@@ -20,6 +20,8 @@ const statefulPath =
   /(?:sqlite|database|migration|git|worktree|playwright|chromium|persistence|orchestration|socket|integration|testkit|fixture|serverTestStartup)/i;
 const sideEffects =
   /\b(?:process|globalThis|global|window|document|Bun|Deno|require|eval|Function|fetch|WebSocket|XMLHttpRequest|vi|vitest\s*\.|setTimeout|setInterval|setImmediate|Worker|SharedArrayBuffer|Atomics)\b|\.(?:prototype|defineProperty|setPrototypeOf|listen|connect|spawn|execFile|mock|spyOn)\b/;
+// Decoding the voice binding initializes Effect's worker-global current-fiber slot.
+const requiresIsolation = new Set(["src/voiceReview/config.test.ts"]);
 
 // Hosted 3-worker isolated lane (isolate: true). Qualifies only when path, AST,
 // package allowlist, testkit/fixture and 1-hop checks pass; contention-sensitive,
@@ -58,7 +60,13 @@ function classifier(root) {
     if (pureMemo.has(file)) return pureMemo.get(file);
     pureMemo.set(file, false);
     const path = NodePath.relative(root, file);
-    if (!path.startsWith("src/") || !path.endsWith(".ts") || statefulPath.test(path)) return false;
+    if (
+      !path.startsWith("src/") ||
+      !path.endsWith(".ts") ||
+      statefulPath.test(path) ||
+      requiresIsolation.has(path)
+    )
+      return false;
     try {
       if (NodeFS.realpathSync(file) !== file) return false;
       const source = NodeFS.readFileSync(file, "utf8");

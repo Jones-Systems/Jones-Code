@@ -62,6 +62,7 @@ const base = {
   "scripts/lib/sharded-tests.ts": "export const shard = 1;\n",
   "scripts/jones/ci/server-hosted-lanes.mjs": "export const lanes = 1;\n",
   "scripts/jones/ci/server-hosted-parallel.vitest.mjs": "export default {};\n",
+  "scripts/jones/ci/server-hosted-pure-leaks.setup.mjs": "export {};\n",
   [startup + "migrationTemplateStore.globalSetup.ts"]:
     'import { store } from "./migrationTemplateStore.ts";\nexport default () => store;\n',
   [startup + "migrationTemplateStore.ts"]: "export const store = 1;\n",
@@ -152,6 +153,7 @@ NodeTest.test("every shared setup, configuration and lock file invalidates every
     "scripts/lib/sharded-tests.ts",
     "scripts/jones/ci/server-hosted-lanes.mjs",
     "scripts/jones/ci/server-hosted-parallel.vitest.mjs",
+    "scripts/jones/ci/server-hosted-pure-leaks.setup.mjs",
     startup + "migrationTemplateStore.globalSetup.ts",
     startup + "migrationTemplateStore.ts",
     startup + "compileCache.setup.ts",
