@@ -6,6 +6,7 @@ import {
   type DevicePlatform,
   type DeviceServiceState,
   type DeviceSummary,
+  type DeviceToolTargetInput,
   DeviceToolUnavailableError,
   LOCAL_DEVICE_HOST_ID,
   type ThreadId,
@@ -16,18 +17,13 @@ import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2Pe
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as AgentDeviceInteraction from "../../../device/AgentDeviceInteraction.ts";
 import * as DeviceService from "../../../device/DeviceService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { threadWorkspaceRoot } from "../../../project/threadWorkspaceRoot.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { DeviceScreenshotToolkit, DeviceStandardToolkit, DeviceToolkit } from "./tools.ts";
-
-function agentDeviceTargetArgs(device: DeviceSummary): ReadonlyArray<string> {
-  return device.platform === "ios"
-    ? ["--platform", "ios", "--udid", device.id]
-    : ["--platform", "android", "--serial", device.id];
-}
 
 const plainWord = /^[a-zA-Z0-9_./:-]+$/;
 
@@ -43,7 +39,7 @@ const commandWord = (value: string, platform: NodeJS.Platform) =>
 /** `targetArgs` are the flags the command still needs; a bound launcher needs none. */
 function agentDeviceQuickStart(
   device: DeviceSummary,
-  targetArgs = agentDeviceTargetArgs(device),
+  targetArgs = AgentDeviceInteraction.agentDeviceTargetArgs(device),
   command = "agent-device",
   host:
     | { readonly kind: "eas" }
@@ -292,6 +288,45 @@ const settleClaims = Effect.fn("handlers.settleClaims")(function* (opened: {
 
 const toolError = (error: DeviceError | DeviceToolUnavailableError) => error;
 
+const resolveOpenSession = Effect.fn("handlers.resolveOpenSession")(function* (
+  input: DeviceToolTargetInput,
+) {
+  const scope = yield* requireDeviceAccess;
+  const devices = yield* DeviceService.DeviceService;
+  const threadId = scope.thread.threadId;
+  const hostId =
+    input.hostId === undefined
+      ? undefined
+      : yield* resolveHostId((yield* devices.state).hosts, input.hostId);
+  const target =
+    input.deviceId === undefined
+      ? (yield* devices.sessionsForThread(threadId)).findLast(
+          (session) => hostId === undefined || session.hostId === hostId,
+        )
+      : Option.getOrUndefined(
+          yield* devices
+            .locateSession({ threadId, deviceId: input.deviceId, hostId })
+            .pipe(mapLocateErrors),
+        );
+  if (!target) {
+    return yield* new DeviceToolUnavailableError({
+      reason:
+        input.deviceId === undefined
+          ? "No device is open in this thread. Call device_open first."
+          : `Device ${input.deviceId} is not open in this thread. Call device_open first.`,
+    });
+  }
+  return target;
+});
+
+const mutateDevice = (
+  input: DeviceToolTargetInput,
+  action: Parameters<typeof AgentDeviceInteraction.mutate>[1],
+) =>
+  resolveOpenSession(input).pipe(
+    Effect.flatMap((session) => AgentDeviceInteraction.mutate(session, action)),
+  );
+
 const handlers = {
   device_list: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
@@ -378,12 +413,7 @@ const handlers = {
       const holders = yield* settleClaims(opened);
       const agent = yield* devices.agentTarget(opened);
       const hostKind = after.hosts.find((host) => host.id === device.hostId)?.kind;
-      const targetArgs = [
-        ...(agent.agentDeviceId === null
-          ? []
-          : agentDeviceTargetArgs({ ...device, id: agent.agentDeviceId })),
-        ...agent.args,
-      ];
+      const targetArgs = AgentDeviceInteraction.boundAgentDeviceArgs(device, agent);
       const launcher = yield* devices.agentLauncher({ ...opened, targetArgs });
       if (Option.isNone(launcher)) {
         return yield* new DeviceToolUnavailableError({
@@ -421,33 +451,25 @@ const handlers = {
       };
     }).pipe(Effect.mapError(toolError)),
   ),
+  device_open_app: McpToolAccess.actsAsCaller((input) =>
+    mutateDevice(input, { kind: "open", appId: input.appId, relaunch: input.relaunch }),
+  ),
+  device_snapshot: McpToolAccess.readsAsCaller((input) =>
+    resolveOpenSession(input).pipe(Effect.flatMap(AgentDeviceInteraction.snapshot)),
+  ),
+  device_press: McpToolAccess.actsAsCaller((input) =>
+    mutateDevice(input, { kind: "press", ref: input.ref }),
+  ),
+  device_fill: McpToolAccess.actsAsCaller((input) =>
+    mutateDevice(input, { kind: "fill", ref: input.ref, text: input.text }),
+  ),
+  device_scroll: McpToolAccess.actsAsCaller((input) =>
+    mutateDevice(input, { kind: "scroll", direction: input.direction }),
+  ),
   device_screenshot: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
-      const scope = yield* requireDeviceAccess;
+      const target = yield* resolveOpenSession(input);
       const devices = yield* DeviceService.DeviceService;
-      const threadId = scope.thread.threadId;
-      const hostId =
-        input.hostId === undefined
-          ? undefined
-          : yield* resolveHostId((yield* devices.state).hosts, input.hostId);
-      const target =
-        input.deviceId === undefined
-          ? (yield* devices.sessionsForThread(threadId)).findLast(
-              (session) => hostId === undefined || session.hostId === hostId,
-            )
-          : Option.getOrUndefined(
-              yield* devices
-                .locateSession({ threadId, deviceId: input.deviceId, hostId })
-                .pipe(mapLocateErrors),
-            );
-      if (!target) {
-        return yield* new DeviceToolUnavailableError({
-          reason:
-            input.deviceId === undefined
-              ? "No device is open in this thread. Call device_open first."
-              : `Device ${input.deviceId} is not open in this thread. Call device_open first.`,
-        });
-      }
       const shot = yield* devices.screenshot(target);
       const dimensions = readImageDimensions(shot.png);
       if (dimensions === null) {
