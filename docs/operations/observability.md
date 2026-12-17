@@ -846,7 +846,9 @@ without selecting another gateway. Requests use the selected environment's
 existing HTTP authorization; the client does not receive collector URLs or
 tokens or substitute its own machine's resources. Header remounts and tab visibility
 changes retain the selected gateway's sample and ten-second polling cadence,
-while source samples still expire after thirty seconds.
+while presented client samples remain valid for ninety seconds across transient
+interruptions (and live collector samples remain validated at thirty seconds on
+the gateway).
 
 A shared parent collector can serve all mapped nodes. Each shared slot requires
 an explicit machine GUID from `/api/v3/nodes`; unmapped slots stay unavailable.
@@ -927,10 +929,14 @@ not a direct measurement of memory pressure. The breadcrumb receives its natural
 width first; complete badges fit into the remaining space in VPS, Test, Mini,
 Home order, with hidden badges removed from keyboard focus.
 
-Source timestamps older than 30 seconds become unavailable. The client expires
-presented values at 30 seconds even while another request is pending, polls every
-ten seconds while visible, clears samples when hidden or after failures, and
-releases timers and aborts its request on unmount.
+Live collector timestamps older than 30 seconds become unavailable on the gateway
+with an explicit diagnostic. The client keeps presented values for 90 seconds across
+transient wake or network interruptions, polls every ten seconds while visible,
+retries failed polls with bounded backoff (2s, 4s, 10s), hedges stalled gateway
+requests after 2 seconds, enforces a 12-second end-to-end client request deadline,
+refreshes immediately on focus/online/reconnect recovery, reports failed-refresh
+expiry as `upstream_unavailable`, and releases timers and aborts its request on
+unmount.
 
 ## Mac laptop launch admission
 

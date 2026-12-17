@@ -21,21 +21,45 @@ const request = Effect.gen(function* () {
   return yield* fetchEnvironmentHostStatus(prepared.value);
 });
 
+const HOST_STATUS_FETCH_TIMEOUT_MS = 12_000;
+
 export async function fetchHostStatus(
   environmentId: EnvironmentId,
   signal: AbortSignal,
 ): Promise<HostStatusSnapshot> {
-  const atom = connectionAtomRuntime.atom(
-    Effect.gen(function* () {
-      const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
-      return yield* registry.run(environmentId, request);
-    }),
-  );
-  const result = await executeAtomQuery(appAtomRegistry, atom, {
-    signal,
-    reportFailure: false,
-    reportDefect: false,
-  });
-  if (result._tag === "Failure") throw squashAtomCommandFailure(result);
-  return result.value;
+  const attempt = new AbortController();
+  const onAbort = () => attempt.abort(signal.reason);
+  if (signal.aborted) {
+    attempt.abort(signal.reason);
+  } else {
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
+  let timedOut = false;
+  // Bound atom runtime initialization and supervisor lookup as well as HTTP so a stall
+  // outside the inner 8s HTTP timeout cannot leave the poll loop permanently pending.
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    attempt.abort(new Error("Host status request timed out."));
+  }, HOST_STATUS_FETCH_TIMEOUT_MS);
+  try {
+    const atom = connectionAtomRuntime.atom(
+      Effect.gen(function* () {
+        const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+        return yield* registry.run(environmentId, request);
+      }),
+    );
+    const result = await executeAtomQuery(appAtomRegistry, atom, {
+      signal: attempt.signal,
+      reportFailure: false,
+      reportDefect: false,
+    });
+    if (result._tag === "Failure") {
+      if (timedOut) throw new Error("Host status request timed out.");
+      throw squashAtomCommandFailure(result);
+    }
+    return result.value;
+  } finally {
+    clearTimeout(timeout);
+    signal.removeEventListener("abort", onAbort);
+  }
 }
