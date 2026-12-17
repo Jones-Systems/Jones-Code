@@ -54,9 +54,6 @@ const UNDECLARED_READS = {
   // Install rehearsal tests drive the desktop install coordinator, and server
   // tests import client-runtime state reducers and fixtures.
   t3: ["@t3tools/desktop", "@t3tools/client-runtime"],
-  // The Install status rehearsal browser command runs the server's fleet
-  // rehearsal and install closeout CLI, about half of the server's files.
-  "@t3tools/web": ["t3"],
   // The MCP tool-use, workflow-authoring and voice-cleanup graders import
   // server, client-runtime and provider-testing sources.
   "@t3tools/evals": ["t3", "@t3tools/client-runtime", "@t3tools/provider-testing"],
@@ -66,6 +63,8 @@ const UNDECLARED_READS = {
 const UNDECLARED_PATH_READS = [
   // The mobile app config test checks the universal-link files web serves.
   [/^apps\/web\/public\/\.well-known\//, ["@t3tools/mobile"]],
+  // The web Vite config reads device tool versions for third-party notices.
+  [/^apps\/server\/src\/device\/deviceToolVersions\.json$/, ["@t3tools/web"]],
   // Desktop native helper and retention tests load these server sources and
   // what they import.
   [
@@ -117,6 +116,9 @@ function select(files, packages) {
         outputs[key],
       ]),
     ),
+    // The four web shards already cover the install rehearsal when selected.
+    // Run just that browser test when only its server side is affected.
+    test_web_install_rehearsal: outputs.test_server && !outputs.test_web,
     ...Object.fromEntries(
       Object.entries(SPLIT_PACKAGES).map(([job, name]) => [job, selected.has(name)]),
     ),

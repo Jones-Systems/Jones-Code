@@ -33,6 +33,7 @@ test("docs-only changes skip package work; all unknown/global/manifest changes s
     "typecheck",
     "build",
     "test_web",
+    "test_web_install_rehearsal",
     "test_server",
     "test_desktop",
     "test_mobile",
@@ -43,6 +44,8 @@ test("docs-only changes skip package work; all unknown/global/manifest changes s
     assert.equal(docs[job], false, job);
   assert.equal(docs.test_packages, "[]");
   const full = select(null, packages);
+  assert.equal(full.test_web, true);
+  assert.equal(full.test_web_install_rehearsal, false);
   for (const file of [
     "unrecognized/file.ts",
     "package.json",
@@ -96,8 +99,12 @@ test("undeclared cross-workspace imports select their importing suites (DIFF-3 r
     // apps/server/src/ws.test.ts
     ["packages/client-runtime/src/state/shellReducer.ts", ["test_server"]],
     // apps/web/src/jones/installStatus/fleetRehearsalCommand.ts
-    ["apps/server/src/jones/updates/installCloseoutCli.ts", ["test_web", "@t3tools/evals"]],
-    ["apps/server/integration/jones-e2e/installRehearsal/seams.ts", ["test_web"]],
+    [
+      "apps/server/src/jones/updates/installCloseoutCli.ts",
+      ["test_web_install_rehearsal", "@t3tools/evals"],
+    ],
+    ["apps/server/integration/jones-e2e/installRehearsal/seams.ts", ["test_web_install_rehearsal"]],
+    ["apps/server/src/device/deviceToolVersions.json", ["test_web"]],
     // apps/desktop/src/jones/updates/jonesNativeHelperSource.test.ts
     ["apps/server/src/environment/nativeStoreAuthorityPersistence.ts", ["test_desktop"]],
     // evals/workflow-authoring/grade.ts and evals/voice-cleanup/opencode.ts
@@ -131,6 +138,24 @@ test("undeclared cross-workspace imports select their importing suites (DIFF-3 r
   assert.equal(boundary.test_server, false);
   assert.equal(boundary.test_desktop, false);
   assert.equal(boundary.test_web, false);
+});
+
+test("server-only changes run the web rehearsal without selecting the web shards", () => {
+  for (const file of [
+    "apps/server/src/server.ts",
+    "apps/server/src/jones/updates/installCloseoutCli.ts",
+    "apps/server/integration/jones-e2e/installRehearsal/seams.ts",
+  ]) {
+    const server = select([file], packages);
+    assert.equal(server.test_server, true, file);
+    assert.equal(server.test_web, false, file);
+    assert.equal(server.test_web_install_rehearsal, true, file);
+
+    const both = select([file, "apps/web/src/main.tsx"], packages);
+    assert.equal(both.test_server, true, file);
+    assert.equal(both.test_web, true, file);
+    assert.equal(both.test_web_install_rehearsal, false, file);
+  }
 });
 
 test("the split and package batch partition every previously enrolled workspace test", () => {

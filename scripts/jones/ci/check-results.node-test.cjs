@@ -94,6 +94,23 @@ test("the Darwin server job is required when selected and may skip only when sel
   assert.deepEqual(failures(unexplained), [job]);
 });
 
+test("Linux enrollment skips only when both classifiers select it out", () => {
+  const job = "native_enrollment_qualification";
+  const results = green();
+  results[job].result = "skipped";
+  results.native_changes.outputs.enrollment = "false";
+  assert.deepEqual(failures(results), [job]);
+
+  results.linux_changes.outputs.test_server = "false";
+  assert.deepEqual(failures(results), []);
+  results.linux_changes.result = "failure";
+  assert.ok(failures(results).includes(job));
+
+  results.linux_changes.result = "success";
+  results.native_changes.outputs.enrollment = "true";
+  assert.deepEqual(failures(results), [job]);
+});
+
 test("Check requires the active Typecheck route and authorizes a skip from the classifier", () => {
   for (const [active, inactive] of [
     ["typecheck", "typecheck_writer"],
@@ -123,13 +140,19 @@ function workflowJobs() {
   );
 }
 
-test("workflow enrolls every required job in Check and keeps the cache pilot advisory", () => {
+test("workflow enrolls every required job in Check and keeps timing and cache jobs advisory", () => {
   const jobs = workflowJobs();
   assert.deepEqual(
     Object.keys(jobs)
       .filter((name) => name !== "check")
       .sort(),
-    [...REQUIRED_JOBS, "server_cache_cold", "server_cache_warm", "server_r2_publisher"].sort(),
+    [
+      ...REQUIRED_JOBS,
+      "server_cache_cold",
+      "server_cache_warm",
+      "server_r2_publisher",
+      "server_timings",
+    ].sort(),
   );
   const needed = jobs.check
     .match(/needs:\s*\[([\s\S]*?)\]/)[1]
@@ -157,6 +180,10 @@ test("workflow enrolls every required job in Check and keeps the cache pilot adv
     /else\n +echo "Running the server shard fresh\."\n +\$\{\{ env\.TEST_COMMAND \}\}/,
   );
   assert.doesNotMatch(jobs.server_timings, /vars\.JONES_SERVER_RESULT_CACHE/);
+  for (const job of ["linux_changes", "server_timings"]) {
+    assert.match(jobs[job], /uses: actions\/setup-node@/);
+    assert.doesNotMatch(jobs[job], /uses: voidzero-dev\/setup-vp@/);
+  }
   for (const [job, output] of Object.entries(LINUX_GATES)) {
     const gate = job === "typecheck_writer" ? "== 'true'" : "!= 'false'";
     assert.ok(jobs[job].includes(`needs.linux_changes.outputs.${output} ${gate}`), job);
@@ -172,9 +199,13 @@ test("workflow enrolls every required job in Check and keeps the cache pilot adv
     /needs\.native_changes\.outputs\.darwin_checkout != 'false'/,
   );
   assert.doesNotMatch(jobs.lint, /needs:|\n    if:/);
-  assert.doesNotMatch(jobs.native_enrollment_qualification, /needs:|\n    if:/);
+  assert.match(jobs.native_enrollment_qualification, /needs: \[native_changes, linux_changes\]/);
+  assert.match(
+    jobs.native_enrollment_qualification,
+    /needs\.native_changes\.outputs\.enrollment != 'false' \|\| needs\.linux_changes\.outputs\.test_server != 'false'/,
+  );
   assert.match(jobs.test, /if: \$\{\{ !cancelled\(\) \}\}/);
-  assert.match(jobs.test, /node --test --test-concurrency=1 scripts\/jones\/ci\/\*\.node-test\.\*/);
+  assert.match(jobs.test, /node --test scripts\/jones\/ci\/\*\.node-test\.\*/);
   for (const [job, packageName] of [
     ["test_desktop", "desktop"],
     ["test_mobile", "mobile"],
@@ -188,6 +219,13 @@ test("workflow enrolls every required job in Check and keeps the cache pilot adv
     jobs.test_web.match(/^ +TEST_COMMAND: (.+)$/m)?.[1],
     'vp run --filter @t3tools/web test --shard ${{ matrix.shard }}/${{ strategy.job-total }} --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/test-results.json"',
   );
+  const rehearsal = jobs.test_web_install_rehearsal;
+  assert.match(
+    rehearsal,
+    /vp run --filter @t3tools\/web test "\$GITHUB_WORKSPACE\/apps\/web\/src\/jones\/installStatus\/InstallStatusPanel\.rehearsal\.browser\.test\.tsx" /,
+  );
+  assert.doesNotMatch(rehearsal, /matrix:|--shard/);
+  assert.match(rehearsal, /\*web_verify_chromium/);
   for (const node of ["24.22.1", "26.8.2"]) {
     assert.ok(jobs.native_enrollment_qualification.includes(node));
     assert.ok(jobs.native_enrollment_qualification_macos.includes(node));
@@ -234,6 +272,16 @@ test("Typecheck grants OIDC only to the canonical writer and shares one checkout
       assert.doesNotMatch(job, /uses: \.\/\.github\/actions\/jones-setup-task-cache/);
     }
   }
+});
+
+test("only the desktop build and desktop test jobs provision Electron", () => {
+  const jobs = workflowJobs();
+  for (const job of ["lint", "typecheck", "typecheck_writer", "test"])
+    assert.doesNotMatch(jobs[job], /ensure:electron|cache_electron|~\/\.cache\/electron/);
+  assert.match(jobs.build, /&cache_electron[\s\S]+path: ~\/\.cache\/electron/);
+  assert.match(jobs.test_desktop, /\*cache_electron/);
+  for (const job of ["build", "test_desktop"])
+    assert.match(jobs[job], /vp run --filter @t3tools\/desktop ensure:electron/);
 });
 
 test("server shards enter result-cache rollout only on a verified PR archive hit and skip cold seed restores", () => {
@@ -557,6 +605,7 @@ test("native lint gate skips only Swift E2E inputs while preserving production a
   assert.ok(start >= 0 && end > start);
   const script = workflow.slice(start, end).replace(/^ {10}/gm, "");
   const cases = [
+    [["apps/web/src/components/Sidebar.tsx"], false, false, false],
     [["apps/mobile/e2e/xcuitest/PinWorkflowTests.swift"], false, false, false],
     [["apps/mobile/e2e/android/Workflow.kt"], true, false, false],
     [["apps/mobile/ios/T3Code/AppDelegate.swift"], true, false, false],
