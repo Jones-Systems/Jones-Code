@@ -172,10 +172,7 @@ export function DispatcherSidebarCard({
       >
         <RadioIcon
           aria-hidden="true"
-          className={cn(
-            "size-4",
-            presentation.tone === "routing" && "motion-safe:animate-pulse",
-          )}
+          className={cn("size-4", presentation.tone === "routing" && "motion-safe:animate-pulse")}
         />
       </span>
       <span className="min-w-0">

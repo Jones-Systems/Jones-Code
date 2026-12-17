@@ -618,9 +618,7 @@ it("shows active and standby backing thread names on hover and in the failover m
   await expect.element(body).toHaveAttribute("aria-current", "page");
   await userEvent.hover(body);
   await expect.element(page.getByText("Backing thread: Dispatcher-12/15")).toBeVisible();
-  await expect
-    .element(page.getByText("Standby (Mac mini (2)): Dispatcher-12/10"))
-    .toBeVisible();
+  await expect.element(page.getByText("Standby (Mac mini (2)): Dispatcher-12/10")).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: "Dispatcher hosts" }));
   await expect.element(page.getByText("Dispatcher-12/15", { exact: true })).toBeVisible();
   await expect.element(page.getByText("Dispatcher-12/10", { exact: true })).toBeVisible();
