@@ -3,17 +3,18 @@ const LINUX_GATES = {
   typecheck_writer: "typecheck_writer",
   build: "build",
   test_web: "test_web",
+  test_web_install_rehearsal: "test_web_install_rehearsal",
   test_desktop: "test_desktop",
   test_mobile: "test_mobile",
   test_client_runtime: "test_client_runtime",
   test_server: "test_server",
   "transfer-report": "test_server",
-  server_timings: "test_server",
   rust: "rust",
   release_smoke: "release_smoke",
 };
 const NATIVE_GATES = {
   mobile_native_static_analysis: "mobile",
+  native_enrollment_qualification: "enrollment",
   native_enrollment_qualification_macos: "enrollment",
   jones_darwin_server_tests: "darwin_server",
 };
@@ -22,7 +23,6 @@ const REQUIRED_JOBS = [
   "test",
   "linux_changes",
   "native_changes",
-  "native_enrollment_qualification",
   ...Object.keys(LINUX_GATES),
   ...Object.keys(NATIVE_GATES),
 ];
@@ -53,7 +53,10 @@ function failures(results) {
       job.result === "skipped" &&
       classifier &&
       results[classifier]?.result === "success" &&
-      results[classifier]?.outputs?.[output] === "false"
+      results[classifier]?.outputs?.[output] === "false" &&
+      (name !== "native_enrollment_qualification" ||
+        (results.linux_changes?.result === "success" &&
+          results.linux_changes.outputs?.test_server === "false"))
     )
       continue;
     failed.add(name);

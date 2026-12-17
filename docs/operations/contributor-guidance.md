@@ -578,6 +578,7 @@ Every other check is advisory:
 - `Server Cache (main R2 publisher)` (after all fresh main server shards pass,
   stores one per-file result manifest in the Jones task cache and leaves a marker
   artifact; it never fails main);
+- `Server Timings` (aggregates timing captures for future shard weights);
 - `Native enrollment candidate`;
 - `Linux CLI artifacts`;
 - `Mac Desktop Artifact`, including the opt-in #873 original-worker reproduction job;
