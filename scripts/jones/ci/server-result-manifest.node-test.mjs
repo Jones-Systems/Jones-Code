@@ -59,6 +59,7 @@ import {
   serve,
   server,
   stubInputs,
+  successfulServerJobs,
   text,
   token,
   twoShards,
@@ -485,6 +486,8 @@ NodeTest.test(
       runs: [
         mainRun({ id: 600, head_sha: "d".repeat(40) }),
         mainRun({ id: 590, head_sha: baseCommit, conclusion: "failure" }),
+        mainRun({ id: 588, head_sha: baseCommit, conclusion: "cancelled" }),
+        mainRun({ id: 587, head_sha: baseCommit, conclusion: "timed_out" }),
         mainRun({ id: 585, head_sha: baseCommit, status: "in_progress" }),
         mainRun({ id: 580, head_sha: baseCommit, head_branch: "feature" }),
         mainRun({ id: 570, head_sha: baseCommit, event: "workflow_dispatch" }),
@@ -497,7 +500,9 @@ NodeTest.test(
       ancestors: [baseCommit, older, commit],
       artifacts: {
         600: [marker("d".repeat(40))],
-        590: [marker(baseCommit)],
+        590: [marker(baseCommit, "1", digest, { expired: true })],
+        588: [marker(baseCommit)],
+        587: [marker(baseCommit)],
         585: [marker(baseCommit)],
         580: [marker(baseCommit)],
         570: [marker(baseCommit)],
@@ -527,10 +532,145 @@ NodeTest.test(
       github.requests.every((request) => request.headers.authorization === "Bearer ghs_token"),
     );
     NodeAssert.ok(calls.includes(`/repos/${canonicalRepository}/actions/runs/530/artifacts`));
-    for (const rejected of [590, 585, 580, 570, 560, 550])
+    for (const rejected of [588, 587, 585, 580, 570, 560, 550])
       NodeAssert.ok(
         !calls.includes(`/repos/${canonicalRepository}/actions/runs/${rejected}/artifacts`),
       );
+    NodeAssert.ok(calls.every((path) => !path.endsWith("/jobs")));
+  },
+);
+
+function resolveStubProducer(github) {
+  return resolveProducer({
+    api: github.url,
+    repository: canonicalRepository,
+    token,
+    baseSha: baseCommit,
+  });
+}
+
+function jobRequests(github) {
+  return github.requests.map(({ url }) => url).filter((url) => url.includes("/jobs?"));
+}
+
+const attemptJobs = (attempt, page = 1) =>
+  `/repos/${canonicalRepository}/actions/runs/501/attempts/${attempt}/jobs?per_page=100&page=${page}`;
+
+NodeTest.test(
+  "a closer failed main run can produce from the newest verified marker attempt",
+  async (t) => {
+    const closer = "c".repeat(40);
+    const digest = sha256("verified attempt");
+    const github = await githubStub(t, {
+      runs: [mainRun(), mainRun({ id: 501, head_sha: closer, conclusion: "failure" })],
+      ancestors: [closer, commit],
+      artifacts: {
+        500: [marker(commit)],
+        501: [
+          marker(closer, "1"),
+          marker(closer, "2", digest),
+          marker(closer, "3"),
+          marker(closer, "4", digest, { expired: true }),
+        ],
+      },
+      jobs: {
+        501: {
+          1: successfulServerJobs(),
+          2: [
+            ...successfulServerJobs(),
+            { name: "Test", status: "completed", conclusion: "failure" },
+          ],
+          3: successfulServerJobs().slice(1),
+          4: successfulServerJobs(),
+        },
+      },
+    });
+    NodeAssert.deepEqual(await resolveStubProducer(github), {
+      repository: canonicalRepository,
+      commit: closer,
+      run: "501",
+      attempt: "2",
+      manifestSha256: digest,
+    });
+    NodeAssert.equal(
+      github.requests[0].url,
+      `/repos/${canonicalRepository}/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=20`,
+    );
+    NodeAssert.deepEqual(jobRequests(github), [attemptJobs(3), attemptJobs(2)]);
+  },
+);
+
+NodeTest.test("an unverified failed main run falls through to a green producer", async (t) => {
+  const jobs = successfulServerJobs();
+  for (const [name, attempt] of [
+    ["missing shard", jobs.slice(1)],
+    ["failed shard", [{ ...jobs[0], conclusion: "failure" }, ...jobs.slice(1)]],
+    ["missing publisher", jobs.slice(0, -1)],
+    ["failed publisher", [...jobs.slice(0, -1), { ...jobs.at(-1), conclusion: "failure" }]],
+    ["cancelled duplicate shard", [...jobs, { ...jobs[0], conclusion: "cancelled" }]],
+    [
+      "incomplete extra shard",
+      [...jobs, { ...jobs[0], name: "Test Server 9", status: "in_progress" }],
+    ],
+  ]) {
+    await t.test(name, async (t) => {
+      const github = await githubStub(t, {
+        runs: [mainRun({ id: 501, head_sha: baseCommit, conclusion: "failure" }), mainRun()],
+        artifacts: { 501: [marker(baseCommit, "2")], 500: [marker(commit)] },
+        jobs: { 501: { 1: jobs, 2: attempt } },
+      });
+      NodeAssert.equal((await resolveStubProducer(github)).run, "500");
+      NodeAssert.deepEqual(jobRequests(github), [attemptJobs(2)]);
+    });
+  }
+});
+
+NodeTest.test(
+  "attempt job pagination verifies shards and detects failures on later pages",
+  async (t) => {
+    const filler = Array.from({ length: 100 }, (_, i) => ({ name: `Other job ${i}` }));
+    const jobs = successfulServerJobs();
+    for (const [attempt, expectedRun] of [
+      [[...filler, ...jobs], "501"],
+      [[...jobs, ...filler, { ...jobs[0], conclusion: "failure" }], "500"],
+      [[...jobs, ...Array.from({ length: 5 }, () => filler).flat()], "500"],
+    ]) {
+      const github = await githubStub(t, {
+        runs: [mainRun({ id: 501, head_sha: baseCommit, conclusion: "failure" }), mainRun()],
+        artifacts: { 501: [marker(baseCommit)], 500: [marker(commit)] },
+        jobs: { 501: { 1: attempt } },
+      });
+      NodeAssert.equal((await resolveStubProducer(github)).run, expectedRun);
+      NodeAssert.deepEqual(
+        jobRequests(github),
+        Array.from({ length: Math.min(Math.ceil(attempt.length / 100), 5) }, (_, i) =>
+          attemptJobs(1, i + 1),
+        ),
+      );
+    }
+  },
+);
+
+NodeTest.test(
+  "the default candidate budget allows early failures and bounds artifact lookups",
+  async (t) => {
+    const earlyFailures = Array.from({ length: 10 }, (_, i) =>
+      mainRun({ id: 510 - i, head_sha: baseCommit, conclusion: "failure" }),
+    );
+    for (const count of [5, 10]) {
+      const github = await githubStub(t, {
+        runs: [...earlyFailures.slice(0, count), mainRun()],
+        artifacts: { 500: [marker(commit)] },
+      });
+      if (count === 5) NodeAssert.equal((await resolveStubProducer(github)).run, "500");
+      else
+        await NodeAssert.rejects(resolveStubProducer(github), { reason: "no-canonical-producer" });
+      NodeAssert.equal(
+        github.requests.filter(({ url }) => url.includes("/artifacts?")).length,
+        Math.min(count + 1, 10),
+      );
+      NodeAssert.deepEqual(jobRequests(github), []);
+    }
   },
 );
 
