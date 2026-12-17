@@ -1,7 +1,7 @@
 import type * as NodeSqlite from "node:sqlite";
 import { describe, expect, it } from "vite-plus/test";
 import { d1Client, parseArguments, run, type Fetch } from "./seedCli.ts";
-import { migratedDatabase } from "./testDatabase.ts";
+import { applyJonesReaderMigration, migratedDatabase } from "./testDatabase.ts";
 
 const accountId = "0123456789abcdef0123456789abcdef";
 const databaseId = "11111111-2222-4333-8444-555555555555";
@@ -34,8 +34,9 @@ function fakeCloudflare(name = "jones-task-cache") {
         sql: string;
         params: NodeSqlite.SQLInputValue[];
       };
+      expect(params.every((param) => typeof param === "string")).toBe(true);
       const statement = database.prepare(sql);
-      const select = /^\s*(SELECT|WITH)/i.test(sql);
+      const select = /^\s*(SELECT|WITH)/i.test(sql) || /\bRETURNING\b/i.test(sql);
       const results = select ? statement.all(...params) : [];
       if (!select) statement.run(...params);
       return json({ success: true, result: [{ success: true, results }] });
@@ -217,4 +218,55 @@ describe("d1Client", () => {
     expect(JSON.parse(requests[0]!.body!)).toEqual({ sql: "SELECT ? AS value", params: ["x"] });
     expect(requests[0]!.headers.get("authorization")).toBe(`Bearer ${token}`);
   });
+});
+
+it("seeds expansion scopes and rejects legacy and cross-scope digest collisions", async () => {
+  const { database, fetch, requests } = fakeCloudflare();
+  const { io, out, err } = capture();
+  const projectArgs = (slug: string) => ["--database-id", databaseId, "--project", slug];
+  const codex = projectArgs("codex-v3");
+  const hq = projectArgs("hq");
+  const legacyDigest = "a".repeat(64);
+  const scopedDigest = "b".repeat(64);
+  const readerEnv = { ...env, READER_KEYS: JSON.stringify({ "ci-reader": legacyDigest }) };
+
+  try {
+    expect(await run(codex, env, fetch, io)).toBe(1);
+    expect(err.at(-1)).toContain("0004");
+    applyJonesReaderMigration(database);
+    expect(await run(codex, env, fetch, io)).toBe(0);
+    expect(await run(hq, env, fetch, io)).toBe(0);
+    expect(
+      database
+        .prepare("SELECT scope_id, entries_per_key, byte_limit FROM scopes ORDER BY scope_id")
+        .all(),
+    ).toEqual([
+      { scope_id: "codex-v3", entries_per_key: 1, byte_limit: 256 * 1024 * 1024 },
+      { scope_id: "hq", entries_per_key: 1, byte_limit: 256 * 1024 * 1024 },
+    ]);
+
+    const add = (target: string[], digest: string) =>
+      run(
+        [...target, "--reader-add", "ci"],
+        { ...readerEnv, JONES_SCOPE_READER_SHA256: digest },
+        fetch,
+        io,
+      );
+    expect(await add(codex, legacyDigest)).toBe(2);
+    expect(err.at(-1)).toContain("legacy reader");
+    expect(await add(codex, scopedDigest)).toBe(0);
+    expect(await add(codex, scopedDigest)).toBe(0);
+    expect(await add(hq, scopedDigest)).toBe(1);
+    expect(await run([...codex, "--reader-revoke", "ci"], env, fetch, io)).toBe(0);
+    expect(await run([...codex, "--reader-revoke", "ci"], env, fetch, io)).toBe(0);
+    expect(await add(codex, scopedDigest)).toBe(1);
+    expect(await add(hq, scopedDigest)).toBe(1);
+    expect(
+      database.prepare("SELECT scope_id, key_id FROM jones_scope_reader_tokens").all(),
+    ).toEqual([{ scope_id: "codex-v3", key_id: "ci" }]);
+    expect(requests.some(({ body }) => body?.includes(legacyDigest))).toBe(false);
+    expect([...out, ...err].join("")).not.toContain(scopedDigest);
+  } finally {
+    database.close();
+  }
 });

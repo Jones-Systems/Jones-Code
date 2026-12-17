@@ -4,6 +4,7 @@ import * as Cloudflare from "@alchemy.run/cloudflare";
 import { retain } from "alchemy/RemovalPolicy";
 import * as Effect from "effect/Effect";
 import * as NodeURL from "node:url";
+import { stackName } from "../jones/identity.ts";
 import { adoptsExistingResources, baseNameForStack } from "../jones/deploymentProfile.ts";
 
 const protocol = new URL("../vendor/vite-plus-remote-cache-cloudflare/", import.meta.url);
@@ -21,14 +22,19 @@ export const cacheName = Effect.gen(function* () {
 // cache tables of whatever database it runs against.
 const adoption = Alchemy.Stack.pipe(Effect.map(({ name }) => adoptsExistingResources(name)));
 
-export const Index = cacheName.pipe(
-  Effect.flatMap((name) =>
-    Cloudflare.D1.Database("Index", {
-      name,
-      migrations: NodeURL.fileURLToPath(new URL("migrations", protocol)),
-    }).pipe(adopt(adoption), retain()),
-  ),
-);
+export const Index = Effect.gen(function* () {
+  const name = yield* cacheName;
+  const { name: stack } = yield* Alchemy.Stack;
+  // Jones links to the original migration names and bytes so the existing ledger still applies.
+  const migrations =
+    stack === stackName
+      ? new URL("../jones/migrations/", import.meta.url)
+      : new URL("migrations", protocol);
+  return yield* Cloudflare.D1.Database("Index", {
+    name,
+    migrations: NodeURL.fileURLToPath(migrations),
+  }).pipe(adopt(adoption), retain());
+});
 
 export const Artifacts = cacheName.pipe(
   Effect.flatMap((name) =>

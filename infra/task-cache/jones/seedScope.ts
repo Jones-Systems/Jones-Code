@@ -4,6 +4,7 @@
 // counters, quotas and disabled switches, so it is never used. Both rows are read back and checked.
 import { isCleanEndpoint } from "./clientEndpoint.ts";
 import * as Identity from "./identity.ts";
+import { findProject, type ExpansionProject } from "./projects.ts";
 
 // oxlint-disable-next-line effecttsgo/extends-native-error -- the seed CLI runs on a bare Node without Effect.
 export class SeedError extends Error {
@@ -68,6 +69,25 @@ export function expectedScope(endpoint: string): ExpectedScope {
   };
 }
 
+export function expansionProject(slug: string): ExpansionProject {
+  const project = findProject(slug);
+  if (!project || project.legacy)
+    throw new SeedError("input", "Choose an allowlisted expansion project.");
+  return project;
+}
+
+export function expectedProjectScope(project: ExpansionProject): ExpectedScope {
+  return {
+    scope_id: project.slug,
+    endpoint: project.endpoint,
+    repository: project.repository,
+    repository_id: String(project.repositoryId),
+    repository_owner_id: String(project.repositoryOwnerId),
+    branch: project.branch,
+    pull_requests: 0,
+  };
+}
+
 const identityFields = [
   "endpoint",
   "repository",
@@ -100,10 +120,13 @@ export const readSchemaSql = `SELECT name, sql FROM sqlite_master WHERE type = '
  * The only write. A single guarded statement: it inserts nothing when the scope id or endpoint
  * is already registered, so it is safe to retry and safe against a concurrent run.
  */
-export function insertStatement(expected: ExpectedScope): Statement {
+export function insertStatement(expected: ExpectedScope, project?: ExpansionProject): Statement {
+  const limits = project ? [project.entriesPerKey, project.byteLimit] : [];
+  const columns = project ? ", entries_per_key, byte_limit" : "";
+  const placeholders = project ? ", ?, ?" : "";
   return {
-    sql: `INSERT INTO scopes (scope_id, endpoint, repository, repository_id, repository_owner_id, branch, pull_requests)
-SELECT ?, ?, ?, ?, ?, ?, 0
+    sql: `INSERT INTO scopes (scope_id, endpoint, repository, repository_id, repository_owner_id, branch, pull_requests${columns})
+SELECT ?, ?, ?, ?, ?, ?, 0${placeholders}
 WHERE NOT EXISTS (SELECT 1 FROM scopes WHERE scope_id = ? OR endpoint = ?)`,
     params: [
       expected.scope_id,
@@ -112,6 +135,7 @@ WHERE NOT EXISTS (SELECT 1 FROM scopes WHERE scope_id = ? OR endpoint = ?)`,
       expected.repository_id,
       expected.repository_owner_id,
       expected.branch,
+      ...limits,
       expected.scope_id,
       expected.endpoint,
     ],
@@ -157,10 +181,25 @@ export async function seedScope(options: {
   readonly query: Query;
   readonly endpoint: string;
   readonly dryRun?: boolean;
+  readonly project?: ExpansionProject;
 }): Promise<SeedReport> {
   const { query } = options;
-  const expected = expectedScope(options.endpoint);
+  const expected = options.project
+    ? expectedProjectScope(options.project)
+    : expectedScope(options.endpoint);
+  if (options.endpoint !== expected.endpoint)
+    throw new SeedError("input", "The endpoint must match the project's catalog endpoint.");
+
   await verifySchema(query);
+  if (
+    options.project &&
+    !(
+      await query(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'jones_scope_reader_tokens'",
+      )
+    ).length
+  )
+    throw new SeedError("schema", "The Jones index migration 0004 must be applied first.");
 
   const before = await readState(query, expected);
   const deployment = before.deployment;
@@ -193,7 +232,7 @@ export async function seedScope(options: {
 
   let action: SeedReport["action"] = existing ? "unchanged" : "would-insert";
   if (!existing && !options.dryRun) {
-    const { sql, params } = insertStatement(expected);
+    const { sql, params } = insertStatement(expected, options.project);
     await query(sql, params);
     action = "inserted";
   }

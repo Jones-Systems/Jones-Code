@@ -2,7 +2,7 @@
 // The deployment profile, the strict OIDC writer policy and the D1 scope seeding all read
 // these values so that none of them can disagree about which repository owns the cache.
 
-/** The Worker serves exactly one namespace; `Cache.ts` hard-codes this route segment. */
+/** Primary namespace for existing Jones Code clients and deployments. */
 export const scopeId = "t3code";
 export const endpointPath = `/projects/${scopeId}`;
 

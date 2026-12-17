@@ -5,8 +5,12 @@ import * as Admission from "../src/Admission.ts";
 import * as Cache from "../src/Cache.ts";
 import * as Cleanup from "../src/Cleanup.ts";
 import * as Savings from "../src/Savings.ts";
-import { seedScope } from "./seedScope.ts";
-import { insertReadyGeneration, migratedDatabase } from "./testDatabase.ts";
+import { expansionProject, seedScope } from "./seedScope.ts";
+import {
+  applyJonesReaderMigration,
+  insertReadyGeneration,
+  migratedDatabase,
+} from "./testDatabase.ts";
 
 const runCleanup = (jonesMode: boolean, generations: number) =>
   Effect.gen(function* () {
@@ -15,13 +19,30 @@ const runCleanup = (jonesMode: boolean, generations: number) =>
     yield* Effect.promise(() =>
       seedScope({ query, endpoint: "https://cache.example/projects/t3code" }),
     );
+    const project = expansionProject("codex-v3");
+    if (jonesMode) {
+      applyJonesReaderMigration(database);
+      yield* Effect.promise(() => seedScope({ query, endpoint: project.endpoint, project }));
+      for (const scopeId of ["t3code", project.slug]) {
+        insertReadyGeneration(database, {
+          scopeId,
+          blobId: `active-${scopeId}`,
+          blobObject: `active-blob-${scopeId}`,
+        });
+        database
+          .prepare("UPDATE generations SET gc_after = expires_at WHERE scope_id = ?")
+          .run(scopeId);
+      }
+    }
     for (let index = 0; index < generations; index++) {
       insertReadyGeneration(database, {
-        scopeId: "t3code",
+        scopeId: jonesMode && index % 2 === 0 ? project.slug : "t3code",
         blobId: String(index),
         blobObject: `blob-${index}`,
       });
     }
+    // Ready generations with expired TTL model entries eligible for the global cleanup claim.
+    database.prepare("UPDATE generations SET expires_at = 1 WHERE gc_after = 0").run();
     let selectsAndClaims = 0;
     let deletes = 0;
     let sweeps = 0;
@@ -73,26 +94,50 @@ const runCleanup = (jonesMode: boolean, generations: number) =>
       ),
     );
     const remaining = database.prepare("SELECT count(*) AS n FROM generations").get()?.n;
-    return { selectsAndClaims, deletes, sweeps, sweepStatements, remaining };
+    const active = database
+      .prepare("SELECT scope_id FROM generations WHERE gc_after = expires_at ORDER BY scope_id")
+      .all();
+    const remainingByScope = database
+      .prepare(
+        "SELECT scope_id, count(*) AS n FROM generations GROUP BY scope_id ORDER BY scope_id",
+      )
+      .all();
+    return {
+      selectsAndClaims,
+      deletes,
+      sweeps,
+      sweepStatements,
+      remaining,
+      active,
+      remainingByScope,
+    };
   }).pipe(Effect.scoped);
 
 it.effect("keeps a full Jones cleanup invocation below the Workers Free query limit", () =>
   Effect.gen(function* () {
     const result = yield* runCleanup(true, 64);
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       selectsAndClaims: 2,
       deletes: 16,
       sweeps: 1,
       sweepStatements: 2,
-      remaining: 48,
+      remaining: 50,
+      active: [{ scope_id: "codex-v3" }, { scope_id: "t3code" }],
+      remainingByScope: [
+        { scope_id: "codex-v3", n: 25 },
+        { scope_id: "t3code", n: 25 },
+      ],
     });
-    expect(result.selectsAndClaims + result.deletes + result.sweeps).toBeLessThan(50);
+    expect(result.selectsAndClaims + result.deletes + result.sweeps).toBeLessThanOrEqual(19);
+    expect(result.selectsAndClaims + result.deletes + result.sweepStatements).toBeLessThanOrEqual(
+      20,
+    );
   }),
 );
 
 it.effect("keeps the upstream default of three 256-generation batches", () =>
   Effect.gen(function* () {
-    expect(yield* runCleanup(false, 769)).toEqual({
+    expect(yield* runCleanup(false, 769)).toMatchObject({
       selectsAndClaims: 6,
       deletes: 768,
       sweeps: 3,

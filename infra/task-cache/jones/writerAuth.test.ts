@@ -1,11 +1,13 @@
 import { generateKeyPair, SignJWT } from "jose";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { expansionProject } from "./seedScope.ts";
 import { ISSUER } from "../vendor/vite-plus-remote-cache-cloudflare/src/auth.ts";
 import type { Scope } from "../vendor/vite-plus-remote-cache-cloudflare/src/database.ts";
 import { authorizeCacheWrite, authorizeTelemetry } from "../src/telemetryAuth.ts";
 import {
   makeWriterPolicy,
   parseWriterWorkflowRefs,
+  projectWriterPolicy,
   scopeMatchesPolicy,
   workflowRefsKey,
 } from "./writerPolicy.ts";
@@ -256,4 +258,56 @@ describe("writer policy", () => {
       false,
     );
   });
+});
+
+it.each(["codex-v3", "hq"])("pins OIDC claims to the catalog policy for %s", async (slug) => {
+  const project = expansionProject(slug);
+  const projectPolicy = projectWriterPolicy(project);
+  const projectScope: Scope = {
+    ...scope,
+    scope_id: slug,
+    endpoint: project.endpoint,
+    repository_id: projectPolicy.repositoryId,
+    repository_owner_id: projectPolicy.repositoryOwnerId,
+  };
+  const projectClaims = {
+    repository_id: projectPolicy.repositoryId,
+    repository_owner_id: projectPolicy.repositoryOwnerId,
+    repository_visibility: project.visibility,
+    workflow_ref: project.allowedWriterWorkflowRefs[0],
+  };
+  for (const workflow_ref of project.allowedWriterWorkflowRefs)
+    expect(
+      await authorizeCacheWrite(
+        await bearer({ ...projectClaims, workflow_ref }, project.endpoint),
+        projectScope,
+        keys,
+        projectPolicy,
+      ),
+    ).toMatchObject({ workflow_ref, event_name: "push" });
+  for (const override of [
+    { repository_visibility: project.visibility === "public" ? "private" : "public" },
+    { repository_visibility: undefined },
+    { workflow_ref: workflow },
+    { workflow_ref: `${project.repository}/.github/workflows/unknown.yml@refs/heads/main` },
+    { event_name: "pull_request", ref: "refs/pull/42/merge", base_ref: "main" },
+    { ref_type: "tag" },
+    { ref: "refs/heads/feature" },
+  ])
+    await expect(
+      authorizeCacheWrite(
+        await bearer({ ...projectClaims, ...override }, project.endpoint),
+        projectScope,
+        keys,
+        projectPolicy,
+      ),
+    ).rejects.toMatchObject(denied);
+  for (const audience of [
+    endpoint,
+    `${project.endpoint}/`,
+    project.endpoint.replace("https://", "https://ci:secret@"),
+  ])
+    await expect(
+      authorizeCacheWrite(await bearer(projectClaims, audience), projectScope, keys, projectPolicy),
+    ).rejects.toMatchObject(denied);
 });
