@@ -250,20 +250,19 @@ it("toggles the Workstream from its color bar and persists the opt-out", async (
   try {
     await using initial = await render(<Fixture />);
     const card = initial.getByText("Assess CI performance", { exact: true });
-    const collapse = initial.getByRole("button", {
-      name: "Collapse CI & Test Efficiency from the color bar",
+    const rail = initial.getByRole("button", {
+      name: "Toggle CI & Test Efficiency from the color bar",
     });
     await expect.element(card).toBeVisible();
-    await collapse.click();
+    await rail.click();
     await expect.element(card).not.toBeInTheDocument();
-    await initial
-      .getByRole("button", { name: "Expand CI & Test Efficiency from the color bar" })
-      .click();
+    await expect.element(rail).toHaveAttribute("aria-expanded", "false");
+    await rail.click();
     await expect.element(card).toBeVisible();
     await initial
       .getByRole("button", { name: "Click the Workstream color bar to collapse or expand" })
       .click();
-    await expect.element(collapse).not.toBeInTheDocument();
+    await expect.element(rail).not.toBeInTheDocument();
 
     await initial.unmount();
     await using reopened = await render(<Fixture />);
@@ -276,7 +275,7 @@ it("toggles the Workstream from its color bar and persists the opt-out", async (
       .toHaveAttribute("aria-pressed", "false");
     await expect
       .element(
-        reopened.getByRole("button", { name: "Collapse CI & Test Efficiency from the color bar" }),
+        reopened.getByRole("button", { name: "Toggle CI & Test Efficiency from the color bar" }),
       )
       .not.toBeInTheDocument();
   } finally {

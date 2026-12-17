@@ -60,11 +60,7 @@ export function WorkstreamRailToggle({
     <button
       type="button"
       data-workstream-rail-toggle
-      aria-label={
-        collapsed
-          ? gt`Expand ${{ name }} from the color bar`
-          : gt`Collapse ${{ name }} from the color bar`
-      }
+      aria-label={gt`Toggle ${{ name }} from the color bar`}
       aria-expanded={!collapsed}
       onClick={onToggle}
       className="absolute inset-y-0 -left-0.5 z-2 w-2 cursor-pointer rounded-l-lg hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
