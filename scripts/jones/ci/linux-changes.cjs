@@ -3,7 +3,6 @@
 const fs = require("node:fs");
 const { execFileSync } = require("node:child_process");
 const { decide, readWorkspace } = require("../../../.github/scripts/ci-changes.cjs");
-const { applyMainTreeReplay, evaluateMainTreeReplay } = require("./main-tree-replay.cjs");
 
 const SERVER_CACHE_DRIVER = "scripts/jones/ci/server-result-cache.mjs";
 const CANONICAL_REPOSITORY = "Jones-Systems/Jones-Code";
@@ -363,6 +362,7 @@ function main() {
     change.serverCachePilot === true && fs.existsSync(SERVER_CACHE_DRIVER);
   // A canonical main push whose exact tree a same-repository pull request already qualified
   // replays that qualification; everything else, and every doubt, keeps the selection above.
+  const { applyMainTreeReplay, evaluateMainTreeReplay } = require("./main-tree-replay.cjs");
   const replay = event
     ? evaluateMainTreeReplay({
         env: process.env,
