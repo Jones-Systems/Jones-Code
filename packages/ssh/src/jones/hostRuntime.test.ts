@@ -109,8 +109,9 @@ esac
     });
   });
 
-  for (const info of ["42 3774", "42 3774 127.0.0.1", "42 3774 ::1"]) {
-    it(`probes and forwards the loopback endpoint from "${info}"`, () => {
+  it.each(["42 3774", "42 3774 127.0.0.1", "42 3774 ::1"])(
+    'probes and forwards the loopback endpoint from "%s"',
+    (info) => {
       withHost((home) => {
         const result = run(home, buildHostRuntimeAttachScript(), { JONES_TEST_RUNTIME_INFO: info });
         assert.equal(result.status, 0, result.stderr);
@@ -126,8 +127,8 @@ esac
           `${hostVersion} __ssh-helper wait-ready 3774 3000 1000${ipv6 ? " ::1" : ""}`,
         );
       });
-    });
-  }
+    },
+  );
 
   it("rejects malformed runtime endpoints before probing readiness", () => {
     withHost((home) => {

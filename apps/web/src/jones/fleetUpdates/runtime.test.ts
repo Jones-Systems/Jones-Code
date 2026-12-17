@@ -6,6 +6,7 @@ import type {
   PreparedConnection,
 } from "@t3tools/client-runtime/connection";
 import type { FleetHostRequest } from "@t3tools/client-runtime/jones/fleet-updates";
+import type { RpcSession } from "@t3tools/client-runtime/rpc";
 import type { FleetDesktopState, FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
@@ -19,8 +20,12 @@ const harness = vi.hoisted(() => ({
 }));
 const host = EnvironmentId.make("fleet-before-send-test");
 vi.mock("../../connection/runtime", async () => {
-  const { EnvironmentRegistry, EnvironmentSupervisor, PrimaryConnectionTarget } =
-    await import("@t3tools/client-runtime/connection");
+  const {
+    AVAILABLE_CONNECTION_STATE,
+    EnvironmentRegistry,
+    EnvironmentSupervisor,
+    PrimaryConnectionTarget,
+  } = await import("@t3tools/client-runtime/connection");
   const Effect = await import("effect/Effect");
   const Layer = await import("effect/Layer");
   const Option = await import("effect/Option");
@@ -43,6 +48,8 @@ vi.mock("../../connection/runtime", async () => {
       >(new Map([[entry.target.environmentId, entry]]));
       const networkStatus = yield* SubscriptionRef.make<NetworkStatus>("online");
       const { target } = entry;
+      const state = yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE);
+      const session = yield* SubscriptionRef.make(Option.none<RpcSession>());
       const connected = yield* SubscriptionRef.make(
         Option.some<PreparedConnection>({
           target,
@@ -62,6 +69,9 @@ vi.mock("../../connection/runtime", async () => {
             ? Effect.provide(
                 effect,
                 Layer.mock(EnvironmentSupervisor.EnvironmentSupervisor)({
+                  target,
+                  state,
+                  session,
                   prepared: harness.connected ? connected : disconnected,
                 }),
               )
