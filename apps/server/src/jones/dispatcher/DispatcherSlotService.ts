@@ -93,6 +93,25 @@ const changedProject = (event: ApplicationRecordedLifecycleEvent) =>
     ? event.payload.projectId
     : undefined;
 
+export function nextDispatcherThreadTitle(
+  now: DateTime.Utc,
+  previousTitle?: string | null,
+): string {
+  const date = new Date(DateTime.toEpochMillis(now));
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  const base = `Dispatcher-${month}/${day}`;
+  const prior = previousTitle?.trim();
+  if (prior === base) return `${base} (2)`;
+  if (prior?.startsWith(`${base} (`) && prior.endsWith(")")) {
+    const index = Number.parseInt(prior.slice(base.length + 2, -1), 10);
+    if (Number.isInteger(index) && index >= 2 && `${base} (${index})` === prior) {
+      return `${base} (${index + 1})`;
+    }
+  }
+  return base;
+}
+
 const eligible = <T extends { archivedAt: unknown; deletedAt: unknown }>(
   thread: T | null,
 ): thread is T => thread !== null && thread.archivedAt === null && thread.deletedAt === null;
@@ -151,12 +170,17 @@ const make = Effect.gen(function* () {
       : active === null && shell.status === "failed"
         ? "run_failed"
         : undefined;
+    const threadTitle = shell.title.trim();
     return {
       worktreePath: shell.worktreePath,
       state: {
         ...slot,
         // A moved thread keeps its identity. Resolve its project from the same live projection.
-        binding: { ...slot.binding, projectId: shell.projectId },
+        binding: {
+          ...slot.binding,
+          projectId: shell.projectId,
+          ...(threadTitle.length > 0 ? { threadTitle } : {}),
+        },
         status: issueReason ? "needs_reset" : active !== null ? "routing" : "ready",
         ...(issueReason ? { issueReason } : {}),
         modelSummary: dispatcherModelSummary(
@@ -302,6 +326,7 @@ const make = Effect.gen(function* () {
 
       const key = dispatcherDigest(request.clientRequestId);
       const commandId = CommandId.make(ROTATION_COMMAND_PREFIX + key);
+      const title = nextDispatcherThreadTitle(yield* DateTime.now, backing?.title);
       const result = yield* orchestrator
         .dispatch({
           type: "thread.create",
@@ -311,7 +336,7 @@ const make = Effect.gen(function* () {
           modelSelection: selection,
           runtimeMode: backing?.runtimeMode ?? defaults.defaultRuntimeMode,
           interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-          title: "Dispatcher",
+          title,
           titleRenamed: true,
           branch: null,
           worktreePath: null,

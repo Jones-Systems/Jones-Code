@@ -128,6 +128,7 @@ export const commitRotation = Effect.fn("DispatcherSlotStore.commitRotation")(fu
   const slot = yield* readSlot();
   if (slot.revision !== input.expectedRevision)
     return yield* new DispatcherSlotError({ code: "revision_conflict" });
+  const threadTitle = created.payload.title.trim();
   yield* writeSlot(input.request, {
     ...nextSlot(
       slot,
@@ -135,6 +136,7 @@ export const commitRotation = Effect.fn("DispatcherSlotStore.commitRotation")(fu
         threadId: created.threadId,
         threadCreatedAt: DateTime.formatIso(created.payload.createdAt),
         projectId: created.payload.projectId,
+        ...(threadTitle.length > 0 ? { threadTitle } : {}),
       },
       DateTime.formatIso(created.occurredAt),
     ),
