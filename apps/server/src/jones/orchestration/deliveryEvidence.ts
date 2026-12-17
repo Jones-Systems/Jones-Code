@@ -18,6 +18,7 @@ import type {
   RecordedAppThread,
   RecordedStoredEvent,
 } from "../../orchestration-v2/RecordedTypes.ts";
+import { isQuestionAnswerCommandId } from "../remoteAdmissionIntegration/QuestionAnswerCommand.ts";
 
 type ReceiptReader = Pick<Receipts.CommandReceiptStoreV2["Service"], "getByCommandId">;
 type EventReader = Pick<EventSink.EventSinkV2["Service"], "readByCommandId">;
@@ -55,13 +56,19 @@ export function recordedLaunchClaim(
   input: LaunchDeliveryRequest,
   receipt: Receipts.CommandReceiptV2,
   events: ReadonlyArray<RecordedStoredEvent>,
+  options?: { readonly allowPrunedEvents: true },
 ): RecordedAppThread | undefined {
   const commandType =
     input.reuseExistingThread === true ? "thread.metadata.update" : "thread.create";
   if (
     receipt.status !== "accepted" ||
     !receiptMatches(receipt, input.commandId, commandType, input.threadId) ||
-    !eventsMatch(receipt, events)
+    !(options?.allowPrunedEvents === true && input.reuseExistingThread !== true
+      ? events.every(
+          (stored) =>
+            stored.commandId === receipt.commandId && stored.sequence <= receipt.resultSequence,
+        )
+      : eventsMatch(receipt, events))
   )
     return;
   const eventType =
@@ -183,6 +190,21 @@ export const readLaunchMessage = Effect.fn("jones.orchestration.readLaunchMessag
         }
       : { status: "conflict" as const };
   }
+  if (
+    input.reuseExistingThread !== true &&
+    (Option.isNone(separate) || separate.value.status === "rejected")
+  ) {
+    // Pruning can leave both the thread birth and the command's final event.
+    // Only a complete creation span proves the original claim had no prompt.
+    const birth = claimEvents[0];
+    if (
+      birth?.event.type !== "thread.created" ||
+      birth.event.threadId !== threadId ||
+      !eventsMatch(claimReceipt, claimEvents) ||
+      !claimEvents.every(({ sequence }, offset) => sequence === birth.sequence + offset)
+    )
+      return { status: "conflict" as const };
+  }
   if (Option.isNone(separate)) return { status: "absent" as const };
   const receipt = separate.value;
   if (!receiptMatches(receipt, commandId, "message.dispatch", threadId))
@@ -220,6 +242,10 @@ export const dispatchDeliveryEvidence = Effect.fn("jones.orchestration.dispatchD
       threadId,
       status: "unknown",
     };
+    // Public dispatch refuses this namespace before commit. The receiver's own
+    // receipt cannot be evidence for the caller's rejected attempt.
+    if (isQuestionAnswerCommandId(command.commandId))
+      return { ...unknown, status: "rejected" } satisfies DispatchDeliveryEvidence;
     return yield* receipts.getByCommandId(command.commandId).pipe(
       Effect.map((receipt): DispatchDeliveryEvidence =>
         Option.isSome(receipt) &&

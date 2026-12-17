@@ -1,7 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
-import { ProviderInstanceId } from "../index.ts";
+import { ProviderInstanceId } from "../providerInstance.ts";
 import {
   OrchestrationV2AppThread,
   OrchestrationV2Run,

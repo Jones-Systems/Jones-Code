@@ -1,3 +1,4 @@
+// oxlint-disable eslint/no-unsafe-finally -- Cleanup that cannot be proved complete deliberately fails the run from `finally`, even after an earlier result.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
@@ -16,6 +17,7 @@ import {
   readAcknowledgedMilestone,
   redact,
   processIdentity,
+  writeVerifierScenario,
 } from "./install-preview-agent.mjs";
 
 const digest = (bytes) => NodeCrypto.createHash("sha256").update(bytes).digest("hex");
@@ -281,23 +283,36 @@ async function unusedPort() {
 
 export function waitForFixtureStartup(child, label, signal, timeoutMs = 90_000) {
   let output = "";
+  let startupStdout = "";
+  let stdoutBytes = 0;
+  let stderrBytes = 0;
   let ready = false;
   let timer;
-  let collect, onError, onExit, onAbort;
+  let onStdout, onStderr, onError, onExit, onAbort;
   const detach = () => {
-    child.stdout.off("data", collect);
-    child.stderr.off("data", collect);
+    child.stdout.off("data", onStdout);
+    child.stderr.off("data", onStderr);
     child.off("error", onError);
     child.off("exit", onExit);
   };
   return new Promise((resolve, reject) => {
     const fail = (message) => reject(new Error(`Owned ${label} server ${message}`));
-    collect = (chunk) => {
-      output = (output + chunk.toString()).slice(-256_000);
-      if (output.includes("Startup pairing credential issued; credential output withheld.")) {
+    onStdout = (chunk) => {
+      const text = chunk.toString();
+      output = (output + text).slice(-256_000);
+      if (ready) return;
+      stdoutBytes += Buffer.byteLength(chunk);
+      startupStdout = (startupStdout + text).slice(-256_000);
+      // Headless serve announces readiness before the fixture runs its explicit pairing command.
+      if (/(?:^|\n)T3 Code server is ready\.\r?\n/.test(startupStdout)) {
         ready = true;
+        startupStdout = "";
         resolve(() => output);
       }
+    };
+    onStderr = (chunk) => {
+      output = (output + chunk.toString()).slice(-256_000);
+      if (!ready) stderrBytes += Buffer.byteLength(chunk);
     };
     onError = () => fail("could not start");
     onExit = (code) => {
@@ -305,12 +320,18 @@ export function waitForFixtureStartup(child, label, signal, timeoutMs = 90_000) 
       fail(`exited (${code})`);
     };
     onAbort = () => fail("startup cancelled");
-    child.stdout.on("data", collect);
-    child.stderr.on("data", collect);
+    child.stdout.on("data", onStdout);
+    child.stderr.on("data", onStderr);
     child.once("error", onError);
     child.once("exit", onExit);
     signal?.addEventListener("abort", onAbort, { once: true });
-    timer = setTimeout(() => fail("startup timed out"), timeoutMs);
+    timer = setTimeout(
+      () =>
+        fail(
+          `startup timed out waiting for the headless readiness banner on stdout (received ${stdoutBytes} stdout bytes and ${stderrBytes} stderr bytes)`,
+        ),
+      timeoutMs,
+    );
     if (signal?.aborted) onAbort();
   }).finally(() => {
     clearTimeout(timer);
@@ -665,8 +686,9 @@ export async function fixtureProxy(upstream, sourceIdentity) {
         descriptor.label = "Synthetic incompatible Jones host";
         descriptor.serverVersion = "0.0.45-preview.20261011.1.1";
         descriptor.orchestrationProtocolVersion = 0;
-        // Model an older supervised host; the update response still requires qualified bootstrap.
+        // This older supervised host predates DPoP renewal. Pair against the real bearer route.
         descriptor.capabilities = { ...descriptor.capabilities, serverSelfUpdate: "boot-service" };
+        delete descriptor.capabilities.accessTokenRenewal;
         descriptor.jonesSource = { ...sourceIdentity, ...(checks ? { sha: "0".repeat(40) } : {}) };
         bytes = Buffer.from(JSON.stringify(descriptor));
       }
@@ -698,7 +720,7 @@ export async function fixtureProxy(upstream, sourceIdentity) {
       websocketAttempts,
       checks,
       fixtureBoundary:
-        "Real T3 pairing/auth; synthetic older boot-service descriptor and bootstrap-blocked update responses; no installation",
+        "Real T3 bearer pairing/auth; synthetic older boot-service descriptor and bootstrap-blocked update responses; no installation",
     }),
     close: () =>
       new Promise((resolve, reject) => {
@@ -893,7 +915,13 @@ export async function indexedDbBrowserProof(phase, syntheticOrigin) {
         await state.removeTemporary();
       } catch (cleanupError) {
         if (failure)
-          throw new AggregateError([failure, cleanupError], "IndexedDB control and cleanup failed");
+          throw new AggregateError(
+            [failure, cleanupError],
+            "IndexedDB control and cleanup failed",
+            {
+              cause: cleanupError,
+            },
+          );
         throw cleanupError;
       }
     }
@@ -1046,6 +1074,10 @@ function indexedDbStep(phase, label, expected, syntheticOrigin) {
 }
 
 export function scenarioSteps(remotePairing) {
+  const openConnectionsList = [
+    { action: "navigate", path: "/settings/connections" },
+    { action: "click", locator: '[aria-label="Show environments as"] >> button:text-is("List")' },
+  ];
   const disabledPreference = {
     action: "assert-evaluate",
     label: "Update access must preserve the saved disabled host",
@@ -1054,7 +1086,7 @@ export function scenarioSteps(remotePairing) {
     expected: { present: true, checked: "false", disabled: true },
   };
   return [
-    { action: "navigate", path: "/settings/connections" },
+    ...openConnectionsList,
     { action: "wait", text: "Add environment" },
     { action: "capture", name: "connections-before", contains: ["Add environment"] },
     indexedDbStep("upgrade-control", "Native IndexedDB detects the legacy upgrade hazard", {
@@ -1087,7 +1119,7 @@ export function scenarioSteps(remotePairing) {
       "Release the initial legacy handle before loading the saved Off fixture",
       { legacyProofReleased: true },
     ),
-    { action: "navigate", path: "/settings/connections" },
+    ...openConnectionsList,
     { action: "wait", text: "Synthetic incompatible Jones host" },
     { action: "wait", text: "Source matches this app." },
     disabledPreference,
@@ -1125,7 +1157,7 @@ export function scenarioSteps(remotePairing) {
     indexedDbStep("close", "Release the legacy catalog handle before hard reload", {
       legacyProofReleased: true,
     }),
-    { action: "navigate", path: "/settings/connections" },
+    ...openConnectionsList,
     { action: "wait", text: "Source relationship has not been verified." },
     {
       action: "capture",
@@ -1316,6 +1348,8 @@ export function rendererSteps(origin, sourceSha, runId) {
   // The same production controls with the negotiated native plan bridge enabled.
   const panel = "[data-install-status]";
   const panelButton = (name) => click(`${panel} >> role=button[name="${name}"]`);
+  const deviceEditButton = (name) =>
+    click(`${panel} [data-install-gate] >> role=button[name="${name}"]`);
   const planCheck = (label, expression) => check(label, expression);
   begin("build-review", "build-review", true);
   wait("available");
@@ -1344,7 +1378,7 @@ export function rendererSteps(origin, sourceSha, runId) {
   capture("desktop-qualified-build-review", [
     "Review updates",
     "Jones Code build",
-    "Download selected build",
+    "Download and auto-install",
   ]);
   planCheck(
     "The qualified build review has two choices and opening it sends no update",
@@ -1355,7 +1389,7 @@ export function rendererSteps(origin, sourceSha, runId) {
     locator: 'role=combobox[name="Jones Code build"]',
     values: ["9002"],
   });
-  click('role=alertdialog >> role=button[name="Download selected build"]');
+  click('role=alertdialog >> role=button[name="Download and auto-install"]');
   wait("downloading");
   planCheck(
     "The reviewed artifact reaches the Laptop plan before any install",
@@ -1369,9 +1403,10 @@ export function rendererSteps(origin, sourceSha, runId) {
   );
   sidebar();
   steps.push({ action: "wait", text: "After Laptop is verified" });
-  panelButton("Edit");
+  deviceEditButton("Edit");
   click(`${panel} >> role=checkbox[name="Include VPS"]`);
-  panelButton("Done");
+  deviceEditButton("Done");
+  capture("plan-selection", ["Install status", "VPS", "Download on Laptop"]);
   panelButton("Download on Laptop");
   wait("downloading");
   planCheck(
@@ -1396,7 +1431,12 @@ export function rendererSteps(origin, sourceSha, runId) {
   );
   control("commit-install");
   wait("committed");
-  steps.push({ action: "wait", text: "Downloading…" });
+  // Plain-English copy: the follower row reads "Downloading" (no ellipsis).
+  steps.push({ action: "wait", text: "Downloading" });
+  planCheck(
+    "The released VPS row, not another surface, shows the plain-English download status",
+    `document.querySelector('[data-install-status] [data-device-card="VPS"] [data-row-status]')?.textContent?.trim() === 'Downloading'`,
+  );
   planCheck(
     "Only the selected host starts after the receipt-bound Laptop gate",
     `s.installPlan.current.laptop.gate?.transactionId === 'fixture-native-commit' && s.calls.filter(c => c.action === 'fixture-host-operationStart').length === 1 && s.installPlan.current.devices[0].operations.at(-1).receipt.phase === 'running' && !s.installPlan.view.complete`,
@@ -1410,14 +1450,28 @@ export function rendererSteps(origin, sourceSha, runId) {
   );
   control("host-VPS-held");
   steps.push({ action: "wait", text: "Stop not confirmed" });
-  capture("plan-held-outcome", ["Install status", "Stop not confirmed", "unreaped"]);
+  // The primary view keeps receipt codes such as "unreaped" out; the row says "Needs review" in
+  // plain English and the held receipt still binds the exact operation.
+  planCheck(
+    "A held Stop receipt reads as plain-English review, bound to the exact held operation",
+    `(() => { const card = document.querySelector('[data-install-status] [data-device-card="VPS"]'); const op = s.installPlan.current.devices[0].operations.at(-1); return card?.querySelector('[data-row-status]')?.textContent?.trim() === 'Needs review' && card?.querySelector('[data-row-text]')?.textContent?.trim() === 'Stop not confirmed' && op.receipt.phase === 'held' && op.receipt.code === 'unreaped' && !s.installPlan.view.complete; })()`,
+  );
+  capture(
+    "plan-held-outcome",
+    ["Install status", "Needs review", "Stop not confirmed"],
+    ["unreaped"],
+  );
   control("host-VPS-stopped");
-  steps.push({ action: "wait", text: "Stopped · nothing installed" });
+  steps.push({ action: "wait", text: "Nothing installed" });
+  planCheck(
+    "The settled Stop row reads Stopped with nothing installed",
+    `(() => { const card = document.querySelector('[data-install-status] [data-device-card="VPS"]'); return card?.querySelector('[data-row-status]')?.textContent?.trim() === 'Stopped' && card?.querySelector('[data-row-text]')?.textContent?.trim() === 'Nothing installed'; })()`,
+  );
   planCheck(
     "Only the exact settled Stop receipt enables header Done",
     `s.installPlan.view.complete && s.installPlan.current.devices[0].operations.at(-1).receipt.phase === 'stopped' && document.querySelector('[data-install-done-slot]').getAttribute('aria-hidden') === 'false'`,
   );
-  capture("plan-completed-footer", ["Install status", "Stopped · nothing installed", "Done"]);
+  capture("plan-completed-footer", ["Install status", "Stopped", "Nothing installed", "Done"]);
   panelButton("Done with update plan");
   planCheck(
     "Plan Done retains history and hides the completed panel",
@@ -1435,7 +1489,7 @@ export function rendererSteps(origin, sourceSha, runId) {
         [...panel.querySelectorAll('button')].every(b => b === done || !/^(Edit|Download|Install|Stop|Done)/.test(b.textContent.trim()));
     })()`,
   );
-  capture("plan-readonly-history", ["Last update", "Stopped · nothing installed"]);
+  capture("plan-readonly-history", ["Last update", "Stopped", "Nothing installed"]);
 
   begin("available", "client-notices");
   wait("available");
@@ -1896,13 +1950,15 @@ export async function waitProviderReady(rpc, instanceId) {
         throw new AggregateError(
           [failure, cleanupError],
           "Native provider readiness and subscription cleanup failed",
+          { cause: cleanupError },
         );
       throw cleanupError;
     }
   }
 }
 
-export async function waitInactive(rpc, threadId) {
+export async function waitInactive(rpc, threadId, { signal, failedRunId } = {}) {
+  signal?.throwIfAborted();
   let resolveInactive, rejectInactive;
   const inactive = new Promise((resolve, reject) => {
     resolveInactive = resolve;
@@ -1921,7 +1977,12 @@ export async function waitInactive(rpc, threadId) {
       rejectInactive(new Error("Native thread shell is missing a valid activeRunId"));
       return;
     }
-    if (thread.activeRunId === null) resolveInactive({ thread });
+    if (
+      thread.activeRunId === null &&
+      (failedRunId === undefined ||
+        (thread.latestRunId === failedRunId && thread.status === "failed"))
+    )
+      resolveInactive({ thread });
   };
   const subscription = rpc.call("orchestration.subscribeShell", {}, (item) => {
     if (finished) return;
@@ -1941,6 +2002,9 @@ export async function waitInactive(rpc, threadId) {
       return { error };
     },
   );
+  const abort = () => rejectInactive(signal.reason);
+  signal?.addEventListener("abort", abort, { once: true });
+  if (signal?.aborted) abort();
   let failure;
   try {
     return await inactive;
@@ -1949,6 +2013,7 @@ export async function waitInactive(rpc, threadId) {
     throw error;
   } finally {
     finished = true;
+    signal?.removeEventListener("abort", abort);
     try {
       subscription.interrupt();
       // Do not leave a pending RPC/timer behind or accept a failed native finalizer.
@@ -1960,9 +2025,100 @@ export async function waitInactive(rpc, threadId) {
         throw new AggregateError(
           [failure, cleanupError],
           "Native inactivity observation and subscription cleanup failed",
+          { cause: cleanupError },
         );
       throw cleanupError;
     }
+  }
+}
+
+const verifierFailureStages = new Map([
+  ["Provider start admission refused", "admission"],
+  ["Provider work is held", "control-held"],
+  ["Provider restart is held", "restart-held"],
+  ["Continuity check unavailable", "continuity-unavailable"],
+  ["Goal continuity requires attention", "continuity-held"],
+  ["Provider start could not verify its run state", "run-state-unavailable"],
+  ["Provider selection changed before opening", "selection-changed"],
+  ["Message is too long", "message-size"],
+  ["Workspace preparation failed", "workspace-preparation"],
+  ["Checkout unavailable", "checkout-unavailable"],
+  ["Couldn't recreate thread workspace", "workspace-recovery"],
+  ["Couldn't set up restored workspace", "restored-workspace-setup"],
+  ["Previous provider writer could not retire", "writer-retirement"],
+  ["Previous provider is still releasing this conversation", "writer-retirement-held"],
+  ["Thread mode is above the policy limit", "runtime-policy"],
+  ["Queued provider could not start", "queued-start"],
+  ["Provider session failed to open", "session-open"],
+  ["Provider turn failed to start", "turn-start"],
+  ["Turn failed to start", "start-retry-exhausted"],
+]);
+
+export async function waitForVerifierReport({ rpc, threadId, runId, channel, signal }) {
+  if (runId === undefined) return channel.wait(["report", "final"], signal);
+  const cancel = new AbortController();
+  const waitSignal = AbortSignal.any([signal, cancel.signal]);
+  const report = channel.wait(["report", "final"], waitSignal);
+  const observation = waitInactive(rpc, threadId, { signal: waitSignal, failedRunId: runId });
+  const failure = observation.then(() => {
+    throw new Error("Native Preview verifier run failed before reporting");
+  });
+  let primary;
+  try {
+    return await Promise.race([report, failure]);
+  } catch (error) {
+    primary = error;
+    throw error;
+  } finally {
+    cancel.abort();
+    await observation.catch((error) => {
+      if (error === waitSignal.reason || error === primary) return;
+      if (primary)
+        throw new AggregateError([primary, error], "Native verifier report and cleanup failed");
+      throw error;
+    });
+  }
+}
+
+export function verifierRunEvidence(projection, runId) {
+  const run = projection?.runs.find((candidate) => candidate.id === runId);
+  return run === undefined
+    ? { outcome: "run-missing" }
+    : {
+        outcome: "observed",
+        runId: run.id,
+        status: run.status,
+        started: run.startedAt !== null,
+        completed: run.completedAt !== null,
+        attemptStates: projection.attempts
+          .filter((attempt) => attempt.runId === run.id)
+          .map((attempt) => attempt.status),
+        nativeTurnStates: projection.providerTurns
+          .filter((turn) => turn.runAttemptId === run.activeAttemptId)
+          .map((turn) => turn.status),
+        failureStages: projection.turnItems
+          .filter((item) => item.runId === run.id && item.type === "error")
+          .map((item) => verifierFailureStages.get(item.title) ?? "other"),
+      };
+}
+
+async function readVerifierRunEvidence(rpc, threadId, runId) {
+  if (runId === undefined) return { outcome: "launch-run-unattributed" };
+  let request;
+  let timer;
+  try {
+    request = rpc.call("orchestration.getThreadProjection", { threadId });
+    return await Promise.race([
+      request.result.then((projection) => verifierRunEvidence(projection, runId)),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve({ outcome: "readback-timed-out" }), 5_000);
+      }),
+    ]);
+  } catch {
+    return { outcome: "readback-unavailable" };
+  } finally {
+    clearTimeout(timer);
+    request?.interrupt();
   }
 }
 
@@ -2044,6 +2200,7 @@ export async function qualify({ source, buildReceipt, out, scratchParent, render
     build: expected,
     outcome: "running",
     scenarios: [],
+    verifierRuns: [],
     boundaries: [
       "Shared web renderer through native T3 Preview",
       "Synthetic remote descriptor/update responses; real authentication",
@@ -2163,9 +2320,11 @@ export async function qualify({ source, buildReceipt, out, scratchParent, render
               ...(renderer ? rendererSteps(renderer.origin, expected.sourceSha, id()) : []),
             ],
           };
+          const scenarioPrompt = await writeVerifierScenario(reportFile, scenario);
           // Settings persistence acknowledges before the provider registry finishes hydration.
           await waitProviderReady(primary.rpc, instanceId);
-          await primary.rpc.call("orchestration.launchThread", {
+          const messageId = id();
+          const launch = await primary.rpc.call("orchestration.launchThread", {
             commandId: id(),
             projectId,
             threadId,
@@ -2176,12 +2335,28 @@ export async function qualify({ source, buildReceipt, out, scratchParent, render
             interactionMode: "default",
             workspaceStrategy: { type: "root" },
             initialMessage: {
-              messageId: id(),
-              text: `JONES_PREVIEW_SCENARIO:${Buffer.from(JSON.stringify(scenario)).toString("base64")}`,
+              messageId,
+              text: scenarioPrompt,
               attachments: [],
             },
           }).result;
-          const acknowledged = await channel.wait(["report", "final"], deadline(signal));
+          const runId = launch.projection.runs.find((run) => run.userMessageId === messageId)?.id;
+          const accepted = verifierRunEvidence(launch.projection, runId);
+          let acknowledged;
+          try {
+            acknowledged = await waitForVerifierReport({
+              rpc: primary.rpc,
+              threadId,
+              runId,
+              channel,
+              signal: deadline(signal),
+            });
+          } catch (error) {
+            const readback = await readVerifierRunEvidence(primary.rpc, threadId, runId);
+            evidence.verifierRuns.push({ mode, threadId, accepted, readback });
+            throw error;
+          }
+          evidence.verifierRuns.push({ mode, threadId, accepted });
           const preliminary = await readAcknowledgedMilestone(
             files[acknowledged.name],
             acknowledged,

@@ -1,0 +1,19 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "mobile-ux-polish",
+  "jonesOwnedPaths": [
+    "apps/mobile/assets/jones-testflight-icon.png",
+    "apps/mobile/src/features/settings/SettingsEnvironmentOrderList.tsx",
+    "apps/mobile/src/features/settings/environmentOrder.ts",
+    "apps/mobile/src/features/settings/environmentOrder.test.ts",
+    "apps/mobile/src/features/threads/thread-row-emphasis.test.ts"
+  ],
+  "hookPaths": ["apps/mobile/src/features/settings/SettingsEnvironmentsRouteScreen.tsx"],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/mobile/src/features/settings/SettingsEnvironmentsRouteScreen.tsx",
+      "to": "apps/mobile/src/features/settings/SettingsEnvironmentOrderList.tsx"
+    }
+  ]
+}

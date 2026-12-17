@@ -1,9 +1,9 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off - synchronous shell fixtures run outside Effect.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- synchronous shell fixtures run outside Effect.
 import * as NodeChildProcess from "node:child_process";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - try/finally owns these synchronous fixture files.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- try/finally owns these synchronous fixture files.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - paths for the synchronous shell fixtures.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- paths for the synchronous shell fixtures.
 import * as NodePath from "node:path";
 
 import { assert, describe, it } from "@effect/vitest";
@@ -49,17 +49,22 @@ esac
         changed ? "old runner" : SshTunnel.buildRemoteT3RunnerScript(ARCHIVE) + "\n",
       );
       // Synthetic PIDs never reach the OS: kill and ps answer for the recorded
-      // server as its own serve process. Any signal or duplicate launch is observable.
+      // server as its own serve process, run by this account. Any signal or
+      // duplicate launch is observable.
       const script =
         `kill() {
   if [ "$1" = "-0" ]; then return 0; fi
   echo "kill $*" >> "$HOME/events"
 }
 ps() {
-  if [ "$*" = "-ww -o args= -p 4242" ]; then
-    printf '%s serve --host 127.0.0.1 --port 3773 --base-dir %s\\n' "$HOME/.t3/ssh-launch/fixture/run-t3.sh" "$HOME/.t3"
-    return 0
-  fi
+  case "$*" in
+    "-ww -o args= -p 4242")
+      printf '%s serve --host 127.0.0.1 --port 3773 --base-dir %s\\n' "$HOME/.t3/ssh-launch/fixture/run-t3.sh" "$HOME/.t3"
+      return 0
+      ;;
+    "-o stat= -p 4242") echo S; return 0 ;;
+    "-o ruid= -o uid= -p 4242") echo "$(id -u) $(id -u)"; return 0 ;;
+  esac
   command ps "$@"
 }
 sleep() { :; }

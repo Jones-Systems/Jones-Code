@@ -11,6 +11,7 @@ import {
   encodeIntent,
   intent,
   makeOriginStore,
+  type InlineReply,
   type ObservationRow,
 } from "./OriginStore.ts";
 import { cacheIsStale, STALE_MS } from "./OriginCoordinator.ts";
@@ -70,6 +71,12 @@ const result: RemoteAdmissionLaunchResult = {
   threadId: null,
   recordedAt: timestamp,
   reasonCode: "lost_response",
+};
+const refusal: InlineReply = {
+  version: 1,
+  kind: "refusal",
+  code: "capability_denied",
+  message: "Refused before launch",
 };
 const wake = {
   kind: "remote_admission_origin" as const,
@@ -159,12 +166,77 @@ it.effect("synchronous release has no wake and retains root for notices beyond t
     const sql = yield* SqlClient.SqlClient;
     const store = makeOriginStore(sql);
     yield* sql.withTransaction(store.prepareInTransaction(row()));
-    yield* store.release("root", timestamp);
+    yield* sql.withTransaction(store.completeLaunchInTransaction(row(), refusal, timestamp));
     yield* store.resolve("root", result, "admission", "2027-01-20T00:00:00.000Z");
     expect((yield* store.get("root"))?.state).toBe("released");
     expect(yield* store.anchor("root")).toBeDefined();
     yield* sql.withTransaction(admitOriginWake(sql, wake)).pipe(Effect.flip);
     expect((yield* sql`SELECT * FROM synthetic_message_receipts`).length).toBe(0);
+  }).pipe(Effect.provide(fixture)),
+);
+
+it.effect("inline completion is atomic, idempotent, and cannot replace a terminal result", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const store = makeOriginStore(sql);
+    const original = yield* sql.withTransaction(store.prepareInTransaction(row()));
+    const complete = (reply: InlineReply, at = timestamp) =>
+      sql.withTransaction(store.completeLaunchInTransaction(original, reply, at));
+    yield* sql`CREATE TRIGGER refuse_inline_reply BEFORE UPDATE ON jones_remote_origin_observations
+      WHEN NEW.state = 'released' BEGIN SELECT RAISE(ABORT, 'injected write failure'); END`;
+    yield* complete(refusal).pipe(Effect.flip);
+    expect(yield* store.get("root")).toEqual(original);
+    yield* sql`DROP TRIGGER refuse_inline_reply`;
+
+    yield* complete(refusal);
+    const committed = (yield* store.get("root"))!;
+    expect(committed).toMatchObject({
+      state: "released",
+      terminal_at: timestamp,
+      result_json: null,
+    });
+    expect(intent(committed).inlineReply).toEqual(refusal);
+    yield* complete(refusal, "2027-01-01T00:00:00.000Z");
+    yield* complete({ ...refusal, message: "conflicting reply" }).pipe(Effect.flip);
+    yield* store.pending("root", "sent_unknown", "2027-01-01T00:00:00.000Z");
+    expect(yield* store.get("root")).toEqual(committed);
+
+    const second = yield* sql.withTransaction(
+      store.prepareInTransaction({
+        ...row(),
+        observation_key: "second",
+        root_observation_key: "second",
+        client_request_id: "second-key",
+      }),
+    );
+    yield* store.resolve("second", result, null, timestamp);
+    yield* sql
+      .withTransaction(store.completeLaunchInTransaction(second, refusal, timestamp))
+      .pipe(Effect.flip);
+    expect((yield* store.get("second"))?.state).toBe("resolved");
+    expect(intent((yield* store.get("second"))!).inlineReply).toBeUndefined();
+  }).pipe(Effect.provide(fixture)),
+);
+
+it.effect("launch existence uses caller binding across destinations and fails closed", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const store = makeOriginStore(sql);
+    const key = "'quoted-key'";
+    yield* sql.withTransaction(
+      store.prepareInTransaction({
+        ...row(),
+        peer_environment_id: "removed-peer",
+        client_request_id: key,
+      }),
+    );
+    expect(yield* store.hasLaunchForCaller("waiter", ["other-key", key])).toBe(true);
+    expect(yield* store.hasLaunchForCaller("other-caller", [key])).toBe(false);
+    expect(yield* store.hasLaunchForCaller("waiter", ["other-key"])).toBe(false);
+    yield* sql`UPDATE jones_remote_origin_observations SET return_binding_json = 'invalid'`;
+    expect(yield* store.hasLaunchForCaller("waiter", [key]).pipe(Effect.flip)).toMatchObject({
+      code: "request_conflict",
+    });
   }).pipe(Effect.provide(fixture)),
 );
 
@@ -209,7 +281,7 @@ it.effect("Stop records suppression and new recovered notice never changes old d
     const sql = yield* SqlClient.SqlClient;
     const store = makeOriginStore(sql);
     yield* sql.withTransaction(store.prepareInTransaction(row()));
-    yield* store.release("root", timestamp);
+    yield* sql.withTransaction(store.completeLaunchInTransaction(row(), refusal, timestamp));
     yield* sql`INSERT INTO jones_thread_result_fences VALUES ('local-waiter','waiter',1)`;
     const notice = {
       ...row(),
@@ -270,7 +342,7 @@ it.effect(
         (yield* sql.withTransaction(store.prepareInTransaction(retry)).pipe(Effect.flip))._tag,
       ).toBe("OrchestratorMcpFailure");
       yield* sql.withTransaction(store.prepareInTransaction(row()));
-      yield* store.release("root", timestamp);
+      yield* sql.withTransaction(store.completeLaunchInTransaction(row(), refusal, timestamp));
       yield* sql.withTransaction(store.prepareInTransaction(retry));
       expect((yield* store.get("root"))?.state).toBe("released");
       expect((yield* store.get("retry"))?.predecessor_observation_key).toBe("root");
@@ -288,7 +360,7 @@ it.effect(
       const sql = yield* SqlClient.SqlClient;
       const store = makeOriginStore(sql);
       yield* sql.withTransaction(store.prepareInTransaction(row()));
-      yield* store.release("root", timestamp);
+      yield* sql.withTransaction(store.completeLaunchInTransaction(row(), refusal, timestamp));
       const notice = {
         ...row(),
         observation_key: "notice",

@@ -1,9 +1,8 @@
-// @effect-diagnostics globalDate:off - Offer expiry is a client refusal only; the server requalifies before native retirement.
+// oxlint-disable effecttsgo/global-date -- Offer expiry is a client refusal only; the server requalifies before native retirement.
 import { jonesBuildLabels } from "@t3tools/shared/jones/buildTime";
 import { sameJonesUpdateAlternative } from "@t3tools/contracts/jones/jonesUpdates";
 import type { EnvironmentId } from "@t3tools/contracts";
 import type {
-  JonesUpdateProvenance,
   JonesUpdateState,
   JonesUpdateDownloadInput,
   JonesUpdateExactInput,
@@ -25,6 +24,11 @@ import type {
   JonesOperationReadResult,
   JonesRecoveryPreflight,
 } from "@t3tools/contracts/jones/jonesOperations";
+import {
+  JONES_RECOVER_CLEANUP_TIMEOUT_MS,
+  JonesBoundOperationStartInput,
+  JonesLegacyOperationStartInput,
+} from "@t3tools/contracts/jones/jonesOperations";
 import * as Schema from "effect/Schema";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -32,7 +36,7 @@ import * as Option from "effect/Option";
 import * as Random from "effect/Random";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import { AsyncResult, Atom } from "effect/reactivity";
+import { Atom } from "effect/reactivity";
 import { HttpClientError, type HttpClient } from "effect/http";
 import { EnvironmentRegistry } from "../../connection/registry.ts";
 import { EnvironmentSupervisor } from "../../connection/supervisor.ts";
@@ -47,13 +51,41 @@ import {
   createEnvironmentCommand,
   isAtomCommandInterrupted,
   type AtomCommandResult,
-  createEnvironmentSubscriptionAtomFamily,
 } from "../../state/runtime.ts";
+import {
+  createLiveEnvironmentSubscriptionAtomFamily,
+  latestLiveSubscriptionValue,
+} from "../liveSubscription.ts";
+import {
+  blockingFollowerPolicy,
+  FULL_SOURCE_COMMIT,
+  isJonesUpdateBusy,
+  jonesInstallBlock,
+  type JonesUpdateObservation,
+} from "./installEligibility.ts";
+
+export {
+  compareJonesSource,
+  jonesStagedAlreadyRunning,
+  type JonesSourceComparison,
+  type JonesUpdateObservation,
+} from "./installEligibility.ts";
 
 export class JonesUpdateDisconnectedError extends Schema.TaggedError<JonesUpdateDisconnectedError>()(
   "JonesUpdateDisconnectedError",
   {},
 ) {}
+
+export class JonesOperationNotSentError extends Schema.TaggedError<JonesOperationNotSentError>()(
+  "JonesOperationNotSentError",
+  {},
+) {
+  override get message(): string {
+    return "Operation authorization could not be confirmed before sending.";
+  }
+}
+
+export const isJonesOperationNotSentError = Schema.is(JonesOperationNotSentError);
 
 export type JonesAction =
   | { action: "check" }
@@ -63,14 +95,32 @@ export type JonesAction =
   | { action: "reconcile"; input: JonesUpdateReconcileInput }
   | { action: "install"; input: JonesUpdateInstallInput };
 
+export type JonesOperationBeforeSend = () => boolean | Promise<boolean>;
+
 export type JonesOperationCommand =
-  | { action: "operationStart"; input: JonesOperationStartInput }
-  | { action: "operationFence"; input: JonesOperationFenceInput }
-  | { action: "operationRead"; input: JonesOperationReadInput }
+  | {
+      action: "operationStart";
+      input: JonesOperationStartInput;
+      beforeSend?: JonesOperationBeforeSend;
+    }
+  | {
+      action: "operationFence";
+      input: JonesOperationFenceInput;
+      beforeSend?: JonesOperationBeforeSend;
+    }
+  | {
+      action: "operationRead";
+      input: JonesOperationReadInput;
+      beforeSend?: JonesOperationBeforeSend;
+    }
   | { action: "abandonStage"; input: JonesAbandonStageInput }
   | { action: "recoverCleanup"; input: JonesRecoverCleanupInput }
   | { action: "recoveryPreflight"; input: JonesRecoveryPreflightInput };
-export type JonesStopCommand = { action: "operationStop"; input: JonesOperationStopInput };
+export type JonesStopCommand = {
+  action: "operationStop";
+  input: JonesOperationStopInput;
+  beforeSend?: JonesOperationBeforeSend;
+};
 
 type JonesRequest =
   | JonesAction
@@ -96,6 +146,13 @@ type JonesDispatchContext = {
   readonly headers: EnvironmentHttpAuthHeaders;
 };
 
+const isBoundOperation = Schema.is(JonesBoundOperationStartInput);
+const isLegacyOperation = Schema.is(JonesLegacyOperationStartInput);
+
+function boundOperationEndpoint(action: "operationStart" | "operationFence") {
+  return action === "operationStart" ? "operationStartBound" : "operationFenceBound";
+}
+
 const dispatchRequest = Effect.fn("clientRuntime.jonesUpdates.dispatch")(function* (
   input: JonesRequest,
   { client, headers }: JonesDispatchContext,
@@ -117,11 +174,17 @@ const dispatchRequest = Effect.fn("clientRuntime.jonesUpdates.dispatch")(functio
     case "reconcile":
       return yield* client.reconcile({ headers, payload: input.input });
     case "operationStart":
-      return yield* client.operationStart({ headers, payload: input.input });
+    case "operationFence": {
+      const payload = input.input;
+      if (payload.admission !== undefined) {
+        if (!isBoundOperation(payload)) return yield* new JonesOperationNotSentError({});
+        return yield* client[boundOperationEndpoint(input.action)]({ headers, payload });
+      }
+      if (!isLegacyOperation(payload)) return yield* new JonesOperationNotSentError({});
+      return yield* client[input.action]({ headers, payload });
+    }
     case "operationStop":
       return yield* client.operationStop({ headers, payload: input.input });
-    case "operationFence":
-      return yield* client.operationFence({ headers, payload: input.input });
     case "operationRead":
       return yield* client.operationRead({ headers, payload: input.input });
     case "abandonStage":
@@ -134,17 +197,29 @@ const dispatchRequest = Effect.fn("clientRuntime.jonesUpdates.dispatch")(functio
 });
 
 const requestImpl = Effect.fn("clientRuntime.jonesUpdates.request")(function* (
-  input:
-    | JonesAction
-    | JonesOperationCommand
-    | JonesStopCommand
-    | { action: "state"; after?: number },
+  input: JonesRequest,
 ) {
   const supervisor = yield* EnvironmentSupervisor;
   const prepared = yield* SubscriptionRef.get(supervisor.prepared);
   if (Option.isNone(prepared)) return yield* new JonesUpdateDisconnectedError({});
   const signer = yield* Effect.serviceOption(ManagedRelayDpopSigner);
   const remoteAuthorization = yield* Effect.serviceOption(RemoteEnvironmentAuthorization);
+  const beforeSend = "beforeSend" in input ? input.beforeSend : undefined;
+  const timeoutMs =
+    input.action === "recoverCleanup"
+      ? JONES_RECOVER_CLEANUP_TIMEOUT_MS
+      : input.action === "state"
+        ? 35_000
+        : [
+              "operationStart",
+              "operationStop",
+              "operationFence",
+              "operationRead",
+              "abandonStage",
+              "recoveryPreflight",
+            ].includes(input.action)
+          ? 60_000
+          : 20 * 60_000;
   return yield* executeAuthenticatedEnvironmentHttpRequest({
     prepared: prepared.value,
     signer,
@@ -154,36 +229,35 @@ const requestImpl = Effect.fn("clientRuntime.jonesUpdates.request")(function* (
     url: (urls) =>
       input.action === "state"
         ? urls.state({ query: input.after === undefined ? {} : { after: input.after } })
-        : urls[input.action](),
-    timeoutMs:
-      input.action === "state"
-        ? 35_000
-        : [
-              "operationStart",
-              "operationStop",
-              "operationFence",
-              "operationRead",
-              "abandonStage",
-              "recoverCleanup",
-              "recoveryPreflight",
-            ].includes(input.action)
-          ? 60_000
-          : 20 * 60_000,
-    request: (context) => dispatchRequest(input, context),
-  });
+        : urls[
+            (input.action === "operationStart" || input.action === "operationFence") &&
+            input.input.admission !== undefined
+              ? boundOperationEndpoint(input.action)
+              : input.action
+          ](),
+    timeoutMs,
+    request: Effect.fn("clientRuntime.jonesUpdates.sendAuthorizedRequest")(function* (context) {
+      if (beforeSend !== undefined) {
+        const permit = yield* Effect.tryPromise({
+          try: async () => beforeSend(),
+          catch: () => new JonesOperationNotSentError({}),
+        });
+        if (permit !== true) return yield* new JonesOperationNotSentError({});
+      }
+      return yield* dispatchRequest(input, context);
+    }),
+  }).pipe(
+    Effect.mapError((error) =>
+      error._tag === "RemoteEnvironmentAuthFetchError" && isJonesOperationNotSentError(error.cause)
+        ? error.cause
+        : error,
+    ),
+  );
 });
 
 function request<I extends JonesRequest>(input: I) {
   // The authenticated client dispatch above binds each action to its contract response.
   return requestImpl(input).pipe(Effect.map((value) => value as JonesRequestResult<I>));
-}
-
-export interface JonesUpdateObservation {
-  readonly state: JonesUpdateState | null;
-  readonly freshness: "loading" | "fresh" | "stale" | "unsupported";
-  readonly message?: string;
-  /** Client clock time of the last successful status read, including unchanged long-poll returns. */
-  readonly heardAt?: number;
 }
 
 /** Longest pause between status reads; an unanswered host is retried, never abandoned. */
@@ -268,9 +342,7 @@ export function observeJonesUpdateSnapshot<A, E, R>(
               if (cursor.wait === "wait") yield* pause(waitDelay);
               if (cursor.wait === "retry") yield* pause(retryDelay(cursor.failures));
               return yield* read(cursor.after).pipe(
-                Effect.flatMap((state) =>
-                  Clock.currentTimeMillis.pipe(Effect.map((now) => [state, now] as const)),
-                ),
+                Effect.zipWith(Clock.currentTimeMillis, (state, now) => [state, now] as const),
                 Effect.map(([state, now]): readonly [JonesUpdateObservation, Cursor] => {
                   latest = state;
                   latestIsFresh = state !== null;
@@ -287,26 +359,26 @@ export function observeJonesUpdateSnapshot<A, E, R>(
                 Effect.catch((error) => {
                   latestIsFresh = false;
                   const disposition = readFailure(error);
-                  if (disposition === "unsupported") latest = null;
+                  if (disposition === "unsupported") {
+                    latest = null;
+                    return Clock.currentTimeMillis.pipe(
+                      Effect.map((unsupportedAt): readonly [JonesUpdateObservation, Cursor] => [
+                        { state: null, freshness: "unsupported", ...heard(), unsupportedAt },
+                        { ...cursor, done: true },
+                      ]),
+                    );
+                  }
                   return Effect.succeed<readonly [JonesUpdateObservation, Cursor]>([
                     {
                       state: latest,
-                      freshness: disposition === "unsupported" ? "unsupported" : "stale",
+                      freshness: "stale",
                       ...heard(),
-                      ...(disposition === "unsupported"
-                        ? {}
-                        : {
-                            message:
-                              disposition === "retry"
-                                ? "Update status is temporarily unavailable; retrying."
-                                : "Update status is unavailable. Check this connection or sign in again.",
-                          }),
+                      message:
+                        disposition === "retry"
+                          ? "Update status is temporarily unavailable; retrying."
+                          : "Update status is unavailable. Check this connection or sign in again.",
                     },
-                    {
-                      ...cursor,
-                      failures: cursor.failures + 1,
-                      ...(disposition === "unsupported" ? { done: true } : { wait: disposition }),
-                    },
+                    { ...cursor, failures: cursor.failures + 1, wait: disposition },
                   ]);
                 }),
               );
@@ -358,7 +430,7 @@ export function createJonesUpdateAtoms<R, E>(
     kickWaiters.delete(environmentId);
     for (const wake of waiters ?? []) wake();
   };
-  const subscription = createEnvironmentSubscriptionAtomFamily(runtime, {
+  const subscription = createLiveEnvironmentSubscriptionAtomFamily(runtime, {
     label: "environment:jones-updates",
     subscribe: ({ environmentId }: { readonly environmentId: EnvironmentId }) =>
       Stream.unwrap(
@@ -376,8 +448,10 @@ export function createJonesUpdateAtoms<R, E>(
   });
   const observation = Atom.family((environmentId: import("@t3tools/contracts").EnvironmentId) =>
     Atom.make((get): JonesUpdateObservation =>
+      // The status stream stays open, so the latest delivered observation is current; after a
+      // failure the last one it delivered stands, as before.
       Option.getOrElse(
-        AsyncResult.value(get(subscription({ environmentId, input: { environmentId } }))),
+        latestLiveSubscriptionValue(get(subscription({ environmentId, input: { environmentId } }))),
         () => ({ state: null, freshness: "loading" }) as const,
       ),
     ),
@@ -420,9 +494,6 @@ const SETTLEMENT_REFUSALS = {
 } satisfies Record<NonNullable<JonesUpdateState["settlementRefusal"]>, string>;
 
 export function jonesUpdatePresentation(state: JonesUpdateState) {
-  const busy = ["checking", "downloading", "verifying", "preparing", "installing"].includes(
-    state.phase,
-  );
   const message =
     state.phase === "installing"
       ? "Installing. Server restarting. Waiting for the launcher outcome."
@@ -470,7 +541,7 @@ export function jonesUpdatePresentation(state: JonesUpdateState) {
       ? undefined
       : `${outcome.status === "committed" ? "Installed" : outcome.status === "rolled-back" ? "Rolled back" : "Blocked"}: ${outcomeLabels![0]!.text} → ${outcomeLabels![1]!.text}${outcome.reason ? ` · ${outcome.reason}` : ""}`;
   return {
-    busy,
+    busy: isJonesUpdateBusy(state),
     message,
     outcomeMessage,
     settlementMessage,
@@ -517,13 +588,14 @@ export function jonesFollowerHold(
   state: JonesUpdateState,
   source: string | undefined = state.provenance?.sourceSha,
 ): string | undefined {
-  const policy = state.policy;
+  return followerHoldMessage(blockingFollowerPolicy(state, source));
+}
+
+function followerHoldMessage(policy: JonesUpdateState["policy"]): string | undefined {
   if (policy === undefined) return undefined;
-  if (source !== undefined && policy.reviewTarget?.source === source) return undefined;
   if (policy.leaderSource === null)
     return "This host follows its laptop and waits for the laptop to report its installed build.";
-  if (source === undefined || source === policy.leaderSource) return undefined;
-  return `This host follows its laptop and installs only the laptop's installed source ${shortJonesSource(policy.leaderSource)}.`;
+  return `This host follows its laptop and uses the last laptop source it recorded: ${shortJonesSource(policy.leaderSource)}.`;
 }
 
 /** One line naming whose build a following host takes. */
@@ -532,7 +604,7 @@ export function jonesFollowerSummary(state: JonesUpdateState): string | undefine
   if (policy === undefined) return undefined;
   return policy.leaderSource === null
     ? "Follows its laptop · waiting for the laptop's installed build"
-    : `Follows its laptop · takes only source ${shortJonesSource(policy.leaderSource)}`;
+    : `Follows its laptop · last reported source ${shortJonesSource(policy.leaderSource)}`;
 }
 
 /** The host's offered or staged build. Hosts that predate offered versions omit `version`. */
@@ -569,30 +641,6 @@ export function jonesAlternativePresentation(state: JonesUpdateState) {
     buildStartedAt: offer.provenance.buildStartedAt,
     sourceSha: offer.provenance.sourceSha,
   };
-}
-
-export type JonesSourceComparison = "matches" | "different" | "unavailable";
-
-const FULL_SOURCE_COMMIT = /^[a-f0-9]{40}$/;
-
-/**
- * Compares a build with an installed source its host observed. Only full commits from the same
- * repository compare: each platform workflow builds one source under its own run, so versions
- * and run numbers neither establish nor rule out a match.
- */
-export function compareJonesSource(
-  installed: { readonly repository: string; readonly sha: string } | undefined,
-  candidate: JonesUpdateProvenance | undefined,
-): JonesSourceComparison {
-  if (
-    installed === undefined ||
-    candidate === undefined ||
-    installed.repository !== candidate.repository ||
-    !FULL_SOURCE_COMMIT.test(installed.sha) ||
-    !FULL_SOURCE_COMMIT.test(candidate.sourceSha)
-  )
-    return "unavailable";
-  return installed.sha === candidate.sourceSha ? "matches" : "different";
 }
 
 /** What one host can do toward this app's exact source commit. */
@@ -880,32 +928,28 @@ export function resolveJonesExactSourceAction(
 export const JONES_STAGED_ALREADY_RUNNING_MESSAGE =
   "The downloaded build is already running on this host. Nothing to install.";
 
-export function jonesStagedAlreadyRunning(state: JonesUpdateState): boolean {
-  return (
-    state.stagedHandle !== undefined &&
-    (state.stagedAlreadyRunning === true ||
-      compareJonesSource(state.installedSource, state.provenance) === "matches")
-  );
-}
-
 /** Revalidates the selected download after an installation confirmation. */
 export function jonesInstallRefusal(
   clicked: JonesUpdateInstallInput,
   latest: JonesUpdateObservation,
 ): string | undefined {
-  const state = latest.state;
-  if (latest.freshness !== "fresh" || state === null)
-    return "Waiting for this host's current update status.";
-  if (jonesUpdatePresentation(state).busy) return "An update operation is already in progress.";
-  if (
-    state.stagedHandle !== clicked.stagedHandle ||
-    state.environmentId !== clicked.environmentId ||
-    state.currentVersion !== clicked.currentVersion
-  )
-    return "The host or downloaded build changed while confirmation was open.";
-  if (jonesStagedAlreadyRunning(state)) return JONES_STAGED_ALREADY_RUNNING_MESSAGE;
-  if (!state.capability.install) return capabilityRefusal(state, "install");
-  return jonesFollowerHold(state);
+  const block = jonesInstallBlock(clicked, latest);
+  switch (block?.kind) {
+    case "waiting":
+      return "Waiting for this host's current update status.";
+    case "busy":
+      return "An update operation is already in progress.";
+    case "changed":
+      return "The host or downloaded build changed while confirmation was open.";
+    case "already-running":
+      return JONES_STAGED_ALREADY_RUNNING_MESSAGE;
+    case "capability":
+      return capabilityRefusal(block.state, "install");
+    case "follower":
+      return followerHoldMessage(block.policy);
+    case undefined:
+      return undefined;
+  }
 }
 
 /**

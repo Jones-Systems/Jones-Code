@@ -29,7 +29,7 @@ import {
 import { Tooltip, TooltipTrigger, TooltipPopup } from "~/components/ui/tooltip";
 import { observeResize } from "~/lib/observeResize";
 import { MonitorPeerStore } from "./peerStore";
-import { GROUPS, refOf } from "./store";
+import { GROUPS, refOf, sameThread } from "./store";
 import { captureMonitorAnchor, restoreMonitorAnchor, MonitorAnchoredScroll } from "./scrollAnchor";
 
 const countLabel = (value: number) =>
@@ -100,12 +100,6 @@ function age(row: ThreadMonitorRow, now: number) {
         ? `${Math.floor(minutes / 60)}h`
         : `${Math.floor(minutes / 1440)}d`;
 }
-function sameThread(
-  a: { environmentId: string; threadId: string },
-  b: { environmentId: string; threadId: string },
-) {
-  return a.environmentId === b.environmentId && a.threadId === b.threadId;
-}
 
 export function MonitorUI({ store }: { readonly store: MonitorPeerStore }) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
@@ -161,7 +155,7 @@ export function MonitorUI({ store }: { readonly store: MonitorPeerStore }) {
           waiting: collapsed.waiting === true,
           done: collapsed.done === true,
         },
-        list: scroll(list, previous?.list),
+        list: scroll(list, store.listScrollState),
         detail: scroll(detailElement, previous?.detail),
         editor:
           activeRow && store.live(activeRow)
@@ -969,12 +963,7 @@ export function MonitorUI({ store }: { readonly store: MonitorPeerStore }) {
                   <button
                     type="button"
                     aria-label="Dismiss command notice"
-                    onClick={() => {
-                      if (result.status !== "unknown") {
-                        store.results.delete(result.actionId);
-                        store.changed();
-                      }
-                    }}
+                    onClick={() => store.dismissResult(result.actionId)}
                   >
                     ×
                   </button>

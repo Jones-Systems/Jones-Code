@@ -115,7 +115,7 @@ describe("inline Workstream title editing", () => {
 
   it("retains the native title-click reversal across a slow double-click sequence", async () => {
     await using screen = await render(<HeaderFixture />);
-    const target = () => screen.container.querySelector(".line-clamp-2")!;
+    const target = () => screen.container.querySelector("[data-personal-group-title]")!;
     await act(() => target().dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })));
     await expect
       .element(page.getByRole("button", { name: "Expand Alpha", exact: true }))

@@ -7,12 +7,18 @@ import {
   type ScopedThreadRef,
   type ThreadId,
 } from "@t3tools/contracts";
+import { contextMenuSourceOf } from "~/contextMenuSource";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  resolveProjectDisplayTitle,
+  selectProjectGroupingSettings,
+} from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { T, useGT, Var } from "gt-react";
 import { ChevronDownIcon } from "lucide-react";
 import {
   memo,
@@ -22,14 +28,18 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
 } from "react";
+import { flushSync } from "react-dom";
 import { isTrailingDoubleClick } from "../Sidebar.logic";
 import { MiddleTruncate } from "../ui/middle-truncate";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { toastManager } from "../ui/toast";
 import { useThreadActionMenu } from "~/hooks/useThreadActionMenu";
 import { readLocalApi } from "~/localApi";
+import { useProjects } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
 import { canShareWithGuestAtom } from "./guestShareAvailability";
+import { shortcutLabelForCommand } from "../../keybindings";
+import { shortcutAcceleratorForCommand } from "../../jones/contextMenuShortcuts/contextMenuShortcuts";
+import { primaryServerKeybindingsAtom } from "../../state/server";
 import { useAtomValue } from "@effect/atom-react";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
@@ -44,7 +54,10 @@ import { observeResize } from "~/lib/observeResize";
 import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useThreadTitleDrag } from "../../jones/threadTitleDrag/threadTitleDrag";
+import { requestThreadSidebarFocus } from "../../jones/threadSidebarFocus/threadSidebarFocus";
 import { GuestShareIndicator } from "./GuestShareControls";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { Tooltip, TooltipTrigger, TooltipPopup } from "../ui/tooltip";
 
 interface ChatHeaderProps {
   activeThreadEnvironmentId: EnvironmentId;
@@ -60,8 +73,10 @@ interface ChatHeaderProps {
   } | null;
   onOpenThread: (threadId: ThreadId) => void;
   rightPanelOpen: boolean;
+  showHostStatus?: boolean;
   titlebarControlsElement?: HTMLDivElement | null;
-  onNewThreadInProject: () => void;
+  /** Omitted where the project is a plain label: a thread pop-out starts no threads. */
+  onNewThreadInProject?: (() => void) | undefined;
   onOpenProjectSettings?: (() => void) | undefined;
   onFindInThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
 }
@@ -85,12 +100,20 @@ export const ChatHeader = memo(function ChatHeader({
   parentThreadLink,
   onOpenThread,
   rightPanelOpen,
+  showHostStatus = true,
   titlebarControlsElement = null,
   onNewThreadInProject,
   onOpenProjectSettings,
   onFindInThread,
 }: ChatHeaderProps) {
-  const activeProjectName = activeProject?.isScratch ? "No project" : activeProject?.title;
+  const gt = useGT();
+  const projects = useProjects();
+  const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
+  const activeProjectName = activeProject
+    ? activeProject.isScratch
+      ? gt`No project`
+      : resolveProjectDisplayTitle(activeProject, projects, projectGroupingSettings)
+    : undefined;
   const activeProjectCwd = activeProject?.workspaceRoot ?? null;
   const interfaceFont = useClientSettings((settings) => settings.fontFamilySans);
   const breadcrumbContainerRef = useRef<HTMLDivElement>(null);
@@ -107,6 +130,7 @@ export const ChatHeader = memo(function ChatHeader({
     AuthOrchestrationOperateScope,
   );
   const canShareWithGuest = useAtomValue(canShareWithGuestAtom(activeThreadEnvironmentId));
+  const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const updateThreadMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
   });
@@ -162,15 +186,9 @@ export const ChatHeader = memo(function ChatHeader({
       document.fonts.removeEventListener("loadingdone", measure);
       stopObserving();
     };
-  }, [
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Title, font and rename changes resize the breadcrumb text without resizing the list, so it re-measures.
-    activeProjectName,
-    activeThreadTitle,
-    parentThreadLink,
-    interfaceFont,
-    isRenamingTitle,
-  ]);
+  }, [activeProjectName, activeThreadTitle, parentThreadLink, interfaceFont, isRenamingTitle]);
   const renameCommittedRef = useRef(false);
+  const titleButtonRef = useRef<HTMLButtonElement>(null);
   const startRename = () => {
     if (
       !isServerThread ||
@@ -184,6 +202,10 @@ export const ChatHeader = memo(function ChatHeader({
       title: activeThreadTitle,
     });
   };
+  const closeRename = () => {
+    flushSync(() => setRenaming(null));
+    titleButtonRef.current?.focus({ preventScroll: true });
+  };
   const commitRename = (title: string) => {
     setRenaming(null);
     if (!readEnvironmentScope(activeThreadEnvironmentId, AuthOrchestrationOperateScope)) return;
@@ -192,7 +214,7 @@ export const ChatHeader = memo(function ChatHeader({
       originalTitle: renamingTitle ?? activeThreadTitle,
     });
     if (resolution.action === "reject-empty") {
-      toastManager.add({ type: "warning", title: "Thread title cannot be empty" });
+      toastManager.add({ type: "warning", title: gt`Thread title cannot be empty` });
       return;
     }
     if (resolution.action === "noop") return;
@@ -204,8 +226,8 @@ export const ChatHeader = memo(function ChatHeader({
         const error = squashAtomCommandFailure(result);
         toastManager.add({
           type: "error",
-          title: "Failed to rename thread",
-          description: error instanceof Error ? error.message : "An error occurred.",
+          title: gt`Failed to rename thread`,
+          description: error instanceof Error ? error.message : gt`An error occurred.`,
         });
       }
     });
@@ -216,11 +238,17 @@ export const ChatHeader = memo(function ChatHeader({
     onStartRename: startRename,
     onFind: onFindInThread,
     canShareWithGuest,
+    shortcutLabel: (command) => shortcutLabelForCommand(keybindings, command),
+    shortcutAccelerator: (command) => shortcutAcceleratorForCommand(keybindings, command),
   });
   const openMenuFromTitle = (event: ReactMouseEvent<HTMLButtonElement>) => {
     if (isTrailingDoubleClick(event.detail)) return;
     const rect = event.currentTarget.getBoundingClientRect();
-    openMenu({ x: rect.left, y: rect.bottom + 4 });
+    openMenu({ x: rect.left, y: rect.bottom + 4 }, contextMenuSourceOf(event));
+  };
+  const focusThreadInSidebar = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    if (isTrailingDoubleClick(event.detail)) return;
+    requestThreadSidebarFocus(activeThreadRef);
   };
   // A native menu takes the second click, so only the in-page menu lets a double-click reach here.
   const handleTitleDoubleClick = (event: ReactMouseEvent) => {
@@ -237,28 +265,42 @@ export const ChatHeader = memo(function ChatHeader({
       const api = readLocalApi();
       if (!api) return;
       void api.contextMenu
-        .show([{ id: "project-settings", label: "Project settings", icon: "settings" }], {
-          x: event.clientX,
-          y: event.clientY,
-        })
+        .show(
+          [{ id: "project-settings", label: gt`Project settings`, icon: "settings" }],
+          { x: event.clientX, y: event.clientY },
+          contextMenuSourceOf(event),
+        )
         .then((action) => {
           if (action === "project-settings") onOpenProjectSettings?.();
         });
       return;
     }
-    openMenu({ x: event.clientX, y: event.clientY });
+    openMenu({ x: event.clientX, y: event.clientY }, contextMenuSourceOf(event));
   };
   const handleRenameKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Enter") {
+      event.preventDefault();
       renameCommittedRef.current = true;
       commitRename(event.currentTarget.value);
+      closeRename();
     } else if (event.key === "Escape") {
       event.preventDefault();
       renameCommittedRef.current = true;
-      setRenaming(null);
+      closeRename();
     }
   };
+  const projectLabel = activeProject ? (
+    <>
+      <ProjectFavicon project={activeProject} className="size-3.5" />
+      <MiddleTruncate
+        data-slot="workspace-breadcrumb-text"
+        value={activeProjectName ?? ""}
+        showTitle={false}
+        variant="cap-aligned"
+      />
+    </>
+  ) : null;
   return (
     <div
       ref={breadcrumbContainerRef}
@@ -273,27 +315,36 @@ export const ChatHeader = memo(function ChatHeader({
         {activeProject ? (
           <>
             <WorkspaceBreadcrumbItem className="shrink">
-              <Tooltip>
-                <TooltipTrigger
+              {onNewThreadInProject === undefined ? (
+                <SharedTooltipTrigger
+                  render={
+                    <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-muted-foreground" />
+                  }
+                  label={activeProjectName}
+                >
+                  {projectLabel}
+                </SharedTooltipTrigger>
+              ) : (
+                <SharedTooltipTrigger
                   render={
                     <button
                       type="button"
-                      aria-label={`New thread in ${activeProjectName}`}
+                      aria-label={gt`New thread in ${{ project: activeProjectName }}`}
                       onClick={onNewThreadInProject}
                       className="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                     />
                   }
+                  label={
+                    <>
+                      <T>
+                        New thread in <Var>{activeProjectName}</Var>
+                      </T>
+                    </>
+                  }
                 >
-                  <ProjectFavicon project={activeProject} className="size-3.5" />
-                  <MiddleTruncate
-                    data-slot="workspace-breadcrumb-text"
-                    value={activeProjectName ?? ""}
-                    showTitle={false}
-                    variant="cap-aligned"
-                  />
-                </TooltipTrigger>
-                <TooltipPopup side="top">New thread in {activeProjectName}</TooltipPopup>
-              </Tooltip>
+                  {projectLabel}
+                </SharedTooltipTrigger>
+              )}
             </WorkspaceBreadcrumbItem>
             <WorkspaceBreadcrumbSeparator>
               <WorkspaceBreadcrumbText>/</WorkspaceBreadcrumbText>
@@ -347,7 +398,7 @@ export const ChatHeader = memo(function ChatHeader({
             <input
               autoFocus
               dir="auto"
-              aria-label="Thread title"
+              aria-label={gt`Thread title`}
               className="min-w-0 flex-1 rounded-sm bg-transparent text-sm font-medium text-foreground outline-none ring-1 ring-inset ring-ring/50 focus:ring-ring"
               defaultValue={renamingTitle}
               onBlur={(event) => {
@@ -365,49 +416,49 @@ export const ChatHeader = memo(function ChatHeader({
               onKeyDown={handleRenameKeyDown}
             />
           ) : isServerThread ? (
-            <Tooltip>
-              <TooltipTrigger
+            <span className="group/thread-title inline-flex min-w-0 max-w-full items-center gap-1">
+              <SharedTooltipTrigger
                 render={
                   <button
+                    ref={titleButtonRef}
                     type="button"
-                    aria-label={`Thread actions for ${activeThreadTitle}`}
-                    aria-haspopup="menu"
-                    onClick={openMenuFromTitle}
+                    aria-label={gt`Focus thread in sidebar: ${{ title: activeThreadTitle }}`}
+                    onClick={focusThreadInSidebar}
                     onPointerDown={startThreadTitleDrag}
                     onDoubleClick={canOperateThread ? handleTitleDoubleClick : undefined}
-                    className="group/thread-title inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-sm text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    className="inline-flex min-w-0 max-w-full cursor-pointer items-center rounded-sm text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                   />
                 }
+                label={<div dir={textDirection(activeThreadTitle)}>{activeThreadTitle}</div>}
               >
-                <h2
-                  className="min-w-0 cursor-grab touch-none active:cursor-grabbing"
-                  dir={textDirection(activeThreadTitle)}
-                >
+                <h2 className="min-w-0" dir={textDirection(activeThreadTitle)}>
                   <WorkspaceBreadcrumbText>{activeThreadTitle}</WorkspaceBreadcrumbText>
                 </h2>
-                <ChevronDownIcon
-                  aria-hidden
-                  data-thread-title-chevron
-                  className="size-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/thread-title:opacity-100 group-focus-visible/thread-title:opacity-100"
-                />
-              </TooltipTrigger>
-              <TooltipPopup side="top">{activeThreadTitle}</TooltipPopup>
-            </Tooltip>
-          ) : (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <h2
-                    aria-label={activeThreadTitle}
-                    className="min-w-0 flex-1"
-                    dir={textDirection(activeThreadTitle)}
-                  />
-                }
+              </SharedTooltipTrigger>
+              <button
+                type="button"
+                data-thread-title-chevron
+                aria-label={gt`Thread actions for ${{ title: activeThreadTitle }}`}
+                aria-haspopup="menu"
+                onClick={openMenuFromTitle}
+                className="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/thread-title:opacity-100 group-focus-within/thread-title:opacity-100 focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
               >
-                <WorkspaceBreadcrumbText>{activeThreadTitle}</WorkspaceBreadcrumbText>
-              </TooltipTrigger>
-              <TooltipPopup side="top">{activeThreadTitle}</TooltipPopup>
-            </Tooltip>
+                <ChevronDownIcon aria-hidden className="size-3.5" />
+              </button>
+            </span>
+          ) : (
+            <SharedTooltipTrigger
+              render={
+                <h2
+                  aria-label={activeThreadTitle}
+                  className="min-w-0 flex-1"
+                  dir={textDirection(activeThreadTitle)}
+                />
+              }
+              label={<div dir={textDirection(activeThreadTitle)}>{activeThreadTitle}</div>}
+            >
+              <WorkspaceBreadcrumbText>{activeThreadTitle}</WorkspaceBreadcrumbText>
+            </SharedTooltipTrigger>
           )}
           {renamingTitle === null ? (
             <MachineRouteBadge
@@ -418,7 +469,7 @@ export const ChatHeader = memo(function ChatHeader({
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
-      <GlobalHostStatusIndicators />
+      {showHostStatus ? <GlobalHostStatusIndicators /> : null}
     </div>
   );
 });

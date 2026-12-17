@@ -1,5 +1,6 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-// @effect-diagnostics nodeBuiltinImport:off -- The opt-in simulator owns and cleans its Chromium profile.
+// oxlint-disable effecttsgo/node-builtin-import -- The opt-in simulator owns and cleans its Chromium profile.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";

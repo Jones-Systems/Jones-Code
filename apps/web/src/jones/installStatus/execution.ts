@@ -1,20 +1,42 @@
 import type { EnvironmentId } from "@t3tools/contracts";
+import { msg } from "gt-react";
+import { m } from "../../i18n/messages";
 import {
   executeJonesAction,
   type JonesExecutionResult,
   type JonesExecutorHost,
 } from "@t3tools/client-runtime/jones/updates/executor";
+import { isSettledOperationReceipt } from "@t3tools/client-runtime/jones/install-plan";
+import {
+  isJonesOperationNotSentError,
+  JonesOperationNotSentError,
+  resolveJonesExactSourceAction,
+} from "@t3tools/client-runtime/jones/updates";
 import type { JonesOperationReceipt } from "@t3tools/contracts/jones/jonesOperations";
-import type {
-  JonesActionDuty,
-  JonesActionJournal,
+import {
+  isProvisionalUnsupportedReceipt,
+  validateOperationEvidence,
+} from "@t3tools/client-runtime/jones/install-plan";
+import {
+  archivedJonesStopNeedsRead,
+  type JonesActionDuty,
+  type JonesActionJournal,
 } from "@t3tools/client-runtime/jones/updates/action-journal";
-import { legacyConnectionsGate, planGateFor, routeNativeLaptopAction } from "./entrypoints";
+import {
+  connectionsPlanDispatch,
+  legacyConnectionsGate,
+  readLegacyConnectionsAuthority,
+  routeNativeLaptopAction,
+  type LegacyConnectionsAuthority,
+} from "./entrypoints";
 import { nativeJonesDispatch, webJonesJournal } from "./executionJournal";
 import { installPlanServices, requestInstallPlan } from "./services";
+import { operationAdmissionMessage } from "./copy";
 
 const unknownMessage =
   "The request may have been accepted. Its effect is unknown. Read its exact outcome; nothing will be resent.";
+export const unconfirmedJonesStopMessage =
+  "Stop is not confirmed. Read its exact operation; nothing will be resent.";
 export function unresolvedJonesExecution(
   environmentId: EnvironmentId,
   _receipt?: JonesOperationReceipt,
@@ -35,19 +57,44 @@ export function unresolvedJonesExecution(
     };
   return undefined;
 }
-export function pendingJonesOperationId(environmentId: EnvironmentId) {
-  const duties = webJonesJournal.getSnapshot().duties;
-  return (
+export function pendingJonesOperationIds(
+  environmentId: EnvironmentId,
+  { duties, history } = webJonesJournal.getSnapshot(),
+) {
+  const pending =
     duties.find((d) => d.environmentId === environmentId && d.kind === "stop") ??
-    duties.find((d) => d.environmentId === environmentId)
+    duties.find((d) => d.environmentId === environmentId);
+  const operationIds = new Set<string>();
+  if (pending?.operationId !== undefined) operationIds.add(pending.operationId);
+  for (const d of history)
+    if (
+      d.environmentId === environmentId &&
+      d.kind === "stop" &&
+      d.operationId !== undefined &&
+      d.receipt !== undefined &&
+      archivedJonesStopNeedsRead(d.receipt, d.stopId)
+    )
+      operationIds.add(d.operationId);
+  if (pending?.operationId !== undefined) return [...operationIds];
+  const provisional = history.findLast(
+    (d) =>
+      d.environmentId === environmentId &&
+      d.receipt !== undefined &&
+      d.kind === "operation" &&
+      d.request !== undefined &&
+      isProvisionalUnsupportedReceipt(d.receipt) &&
+      d.unsupportedReceiptVerified !== true,
   )?.operationId;
+  if (provisional !== undefined) operationIds.add(provisional);
+  return [...operationIds];
 }
 export function reconcileJonesExecution(
   environmentId: EnvironmentId,
   receipt: JonesOperationReceipt,
+  options?: { readonly ledgerRead?: true },
 ) {
   return receipt.environmentId === environmentId
-    ? webJonesJournal.reconcileReceipt(receipt)
+    ? webJonesJournal.reconcileReceipt(receipt, options)
     : Promise.resolve(false);
 }
 
@@ -65,8 +112,36 @@ function sameAuthority(
   );
 }
 
+/** This prepares an enrolled host through Install status. Its policy still gates all host requests. */
+export function canPrepareFollowerMatch(
+  environmentId: EnvironmentId,
+  targetSource: string,
+  host: ReturnType<JonesExecutorHost["readLatest"]>,
+) {
+  const state = host.observation.state;
+  if (
+    typeof window === "undefined" ||
+    window.desktopBridge?.installPlan === undefined ||
+    state?.environmentId !== environmentId ||
+    state.installedSource === undefined ||
+    state.capability.operations !== 1 ||
+    state.capability.exactSource !== true ||
+    !state.capability.download ||
+    !state.capability.install ||
+    (state.operation !== undefined && !isSettledOperationReceipt(state.operation))
+  )
+    return false;
+  const result = resolveJonesExactSourceAction({ environmentId, targetSource, ...host });
+  return result.status === "unavailable" && result.reason === "follows-laptop";
+}
+
 export function createWebJonesExecutor(journal: JonesActionJournal) {
-  return async (input: Parameters<typeof executeJonesAction>[0]): Promise<JonesExecutionResult> => {
+  return async (
+    input: Parameters<typeof executeJonesAction>[0] & {
+      readonly matchRunningGeneration?: string;
+      readonly prepareFollowerMatch?: true;
+    },
+  ): Promise<JonesExecutionResult> => {
     try {
       await journal.load();
     } catch {
@@ -86,39 +161,90 @@ export function createWebJonesExecutor(journal: JonesActionJournal) {
     if (!input.host.readLatest().canOperate)
       return { kind: "refused", message: "This control no longer authorizes the action." };
     let host: JonesExecutorHost = input.host;
+    let nativeLegacy = false;
     const binding = installPlanServices();
     const canHandOff = () =>
       sameAuthority(input.host, { observation, canOperate: true }, input.environmentId);
-    const native = nativeJonesDispatch({
-      environmentId: input.environmentId,
-      targetSource: input.targetSource,
-      action: input.action.kind,
-      commandId: input.operationId,
-      journal,
-      ...(input.action.kind === "install" ? { stagedHandle: input.action.stagedHandle } : {}),
-      canOperate: canHandOff,
-      send: (request) => requestInstallPlan(request, binding),
-    });
+    const native = (canClaim = canHandOff) =>
+      nativeJonesDispatch({
+        environmentId: input.environmentId,
+        targetSource: input.targetSource,
+        action: input.action.kind,
+        commandId: input.operationId,
+        journal,
+        ...(input.action.kind === "install" ? { stagedHandle: input.action.stagedHandle } : {}),
+        canOperate: canClaim,
+        send: (request) => requestInstallPlan(request, binding),
+      });
+    const hasNativePlan =
+      typeof window !== "undefined" && window.desktopBridge?.installPlan !== undefined;
+    if (input.matchRunningGeneration !== undefined && !hasNativePlan)
+      return {
+        kind: "refused",
+        message: m(msg("The Laptop's native verification is unavailable. Check again.")),
+      };
+    let connections: ReturnType<typeof connectionsPlanDispatch> | undefined;
     try {
-      if (typeof window !== "undefined" && window.desktopBridge?.installPlan !== undefined) {
+      if (input.prepareFollowerMatch) {
+        const canPrepare = () =>
+          !input.cancelled?.() &&
+          canHandOff() &&
+          canPrepareFollowerMatch(input.environmentId, input.targetSource, input.host.readLatest());
+        if (
+          input.matchRunningGeneration === undefined ||
+          input.action.kind !== "download-exact" ||
+          input.action.targetSource !== input.targetSource ||
+          !canPrepare()
+        )
+          return {
+            kind: "refused",
+            message: m(msg("The verified Laptop target or host status changed. Check again.")),
+          };
+        const { planGate } = connectionsPlanDispatch(
+          binding,
+          input.action,
+          undefined,
+          native,
+          canPrepare,
+          input.matchRunningGeneration,
+          true,
+        );
+        const result = await planGate(input.environmentId, input.targetSource);
+        return result.kind === "handled"
+          ? { kind: "accepted", message: result.message }
+          : {
+              kind: "refused",
+              message: result.kind === "refused" ? result.message : "Open Install status.",
+            };
+      }
+      if (hasNativePlan) {
         const local = await routeNativeLaptopAction(
           input.environmentId,
           input.targetSource,
           input.action,
           input.review,
-          native,
+          native(),
           canHandOff,
         );
         if (local !== undefined)
           return {
             kind: local.kind === "handled" ? "accepted" : "refused",
-            message: local.kind === "grant" ? "Open Install status." : local.message,
+            message: local.kind === "grant" ? m(msg("Open Install status.")) : local.message,
           };
-        if (observation.state?.capability.operations === 1)
-          host = { ...host, planGate: planGateFor(input.action, input.review, native, canHandOff) };
-        else {
-          const refusal = await legacyConnectionsGate(input.targetSource);
+        if (observation.state?.capability.operations === 1) {
+          connections = connectionsPlanDispatch(
+            binding,
+            input.action,
+            input.review,
+            native,
+            () => !input.cancelled?.() && canHandOff(),
+            input.matchRunningGeneration,
+          );
+          host = { ...host, planGate: connections.planGate };
+        } else {
+          const refusal = await legacyConnectionsGate(input.targetSource, input.environmentId);
           if (refusal !== null) return { kind: "refused", message: refusal };
+          nativeLegacy = true;
         }
       }
     } catch (cause) {
@@ -134,6 +260,7 @@ export function createWebJonesExecutor(journal: JonesActionJournal) {
     }
     let dispatched = false;
     let localReservation = false;
+    let refusedBeforeDispatch: string | undefined;
     const reserve = async (duty: JonesActionDuty) => {
       const before = host.readLatest();
       if (!before.canOperate) throw new Error("This control no longer authorizes the action.");
@@ -151,6 +278,7 @@ export function createWebJonesExecutor(journal: JonesActionJournal) {
       host: {
         ...host,
         legacy: async (request) => {
+          const before = host.readLatest();
           await reserve({
             id: input.operationId,
             environmentId: input.environmentId,
@@ -164,12 +292,25 @@ export function createWebJonesExecutor(journal: JonesActionJournal) {
                 }
               : {}),
           });
+          if (nativeLegacy) {
+            refusedBeforeDispatch =
+              (await legacyConnectionsGate(input.targetSource, input.environmentId).catch(
+                () => "Native plan status is unavailable.",
+              )) ?? undefined;
+            if (!sameAuthority(host, before, input.environmentId))
+              refusedBeforeDispatch ??= "This host changed before dispatch.";
+            if (refusedBeforeDispatch !== undefined) {
+              await journal.notSent(input.operationId);
+              localReservation = false;
+              throw new Error(refusedBeforeDispatch);
+            }
+          }
           dispatched = true;
           const reply = await host.legacy(request);
           if (reply !== null) await journal.acknowledge(input.operationId);
           return reply;
         },
-        start: async (request) => {
+        start: async (request, beforeSend) => {
           const nativeDuty = journal
             .getSnapshot()
             .duties.find((d) => d.id === input.operationId && d.kind === "native");
@@ -185,13 +326,54 @@ export function createWebJonesExecutor(journal: JonesActionJournal) {
             });
           else if (!host.readLatest().canOperate)
             throw new Error("This control no longer authorizes the action.");
+          const nativeStart = request.action.kind === "install" ? connections : undefined;
+          const issue = nativeStart?.startIssue(request);
+          if (issue !== undefined) {
+            refusedBeforeDispatch = issue;
+            if (localReservation) {
+              await journal.notSent(input.operationId);
+              localReservation = false;
+            }
+            throw new JonesOperationNotSentError({});
+          }
+          const guard = nativeStart?.beforeStart(request, beforeSend) ?? beforeSend;
           dispatched = true;
-          const receipt = await host.start(request);
-          await journal.reconcileReceipt(receipt);
+          let receipt: JonesOperationReceipt;
+          try {
+            receipt = await host.start(request, guard);
+          } catch (error) {
+            if (isJonesOperationNotSentError(error)) {
+              dispatched = false;
+              refusedBeforeDispatch = nativeStart?.startIssue(request) ?? error.message;
+              if (localReservation) {
+                await journal.notSent(input.operationId);
+                localReservation = false;
+              }
+            }
+            throw error;
+          }
+          if (validateOperationEvidence(request, receipt)) await journal.reconcileReceipt(receipt);
           return receipt;
         },
       },
     });
+    if (
+      !dispatched &&
+      connections !== undefined &&
+      input.action.kind === "install" &&
+      journal.getSnapshot().duties.some((d) => d.id === input.operationId && d.kind === "native")
+    )
+      return {
+        kind: "unknown",
+        code: "native-handoff-unknown",
+        message:
+          refusedBeforeDispatch ??
+          m(
+            msg(
+              "The native install handoff needs reconciliation. Read the exact attempt in Install status.",
+            ),
+          ),
+      };
     const stopped = [...journal.getSnapshot().duties, ...journal.getSnapshot().history].find(
       (d) =>
         d.kind === "stop" &&
@@ -207,7 +389,7 @@ export function createWebJonesExecutor(journal: JonesActionJournal) {
         message:
           stopped.receipt?.stop?.result === "stopped"
             ? "Download stopped. Nothing was installed."
-            : "Stop is not confirmed. Read its exact operation; nothing will be resent.",
+            : unconfirmedJonesStopMessage,
       };
     if (
       result.kind === "unknown" &&
@@ -217,9 +399,11 @@ export function createWebJonesExecutor(journal: JonesActionJournal) {
     )
       return {
         kind: "refused",
-        message: "The action was refused before dispatch. Nothing was sent.",
+        message:
+          refusedBeforeDispatch ?? "The action was refused before dispatch. Nothing was sent.",
       };
-    return result;
+    const admissionMessage = operationAdmissionMessage(result.code);
+    return admissionMessage === undefined ? result : { ...result, message: admissionMessage };
   };
 }
 export const executeWebJonesAction = createWebJonesExecutor(webJonesJournal);
@@ -231,11 +415,10 @@ export function stopWebJonesDownload(
     readonly receipt: JonesOperationReceipt;
     readonly uuid: () => string;
     readonly canOperate: () => boolean;
-    readonly send: (request: {
-      environmentId: EnvironmentId;
-      operationId: string;
-      stopId: string;
-    }) => Promise<JonesOperationReceipt>;
+    readonly send: (
+      request: { environmentId: EnvironmentId; operationId: string; stopId: string },
+      beforeSend: () => boolean,
+    ) => Promise<JonesOperationReceipt>;
   },
   journal = webJonesJournal,
 ): Promise<string> {
@@ -246,19 +429,23 @@ export function stopWebJonesDownload(
     const saved = journal
       .getSnapshot()
       .duties.find((d) => d.environmentId === input.environmentId && d.kind === "stop");
-    if (saved !== undefined)
-      return "Stop is not confirmed. Read its exact operation; nothing will be resent.";
-    if (
-      journal
-        .getSnapshot()
-        .history.some(
-          (d) =>
-            d.kind === "stop" &&
-            d.environmentId === input.environmentId &&
-            d.operationId === input.receipt.operationId,
-        )
-    )
-      return "The exact Stop result was already recorded. Nothing will be resent.";
+    if (saved !== undefined) return unconfirmedJonesStopMessage;
+    const previousStop = journal
+      .getSnapshot()
+      .history.find(
+        (d) =>
+          d.kind === "stop" &&
+          d.environmentId === input.environmentId &&
+          d.operationId === input.receipt.operationId,
+      );
+    if (previousStop !== undefined) {
+      const annotation = previousStop.receipt?.stop;
+      return annotation?.stopId === previousStop.stopId &&
+        annotation?.result !== undefined &&
+        annotation.result !== "held"
+        ? m(msg("The exact Stop result was already recorded. Nothing will be resent."))
+        : m(msg("The transfer ended before Stop was confirmed. Nothing will be resent."));
+    }
     if (
       !input.canOperate() ||
       input.receipt.environmentId !== input.environmentId ||
@@ -283,22 +470,25 @@ export function stopWebJonesDownload(
     });
     if (!input.canOperate()) {
       await journal.notSent(stopId);
-      return "The control changed before Stop was sent.";
+      return m(msg("The control changed before Stop was sent."));
     }
     try {
-      const receipt = await input.send({
-        environmentId: input.environmentId,
-        operationId: input.receipt.operationId,
-        stopId,
-      });
+      const receipt = await input.send(
+        { environmentId: input.environmentId, operationId: input.receipt.operationId, stopId },
+        input.canOperate,
+      );
       const settled = await journal.reconcileReceipt(receipt);
       return settled && !journal.getSnapshot().duties.some((d) => d.id === stopId)
         ? receipt.stop?.result === "stopped"
           ? "Download stopped. Nothing was installed."
           : "The exact Stop result was recorded. Review installation separately."
-        : "Stop is not confirmed. Read its exact operation; nothing will be resent.";
-    } catch {
-      return "Stop is not confirmed. Read its exact operation; nothing will be resent.";
+        : unconfirmedJonesStopMessage;
+    } catch (error) {
+      if (isJonesOperationNotSentError(error)) {
+        await journal.notSent(stopId);
+        return m(msg("The control changed before Stop was sent."));
+      }
+      return unconfirmedJonesStopMessage;
     }
   })();
   stopAdmissions.set(input.environmentId, run);
@@ -311,20 +501,63 @@ export function stopWebJonesDownload(
   return run;
 }
 
+async function replacementAuthorityIssue(
+  targetSource: string,
+  environmentId: EnvironmentId,
+  reviewed: LegacyConnectionsAuthority,
+  matchRunningGeneration?: string,
+) {
+  const current = await readLegacyConnectionsAuthority(
+    targetSource,
+    environmentId,
+    matchRunningGeneration,
+  );
+  if (typeof current === "string") return current;
+  if (
+    current.kind !== reviewed.kind ||
+    (current.kind === "verified-plan" &&
+      reviewed.kind === "verified-plan" &&
+      (current.binding !== reviewed.binding ||
+        current.planId !== reviewed.planId ||
+        current.revision !== reviewed.revision)) ||
+    (current.kind === "verified-running" &&
+      reviewed.kind === "verified-running" &&
+      (current.binding !== reviewed.binding ||
+        JSON.stringify(current.evidence) !== JSON.stringify(reviewed.evidence)))
+  )
+    return "The verified Laptop plan changed. Review the replacement again.";
+  return null;
+}
+
 export async function executeWebJonesReplacement(
   input: {
     readonly environmentId: EnvironmentId;
     readonly operationId: string;
     readonly targetSource: string;
     readonly stagedHandle: string;
+    readonly authority: LegacyConnectionsAuthority;
+    readonly matchRunningGeneration?: string;
     readonly host: Pick<JonesExecutorHost, "readLatest">;
+    readonly canDispatch: () => boolean;
     readonly send: () => Promise<boolean>;
   },
   journal = webJonesJournal,
 ) {
   await journal.load();
   const before = input.host.readLatest();
-  if (!before.canOperate) throw new Error("This control no longer authorizes the action.");
+  const gate = await replacementAuthorityIssue(
+    input.targetSource,
+    input.environmentId,
+    input.authority,
+    input.matchRunningGeneration,
+  );
+  if (gate !== null) throw new Error(gate);
+  if (
+    !before.canOperate ||
+    !input.canDispatch() ||
+    !sameAuthority(input.host, before, input.environmentId)
+  )
+    throw new Error("The displayed replacement changed before dispatch.");
   await journal.reserve({
     id: input.operationId,
     environmentId: input.environmentId,
@@ -333,9 +566,19 @@ export async function executeWebJonesReplacement(
     targetSource: input.targetSource,
     stagedHandle: input.stagedHandle,
   });
-  if (!sameAuthority(input.host, before, input.environmentId)) {
+  const stillAllowed = await replacementAuthorityIssue(
+    input.targetSource,
+    input.environmentId,
+    input.authority,
+    input.matchRunningGeneration,
+  ).catch(() => "Native plan status is unavailable.");
+  if (
+    stillAllowed !== null ||
+    !input.canDispatch() ||
+    !sameAuthority(input.host, before, input.environmentId)
+  ) {
     await journal.notSent(input.operationId);
-    throw new Error("This control changed before dispatch. Nothing was sent.");
+    throw new Error(stillAllowed ?? "This control changed before dispatch. Nothing was sent.");
   }
   try {
     if (!(await input.send())) return false;

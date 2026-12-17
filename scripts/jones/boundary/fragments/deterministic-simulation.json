@@ -1,0 +1,8 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "deterministic-simulation",
+  "jonesOwnedPaths": ["apps/server/src/jones/simulation/"],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": []
+}

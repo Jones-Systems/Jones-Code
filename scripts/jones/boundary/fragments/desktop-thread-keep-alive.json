@@ -1,0 +1,13 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "desktop-thread-keep-alive",
+  "jonesOwnedPaths": ["apps/web/src/jones/desktopKeepAlive/"],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/web/src/state/threads.ts",
+      "to": "apps/web/src/jones/desktopKeepAlive/selection.ts"
+    }
+  ]
+}

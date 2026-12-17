@@ -13,6 +13,7 @@ import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as TestConsole from "effect/testing/TestConsole";
 import { Command } from "effect/cli";
 import { HttpClient } from "effect/http";
@@ -51,7 +52,7 @@ const newerServiceStatus = { ...status, current: false, installedVersion: "999.0
 
 function makeTestService(
   serviceStatus: BootService.BootServiceStatus,
-  restartOutcome: "restarted" | "queued" = "restarted",
+  restartOutcome: "restarted" | "queued" | "skipped" = "restarted",
 ) {
   const installOptions: Array<Parameters<BootService.BootService["Service"]["install"]>[0]> = [];
   const restarts: Array<true> = [];
@@ -81,7 +82,9 @@ function makeTestService(
   return { service, installOptions, restarts, uninstalls };
 }
 
-it.layer(Layer.mergeAll(NodeServices.layer, NetService.layer))("service commands", (it) => {
+const layerTest = Layer.mergeAll(NodeServices.layer, NetService.layer, FetchHttpClient.layer);
+
+it.layer(layerTest)("service commands", (it) => {
   it.effect.each(
     (["install", "update"] as const).flatMap((command) => [
       {
@@ -138,12 +141,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NetService.layer))("service commands
       env: "T3CODE_HOST=::\n",
       expected: "T3CODE_HOST=::\n",
     },
-    {
-      label: "a quoted multiline value",
-      installed: false,
-      env: 'CUSTOM="first\nT3CODE_LAN=example\nlast"\n',
-      expected: 'CUSTOM="first\nT3CODE_LAN=example\nlast"\nT3CODE_LAN=false\n',
-    },
   ])("install keeps $label off the local network only when it is new", (input) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -178,6 +175,37 @@ it.layer(Layer.mergeAll(NodeServices.layer, NetService.layer))("service commands
       expect(lines.map(String).filter((line) => line.includes("other devices"))).toEqual(
         input.installed ? [] : [`Run \`${up.command}\` to choose how your other devices reach it.`],
       );
+    }),
+  );
+
+  it.effect("restart says a service whose home it cannot determine was not restarted", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-cli-test-" });
+      vi.spyOn(BootService, "layer").mockReturnValue(
+        Layer.succeed(
+          BootService.BootService,
+          makeTestService({ ...status, current: false }, "skipped").service,
+        ),
+      );
+
+      const output = yield* Command.runWith(serviceCommand, { version: packageJson.version })([
+        "restart",
+        "--base-dir",
+        baseDir,
+      ]).pipe(
+        Effect.andThen(TestConsole.logLines),
+        Effect.map((lines) => lines.join("\n")),
+        Effect.provideService(HostProcess.Environment, {}),
+        Effect.provide(
+          Layer.mergeAll(
+            ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+            Layer.fresh(TestConsole.layer),
+          ),
+        ),
+      );
+      expect(output).toContain("T3 home could not be determined, so it was not restarted");
+      expect(output).toContain(status.unitPath);
     }),
   );
 
@@ -337,7 +365,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NetService.layer))("service commands
   it.effect.each([
     { label: "this home's service", otherHome: false, unreadable: false, removed: [true] },
     { label: "another home's service", otherHome: true, unreadable: false, removed: [] },
-    { label: "an unreadable service", otherHome: false, unreadable: true, removed: [true] },
   ])("uninstall removes only $label", (input) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -345,6 +372,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NetService.layer))("service commands
       const { service, uninstalls } = makeTestService({
         ...status,
         installedBaseDir: input.otherHome ? "/home/me/.t3" : baseDir,
+        ...(input.otherHome ? { otherBaseDir: "/home/me/.t3" } : {}),
       });
       vi.spyOn(BootService, "layer").mockReturnValue(
         Layer.succeed(

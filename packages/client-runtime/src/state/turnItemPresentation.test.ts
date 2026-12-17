@@ -1,5 +1,6 @@
 import {
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+  ORCHESTRATION_V2_WORKSPACE_PREPARATION_RECONCILIATION_CODE,
   RunId,
   ThreadId,
   TurnItemId,
@@ -62,21 +63,14 @@ const worktree = { type: "worktree", baseRef: "main" } as const;
 function run(
   status: OrchestrationV2Run["status"],
   workspacePreparation?: typeof worktree,
-): Pick<OrchestrationV2Run, "id" | "status" | "workspacePreparation"> {
+): Pick<OrchestrationV2Run, "id" | "status" | "startedAt" | "workspacePreparation"> {
   return {
     id: RunId.make("run-1"),
     status,
+    startedAt: null,
     ...(workspacePreparation === undefined ? {} : { workspacePreparation }),
   };
 }
-
-describe("turnItemIsWorkspacePreparation", () => {
-  it("hides a preparation failure only once a retry cancelled it", () => {
-    expect(turnItemIsWorkspacePreparation(preparationFailure("failed"))).toBe(false);
-    expect(turnItemIsWorkspacePreparation(preparationFailure("cancelled"))).toBe(true);
-    expect(turnItemIsWorkspacePreparation(preparationFailure("cancelled", null))).toBe(false);
-  });
-});
 
 describe("workspacePreparationRetryRunIds", () => {
   it("offers a retry while the run still ends in its failed preparation", () => {
@@ -92,5 +86,14 @@ describe("workspacePreparationRetryRunIds", () => {
         [preparationFailure("failed", "provider_crashed")],
       ).size,
     ).toBe(0);
+  });
+
+  it("leaves a task folder reconciliation failure visible without offering Retry", () => {
+    const failure = preparationFailure(
+      "failed",
+      ORCHESTRATION_V2_WORKSPACE_PREPARATION_RECONCILIATION_CODE,
+    );
+    expect(workspacePreparationRetryRunIds([run("failed", worktree)], [failure]).size).toBe(0);
+    expect(turnItemIsWorkspacePreparation(failure)).toBe(false);
   });
 });

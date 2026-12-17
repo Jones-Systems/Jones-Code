@@ -1,11 +1,18 @@
+import type { ReactNode } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { act, render } from "../../../test/render";
-import { SidebarContent, SidebarGroup } from "../../components/ui/sidebar";
+import { SidebarThreadHeader } from "../../components/sidebar/SidebarThreadHeader";
+import { SidebarContent, SidebarGroup, SidebarProvider } from "../../components/ui/sidebar";
 import { SidebarAppearanceLauncher } from "./SidebarAppearanceLauncher";
 import { SidebarAppearanceProvider, useSidebarAppearanceHost } from "./useSidebarAppearanceHost";
 import { SIDEBAR_APPEARANCE_STORAGE_KEY } from "./model";
+import { THREAD_BOARD_APPEARANCE_KEY } from "./threadBoardAppearance";
 import "~/index.css";
+
+function renderWithSidebar(ui: ReactNode) {
+  return render(<SidebarProvider>{ui}</SidebarProvider>);
+}
 
 function Fixture({ narrow = false }: { narrow?: boolean }) {
   const host = useSidebarAppearanceHost();
@@ -39,7 +46,7 @@ function appearanceStorage(): Disposable {
 
 it("keeps the sidebar usable, compares without saving, and restores focus on Escape", async () => {
   using _storage = appearanceStorage();
-  await using screen = await render(<Fixture />);
+  await using screen = await renderWithSidebar(<Fixture />);
   await screen.getByRole("button", { name: "Sidebar appearance", exact: true }).click();
   await expect.element(page.getByRole("dialog", { name: "Sidebar appearance" })).toBeVisible();
   const panel = document.querySelector<HTMLElement>('[role="dialog"]')!;
@@ -66,18 +73,26 @@ it("keeps the sidebar usable, compares without saving, and restores focus on Esc
   );
 });
 
-it("preserves boost in presets, removes the key on reset, and exposes denied writes", async () => {
+it("applies Workstream choices, preserves boost in presets, and exposes denied writes", async () => {
   using _storage = appearanceStorage();
   localStorage.setItem(
     SIDEBAR_APPEARANCE_STORAGE_KEY,
     JSON.stringify({ threadTitleBrightnessBoost: 65 }),
   );
-  await using screen = await render(<Fixture />);
+  await using screen = await renderWithSidebar(<Fixture />);
   await screen.getByRole("button", { name: "Sidebar appearance", exact: true }).click();
+  const filters = page.getByRole("group", { name: "Header filter buttons", exact: true });
+  const accent = page.getByRole("group", { name: "Left accent line", exact: true });
+  await expect.element(filters.getByRole("radio", { name: /^Hidden/ })).toBeChecked();
+  await expect.element(accent.getByRole("radio", { name: /^Visible/ })).toBeChecked();
   await page.getByRole("radio", { name: "Original ○", exact: true }).click();
-  expect(
-    JSON.parse(localStorage.getItem(SIDEBAR_APPEARANCE_STORAGE_KEY)!).threadTitleBrightnessBoost,
-  ).toBe(65);
+  await expect.element(filters.getByRole("radio", { name: /^Visible/ })).toBeChecked();
+  await accent.getByRole("radio", { name: "Hidden", exact: true }).click();
+  expect(JSON.parse(localStorage.getItem(SIDEBAR_APPEARANCE_STORAGE_KEY)!)).toMatchObject({
+    threadTitleBrightnessBoost: 65,
+    workstreamFilterButtons: "visible",
+    workstreamAccentLine: "hidden",
+  });
   await page.getByRole("button", { name: "Reset all" }).click();
   expect(localStorage.getItem(SIDEBAR_APPEARANCE_STORAGE_KEY)).toBeNull();
   expect(screen.container.querySelector('[data-testid="presentation"]')!.textContent).toContain(
@@ -97,7 +112,7 @@ it("preserves boost in presets, removes the key on reset, and exposes denied wri
 
 it("shows the selected VPS symbol at the same size as a thread card", async () => {
   using _storage = appearanceStorage();
-  await using screen = await render(<Fixture />);
+  await using screen = await renderWithSidebar(<Fixture />);
   await screen.getByRole("button", { name: "Sidebar appearance", exact: true }).click();
   const sample = document.querySelector('[aria-label="Example VPS thread card"]')!;
   const icon = () => sample.querySelector("svg")!;
@@ -117,7 +132,7 @@ it("shows the selected VPS symbol at the same size as a thread card", async () =
 
 it("falls back in flow when there is no room for a 280px panel", async () => {
   using _storage = appearanceStorage();
-  await using screen = await render(<Fixture narrow />);
+  await using screen = await renderWithSidebar(<Fixture narrow />);
   await screen.getByRole("button", { name: "Sidebar appearance", exact: true }).click();
   const panel = screen.container.querySelector<HTMLElement>('[role="dialog"]')!;
   expect(panel).not.toBeNull();
@@ -148,8 +163,26 @@ it("reserves the real SidebarContent thread viewport in a short narrow window", 
           <SidebarContent
             fixedHeader={
               <SidebarGroup>
-                <div style={{ height: 32 }}>Search</div>
-                <SidebarAppearanceLauncher />
+                <SidebarThreadHeader
+                  hasProjects={false}
+                  projectScope={null}
+                  onNewProject={() => {}}
+                  onNewWorkstream={() => {}}
+                  sidebarAppearanceLauncher={<SidebarAppearanceLauncher />}
+                  onNewThread={() => {}}
+                  newThreadDisabled={false}
+                  newThreadShortcutLabel={null}
+                  newThreadInProjectShortcutLabel={null}
+                  showNewThreadInProjectHint={false}
+                  searchInputRef={{ current: null }}
+                  searchQuery=""
+                  onSearchQueryChange={() => {}}
+                  onSearchKeyDown={() => {}}
+                  isSearching={false}
+                  searchResultCount={0}
+                  activeSearchResultIndex={0}
+                  onClearSearch={() => {}}
+                />
               </SidebarGroup>
             }
           >
@@ -161,14 +194,25 @@ it("reserves the real SidebarContent thread viewport in a short narrow window", 
       </SidebarAppearanceProvider>
     );
   }
-  await using screen = await render(<SidebarFixture />);
+  await using screen = await renderWithSidebar(<SidebarFixture />);
+  const trigger = screen.getByRole("button", { name: "Sidebar appearance", exact: true });
+  const button = trigger.element();
+  const newWorkstream = screen
+    .getByRole("button", { name: "New Workstream", exact: true })
+    .element();
+  const newThread = screen.getByRole("button", { name: "New thread", exact: true }).element();
+  expect(button.previousElementSibling).toBe(newWorkstream);
+  expect(button.nextElementSibling).toBe(newThread);
+  expect(button.getBoundingClientRect().top).toBe(newThread.getBoundingClientRect().top);
   const viewport = screen.container.querySelector<HTMLElement>(
     '[data-slot="scroll-area-viewport"]',
   )!;
   const before = viewport.getBoundingClientRect().height;
-  await screen.getByRole("button", { name: "Sidebar appearance", exact: true }).click();
+  await trigger.click();
   const panel = screen.container.querySelector<HTMLElement>('[role="dialog"]')!;
   expect(getComputedStyle(panel).position).toBe("relative");
+  expect(panel.getBoundingClientRect().top).toBeGreaterThan(button.getBoundingClientRect().bottom);
+  expect(panel.getBoundingClientRect().width).toBeGreaterThan(200);
   expect(panel.getBoundingClientRect().height).toBeLessThanOrEqual(before * 0.4 + 1);
   expect(viewport.getBoundingClientRect().height).toBeGreaterThanOrEqual(before * 0.6 - 1);
   expect(viewport.getBoundingClientRect().height).toBeGreaterThan(100);
@@ -178,7 +222,7 @@ it("reserves the real SidebarContent thread viewport in a short narrow window", 
 
 it("invalidates Compare on cross-tab changes without reviving an earlier comparison", async () => {
   using _storage = appearanceStorage();
-  await using screen = await render(<Fixture />);
+  await using screen = await renderWithSidebar(<Fixture />);
   await screen.getByRole("button", { name: "Sidebar appearance", exact: true }).click();
   await page.getByRole("button", { name: "Compare with Original" }).click();
   await expect
@@ -213,4 +257,27 @@ it("invalidates Compare on cross-tab changes without reviving an earlier compari
     .toBe(0.93);
   await expect.element(page.getByRole("button", { name: "Compare with Original" })).toBeVisible();
   expect(localStorage.getItem(SIDEBAR_APPEARANCE_STORAGE_KEY)).toBeNull();
+});
+
+it("exposes live status filter pill controls inside the floating sidebar appearance popover", async () => {
+  using _storage = appearanceStorage();
+  const previousBoard = localStorage.getItem(THREAD_BOARD_APPEARANCE_KEY);
+  localStorage.removeItem(THREAD_BOARD_APPEARANCE_KEY);
+  try {
+    await using screen = await renderWithSidebar(<Fixture />);
+    await screen.getByRole("button", { name: "Sidebar appearance", exact: true }).click();
+    await expect.element(page.getByRole("slider", { name: "Pill height" })).toBeVisible();
+    await page
+      .getByRole("group", { name: "Pinned filter style" })
+      .getByRole("button", { name: "Pin + live counts (P2)" })
+      .click();
+    expect(JSON.parse(localStorage.getItem(THREAD_BOARD_APPEARANCE_KEY)!)).toMatchObject({
+      statusPillPinnedStyle: "counts",
+    });
+    await page.getByRole("button", { name: "Reset status filter pills" }).click();
+    expect(localStorage.getItem(THREAD_BOARD_APPEARANCE_KEY)).toBeNull();
+  } finally {
+    if (previousBoard === null) localStorage.removeItem(THREAD_BOARD_APPEARANCE_KEY);
+    else localStorage.setItem(THREAD_BOARD_APPEARANCE_KEY, previousBoard);
+  }
 });

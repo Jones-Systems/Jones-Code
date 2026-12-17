@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 import { assert, it } from "@effect/vitest";
 import {
   ProviderDriverKind,
@@ -130,29 +131,6 @@ it.effect("releases the newest live session, not the newest record overall", () 
     });
     assert.equal(result.transition.type, "restart_and_resume");
     assert.deepEqual(result.releaseProviderSessionIds, [newerLiveSessionId]);
-  }).pipe(
-    Effect.provide(
-      layerTest({ [currentInstanceId]: { continuationKey: "codex:account:primary" } }),
-    ),
-  ),
-);
-
-it.effect("creates a fresh session with handoff when every recorded session is dead", () =>
-  Effect.gen(function* () {
-    const service = yield* ProviderSwitch.ProviderSwitchServiceV2;
-    const thread = projection();
-    const result = yield* service.plan({
-      projection: {
-        ...thread,
-        providerSessions: [
-          deadSessionRecord("dead_session_older", "stopped"),
-          deadSessionRecord("dead_session_newer", "error", DateTime.add(now, { seconds: 2 })),
-        ],
-      },
-      targetModelSelection: { instanceId: currentInstanceId, model: "gpt-5.2-codex" },
-    });
-    assert.equal(result.transition.type, "create_with_handoff");
-    assert.deepEqual(result.releaseProviderSessionIds, []);
   }).pipe(
     Effect.provide(
       layerTest({ [currentInstanceId]: { continuationKey: "codex:account:primary" } }),

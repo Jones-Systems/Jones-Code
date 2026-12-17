@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Protocol fixtures exercise exact owned physical removal, partial effects and inode replacement.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Protocol fixtures exercise exact owned physical removal, partial effects and inode replacement.
 import * as NodeFS from "node:fs";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Native fixture setup/teardown shares synchronous host paths with its retained file/process handles and keeps the existing fixture context.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Native fixture setup/teardown shares synchronous host paths with its retained file/process handles and keeps the existing fixture context.
 import * as NodePath from "node:path";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

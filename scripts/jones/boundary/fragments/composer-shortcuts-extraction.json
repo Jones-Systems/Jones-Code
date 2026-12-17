@@ -9,13 +9,10 @@
     "apps/web/src/jones/composer/ProviderInstanceShortcuts.tsx",
     "apps/web/src/jones/composer/ReasoningEffortShortcuts.browser.test.tsx",
     "apps/web/src/jones/composer/ReasoningEffortShortcuts.tsx",
-    "apps/web/src/jones/composer/composerModelEffortShortcuts.test.ts",
     "apps/web/src/jones/composer/composerModelEffortShortcuts.ts",
-    "apps/web/src/jones/composer/composerShortcutRails.test.ts",
     "apps/web/src/jones/composer/composerShortcutRails.ts",
     "apps/web/src/jones/composer/ProviderShortcutIcon.tsx",
     "apps/web/src/jones/composer/providerShortcutLabelColor.ts",
-    "apps/web/src/jones/composer/providerShortcutLabelColor.test.ts",
     "apps/web/src/jones/subagents/accountDisplayName.ts",
     "apps/web/src/jones/subagents/accountDisplayName.test.ts",
     "apps/web/src/jones/composer/traitsOptions.ts",
@@ -36,6 +33,7 @@
     "apps/web/src/components/chat/ChatComposer.tsx",
     "apps/web/src/components/chat/ModelPickerContent.tsx",
     "apps/web/src/components/chat/V2LifecycleRow.tsx",
+    "apps/web/src/components/chat/ThreadRelationshipIcon.tsx",
     "apps/web/src/components/chat/TraitsPicker.tsx",
     "apps/web/src/components/chat/ProviderModelPicker.tsx",
     "apps/web/src/components/chat/useComposerSelection.ts",
@@ -96,6 +94,14 @@
     },
     {
       "from": "apps/web/src/components/chat/V2LifecycleRow.tsx",
+      "to": "apps/web/src/jones/subagents/accountDisplayName.ts"
+    },
+    {
+      "from": "apps/web/src/components/chat/ThreadRelationshipIcon.tsx",
+      "to": "apps/web/src/jones/composer/ProviderShortcutIcon.tsx"
+    },
+    {
+      "from": "apps/web/src/components/chat/ThreadRelationshipIcon.tsx",
       "to": "apps/web/src/jones/subagents/accountDisplayName.ts"
     },
     {

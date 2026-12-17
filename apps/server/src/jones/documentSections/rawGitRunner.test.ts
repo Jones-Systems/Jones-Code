@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Simulate the native subprocess byte streams at their owning boundary.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+// oxlint-disable effecttsgo/node-builtin-import -- Simulate the native subprocess byte streams at their owning boundary.
 import * as NodeEvents from "node:events";
 import * as NodeStream from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";

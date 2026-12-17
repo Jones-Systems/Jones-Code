@@ -2,6 +2,7 @@ import * as ConversationPolicy from "../jones/conversationWorkspace/Conversation
 import * as NativeSetup from "../terminal/NativeSetupControl.ts";
 import type { TerminalError, TerminalSessionSnapshot } from "@t3tools/contracts";
 import { linkOriginIsFenced, ProjectId, type ProjectScript, ThreadId } from "@t3tools/contracts";
+import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import {
   projectScriptRuntimeEnv,
   projectScriptTerminalInput,
@@ -34,6 +35,7 @@ import * as TerminalManager from "../terminal/Manager.ts";
 import * as ProjectService from "./ProjectService.ts";
 import * as WorkspaceDuty from "../jones/workspaceRetirement/Duty.ts";
 import * as ProjectProduction from "../jones/workspaceRetirement/ProjectProduction.ts";
+import { cutGraphemes } from "./WorktreeSetupTracker.ts";
 
 export interface ProjectSetupScriptRunnerResultNoScript {
   readonly status: "no-script";
@@ -53,11 +55,14 @@ export interface ProjectSetupScriptRunnerResultStarted {
    * The exit code is null when the terminal exited or was closed before the sentinel arrived.
    */
   readonly completion?: Effect.Effect<ProjectSetupScriptCompletion, ProjectSetupScriptRunnerError>;
+  /** Waits until the command reaches the shell, which can follow a startup prompt; false if it never does. */
+  readonly commandWritten?: Effect.Effect<boolean>;
 }
 
 export interface ProjectSetupScriptCompletion {
   readonly exitCode: number | null;
   readonly durationMs: number;
+  readonly skipped?: true;
 }
 
 export interface ProjectSetupScriptOutputLine {
@@ -134,6 +139,7 @@ export interface ProjectSetupScriptRunnerInput {
   readonly legacyPreparation?: LegacySetupPreparationHooks;
   readonly nativePreparation?: NativeSetupPreparationHooks;
   readonly trigger?: "setup" | "settle";
+  readonly canWriteCommand?: Effect.Effect<boolean>;
   readonly project?: {
     readonly id: ProjectId;
     readonly workspaceRoot: string;
@@ -229,9 +235,13 @@ function completionSentinelPattern(token: string): RegExp {
 }
 
 // ECMA-48: CSI, OSC, then any other escape as intermediates (0x20-0x2F) and one final byte.
+// An escape still open at the end continues in the next write, so none of it is text yet.
 function stripTerminalControl(text: string): string {
   return text
-    .replace(/\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[ -/]*[0-~]/g, "")
+    .replace(
+      /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b]*\x1b?|[ -/]*)$|\x1b[ -/]*[0-~]/g,
+      "",
+    )
     .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
 }
 
@@ -316,8 +326,18 @@ function wrapCommandForCompletion(
 ): string {
   const body = command.replace(/\r?\n/g, "\r");
   switch (shell) {
-    case "powershell":
-      return `$global:LASTEXITCODE = $null; & {\r${body}\r}; if ($null -ne $LASTEXITCODE) { $__t3c = $LASTEXITCODE } elseif ($?) { $__t3c = 0 } else { $__t3c = 1 }; Write-Host "${sentinel}$__t3c"`;
+    case "powershell": {
+      // PowerShell also reads typographic apostrophes as single quotes.
+      const script = `\r${body}\r`.replace(/['\u2018-\u201b]/g, "$&$&");
+      return [
+        `$global:LASTEXITCODE = $null; $global:__t3ok = $null; $__t3s = '${script}'`,
+        // Parse the script at run time: a syntax error or a throw would otherwise drop the sentinel.
+        // Only the script itself sees its `$?`: record it at the end of its last block, inside a named block's braces.
+        // A native success leaves `$LASTEXITCODE` at 0 through a later cmdlet failure, so a zero code defers to `$?`.
+        "try { $__t3a = [scriptblock]::Create($__t3s).Ast; $__t3e = @($__t3a.EndBlock, $__t3a.ProcessBlock, $__t3a.BeginBlock) | Where-Object { $_ } | Select-Object -First 1; if ($__t3e) { $__t3s = $__t3s.Insert($__t3e.Extent.EndOffset - [int](-not $__t3e.Unnamed), [char]13 + '$global:__t3ok = $?' + [char]13) }; & ([scriptblock]::Create($__t3s)); $__t3c = if ($LASTEXITCODE) { $LASTEXITCODE } elseif ($false -eq $__t3ok) { 1 } else { 0 } } catch { $_ | Out-Host; $__t3c = 1 }",
+        `Write-Host "${sentinel}$__t3c"`,
+      ].join("; ");
+    }
     case "fish":
       return `begin\r${body}\rend; printf '\\n${sentinel}%s\\n' $status`;
     case "nushell": {
@@ -362,17 +382,26 @@ export const make = Effect.gen(function* () {
       const startedAtMs = yield* Clock.currentTimeMillis;
       const done = yield* Deferred.make<ProjectSetupScriptCompletion>();
       // Wait for the prompt redraw; closing earlier mistakes it for activity and preserves an idle shell.
+      // A line editor's redraw also needs bracketed paste back on: zsh enables it after drawing the
+      // prompt, bash before it, often in a separate write.
       const promptReturned = yield* Deferred.make<void>();
       let lineBuffer = "";
       let settled = false;
+      let lineEditor = false;
+      let reading = false;
+      let carry = "";
 
-      const settle = (exitCode: number | null) =>
+      const settle = (exitCode: number | null, skipped?: true) =>
         Effect.suspend(() => {
           if (settled) return Effect.void;
           settled = true;
           return Clock.currentTimeMillis.pipe(
             Effect.flatMap((nowMs) =>
-              Deferred.succeed(done, { exitCode, durationMs: nowMs - startedAtMs }),
+              Deferred.succeed(done, {
+                exitCode,
+                durationMs: nowMs - startedAtMs,
+                ...(skipped === undefined ? {} : { skipped }),
+              }),
             ),
             Effect.asVoid,
           );
@@ -394,7 +423,7 @@ export const make = Effect.gen(function* () {
           ) {
             return Effect.void;
           }
-          return input.onOutputLine(cleaned.slice(0, OUTPUT_LINE_MAX_LENGTH));
+          return input.onOutputLine(cutGraphemes(cleaned, OUTPUT_LINE_MAX_LENGTH));
         });
 
       const unsubscribe = yield* terminalManager.subscribe((event) => {
@@ -402,18 +431,24 @@ export const make = Effect.gen(function* () {
           return Effect.void;
         }
         if (event.type === "output") {
+          const text = carry + event.data;
+          carry = text.slice(-(BRACKETED_PASTE_ON.length - 1));
+          reading = lineEditorReading(text, reading);
           lineBuffer += event.data;
           // Bare CR redraws progress in place; split redraws instead of growing one line.
           const lines = lineBuffer.split(/\r\n|\r|\n/);
           lineBuffer = lines.pop() ?? "";
           // Bound newline-free output; the sentinel has its own line, so retaining the tail is safe.
           if (lineBuffer.length > PARTIAL_LINE_MAX_LENGTH) {
-            lineBuffer = lineBuffer.slice(-PARTIAL_LINE_MAX_LENGTH);
+            const start = lineBuffer.length - PARTIAL_LINE_MAX_LENGTH;
+            lineBuffer = lineBuffer.slice(
+              splitsSurrogatePair(lineBuffer, start) ? start + 1 : start,
+            );
           }
           return Effect.forEach(lines, handleLine, { discard: true }).pipe(
             Effect.andThen(
               Effect.suspend(() =>
-                settled && lineBuffer.length > 0
+                settled && (reading || !lineEditor) && stripTerminalControl(lineBuffer).length > 0
                   ? Deferred.succeed(promptReturned, undefined).pipe(Effect.asVoid)
                   : Effect.void,
               ),
@@ -437,10 +472,13 @@ export const make = Effect.gen(function* () {
         lineBuffer = "";
         return handleLine(partial);
       });
-      const abandon = settle(null).pipe(
-        Effect.andThen(Deferred.succeed(promptReturned, undefined)),
-      );
-      return { completion, unsubscribe, flushPartialLine, abandon };
+      const abandon = (skipped?: true) =>
+        settle(null, skipped).pipe(Effect.andThen(Deferred.succeed(promptReturned, undefined)));
+      // Programs the script runs can toggle bracketed paste too, so only the startup prompt decides.
+      const expectLineEditor = Effect.sync(() => {
+        lineEditor = true;
+      });
+      return { completion, unsubscribe, flushPartialLine, abandon, expectLineEditor };
     },
   );
 
@@ -485,7 +523,7 @@ export const make = Effect.gen(function* () {
           const seen = activity;
           yield* Effect.sleep(SHELL_QUIET_FALLBACK);
           if (activity !== seen) continue;
-          if (!busy) return "ready" as const;
+          if (!busy) return "quiet" as const;
           yield* input.onStartupPrompt;
         }
       });
@@ -681,6 +719,8 @@ export const make = Effect.gen(function* () {
       }),
       // Before client attachment, truecolor probes wait for terminal replies nobody can send.
       COLORTERM: "",
+      // Project scripts keep the default shell; the preference is for interactive terminals only.
+      T3CODE_TERMINAL_SHELL: "",
     };
     const observeRequested =
       input.observeCompletion !== undefined || legacy !== undefined || native !== undefined;
@@ -747,7 +787,7 @@ export const make = Effect.gen(function* () {
             afterSpawn: native.afterSpawn,
           })
         : legacy === undefined
-          ? terminalManager.open(openInput)
+          ? terminalManager.open(openInput, { closeOnInterrupt: true })
           : terminalManager.open(openInput, {
               binding: legacy.binding,
               beforeSpawn: Effect.fn("ProjectSetupScriptRunner.beforeLegacySpawn")(function* (
@@ -873,6 +913,7 @@ export const make = Effect.gen(function* () {
           readiness?.unsubscribe();
         }),
       ),
+      // oxlint-disable-next-line effecttsgo/on-exit-failure-to-on-error -- legacy Jones finalizer inspects the whole exit
       Effect.onExit((exit) =>
         Exit.isFailure(exit)
           ? releaseWorkspaceDuty.pipe(
@@ -899,7 +940,7 @@ export const make = Effect.gen(function* () {
       );
       if (shell === null) {
         terminalExitedBeforeShellLookup = true;
-        if (observed !== undefined) yield* observed.abandon;
+        if (observed !== undefined) yield* observed.abandon();
         readiness.unsubscribe();
       } else {
         const actual = resolveCompletionShell(shell);
@@ -918,36 +959,55 @@ export const make = Effect.gen(function* () {
       }
     }
     echoedWrapperLines.push(...commandLine.split("\r").filter((line) => line.length > 0));
-    const write = Effect.suspend(() => {
-      const writeInput = {
-        threadId: input.threadId,
-        terminalId,
-        data: projectScriptTerminalInput(commandLine),
-      };
-      const action: Effect.Effect<
-        void,
-        | TerminalError
-        | TerminalManager.LegacyTerminalControlError
-        | NativeSetup.NativeSetupControlError
-      > =
-        native !== undefined
-          ? terminalManager.writeNativeSetup!(
-              writeInput,
-              native.control,
-              native.beforeWrite({ control: native.control, data: writeInput.data }),
-            )
-          : legacy === undefined
-            ? terminalManager.write(writeInput)
-            : terminalManager.write(writeInput, {
-                legacyOwnedControl: legacy.binding,
-                beforeWrite: legacy.beforeWrite,
-                afterWrite: legacy.afterWrite,
-              });
+    // Set when the caller's authority to write the command lapsed before it reached the shell.
+    let commandSkipped = false;
+    const write = (shell: "ready" | "quiet") =>
+      Effect.suspend(() => {
+        // Keep the captured bytes for owned setup. A live line editor takes the whole
+        // line as one paste, so line-editor plugins (zsh-autopair) cannot rewrite typed
+        // keys and macOS zsh cannot garble long multiline input.
+        const writeInput = {
+          threadId: input.threadId,
+          terminalId,
+          data:
+            !owned && shell === "ready" && selectedCompletionShell === "posix"
+              ? `\x1b[200~ ${commandLine.replaceAll("\r", "\n")}\x1b[201~\r`
+              : projectScriptTerminalInput(commandLine),
+        };
+        const action: Effect.Effect<
+          void,
+          | TerminalError
+          | TerminalManager.LegacyTerminalControlError
+          | NativeSetup.NativeSetupControlError
+        > =
+          native !== undefined
+            ? terminalManager.writeNativeSetup!(
+                writeInput,
+                native.control,
+                native.beforeWrite({ control: native.control, data: writeInput.data }),
+              )
+            : legacy === undefined
+              ? input.canWriteCommand === undefined
+                ? terminalManager.write(writeInput)
+                : terminalManager.writeAuthorized(writeInput, input.canWriteCommand).pipe(
+                    Effect.flatMap((authorized) =>
+                      authorized
+                        ? Effect.void
+                        : Effect.sync(() => {
+                            commandSkipped = true;
+                          }).pipe(Effect.andThen(observed?.abandon(true) ?? Effect.void)),
+                    ),
+                  )
+              : terminalManager.write(writeInput, {
+                  legacyOwnedControl: legacy.binding,
+                  beforeWrite: legacy.beforeWrite,
+                  afterWrite: legacy.afterWrite,
+                });
 
-      return action;
-    });
+        return action;
+      });
 
-    const cleanupObservation = (observed?.abandon ?? Effect.void).pipe(
+    const cleanupObservation = (observed?.abandon() ?? Effect.void).pipe(
       Effect.andThen(
         Effect.sync(() => {
           observed?.unsubscribe();
@@ -963,7 +1023,11 @@ export const make = Effect.gen(function* () {
         ? Effect.succeed("exited" as const)
         : selectedCompletionShell === "powershell"
           ? Effect.succeed("ready" as const)
-          : readiness.wait
+          : readiness.wait.pipe(
+              Effect.tap((status) =>
+                status === "ready" ? (observed?.expectLineEditor ?? Effect.void) : Effect.void,
+              ),
+            )
     ).pipe(
       Effect.flatMap(
         (
@@ -975,7 +1039,9 @@ export const make = Effect.gen(function* () {
           | TerminalManager.LegacyTerminalControlError
           | NativeSetup.NativeSetupControlError
         > =>
-          shell === "exited" ? Effect.fail(new ProjectSetupScriptTerminalExitedError()) : write,
+          shell === "exited"
+            ? Effect.fail(new ProjectSetupScriptTerminalExitedError())
+            : write(shell),
       ),
       Effect.mapError(
         (cause) =>
@@ -1036,7 +1102,17 @@ export const make = Effect.gen(function* () {
             )
           : legacy === undefined
             ? observeRequested && result.exitCode === 0
-              ? terminalManager.closeIdle({ threadId: input.threadId, terminalId })
+              ? trigger === "settle" && input.preferredTerminalId === undefined
+                ? terminalManager.close({ threadId: input.threadId, terminalId }).pipe(
+                    Effect.catch((error) =>
+                      Effect.logWarning("failed to close settle script terminal", {
+                        ...errorContext,
+                        terminalId,
+                        error: error.message,
+                      }),
+                    ),
+                  )
+                : terminalManager.closeIdle({ threadId: input.threadId, terminalId })
               : Effect.void
             : legacy.afterCompletion(result).pipe(
                 Effect.mapError(
@@ -1051,7 +1127,7 @@ export const make = Effect.gen(function* () {
       ),
     );
 
-    const completion =
+    const trackedCompletion =
       observedCompletion === undefined
         ? undefined
         : yield* Effect.cached(
@@ -1062,11 +1138,15 @@ export const make = Effect.gen(function* () {
                 )
               : observedCompletion,
           );
-    if (!owned && completion)
-      yield* completion.pipe(
+    if (!owned && trackedCompletion)
+      yield* trackedCompletion.pipe(
         Effect.catchCause(() => Effect.void),
         Effect.forkIn(lifetime),
       );
+    const completion =
+      !owned && observeRequested
+        ? trackedCompletion?.pipe(Effect.onInterrupt(() => cancelPendingWrite))
+        : trackedCompletion;
 
     return {
       status: "started",
@@ -1078,6 +1158,10 @@ export const make = Effect.gen(function* () {
       cwd,
       async: script.async !== false,
       ...(completion ? { completion } : {}),
+      commandWritten: Deferred.await(written).pipe(
+        Effect.map(() => !commandSkipped),
+        Effect.orElseSucceed(() => false),
+      ),
     } as const;
   });
 

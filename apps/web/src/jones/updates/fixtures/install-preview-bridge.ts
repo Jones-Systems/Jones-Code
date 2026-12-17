@@ -1,6 +1,5 @@
 import { createScriptedInstallPlan } from "./install-preview-plan";
 import { installStatusStore } from "../../installStatus/panelUi";
-import { requestConfirmDialog } from "../../../confirmDialog";
 import {
   DesktopUpdateActionResultSchema,
   DesktopUpdateStateSchema,
@@ -19,6 +18,7 @@ const SCENARIOS = [
   // A verified Laptop with hosts mid-install, failed, stalled and unreachable.
   "progress",
   "source-proof",
+  "recovery-history",
 ] as const;
 const OUTCOMES = ["accept", "reject", "refuse"] as const;
 export type FixtureOutcome = (typeof OUTCOMES)[number];
@@ -203,7 +203,12 @@ export function installPreviewBridge(
     record,
     storageKey: `${key}:plan`,
     store: installStatusStore,
-    confirmManualClosure: async (message) => (await requestConfirmDialog(message)) ?? false,
+    laptopOptions: true,
+    migrationLimit: true,
+    recoveryHistory: selectedScenario === "recovery-history",
+    // The confirm dialog reaches env.ts, which reads the bridge once at evaluation; load it after install.
+    confirmManualClosure: async (message) =>
+      (await (await import("../../../confirmDialog")).requestConfirmDialog(message)) ?? false,
     nextLaptopOutcome: (action) => {
       const outcome = action === "download" ? stored.nextDownload : stored.nextInstall;
       stored = {
@@ -234,6 +239,11 @@ export function installPreviewBridge(
   if (selectedScenario === "source-proof") {
     plan.showcaseSourceProof();
     installStatusStore.open();
+  }
+  if (selectedScenario === "recovery-history" && installPlansSupported) {
+    if (plan.snapshot().current === null && plan.snapshot().last === null)
+      plan.showcaseRecoveryHistory();
+    installStatusStore.open(plan.snapshot().current === null);
   }
   const bridge = {
     ...(installPlansSupported

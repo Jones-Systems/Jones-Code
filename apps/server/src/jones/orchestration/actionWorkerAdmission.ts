@@ -4,7 +4,9 @@ import * as Queue from "effect/Queue";
 // Steer retains its existing ordering and does not use the urgent reservation.
 export const URGENT_ACTION_EFFECT_TYPES = [
   "provider-turn.interrupt",
+  "provider-turn.interrupt-owned",
   "delegated-tasks.stop",
+  "delegated-tasks.stop-owned",
   "runtime-request.respond",
 ] as const;
 

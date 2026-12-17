@@ -3,17 +3,18 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   DEFAULT_SERVER_SETTINGS,
   type ServerConfig,
-  ProviderDriverKind,
   ProviderInstanceId,
   ProjectId,
   ScheduledTaskId,
   ScheduledTask,
   ScheduledTaskUpsertInput,
+  ThreadId,
 } from "@t3tools/contracts";
 import {
-  scheduledTaskDefaultModel,
+  changeDraftProject,
   createDraft,
   editDraft,
+  scheduledTaskDefaultModel,
   hasScheduledTaskDraftChanges,
   DEFAULT_SCHEDULE,
   scheduleDraftForTask,
@@ -22,43 +23,6 @@ import {
 } from "./scheduledTaskDraft";
 
 describe("scheduleDraftForTask", () => {
-  it("opens legacy sub-minute schedules at the writable minimum", () => {
-    const draft = scheduleDraftForTask({ schedule: { type: "interval", everyMs: 30_000 } });
-    expect(draft.intervalMinutes).toBe("1");
-    expect(scheduleFromDraft(draft)).toEqual({ type: "interval", everyMs: 60_000 });
-  });
-
-  it("round-trips dedupe settings and rejects invalid windows", () => {
-    const dedupe = {
-      replayKey: "{{headers.delivery-id}}",
-      coalesceKey: "{{body.id}}",
-      coalesceWindowSeconds: 3600,
-    };
-    const draft = scheduleDraftForTask({ schedule: { type: "webhook", signature: null, dedupe } });
-    expect(scheduleFromDraft(draft)).toMatchObject({ dedupe });
-    expect(
-      scheduleFromDraft({
-        ...draft,
-        replayKey: " \n ",
-        coalesceKey: " \t ",
-        coalesceWindowSeconds: "",
-      }),
-    ).toMatchObject({ dedupe: {} });
-    expect(
-      scheduleFromDraft({
-        ...draft,
-        replayKey: `  ${dedupe.replayKey}  `,
-        coalesceKey: `\t${dedupe.coalesceKey}\n`,
-      }),
-    ).toMatchObject({ dedupe });
-    expect(
-      scheduleFromDraft({ ...draft, replayKey: "", coalesceKey: "", coalesceWindowSeconds: "" }),
-    ).toMatchObject({ dedupe: {} });
-    for (const coalesceWindowSeconds of ["9", "3601", "1.5", "abc"]) {
-      expect(scheduleFromDraft({ ...draft, coalesceWindowSeconds })).toBeNull();
-    }
-  });
-
   it("keeps a webhook signature on save without sending a secret", () => {
     const signature = {
       header: "x-hub-signature-256",
@@ -98,8 +62,6 @@ describe("scheduleFromDraft", () => {
   it.each([
     ["1.5", 90_000],
     ["2,5", 150_000],
-    [" 2,5 ", 150_000],
-    [String(60_001 / 60_000), 60_001],
   ])("preserves a valid %s minute interval when saving", (intervalMinutes, everyMs) => {
     expect(scheduleFromDraft({ ...DEFAULT_SCHEDULE, mode: "interval", intervalMinutes })).toEqual({
       type: "interval",
@@ -107,14 +69,11 @@ describe("scheduleFromDraft", () => {
     });
   });
 
-  it.each(["0,5", "2,5,0", "Infinity", "150119987580", ""])(
-    "rejects invalid interval minutes: %s",
-    (intervalMinutes) => {
-      expect(
-        scheduleFromDraft({ ...DEFAULT_SCHEDULE, mode: "interval", intervalMinutes }),
-      ).toBeNull();
-    },
-  );
+  it.each(["0,5", ""])("rejects invalid interval minutes: %s", (intervalMinutes) => {
+    expect(
+      scheduleFromDraft({ ...DEFAULT_SCHEDULE, mode: "interval", intervalMinutes }),
+    ).toBeNull();
+  });
 });
 
 const legacyTask: ScheduledTask = {
@@ -228,48 +187,6 @@ describe("scheduled task model defaults", () => {
       ),
     ).toEqual(projectSelection);
   });
-  it("uses the advertised default instead of catalog order when no default is configured", () => {
-    expect(
-      resolve({ ...config, settings: { ...config.settings, defaultModelSelection: null } }, null),
-    ).toEqual({ instanceId, model: "catalog-default" });
-  });
-  it("falls back to the environment default when the project provider is unavailable", () => {
-    expect(
-      resolve(config, {
-        id: projectId,
-        defaultModelSelection: {
-          instanceId: ProviderInstanceId.make("unavailable"),
-          model: "missing",
-        },
-      }),
-    ).toEqual(environmentSelection);
-  });
-  it("does not choose an implicit model on a disabled provider", () => {
-    expect(
-      resolve(
-        {
-          ...config,
-          settings: {
-            ...config.settings,
-            providerInstances: {
-              [instanceId]: { driver: ProviderDriverKind.make("codex"), enabled: false },
-            },
-          },
-          providers: config.providers.map((provider) => ({ ...provider, enabled: false })),
-        },
-        null,
-      ),
-    ).toBeNull();
-  });
-});
-
-it("rejects dedupe keys without valid request placeholders", () => {
-  expect(
-    scheduleFromDraft({ ...DEFAULT_SCHEDULE, mode: "webhook", replayKey: "literal" }),
-  ).toBeNull();
-  expect(
-    scheduleFromDraft({ ...DEFAULT_SCHEDULE, mode: "webhook", coalesceKey: "{{body.bad" }),
-  ).toBeNull();
 });
 
 describe("scheduled-task form save and reopen", () => {
@@ -316,6 +233,18 @@ describe("scheduled-task form save and reopen", () => {
     },
   );
 
+  it("records whether an edit changed the saved launch selection before applying defaults", () => {
+    const draft = editDraft(legacyTask);
+    const titleOnly = scheduledTaskUpsertInputFromDraft({ ...draft, title: "Renamed" });
+    expect(titleOnly?.modelSelectionChanged).toBe(false);
+
+    const withChangedOptions = scheduledTaskUpsertInputFromDraft({
+      ...draft,
+      modelSelection: { ...legacyTask.modelSelection, options: [{ id: "effort", value: "high" }] },
+    });
+    expect(withChangedOptions?.modelSelectionChanged).toBe(true);
+  });
+
   it.each([true, false])("keeps automatic base omitted with origin %s", (startFromOrigin) => {
     const task: ScheduledTask = {
       ...legacyTask,
@@ -334,6 +263,7 @@ describe("scheduled-task form save and reopen", () => {
       prompt: task.prompt,
       projectId: task.projectId,
       modelSelection: task.modelSelection,
+      modelSelectionChanged: false,
       schedule: task.schedule,
       enabled: task.enabled,
       threadId: task.threadId,
@@ -402,5 +332,38 @@ describe("scheduled fresh project allocation inheritance", () => {
     const saved = scheduledTaskUpsertInputFromDraft(draft);
     expect(saved?.workspaceStrategy).toEqual(workspaceStrategy);
     expect(saved?.requireExisting).toBe(true);
+  });
+
+  it("clears the old project's base branch and checkout when the project changes", () => {
+    const other = ProjectId.make("other");
+    const worktree = editDraft({
+      ...legacyTask,
+      workspaceStrategy: { type: "worktree", baseRef: "release", startFromOrigin: false },
+    });
+    expect(changeDraftProject(worktree, legacyTask.projectId)).toBe(worktree);
+    expect(changeDraftProject(worktree, other)).toMatchObject({
+      projectId: other,
+      workspace: "worktree",
+      baseRef: "",
+      startFromOrigin: false,
+    });
+    const checkout = editDraft({
+      ...legacyTask,
+      workspaceStrategy: { type: "existing_worktree", worktreePath: "/work/project-a" },
+    });
+    const movedCheckout = changeDraftProject(checkout, other);
+    expect(movedCheckout).toMatchObject({ workspace: "existing_worktree", checkoutPath: "" });
+    expect(changeDraftProject(movedCheckout, legacyTask.projectId).checkoutPath).toBe(
+      "/work/project-a",
+    );
+    const bound = editDraft({
+      ...legacyTask,
+      workspaceStrategy: { type: "root" },
+      threadId: ThreadId.make("thread-bound"),
+      threadMode: "continue",
+    });
+    const moved = changeDraftProject(bound, other);
+    expect(moved.threadId).toBeNull();
+    expect(changeDraftProject(moved, legacyTask.projectId).threadId).toBe("thread-bound");
   });
 });

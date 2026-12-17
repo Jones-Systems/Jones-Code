@@ -6,6 +6,7 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import { PromptMasterDetail, type PromptListGroup } from "./PromptList";
 import { displayText, threadHref, toneVariant, type PromptRowView } from "./PromptRow";
 import { PromptThreadStatus } from "./PromptThreadStatus";
+import { SentPrompts, type SentPromptsState } from "./SentPrompts";
 import "../../index.css";
 
 const environmentId = "environment" as EnvironmentId;
@@ -86,33 +87,50 @@ describe("prompt master-detail list", () => {
     ),
   ];
 
-  it("keeps the focused rows in place and disables a prompt that leaves the stage", async () => {
-    await using _fixture = await setupFixture();
-    await act(() =>
-      root.rerender(
-        <Harness groups={[{ key: "all", label: "All", rows: [row("a"), row("b")] }]} />,
-      ),
-    );
-    const first = buttons()[0]!;
-    await act(() => first.focus());
-    await act(() =>
-      root.rerender(
-        <Harness
-          groups={[
-            { key: "all", label: "All", rows: [row("c"), row("b", { preview: "New preview" })] },
-          ]}
-        />,
-      ),
-    );
-    expect(buttons()[0]).toBe(first);
-    expect(first.getAttribute("aria-disabled")).toBe("true");
-    expect(first.textContent).toContain("Moved · refresh for current state");
-    expect(buttons()[1]!.textContent).toContain("New preview");
-    await act(() => first.click());
-    expect(first.getAttribute("aria-current")).toBeNull();
-    await act(() => first.blur());
-    expect(buttons()[0]!.textContent).toContain("Destination c");
-  });
+  it.each(["keyboard", "pointer"] as const)(
+    "holds the row position without its former text or accessible name under %s",
+    async (mode) => {
+      await using _fixture = await setupFixture();
+      await act(() =>
+        root.rerender(
+          <Harness groups={[{ key: "all", label: "All", rows: [row("a"), row("b")] }]} />,
+        ),
+      );
+      const first = buttons()[0]!;
+      await act(() => {
+        if (mode === "keyboard") first.focus();
+        else first.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+      });
+      await act(() =>
+        root.rerender(
+          <Harness
+            groups={[
+              { key: "all", label: "All", rows: [row("c"), row("b", { preview: "New preview" })] },
+            ]}
+          />,
+        ),
+      );
+      expect(buttons()[0]).toBe(first);
+      expect(first.getAttribute("aria-disabled")).toBe("true");
+      expect(first.textContent).toBe("Moved · refresh for current state");
+      await expect
+        .element(page.elementLocator(first))
+        .toHaveAccessibleName("Moved · refresh for current state");
+      expect(container.textContent).not.toContain("Preview a");
+      expect(container.textContent).not.toContain("Destination a");
+      expect(buttons()[1]!.textContent).toContain("New preview");
+      await act(() => first.click());
+      expect(first.getAttribute("aria-current")).toBeNull();
+      await act(() => {
+        first.blur();
+        if (mode === "pointer")
+          first.dispatchEvent(
+            new PointerEvent("pointerout", { bubbles: true, relatedTarget: document.body }),
+          );
+      });
+      expect(buttons()[0]!.textContent).toContain("Destination c");
+    },
+  );
 
   it("shows compact rows and opens the detail inline under the selected row on narrow screens", async () => {
     await using _fixture = await setupFixture();
@@ -182,7 +200,7 @@ describe("prompt master-detail list", () => {
             {
               key: "b",
               label: "No workstream",
-              rows: [row("b", { gone: true }), row("c", { destinationCount: 2 })],
+              rows: [{ key: "b", gone: true }, row("c", { destinationCount: 2 })],
             },
           ]}
         />,
@@ -246,5 +264,106 @@ describe("prompt master-detail list", () => {
     expect(displayText(null, "fallback")).toBe("fallback");
     expect(toneVariant.neutral).toBe("outline");
     expect(toneVariant.success).toBe("success");
+  });
+});
+
+// Row content, receipts and invalid-confirmation filtering moved to the Prompts item model
+// (promptItems.test.ts) and the shared row and detail (PromptList and PromptDetail tests).
+describe("confirmed sent prompts frame", () => {
+  let root: Screen;
+  let renderDisposables: AsyncDisposableStack;
+  let container: HTMLDivElement;
+  async function setupFixture1() {
+    const stack = new AsyncDisposableStack();
+    renderDisposables = stack;
+    stack.defer(async () => {
+      await act(() => root.unmount());
+      container.remove();
+      vi.unstubAllGlobals();
+    });
+    try {
+      container = document.createElement("div");
+      document.body.append(container);
+      root = renderDisposables.use(await renderScreen(null, { container, router: false }));
+
+      return stack;
+    } catch (error) {
+      await stack.disposeAsync();
+      throw error;
+    }
+  }
+
+  async function render(state: SentPromptsState, rows: string | null = null) {
+    await act(() =>
+      root.rerender(
+        <SentPrompts state={state}>{rows === null ? null : <p>{rows}</p>}</SentPrompts>,
+      ),
+    );
+  }
+  const sampledAt = Date.parse("2026-10-11T00:30:00Z");
+
+  it("states what Sent proves and renders supplied rows without mutation controls", async () => {
+    await using _fixture = await setupFixture1();
+    await render({ status: "ready", count: 1, omitted: false }, "Confirmed row");
+    const section = container.querySelector('section[aria-label="Sent prompts"]')!;
+    expect(section.textContent).toContain("Confirmed row");
+    expect(section.textContent).not.toContain("No sent prompts observed.");
+    expect(container.querySelector("button, input, textarea, select")).toBeNull();
+  });
+  it("qualifies stale partial handoffs and never claims complete empty history", async () => {
+    await using _fixture = await setupFixture1();
+    const observation = { sampledAt, coverage: "partial" as const, stale: true };
+    await render({ status: "ready", count: 1, omitted: false, observation }, "Row");
+    expect(container.textContent).toContain("Previously observed confirmed handoffs");
+    expect(container.textContent).toContain("Coverage: partial");
+    expect(container.textContent).toContain("Sampled");
+    expect(container.textContent).toContain("This sample is not a complete sent history.");
+    await render({
+      status: "ready",
+      count: 1,
+      omitted: false,
+      observation: { ...observation, stale: false },
+    });
+    expect(container.textContent).toContain("Confirmed handoffs in this sample");
+    expect(container.textContent).not.toContain("Previously observed");
+    await render({ status: "ready", count: 0, omitted: false, observation });
+    expect(container.textContent).toContain(
+      "No confirmed handoffs in this sample; other sent prompts may be unavailable.",
+    );
+    expect(container.textContent).not.toContain("No sent prompts observed.");
+  });
+  it("keeps observed-empty history distinct from unavailable and loading", async () => {
+    await using _fixture = await setupFixture1();
+    await render({ status: "unavailable" });
+    expect(container.textContent).toBe(
+      "Sent history is unavailable from this connection. Unconfirmed handoffs remain under Queued.",
+    );
+    await render({ status: "loading" });
+    expect(container.querySelector('[role="status"]')!.textContent).toBe("Loading sent prompts…");
+    expect(container.textContent).not.toContain("No sent prompts observed");
+    await render({ status: "ready", count: 0, omitted: false });
+    expect(container.textContent).toContain("No sent prompts observed.");
+    expect(container.textContent).not.toContain("unavailable");
+  });
+  it("reports omitted invalid confirmations instead of an empty history", async () => {
+    await using _fixture = await setupFixture1();
+    await render({ status: "ready", count: 0, omitted: true });
+    expect(container.textContent).toContain("delivery confirmation is missing or invalid");
+    expect(container.textContent).not.toContain("No sent prompts observed.");
+  });
+  it("states remembered handoffs separately from the confirmed count", async () => {
+    await using _fixture = await setupFixture1();
+    const observation = { sampledAt, coverage: "complete" as const, stale: false };
+    await render({ status: "ready", count: 0, remembered: 1, omitted: false, observation }, "Row");
+    expect(container.textContent).toContain(
+      "No confirmed handoffs in this sample; other sent prompts may be unavailable.",
+    );
+    expect(container.textContent).toContain(
+      "1 prompt was confirmed handed off earlier and is no longer in the queue sample. It is not counted as confirmed here.",
+    );
+    await render({ status: "ready", count: 1, remembered: 2, omitted: false, observation }, "Row");
+    expect(container.textContent).toContain("2 prompts were confirmed handed off earlier");
+    await render({ status: "ready", count: 1, remembered: 0, omitted: false, observation }, "Row");
+    expect(container.textContent).not.toContain("confirmed handed off earlier");
   });
 });

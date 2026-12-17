@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off preferSchemaOverJson:off -- Hidden entry is the native callback/runtime boundary with a closed bootstrap decoder.
+// oxlint-disable effecttsgo/node-builtin-import -- Hidden entry is the native callback/runtime boundary with a closed bootstrap decoder.
 import type * as EffectTypes from "effect/Effect";
 import type * as ScopeTypes from "effect/Scope";
 import * as NodeNet from "node:net";
@@ -6,6 +6,7 @@ import { CurrentProbeOwner, SearchProbeClient, WorkspaceSearchProbe } from "./se
 import * as NodeWorkerThreads from "node:worker_threads";
 import * as NodePath from "node:path";
 import * as NodeV8 from "node:v8";
+import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodeTimersPromises from "node:timers/promises";
 import type * as NodeStream from "node:stream";
@@ -307,11 +308,16 @@ export async function runServerComputeWorkerCommand(args: ReadonlyArray<string>)
   ]);
   // Only filesystem/path services enter the child; no VCS, process runner or spawner.
   const nativePlatform = Layer.merge(NodeFileSystem.layer, EffectNodePath.layer);
+  // Compute children always end by SIGKILL and never reach Node's exit-time cache write. Persist
+  // the loaded graph before readiness so retirement cannot interrupt it; a no-op when disabled.
+  NodeModule.flushCompileCache();
+  // oxlint-disable unicorn/require-post-message-target-origin -- a Node worker port, not a window: it takes no target origin.
   guardian.postMessage({
     type: "nativeReady",
     heapLimit,
     availableParallelism: NodeOS.availableParallelism(),
   });
+  // oxlint-enable unicorn/require-post-message-target-origin
   // Preserve typed native errors across the Promise boundary (runPromise rejection can wrap a Cause).
   const execute = async <A, E>(
     effect: EffectTypes.Effect<A, E>,
@@ -449,7 +455,9 @@ export async function runServerComputeWorkerCommand(args: ReadonlyArray<string>)
             );
             break;
           case "refresh":
-            await executeRequest(resident.runtime.refresh());
+            await executeRequest(
+              resident.runtime.refresh(request.input === "passive" ? "passive" : undefined),
+            );
             break;
           case "refreshContent":
             if (resident.key.variant !== "content") throw computeFailure("protocol");

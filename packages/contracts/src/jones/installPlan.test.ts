@@ -1,8 +1,11 @@
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
+import { EnvironmentId } from "../baseSchemas.ts";
 import type { DesktopBridge } from "../ipc.ts";
 import {
+  confirmsInstallPlanCancellation,
   JonesInstallPlan,
+  JonesInstallPlanCliRequest,
   JonesInstallPlanDevice,
   JonesInstallPlanGrant,
   JonesInstallPlanHostOperation,
@@ -136,6 +139,46 @@ describe("install-plan renderer authority", () => {
     expect(compiledIs1({ ...state, clientCommands: 1 })).toBe(true);
   });
 
+  it("preserves an optional exact Laptop download identity on Stop", () => {
+    const legacy = { type: "laptop", planId, action: "stop" } as const;
+    const bound = { ...legacy, operationId };
+    expect(decode(legacy)).toEqual(legacy);
+    expect(decode(bound)).toEqual(bound);
+    expect(() => decode({ ...bound, operationId: "unqualified-operation" })).toThrow();
+  });
+
+  it("keeps recovery evidence and the old gate closure in a plan response", () => {
+    const decodeState = Schema.decodeUnknownSync(JonesInstallPlanState);
+    const paused = {
+      ...state,
+      current: {
+        ...plan,
+        laptop: {
+          ...laptop,
+          gate: {
+            openedAt: at,
+            basis: "prior-verified",
+            transactionId: "verified-transaction",
+            activeGeneration: "verified-generation",
+            activeSource: source,
+            activeTree: tree,
+          },
+          gateClosed: { at, reason: "blocked" },
+          gatePause: true,
+        },
+      },
+      laptop: {
+        ...state.laptop,
+        activationBlocked: true,
+        reopenToCheckInstall: true,
+      },
+    };
+    expect(decodeState(paused)).toEqual(paused);
+    const inspected = { ...state, laptop: { ...state.laptop, startupInspectionComplete: true } };
+    expect(decodeState(inspected)).toEqual(inspected);
+    expect(decodeState(state)).toEqual(state);
+  });
+
   it("accepts the bounded request vocabulary and retains CAS and review bindings", () => {
     const requests = [
       { type: "read" },
@@ -203,6 +246,30 @@ describe("install-plan renderer authority", () => {
     ).toThrow();
   });
 
+  it("carries the bound admission capability between schema-1 views and claims", () => {
+    const decodeState = Schema.decodeUnknownSync(JonesInstallPlanState);
+    const claim = {
+      type: "claim",
+      planId,
+      environmentId,
+      claimant: lease.claimant,
+      step: "download",
+      explicit: true,
+      action: operationStart.input.action,
+      expectedInstalledSource: installed,
+    };
+    const advertised = { ...state, view: { ...state.view, boundAdmission: 1 } };
+    const negotiated = { ...claim, boundAdmission: 1 };
+    expect(decodeState(state)).toEqual(state);
+    expect(decodeState(advertised)).toEqual(advertised);
+    expect(decode(claim)).toEqual(claim);
+    expect(decode(negotiated)).toEqual(negotiated);
+    for (const boundAdmission of [2, true]) {
+      expect(() => decodeState({ ...state, view: { ...state.view, boundAdmission } })).toThrow();
+      expect(() => decode({ ...claim, boundAdmission })).toThrow();
+    }
+  });
+
   it("rejects renderer verification, arbitrary recording and native laptop evidence reports", () => {
     for (const type of ["verify", "record", "bindLaptopInstall", "recordLaptopOutcome"])
       expect(() => decode({ type, planId, evidence: { activeSource: source } })).toThrow();
@@ -223,6 +290,9 @@ describe("install-plan renderer authority", () => {
       gate: { activeSource: source },
       gateClosed: { reason: "changed" },
       activationBlocked: false,
+      gatePause: true,
+      startupInspectionComplete: true,
+      reopenToCheckInstall: true,
     };
     expect(decode({ type: "read", ...native })).toEqual({ type: "read" });
     expect(
@@ -267,6 +337,11 @@ describe("install-plan renderer authority", () => {
     for (const evidence of [
       { kind: "directive", status },
       { kind: "directive-refused", reason: "conflict", message: "Enrollment changed" },
+      {
+        kind: "directive-fence",
+        expectedRevision: 9,
+        proof: { protocol: 1, input: directiveInput, outcome: "fenced" },
+      },
     ]) {
       const request = { type: "report", planId, environmentId, operationId, evidence };
       expect(decode(request)).toEqual(request);
@@ -280,6 +355,42 @@ describe("install-plan renderer authority", () => {
         evidence: { kind: "directive-refused", reason: "unknown-reason", message: "x" },
       }),
     ).toThrow();
+    expect(() =>
+      decode({
+        type: "report",
+        planId,
+        environmentId,
+        operationId,
+        evidence: {
+          kind: "directive-fence",
+          proof: { protocol: 1, input: directiveInput, outcome: "fenced" },
+        },
+      }),
+    ).toThrow();
+  });
+
+  it("marks a positive ledger read of a legacy refusal without changing the receipt", () => {
+    const legacyRefusal = {
+      ...operationStart.input,
+      protocol: 1,
+      phase: "refused",
+      updatedAt: at,
+      code: "unsupported",
+    };
+    const evidence = { kind: "receipt", receipt: legacyRefusal };
+    const report = { type: "report", planId, environmentId, operationId, evidence };
+    const ledgerReport = { ...report, evidence: { ...evidence, ledgerRead: true } };
+    expect(decode(report)).toEqual(report);
+    expect(decode(ledgerReport)).toEqual(ledgerReport);
+    expect(() => decode({ ...report, evidence: { ...evidence, ledgerRead: false } })).toThrow();
+    expect(() =>
+      decode({ ...report, evidence: { kind: "receipt", receipt: null, ledgerRead: true } }),
+    ).toThrow();
+    const directiveRefusal = { kind: "directive-refused", reason: "conflict", message: "Changed" };
+    expect(decode({ ...report, evidence: { ...directiveRefusal, ledgerRead: true } })).toEqual({
+      ...report,
+      evidence: directiveRefusal,
+    });
   });
 
   it("bounds edit/start selections, deselections and renderer claimant labels", () => {
@@ -403,6 +514,15 @@ describe("install-plan persisted and native output contracts", () => {
     };
     const observed = { ...state, laptop: { ...state.laptop, ordinaryRecovery } };
     expect(decodeIncomingRecovery2(observed)).toEqual(observed);
+    const unproved = {
+      ...state,
+      laptop: { ...state.laptop, ordinaryRecoveryUnproved: "readiness-unavailable" },
+    };
+    expect(decodeIncomingRecovery2(unproved)).toEqual(unproved);
+    for (const ordinaryRecoveryUnproved of ["", "Readiness", "x".repeat(65), "bad code"])
+      expect(compiledIs1({ ...state, laptop: { ...state.laptop, ordinaryRecoveryUnproved } })).toBe(
+        false,
+      );
     expect(
       compiledIs1({
         ...observed,
@@ -450,14 +570,27 @@ describe("install-plan persisted and native output contracts", () => {
     ).toThrow();
   });
 
-  it("round-trips all four dispatch envelopes with their target-bound operation IDs", () => {
+  it("round-trips legacy and bound dispatch envelopes with their original request bodies", () => {
     const decode = Schema.decodeUnknownSync(JonesInstallPlanGrant);
     const grant = { planId, environmentId, operationId, leaseUntil: lease.leaseUntil };
+    const admission = {
+      kind: "follower",
+      enrollmentId,
+      directiveId: stopId,
+      targetSource: source,
+      targetTree: tree,
+    };
+    const input = { ...operationStart.input, admission };
+    const boundStart = { kind: "operation-start", input };
+    const recorded = { ...operation, request: boundStart, receipt: { ...receipt, admission } };
+    expect(compiledDecodeUnknownSync6(recorded)).toEqual(recorded);
     for (const [step, request] of [
       ["download", operationStart],
       ["stop", { kind: "operation-stop", input: { operationId, stopId, environmentId } }],
       ["fence", { kind: "operation-fence", input: operationStart.input }],
       ["directive", { kind: "plan-directive", input: directiveInput }],
+      ["download", boundStart],
+      ["fence", { kind: "operation-fence", input }],
     ] as const)
       expect(decode({ ...grant, step, request })).toEqual({ ...grant, step, request });
     expect(() =>
@@ -573,4 +706,180 @@ it("decodes an independent exact-bound native preflight without granting any pla
       activeGeneration: "fabricated",
     }),
   ).toEqual({ type: "recovery-preflight", input });
+});
+
+it("negotiates recovery history and exact displayed revisions on wire version one", () => {
+  const decodeRequest = Schema.decodeUnknownSync(JonesInstallPlanRequest);
+  const decodeResult = Schema.decodeUnknownSync(JonesInstallPlanResult);
+  const decodeCli = Schema.decodeUnknownSync(JonesInstallPlanCliRequest);
+  expect(decodeRequest({ type: "read-history", planId })).toEqual({ type: "read-history", planId });
+  const stop = { type: "laptop", action: "stop", planId, operationId } as const;
+  expect(decodeRequest(stop)).toEqual(stop);
+  expect(decodeRequest({ ...stop, expectedRevision: 2 })).toEqual({ ...stop, expectedRevision: 2 });
+  expect(() => decodeRequest({ ...stop, expectedRevision: 2.5 })).toThrow();
+  const closed = {
+    ...plan,
+    dismissedAt: at,
+    cancelled: true,
+    cancelledFromRevision: 1,
+    revision: 2,
+  } as const;
+  const result = {
+    state: {
+      ...state,
+      current: null,
+      last: closed,
+      documentRevision: 3,
+      view: { complete: false, recoveryHistory: 1 },
+      recoveryHistory: [
+        {
+          planId,
+          revision: 2,
+          targetVersion: target.version,
+          closedAt: at,
+          pendingLaptop: false,
+          pendingDevices: [{ environmentId, label: "Synthetic remote" }],
+        },
+      ],
+    },
+    historyPlan: closed,
+  };
+  expect(decodeResult(result)).toEqual(result);
+  const request = {
+    version: 1,
+    requestId: stopId,
+    type: "jones-install-plan",
+    action: { type: "read", planId },
+  } as const;
+  expect(decodeCli(request)).toEqual(request);
+});
+
+it("confirms a cancellation only for the recorded revision", () => {
+  const action = {
+    type: "cancel-plan",
+    planId,
+    environmentId: EnvironmentId.make(laptop.environmentId),
+    expectedRevision: 1,
+    confirmed: true,
+  } as const;
+  const closed = { ...plan, cancelled: true, dismissedAt: at, revision: 8 } as const;
+  const decodeResult = Schema.decodeUnknownSync(JonesInstallPlanResult);
+  const response = (last: unknown) =>
+    decodeResult({
+      state: {
+        ...state,
+        current: null,
+        last,
+        laptop: { ...state.laptop, environmentId: laptop.environmentId },
+      },
+    });
+  expect(confirmsInstallPlanCancellation(response(closed), action)).toBe(false);
+  expect(
+    confirmsInstallPlanCancellation(response({ ...closed, cancelledFromRevision: 2 }), action),
+  ).toBe(false);
+  expect(
+    confirmsInstallPlanCancellation(response({ ...closed, cancelledFromRevision: 1 }), action),
+  ).toBe(true);
+});
+
+it("negotiates optional auto-install preferences across selections, devices, edits and views", () => {
+  const decodeRequest = Schema.decodeUnknownSync(JonesInstallPlanRequest);
+  const decodeState = Schema.decodeUnknownSync(JonesInstallPlanState);
+  const startReq = {
+    type: "start" as const,
+    origin: "update-button" as const,
+    target,
+    select: [{ ...select, autoInstall: true }],
+  };
+  expect(decodeRequest(startReq)).toEqual(startReq);
+  const editReq = {
+    type: "edit" as const,
+    planId,
+    expectedRevision: 1,
+    select: [],
+    deselect: [],
+    autoInstall: [{ environmentId, autoInstall: true }],
+  };
+  expect(decodeRequest(editReq)).toEqual(editReq);
+  const advertised = {
+    ...state,
+    current: { ...plan, devices: [{ ...device, autoInstall: true }] },
+    view: { ...state.view, autoInstall: 1 as const },
+  };
+  expect(decodeState(advertised)).toEqual(advertised);
+  expect(() => decodeState({ ...state, view: { ...state.view, autoInstall: 2 } })).toThrow();
+});
+
+it("bounds a one-attempt startup limit on the CLI, plan and activation paths", () => {
+  const request = Schema.decodeUnknownSync(JonesInstallPlanRequest);
+  const cli = Schema.decodeUnknownSync(JonesInstallPlanCliRequest);
+  const candidate = { ...target, laptopArtifactId: 17 };
+  for (const migrationSeconds of [1, 180, 900, 1800, 0, -1, 1801, 1.5, true, "90"]) {
+    const action = {
+      type: "set-migration-limit",
+      expectedGeneration: "generation-5",
+      expectedDocumentRevision: 0,
+      target: candidate,
+      environmentId,
+      migrationSeconds,
+    };
+    const input = { version: 1, requestId: operationId, type: "jones-install-plan", action };
+    const install = { type: "laptop", planId, action: "install", migrationSeconds };
+    if (typeof migrationSeconds === "number" && [1, 180, 900, 1800].includes(migrationSeconds)) {
+      expect(cli(input)).toEqual(input);
+      expect(request(action)).toEqual(action);
+      expect(request(install)).toEqual(install);
+    } else {
+      expect(() => cli(input)).toThrow();
+      expect(() => request(action)).toThrow();
+      expect(() => request(install)).toThrow();
+    }
+  }
+});
+
+it("negotiates Laptop consent separately and keeps the migration choice on its attempt", () => {
+  const request = Schema.decodeUnknownSync(JonesInstallPlanRequest);
+  const read = Schema.decodeUnknownSync(JonesInstallPlanState);
+  const options = { autoInstall: true, extendedMigration: true };
+  const start = {
+    type: "start",
+    origin: "update-button",
+    target: { ...target, laptopArtifactId: 10 },
+    select: [],
+    laptop: { action: "download", ...options },
+  };
+  expect(request(start)).toEqual(start);
+  const edit = {
+    type: "edit",
+    planId,
+    expectedRevision: 2,
+    select: [],
+    deselect: [],
+    laptop: { autoInstall: false, extendedMigration: true },
+  };
+  expect(request(edit)).toEqual(edit);
+  const install = { type: "laptop", planId, action: "install", extendedMigration: true };
+  expect(request(install)).toEqual(install);
+  expect(() => request({ ...install, extendedMigration: 3600 })).toThrow();
+  const advertised = {
+    ...state,
+    current: {
+      ...plan,
+      laptop: {
+        ...plan.laptop,
+        ...options,
+        operations: [
+          {
+            operationId: planId,
+            step: "install",
+            requestedAt: plan.createdAt,
+            extendedMigration: true,
+          },
+        ],
+      },
+    },
+    view: { ...state.view, laptopAutoInstall: 1 },
+  };
+  expect(read(advertised)).toEqual(advertised);
+  expect(() => read({ ...state, view: { ...state.view, laptopAutoInstall: 2 } })).toThrow();
 });

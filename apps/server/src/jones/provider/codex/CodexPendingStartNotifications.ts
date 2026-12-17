@@ -11,6 +11,7 @@ const MAX_BYTES = 1024 * 1024;
 interface PendingNotification<A> {
   readonly nativeTurnId: string | undefined;
   readonly threadWideUsage: boolean;
+  readonly observedTerminal: boolean;
   readonly replay: A;
 }
 
@@ -61,7 +62,13 @@ export function makeCodexPendingStartNotifications<A>() {
       pending.set(dispatch.nativeThreadId, entry);
       byDispatch.set(dispatch, entry);
     },
-    capture(runtimeGeneration: string, method: string, payload: unknown, replay: A) {
+    capture(
+      runtimeGeneration: string,
+      method: string,
+      payload: unknown,
+      replay: A,
+      observedTerminal = false,
+    ) {
       if (!contextMethods.has(method) && !lifecycleMethods.has(method)) return;
       if (typeof payload !== "object" || payload === null || !("threadId" in payload)) return;
       if (typeof payload.threadId !== "string") return;
@@ -95,6 +102,7 @@ export function makeCodexPendingStartNotifications<A>() {
       entry.events.push({
         nativeTurnId: typeof nativeTurnId === "string" ? nativeTurnId : undefined,
         threadWideUsage: method === "thread/tokenUsage/updated",
+        observedTerminal: method === "turn/completed" && observedTerminal,
         replay,
       });
       entry.bytes += bytes;
@@ -117,8 +125,22 @@ export function makeCodexPendingStartNotifications<A>() {
       // pre-ACK items and before any later arrivals. It is not a captured payload
       // and does not consume or reset the cumulative notification budget.
       if (afterPreAck !== undefined)
-        entry.events.push({ nativeTurnId, threadWideUsage: false, replay: afterPreAck });
+        entry.events.push({
+          nativeTurnId,
+          threadWideUsage: false,
+          observedTerminal: false,
+          replay: afterPreAck,
+        });
       entry.acknowledgedTurnId = nativeTurnId;
+    },
+    hasObservedTerminal(dispatch: CodexStartDispatch, nativeTurnId: string): boolean {
+      // Registration during replay can transfer evidence from the remaining tail.
+      return (
+        byDispatch
+          .get(dispatch)
+          ?.events.some((event) => event.observedTerminal && event.nativeTurnId === nativeTurnId) ??
+        false
+      );
     },
     take(dispatch: CodexStartDispatch): A | undefined {
       // A terminal may admit a successor before this caller has drained the

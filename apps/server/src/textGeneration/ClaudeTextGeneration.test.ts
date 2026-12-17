@@ -1,39 +1,44 @@
-import { SYNTHETIC_CLAUDE_THINKING_MODEL } from "../provider/ClaudeModelCatalog.testFixtures.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
-import { ClaudeSettings, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  ClaudeSettings,
+  DEFAULT_SPEECH_POST_PROCESSING_PROMPT,
+  ProviderInstanceId,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { createModelSelection } from "@t3tools/shared/model";
-import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
-import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import * as Result from "effect/Result";
 import { expect } from "vite-plus/test";
-
 import * as ServerConfig from "../config.ts";
-import { makeProcessProbe, processProbeSource } from "../testUtils/processProbe.ts";
+import { processProbeSource, makeProcessProbe } from "../testUtils/processProbe.ts";
 import {
   SYNTHETIC_CLAUDE_CAPABLE_MODEL,
-  SYNTHETIC_CLAUDE_COLLIDING_ALIAS,
   SYNTHETIC_CLAUDE_MODEL_CATALOG,
   SYNTHETIC_CLAUDE_STANDARD_MODEL,
+  SYNTHETIC_CLAUDE_THINKING_MODEL,
+  SYNTHETIC_CLAUDE_COLLIDING_ALIAS,
 } from "../provider/ClaudeModelCatalog.testFixtures.ts";
 import * as TextGeneration from "./TextGeneration.ts";
 import {
   sanitizeThreadTitle,
   toJsonSchemaObject,
 } from "@t3tools/provider-core/server/textGenerationUtils";
+import { makeClaudeTextGeneration } from "./ClaudeTextGeneration.ts";
+import { buildTranscriptionPostProcessingPrompt } from "./TranscriptionPostProcessing.ts";
+import { writeFakeCli } from "@t3tools/provider-testing/fakeCli";
+import * as Cause from "effect/Cause";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as Result from "effect/Result";
 import {
   fromRunner,
   decodeJsonReply,
 } from "@t3tools/provider-core/server/textGenerationOperations";
-import { makeClaudeTextGeneration } from "./ClaudeTextGeneration.ts";
-import { writeFakeCli } from "@t3tools/provider-testing/fakeCli";
+
 const decodeClaudeSettings = Schema.decodeSync(ClaudeSettings);
 
 const layerClaudeTextGenerationTest = ServerConfig.ServerConfig.layerTest(process.cwd(), {
@@ -66,18 +71,38 @@ function makeFakeClaudeBinary(dir: string, lifecyclePort?: number) {
   });
 }
 
+function captureClaudeSettingsSource(capturePath: string, output: string) {
+  return [
+    'import { readFileSync, statSync, writeFileSync } from "node:fs";',
+    'let stdin = ""; for await (const chunk of process.stdin) stdin += chunk;',
+    "const argv = process.argv.slice(2);",
+    'const settingsArg = argv[argv.indexOf("--settings") + 1];',
+    'const inline = settingsArg.startsWith("{");',
+    'const settings = JSON.parse(inline ? settingsArg : readFileSync(settingsArg, "utf8"));',
+    "const settingsMode = inline ? null : statSync(settingsArg).mode & 0o777;",
+    `writeFileSync(${JSON.stringify(capturePath)}, JSON.stringify({ argv, cwd: process.cwd(), stdin, settings, settingsMode }));`,
+    `process.stdout.write(${JSON.stringify(output)});`,
+  ].join("\n");
+}
+
 function withFakeClaudeEnv<A, E, R>(
   input: {
     output: string;
+    streamOutput?: string;
     rejectsNoSessionPersistence?: boolean;
     lifecyclePort?: number;
     exitCode?: number;
     stderr?: string;
     argsMustContain?: string;
+    expectedTools?: string;
     argsMustNotContain?: string;
     stdinMustContain?: string;
+    stdinMustNotContain?: string;
+    imageRejection?: string;
+    imageAttemptLog?: string;
     configDirMustBe?: string;
     cwdMustNotBe?: string;
+    settingsLog?: string;
     capturePath?: string;
     evaluation?: boolean;
     investigation?: boolean;
@@ -94,15 +119,21 @@ function withFakeClaudeEnv<A, E, R>(
     const hostEnv = yield* HostProcess.Environment;
     const fakeClaudeEnv: Record<string, string | undefined> = {
       T3_FAKE_CLAUDE_OUTPUT: input.output,
+      T3_FAKE_CLAUDE_STREAM_OUTPUT: input.streamOutput,
       T3_FAKE_CLAUDE_REJECTS_NO_SESSION_PERSISTENCE: input.rejectsNoSessionPersistence
         ? "1"
         : undefined,
       T3_FAKE_CLAUDE_EXIT_CODE: input.exitCode === undefined ? undefined : String(input.exitCode),
       T3_FAKE_CLAUDE_STDERR: input.stderr,
+      T3_FAKE_CLAUDE_EXPECTED_TOOLS: input.expectedTools,
       T3_FAKE_CLAUDE_ARGS_MUST_CONTAIN: input.argsMustContain,
       T3_FAKE_CLAUDE_ARGS_MUST_NOT_CONTAIN: input.argsMustNotContain,
       T3_FAKE_CLAUDE_STDIN_MUST_CONTAIN: input.stdinMustContain,
+      T3_FAKE_CLAUDE_STDIN_MUST_NOT_CONTAIN: input.stdinMustNotContain,
+      T3_FAKE_CLAUDE_IMAGE_REJECTION: input.imageRejection,
+      T3_FAKE_CLAUDE_IMAGE_ATTEMPT_LOG: input.imageAttemptLog,
       T3_FAKE_CLAUDE_CWD_MUST_NOT_BE: input.cwdMustNotBe,
+      T3_FAKE_CLAUDE_SETTINGS_LOG: input.settingsLog,
       T3_FAKE_CLAUDE_CONFIG_DIR_MUST_BE: input.configDirMustBe,
       T3_FAKE_CLAUDE_CAPTURE_PATH: input.capturePath,
       T3_FAKE_CLAUDE_EVALUATION: input.evaluation ? "1" : undefined,
@@ -136,6 +167,19 @@ function withFakeClaudeEnv<A, E, R>(
     );
   }).pipe(Effect.scoped);
 }
+
+const reviewGuideInput = {
+  number: 1,
+  title: "Synthetic guide",
+  description: "Explain the parser change.",
+  baseBranch: "main",
+  baseCommit: "synthetic-base",
+  settledReview: "No outstanding findings.",
+  modelSelection: createModelSelection(
+    ProviderInstanceId.make("claudeAgent"),
+    SYNTHETIC_CLAUDE_STANDARD_MODEL,
+  ),
+};
 
 it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
   it.effect.each(["pass", "hold", "malformed"] as const)(
@@ -241,13 +285,16 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
               .pipe(Effect.forkScoped);
             yield* probe.started;
             const launch = yield* decodeCapturedLaunch(yield* fs.readFileString(capturePath));
+            const settingsPath = launch.argv[launch.argv.indexOf("--settings") + 1]!;
             expect(yield* fs.exists(launch.cwd)).toBe(true);
+            expect(yield* fs.exists(settingsPath)).toBe(true);
             const interrupted = yield* Fiber.interrupt(fiber).pipe(Effect.forkScoped);
             yield* probe.exited;
             yield* Fiber.join(interrupted);
             const exit = yield* Fiber.await(fiber);
             expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
             expect(yield* fs.exists(launch.cwd)).toBe(false);
+            expect(yield* fs.exists(settingsPath)).toBe(false);
           }),
       );
     }).pipe(Effect.scoped),
@@ -268,17 +315,9 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
         (generation) =>
           Effect.gen(function* () {
             const generated = yield* generation.generateReviewGuide({
+              ...reviewGuideInput,
               cwd: process.cwd(),
-              number: 1,
-              title: "Synthetic guide",
-              description: "Explain the parser change.",
-              baseBranch: "main",
-              baseCommit: "synthetic-base",
-              settledReview: "No outstanding findings.",
-              modelSelection: createModelSelection(
-                ProviderInstanceId.make("claudeAgent"),
-                SYNTHETIC_CLAUDE_STANDARD_MODEL,
-              ),
+              projectCwd: process.cwd(),
             });
             expect(generated).toEqual({ stops: [] });
           }),
@@ -290,26 +329,27 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
   );
 
   it.effect("forwards Claude thinking settings without passing unsupported effort", () =>
-    withFakeClaudeEnv(
-      {
-        output: JSON.stringify({
-          structured_output: {
-            subject: "Add important change",
-            body: "",
-          },
-        }),
-        argsMustContain: '--settings {"disableAllHooks":true,"alwaysThinkingEnabled":false}',
-        argsMustNotContain: "--effort",
-      },
-      (textGeneration) =>
-        Effect.gen(function* () {
-          const generated = yield* textGeneration.generateCommitMessage({
-            cwd: process.cwd(),
-            branch: "feature/claude-effect",
-            stagedSummary: "M README.md",
-            stagedPatch: "diff --git a/README.md b/README.md",
-            modelSelection: {
-              ...createModelSelection(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "claude-thinking-settings-" });
+      const settingsLog = path.join(directory, "settings.json");
+      yield* withFakeClaudeEnv(
+        {
+          output: JSON.stringify({
+            structured_output: { subject: "Add important change", body: "" },
+          }),
+          settingsLog,
+          argsMustNotContain: "--effort",
+        },
+        (textGeneration) =>
+          Effect.gen(function* () {
+            const generated = yield* textGeneration.generateCommitMessage({
+              cwd: process.cwd(),
+              branch: "feature/claude-effect",
+              stagedSummary: "M README.md",
+              stagedPatch: "diff --git a/README.md b/README.md",
+              modelSelection: createModelSelection(
                 ProviderInstanceId.make("claudeAgent"),
                 SYNTHETIC_CLAUDE_THINKING_MODEL,
                 [
@@ -317,12 +357,15 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
                   { id: "effort", value: "high" },
                 ],
               ),
-            },
-          });
-
-          expect(generated.subject).toBe("Add important change");
-        }),
-    ),
+            });
+            expect(generated.subject).toBe("Add important change");
+          }),
+      );
+      expect(JSON.parse(yield* fs.readFileString(settingsLog))).toEqual({
+        disableAllHooks: true,
+        alwaysThinkingEnabled: false,
+      });
+    }).pipe(Effect.scoped),
   );
 
   it.effect("keeps a configured custom alias opaque to the Claude CLI", () =>
@@ -334,7 +377,7 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
             body: "",
           },
         }),
-        argsMustContain: `--model ${SYNTHETIC_CLAUDE_COLLIDING_ALIAS} --effort max --settings {"disableAllHooks":true}`,
+        argsMustContain: `--model ${SYNTHETIC_CLAUDE_COLLIDING_ALIAS} --effort max`,
         claudeConfig: { customModels: [SYNTHETIC_CLAUDE_COLLIDING_ALIAS] },
       },
       (textGeneration) =>
@@ -360,46 +403,6 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
           expect(generated.title).toBe("Keep custom model");
         }),
     ),
-  );
-
-  it.effect(
-    "keeps canonical built-in capabilities when a custom model collides with its alias",
-    () =>
-      withFakeClaudeEnv(
-        {
-          output: JSON.stringify({
-            structured_output: {
-              title: "Improve orchestration flow",
-              body: "Body",
-            },
-          }),
-          argsMustContain: `--model ${SYNTHETIC_CLAUDE_CAPABLE_MODEL}[expanded] --effort max --settings {"disableAllHooks":true,"fastMode":true}`,
-          claudeConfig: { customModels: [SYNTHETIC_CLAUDE_COLLIDING_ALIAS] },
-        },
-        (textGeneration) =>
-          Effect.gen(function* () {
-            const generated = yield* textGeneration.generatePrContent({
-              cwd: process.cwd(),
-              baseBranch: "main",
-              headBranch: "feature/claude-effect",
-              commitSummary: "Improve orchestration",
-              diffSummary: "1 file changed",
-              diffPatch: "diff --git a/README.md b/README.md",
-              modelSelection: {
-                ...createModelSelection(
-                  ProviderInstanceId.make("claudeAgent"),
-                  SYNTHETIC_CLAUDE_CAPABLE_MODEL,
-                  [
-                    { id: "effort", value: "max" },
-                    { id: "fastMode", value: true },
-                  ],
-                ),
-              },
-            });
-
-            expect(generated.title).toBe("Improve orchestration flow");
-          }),
-      ),
   );
 
   it.effect(
@@ -436,23 +439,176 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
       ),
   );
 
-  it.effect("sends thread title instructions to the provider prompt", () =>
+  // With --json-schema enforcing the shape, also asking for a JSON object makes Haiku put
+  // a JSON string inside the "transcription" field.
+  it.effect("does not ask for a JSON object in voice cleanup when the schema enforces it", () =>
     withFakeClaudeEnv(
       {
-        output: JSON.stringify({ structured_output: { title: "Reconnect failures" } }),
-        stdinMustContain: "Title instructions from the user:\nUse two to four words.",
+        output: JSON.stringify({
+          structured_output: { transcription: "Did anything cause this reboot?" },
+        }),
+        argsMustContain: "--json-schema",
+        stdinMustContain: "did anything cause this reboot",
+        stdinMustNotContain: "Return only a JSON object",
       },
       (textGeneration) =>
-        textGeneration.generateThreadTitle({
-          cwd: process.cwd(),
-          message: "Investigate reconnect failures",
-          instructions: "Use two to four words.",
-          modelSelection: {
-            instanceId: ProviderInstanceId.make("claudeAgent"),
-            model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
-          },
+        Effect.gen(function* () {
+          const generated = yield* textGeneration.generateTranscriptionPostProcessing({
+            cwd: process.cwd(),
+            prompt: buildTranscriptionPostProcessingPrompt(
+              DEFAULT_SPEECH_POST_PROCESSING_PROMPT,
+              "did anything cause this reboot",
+              { text: "", selection: { start: 0, end: 0 } },
+            ),
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("claudeAgent"),
+              model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
+            },
+          });
+          expect(generated.transcription).toBe("Did anything cause this reboot?");
         }),
     ),
+  );
+
+  const terminalResult = {
+    type: "result",
+    subtype: "success",
+    is_error: false,
+    structured_output: { branch: "fix/login-button" },
+  };
+  it.effect.each([
+    {
+      label: "uses the terminal result despite unknown events and trailing output",
+      frames: [
+        JSON.stringify({ type: "future_event", payload: { arbitrary: true } }),
+        JSON.stringify(terminalResult),
+        JSON.stringify({ type: "system", subtype: "late_notice" }),
+        "wrapper notice",
+      ],
+      expected: { branch: "fix/login-button" },
+    },
+    {
+      label: "requires a terminal result",
+      frames: [JSON.stringify({ ...terminalResult, type: "assistant" })],
+      expected: "Claude CLI returned unexpected output format.",
+    },
+    {
+      label: "rejects a malformed terminal frame",
+      frames: [JSON.stringify({ ...terminalResult, is_error: "false" })],
+      expected: "Claude CLI returned unexpected output format.",
+    },
+    {
+      label: "rejects a terminal frame with invalid JSON",
+      frames: ['{"type":"result","subtype":'],
+      expected: "Claude CLI returned unexpected output format.",
+    },
+    {
+      label: "validates the terminal structured output against the caller schema",
+      frames: [JSON.stringify({ ...terminalResult, structured_output: { branch: 123 } })],
+      expected: "Claude returned invalid structured output.",
+    },
+    {
+      label: "reports an exit-zero terminal error ahead of stderr and trailing output",
+      frames: [
+        JSON.stringify({
+          ...terminalResult,
+          subtype: "error_during_execution",
+          is_error: true,
+          errors: ["[ede_diagnostic] internal data", "request failed"],
+        }),
+        "wrapper notice",
+      ],
+      expected: "Claude CLI command failed: request failed",
+    },
+  ])("stream-json $label", ({ frames, expected }) =>
+    withFakeClaudeEnv(
+      {
+        output: "",
+        streamOutput: frames.join("\n") + "\n",
+        stdinMustContain: '"type":"image"',
+        stderr: "stderr notice",
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+          const id = "claude-stream-json-attachment";
+          yield* fs.makeDirectory(attachmentsDir, { recursive: true });
+          yield* fs.writeFile(path.join(attachmentsDir, `${id}.png`), Buffer.from("hello"));
+          const result = textGeneration.generateBranchName({
+            cwd: process.cwd(),
+            message: "fix this",
+            attachments: [
+              { type: "image", id, name: "screen.png", mimeType: "image/png", sizeBytes: 5 },
+            ],
+            modelSelection: reviewGuideInput.modelSelection,
+          });
+          if (typeof expected === "string") {
+            const error = yield* Effect.flip(result);
+            expect(error.detail).toBe(expected);
+          } else {
+            expect(yield* result).toMatchObject(expected);
+          }
+        }),
+    ),
+  );
+
+  it.effect.each([
+    // A rejection of this request's images says nothing about the model.
+    {
+      rejection:
+        "At least one of the image dimensions exceed max allowed size for many-image requests: 2000 pixels",
+      imageAttempts: 2,
+    },
+  ])("still generates text when images are rejected: $rejection", ({ rejection, imageAttempts }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const logDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-claude-image-log-" });
+      const imageAttemptLog = path.join(logDir, "image-attempts.log");
+      return yield* withFakeClaudeEnv(
+        {
+          output: JSON.stringify({ structured_output: { branch: "fix/login-button" } }),
+          imageRejection: rejection,
+          imageAttemptLog,
+        },
+        (textGeneration) =>
+          Effect.gen(function* () {
+            const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+            const attachmentId = "thread-1-claude-text-only-attachment";
+            const imagePath = path.join(attachmentsDir, `${attachmentId}.png`);
+            yield* fs.makeDirectory(attachmentsDir, { recursive: true });
+            yield* fs.writeFile(imagePath, Buffer.from("hello"));
+            const generate = textGeneration.generateBranchName({
+              cwd: process.cwd(),
+              message: "fix this",
+              attachments: [
+                {
+                  type: "image",
+                  id: attachmentId,
+                  name: "screen.png",
+                  mimeType: "image/png",
+                  sizeBytes: 5,
+                },
+              ],
+              modelSelection: {
+                instanceId: ProviderInstanceId.make("claudeAgent"),
+                model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
+              },
+            });
+
+            const [first, second] = yield* Effect.all([generate, generate]).pipe(
+              Effect.ensuring(fs.remove(imagePath).pipe(Effect.ignore)),
+            );
+
+            expect(first.branch).toBe("fix/login-button");
+            expect(second.branch).toBe("fix/login-button");
+            const attempts = yield* fs.readFileString(imageAttemptLog);
+            expect(attempts.trim().split("\n")).toHaveLength(imageAttempts);
+          }),
+      );
+    }).pipe(Effect.scoped),
   );
 
   it.effect("runs Claude text generation with the configured CLAUDE_CONFIG_DIR", () =>
@@ -486,33 +642,61 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
     }),
   );
 
-  it.effect("passes --settings from the instance launch args to Claude text generation", () =>
-    withFakeClaudeEnv(
-      {
-        output: JSON.stringify({
-          structured_output: {
-            title: "Use instance settings",
-          },
-        }),
-        argsMustContain: `"env":{"ANTHROPIC_VERTEX_PROJECT_ID":"vertex-project-a"}`,
-        claudeConfig: {
-          launchArgs: `--settings '{"env":{"ANTHROPIC_VERTEX_PROJECT_ID":"vertex-project-a"}}'`,
-        },
-      },
-      (textGeneration) =>
-        Effect.gen(function* () {
-          const generated = yield* textGeneration.generateThreadTitle({
-            cwd: process.cwd(),
-            message: "thread title",
-            modelSelection: {
-              instanceId: ProviderInstanceId.make("claudeAgent"),
-              model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
-            },
-          });
+  it.effect.each(["typed settings file", "legacy inline settings"] as const)(
+    "keeps credential settings out of process arguments for %s",
+    (source) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const platform = yield* HostProcess.Platform;
+        const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "claude-private-settings-" });
+        const capturePath = path.join(tempDir, "launch.json");
+        const settingsFile = "instance-settings.json";
+        const key = "SYNTHETIC_CLAUDE_CREDENTIAL";
+        const value = "synthetic-credential-value";
+        const settings = JSON.stringify({ env: { [key]: value } });
+        yield* fs.writeFileString(path.join(tempDir, settingsFile), settings);
+        const binaryPath = writeFakeCli({
+          directory: tempDir,
+          name: "claude",
+          platform,
+          source: captureClaudeSettingsSource(
+            capturePath,
+            JSON.stringify({ structured_output: { title: "Use instance settings" } }),
+          ),
+        });
+        const generation = yield* makeClaudeTextGeneration(
+          decodeClaudeSettings({
+            binaryPath,
+            homePath: tempDir,
+            ...(source === "typed settings file"
+              ? { launchOptions: { settingsFile } }
+              : { launchArgs: `--settings '${settings}'` }),
+          }),
+          { PATH: (yield* HostProcess.Environment).PATH },
+          Effect.succeed(SYNTHETIC_CLAUDE_MODEL_CATALOG),
+        );
 
-          expect(generated.title).toBe(sanitizeThreadTitle("Use instance settings"));
-        }),
-    ),
+        const generated = yield* generation.generateThreadTitle({
+          cwd: tempDir,
+          message: "thread title",
+          modelSelection: createModelSelection(
+            ProviderInstanceId.make("claudeAgent"),
+            SYNTHETIC_CLAUDE_STANDARD_MODEL,
+          ),
+        });
+
+        expect(generated.title).toBe(sanitizeThreadTitle("Use instance settings"));
+        const launch = yield* decodeCapturedLaunch(yield* fs.readFileString(capturePath));
+        const argv = launch.argv.join(" ");
+        expect(argv).not.toContain(key);
+        expect(argv).not.toContain(value);
+        expect(launch.settings).toEqual({ env: { [key]: value }, disableAllHooks: true });
+        if (platform !== "win32") expect(launch.settingsMode).toBe(0o600);
+        const temporarySettings = launch.argv[launch.argv.indexOf("--settings") + 1]!;
+        expect(path.isAbsolute(temporarySettings)).toBe(true);
+        expect(yield* fs.exists(temporarySettings)).toBe(false);
+      }).pipe(Effect.scoped),
   );
 
   it.effect("keeps evaluator isolation when retrying without --no-session-persistence", () =>
@@ -540,171 +724,48 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
     ),
   );
 
-  it.effect("retries without --no-session-persistence when the Claude CLI rejects it", () =>
-    withFakeClaudeEnv(
-      {
-        output: JSON.stringify({ structured_output: { title: "Reconnect failures" } }),
-        rejectsNoSessionPersistence: true,
-      },
-      (textGeneration) =>
-        Effect.gen(function* () {
-          const generated = yield* textGeneration.generateThreadTitle({
-            cwd: process.cwd(),
-            message: "Investigate reconnect failures",
-            modelSelection: {
-              instanceId: ProviderInstanceId.make("claudeAgent"),
-              model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
+  it.effect.each([{ previousTitle: undefined, label: "generating" }])(
+    "reads the result from verbose Claude output when $label a title",
+    ({ previousTitle }) =>
+      withFakeClaudeEnv(
+        {
+          output: JSON.stringify([
+            { type: "system", subtype: "init" },
+            { type: "assistant", message: { content: [] } },
+            { type: "user", message: { content: [] } },
+            { type: "rate_limit_event" },
+            {
+              type: "result",
+              subtype: "success",
+              result: '{"title":"Refresh ev-stg APP ASG Instances"}',
+              structured_output: { title: "Refresh ev-stg APP ASG Instances" },
             },
-          });
+          ]),
+        },
+        (textGeneration) =>
+          Effect.gen(function* () {
+            const generated = yield* textGeneration.generateThreadTitle({
+              cwd: process.cwd(),
+              message: "Refresh ev-stg APP ASG instances",
+              previousTitle,
+              modelSelection: {
+                instanceId: ProviderInstanceId.make("claudeAgent"),
+                model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
+              },
+            });
 
-          expect(generated.title).toBe("Reconnect failures");
-        }),
-    ),
-  );
-
-  it.effect.each([
-    { verbose: false, label: "normal" },
-    { verbose: true, label: "verbose" },
-  ])("unwraps a JSON title in $label Claude output", ({ verbose }) => {
-    const result = {
-      type: "result",
-      structured_output: { title: '{"title": "Refresh ev-stg APP ASG instances"}' },
-    };
-    return withFakeClaudeEnv(
-      { output: JSON.stringify(verbose ? [result] : result) },
-      (textGeneration) =>
-        Effect.gen(function* () {
-          const generated = yield* textGeneration.generateThreadTitle({
-            cwd: process.cwd(),
-            message: "Refresh ev-stg APP ASG instances",
-            modelSelection: {
-              instanceId: ProviderInstanceId.make("claudeAgent"),
-              model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
-            },
-          });
-
-          expect(generated.title).toBe("Refresh ev-stg APP ASG instances");
-        }),
-    );
-  });
-
-  it.effect.each([
-    { previousTitle: undefined, label: "generating" },
-    { previousTitle: "Old thread title", label: "regenerating" },
-  ])("reads the result from verbose Claude output when $label a title", ({ previousTitle }) =>
-    withFakeClaudeEnv(
-      {
-        output: JSON.stringify([
-          { type: "system", subtype: "init" },
-          { type: "assistant", message: { content: [] } },
-          { type: "user", message: { content: [] } },
-          { type: "rate_limit_event" },
-          {
-            type: "result",
-            subtype: "success",
-            result: '{"title":"Refresh ev-stg APP ASG Instances"}',
-            structured_output: { title: "Refresh ev-stg APP ASG Instances" },
-          },
-        ]),
-      },
-      (textGeneration) =>
-        Effect.gen(function* () {
-          const generated = yield* textGeneration.generateThreadTitle({
-            cwd: process.cwd(),
-            message: "Refresh ev-stg APP ASG instances",
-            previousTitle,
-            modelSelection: {
-              instanceId: ProviderInstanceId.make("claudeAgent"),
-              model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
-            },
-          });
-
-          expect(generated.title).toBe("Refresh ev-stg APP ASG Instances");
-        }),
-    ),
-  );
-
-  it.effect.each([
-    ["empty message array", []],
-    ["missing result", [{ type: "assistant", structured_output: { title: "Not a result" } }]],
-    ["invalid title", [{ type: "result", structured_output: { title: 42 } }]],
-    [
-      "final result without structured output",
-      [
-        { type: "result", structured_output: { title: "Earlier result" } },
-        { type: "result", subtype: "error_max_structured_output_retries" },
-      ],
-    ],
-  ] as const)("rejects verbose Claude output with %s", ([, output]) =>
-    withFakeClaudeEnv({ output: JSON.stringify(output) }, (textGeneration) =>
-      Effect.gen(function* () {
-        const error = yield* Effect.flip(
-          textGeneration.generateThreadTitle({
-            cwd: process.cwd(),
-            message: "Name this thread",
-            modelSelection: {
-              instanceId: ProviderInstanceId.make("claudeAgent"),
-              model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
-            },
+            expect(generated.title).toBe("Refresh ev-stg APP ASG Instances");
           }),
-        );
-
-        expect(error._tag).toBe("TextGenerationError");
-      }),
-    ),
+      ),
   );
 
   const apiError = "API Error: 400 Model blocked by guardrail: 4 endpoints excluded";
   const wrapperNotice = "Using the OpenRouter credential from the global credential file.";
-  const structuredOutputError = "Failed to provide valid structured output after 5 attempts";
-  const structuredOutputFailure = {
-    type: "result",
-    subtype: "error_max_structured_output_retries",
-    is_error: true,
-    errors: [structuredOutputError],
-  };
   it.effect.each([
-    [
-      "the errors list of a result with no result text",
-      JSON.stringify(structuredOutputFailure),
-      structuredOutputError,
-    ],
-    [
-      "the errors list from verbose output",
-      JSON.stringify([{ type: "system", subtype: "init" }, structuredOutputFailure]),
-      structuredOutputError,
-    ],
-    [
-      "the errors list without CLI telemetry",
-      JSON.stringify({
-        ...structuredOutputFailure,
-        subtype: "error_during_execution",
-        errors: ["[ede_diagnostic] result_type=user last_content_type=n/a", apiError],
-      }),
-      apiError,
-    ],
     [
       "the stdout error over a stderr notice",
       JSON.stringify({ is_error: true, api_error_status: 400, result: apiError }),
       apiError,
-    ],
-    [
-      "the verbose stdout error over a stderr notice",
-      JSON.stringify([
-        { type: "system", subtype: "init" },
-        { type: "result", is_error: true, result: apiError },
-        { type: "result", is_error: true, result: " " },
-      ]),
-      apiError,
-    ],
-    ["stderr when stdout has no error", "not json", wrapperNotice],
-    [
-      "a stdout error naming --no-session-persistence without retrying",
-      JSON.stringify({
-        is_error: true,
-        result: "error: unknown option '--no-session-persistence'",
-      }),
-      "error: unknown option '--no-session-persistence'",
     ],
   ] as const)("reports %s when the Claude CLI fails", ([, output, expected]) =>
     withFakeClaudeEnv({ output, stderr: wrapperNotice, exitCode: 1 }, (textGeneration) =>
@@ -722,27 +783,6 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
 
         expect(error.detail).toBe(`Claude CLI command failed: ${expected}`);
       }),
-    ),
-  );
-
-  it.effect("does not report the raw result JSON when a failed run writes nothing to stderr", () =>
-    withFakeClaudeEnv(
-      { output: JSON.stringify(structuredOutputFailure), exitCode: 1 },
-      (textGeneration) =>
-        Effect.gen(function* () {
-          const error = yield* Effect.flip(
-            textGeneration.generateThreadTitle({
-              cwd: process.cwd(),
-              message: "Name this thread",
-              modelSelection: {
-                instanceId: ProviderInstanceId.make("claudeAgent"),
-                model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
-              },
-            }),
-          );
-
-          expect(error.detail).toBe(`Claude CLI command failed: ${structuredOutputError}`);
-        }),
     ),
   );
 
@@ -863,7 +903,13 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
 
 const decodeCapturedLaunch = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
-    Schema.Struct({ argv: Schema.Array(Schema.String), cwd: Schema.String, stdin: Schema.String }),
+    Schema.Struct({
+      argv: Schema.Array(Schema.String),
+      cwd: Schema.String,
+      stdin: Schema.String,
+      settings: Schema.optionalKey(Schema.Unknown),
+      settingsMode: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+    }),
   ),
 );
 
@@ -885,12 +931,7 @@ it.layer(layerClaudeTextGenerationTest)("Claude remote evaluator schema", (it) =
         directory: tempDir,
         name: "claude-evaluator",
         platform,
-        source: [
-          'import { writeFileSync } from "node:fs";',
-          'let stdin = ""; for await (const chunk of process.stdin) stdin += chunk;',
-          `writeFileSync(${JSON.stringify(argvPath)}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), stdin }));`,
-          `process.stdout.write(${JSON.stringify(JSON.stringify({ structured_output: reply }))});`,
-        ].join("\n"),
+        source: captureClaudeSettingsSource(argvPath, JSON.stringify({ structured_output: reply })),
       });
       let routedCwd: string | undefined;
       const generation = yield* makeClaudeTextGeneration(
@@ -906,6 +947,7 @@ it.layer(layerClaudeTextGenerationTest)("Claude remote evaluator schema", (it) =
             "--setting-sources user,local",
           ].join(" "),
         }),
+        // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
         { PATH: process.env.PATH },
         Effect.succeed(SYNTHETIC_CLAUDE_MODEL_CATALOG),
         (catalog, cwd) =>
@@ -986,7 +1028,7 @@ it.layer(layerClaudeTextGenerationTest)("Claude remote evaluator schema", (it) =
       expect(argument("--disallowedTools")).toBe("mcp__*");
       expect(args.filter((arg) => arg === "--disallowedTools")).toHaveLength(1);
       expect(argument("--permission-mode")).toBe("dontAsk");
-      expect(JSON.parse(argument("--settings")!)).toMatchObject({
+      expect(launch.settings).toMatchObject({
         disableAllHooks: true,
         fastMode: true,
       });

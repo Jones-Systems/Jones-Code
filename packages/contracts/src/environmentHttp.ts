@@ -7,6 +7,19 @@ import {
   ProviderQueueRefreshResult,
   OrchestrationCommandObservation,
 } from "./providerQueue.ts";
+import {
+  SpeechSynthesisProvider,
+  SpeechSynthesisRequest,
+  SpeechSynthesisCatalog,
+  SpeechSynthesisError,
+  SpeechSynthesisModelRequest,
+  SpeechSynthesisPrepareRequest,
+  SpeechSynthesisStream,
+  SpeechMath,
+  SpeechMathRequest,
+  SpeechSynthesisTimings,
+  SpeechSynthesisTimingsRequest,
+} from "./readAloud.ts";
 import * as Context from "effect/Context";
 import type * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
@@ -34,6 +47,7 @@ import {
   AuthMcpRegisteredClient,
   AuthMcpRegistrationError,
   AuthMcpTokenError,
+  AuthMcpRevokeRequest,
   AuthMcpTokenRequest,
   AuthMcpTokenResult,
   AuthPairingCredentialResult,
@@ -58,6 +72,7 @@ import {
 import {
   DpopFailureReason,
   AuthSessionId,
+  ForwardCompatibleOptional,
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
@@ -68,9 +83,16 @@ import {
   CloudSpeechModelId,
   CloudSpeechModels,
   CloudSpeechProvider,
+  OpenRouterSignIn,
+  OpenRouterSignInCode,
+  OpenRouterSignInError,
+  OpenRouterSignInRequest,
+  OpenRouterSignInStatus,
+  OpenRouterSignInStatusRequest,
   EnvironmentSpeechAccelerationRequest,
   EnvironmentSpeechModelLinkRequest,
   EnvironmentSpeechModelRequest,
+  EnvironmentSpeechModelDownload,
   EnvironmentSpeechModels,
   EnvironmentSpeechModelUnloadTimeoutRequest,
   EnvironmentSpeechPostProcessingRequest,
@@ -78,6 +100,7 @@ import {
   EnvironmentSpeechStatus,
   EnvironmentSpeechTranscriptionResult,
 } from "./speech.ts";
+import { PeerLinkClientPairingCredential, PeerLinkClientPairingRequest } from "./peerLink.ts";
 import { SecretReference } from "./secretReference.ts";
 import {
   OrchestrationV2ShellHttpSnapshot,
@@ -105,11 +128,6 @@ import {
 } from "./relay.ts";
 
 import { makeJonesHttpGroups } from "./jones/environmentHttpGroups.ts";
-export {
-  EnvironmentConversationLibraryErrorSchema,
-  EnvironmentConversationLibraryErrorCode,
-  type EnvironmentConversationLibraryError,
-} from "./jones/environmentHttpGroups.ts";
 
 const OptionalBearerHeaders = Schema.Struct({
   authorization: Schema.optionalKey(Schema.String),
@@ -130,6 +148,7 @@ export const EnvironmentRequestInvalidReason = Schema.Literals([
   "invalid_scope",
   "scope_not_granted",
   "invalid_command",
+  "project_not_empty",
   "invalid_history_cursor",
   "thread_transcript_too_large",
   "dispatch_guard_bootstrap_unsupported",
@@ -137,6 +156,7 @@ export const EnvironmentRequestInvalidReason = Schema.Literals([
   "invalid_audio",
   "speech_unavailable",
   "speech_busy",
+  "session_key_required",
 ]);
 export type EnvironmentRequestInvalidReason = typeof EnvironmentRequestInvalidReason.Type;
 
@@ -145,6 +165,18 @@ export const EnvironmentAuthInvalidReason = Schema.Literals([
   "invalid_credential",
 ]);
 export type EnvironmentAuthInvalidReason = typeof EnvironmentAuthInvalidReason.Type;
+
+/**
+ * Why `invalid_credential` failed when the server verified enough to name the cause
+ * without acting as an oracle for unverified inputs. Carried alongside
+ * `reason: "invalid_credential"` so older clients still decode 401 responses.
+ */
+export const EnvironmentAuthCredentialFailureReason = Schema.Literals([
+  "session_expired",
+  "session_revoked",
+]);
+export type EnvironmentAuthCredentialFailureReason =
+  typeof EnvironmentAuthCredentialFailureReason.Type;
 
 export const EnvironmentOperationForbiddenReason = Schema.Literals([
   "current_session_revoke_not_allowed",
@@ -199,6 +231,7 @@ export class EnvironmentAuthInvalidError extends Schema.TaggedError<EnvironmentA
   {
     code: Schema.Literal("auth_invalid"),
     reason: EnvironmentAuthInvalidReason,
+    credentialFailureReason: ForwardCompatibleOptional(EnvironmentAuthCredentialFailureReason),
     dpopFailureReason: Schema.optionalKey(DpopFailureReason),
     traceId: TrimmedNonEmptyString,
   },
@@ -209,7 +242,7 @@ export class EnvironmentAuthInvalidError extends Schema.TaggedError<EnvironmentA
   }
 
   override get message(): string {
-    return `The environment rejected this client's credentials (${this.reason}).`;
+    return `The environment rejected this client's credentials (${this.credentialFailureReason ?? this.reason}).`;
   }
 }
 
@@ -275,6 +308,8 @@ export class EnvironmentInternalError extends Schema.TaggedError<EnvironmentInte
   {
     code: Schema.Literal("internal_error"),
     reason: EnvironmentInternalErrorReason,
+    /** A reason safe to show the user, when the failure has one. */
+    detail: Schema.optionalKey(Schema.String),
     traceId: TrimmedNonEmptyString,
   },
   { httpApiStatus: 500 },
@@ -529,11 +564,8 @@ export function formatConnectReachable(
   ].join(" · ");
 }
 
-/**
- * Sections of docs/user/t3-connect-troubleshooting.md. Each is the GitHub anchor of a
- * heading there; the test fails when a heading is renamed without updating this list.
- */
-export const T3_CONNECT_TROUBLESHOOTING_SECTIONS = [
+/** Sections of docs/user/t3-connect-troubleshooting.md (GitHub heading anchors). */
+const T3_CONNECT_TROUBLESHOOTING_SECTIONS = [
   "the-hosts-tunnel-is-offline",
   "port-7844-is-blocked-on-the-host",
   "the-tunnel-works-but-t3-code-does-not-answer",
@@ -746,6 +778,12 @@ class EnvironmentMcpOAuthHttpApi extends HttpApiGroup.make("mcpOAuth")
       success: AuthMcpTokenResult,
       error: AuthMcpTokenError,
     }),
+  )
+  .add(
+    HttpApiEndpoint.post("revoke", "/oauth/mcp/revoke", {
+      payload: AuthMcpRevokeRequest,
+      success: HttpApiSchema.Empty(200),
+    }),
   ) {}
 
 const EnvironmentOrchestrationThreadSnapshotParams = Schema.Struct({
@@ -760,21 +798,43 @@ export const EnvironmentOrchestrationShellSnapshotQuery = Schema.Struct({
    * `resumable` instead of a snapshot when the socket can replay from it.
    */
   resumeFrom: Schema.optionalKey(Schema.String),
+  compactShell: Schema.optionalKey(Schema.String),
+  compactIds: Schema.optionalKey(Schema.String),
 });
 
 export const EnvironmentOrchestrationThreadBoundedSnapshotQuery = Schema.Struct({
+  threadMoveEvents: Schema.optionalKey(Schema.String),
+  /** "1" defers completed work items behind Worked-for anchors. */
   deferWork: Schema.optionalKey(Schema.String),
+  /** "1" (with deferWork="1") also defers folded completed turn replies, older settled subagent items, and checkpoints. */
+  deferTurns: Schema.optionalKey(Schema.String),
   compactTurnItems: Schema.optionalKey(Schema.String),
   dedupeBodies: Schema.optionalKey(Schema.String),
   compactIds: Schema.optionalKey(Schema.String),
+  compactItemBodies: Schema.optionalKey(Schema.String),
+  /** Omit off-window completed assistant messages from running turns. */
+  pruneOffWindowMessages: Schema.optionalKey(Schema.String),
 });
 
 export const EnvironmentOrchestrationThreadHistoryQuery = Schema.Struct({
   cursor: TrimmedNonEmptyString,
+  threadMoveEvents: Schema.optionalKey(Schema.String),
   throughEntryId: Schema.optional(TrimmedNonEmptyString),
+  /** "1" targets the first entry in the thread. */
+  throughStart: Schema.optionalKey(Schema.Literal("1")),
   view: Schema.optional(Schema.Literals(["conversation", "activity", "work"])),
+  /** "1" defers completed work items behind Worked-for anchors. */
   deferWork: Schema.optionalKey(Schema.String),
+  /** "1" (with deferWork="1") also defers folded completed turn replies, older settled subagent items, and checkpoints. */
+  deferTurns: Schema.optionalKey(Schema.String),
+  /**
+   * With a target: the client can hold a page that does not reach `cursor`, so a
+   * target far back comes as the page around it, marked `detached`.
+   */
+  detach: Schema.optionalKey(Schema.String),
+  dedupeBodies: Schema.optionalKey(Schema.String),
   compactIds: Schema.optionalKey(Schema.String),
+  compactItemBodies: Schema.optionalKey(Schema.String),
 });
 
 const EnvironmentOrchestrationThreadHistoryErrors = [
@@ -922,6 +982,7 @@ class EnvironmentPullRequestsHttpApi extends HttpApiGroup.make("pullRequests").a
 const {
   EnvironmentRemoteAdmissionHttpApi,
   EnvironmentRemoteAdmissionReviewHttpApi,
+  EnvironmentRequestManagementHttpApi,
   EnvironmentPersonalWorkstreamsHttpApi,
   EnvironmentPreviewCompanionHttpApi,
   EnvironmentImportedHistoryHttpApi,
@@ -932,7 +993,6 @@ const {
   EnvironmentWorkQueueMetadataHttpApi: WorkQueueMetadataHttpApi,
   EnvironmentSettlementOriginsHttpApi: SettlementOriginsHttpApi,
   EnvironmentSettlementRestoreHttpApi: SettlementRestoreHttpApi,
-  EnvironmentConversationLibraryHttpApi: ConversationLibraryHttpApi,
   EnvironmentWorkstreamAppearanceHttpApi,
 } = makeJonesHttpGroups({
   OptionalBearerHeaders,
@@ -1061,6 +1121,84 @@ export class EnvironmentVoiceBodyLimit extends HttpApiMiddleware.Service<Environ
 
 export class EnvironmentVoiceHttpApi extends HttpApiGroup.make("voice")
   .add(
+    HttpApiEndpoint.get("synthesisModels", "/api/voice/synthesis/:provider/models", {
+      headers: OptionalBearerHeaders,
+      params: Schema.Struct({ provider: SpeechSynthesisProvider }),
+      success: SpeechSynthesisCatalog,
+      error: [...EnvironmentScopedOperationErrors, SpeechSynthesisError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("startSynthesis", "/api/voice/synthesis/:provider/stream", {
+      headers: OptionalBearerHeaders,
+      params: Schema.Struct({ provider: SpeechSynthesisProvider }),
+      payload: SpeechSynthesisRequest,
+      success: SpeechSynthesisStream,
+      error: [
+        ...EnvironmentScopedOperationErrors,
+        EnvironmentRequestInvalidError,
+        SpeechSynthesisError,
+      ],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    // A token that expired or never existed reads as finished with no words.
+    HttpApiEndpoint.post("synthesisTimings", "/api/voice/synthesis/timings", {
+      headers: OptionalBearerHeaders,
+      payload: SpeechSynthesisTimingsRequest,
+      success: SpeechSynthesisTimings,
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    // For clients that cannot run Speech Rule Engine, such as React Native.
+    HttpApiEndpoint.post("speakMath", "/api/voice/synthesis/math", {
+      headers: OptionalBearerHeaders,
+      payload: SpeechMathRequest,
+      success: SpeechMath,
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("prepareSynthesisModel", "/api/voice/synthesis/local/prepare", {
+      headers: OptionalBearerHeaders,
+      payload: SpeechSynthesisPrepareRequest,
+      error: [...EnvironmentScopedOperationErrors, EnvironmentRequestInvalidError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("downloadSynthesisModel", "/api/voice/synthesis/local/models/download", {
+      headers: OptionalBearerHeaders,
+      payload: SpeechSynthesisModelRequest,
+      success: SpeechSynthesisCatalog,
+      error: [...EnvironmentScopedOperationErrors, EnvironmentRequestInvalidError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("cancelSynthesisModel", "/api/voice/synthesis/local/models/cancel", {
+      headers: OptionalBearerHeaders,
+      payload: SpeechSynthesisModelRequest,
+      success: SpeechSynthesisCatalog,
+      error: [...EnvironmentScopedOperationErrors, EnvironmentRequestInvalidError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("linkSynthesisModels", "/api/voice/synthesis/local/models/link", {
+      headers: OptionalBearerHeaders,
+      payload: EnvironmentSpeechModelLinkRequest,
+      success: SpeechSynthesisCatalog,
+      error: [...EnvironmentScopedOperationErrors, EnvironmentRequestInvalidError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("removeSynthesisModel", "/api/voice/synthesis/local/models/remove", {
+      headers: OptionalBearerHeaders,
+      payload: SpeechSynthesisModelRequest,
+      success: SpeechSynthesisCatalog,
+      error: [...EnvironmentScopedOperationErrors, EnvironmentRequestInvalidError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
     HttpApiEndpoint.get("cloudKeys", "/api/voice/cloud/keys", {
       headers: OptionalBearerHeaders,
       success: CloudSpeechKeys,
@@ -1080,6 +1218,32 @@ export class EnvironmentVoiceHttpApi extends HttpApiGroup.make("voice")
       error: EnvironmentScopedOperationErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
   )
+  .add(
+    HttpApiEndpoint.post("startOpenRouterSignIn", "/api/voice/cloud/openrouter/sign-in", {
+      headers: OptionalBearerHeaders,
+      payload: OpenRouterSignInRequest,
+      success: OpenRouterSignIn,
+      error: [...EnvironmentScopedOperationErrors, EnvironmentRequestInvalidError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("finishOpenRouterSignIn", "/api/voice/cloud/openrouter/sign-in/code", {
+      headers: OptionalBearerHeaders,
+      payload: OpenRouterSignInCode,
+      success: HttpApiSchema.NoContent,
+      error: [...EnvironmentScopedOperationErrors, OpenRouterSignInError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("openRouterSignInStatus", "/api/voice/cloud/openrouter/sign-in/status", {
+      headers: OptionalBearerHeaders,
+      payload: OpenRouterSignInStatusRequest,
+      success: OpenRouterSignInStatus,
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  // OpenRouter's redirect carries no credential; the one-time state of a started sign-in is the proof.
+  .add(HttpApiEndpoint.get("openRouterCallback", "/api/voice/cloud/openrouter/callback"))
   .add(
     // Public catalog; carries no credential and no audio.
     HttpApiEndpoint.get("cloudModels", "/api/voice/cloud/openrouter/models", {
@@ -1119,6 +1283,13 @@ export class EnvironmentVoiceHttpApi extends HttpApiGroup.make("voice")
     }).middleware(EnvironmentAuthenticatedAuth),
   )
   .add(
+    HttpApiEndpoint.post("unloadModel", "/api/voice/models/unload", {
+      headers: OptionalBearerHeaders,
+      success: Schema.Void,
+      error: [...EnvironmentScopedOperationErrors, EnvironmentRequestInvalidError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
     HttpApiEndpoint.get("models", "/api/voice/models", {
       headers: OptionalBearerHeaders,
       query: { benchmarks: Schema.optionalKey(Schema.Literal("1")) },
@@ -1130,7 +1301,7 @@ export class EnvironmentVoiceHttpApi extends HttpApiGroup.make("voice")
     HttpApiEndpoint.post("downloadModel", "/api/voice/models/download", {
       headers: OptionalBearerHeaders,
       payload: EnvironmentSpeechModelRequest,
-      success: EnvironmentSpeechModels,
+      success: EnvironmentSpeechModelDownload,
       error: [...EnvironmentScopedOperationErrors, EnvironmentRequestInvalidError],
     }).middleware(EnvironmentAuthenticatedAuth),
   )
@@ -1248,6 +1419,14 @@ class EnvironmentConnectHttpApi extends HttpApiGroup.make("connect")
     }).middleware(EnvironmentAuthenticatedAuth),
   )
   .add(
+    HttpApiEndpoint.post("liveActivityPreference", "/api/connect/live-activity-preference", {
+      headers: OptionalBearerHeaders,
+      payload: Schema.Struct({ liveActivitiesEnabled: Schema.Boolean }),
+      success: Schema.Struct({ ok: Schema.Boolean }),
+      error: EnvironmentHttpCloudErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
     HttpApiEndpoint.post("health", "/api/t3-connect/health", {
       payload: RelayCloudEnvironmentHealthRequest,
       success: RelayEnvironmentHealthResponse,
@@ -1298,11 +1477,27 @@ export class ProviderQueueHttpApi extends HttpApiGroup.make("providerQueue")
     }).middleware(EnvironmentAuthenticatedAuth),
   ) {}
 
-export class EnvironmentConversationLibraryHttpApi extends ConversationLibraryHttpApi {}
-
 export class EnvironmentWorkQueueMetadataHttpApi extends WorkQueueMetadataHttpApi {}
 export class EnvironmentSettlementOriginsHttpApi extends SettlementOriginsHttpApi {}
 class EnvironmentSettlementRestoreHttpApi extends SettlementRestoreHttpApi {}
+
+/**
+ * What a linking environment asks of this one over its link, outside `/mcp`. The handler accepts
+ * only a peer link's own session, so no agent's tool list ever carries it.
+ */
+class EnvironmentPeerLinkHttpApi extends HttpApiGroup.make("peerLink").add(
+  HttpApiEndpoint.post("clientPairing", "/api/peer-link/client-pairing", {
+    headers: OptionalBearerHeaders,
+    payload: PeerLinkClientPairingRequest,
+    success: PeerLinkClientPairingCredential,
+    error: [
+      EnvironmentHttpUnauthorizedError,
+      EnvironmentHttpForbiddenError,
+      EnvironmentHttpInternalServerError,
+    ],
+  }),
+) {}
+
 // Path tokens and optional body signatures authenticate webhooks; read raw bytes to verify signatures.
 const WebhookParams = Schema.Struct({
   hookId: TrimmedNonEmptyString,
@@ -1321,7 +1516,8 @@ class EnvironmentWebhooksHttpApi extends HttpApiGroup.make("webhooks")
   .add(HttpApiEndpoint.post("webhookPost", WEBHOOK_PATH, webhookEndpoint))
   .add(HttpApiEndpoint.put("webhookPut", WEBHOOK_PATH, webhookEndpoint))
   .add(HttpApiEndpoint.patch("webhookPatch", WEBHOOK_PATH, webhookEndpoint))
-  .add(HttpApiEndpoint.get("webhookGet", WEBHOOK_PATH, webhookEndpoint)) {}
+  .add(HttpApiEndpoint.get("webhookGet", WEBHOOK_PATH, webhookEndpoint))
+  .annotate(HttpApi.RedactedNames, { params: ["token"] }) {}
 
 export class EnvironmentHttpApi extends HttpApi.make("environment")
   .add(ProviderQueueHttpApi)
@@ -1340,12 +1536,13 @@ export class EnvironmentHttpApi extends HttpApi.make("environment")
   .add(EnvironmentProjectsHttpApi)
   .add(EnvironmentVoiceHttpApi)
   .add(EnvironmentConnectHttpApi)
-  .add(EnvironmentConversationLibraryHttpApi)
   .add(EnvironmentJonesUpdatesHttpApi)
   .add(EnvironmentFleetUpdatesHttpApi)
   .add(EnvironmentRemoteAdmissionHttpApi)
   .add(EnvironmentRemoteAdmissionReviewHttpApi)
+  .add(EnvironmentRequestManagementHttpApi)
   .add(EnvironmentPersonalWorkstreamsHttpApi)
   .add(EnvironmentImportedHistoryHttpApi)
   .add(EnvironmentPreviewCompanionHttpApi)
-  .add(EnvironmentWebhooksHttpApi) {}
+  .add(EnvironmentWebhooksHttpApi)
+  .add(EnvironmentPeerLinkHttpApi) {}

@@ -62,8 +62,9 @@ it("cycles all statuses with only the selected number highlighted and no underli
       `Showing ${["working", "needs input", "done"][selected] ?? "all threads"}.`,
     );
     numbers().forEach((number, index) => {
+      const segment = number.closest("[data-status-pill-segment]") as HTMLElement;
       expect(getComputedStyle(number).textDecorationLine.includes("underline")).toBe(false);
-      expect(getComputedStyle(number).backgroundColor !== "rgba(0, 0, 0, 0)").toBe(
+      expect(getComputedStyle(segment).backgroundColor !== "rgba(0, 0, 0, 0)").toBe(
         index === selected,
       );
     });

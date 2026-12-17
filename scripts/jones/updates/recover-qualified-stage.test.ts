@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - CLI fixtures drive the real transport with bounded synthetic subprocess responses.
+// oxlint-disable effecttsgo/node-builtin-import -- CLI fixtures drive the real transport with bounded synthetic subprocess responses.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

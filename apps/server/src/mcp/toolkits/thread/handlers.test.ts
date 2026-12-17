@@ -1,11 +1,15 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases written with service mocks before this rule;
+   migrate them to Story or real in-memory layers before adding cases. */
 import * as ThreadMetadataReads from "../../../jones/orchestration/threadMetadataReads.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
   EventId,
+  MessageId,
   NodeId,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
@@ -15,7 +19,9 @@ import {
   ThreadId,
   TurnItemId,
   type OrchestrationV2AppThread,
+  type OrchestrationV2ThreadProjection,
   type OrchestrationV2ServerCommand,
+  type ServerProvider,
   type ThreadConfigurationEvidence,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -23,6 +29,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
 import { emptyProjection } from "../../../orchestration-v2/ProjectionStore.ts";
@@ -30,6 +37,10 @@ import { v2PullRequestThread } from "../../../orchestration-v2/testkit/pullReque
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as ThreadHandlers from "./handlers.ts";
 import * as ThreadSelfConfiguration from "../../../jones/threadConfiguration/ThreadSelfConfiguration.ts";
+import {
+  LinkedQuestionAnswerCommand,
+  questionAnswerCommandId,
+} from "../../../jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { liveThreadShell } from "../../McpToolAccess.testkit.ts";
 import { ThreadToolkit } from "./tools.ts";
@@ -124,6 +135,7 @@ it.effect("blocks foreign text edits and answers while preserving self controls 
     const commands: OrchestrationV2ServerCommand[] = [];
     const dependencies = Layer.mergeAll(
       Layer.mock(ThreadMetadataReads.ThreadMetadataReads)({}),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
       NodeCrypto.layer,
       Layer.mock(ThreadSearch.ThreadSearch)({}),
       Layer.mock(ScheduledTasks.ScheduledTaskService)({}),
@@ -161,6 +173,14 @@ it.effect("blocks foreign text edits and answers while preserving self controls 
       expect(denied.isFailure).toBe(true);
       expect(denied.result).toMatchObject({ code: "capability_denied" });
     }
+    expect(commands).toEqual([]);
+    const ownerOnly = yield* invoke("t3_pending_request", {
+      action: "respond",
+      threadId: callerId,
+      requestId: RuntimeRequestId.make("retirement:" + "a".repeat(64)),
+      answers: { q: ["Approve"] },
+    });
+    expect(ownerOnly.result).toMatchObject({ code: "capability_denied" });
     expect(commands).toEqual([]);
     const configuration = yield* invoke("t3_thread_configure", { threadId: peerId });
     expect(configuration.isFailure).toBe(false);
@@ -210,6 +230,24 @@ it.effect("blocks foreign text edits and answers while preserving self controls 
       });
       expect(answer.encodedResult).toEqual(answer.result);
     }
+    const binding = {
+      admissionId: "admission:test",
+      bindingDigest: "a".repeat(64),
+      threadId: callerId,
+      requestId,
+    };
+    const answer = yield* invoke("t3_pending_request", {
+      action: "respond",
+      threadId: callerId,
+      requestId,
+      answers: { q: ["Allowed answer"] },
+    }).pipe(Effect.provideService(LinkedQuestionAnswerCommand, binding));
+    expect(answer.isFailure).toBe(false);
+    expect(commands.at(-1)).toMatchObject({
+      type: "runtime-request.respond",
+      threadId: callerId,
+      commandId: questionAnswerCommandId(binding),
+    });
   }),
 );
 
@@ -258,6 +296,7 @@ it.effect(
       const batches: unknown[] = [];
       const layer = Layer.mergeAll(
         Layer.mock(ThreadMetadataReads.ThreadMetadataReads)({}),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
         NodeCrypto.layer,
         Layer.mock(ThreadSearch.ThreadSearch)({}),
         Layer.mock(ScheduledTasks.ScheduledTaskService)({}),
@@ -321,6 +360,7 @@ it.effect(
 
 const makeControlToolkit = (
   configuration?: ThreadSelfConfiguration.ThreadSelfConfiguration["Service"],
+  providers: ReadonlyArray<ServerProvider> = [],
 ) =>
   Effect.gen(function* () {
     const threadId = ThreadId.make("thread:controls");
@@ -369,6 +409,7 @@ const makeControlToolkit = (
     const dependencies = Layer.mergeAll(
       NodeCrypto.layer,
       Layer.mock(ThreadMetadataReads.ThreadMetadataReads)({}),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed(providers) }),
       Layer.mock(ThreadSearch.ThreadSearch)({}),
       Layer.mock(ScheduledTasks.ScheduledTaskService)({}),
       configuration === undefined
@@ -454,6 +495,7 @@ it.effect(
             : Effect.succeed(evidence);
         },
         save: () => Effect.die("The configuration read must never save."),
+        applyLiveServiceTier: () => Effect.die("The configuration read must never apply a tier."),
       });
       const read = yield* env.invoke("t3_thread_configure", {});
       expect(read.isFailure).toBe(false);
@@ -519,6 +561,50 @@ it.effect(
     }),
 );
 
+it.effect("configuring another thread saves true and false text as booleans", () =>
+  Effect.gen(function* () {
+    const instanceId = ProviderInstanceId.make("codex");
+    const env = yield* makeControlToolkit(undefined, [
+      {
+        instanceId,
+        driver: ProviderDriverKind.make("codex"),
+        enabled: true,
+        installed: true,
+        version: "test",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-12-15T00:00:00.000Z",
+        models: [
+          {
+            slug: "gpt-5",
+            name: "GPT-5",
+            isCustom: false,
+            capabilities: {
+              optionDescriptors: [{ id: "fastMode", label: "Fast", type: "boolean" }],
+            },
+          },
+        ],
+        slashCommands: [],
+        skills: [],
+      },
+    ]);
+    const peerId = ThreadId.make("thread:controls-peer");
+    const result = yield* env.invoke("t3_thread_configure", {
+      threadId: peerId,
+      modelSelection: { instanceId, model: "gpt-5", options: [{ id: "fastMode", value: "true" }] },
+    });
+    expect(result.isFailure).toBe(false);
+    expect(env.commands).toEqual([
+      {
+        type: "thread.model-selection.set",
+        commandId: expect.any(String),
+        threadId: peerId,
+        modelSelection: { instanceId, model: "gpt-5", options: [{ id: "fastMode", value: true }] },
+      },
+    ]);
+  }),
+);
+
 it.effect(
   "configuration without the evidence service reads legacy fields without inventing execution evidence",
   () =>
@@ -582,3 +668,48 @@ it.effect("settlement forwards the authenticated self caller only for its own ag
     expect(env.commands).toEqual([]);
   }),
 );
+
+it("queueEntry cuts queued text at a whole grapheme", () => {
+  const runId = RunId.make("run-1");
+  const entry = (text: string) =>
+    ThreadHandlers.queueEntry(
+      {
+        runs: [{ id: runId, status: "queued", userMessageId: MessageId.make("message-1") }],
+        messages: [{ id: MessageId.make("message-1"), text }],
+      } as unknown as Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
+      runId,
+      1000,
+    );
+
+  expect(entry(`${"a".repeat(999)}🇺🇸`)).toMatchObject({ text: "a".repeat(999), truncated: true });
+  expect(entry(`${"a".repeat(999)}ကါ`)).toMatchObject({ text: "a".repeat(999), truncated: true });
+  expect(entry("a".repeat(1000))).toMatchObject({ text: "a".repeat(1000), truncated: false });
+});
+
+it("normalizeAnswerKeys unwraps a quoted key only when it uniquely matches a question id", () => {
+  expect(ThreadHandlers.normalizeAnswerKeys({ '"0"': "Allow" }, new Set(["0"]))).toEqual({
+    "0": "Allow",
+  });
+
+  const withQuotes = 'Should I update "fs_backend.py"?';
+  expect(
+    ThreadHandlers.normalizeAnswerKeys(
+      { [JSON.stringify(withQuotes)]: "Yes" },
+      new Set([withQuotes]),
+    ),
+  ).toEqual({ [withQuotes]: "Yes" });
+  expect(
+    ThreadHandlers.normalizeAnswerKeys({ [`"${withQuotes}"`]: "Yes" }, new Set([withQuotes])),
+  ).toEqual({
+    [withQuotes]: "Yes",
+  });
+
+  for (const [answers, ids] of [
+    [{ '"0"': "Literal" }, ['"0"']],
+    [{ "0": "Direct", '"0"': "Quoted" }, ["0"]],
+    [{ '"a\\"b"': "First", '"a"b"': "Second" }, ['a"b']],
+    [{ '"99"': "Unknown" }, ["0"]],
+  ] as const) {
+    expect(ThreadHandlers.normalizeAnswerKeys(answers, new Set(ids))).toBe(answers);
+  }
+});

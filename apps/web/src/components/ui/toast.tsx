@@ -1,6 +1,7 @@
 import { Spinner } from "~/components/ui/spinner";
 
 import { Toast } from "@base-ui/react/toast";
+import { msg, useGT } from "gt-react";
 import {
   useEffect,
   useState,
@@ -32,8 +33,15 @@ import {
   shouldHideCollapsedToastContent,
   shouldRenderThreadScopedToast,
 } from "./toast.logic";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "./tooltip";
 import { useThreadRouteTarget } from "~/hooks/useThreadRouteTarget";
+import { useWorkingThreadPopout } from "~/threadPopoutStore";
+import { PortalContainerContext } from "./portal-container";
+import { SharedTooltipTrigger } from "./shared-tooltip";
+import {
+  RENDERED_TOAST_LIMIT,
+  useRenderedToastLimit,
+} from "~/jones/settlementNotifications/renderedToastLimit";
+import { Tooltip, TooltipTrigger, TooltipPopup } from "./tooltip";
 
 export type ThreadToastData = {
   threadRef?: ScopedThreadRef | null;
@@ -59,8 +67,11 @@ export type ThreadToastData = {
     | "link"
     | "outline"
     | "secondary";
+  /** The description is written for the user and must be read whole, so long errors keep it unclamped. */
+  fullDescription?: boolean;
   expandableContent?: ReactNode;
   expandableFitWidth?: boolean;
+  expandableSize?: "large";
   expandableLabels?: { expand?: string; collapse?: string };
   expandableDescriptionTrigger?: boolean;
   actionLayout?: "inline" | "stacked-end";
@@ -120,8 +131,12 @@ const TOAST_ICONS = {
 } as const;
 
 const ERROR_DESCRIPTION_CLAMP_MIN_CHARS = 180;
-function errorDescriptionClampClass(type: unknown, description: unknown): string | undefined {
-  if (type !== "error" || typeof description !== "string") {
+function errorDescriptionClampClass(
+  type: unknown,
+  description: unknown,
+  fullDescription: boolean | undefined,
+): string | undefined {
+  if (fullDescription || type !== "error" || typeof description !== "string") {
     return undefined;
   }
   if (description.length < ERROR_DESCRIPTION_CLAMP_MIN_CHARS) {
@@ -147,42 +162,50 @@ function handleToastDismissClick(
 }
 
 function CopyErrorButton({ text }: { text: string }) {
-  const { copyToClipboard, isCopied } = useCopyToClipboard({ target: "error-message" });
-  const label = isCopied ? "Copied error" : "Copy error";
+  const { copyToClipboard, isCopied } = useCopyToClipboard({
+    target: {
+      target: "error-message",
+      unavailableMessage: msg("Clipboard API is unavailable while copying error-message."),
+      failureMessage: msg("Failed to copy error-message to the clipboard."),
+    },
+  });
+  const gt = useGT();
+  const label = isCopied ? gt`Copied error` : gt`Copy error`;
 
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            size="icon-micro"
-            variant="ghost-muted"
-            aria-label={label}
-            className="[--control-icon-color:currentColor] rounded-md text-muted-foreground/80 hover:bg-transparent hover:text-muted-foreground"
-            onClick={() => copyToClipboard(text)}
-          />
-        }
-      >
-        {isCopied ? <CheckIcon className="size-3 text-success" /> : <CopyIcon className="size-3" />}
-      </TooltipTrigger>
-      <TooltipPopup side="top">{label}</TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={
+        <Button
+          size="icon-micro"
+          variant="ghost-muted"
+          aria-label={label}
+          className="[--control-icon-color:currentColor] rounded-md text-muted-foreground/80 hover:bg-transparent hover:text-muted-foreground"
+          onClick={() => copyToClipboard(text)}
+        />
+      }
+      label={label}
+    >
+      {isCopied ? <CheckIcon className="size-3 text-success" /> : <CopyIcon className="size-3" />}
+    </SharedTooltipTrigger>
   );
 }
 
 const toastExpandablePanelClassName =
-  "mt-2 max-h-40 min-h-0 overflow-y-auto overscroll-contain pr-0.5 select-text";
+  "mt-2 min-h-0 overflow-y-auto overscroll-contain pr-0.5 select-text";
 
 function ToastExpandableSection({
   children,
   labels,
+  maxHeightClassName,
 }: {
   children: ReactNode;
   labels: { expand?: string; collapse?: string };
+  maxHeightClassName: string;
 }) {
   const [open, setOpen] = useState(false);
-  const expandLabel = labels.expand ?? "Show details";
-  const collapseLabel = labels.collapse ?? "Hide details";
+  const gt = useGT();
+  const expandLabel = labels.expand ?? gt`Show details`;
+  const collapseLabel = labels.collapse ?? gt`Hide details`;
 
   return (
     <div className="min-w-0">
@@ -200,7 +223,10 @@ function ToastExpandableSection({
         {open ? collapseLabel : expandLabel}
       </button>
       {open ? (
-        <div data-slot="toast-expandable-panel" className={toastExpandablePanelClassName}>
+        <div
+          data-slot="toast-expandable-panel"
+          className={cn(toastExpandablePanelClassName, maxHeightClassName)}
+        >
           {children}
         </div>
       ) : null}
@@ -220,9 +246,14 @@ function ToastDescriptionAndExpandable({
   const expandableContent = toastData?.expandableContent;
   const labels = toastData?.expandableLabels ?? {};
   const descriptionTrigger = toastData?.expandableDescriptionTrigger ?? false;
+  const maxHeightClassName =
+    toastData?.expandableSize === "large"
+      ? "max-h-[min(30rem,calc(100dvh-var(--toast-header-offset)-10rem))]"
+      : "max-h-40";
+  const gt = useGT();
   const descriptionClassName = cn(
     "min-w-0 select-text wrap-break-word text-muted-foreground",
-    errorDescriptionClampClass(toastType, toastDescription),
+    errorDescriptionClampClass(toastType, toastDescription, toastData?.fullDescription),
   );
   const [open, setOpen] = useState(false);
 
@@ -234,13 +265,15 @@ function ToastDescriptionAndExpandable({
     return (
       <>
         <Toast.Description className={descriptionClassName} data-slot="toast-description" />
-        <ToastExpandableSection labels={labels}>{expandableContent}</ToastExpandableSection>
+        <ToastExpandableSection labels={labels} maxHeightClassName={maxHeightClassName}>
+          {expandableContent}
+        </ToastExpandableSection>
       </>
     );
   }
 
-  const expandLabel = labels.expand ?? "Show details";
-  const collapseLabel = labels.collapse ?? "Hide details";
+  const expandLabel = labels.expand ?? gt`Show details`;
+  const collapseLabel = labels.collapse ?? gt`Hide details`;
 
   const toggle = () => setOpen((v) => !v);
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -274,7 +307,7 @@ function ToastDescriptionAndExpandable({
             <Toast.Description
               className={cn(
                 "min-w-0 select-none wrap-break-word text-muted-foreground",
-                errorDescriptionClampClass(toastType, toastDescription),
+                errorDescriptionClampClass(toastType, toastDescription, toastData?.fullDescription),
                 "underline-offset-2 decoration-muted-foreground/60 group-hover:underline",
               )}
               data-slot="toast-description"
@@ -297,7 +330,10 @@ function ToastDescriptionAndExpandable({
         <TooltipPopup side="top">{open ? collapseLabel : expandLabel}</TooltipPopup>
       </Tooltip>
       {open ? (
-        <div data-slot="toast-expandable-panel" className={toastExpandablePanelClassName}>
+        <div
+          data-slot="toast-expandable-panel"
+          className={cn(toastExpandablePanelClassName, maxHeightClassName)}
+        >
           {expandableContent}
         </div>
       ) : null}
@@ -421,7 +457,7 @@ function ToastBodyContent({
         <div
           className={cn(
             "flex items-center gap-1.5",
-            stackedActionLayout ? "w-full justify-end" : "shrink-0",
+            stackedActionLayout ? "w-full flex-wrap justify-end" : "shrink-0",
           )}
         >
           {copyErrorText !== null ? <CopyErrorButton text={copyErrorText} /> : null}
@@ -495,10 +531,14 @@ function ThreadToastVisibleAutoDismiss({
   toastId: ToastId;
   dismissAfterVisibleMs: number | undefined;
 }) {
+  // The window that shows the toast counts as visible time.
+  const workingWindow = useWorkingThreadPopout()?.window;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- dismiss timer that pauses on visibilitychange, focus and blur so it only counts visible time
   useEffect(() => {
     if (!dismissAfterVisibleMs || dismissAfterVisibleMs <= 0) return;
     if (typeof window === "undefined" || typeof document === "undefined") return;
+    const view = workingWindow ?? window;
+    const doc = view.document;
 
     let remainingMs = threadToastVisibleTimeoutRemainingMs.get(toastId) ?? dismissAfterVisibleMs;
     let startedAtMs: number | null = null;
@@ -542,7 +582,7 @@ function ThreadToastVisibleAutoDismiss({
     };
 
     const syncTimer = () => {
-      const shouldRun = document.visibilityState === "visible" && document.hasFocus();
+      const shouldRun = doc.visibilityState === "visible" && doc.hasFocus();
       if (shouldRun) {
         start();
         return;
@@ -551,39 +591,76 @@ function ThreadToastVisibleAutoDismiss({
     };
 
     syncTimer();
-    document.addEventListener("visibilitychange", syncTimer);
-    window.addEventListener("focus", syncTimer);
-    window.addEventListener("blur", syncTimer);
+    doc.addEventListener("visibilitychange", syncTimer);
+    view.addEventListener("focus", syncTimer);
+    view.addEventListener("blur", syncTimer);
 
     return () => {
-      document.removeEventListener("visibilitychange", syncTimer);
-      window.removeEventListener("focus", syncTimer);
-      window.removeEventListener("blur", syncTimer);
+      doc.removeEventListener("visibilitychange", syncTimer);
+      view.removeEventListener("focus", syncTimer);
+      view.removeEventListener("blur", syncTimer);
       pause();
       clearTimer();
     };
-  }, [dismissAfterVisibleMs, toastId]);
+  }, [dismissAfterVisibleMs, toastId, workingWindow]);
 
   return null;
 }
 
-function ToastProvider({ children, position = "top-right", ...props }: ToastProviderProps) {
+const consumeToastEscape: NonNullable<Toast.Root.Props["onKeyDown"]> = (event) => {
+  if (
+    event.key !== "Escape" ||
+    !event.currentTarget.contains(event.currentTarget.ownerDocument.activeElement)
+  )
+    return;
+  if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229)
+    return event.preventBaseUIHandler();
+  event.preventDefault();
+  event.nativeEvent.stopPropagation();
+};
+
+function ToastProvider({
+  children,
+  position = "top-right",
+  limit = RENDERED_TOAST_LIMIT,
+  ...props
+}: ToastProviderProps) {
   return (
-    <Toast.Provider toastManager={toastManager} {...props}>
+    <Toast.Provider toastManager={toastManager} limit={limit} {...props}>
       {children}
-      <Toasts position={position} />
+      <Toasts position={position} limit={limit} />
     </Toast.Provider>
   );
 }
 
-function Toasts({ position }: { position: ToastPosition }) {
+function ToastWindowPortal({
+  container,
+  ...props
+}: Omit<Toast.Portal.Props, "container"> & { container: HTMLElement | undefined }) {
+  return (
+    <PortalContainerContext value={container}>
+      <Toast.Portal container={container} {...props} />
+    </PortalContainerContext>
+  );
+}
+
+function Toasts({ position, limit }: { position: ToastPosition; limit: number }) {
   const { toasts } = Toast.useToastManager<ThreadToastData>();
-  const activeThreadRef = useActiveThreadRefFromRoute();
+  // Toasts show in the window the user is working in, for the thread that window shows.
+  const workingPopout = useWorkingThreadPopout();
+  const routeThreadRef = useActiveThreadRefFromRoute();
+  const activeThreadRef = workingPopout?.threadRef ?? routeThreadRef;
+  const gt = useGT();
   const isTop = position.startsWith("top");
-  const visibleToasts = toasts.filter((toast) =>
-    shouldRenderThreadScopedToast(toast.data, activeThreadRef),
+  // Jones: apply the stack limit to rendered toasts, not ones scoped to other threads.
+  const visibleToasts = useRenderedToastLimit(
+    toasts.filter((toast) => shouldRenderThreadScopedToast(toast.data, activeThreadRef)),
+    limit,
   );
   const visibleToastLayout = buildVisibleToastLayout(visibleToasts);
+  const liveToastCount = visibleToastLayout.items.filter(
+    (item) => item.toast.transitionStatus !== "ending",
+  ).length;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- prunes the module-level remaining-time map of toasts the manager has dropped
   useEffect(() => {
@@ -596,15 +673,17 @@ function Toasts({ position }: { position: ToastPosition }) {
   }, [toasts]);
 
   return (
-    <Toast.Portal data-slot="toast-portal">
+    <ToastWindowPortal data-slot="toast-portal" container={workingPopout?.popups}>
       <Toast.Viewport
+        aria-label={gt({ context: "screen reader name of the toast area" })`Notifications`}
         className={cn(
-          "fixed z-100 mx-auto flex w-[calc(100%-var(--toast-inset)*2)] max-w-90 [--toast-header-offset:var(--workspace-topbar-height)] [--toast-inset:--spacing(4)] sm:[--toast-inset:--spacing(8)]",
+          // Jones: `--jones-main-*-inset` keep toasts over the main workspace, clear of pop-outs.
+          "fixed z-100 mx-auto flex w-[calc(100%-var(--jones-main-left-inset,0px)-var(--jones-main-right-inset,0px)-var(--toast-inset)*2)] max-w-90 [--toast-header-offset:var(--workspace-topbar-height)] [--toast-inset:--spacing(4)] sm:[--toast-inset:--spacing(8)]",
           "data-[position*=top]:top-[calc(var(--toast-inset)+var(--toast-header-offset))]",
           "data-[position*=bottom]:bottom-(--toast-inset)",
-          "data-[position*=left]:left-(--toast-inset)",
-          "data-[position*=right]:right-(--toast-inset)",
-          "data-[position*=center]:-translate-x-1/2 data-[position*=center]:left-1/2",
+          "data-[position*=left]:left-[calc(var(--toast-inset)+var(--jones-main-left-inset,0px))]",
+          "data-[position*=right]:right-[calc(var(--toast-inset)+var(--jones-main-right-inset,0px))]",
+          "data-[position*=center]:-translate-x-1/2 data-[position*=center]:left-[calc(50%+(var(--jones-main-left-inset,0px)-var(--jones-main-right-inset,0px))/2)]",
         )}
         data-position={position}
         data-slot="toast-viewport"
@@ -619,36 +698,44 @@ function Toasts({ position }: { position: ToastPosition }) {
             visibleIndex,
             visibleToastLayout.items.length,
           );
+          const hasFollowingToast =
+            toast.transitionStatus !== "ending" && visibleIndex < liveToastCount - 1;
           const bodyDescriptor = deriveToastBodyDescriptor(toast);
           const { stackedActionLayout, inlineContentEndPad } = bodyDescriptor;
 
           return (
             <Toast.Root
               className={cn(
-                "dropdown-glass absolute z-[calc(9999-var(--toast-index))] w-full overflow-visible select-none rounded-lg text-popover-foreground shadow-xl shadow-black/25 [transition:transform_.5s_cubic-bezier(.22,1,.36,1),opacity_.5s,height_.15s]",
+                "dropdown-glass absolute z-[calc(9999-var(--toast-index))] w-full overflow-visible select-none rounded-lg text-popover-foreground shadow-xl shadow-black/25 [transition:transform_.5s_cubic-bezier(.22,1,.36,1),opacity_.5s,height_.5s_cubic-bezier(.22,1,.36,1)] motion-reduce:transition-none",
                 toast.data?.expandableFitWidth &&
-                  "has-data-[slot=toast-expandable-panel]:w-max has-data-[slot=toast-expandable-panel]:min-w-full has-data-[slot=toast-expandable-panel]:max-w-[min(200%,calc(100vw-var(--toast-inset)*2))] data-[position*=center]:has-data-[slot=toast-expandable-panel]:left-1/2 data-[position*=center]:has-data-[slot=toast-expandable-panel]:right-auto data-[position*=center]:has-data-[slot=toast-expandable-panel]:-translate-x-1/2",
+                  "has-data-[slot=toast-expandable-panel]:w-max has-data-[slot=toast-expandable-panel]:min-w-full has-data-[slot=toast-expandable-panel]:max-w-[min(200%,calc(100vw-var(--jones-main-left-inset,0px)-var(--jones-main-right-inset,0px)-var(--toast-inset)*2))] data-[position*=center]:has-data-[slot=toast-expandable-panel]:left-1/2 data-[position*=center]:has-data-[slot=toast-expandable-panel]:right-auto data-[position*=center]:has-data-[slot=toast-expandable-panel]:-translate-x-1/2",
                 "data-[position*=right]:right-0 data-[position*=right]:left-auto",
                 "data-[position*=left]:right-auto data-[position*=left]:left-0",
                 "data-[position*=center]:right-0 data-[position*=center]:left-0",
                 "data-[position*=top]:top-0 data-[position*=top]:bottom-auto data-[position*=top]:origin-top",
                 "data-[position*=bottom]:top-auto data-[position*=bottom]:bottom-0 data-[position*=bottom]:origin-bottom",
-                "after:absolute after:left-0 after:h-[calc(var(--toast-gap)+1px)] after:w-full",
-                "data-[position*=top]:after:top-full",
-                "data-[position*=bottom]:after:bottom-full",
+                // Only bridge the gap to a following toast; an overhang below the last toast
+                // widens the hover-leave trap zone.
+                hasFollowingToast && [
+                  "after:absolute after:left-0 after:h-[calc(var(--toast-gap)+1px)] after:w-full",
+                  "data-[position*=top]:after:top-full",
+                  "data-[position*=bottom]:after:bottom-full",
+                ],
                 visibleIndex > 0
                   ? "not-data-expanded:[--toast-calc-height:var(--toast-frontmost-height)] data-expanded:[--toast-calc-height:max(var(--toast-frontmost-height,var(--toast-height)),var(--toast-height))]"
                   : "[--toast-calc-height:max(var(--toast-frontmost-height,var(--toast-height)),var(--toast-height))]",
                 "[--toast-gap:--spacing(3)] [--toast-peek:--spacing(3)] [--toast-scale:calc(max(0,1-(var(--toast-index)*.1)))] [--toast-shrink:calc(1-var(--toast-scale))]",
-                // Base UI measures with height:auto; --toast-height as min-height would prevent shrinking.
+                // Base UI measures with inline height:auto (which overrides class height, unlike min-height).
+                // Using explicit pixel --toast-height keeps height interpolation synced with transform on collapse
+                // instead of snapping to frontmost height and swallowing the departing pointer.
                 visibleIndex > 0
-                  ? "not-data-expanded:h-(--toast-calc-height) data-expanded:h-auto"
+                  ? "not-data-expanded:pointer-events-none not-data-expanded:h-(--toast-calc-height) data-expanded:h-[var(--toast-height,auto)]"
                   : "h-auto",
                 "data-[position*=top]:[--toast-calc-offset-y:calc(var(--toast-offset-y)+var(--toast-index)*var(--toast-gap)+var(--toast-swipe-movement-y))]",
                 "data-[position*=bottom]:[--toast-calc-offset-y:calc(var(--toast-offset-y)*-1+var(--toast-index)*var(--toast-gap)*-1+var(--toast-swipe-movement-y))]",
                 "data-[position*=top]:transform-[translateX(var(--toast-swipe-movement-x))_translateY(calc(var(--toast-swipe-movement-y)+(var(--toast-index)*var(--toast-peek))+(var(--toast-shrink)*var(--toast-calc-height))))_scale(var(--toast-scale))]",
                 "data-[position*=bottom]:transform-[translateX(var(--toast-swipe-movement-x))_translateY(calc(var(--toast-swipe-movement-y)-(var(--toast-index)*var(--toast-peek))-(var(--toast-shrink)*var(--toast-calc-height))))_scale(var(--toast-scale))]",
-                "data-limited:opacity-0",
+                "data-limited:pointer-events-none data-limited:opacity-0",
                 "data-position:data-expanded:transform-[translateX(var(--toast-swipe-movement-x))_translateY(var(--toast-calc-offset-y))]",
                 "data-[position*=top]:data-starting-style:transform-[translateY(calc(-100%-var(--toast-inset)))]",
                 "data-[position*=bottom]:data-starting-style:transform-[translateY(calc(100%+var(--toast-inset)))]",
@@ -676,7 +763,9 @@ function Toasts({ position }: { position: ToastPosition }) {
               onKeyDown={(event) => {
                 if (toast.data?.explicitDismissOnly && event.key === "Escape") {
                   event.preventBaseUIHandler();
+                  return;
                 }
+                if (toast.transitionStatus !== "ending") consumeToastEscape(event);
               }}
               swipeDirection={
                 toast.data?.explicitDismissOnly
@@ -697,7 +786,7 @@ function Toasts({ position }: { position: ToastPosition }) {
               />
               <div className={toastCornerDismissClass}>
                 <button
-                  aria-label="Dismiss notification"
+                  aria-label={gt`Dismiss notification`}
                   className={toastCornerOrbClass}
                   data-slot="toast-close"
                   onClick={() =>
@@ -732,7 +821,7 @@ function Toasts({ position }: { position: ToastPosition }) {
           );
         })}
       </Toast.Viewport>
-    </Toast.Portal>
+    </ToastWindowPortal>
   );
 }
 
@@ -747,11 +836,19 @@ function AnchoredToastProvider({ children, ...props }: Toast.Provider.Props) {
 
 function AnchoredToasts() {
   const { toasts } = Toast.useToastManager<ThreadToastData>();
-  const activeThreadRef = useActiveThreadRefFromRoute();
+  const workingPopout = useWorkingThreadPopout();
+  const routeThreadRef = useActiveThreadRefFromRoute();
+  const activeThreadRef = workingPopout?.threadRef ?? routeThreadRef;
+  const gt = useGT();
 
   return (
-    <Toast.Portal data-slot="toast-portal-anchored">
-      <Toast.Viewport className="outline-none" data-slot="toast-viewport-anchored">
+    <ToastWindowPortal data-slot="toast-portal-anchored" container={workingPopout?.popups}>
+      <Toast.Viewport
+        aria-label={undefined}
+        className="outline-none"
+        data-slot="toast-viewport-anchored"
+        role={undefined}
+      >
         {toasts
           .filter((toast) => shouldRenderThreadScopedToast(toast.data, activeThreadRef))
           .map((toast) => {
@@ -760,7 +857,10 @@ function AnchoredToasts() {
             const bodyDescriptor = deriveToastBodyDescriptor(toast);
             const { stackedActionLayout, inlineContentEndPad } = bodyDescriptor;
 
-            if (!positionerProps?.anchor) {
+            if (
+              positionerProps?.anchor?.ownerDocument !==
+              (workingPopout?.window.document ?? document)
+            ) {
               return null;
             }
 
@@ -781,7 +881,9 @@ function AnchoredToasts() {
                   onKeyDown={(event) => {
                     if (toast.data?.explicitDismissOnly && event.key === "Escape") {
                       event.preventBaseUIHandler();
+                      return;
                     }
+                    if (toast.transitionStatus !== "ending") consumeToastEscape(event);
                   }}
                   swipeDirection={toast.data?.explicitDismissOnly ? [] : undefined}
                   toast={toast}
@@ -794,7 +896,7 @@ function AnchoredToasts() {
                     <>
                       <div className={toastCornerDismissClass}>
                         <button
-                          aria-label="Dismiss notification"
+                          aria-label={gt`Dismiss notification`}
                           className={toastCornerOrbClass}
                           data-slot="toast-close"
                           onClick={() =>
@@ -836,7 +938,7 @@ function AnchoredToasts() {
             );
           })}
       </Toast.Viewport>
-    </Toast.Portal>
+    </ToastWindowPortal>
   );
 }
 

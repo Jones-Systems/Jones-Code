@@ -5,12 +5,15 @@ import * as NodePath from "node:path";
 import { loadScenario } from "./scenario-api.mjs";
 import * as NodeTest from "node:test";
 import * as NodeAssert from "node:assert/strict";
+import { configureFollowUpBehavior, closeSettingsModal } from "./support/native-ui.mjs";
 import {
   installCheckpointWorktree,
   issuedConnection,
   decodeMcpResponse,
   assertContinuity,
   assertFreshAdmission,
+  respondToSteer,
+  syntheticThreadLoads,
   selectionA,
   selectionB,
 } from "./thread-self-configure-support.mjs";
@@ -75,6 +78,88 @@ NodeTest.test(
     );
     for (const text of ['{"id":8,"result":{}}', '{"id":7,"error":{"message":"private"}}'])
       NodeAssert.throws(() => decodeMcpResponse(text, 7), /protocol response rejected/);
+  },
+);
+
+NodeTest.test("the synthetic peer records one steer on A with the app's message ID", () => {
+  const frames = [];
+  const turn = { id: "turn-a", status: "inProgress", items: [] };
+  const params = {
+    threadId: "native-a",
+    expectedTurnId: turn.id,
+    clientUserMessageId: "composer-message",
+    input: [{ type: "text", text: "NATIVE_ORDINARY_FOLLOWUP" }],
+  };
+  const steer = (overrides = {}) =>
+    respondToSteer({
+      id: 7,
+      params: { ...params, ...overrides },
+      threadId: "native-a",
+      turn,
+      itemId: "native-item",
+      write: (frame) => frames.push(frame),
+    });
+  for (const invalid of [
+    { threadId: "native-b" },
+    { expectedTurnId: "other-turn" },
+    { clientUserMessageId: undefined },
+    { input: [{ type: "text", text: "NATIVE_FRESH_B" }] },
+  ])
+    NodeAssert.throws(() => steer(invalid), /synthetic steer/);
+  NodeAssert.deepEqual(frames, []);
+
+  steer();
+  NodeAssert.throws(() => steer(), /duplicate synthetic steer/);
+  const item = {
+    type: "userMessage",
+    id: "native-item",
+    clientId: "composer-message",
+    content: params.input,
+  };
+  const event = { threadId: "native-a", turnId: "turn-a", item };
+  NodeAssert.deepEqual(frames, [
+    { id: 7, result: { turnId: "turn-a" } },
+    { method: "item/started", params: { ...event, startedAtMs: 1000 } },
+    { method: "item/completed", params: { ...event, completedAtMs: 1000 } },
+  ]);
+  NodeAssert.deepEqual(turn.items, [item]);
+});
+
+NodeTest.test(
+  "synthetic retirement lists only this peer's writers and closes the idle target once",
+  () => {
+    const frames = [];
+    let active = "native-a";
+    const loads = syntheticThreadLoads(
+      (frame) => frames.push(frame),
+      () => active,
+    );
+    loads.load("native-a");
+    NodeAssert.deepEqual(loads.status("native-a"), { type: "active", activeFlags: [] });
+    NodeAssert.throws(() => loads.unsubscribe(1, "native-a"), /active synthetic unsubscribe/);
+    NodeAssert.deepEqual(frames, []);
+
+    active = undefined;
+    loads.list(2);
+    NodeAssert.deepEqual(loads.status("native-a"), { type: "idle" });
+    loads.listTerminals(3, "native-a");
+    loads.load("sibling");
+    loads.list(4);
+    loads.unsubscribe(5, "unknown");
+    loads.unsubscribe(6, "native-a");
+    loads.unsubscribe(7, "native-a");
+    NodeAssert.deepEqual(loads.status("native-a"), { type: "notLoaded" });
+    loads.list(8);
+    NodeAssert.deepEqual(frames, [
+      { id: 2, result: { data: ["native-a"], nextCursor: null } },
+      { id: 3, result: { data: [], nextCursor: null } },
+      { id: 4, result: { data: ["native-a", "sibling"], nextCursor: null } },
+      { id: 5, result: { status: "notLoaded" } },
+      { id: 6, result: { status: "unsubscribed" } },
+      { method: "thread/closed", params: { threadId: "native-a" } },
+      { id: 7, result: { status: "notLoaded" } },
+      { id: 8, result: { data: ["sibling"], nextCursor: null } },
+    ]);
   },
 );
 
@@ -200,6 +285,9 @@ NodeTest.test(
         v.projection.runs[1].modelSelection = selectionA;
       },
       (v) => {
+        v.projection.runs.splice(1, 0, { id: "requeued-steer", modelSelection: selectionA });
+      },
+      (v) => {
         v.trace[0].instance = "A";
       },
       (v) => {
@@ -230,9 +318,11 @@ NodeTest.test(
   async () => {
     const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jcue-staged-self-config-"));
     try {
+      await NodeFSP.mkdir(NodePath.join(root, "support"));
       for (const [source, target] of [
         ["./scenarios/thread-self-configure.mjs", "scenario.mjs"],
         ["./thread-self-configure-support.mjs", "thread-self-configure-support.mjs"],
+        ["./support/native-ui.mjs", "support/native-ui.mjs"],
       ])
         await NodeFSP.copyFile(new URL(source, import.meta.url), NodePath.join(root, target));
       const scenario = await loadScenario(NodePath.join(root, "scenario.mjs"));
@@ -265,5 +355,109 @@ NodeTest.test(
     } finally {
       await NodeFSP.rm(root, { recursive: true, force: true });
     }
+  },
+);
+
+NodeTest.test(
+  "follow-up preference selects Chat settings inside the Settings modal and closes it via Close",
+  async () => {
+    const events = [];
+    let section = "General";
+    let followUpValue = "Queue";
+    let modalOpen = false;
+    const settingsDialog = {
+      waitFor: async ({ state }) => {
+        events.push(`dialog:${state}`);
+        if (state === "visible") NodeAssert.equal(modalOpen, true);
+        if (state === "hidden") NodeAssert.equal(modalOpen, false);
+      },
+      getByRole: (role, options) => {
+        if (role === "navigation") {
+          NodeAssert.deepEqual(options, { name: "Settings sections", exact: true });
+          return {
+            getByRole: (buttonRole, buttonOptions) => {
+              NodeAssert.equal(buttonRole, "button");
+              NodeAssert.deepEqual(buttonOptions, { name: "Chat", exact: true });
+              return {
+                click: async () => {
+                  section = "Chat";
+                  events.push("nav:Chat");
+                },
+              };
+            },
+          };
+        }
+        if (role === "combobox") {
+          NodeAssert.deepEqual(options, { name: "Follow-up behavior", exact: true });
+          return {
+            click: async () => {
+              NodeAssert.equal(section, "Chat", "Follow-up behavior lives in Chat settings");
+              events.push("open:Follow-up behavior");
+            },
+            textContent: async () => ` ${followUpValue} `,
+          };
+        }
+        if (role === "button") {
+          NodeAssert.deepEqual(options, { name: "Close", exact: true });
+          return {
+            click: async () => {
+              modalOpen = false;
+              events.push("close:Settings");
+            },
+          };
+        }
+        throw new Error(`Unexpected settingsDialog role: ${role}`);
+      },
+    };
+    const assertions = [];
+    const dialog = await configureFollowUpBehavior(
+      {
+        assert: (condition, message) => {
+          assertions.push({ condition, message });
+          NodeAssert.ok(condition, message);
+        },
+        page: {
+          getByRole: (role, options) => {
+            if (role === "button") {
+              NodeAssert.deepEqual(options, { name: "Settings", exact: true });
+              return {
+                click: async () => {
+                  modalOpen = true;
+                  events.push("open:Settings");
+                },
+              };
+            }
+            if (role === "dialog") {
+              NodeAssert.deepEqual(options, { name: "Settings", exact: true });
+              return settingsDialog;
+            }
+            if (role === "option") {
+              NodeAssert.deepEqual(options, { name: "Steer", exact: true });
+              return {
+                click: async () => {
+                  followUpValue = "Steer";
+                  events.push("option:Steer");
+                },
+              };
+            }
+            throw new Error(`Unexpected page role: ${role}`);
+          },
+        },
+      },
+      "Steer",
+    );
+    await closeSettingsModal(dialog);
+    NodeAssert.deepEqual(events, [
+      "open:Settings",
+      "dialog:visible",
+      "nav:Chat",
+      "open:Follow-up behavior",
+      "option:Steer",
+      "close:Settings",
+      "dialog:hidden",
+    ]);
+    NodeAssert.deepEqual(assertions, [
+      { condition: true, message: "Disposable UI follow-up preference is Steer" },
+    ]);
   },
 );

@@ -25,7 +25,7 @@ import { ReceiverClaimTracker } from "./ClaimTracker.ts";
 import { ReceiverRecoveryEvidence, RecoveryUnavailable } from "./RecoveryStore.ts";
 import { ReceiverReviewReaders } from "./ReviewService.ts";
 import { makeLaunchEvidenceReader } from "./EvidenceReader.ts";
-import { findGrantSourceAdmission } from "./grantSource.ts";
+import { findGrantSourceAdmission, withGrantDestination } from "./grantSource.ts";
 import { makeReturnBindingReader } from "./returnBinding.ts";
 
 const sqlFailure = (cause: unknown) => new SqlError({ reason: new UnknownError({ cause }) });
@@ -163,6 +163,7 @@ export function makeCurrentAuthority(
       }
       return true;
     },
+    // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
     Effect.mapError(() => new RecoveryUnavailable({})),
   );
 }
@@ -206,19 +207,8 @@ export const runtimeAdaptersLayer = Layer.unwrap(
         // The original immutable admission stores the verified token ceiling; never invent one from a grant.
         const record = yield* findGrantSourceAdmission(sql, admissions, grant);
         if (!record) continue;
-        const current = {
-          ...record,
-          envelope: {
-            ...record.envelope,
-            target: {
-              ...record.envelope.target,
-              threadId: binding.destinationThreadId,
-              runtimeMode: binding.runtimeMode,
-              interactionMode: binding.interactionMode,
-            },
-          },
-        };
-        if (yield* authorize(current)) valid.push(grant.grant_id);
+        if (yield* authorize(withGrantDestination(record, binding, binding.destinationThreadId)))
+          valid.push(grant.grant_id);
       }
       return valid;
     }, Effect.mapError(sqlFailure));
@@ -227,6 +217,7 @@ export const runtimeAdaptersLayer = Layer.unwrap(
       Layer.succeed(ReceiverRecoveryEvidence, {
         read: makeLaunchEvidenceReader(sql, receipts, projections, tracker.has),
         root: Effect.fn("AdmissionRuntime.returnBinding")((record: RemoteAdmissionRecord) =>
+          // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
           root(record).pipe(Effect.mapError(() => new RecoveryUnavailable({}))),
         ),
         authorize,

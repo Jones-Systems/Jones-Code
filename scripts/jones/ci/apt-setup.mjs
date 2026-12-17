@@ -1,3 +1,4 @@
+// oxlint-disable eslint/no-unsafe-finally -- Cleanup that cannot be proved complete deliberately fails the run from `finally`, even after an earlier result.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -8,10 +9,10 @@ export const workspace = "/var/lib/jones-ci-apt";
 const pockets = ["noble", "noble-updates", "noble-backports", "noble-security"];
 const components = ["main", "restricted", "universe", "multiverse"];
 const keyring = "/usr/share/keyrings/ubuntu-archive-keyring.gpg";
-const primaryMirrorLines = [
-  "http://azure.archive.ubuntu.com/ubuntu/ priority:1",
-  "http://us-east-2.ec2.archive.ubuntu.com/ubuntu/ priority:1",
-];
+// GitHub-hosted runners use the Azure mirror or the regional EC2 mirror of
+// whichever AWS region the runner lands in (us-east-2, us-west-2, ...).
+const primaryMirrorPattern =
+  /^http:\/\/(?:azure\.archive|[a-z]{2}(?:-gov)?-[a-z]+-\d\.ec2\.archive)\.ubuntu\.com\/ubuntu\/ priority:1$/;
 const fallbackMirrorLines = [
   "https://archive.ubuntu.com/ubuntu/ priority:2",
   "https://security.ubuntu.com/ubuntu/ priority:3",
@@ -72,7 +73,7 @@ export function validateSources({ osRelease, architecture, mirrors, sources }) {
     .split("\n")
     .map((line) => line.trim().replace(/\s+/g, " "));
   if (
-    !primaryMirrorLines.includes(primary) ||
+    !primaryMirrorPattern.test(primary ?? "") ||
     fallbacks.length !== fallbackMirrorLines.length ||
     !fallbackMirrorLines.every((line, index) => line === fallbacks[index])
   ) {
@@ -169,7 +170,7 @@ export function classifyFailure(result) {
     }
   }
   const transport =
-    /(?:Temporary failure resolving|Could not resolve|Could not connect|Unable to connect|Connection (?:timed out|timeout|reset|failed)|[Cc]onnection refused|Network is unreachable|[Tt]imeout was reached|[Cc]onnecting to .*timed out|\b(?:502 Bad Gateway|503 Service Unavailable|504 Gateway Time-out|504 Gateway Timeout)\b)/;
+    /(?:Temporary failure resolving|Could not resolve|Could not connect|Unable to connect|Connection (?:timed out|timeout|reset|failed)|[Cc]onnection refused|Network is unreachable|[Tt]imeout was reached|[Cc]onnecting to .*timed out|\b(?:502[ \t]+Bad Gateway|503[ \t]+Service Unavailable|504[ \t]+Gateway (?:Time-out|Timeout))\b)/;
   const summary =
     /^[EW]: (?:Some index files failed to download\. They have been ignored, or old ones used instead\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\??)$/;
   if (
@@ -249,14 +250,14 @@ export function createCommandRunner({
   };
   const waitQuiet = async (group, ms, stopSignal) => {
     const end = now() + ms;
-    do {
+    for (;;) {
       if (!(await members(group)).length) {
         report(`apt group ${group}: quiescence proven`);
         return true;
       }
       if (stopSignal?.aborted || now() >= end) return false;
       await pause(pollMs);
-    } while (true);
+    }
   };
   return async (argv, { timeoutMs = 60_000, input = "", signal } = {}) => {
     if (signal?.aborted) throw fail("cancelled", "no command started");

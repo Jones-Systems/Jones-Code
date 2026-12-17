@@ -22,6 +22,7 @@ import * as Origin from "@t3tools/provider-core/server/jones/ProviderEventOrigin
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -60,6 +61,12 @@ const denied = () =>
     detail: "Synthetic authorization refusal.",
   });
 const unused = () => Effect.die("Unexpected synthetic operation");
+// A fake server process that exits once its scope's cleanup stops it.
+const exitOnClose = Effect.gen(function* () {
+  const exited = yield* Deferred.make<number>();
+  yield* Effect.addFinalizer(() => Deferred.succeed(exited, 0));
+  return Deferred.await(exited);
+});
 const hooks: Policy.OpenCodeCreationHooks = {
   reserveGeneration: Effect.succeed("physical-generation"),
   authorize: () => Effect.void,
@@ -71,7 +78,7 @@ const authority = (isCurrent: Effect.Effect<boolean>): Policy.OpenCodeQualifiedA
   authorizeConsumption: () => Effect.void,
 });
 const services = Layer.mergeAll(
-  IdAllocator.layer,
+  IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
   McpProviderSessions.layer,
   ProviderLatestVersions.layer,
   TestProviderHost.layer({ cwd, runBackgroundWork: false }),
@@ -209,6 +216,7 @@ describe("OpenCode authority composition", () => {
         Runtime.layer.pipe(
           Layer.provide(Layer.succeed(Ledger.OpenCodeServerLedger, { track: unused })),
           Layer.provide(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+          Layer.provide(NodeCrypto.layerSecureRandom),
         ),
       ),
       Effect.provideService(HostProcess.Platform, "linux"),
@@ -243,7 +251,7 @@ describe("OpenCode authority composition", () => {
               isCurrent: Effect.sync(() => current),
             },
             isRunning: Effect.succeed(true),
-            exitCode: Effect.never,
+            exitCode: yield* exitOnClose,
           };
         }),
       connectToOpenCodeServer: unused,
@@ -365,6 +373,8 @@ describe("OpenCode session authority and captured origins", () => {
               client: {},
             } as unknown as V2Server.OpenCode2Connection),
           forget: Effect.void,
+          closeIdle: Effect.void,
+          connections: Stream.empty,
         }),
       );
       const error = yield* adapter
@@ -514,6 +524,8 @@ describe("OpenCode session authority and captured origins", () => {
                     return use(v2Connection);
                   },
                   forget: Effect.void,
+                  closeIdle: Effect.void,
+                  connections: Stream.empty,
                 }),
               )
         ).pipe(

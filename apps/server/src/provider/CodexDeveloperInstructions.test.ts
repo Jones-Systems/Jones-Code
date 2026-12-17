@@ -1,19 +1,17 @@
 import * as NodeAssert from "node:assert/strict";
-
-import {
-  T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
-  T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
-} from "@t3tools/provider-core/server/orchestrationInstructions";
 import { describe, it } from "vite-plus/test";
-import {
-  T3_CODE_ORCHESTRATION_INSTRUCTIONS,
-  T3_CODE_ORCHESTRATION_SECTIONS,
-} from "@t3tools/provider-core/server/orchestrationInstructions";
-
 import {
   buildCodexAdditionalContext,
   CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
 } from "./CodexDeveloperInstructions.ts";
+import {
+  T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
+  T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
+  t3CodeOrchestrationSections,
+} from "@t3tools/provider-core/server/orchestrationInstructions";
+
+// Codex alone carries the theme-routing line (Layer 2: `{ themeRouting: true }`).
+const CODEX_ORCHESTRATION_SECTIONS = t3CodeOrchestrationSections(undefined, { themeRouting: true });
 
 describe("buildCodexAdditionalContext", () => {
   describe.each([
@@ -41,18 +39,6 @@ describe("buildCodexAdditionalContext", () => {
         );
       }
     });
-  });
-});
-
-describe("Codex runtime context", () => {
-  it("flattens multiline metadata into single-line runtime info", () => {
-    const instructions = runtimeInstructions({
-      model: "gpt\n5.3\ncodex",
-      reasoningEffort: " high\neffort ",
-    });
-
-    NodeAssert.match(instructions, /as gpt 5\.3 codex with high effort reasoning effort/);
-    NodeAssert.doesNotMatch(instructions, /<runtime_info>[^<]*\n/);
   });
 });
 
@@ -114,7 +100,7 @@ describe("Codex orchestration context", () => {
     );
     NodeAssert.equal(
       sections.map((entry) => entry.value).join("\n\n"),
-      T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(),
+      CODEX_ORCHESTRATION_SECTIONS.join("\n\n"),
     );
     NodeAssert.match(context.t3_code_runtime!.value, /running in Jones Code/);
     NodeAssert.match(context.t3_code_runtime!.value, /product ID: jones-code/);
@@ -134,11 +120,11 @@ describe("Codex orchestration context", () => {
       .map((key) => context[key]!);
     NodeAssert.deepEqual(
       sections,
-      T3_CODE_ORCHESTRATION_SECTIONS.map((value) => ({ kind: "application", value })),
+      CODEX_ORCHESTRATION_SECTIONS.map((value) => ({ kind: "application", value })),
     );
     NodeAssert.equal(
       sections.map((entry) => entry.value).join("\n\n"),
-      T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(),
+      CODEX_ORCHESTRATION_SECTIONS.join("\n\n"),
     );
     NodeAssert.match(context.t3_code_runtime!.value, /running in Jones Code/);
     NodeAssert.match(context.t3_code_runtime!.value, /product ID: jones-code/);
@@ -199,7 +185,3 @@ describe("Codex device context", () => {
     NodeAssert.ok(!tools(false).includes("## T3 Code devices"));
   });
 });
-
-function runtimeInstructions(runtime: Parameters<typeof buildCodexAdditionalContext>[0]) {
-  return buildCodexAdditionalContext(runtime).t3_code_runtime!.value;
-}

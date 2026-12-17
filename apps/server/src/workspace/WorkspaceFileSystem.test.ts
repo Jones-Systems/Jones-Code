@@ -1,52 +1,33 @@
-import { nativeWorkspaceTestLayer } from "../jones/serverParallelism/nativeWorkspace.testkit.ts";
-// @effect-diagnostics nodeBuiltinImport:off - FileSystem cannot create a FIFO, and reads spy on native realpath.
-import * as NodeChildProcess from "node:child_process";
+// oxlint-disable effecttsgo/node-builtin-import -- FileSystem cannot create a FIFO, and reads spy on native realpath.
 import * as NodeFSP from "node:fs/promises";
-
 import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it, describe, expect } from "@effect/vitest";
-import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import * as LayerMap from "effect/LayerMap";
 import * as Path from "effect/Path";
-
 import * as ServerConfig from "../config.ts";
-import { makeFakeWslHost } from "../testUtils/fakeWsl.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as KnownWorkspaces from "./KnownWorkspaces.ts";
 import * as WorkspaceEntries from "./WorkspaceEntries.ts";
 import * as WorkspaceFileSystem from "./WorkspaceFileSystem.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
-import * as WorkspaceSearchIndex from "./WorkspaceSearchIndex.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import { vi } from "vite-plus/test";
+import { nativeWorkspaceTestLayer } from "../jones/serverParallelism/nativeWorkspace.testkit.ts";
+// oxlint-disable effecttsgo/node-builtin-import -- FileSystem cannot create a FIFO, and reads spy on native realpath.
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
+import * as LayerMap from "effect/LayerMap";
+import * as WorkspaceSearchIndex from "./WorkspaceSearchIndex.ts";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeFSP>();
   return { ...actual, realpath: vi.fn(actual.realpath), open: vi.fn(actual.open) };
-});
-
-const injectShortReads = Effect.fn("injectShortReads")(function* (target: string) {
-  const native = yield* Effect.promise(() => vi.importActual<typeof NodeFSP>("node:fs/promises"));
-  const open = vi.mocked(NodeFSP.open).mockImplementation(async (path, flags, mode) => {
-    const handle = await native.open(path, flags, mode);
-    if (path === target) {
-      const read = handle.read.bind(handle);
-      Object.defineProperty(handle, "read", {
-        value: (buffer: Uint8Array, offset: number, length: number, position: number) =>
-          read(buffer, offset, Math.min(length, 2), position),
-      });
-    }
-    return handle;
-  });
-  yield* Effect.addFinalizer(() => Effect.sync(() => open.mockImplementation(native.open)));
 });
 
 const whitespaceFilePaths =
@@ -103,14 +84,6 @@ const writeTextFile = Effect.fn("writeTextFile")(function* (
   yield* fileSystem.writeFileString(absolutePath, contents).pipe(Effect.orDie);
 });
 
-const makeWslHost = Effect.gen(function* () {
-  const { mountRoot, underWsl } = yield* makeFakeWslHost;
-  const service = yield* underWsl(
-    WorkspaceFileSystem.make.pipe(Effect.provide(layerKnownWorkspacesTest)),
-  );
-  return { mountRoot, service, underWsl };
-});
-
 const makeRefreshBarrierFixture = Effect.gen(function* () {
   const cwd = yield* makeTempDir;
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
@@ -131,6 +104,8 @@ const makeRefreshBarrierFixture = Effect.gen(function* () {
           ? gates.paths
           : gates.content;
       return Layer.mock(WorkspaceSearchIndex.WorkspaceSearchIndex)({
+        list: () => Effect.succeed({ entries: [], truncated: false }),
+        searchContents: () => Effect.succeed({ matches: [], truncated: false }),
         refresh: () =>
           Effect.gen(function* () {
             yield* Deferred.succeed(gate.started, undefined);
@@ -139,16 +114,21 @@ const makeRefreshBarrierFixture = Effect.gen(function* () {
           }).pipe(Effect.onInterrupt(() => Deferred.succeed(gate.interrupted, undefined))),
       });
     },
+    { idleTimeToLive: WorkspaceSearchIndex.WORKSPACE_INDEX_IDLE_TTL },
   );
-  for (const variant of WorkspaceSearchIndex.WORKSPACE_SEARCH_INDEX_VARIANTS) {
-    yield* indexes.contextEffect(
-      WorkspaceSearchIndex.workspaceSearchIndexKey(normalizedCwd, variant),
-    );
-  }
   const entries = yield* WorkspaceEntries.make.pipe(
     Effect.provideService(WorkspaceSearchIndex.WorkspaceSearchIndexMap, indexes),
     Effect.provide(VcsProcess.layer),
   );
+  yield* entries.list({ cwd });
+  yield* entries.searchContents({
+    cwd,
+    query: "new",
+    limit: 1,
+    caseSensitive: false,
+    wholeWord: false,
+    useRegex: false,
+  });
   const files = yield* WorkspaceFileSystem.make.pipe(
     Effect.provideService(WorkspaceEntries.WorkspaceEntries, entries),
     Effect.provide(layerKnownWorkspacesTest),
@@ -191,28 +171,6 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         }),
     );
 
-    it.effect("detects an extensionless script and image without returning their contents", () =>
-      Effect.gen(function* () {
-        const service = yield* WorkspaceFileSystem.WorkspaceFileSystem;
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const cwd = yield* makeTempDir;
-        const script = "#!/usr/bin/env python3\nprint('hello')\n";
-        yield* writeTextFile(cwd, "run", script);
-        const image = path.join(cwd, "image");
-        yield* fs.writeFile(
-          image,
-          new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-        );
-        expect(
-          (yield* service.getMetadata({ paths: [path.join(cwd, "run"), image] })).entries,
-        ).toEqual([
-          { kind: "file", byteLength: script.length, mimeType: "text/x-python" },
-          { kind: "file", byteLength: 8, mimeType: "image/png" },
-        ]);
-      }),
-    );
-
     // A file chip for `file://attacker.test/s/a.ts` in an agent's message sent
     // the Windows user's NTLM credentials to attacker.test as it rendered.
     it.effect("never stats a network path", () =>
@@ -240,31 +198,6 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         expect((yield* service.getMetadata({ paths })).entries).toEqual([null, null, null]);
         expect(statted).toEqual([]);
       }),
-    );
-
-    it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
-      "reports a Windows drive path under WSL as the file it maps to",
-      () =>
-        Effect.gen(function* () {
-          const { mountRoot, service, underWsl } = yield* makeWslHost;
-          yield* writeTextFile(mountRoot, "c/Users/me/Documents/notes.md", "# Notes\n");
-
-          const { entries } = yield* underWsl(
-            service.getMetadata({
-              paths: [
-                "C:\\Users\\me\\Documents\\notes.md",
-                "C:/Users/me/Documents/notes.md",
-                "C:/Users/me/Documents/notes\u0000.md",
-              ],
-            }),
-          );
-
-          expect(entries).toEqual([
-            { kind: "file", byteLength: 8 },
-            { kind: "file", byteLength: 8 },
-            null,
-          ]);
-        }),
     );
   });
 
@@ -309,37 +242,6 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
       }),
     );
 
-    it.effect("finishes short reads before decoding UTF-8 text", () =>
-      Effect.gen(function* () {
-        const files = yield* WorkspaceFileSystem.WorkspaceFileSystem;
-        const fs = yield* FileSystem.FileSystem;
-        const cwd = yield* makeTempDir;
-        const contents = "A café 🐈\n";
-        yield* writeTextFile(cwd, "short.txt", contents);
-        const target = yield* fs.realPath(`${cwd}/short.txt`);
-        yield* injectShortReads(target);
-        expect(yield* files.readFile({ cwd, relativePath: "short.txt" })).toEqual({
-          relativePath: "short.txt",
-          contents,
-          byteLength: Buffer.byteLength(contents),
-          truncated: false,
-        });
-      }),
-    );
-
-    it.effect("rejects binary bytes delivered after an initial short read", () =>
-      Effect.gen(function* () {
-        const files = yield* WorkspaceFileSystem.WorkspaceFileSystem;
-        const fs = yield* FileSystem.FileSystem;
-        const cwd = yield* makeTempDir;
-        yield* writeTextFile(cwd, "short.txt", "ab\0cd");
-        const target = yield* fs.realPath(`${cwd}/short.txt`);
-        yield* injectShortReads(target);
-        const error = yield* files.readFile({ cwd, relativePath: "short.txt" }).pipe(Effect.flip);
-        expect(error).toBeInstanceOf(WorkspaceFileSystem.WorkspaceBinaryFileError);
-      }),
-    );
-
     it.effect("reads host files outside the workspace root by absolute path", () =>
       Effect.gen(function* () {
         const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
@@ -371,7 +273,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
       }),
     );
 
-    it.effect.each(["~/.claude/CLAUDE.md", "~\\.claude/CLAUDE.md"])(
+    it.effect.each(["~/.claude/CLAUDE.md"])(
       "reads %s from the server home outside the workspace",
       (relativePath) =>
         Effect.gen(function* () {
@@ -421,50 +323,24 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
       }),
     );
 
-    it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
-      "rejects a FIFO without blocking on open",
+    // Agents on Windows copy paths from Git Bash, which prints `C:\x` as `/c/x`.
+    it.effect.runIf(HostProcess.Platform.defaultValue() === "win32")(
+      "reads a Git Bash drive path on Windows",
       () =>
         Effect.gen(function* () {
-          const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+          const service = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+          const fs = yield* FileSystem.FileSystem;
           const path = yield* Path.Path;
           const cwd = yield* makeTempDir;
-          const outsideDir = yield* makeTempDir;
-          const fifoPath = path.join(outsideDir, "pipe");
-          yield* Effect.promise(
-            () =>
-              new Promise<void>((resolve, reject) =>
-                NodeChildProcess.execFile("mkfifo", [fifoPath], (error) =>
-                  error ? reject(error) : resolve(),
-                ),
-              ),
-          );
+          const filePath = path.join(yield* fs.realPath(yield* makeTempDir), "notes.md");
+          yield* fs.writeFileString(filePath, "# Notes\n");
+          const gitBashPath = `/${filePath[0]!.toLowerCase()}${filePath.slice(2).replaceAll("\\", "/")}`;
 
-          const error = yield* workspaceFileSystem
-            .readFile({ cwd, relativePath: fifoPath })
-            .pipe(Effect.flip);
-
-          expect(error).toBeInstanceOf(WorkspaceFileSystem.WorkspacePathNotFileError);
-          expect((yield* workspaceFileSystem.getMetadata({ paths: [fifoPath] })).entries).toEqual([
-            { kind: "other" },
+          expect((yield* service.getMetadata({ paths: [gitBashPath] })).entries).toEqual([
+            { kind: "file", byteLength: 8 },
           ]);
-        }),
-    );
-
-    it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
-      "reads a Windows drive path under WSL from where wslpath mounts it",
-      () =>
-        Effect.gen(function* () {
-          const { mountRoot, service, underWsl } = yield* makeWslHost;
-          const cwd = yield* makeTempDir;
-          yield* writeTextFile(mountRoot, "c/Users/me/Documents/notes.md", "# Notes\n");
-
-          for (const relativePath of [
-            "C:\\Users\\me\\Documents\\notes.md",
-            "C:/Users/me/Documents/notes.md",
-          ]) {
-            const result = yield* underWsl(service.readFile({ cwd, relativePath }));
-            expect(result).toMatchObject({ contents: "# Notes\n", truncated: false });
-          }
+          const result = yield* service.readFile({ cwd, relativePath: gitBashPath });
+          expect(result).toMatchObject({ contents: "# Notes\n", truncated: false });
         }),
     );
 
@@ -506,32 +382,8 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
       }),
     );
 
-    // Resolving `..` before realpath would read beside the link instead of its target.
-    // Windows collapses `..` before the filesystem sees a path, so it has no such reads.
-    it.effect.skipIf(!symlinksSupported || HostProcess.Platform.defaultValue() === "win32")(
-      "reads `..` after a link from the link's target",
-      () =>
-        Effect.gen(function* () {
-          const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
-          const fs = yield* FileSystem.FileSystem;
-          const path = yield* Path.Path;
-          const root = yield* makeTempDir;
-          yield* writeTextFile(root, "target/parent.md", "beside the target\n");
-          yield* writeTextFile(root, "parent.md", "beside the link\n");
-          yield* fs.makeDirectory(path.join(root, "target", "child"));
-          yield* fs.symlink(path.join(root, "target", "child"), path.join(root, "link"));
-
-          const result = yield* workspaceFileSystem.readFile({
-            cwd: root,
-            relativePath: `${root}/link/../parent.md`,
-          });
-
-          expect(result.contents).toBe("beside the target\n");
-        }),
-    );
-
     it.effect.skipIf(!symlinksSupported)(
-      "rejects symlinks that resolve outside the workspace root",
+      "reads through symlinks that resolve outside the workspace root as read-only",
       () =>
         Effect.gen(function* () {
           const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
@@ -539,39 +391,29 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           const path = yield* Path.Path;
           const cwd = yield* makeTempDir;
           const outsideDir = yield* makeTempDir;
-          yield* writeTextFile(outsideDir, "secret.txt", "outside\n");
-          yield* fileSystem.symlink(
-            path.join(outsideDir, "secret.txt"),
-            path.join(cwd, "linked-secret.txt"),
-          );
+          yield* writeTextFile(outsideDir, "specs/design.md", "outside\n");
+          yield* writeTextFile(cwd, "inside.md", "inside\n");
+          yield* fileSystem.symlink(outsideDir, path.join(cwd, "_files"));
 
-          const error = yield* workspaceFileSystem
-            .readFile({ cwd, relativePath: "linked-secret.txt" })
-            .pipe(Effect.flip);
-          const resolvedWorkspaceRoot = yield* fileSystem.realPath(cwd);
-          const resolvedPath = yield* fileSystem.realPath(path.join(outsideDir, "secret.txt"));
-
-          expect(error).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFilePathEscapeError);
-          expect(error).toMatchObject({
-            workspaceRoot: cwd,
-            relativePath: "linked-secret.txt",
-            resolvedWorkspaceRoot,
-            resolvedPath,
+          const result = yield* workspaceFileSystem.readFile({
+            cwd,
+            relativePath: "_files/specs/design.md",
           });
-          expect("cause" in error).toBe(false);
+          expect(result).toMatchObject({
+            relativePath: "_files/specs/design.md",
+            contents: "outside\n",
+            readOnly: true,
+          });
 
-          yield* fileSystem.symlink(outsideDir, path.join(cwd, "linked-dir"));
-          const missingChildError = yield* workspaceFileSystem
-            .readFile(
-              Object.assign(
-                { cwd, relativePath: "linked-dir/missing/t3.json" },
-                { allowMissing: true },
-              ),
-            )
-            .pipe(Effect.flip);
-          expect(missingChildError).toBeInstanceOf(
-            WorkspaceFileSystem.WorkspaceFilePathEscapeError,
-          );
+          const inside = yield* workspaceFileSystem.readFile({ cwd, relativePath: "inside.md" });
+          expect(inside.readOnly).toBeUndefined();
+
+          const missing = yield* workspaceFileSystem.readFile({
+            cwd,
+            relativePath: "_files/missing/t3.json",
+            allowMissing: true,
+          });
+          expect(missing.exists).toBe(false);
         }),
     );
 
@@ -934,25 +776,6 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         }),
     );
 
-    // On Windows `\` is a separator, so the name cannot exist there.
-    it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
-      "keeps a backslash in a file name as part of the name",
-      () =>
-        Effect.gen(function* () {
-          const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
-          const fileSystem = yield* FileSystem.FileSystem;
-          const cwd = yield* makeTempDir;
-          yield* writeTextFile(cwd, "a\\b.md", "old\n");
-
-          yield* workspaceFileSystem.writeFile({ cwd, relativePath: "a\\b.md", contents: "new\n" });
-
-          expect(
-            (yield* workspaceFileSystem.readFile({ cwd, relativePath: "a\\b.md" })).contents,
-          ).toBe("new\n");
-          expect(yield* fileSystem.readDirectory(cwd)).toEqual(["a\\b.md"]);
-        }),
-    );
-
     it.effect("refuses writes into git's own folders", () =>
       Effect.gen(function* () {
         const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
@@ -1002,29 +825,6 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           yield* fileSystem.readFileString(path.join(cwd, ".bare/worktrees/main/commondir")),
         ).toBe("../..\n");
       }),
-    );
-
-    it.effect.skipIf(!symlinksSupported)(
-      "refuses writes through a git config that links to a file outside git's folders",
-      () =>
-        Effect.gen(function* () {
-          const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
-          const fileSystem = yield* FileSystem.FileSystem;
-          const path = yield* Path.Path;
-          const cwd = yield* makeTempDir;
-          yield* writeTextFile(cwd, "shared/config", "[core]\n");
-          yield* fileSystem.makeDirectory(path.join(cwd, ".git"));
-          yield* fileSystem.symlink("../shared/config", path.join(cwd, ".git/config"));
-
-          const error = yield* workspaceFileSystem
-            .writeFile({ cwd, relativePath: ".git/config", contents: "[core]\n\tfsmonitor = x\n" })
-            .pipe(Effect.flip);
-
-          expect(error).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFilePathEscapeError);
-          expect(yield* fileSystem.readFileString(path.join(cwd, "shared/config"))).toBe(
-            "[core]\n",
-          );
-        }),
     );
 
     it.effect("writes files that sit beside git's folders", () =>

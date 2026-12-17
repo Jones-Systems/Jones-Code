@@ -157,6 +157,7 @@ const sessions = (read: () => Effect.Effect<Option.Option<AuthSessions.AuthSessi
       revoke: () => Effect.succeed(false),
       revokeAllExcept: () => Effect.succeed([]),
       setLastConnectedAt: () => Effect.void,
+      extend: () => Effect.succeed(false),
       // The fixture session is not bound to a proof key.
       getProofKeyThumbprint: () => Effect.succeedNone,
       revokeByProofKey: () => Effect.succeed([]),
@@ -497,6 +498,7 @@ it.effect("issues only after a matching durable start and rechecks revoked autho
                   }).pipe(
                     Effect.mapError(
                       () =>
+                        // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
                         new Repository.NativeCreationRepositoryError({
                           code: "unresolved_claim",
                           message: "Synthetic execution claim is invalid",
@@ -526,6 +528,7 @@ it.effect("issues only after a matching durable start and rechecks revoked autho
                   timestamp: yield* decodeEffectIsoDateTime(timestamp).pipe(
                     Effect.mapError(
                       () =>
+                        // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
                         new Repository.NativeCreationRepositoryError({
                           code: "unresolved_claim",
                           message: "Synthetic start timestamp is invalid",

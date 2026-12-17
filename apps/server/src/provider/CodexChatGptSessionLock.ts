@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Credential leases coordinate Node server processes.
+// oxlint-disable effecttsgo/node-builtin-import -- Credential leases coordinate Node server processes.
 import * as NodePath from "node:path";
 import { lock } from "proper-lockfile";
 import { ProviderSetupError, type ProviderInstanceId } from "@t3tools/contracts";
@@ -11,6 +11,7 @@ export const withChatGptSessionLock = <A, E, R>(
   key: string,
   instanceId: ProviderInstanceId,
   task: Effect.Effect<A, E, R>,
+  onCompromised?: () => void,
 ): Effect.Effect<A, E | ProviderSetupError, R> => {
   if (!directory) return task;
   const failure = () =>
@@ -31,8 +32,10 @@ export const withChatGptSessionLock = <A, E, R>(
               stale: 120_000,
               update: 10_000,
               retries: { retries: 80, factor: 1, minTimeout: 500, maxTimeout: 500 },
-              onCompromised: () =>
-                Effect.runSyncWith(services)(Deferred.fail(compromised, failure())),
+              onCompromised: () => {
+                onCompromised?.();
+                Effect.runSyncWith(services)(Deferred.fail(compromised, failure()));
+              },
             }),
           catch: failure,
         }),

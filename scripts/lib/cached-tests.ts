@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Vite loads this before dependency installation and service initialization.
+// oxlint-disable effecttsgo/node-builtin-import -- Vite loads this before dependency installation and service initialization.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -10,8 +10,10 @@ interface CachedTestTask {
   cache:
     | false
     | {
+        env: Array<string>;
         input: Array<string | { auto: true }>;
         output: Array<string>;
+        untrackedEnv: Array<string>;
       };
 }
 
@@ -23,12 +25,38 @@ interface TaskRunSummary {
   }>;
 }
 
+// Vite Task records every directory Vitest's `include` globs list as an input, so a new file anywhere
+// would miss every cached task; generated commands set this marker to include only the named files.
+// Inspect with `vp run -vv` (each cached run's inputs) or `vp run --dry-run --json` (would it hit).
+const includeMarker = "T3_CACHED_TEST_INCLUDE";
+
+/** The literal `test.include` for a generated cached test command, or undefined for any other run. */
+export async function cachedTestInclude(
+  env = process.env,
+  argv = process.argv,
+  cwd = process.cwd(),
+) {
+  if (env[includeMarker] !== "1") return undefined;
+  const { cliTestFiles } = await import("./cli-test-files.ts");
+  const files = await cliTestFiles(argv, cwd);
+  const root = NodePath.resolve(import.meta.dirname, "../..");
+  return files?.map((file) =>
+    NodePath.relative(cwd, NodePath.join(root, file))
+      .replaceAll("\\", "/")
+      .replace(/[\\*?[\]{}()!+@|]/g, "\\$&"),
+  );
+}
+
 // vp keeps one last-summary.json per cache, rewritten by every `vp run`, so a run is
 // recognized by an uncached task that every test depends on and that carries its id.
 const runTask = "test-cache:run";
 const runCommand = (run: string) => `node -e "" ${run}`;
 
 export const testResultDirectory = "node_modules/.cache/test-cache-reports";
+
+// Cached tasks run in a clean environment, so a variable a test reads must be declared here.
+// Declared variables are part of the cache key: changing one invalidates stored results.
+export const cachedTestEnv = ["JONES_CHECKOUT_TEST_SCRATCH"];
 
 export function cachedTestTaskName(files: ReadonlyArray<string>) {
   const key = NodeCrypto.createHash("sha256").update(files.join("\0")).digest("hex");
@@ -95,7 +123,7 @@ export function cachedTestTasks(
       typeof file !== "string" ||
       NodePath.isAbsolute(file) ||
       file.split(/[\\/]/).includes("..") ||
-      !/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(file)
+      !/\.(?:test|spec|story)\.[cm]?[jt]sx?$/.test(file)
     ) {
       throw new Error("Cached tests must be test files inside the checkout");
     }
@@ -139,6 +167,7 @@ export function cachedTestTasks(
     groups.push(...entries.filter((file) => uncached.includes(file)).map((file) => [file]));
     for (const group of groups) {
       const name = cachedTestTaskName(group);
+      const cached = !uncached.includes(group[0]!);
       const report = reportResults ? cachedTestReportPath(name) : undefined;
       const paths = group.map(
         (file) =>
@@ -147,16 +176,16 @@ export function cachedTestTasks(
       tasks[name] = {
         dependsOn: [runTask],
         command: [
-          command,
+          `${cached ? `${includeMarker}=1 ` : ""}${command}`,
           ...paths,
           ...(report
             ? ["--reporter=default", "--reporter=json", `--outputFile.json=${report}`]
             : []),
         ].join(" "),
         ...(directory === root ? {} : { cwd: NodePath.relative(root, directory) }),
-        cache: uncached.includes(group[0]!)
-          ? false
-          : {
+        cache: cached
+          ? {
+              env: cachedTestEnv,
               // Vitest reads and rewrites these caches while running otherwise unchanged tests.
               input: [
                 { auto: true },
@@ -165,8 +194,22 @@ export function cachedTestTasks(
               ],
               // These tasks are declared by the root package, even with a package cwd.
               output: report ? [NodePath.relative(root, NodePath.join(directory, report))] : [],
-            },
+              // Vite+ withholds GITHUB_* from cached tasks; Vitest needs these for CI annotations
+              // and the job summary.
+              untrackedEnv: ["GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY"],
+            }
+          : false,
       };
+    }
+    if (
+      reportResults &&
+      request.groupSize === 1 &&
+      directory === NodePath.join(root, "apps/server")
+    ) {
+      for (const file of cacheable) {
+        tasks[cachedTestTaskName([file])]!.command +=
+          " --config=../../scripts/jones/ci/server-result-cache.vitest.mjs";
+      }
     }
   }
   return {

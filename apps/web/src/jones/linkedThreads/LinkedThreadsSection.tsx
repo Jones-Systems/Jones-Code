@@ -1,12 +1,16 @@
 import { createContext, useId, useRef, useState, type ReactNode } from "react";
 import { CollapsibleSectionHeader } from "../../components/ui/collapsible-section-header";
+import { TooltipProvider } from "../../components/ui/tooltip";
 import { ThreadDetailsControl } from "../../components/chat/ThreadDetailsControl";
+import { formatLinkedSectionHeading } from "../remoteAgentLineage/subagentSummary";
 
 export const LinkedContinuationFocusContext = createContext(0);
 
 export function LinkedThreadsSection(props: {
   readonly runningCount: number;
+  readonly treeRunningCount?: number;
   readonly count: number;
+  readonly totalSpawnedCount?: number;
   readonly incomplete?: boolean;
   readonly continued?: boolean;
   readonly onExpand?: () => void;
@@ -37,7 +41,13 @@ export function LinkedThreadsSection(props: {
               setExpanded(!expanded);
             }}
           >
-            {`Linked${props.runningCount > 0 ? ` · ${props.runningCount} running` : ""} (${props.count}${props.incomplete ? "+" : ""})`}
+            {formatLinkedSectionHeading({
+              runningCount: props.runningCount,
+              treeRunningCount: props.treeRunningCount,
+              count: props.count,
+              totalSpawnedCount: props.totalSpawnedCount,
+              incomplete: props.incomplete,
+            })}
           </CollapsibleSectionHeader>
         </h3>
         {props.continued ? (
@@ -80,7 +90,7 @@ export function LinkedThreadsSection(props: {
       >
         {expanded ? (
           <LinkedContinuationFocusContext value={focusRequest}>
-            {props.children}
+            <TooltipProvider>{props.children}</TooltipProvider>
           </LinkedContinuationFocusContext>
         ) : null}
       </div>

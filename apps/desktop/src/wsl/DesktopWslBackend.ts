@@ -12,6 +12,7 @@ import * as DesktopObservability from "../app/DesktopObservability.ts";
 import * as DesktopBackendConfiguration from "../backend/DesktopBackendConfiguration.ts";
 import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
 import * as DesktopServerExposure from "../backend/DesktopServerExposure.ts";
+import { WSL_HOME_OWNED_MESSAGE } from "../jones/remedies.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopWslEnvironment from "./DesktopWslEnvironment.ts";
 
@@ -69,9 +70,7 @@ export const layer = Layer.effect(
     const reconcileMutex = yield* Semaphore.make(1);
 
     const preflightErrorRef = yield* Ref.make(Option.none<string>());
-    const ownershipRefusedRef = yield* Ref.make(
-      Option.none<DesktopBackendPool.BackendInstanceId>(),
-    );
+    const refusedInstanceRef = yield* Ref.make(Option.none<DesktopBackendPool.BackendInstanceId>());
 
     const findExistingWslInstance = pool.list.pipe(
       Effect.map((instances) => instances.find((instance) => isWslInstanceId(instance.id))),
@@ -115,6 +114,10 @@ export const layer = Layer.effect(
         distro: input.distro ?? null,
       });
 
+      const recordRefusal = (reason: string) =>
+        Ref.set(refusedInstanceRef, Option.some(targetId)).pipe(
+          Effect.andThen(Ref.set(preflightErrorRef, Option.some(reason))),
+        );
       const instance = yield* pool
         .register({
           id: targetId,
@@ -122,19 +125,11 @@ export const layer = Layer.effect(
           configResolve: configuration.resolveWsl({ port: allocatedPort, distro: input.distro }),
           onPreflightFailed: (failure) =>
             Ref.set(preflightErrorRef, Option.some(failure.reason)).pipe(Effect.as(false)),
-          onStateDirOwned: () =>
-            Ref.set(ownershipRefusedRef, Option.some(targetId)).pipe(
-              Effect.andThen(
-                Ref.set(
-                  preflightErrorRef,
-                  Option.some(
-                    "Another T3 Code server is using this distro's T3 home, or an older background service is set up for it. Stop that server or pair with it, or try `t3 update` in the distro. If the older launcher cannot update, run `t3 service uninstall` and optionally reinstall with `t3 service install` from a current CLI in the distro. Use `npx t3@latest` if `t3` is missing or outdated, and pass `--base-dir` with the service's T3 home to each command.",
-                  ),
-                ),
-              ),
-            ),
+          onStartupFailure: (failure) =>
+            failure.kind === "incompatible-database" ? recordRefusal(failure.reason) : Effect.void,
+          onStateDirOwned: () => recordRefusal(WSL_HOME_OWNED_MESSAGE),
           onReady: () =>
-            Ref.set(ownershipRefusedRef, Option.none()).pipe(
+            Ref.set(refusedInstanceRef, Option.none()).pipe(
               Effect.andThen(Ref.set(preflightErrorRef, Option.none())),
             ),
         })
@@ -180,7 +175,7 @@ export const layer = Layer.effect(
         const isIdle =
           !snapshot.ready && Option.isNone(snapshot.activePid) && !snapshot.restartScheduled;
         if (isIdle) {
-          const refused = yield* Ref.get(ownershipRefusedRef);
+          const refused = yield* Ref.get(refusedInstanceRef);
           if (Option.isSome(refused) && refused.value === existingInstance.id) return;
           yield* logWslBackendInfo("retrying idle WSL backend", { id: existingInstance.id });
           yield* Ref.set(preflightErrorRef, Option.none());
@@ -190,7 +185,7 @@ export const layer = Layer.effect(
       }
 
       yield* Ref.set(preflightErrorRef, Option.none());
-      yield* Ref.set(ownershipRefusedRef, Option.none());
+      yield* Ref.set(refusedInstanceRef, Option.none());
 
       if (Option.isSome(existingId)) {
         yield* logWslBackendInfo("tearing down WSL backend", { id: existingId.value });

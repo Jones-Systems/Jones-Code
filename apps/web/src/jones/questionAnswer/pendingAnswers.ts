@@ -1,4 +1,4 @@
-import type { UserInputQuestion } from "@t3tools/contracts";
+import type { OrchestrationV2UserInputQuestion as UserInputQuestion } from "@t3tools/contracts";
 import { formatUserResponseChoiceWithNote } from "@t3tools/contracts/jones/userResponseRequest";
 import {
   normalizeSelectedOptionValues,
@@ -67,6 +67,20 @@ export function setPendingUserInputCustomAnswer(
     return { ...draftOrAnswer, customAnswer };
   return setUpstreamAnswer(question, draftOrAnswer, customAnswer);
 }
+// Upstream's toggle starts a fresh draft; the attachments still being prepared or uploaded for the
+// question must keep blocking an answer that is sent as soon as the option is chosen.
+function keepAttachmentState(
+  next: PendingUserInputDraftAnswer,
+  draft: PendingUserInputDraftAnswer | undefined,
+): PendingUserInputDraftAnswer {
+  return {
+    ...next,
+    ...(draft?.attachmentCount !== undefined ? { attachmentCount: draft.attachmentCount } : {}),
+    ...(draft?.attachmentsBlocked !== undefined
+      ? { attachmentsBlocked: draft.attachmentsBlocked }
+      : {}),
+  };
+}
 export function togglePendingUserInputOptionSelection(
   question: UserInputQuestion,
   draft: PendingUserInputDraftAnswer | undefined,
@@ -80,9 +94,12 @@ export function togglePendingUserInputOptionSelection(
   )
     return { ...draft, selectedOptionValues: [] };
   const next = toggleUpstreamOption(question, draft, optionValue);
-  return options.notes && !question.multiSelect && question.allowCustomAnswer !== false
-    ? { ...next, customAnswer: draft?.customAnswer ?? "" }
-    : next;
+  return keepAttachmentState(
+    options.notes && !question.multiSelect && question.allowCustomAnswer !== false
+      ? { ...next, customAnswer: draft?.customAnswer ?? "" }
+      : next,
+    draft,
+  );
 }
 export function buildPendingUserInputAnswers(
   questions: ReadonlyArray<UserInputQuestion>,
@@ -91,8 +108,12 @@ export function buildPendingUserInputAnswers(
 ): Record<string, PendingUserInputAnswer> | null {
   const answers: Record<string, PendingUserInputAnswer> = {};
   for (const question of questions) {
-    const answer = resolvePendingUserInputAnswer(question, drafts[question.id], options);
-    if (answer === null) return null;
+    const draft = drafts[question.id];
+    const answer = resolvePendingUserInputAnswer(question, draft, options);
+    if (answer === null) {
+      if (question.required === false && !draft?.attachmentsBlocked) continue;
+      return null;
+    }
     answers[question.id] = answer;
   }
   return answers;

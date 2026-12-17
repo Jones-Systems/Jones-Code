@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import "~/index.css";
 import { type ReactNode, useState } from "react";
 import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";

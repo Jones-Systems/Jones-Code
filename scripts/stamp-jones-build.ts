@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off -- Build-job source stamping uses native Node adapters; Date validates supplied metadata, never the clock.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Build-job source stamping uses native Node adapters; Date validates supplied metadata, never the clock.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

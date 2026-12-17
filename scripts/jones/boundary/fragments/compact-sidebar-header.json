@@ -3,9 +3,11 @@
   "feature": "compact-sidebar-header",
   "jonesOwnedPaths": [
     "apps/web/src/jones/sidebarHeader/CompactSidebarHeader.browser.test.tsx",
+    "apps/web/src/jones/sidebarHeader/CompactSidebarHeader.tsx",
+    "apps/web/src/jones/sidebarHeader/HistoryNavigationButtonsSettings.browser.test.tsx",
+    "apps/web/src/jones/sidebarHeader/HistoryNavigationButtonsSettings.tsx",
     "apps/web/src/jones/sidebarHeader/SidebarHeader.browser.test.tsx",
-    "apps/web/src/jones/sidebarHeader/compactSidebarHeader.css",
-    "apps/web/src/jones/sidebarHeader/CompactSidebarHeader.tsx"
+    "apps/web/src/jones/sidebarHeader/compactSidebarHeader.css"
   ],
   "hookPaths": [],
   "tombstones": [],

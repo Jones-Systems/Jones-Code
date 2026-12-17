@@ -1,16 +1,18 @@
 import {
   isListedThreadLineage,
   type EnvironmentId,
+  type DispatcherDegradation,
+  type DispatcherSlotState,
   isProviderNativeSubagentThread,
   type OrchestrationV2ThreadShell,
   type Project,
-  type RuntimeRequestId,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
 import {
   backgroundWorkHoldsCompletion,
+  backgroundWorkNeedsUserAction,
   monitorHoldsWakeCompletion,
 } from "./orchestrationV2PendingBackgroundWork.ts";
 
@@ -24,7 +26,8 @@ export type AgentAwarenessPhase =
   | "stale";
 
 export interface SubagentRequestAwareness {
-  readonly requestId: RuntimeRequestId;
+  /** Stable for one wait, so each wait alerts once. */
+  readonly requestId: string;
   /** The child's own update time, which moves whenever its request changes. */
   readonly updatedAt: DateTime.Utc;
   /** A card only the user can answer, rather than an approval. */
@@ -40,25 +43,50 @@ export const turnItemCanChangeUserWait = (item: { readonly type: string }) =>
   item.type === "secret_request" || item.type === "link_request" || item.type === "user_message";
 
 /**
- * Provider-native subagents ask on their parent. The coordinator answers child questions,
- * but not a card only the user can answer, such as a secret.
+ * What a T3 subagent or side chat waits on the user for, keyed so each wait alerts once. The
+ * coordinator answers child questions, but not user-only cards. A wait only the user can end
+ * has no card and outlives the run, so it skips the live-run gate; it is all a side chat sends.
  */
-export function subagentAwaitsUser(
+export function subagentUserWait(
   thread: Pick<
     OrchestrationV2ThreadShell,
-    "activityRunStatus" | "creationSource" | "lineage" | "pendingRuntimeRequest"
+    | "activityRunStatus"
+    | "creationSource"
+    | "lineage"
+    | "pendingBackgroundTasks"
+    | "pendingRuntimeRequest"
   >,
-): boolean {
-  const kind = thread.pendingRuntimeRequest?.kind;
-  return (
-    kind !== undefined &&
-    kind !== "auth_refresh" &&
-    (kind !== "user_input" || thread.pendingRuntimeRequest?.userOnly === true) &&
-    thread.lineage.relationshipToParent === "subagent" &&
-    !isProviderNativeSubagentThread(thread) &&
+): { readonly id: string; readonly waitsForInput: boolean } | null {
+  const subagent =
+    thread.lineage.relationshipToParent === "subagent" && !isProviderNativeSubagentThread(thread);
+  if (!subagent && thread.lineage.sideChat !== true) return null;
+  const request = thread.pendingRuntimeRequest;
+  if (
+    subagent &&
+    request !== null &&
+    request.kind !== "auth_refresh" &&
+    (request.kind !== "user_input" || request.userOnly === true) &&
     // The activity run stays set when a follow-up is queued behind a blocked run.
-    thread.activityRunStatus != null
-  );
+    // A link card still asks the user after the run that posted it ends.
+    (thread.activityRunStatus != null || request.kind === "user_input")
+  ) {
+    return { id: request.id, waitsForInput: request.kind === "user_input" };
+  }
+  // The newest mark wins, ties by task id, so roster order never changes the wait. The mark time
+  // is in the id so a re-mark alerts again; undated marks keep their older id.
+  let task: { readonly taskId: string; readonly at: string } | null = null;
+  for (const candidate of thread.pendingBackgroundTasks ?? []) {
+    if (candidate.needsUserAction !== true) continue;
+    const at = candidate.needsUserActionAt ?? "";
+    if (task === null || at > task.at || (at === task.at && candidate.taskId > task.taskId)) {
+      task = { taskId: candidate.taskId, at };
+    }
+  }
+  if (task === null) return null;
+  return {
+    id: task.at === "" ? `background:${task.taskId}` : `background:${task.taskId}@${task.at}`,
+    waitsForInput: true,
+  };
 }
 
 export interface AgentAwarenessState {
@@ -74,11 +102,34 @@ export interface AgentAwarenessState {
   readonly deepLink: string;
 }
 
-function buildAgentAwarenessDeepLink(input: {
+export function buildAgentAwarenessDeepLink(input: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
 }): string {
   return `/threads/${encodeURIComponent(input.environmentId)}/${encodeURIComponent(input.threadId)}`;
+}
+
+export function dispatcherDegradationFromSlot(
+  state: DispatcherSlotState,
+): Omit<DispatcherDegradation, "observedAt"> | null {
+  if (state.status !== "needs_reset" || state.binding === null) return null;
+  const base = { slot: state.slot, slotRevision: state.revision, threadId: state.binding.threadId };
+  switch (state.issueReason) {
+    case "thread_unavailable":
+      return { ...base, issue: { status: "needs_reset", reason: state.issueReason } };
+    case "checkout_unavailable":
+      return { ...base, issue: { status: "needs_checkout", reason: state.issueReason } };
+    default:
+      return null;
+  }
+}
+
+export function dispatcherDegradationAlertId(
+  environmentId: string,
+  degradation: Pick<DispatcherDegradation, "slotRevision" | "issue">,
+): string {
+  const { slotRevision, issue } = degradation;
+  return JSON.stringify(["dispatcher", environmentId, slotRevision, issue.status, issue.reason]);
 }
 
 export interface ProjectThreadAwarenessV2Input {
@@ -87,9 +138,11 @@ export interface ProjectThreadAwarenessV2Input {
   readonly thread: Pick<
     OrchestrationV2ThreadShell,
     | "activityRunStatus"
+    | "delegatedFrom"
     | "id"
     | "lineage"
     | "latestRunBackgroundWake"
+    | "latestRunQuiet"
     | "latestRunStopRequested"
     | "modelSelection"
     | "pendingBackgroundTasks"
@@ -113,7 +166,17 @@ export function projectThreadAwarenessV2(
   if (phase === null) {
     return null;
   }
-  if (phase === "completed" && thread.latestRunStopRequested === true) return null;
+  // A stopped run, or a scheduled check that said nothing, has no result to announce.
+  if (
+    phase === "completed" &&
+    (thread.latestRunStopRequested === true || thread.latestRunQuiet === true)
+  ) {
+    return null;
+  }
+  // Like a local subagent's, a linked environment's task outcome reaches the user through its parent.
+  if (thread.delegatedFrom != null && (phase === "completed" || phase === "failed")) {
+    return null;
+  }
   // Resolve the phase first so live or waiting work stays visible after settlement.
   const runStatus = thread.activityRunStatus ?? thread.status;
   if (
@@ -161,6 +224,9 @@ function resolveThreadAwarenessPhaseV2(
     thread.pendingRuntimeRequest.kind !== "auth_refresh"
   ) {
     return "waiting_for_approval";
+  }
+  if (backgroundWorkNeedsUserAction(thread.pendingBackgroundTasks ?? [])) {
+    return "waiting_for_input";
   }
   // The parent can finish its own turn while a delegated child keeps working,
   // so a child's request outranks the parent's run status.

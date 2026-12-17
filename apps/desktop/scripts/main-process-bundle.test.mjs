@@ -4,23 +4,56 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 import * as NodeVM from "node:vm";
 import { build } from "vite-plus/pack";
 import { assert, it } from "vite-plus/test";
 
 import desktopConfig from "../vite.config.ts";
 
+const workerEntries = [
+  "src/backend/DesktopBackendRecoveryWorker.ts",
+  "src/electron/WindowsForegroundFocusWorker.ts",
+  "src/snapShot/GlobalShiftShortcutWorker.ts",
+  "src/snapShot/RegionSnapShotWorker.ts",
+  "src/snapShot/SnapShotAccessibilityWorker.ts",
+  "src/jones/updates/jonesStagingWorker.ts",
+];
+
+const packEntriesOf = (packConfig) =>
+  Array.isArray(packConfig.entry) ? packConfig.entry : Object.values(packConfig.entry ?? {}).flat();
+
+// Each emitted bundle carries its own copy of a module it inlines. boot.cjs and
+// main.cjs share one realm, so state one copy writes is invisible to the other; a worker's copy
+// is separate by construction. Module state is recognized by these top-level forms.
+const STATEFUL_MODULE_FORMS = [
+  [/^(?:export\s+)?(?:let|var)\s+[A-Za-z_$]/m, "top-level let or var"],
+  [
+    /^(?:export\s+)?const\s+[A-Za-z_$][\w$]*(?:\s*:[^=\n]+)?\s*=\s*new\s+(?:Map|Set|WeakMap|WeakSet|WeakRef|FinalizationRegistry|AbortController|EventEmitter)\b/m,
+    "top-level collection",
+  ],
+  [/\bSymbol\.for\(/, "process-global slot"],
+];
+const statefulForms = (source) =>
+  STATEFUL_MODULE_FORMS.filter(([pattern]) => pattern.test(source)).map(([, form]) => form);
+
+/** Stateful Jones modules that may be inlined into several bundles, and why every copy agrees. */
+const SHARED_STATE_ACROSS_BUNDLES = new Map([
+  [
+    "apps/desktop/src/jones/updates/jonesNativeStartup.ts",
+    "Boot admits the desktop owner and main reads it through one Symbol.for process-global slot.",
+  ],
+  [
+    "packages/shared/src/jones/nativeWriterFence.ts",
+    "Its writer lease registry is one Symbol.for process-global slot that every bundled copy reads.",
+  ],
+]);
+
 it("keeps lazy Linux imports and worker bundles from executing desktop startup twice", async () => {
   const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-desktop-bundle-"));
   try {
-    const workerEntries = [
-      "src/electron/WindowsForegroundFocusWorker.ts",
-      "src/snapShot/GlobalShiftShortcutWorker.ts",
-      "src/snapShot/RegionSnapShotWorker.ts",
-      "src/snapShot/SnapShotAccessibilityWorker.ts",
-      "src/jones/updates/jonesStagingWorker.ts",
-    ];
     await Promise.all([
+      NodeFSP.mkdir(NodePath.join(directory, "src/backend"), { recursive: true }),
       NodeFSP.mkdir(NodePath.join(directory, "src/electron"), { recursive: true }),
       NodeFSP.mkdir(NodePath.join(directory, "src/snapShot"), { recursive: true }),
       NodeFSP.mkdir(NodePath.join(directory, "src/jones/updates"), { recursive: true }),
@@ -43,17 +76,15 @@ void import("./linux.ts").then(({ result }) => process.emit("ready", result));`,
       ...workerEntries.map((entry) =>
         NodeFSP.writeFile(
           NodePath.join(directory, entry),
-          `import { shared } from "${NodePath.posix.relative(NodePath.posix.dirname(entry), "src/shared.ts")}"; process.emit("worker", shared.value);`,
+          `import { shared } from "${NodePath.posix.relative(NodePath.posix.dirname(entry), "src/shared.ts")}";
+process.emit("worker", shared.value, ${JSON.stringify(entry)});`,
         ),
       ),
     ]);
     assert.ok(Array.isArray(desktopConfig.pack));
     const fixtureEntries = new Set(["src/main.ts", ...workerEntries]);
     for (const packConfig of desktopConfig.pack) {
-      const packEntries = Array.isArray(packConfig.entry)
-        ? packConfig.entry
-        : Object.values(packConfig.entry ?? {}).flat();
-      if (!packEntries.some((entry) => fixtureEntries.has(entry))) continue;
+      if (!packEntriesOf(packConfig).some((entry) => fixtureEntries.has(entry))) continue;
       await build({
         ...packConfig,
         config: false,
@@ -93,9 +124,9 @@ void import("./linux.ts").then(({ result }) => process.emit("ready", result));`,
         module,
         require: (specifier) => load(NodePath.resolve(NodePath.dirname(filename), specifier)),
         process: {
-          emit: (event, value) => {
+          emit: (event, value, entry) => {
             if (event === "startup") startups.push(value);
-            if (event === "worker") workers.push(value);
+            if (event === "worker") workers.push([entry, value]);
             if (event === "ready") ready.resolve(value);
           },
         },
@@ -106,10 +137,14 @@ void import("./linux.ts").then(({ result }) => process.emit("ready", result));`,
     load(NodePath.join(outputDirectory, "main.cjs"), false);
     assert.equal(await ready.promise, 43);
     assert.deepEqual(startups, [42]);
+    assert.deepEqual(workers, []);
     for (const entry of workerEntries) {
       load(NodePath.join(outputDirectory, entry.replace(/^src\//, "").replace(/\.ts$/, ".cjs")));
     }
-    assert.deepEqual(workers, [42, 42, 42, 42, 42]);
+    assert.deepEqual(
+      workers,
+      workerEntries.map((entry) => [entry, 42]),
+    );
     assert.deepEqual(startups, [42]);
   } finally {
     await NodeFSP.rm(directory, { recursive: true, force: true });
@@ -210,6 +245,7 @@ module.exports = { app: {
       NodePath.join(directory, "src/main.ts"),
       `
 import { resolveJonesColdBackendPermit, startJonesColdBackend } from "./jones/updates/jonesColdBackendCustody.ts";
+export { currentJonesDesktopOwner } from "./jones/updates/jonesNativeStartup.ts";
 export const resolvePermit = resolveJonesColdBackendPermit;
 export const startBackend = startJonesColdBackend;
 `,
@@ -306,7 +342,13 @@ export const startBackend = startJonesColdBackend;
       /\brequire\s*\(\s*["']electron["']\s*\)/,
       "boot.cjs must retain Electron as a runtime dependency",
     );
-    const runBoot = (override, metadata = { name: "t3code" }, admissionFailure, coldEnv = {}) => {
+    const runBoot = (
+      override,
+      metadata = { name: "t3code" },
+      admissionFailure,
+      coldEnv = {},
+      globals = {},
+    ) => {
       const operations = [];
       const env = {
         T3CODE_DESKTOP_USER_DATA_DIR: override,
@@ -323,6 +365,7 @@ export const startBackend = startJonesColdBackend;
         assert.ok(source, `Missing packaged bootstrap dependency: ${name}`);
         loadedDigests.push([name, NodeCrypto.createHash("sha256").update(source).digest("hex")]);
         NodeVM.runInNewContext(source, {
+          ...globals,
           module,
           exports: module.exports,
           process: { env, platform: admissionFailure ? "darwin" : "linux" },
@@ -423,6 +466,21 @@ export const startBackend = startJonesColdBackend;
       [["jones-cold-backend-custody.cjs", custodyDigest]],
     );
     assert.equal(defaults.main().resolvePermit(), undefined);
+    // Boot admits the desktop owner in its own bundled copy; main's copy must read the same
+    // process-global slot rather than a module-local value the bundler can fold away.
+    assert.equal(defaults.main().currentJonesDesktopOwner(), undefined);
+    const bootAdmittedOwner = () => "boot-admitted-owner";
+    const owned = runBoot(
+      undefined,
+      undefined,
+      undefined,
+      {},
+      {
+        [Symbol.for("jones.desktop-owner-resolver.v1")]: bootAdmittedOwner,
+      },
+    );
+    owned.load();
+    assert.equal(owned.main().currentJonesDesktopOwner(), bootAdmittedOwner);
     assert.throws(() =>
       defaults.custody().holdJonesColdStartup({ T3CODE_JONES_COLD_CHANNEL_FD: "8" }),
     );
@@ -514,6 +572,78 @@ export const startBackend = startJonesColdBackend;
         assert.equal(child.stdout.trim(), disabled ? "uncached" : "cached");
       }
     }
+  } finally {
+    await NodeFSP.rm(directory, { recursive: true, force: true });
+  }
+});
+
+it("keeps each stateful Jones module in one emitted desktop bundle unless its copies share state", async () => {
+  // The module-local resolver that once split the desktop owner between boot and main.
+  assert.deepEqual(
+    statefulForms("let resolveDesktopOwner: (() => JonesNativeWriterAdmission) | undefined;"),
+    ["top-level let or var"],
+  );
+  assert.deepEqual(statefulForms("export const jonesSchema = Schema.Struct({});"), []);
+  const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-desktop-split-"));
+  try {
+    const desktopRoot = NodeURL.fileURLToPath(new URL("..", import.meta.url));
+    const repositoryRoot = NodeURL.fileURLToPath(new URL("../../..", import.meta.url));
+    const outDir = NodePath.join(directory, "dist-electron");
+    const processEntries = new Set(["src/boot.ts", "src/main.ts", ...workerEntries]);
+    assert.ok(Array.isArray(desktopConfig.pack));
+    for (const packConfig of desktopConfig.pack) {
+      if (!packEntriesOf(packConfig).some((entry) => processEntries.has(entry))) continue;
+      await build({
+        ...packConfig,
+        outDir,
+        clean: false,
+        sourcemap: true,
+        config: false,
+        cwd: desktopRoot,
+        onSuccess: undefined,
+        logLevel: "silent",
+      });
+    }
+
+    // Each emitted file's source map lists exactly the modules inlined into it.
+    const bundlesBySource = new Map();
+    for (const name of await NodeFSP.readdir(outDir, { recursive: true })) {
+      if (!name.endsWith(".cjs.map")) continue;
+      const map = JSON.parse(await NodeFSP.readFile(NodePath.join(outDir, name), "utf8"));
+      for (const source of map.sources) {
+        const file = NodePath.relative(
+          repositoryRoot,
+          NodePath.resolve(NodePath.dirname(NodePath.join(outDir, name)), source),
+        );
+        if (!/(?:^|\/)src\/jones\//.test(file)) continue;
+        bundlesBySource.set(file, [...(bundlesBySource.get(file) ?? []), name.slice(0, -4)]);
+      }
+    }
+    assert.deepEqual(bundlesBySource.get("apps/desktop/src/jones/updates/jonesNativeStartup.ts"), [
+      "boot.cjs",
+      "main.cjs",
+    ]);
+    assert.ok(bundlesBySource.has("apps/desktop/src/jones/updates/stagingJobs.ts"));
+
+    const split = [];
+    for (const [file, bundles] of bundlesBySource) {
+      if (bundles.length < 2) continue;
+      const forms = statefulForms(
+        await NodeFSP.readFile(NodePath.join(repositoryRoot, file), "utf8"),
+      );
+      if (forms.length > 0) split.push([file, bundles.toSorted(), forms]);
+    }
+    const unexplained = split.filter(([file]) => !SHARED_STATE_ACROSS_BUNDLES.has(file));
+    assert.deepEqual(
+      unexplained,
+      [],
+      "Each bundle gets its own copy of this module state. Move it to a single bundle, keep it in a Symbol.for process-global slot, or make the module external, then explain the shared state in SHARED_STATE_ACROSS_BUNDLES.",
+    );
+    // An exemption must still describe a module that is both split and stateful.
+    assert.deepEqual(
+      split.map(([file]) => file).toSorted(),
+      [...SHARED_STATE_ACROSS_BUNDLES.keys()].toSorted(),
+    );
   } finally {
     await NodeFSP.rm(directory, { recursive: true, force: true });
   }

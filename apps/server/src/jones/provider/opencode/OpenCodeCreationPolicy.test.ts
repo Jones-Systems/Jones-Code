@@ -70,8 +70,12 @@ const syntheticRuntime = (
           ? undefined
           : yield* OpenCodeCreationPolicy.prepareGeneration(input.directory, input.creationHooks);
       const process = yield* start(input);
+      // Closing the scope stops the synthetic process.
+      const stopped = yield* Deferred.make<number>();
+      yield* Effect.addFinalizer(() => Deferred.succeed(stopped, 0));
       return {
         ...process,
+        exitCode: Effect.raceFirst(process.exitCode, Deferred.await(stopped)),
         ...(capture === undefined
           ? {}
           : {
@@ -305,6 +309,11 @@ it.effect("reserves another generation after idle close", () =>
   }).pipe(Effect.provide(TestClock.layer())),
 );
 
+const syntheticCrypto = Layer.succeed(
+  SecureRandom.SecureRandom,
+  SecureRandom.make((size) => new Uint8Array(size)),
+);
+
 it.effect("blocks the actual local spawn boundary and abandons on authorization denial", () =>
   Effect.gen(function* () {
     const trace: string[] = [];
@@ -337,6 +346,7 @@ it.effect("blocks the actual local spawn boundary and abandons on authorization 
         ),
       ),
       Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provide(syntheticCrypto),
     );
   }),
 );
@@ -390,6 +400,7 @@ it.effect.each(["start", "connect"] as const)(
           ),
         ),
         Effect.provideService(HostProcess.Platform, "linux"),
+        Effect.provide(syntheticCrypto),
       );
     }),
 );
@@ -411,10 +422,6 @@ const syntheticClient = OpenCode2Client.layer.pipe(
       ),
     ),
   ),
-);
-const syntheticCrypto = Layer.succeed(
-  SecureRandom.SecureRandom,
-  SecureRandom.make((size) => new Uint8Array(size)),
 );
 const serverInput = { ...ownerInput, serverUrl: "", serverPassword: "", environment: {} };
 

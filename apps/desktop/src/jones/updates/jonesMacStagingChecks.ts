@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Shared metadata/path checks and ordinary-UID native file/command ports; no payload filesystem loader.
+// oxlint-disable effecttsgo/node-builtin-import -- Shared metadata/path checks and ordinary-UID native file/command ports; no payload filesystem loader.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
@@ -22,6 +22,7 @@ const AppInfo = Schema.Struct({
 });
 export const decodeAppInfo = Schema.decodeUnknownSync(AppInfo);
 export const decodeAppMetadata = Schema.decodeUnknownSync(AppMetadata);
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Jones boundary error with an established instanceof and field contract; migrating it is outside this upstream sync.
 export class JonesCandidateStartupGateUnavailableError extends Error {
   readonly _tag = "JonesCandidateStartupGateUnavailableError";
   readonly requiredProtocol = 1;
@@ -90,12 +91,16 @@ export async function writeJonesNativeFile(
   }
 }
 
-export function runNativeCommand(command: string, args: readonly string[]): Promise<string> {
+export function runNativeCommand(
+  command: string,
+  args: readonly string[],
+  timeout = 120000,
+): Promise<string> {
   return new Promise((resolve, reject) => {
     NodeChildProcess.execFile(
       command,
       [...args],
-      { encoding: "utf8", maxBuffer: 1024 * 1024, timeout: 120000 },
+      { encoding: "utf8", maxBuffer: 1024 * 1024, timeout },
       (error, stdout) => {
         if (error)
           reject(new Error(`Native updater operation ${NodePath.basename(command)} failed.`));

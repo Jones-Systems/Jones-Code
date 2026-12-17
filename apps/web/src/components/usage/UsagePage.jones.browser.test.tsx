@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import {
   EnvironmentId,
   UsageDay,
@@ -6,6 +7,10 @@ import {
   type UsageSummary,
   type UsageSummaryInput,
 } from "@t3tools/contracts";
+import {
+  antigravityLimitPresentations,
+  limitPresentationNow,
+} from "@t3tools/shared/testing/antigravityLimitPresentation";
 import { mergeUsage } from "@t3tools/shared/usageMerge";
 import { act, render } from "../../../test/render";
 import { cdp } from "vite-plus/test/browser";
@@ -15,6 +20,8 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { saveUsagePagePreferences } from "./usagePagePreferences";
 import type { UsageView } from "../../state/usage";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
+import { collectLimitAccounts, collectLimitPools } from "@t3tools/shared/usageLimits";
+import { UsageLimitLedger } from "./UsageLimitLedger";
 
 const testState = vi.hoisted(() => ({
   useUsage: vi.fn(),
@@ -105,12 +112,38 @@ vi.mock("./usageProviders", async (importOriginal) => {
 });
 
 import { UsagePage } from "./UsagePage";
+
+it("lists every Antigravity bucket in one limit ledger across three hosts", async () => {
+  const pools = collectLimitPools(
+    collectLimitAccounts(antigravityLimitPresentations()),
+    limitPresentationNow,
+  );
+  const antigravity = pools.find((pool) => pool.driver === "antigravity");
+  expect(antigravity).toBeDefined();
+  await using _screen = await render(
+    <UsageLimitLedger pool={antigravity!} now={limitPresentationNow} showMachine />,
+    { router: "/usage" },
+  );
+  const table = document.querySelector<HTMLElement>('[role="table"]');
+  expect(table).not.toBeNull();
+  const buckets = [
+    "Gemini · 5-hour",
+    "Gemini · Weekly",
+    "Claude and GPT · 5-hour",
+    "Claude and GPT · Weekly",
+  ];
+  for (const bucket of buckets) expect(table!.textContent).toContain(bucket);
+  expect(table!.textContent).toContain("Google account fixture");
+});
+
 const environments = [
   {
     environmentId: EnvironmentId.make("test-environment"),
     label: "Test environment",
+    pinned: false,
     isPending: false,
     canReadDiagnostics: true,
+    accessRequests: [],
     isConnected: true,
     needsCursorKeychainAccess: false,
     error: null,

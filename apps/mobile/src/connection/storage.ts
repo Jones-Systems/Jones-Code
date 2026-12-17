@@ -3,12 +3,17 @@ import {
   putConnectionProfileInCatalog,
   removeConnectionProfileFromCatalog,
   registerConnectionInCatalog,
+  forgetRemovedConnectionsInCatalog,
   removeConnectionFromCatalog,
   setConnectionEnabledInCatalog,
+  setConnectionPinnedInCatalog,
   setRoutesInCatalog,
   removeCatalogValue,
-  replaceCatalogValue,
+  connectionCredentialFromCatalog,
+  putConnectionCredentialInCatalog,
+  removeConnectionCredentialFromCatalog,
   Persistence,
+  ThreadTriageOutboxStore,
 } from "@t3tools/client-runtime/platform";
 import { TokenStore } from "@t3tools/client-runtime/authorization";
 import {
@@ -23,6 +28,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
+import { mobileThreadTriageOutboxStore } from "../state/thread-triage-outbox-storage";
 import * as CatalogStore from "./catalog-store";
 
 function targetPersistenceError(
@@ -31,10 +37,13 @@ function targetPersistenceError(
     | "list-disabled-targets"
     | "list-compatibility-hints"
     | "set-compatibility-hint"
+    | "list-pinned-targets"
     | "register-connection"
     | "set-connection-routes"
+    | "reorder-environments"
     | "remove-connection"
-    | "set-connection-enabled",
+    | "set-connection-enabled"
+    | "set-connection-pinned",
   error: ConnectionTransientError,
 ) {
   return new Persistence.ConnectionPersistenceError({
@@ -62,12 +71,21 @@ export const layer = Layer.effectContext(
         Effect.mapError((error) => targetPersistenceError("list-disabled-targets", error)),
       ),
       listCompatibilityHints: catalog.compatibilityHints.read,
+      listRemoved: catalog.read.pipe(
+        Effect.map((document) => document.removedEnvironmentIds ?? []),
+        Effect.mapError((error) => targetPersistenceError("list-targets", error)),
+      ),
+      listPinned: catalog.read.pipe(
+        Effect.map((document) => document.pinnedEnvironmentIds),
+        Effect.mapError((error) => targetPersistenceError("list-pinned-targets", error)),
+      ),
     });
     const registrationStore = Persistence.ConnectionRegistrationStore.of({
       setCompatibilityHint: (environmentId, routeBinding, kind) =>
         catalog.compatibilityHints.set(environmentId, routeBinding, kind).pipe(
           Effect.mapError(
             () =>
+              // oxlint-disable-next-line t3code/require-error-cause -- Storage details stay out of the established persistence error; adding a cause is outside this upstream sync.
               new Persistence.ConnectionPersistenceError({
                 operation: "set-compatibility-hint",
                 message: "Could not save historical connection compatibility hints.",
@@ -88,10 +106,15 @@ export const layer = Layer.effectContext(
               Effect.mapError((error) => targetPersistenceError("set-connection-routes", error)),
             ),
       ),
-      remove: Effect.fn("Persistence.ConnectionRegistrationStore.remove")((environmentId) =>
+      reorderEnvironments: (orderedEnvironmentIds) =>
         catalog
-          .update((document) => removeConnectionFromCatalog(document, environmentId))
-          .pipe(Effect.mapError((error) => targetPersistenceError("remove-connection", error))),
+          .reorderEnvironments(orderedEnvironmentIds)
+          .pipe(Effect.mapError((error) => targetPersistenceError("reorder-environments", error))),
+      remove: Effect.fn("Persistence.ConnectionRegistrationStore.remove")(
+        (environmentId, options) =>
+          catalog
+            .update((document) => removeConnectionFromCatalog(document, environmentId, options))
+            .pipe(Effect.mapError((error) => targetPersistenceError("remove-connection", error))),
       ),
       setEnabled: Effect.fn("Persistence.ConnectionRegistrationStore.setEnabled")(
         (environmentId, enabled) =>
@@ -99,6 +122,17 @@ export const layer = Layer.effectContext(
             .update((document) => setConnectionEnabledInCatalog(document, environmentId, enabled))
             .pipe(
               Effect.mapError((error) => targetPersistenceError("set-connection-enabled", error)),
+            ),
+      ),
+      forgetRemoved: catalog
+        .update(forgetRemovedConnectionsInCatalog)
+        .pipe(Effect.mapError((error) => targetPersistenceError("remove-connection", error))),
+      setPinned: Effect.fn("Persistence.ConnectionRegistrationStore.setPinned")(
+        (environmentId, pinned) =>
+          catalog
+            .update((document) => setConnectionPinnedInCatalog(document, environmentId, pinned))
+            .pipe(
+              Effect.mapError((error) => targetPersistenceError("set-connection-pinned", error)),
             ),
       ),
     });
@@ -119,29 +153,14 @@ export const layer = Layer.effectContext(
     const credentialStore = CredentialStore.make({
       get: (connectionId) =>
         catalog.read.pipe(
-          Effect.map((document) =>
-            Option.fromUndefinedOr(
-              document.credentials.find((entry) => entry.connectionId === connectionId)?.credential,
-            ),
-          ),
+          Effect.map((document) => connectionCredentialFromCatalog(document, connectionId)),
         ),
       put: (connectionId, credential) =>
-        catalog.update((document) => ({
-          ...document,
-          credentials: replaceCatalogValue(document.credentials, (value) => value.connectionId, {
-            connectionId,
-            credential,
-          }),
-        })),
+        catalog.update((document) =>
+          putConnectionCredentialInCatalog(document, connectionId, credential),
+        ),
       remove: (connectionId) =>
-        catalog.update((document) => ({
-          ...document,
-          credentials: removeCatalogValue(
-            document.credentials,
-            (value) => value.connectionId,
-            connectionId,
-          ),
-        })),
+        catalog.update((document) => removeConnectionCredentialFromCatalog(document, connectionId)),
     });
     const remoteTokenStore = TokenStore.make({
       get: (environmentId) =>
@@ -169,6 +188,7 @@ export const layer = Layer.effectContext(
       Context.add(ProfileStore.ConnectionProfileStore, profileStore),
       Context.add(CredentialStore.ConnectionCredentialStore, credentialStore),
       Context.add(TokenStore.RemoteDpopAccessTokenStore, remoteTokenStore),
+      Context.add(ThreadTriageOutboxStore, mobileThreadTriageOutboxStore),
     );
   }),
 );

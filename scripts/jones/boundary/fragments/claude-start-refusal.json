@@ -1,0 +1,34 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "claude-start-refusal",
+  "jonesOwnedPaths": [
+    "packages/provider-core/src/server/jones/startRefusal.ts",
+    "packages/provider-core/src/server/jones/startRefusal.test.ts",
+    "apps/server/src/jones/provider/prePromptStartRetry.ts",
+    "apps/server/src/jones/provider/prePromptStartRetry.test.ts"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "packages/provider-core/src/server/failure.ts",
+      "to": "packages/provider-core/src/server/jones/startRefusal.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts",
+      "to": "packages/provider-core/src/server/jones/startRefusal.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+      "to": "packages/provider-core/src/server/jones/startRefusal.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
+      "to": "apps/server/src/jones/provider/prePromptStartRetry.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/testkit/ProviderSwitch.integration.test.ts",
+      "to": "apps/server/src/jones/taskContinuation/requiredNativeSession.ts"
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Bounded child fixtures prove deadline/reaping and no default content walk.
+// oxlint-disable effecttsgo/node-builtin-import -- Bounded child fixtures prove deadline/reaping and no default content walk.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

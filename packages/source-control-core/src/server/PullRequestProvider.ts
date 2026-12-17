@@ -24,6 +24,7 @@ import type {
   PullRequestMergeCapabilities,
   PullRequestMergeMethod,
   PullRequestMergeQueueRemoval,
+  PullRequestMergeQueueEntry,
   PullRequestMergeability,
   PullRequestOmittedFileStat,
   PullRequestReaction,
@@ -41,6 +42,7 @@ import type {
   PullRequestPreview,
   PullRequestUpdateMethod,
   PullRequestViewerPermissions,
+  PullRequestVisibility,
   SourceControlProviderKind,
 } from "@t3tools/contracts";
 import { SourceControlProviderKind as SourceControlProviderKindSchema } from "@t3tools/contracts";
@@ -109,6 +111,8 @@ export interface ProviderChangeRequest {
   readonly labels: ReadonlyArray<PullRequestLabel>;
   readonly reviewDecision?: PullRequestReviewDecision | null | undefined;
   readonly checksState?: PullRequestChecksState | null | undefined;
+  /** Absent where the host has no private change requests or names no visibility. */
+  readonly visibility?: PullRequestVisibility;
 }
 
 export interface ProviderChangeRequestSummary {
@@ -136,6 +140,7 @@ export interface ProviderChangeRequestSummary {
   /** Absent means the read did not report auto-merge state, not that it is off. */
   readonly autoMergeEnabled?: boolean | undefined;
   readonly autoMergeMethod?: PullRequestMergeMethod | undefined;
+  readonly mergeQueue?: PullRequestMergeQueueEntry | undefined;
 }
 
 export interface ProviderChangeRequestStackLayer {
@@ -205,6 +210,57 @@ export interface ProviderBatchedChangeRequestPage {
   readonly unresolved?: ReadonlyArray<string>;
 }
 
+/** A check as the change request's checks name it, with its host-specific identity when available. */
+export interface ProviderCheckReference {
+  readonly name: string;
+  readonly url: string | null;
+  /** Opaque provider identity obtained from the host, not from the caller or the display URL. */
+  readonly nativeId?: string;
+}
+
+export type ProviderCheck = PullRequestCheck & ProviderCheckReference;
+
+export interface ProviderCheckLog {
+  readonly name: string;
+  readonly url: string | null;
+  /** Null when the host holds no log for this check; `detail` says why. */
+  readonly log: string | null;
+  readonly truncated: boolean;
+  readonly detail: string | null;
+}
+
+export interface ProviderCheckRerun {
+  readonly name: string;
+  readonly rerun: boolean;
+  readonly detail: string | null;
+}
+
+/** The job id of a GitHub Actions check run, from its run link or its job link. */
+export function gitHubActionsJobId(url: string | null): string | null {
+  if (url === null) return null;
+  return (
+    /\/runs\/\d+\/jobs?\/(\d+)(?:[/?#]|$)/.exec(url)?.[1] ??
+    /^https:\/\/[^/]+\/[^/]+\/[^/]+\/runs\/(\d+)(?:[/?#]|$)/.exec(url)?.[1] ??
+    null
+  );
+}
+
+/** Keeps one minified or progress-bar line from filling the agent's context. */
+const LOG_TAIL_MAX_CHARS = 32_000;
+
+/** The last `lines` lines of a log, where a failure usually is. */
+export function tailLogLines(
+  text: string,
+  lines: number,
+): { readonly log: string; readonly truncated: boolean } {
+  const all = text.replace(/\n$/, "").split("\n");
+  const log = all.slice(-lines).join("\n");
+  if (log.length <= LOG_TAIL_MAX_CHARS) return { log, truncated: all.length > lines };
+  const start = log.length - LOG_TAIL_MAX_CHARS;
+  const splitsPair = /[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(log.slice(start - 1, start + 1));
+  return { log: log.slice(splitsPair ? start + 1 : start), truncated: true };
+}
+
 export interface ProviderChangeRequestStat {
   readonly repository: string;
   readonly number: number;
@@ -218,9 +274,11 @@ export interface ProviderChangeRequestDetail extends ProviderChangeRequest {
   readonly body: string;
   readonly changedFiles: number;
   readonly mergedAt: string | null;
+  readonly mergeCommitSha?: string | null;
+  readonly mergedBy?: PullRequestActor | null;
   readonly closedAt: string | null;
   readonly reviewers: ReadonlyArray<PullRequestActor>;
-  readonly checks: ReadonlyArray<PullRequestCheck>;
+  readonly checks: ReadonlyArray<ProviderCheck>;
   readonly jonesCheckObservation?: PullRequestCheckObservation | undefined;
   readonly mergeCapabilities: PullRequestMergeCapabilities;
   readonly viewerPermissions: PullRequestViewerPermissions;
@@ -228,6 +286,7 @@ export interface ProviderChangeRequestDetail extends ProviderChangeRequest {
   readonly behindBy?: number;
   readonly autoMergeEnabled?: boolean;
   readonly autoMergeMethod?: PullRequestMergeMethod;
+  readonly mergeQueue?: PullRequestMergeQueueEntry;
   readonly workflowApprovalsRequired?: number;
   readonly mergeQueueRemoval?: PullRequestMergeQueueRemoval;
 }
@@ -390,7 +449,9 @@ export interface PullRequestProviderApi {
   readonly getChangeRequestChecks?: (
     input: ProviderRepositoryRef & { readonly number: number },
   ) => Effect.Effect<
-    Pick<PullRequestChecks, "state" | "checks" | "jonesCheckObservation">,
+    Pick<PullRequestChecks, "state" | "jonesCheckObservation"> & {
+      readonly checks: ReadonlyArray<ProviderCheck>;
+    },
     PullRequestProviderError
   >;
 
@@ -519,11 +580,26 @@ export interface PullRequestProviderApi {
       readonly action: PullRequestAction;
       readonly stackNumber?: number;
       readonly expectedStackHeads?: ReadonlyArray<PullRequestStackHead>;
+      /** Hosts that can pin a merge to a head commit do; the caller has already checked it. */
+      readonly expectedHeadSha?: string;
       readonly removeAgentCreditsOnMerge?: boolean;
       readonly mergeMethod?: PullRequestMergeMethod;
       readonly updateMethod?: PullRequestUpdateMethod;
     },
   ) => Effect.Effect<ProviderChangeRequestSummary | void, PullRequestProviderError>;
+
+  /** Tails of the named checks' logs. A check the host holds no log for gets a `detail`. */
+  readonly getCheckLogs?: (
+    input: ProviderRepositoryRef & {
+      readonly checks: ReadonlyArray<ProviderCheckReference>;
+      readonly tailLines: number;
+    },
+  ) => Effect.Effect<ReadonlyArray<ProviderCheckLog>, PullRequestProviderError>;
+
+  /** Re-runs the named checks' jobs. A check the host cannot re-run gets a `detail`. */
+  readonly rerunChecks?: (
+    input: ProviderRepositoryRef & { readonly checks: ReadonlyArray<ProviderCheckReference> },
+  ) => Effect.Effect<ReadonlyArray<ProviderCheckRerun>, PullRequestProviderError>;
 
   /** Requires edit capability and at least one field. */
   readonly updateChangeRequest?: (
@@ -554,6 +630,8 @@ export interface PullRequestProviderApi {
       readonly verdict: PullRequestReviewVerdict;
       readonly body: string;
       readonly comments: ReadonlyArray<PullRequestReviewCommentDraft>;
+      /** Hosts that can pin a review to a head commit do; the caller has already checked it. */
+      readonly expectedHeadSha?: string;
     },
   ) => Effect.Effect<void, PullRequestProviderError>;
 

@@ -8,7 +8,10 @@ import {
 import * as DateTime from "effect/DateTime";
 import { describe, test } from "vite-plus/test";
 
-import { buildThreadFeed, deriveThreadFeedPresentation } from "../../lib/threadActivity";
+import {
+  buildThreadFeed,
+  deriveThreadFeedPresentation,
+} from "@t3tools/client-runtime/work-log/thread-feed";
 
 // #63/#68 measured the removed V1 sort/merge feed, not canonical V2 rows.
 // Legacy warm-cache gains do not qualify V2, Hermes, frame time, or memory cost.

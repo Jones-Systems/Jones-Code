@@ -1,0 +1,37 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "project-root-recovery",
+  "jonesOwnedPaths": ["apps/server/src/jones/projectRootRecovery/"],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
+      "to": "apps/server/src/jones/projectRootRecovery/ProjectRootRecovery.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/WorktreeMcpService.ts",
+      "to": "apps/server/src/jones/projectRootRecovery/ProjectRootRecovery.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ThreadLaunchService.ts",
+      "to": "apps/server/src/jones/projectRootRecovery/ProjectRootRecovery.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/WorktreeMcpService.test.ts",
+      "to": "apps/server/src/jones/conversationWorkspace/ConversationPolicy.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/WorktreeMcpService.test.ts",
+      "to": "apps/server/src/jones/projectRootRecovery/Checkout.testkit.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/WorktreeMcpService.test.ts",
+      "to": "apps/server/src/jones/workspaceRetirement/Conformance.testkit.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/WorktreeMcpService.test.ts",
+      "to": "apps/server/src/jones/workspaceRetirement/Filesystem.ts"
+    }
+  ]
+}

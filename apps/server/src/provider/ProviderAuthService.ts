@@ -13,8 +13,8 @@ import * as Effect from "effect/Effect";
 import * as Function from "effect/Function";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
-import * as Semaphore from "effect/Semaphore";
 
+import { makeCredentialChangeLanes } from "../jones/provider/credentialChangeLanes.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
@@ -62,7 +62,12 @@ export class ProviderAuthService extends Context.Service<
       ownerSessionId: string,
     ) => Stream.Stream<ProviderAuthState, ProviderSetupError>;
     readonly tryHandlePromptCommand: (
-      input: ProviderAuthTarget & { readonly text: string; readonly hasAttachments: boolean },
+      input: ProviderAuthTarget & {
+        readonly text: string;
+        readonly hasAttachments: boolean;
+        /** False for agent, system and scheduled messages: no RPC scope check covered them. */
+        readonly sentByPerson: boolean;
+      },
     ) => Effect.Effect<boolean, ProviderSetupError>;
   }
 >()("t3/provider/ProviderAuthService") {}
@@ -71,8 +76,6 @@ export const makeProviderAuthService = Effect.gen(function* () {
   const registry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
-  const credentialChanges = yield* Semaphore.make(1);
-
   const getController = Effect.fn("ProviderAuthService.getController")(function* (
     instanceId: ProviderInstanceId,
     operation: string,
@@ -89,24 +92,24 @@ export const makeProviderAuthService = Effect.gen(function* () {
     }
     return instance.auth;
   });
+  const { withCredentialChange, trackCleanup } = makeCredentialChangeLanes(getController);
 
   // Invalidate credentials using session bindings; model selection may already point to another provider.
   const stopSessions = Effect.fn("ProviderAuthService.stopSessions")(function* (
     instanceId: ProviderInstanceId,
     binding: ProviderAuthController["credentialBinding"],
+    signingOut = false,
   ) {
     const failure = (detail: string) =>
       new ProviderSetupError({ instanceId, operation: "stopSessions", detail });
+    const sharesBinding = (candidate: ProviderAuthController["credentialBinding"]) =>
+      binding !== undefined && candidate?.key === binding.key && candidate.owner === binding.owner;
     const affectedIds = new Set([
       instanceId,
       ...(binding === undefined
         ? []
         : (yield* registry.listInstances)
-            .filter(
-              (instance) =>
-                instance.auth?.credentialBinding?.key === binding.key &&
-                instance.auth.credentialBinding.owner === binding.owner,
-            )
+            .filter((instance) => sharesBinding(instance.auth?.credentialBinding))
             .map((instance) => instance.instanceId)),
     ]);
     const threadIds = yield* projections
@@ -130,20 +133,18 @@ export const makeProviderAuthService = Effect.gen(function* () {
               ),
               (session) =>
                 Effect.gen(function* () {
-                  if (session.providerInstanceId !== instanceId) {
+                  if (!signingOut && session.providerInstanceId !== instanceId) {
                     const current = yield* registry.getInstance(session.providerInstanceId);
-                    if (
-                      !binding ||
-                      current?.auth?.credentialBinding?.key !== binding.key ||
-                      current.auth.credentialBinding.owner !== binding.owner
-                    )
-                      return;
+                    if (!sharesBinding(current?.auth?.credentialBinding)) return;
                   }
                   yield* providerSessions
                     .release({
                       providerSessionId: session.id,
                       reason: "manual_shutdown",
                       detail: "Provider sign-in changed.",
+                      ...(signingOut
+                        ? { credentialOwner: { instanceId, credentialBinding: binding } }
+                        : {}),
                     })
                     .pipe(Effect.tap(() => Effect.sync(() => released.add(session.id))));
                 }),
@@ -162,14 +163,38 @@ export const makeProviderAuthService = Effect.gen(function* () {
           (instance) =>
             instance.instanceId !== instanceId &&
             affectedIds.has(instance.instanceId) &&
-            instance.auth?.credentialBinding?.key === binding.key &&
-            instance.auth.credentialBinding.owner === binding.owner,
+            sharesBinding(instance.auth?.credentialBinding),
         ),
         (instance) => instance.auth?.invalidate ?? Effect.void,
         { discard: true },
       );
     }
   });
+
+  const signOut = (instanceId: ProviderInstanceId, auth: ProviderAuthController) => {
+    const binding = auth.credentialBinding;
+    return auth.logout(stopSessions(instanceId, binding, true), {
+      // Recovery projections omit stopped sessions, and the registry may have changed since
+      // a session opened. Sessions are matched by the instance and binding they started with.
+      awaitRetirement: providerSessions
+        .closeInstance(instanceId, {
+          awaitRetirement: true,
+          ...(binding === undefined ? {} : { credentialBinding: binding }),
+        })
+        .pipe(
+          Effect.mapError(
+            () =>
+              // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
+              new ProviderSetupError({
+                instanceId,
+                operation: "stopSessions",
+                detail: "Could not stop all sessions for this provider. Try again.",
+              }),
+          ),
+        ),
+      trackCleanup: (worker) => trackCleanup(instanceId, binding, worker),
+    });
+  };
 
   const checkSharedBinding = Effect.fnUntraced(function* (
     instanceId: ProviderInstanceId,
@@ -209,9 +234,8 @@ export const makeProviderAuthService = Effect.gen(function* () {
       return yield* auth.reconnectProfile(input.methodId);
     }),
     importProfile: Effect.fn("ProviderAuthService.importProfile")(function (input) {
-      return credentialChanges.withPermit(
+      return withCredentialChange(input.instanceId, "import", (auth) =>
         Effect.gen(function* () {
-          const auth = yield* getController(input.instanceId, "import");
           yield* checkSharedBinding(input.instanceId, "start", auth);
           if (!auth.importProfile)
             return yield* new ProviderSetupError({
@@ -227,9 +251,8 @@ export const makeProviderAuthService = Effect.gen(function* () {
       );
     }),
     start: Effect.fn("ProviderAuthService.start")(function* (input, ownerSessionId) {
-      return yield* credentialChanges.withPermit(
+      return yield* withCredentialChange(input.instanceId, "start", (auth) =>
         Effect.gen(function* () {
-          const auth = yield* getController(input.instanceId, "start");
           yield* checkSharedBinding(input.instanceId, "start", auth);
           return yield* auth.start(
             ownerSessionId,
@@ -261,9 +284,8 @@ export const makeProviderAuthService = Effect.gen(function* () {
       return yield* auth.cancel(ownerSessionId, input.flowId);
     }),
     removeMethod: Effect.fn("ProviderAuthService.removeMethod")(function (input) {
-      return credentialChanges.withPermit(
+      return withCredentialChange(input.instanceId, "removeMethod", (auth) =>
         Effect.gen(function* () {
-          const auth = yield* getController(input.instanceId, "removeMethod");
           yield* checkSharedBinding(input.instanceId, "removeMethod", auth);
           if (!auth.removeMethod)
             return yield* new ProviderSetupError({
@@ -276,11 +298,10 @@ export const makeProviderAuthService = Effect.gen(function* () {
       );
     }),
     logout: Effect.fn("ProviderAuthService.logout")(function* (input) {
-      return yield* credentialChanges.withPermit(
+      return yield* withCredentialChange(input.instanceId, "logout", (auth) =>
         Effect.gen(function* () {
-          const auth = yield* getController(input.instanceId, "logout");
           yield* checkSharedBinding(input.instanceId, "logout", auth);
-          return yield* auth.logout(stopSessions(input.instanceId, auth.credentialBinding));
+          return yield* signOut(input.instanceId, auth);
         }),
       );
     }),
@@ -306,12 +327,18 @@ export const makeProviderAuthService = Effect.gen(function* () {
         if (!instance?.auth?.isLogoutPrompt?.(input.text, input.hasAttachments)) {
           return false;
         }
-        return yield* credentialChanges.withPermit(
+        if (!input.sentByPerson) {
+          return yield* new ProviderSetupError({
+            instanceId: input.instanceId,
+            operation: "logout",
+            detail: "Only a person can sign out of a provider from chat. Sign out in Settings.",
+          });
+        }
+        return yield* withCredentialChange(input.instanceId, "logout", (auth) =>
           Effect.gen(function* () {
-            const auth = yield* getController(input.instanceId, "logout");
             if (!auth.isLogoutPrompt?.(input.text, input.hasAttachments)) return false;
             yield* checkSharedBinding(input.instanceId, "logout", auth);
-            yield* auth.logout(stopSessions(input.instanceId, auth.credentialBinding));
+            yield* signOut(input.instanceId, auth);
             return true;
           }),
         );

@@ -1,0 +1,109 @@
+import type { AnyRouter } from "@tanstack/react-router";
+import {
+  getSuperwhisperTargetKey,
+  type SuperwhisperArmStatus,
+  type SuperwhisperTarget,
+} from "@t3tools/contracts";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { msg } from "gt-react";
+import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
+import { stackedThreadToast, toastManager } from "../../components/ui/toast";
+import { m } from "../../i18n/messages";
+import { notifySuperwhisperArmEnded } from "./superwhisperPresentation";
+import {
+  getDesktopSuperwhisperBridge,
+  resolveSuperwhisperTargetKey,
+  useSuperwhisperStore,
+} from "./superwhisperStore";
+
+// The desktop can announce the cancellable arm before its setup call returns.
+export function receiveSuperwhisperArm(arm: SuperwhisperArmStatus, snapshot = false) {
+  const store = useSuperwhisperStore.getState();
+  store.upsertArm(arm, snapshot);
+  const key = getSuperwhisperTargetKey(arm.target);
+  const current = useSuperwhisperStore.getState();
+  const pending = current.pendingByTarget[key];
+  if (!pending || current.armIdByTargetKey[key] !== arm.armId) return;
+  if (pending.phase === "cancel-requested") {
+    void cancelSuperwhisperArm(arm.armId);
+  } else if (pending.phase === "starting") {
+    store.clearPending(key, pending.id);
+  }
+}
+
+export function toggleSuperwhisperTarget(target: SuperwhisperTarget, router: AnyRouter) {
+  const key = resolveSuperwhisperTargetKey(target);
+  const store = useSuperwhisperStore.getState();
+  const pending = store.pendingByTarget[key];
+  if (pending) {
+    if (pending.phase === "starting") {
+      store.setPending(key, { ...pending, phase: "cancel-requested" });
+    }
+    return;
+  }
+  const armId = store.armIdByTargetKey[key];
+  if (armId) void cancelSuperwhisperArm(armId);
+  else void armSuperwhisperTarget(target, router);
+}
+
+export async function armSuperwhisperTarget(target: SuperwhisperTarget, router?: AnyRouter) {
+  const bridge = getDesktopSuperwhisperBridge();
+  if (!bridge) return;
+  const targetKey = resolveSuperwhisperTargetKey(target);
+  const store = useSuperwhisperStore.getState();
+  if (store.pendingByTarget[targetKey] || store.armIdByTargetKey[targetKey]) return;
+  const id = Symbol();
+  store.setPending(targetKey, { id, phase: "starting" });
+  try {
+    if (target.kind === "draft") {
+      useComposerDraftStore.getState().retainDraftThread(DraftId.make(target.draftId));
+    }
+    const arm = await bridge.arm({ target, modeProfile: "auto" });
+    receiveSuperwhisperArm(arm, true);
+    notifySuperwhisperArmEnded(arm, router);
+  } catch (error) {
+    toastManager.add(
+      stackedThreadToast({
+        type: "error",
+        title: m(msg("Couldn't arm Superwhisper")),
+        description: thrownErrorMessage(error, m) ?? undefined,
+      }),
+    );
+  } finally {
+    store.clearPending(targetKey, id);
+  }
+}
+
+export async function cancelSuperwhisperArm(armId: string) {
+  const bridge = getDesktopSuperwhisperBridge();
+  const store = useSuperwhisperStore.getState();
+  const arm = store.armsById[armId];
+  if (!bridge || !arm) return;
+  const key = getSuperwhisperTargetKey(arm.target);
+  // A click from the previous render can race the native transition to delivering.
+  if (store.pendingByTarget[key]?.phase === "cancelling") return;
+  const id = Symbol();
+  store.setPending(key, { id, phase: "cancelling", armId });
+  let reconcile = false;
+  try {
+    const result = await bridge.cancel({ armId });
+    if (result.cancelled || !result.arm) store.removeArm(armId, "cancelled");
+    else {
+      store.upsertArm(result.arm, true);
+      reconcile = true;
+    }
+  } catch (error) {
+    reconcile = true;
+    toastManager.add(
+      stackedThreadToast({
+        type: "error",
+        title: m(msg("Couldn't cancel the Superwhisper recording")),
+        description: thrownErrorMessage(error, m) ?? undefined,
+      }),
+    );
+  } finally {
+    store.clearPending(key, id);
+    // Replay any delivery suppressed by this optimistic cancellation.
+    if (reconcile) useSuperwhisperStore.getState().reconcile?.();
+  }
+}

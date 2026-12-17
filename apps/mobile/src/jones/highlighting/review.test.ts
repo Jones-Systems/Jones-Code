@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { describe, expect, it, vi } from "vite-plus/test";
 import { highlightCode } from "../../lib/highlights";
 import { resolveHighlightLanguage } from "../../lib/highlightLanguage";
@@ -54,6 +55,8 @@ describe("Jones review highlighting on the native tokenizer", () => {
         change: "delete",
         oldLineNumber: 1,
         newLineNumber: null,
+        oldPosition: 1,
+        newPosition: 1,
         content: "const before = 1;",
         additionTokenIndex: null,
         deletionTokenIndex: 0,
@@ -65,6 +68,8 @@ describe("Jones review highlighting on the native tokenizer", () => {
         change: "add",
         oldLineNumber: null,
         newLineNumber: 1,
+        oldPosition: 2,
+        newPosition: 1,
         content: "const after = 2;",
         additionTokenIndex: 0,
         deletionTokenIndex: null,

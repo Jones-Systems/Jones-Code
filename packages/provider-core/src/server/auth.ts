@@ -6,6 +6,7 @@ import type {
   ProviderSetupError,
 } from "@t3tools/contracts";
 import type * as Effect from "effect/Effect";
+import type * as Fiber from "effect/Fiber";
 import type * as Scope from "effect/Scope";
 import type * as Stream from "effect/Stream";
 
@@ -52,6 +53,15 @@ export interface ProviderAuthController {
   ) => Effect.Effect<ProviderAuthState, ProviderSetupError>;
   readonly logout: (
     stopSessions: Effect.Effect<void, ProviderSetupError>,
+    options?: {
+      /**
+       * After owned sessions stop, joins every matching session teardown. Native sign-out runs
+       * only after it succeeds; a failure or the controller's deadline aborts the sign-out.
+       */
+      readonly awaitRetirement: Effect.Effect<void, ProviderSetupError>;
+      /** Keep credential admission fenced if cleanup outlives the request. */
+      readonly trackCleanup: (worker: Fiber.Fiber<unknown, unknown>) => void;
+    },
   ) => Effect.Effect<ProviderAuthState, ProviderSetupError>;
   readonly subscribe: (ownerSessionId: string) => Stream.Stream<ProviderAuthState>;
   readonly isLogoutPrompt?: (text: string, hasAttachments: boolean) => boolean;

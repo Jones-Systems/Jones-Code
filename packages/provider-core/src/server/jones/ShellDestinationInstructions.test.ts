@@ -61,21 +61,33 @@ describe("shell destination instructions", () => {
     const guidance = JONES_SHELL_DESTINATION_INSTRUCTIONS.trim();
     for (const instructions of [
       T3_CODE_ORCHESTRATION_INSTRUCTIONS,
-      t3OrchestrationSystemPrompt(true, false),
+      t3OrchestrationSystemPrompt(true, false, true),
       t3OrchestrationPrompt({
         prompt,
         hasT3Mcp: true,
         hasDeviceTools: false,
+        hasBrowserTools: true,
         orchestrationDelivered: false,
         deviceInstructionsDelivered: false,
+        browserInstructionsDelivered: false,
       }),
       t3AcpPromptWithInstructions({
         prompt,
-        state: { interactionMode: "default", hasT3Mcp: true, hasDeviceTools: false },
+        state: {
+          interactionMode: "default",
+          hasT3Mcp: true,
+          hasDeviceTools: false,
+          hasBrowserTools: true,
+        },
       }),
       t3AcpPromptWithInstructions({
         prompt,
-        state: { interactionMode: "plan", hasT3Mcp: true, hasDeviceTools: false },
+        state: {
+          interactionMode: "plan",
+          hasT3Mcp: true,
+          hasDeviceTools: false,
+          hasBrowserTools: true,
+        },
       }),
     ]) {
       expect(instructions).toContain(guidance);
@@ -85,14 +97,16 @@ describe("shell destination instructions", () => {
 
   it("retains existing MCP and repeat-injection gates", () => {
     const prompt = "Continue.";
-    expect(t3OrchestrationSystemPrompt(false, false)).toBeUndefined();
+    expect(t3OrchestrationSystemPrompt(false, false, false)).toBeUndefined();
     expect(
       t3OrchestrationPrompt({
         prompt,
         hasT3Mcp: false,
         hasDeviceTools: false,
+        hasBrowserTools: true,
         orchestrationDelivered: false,
         deviceInstructionsDelivered: false,
+        browserInstructionsDelivered: false,
       }),
     ).toBe(prompt);
     expect(
@@ -100,17 +114,29 @@ describe("shell destination instructions", () => {
         prompt,
         hasT3Mcp: true,
         hasDeviceTools: false,
+        hasBrowserTools: true,
         orchestrationDelivered: true,
         deviceInstructionsDelivered: true,
+        browserInstructionsDelivered: true,
       }),
     ).toBe(prompt);
     expect(
       t3AcpPromptWithInstructions({
         prompt,
-        state: { interactionMode: "default", hasT3Mcp: false, hasDeviceTools: false },
+        state: {
+          interactionMode: "default",
+          hasT3Mcp: false,
+          hasDeviceTools: false,
+          hasBrowserTools: true,
+        },
       }),
     ).not.toContain(JONES_SHELL_DESTINATION_INSTRUCTIONS.trim());
-    const state = { interactionMode: "default", hasT3Mcp: true, hasDeviceTools: false } as const;
+    const state = {
+      interactionMode: "default",
+      hasT3Mcp: true,
+      hasDeviceTools: false,
+      hasBrowserTools: true,
+    } as const;
     expect(t3AcpPromptWithInstructions({ prompt, state, previousState: state })).toBe(prompt);
   });
 });

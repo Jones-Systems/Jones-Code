@@ -125,6 +125,25 @@ describe("sidebar status filter", () => {
   );
 
   it.each(["current", "legacy"] as const)(
+    "selects only pinned unsettled threads in %s while preserving status counts and returning directly to all",
+    (layout) => {
+      const working = { ...base, runtime: runtime("running"), pinnedAt: visited };
+      const input = { ...base, hasPendingUserInput: true };
+      const done = { ...base, latestRun, lastVisitedAt: visited, pinnedAt: completed };
+      const settledPinned = {
+        ...base,
+        pinnedAt: visited,
+        settledOverride: "settled" as const,
+      };
+      const roster = [working, input, done, settledPinned];
+      expect(
+        selectThreadStatus(roster, "pinned", (row) => classifyThreadStatus(row, layout)),
+      ).toEqual({ counts: { working: 1, input: 1, done: 1 }, threads: [working, done] });
+      expect(nextThreadStatusFilter("pinned")).toBe("all");
+    },
+  );
+
+  it.each(["current", "legacy"] as const)(
     "requires an explicit request despite a stale proposed plan in %s",
     (layout) => {
       const stalePlan = {

@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { expect, expectTypeOf, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -30,6 +31,7 @@ import * as PeerForwarding from "../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
 import * as RemoteDelegation from "../../peer/RemoteDelegation.ts";
+import * as HandoffTestkit from "../../peer/handoff/ThreadHandoff.testkit.ts";
 import * as Continuity from "../goals/continuity/GoalContinuity.ts";
 import * as ContinuityRuntime from "../goals/continuity/RuntimeIntegration.ts";
 
@@ -90,6 +92,7 @@ const runtime = Replay.layerWithRegistryAndServices(
 // The restored owners, event/projection/receipt stores and SQL are real; the replay
 // thread adapter forwards its reads and dispatches to the real orchestrator.
 const unrelatedServices = Layer.mergeAll(
+  HandoffTestkit.layerUnused,
   ProviderRegistry.layer(),
   adapters,
   Layer.mock(ProjectService.ProjectService)({}),

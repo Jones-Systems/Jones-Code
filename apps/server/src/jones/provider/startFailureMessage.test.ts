@@ -16,15 +16,30 @@ const openError = (cause?: unknown) =>
 const OPEN_MESSAGE =
   "Failed to open provider instance codex_example session provider-session:example.";
 
-it("keeps the session-open text when the cause is a tagged error without a message", () => {
-  const cause = new RuntimeUseError({ reason: "runtime_use_unavailable" });
-  assert.equal(cause.message, "");
-  const error = openError(cause);
-
-  const message = startFailureCauseMessage(error, error.cause);
-
-  assert.equal(message, OPEN_MESSAGE);
-  assert.equal(makeProviderFailure({ cause: error, message }).message, OPEN_MESSAGE);
+it("reports blank runtime-use refusals using bounded messages", () => {
+  for (const [reason, expected] of [
+    ["runtime_use_unavailable", "The provider could not verify that the workspace is safe to use."],
+    [
+      "runtime_use_workspace_alias",
+      "The provider cannot open the workspace through a symbolic link.",
+    ],
+    ["runtime_use_conflicting_deletion", "Workspace deletion is in progress or still unresolved."],
+    [
+      "runtime_use_original_scope_changed",
+      "A runtime safety check blocked provider startup (runtime_use_original_scope_changed).",
+    ],
+    [
+      "runtime_use_PRIVATE",
+      "A runtime safety check blocked provider startup (runtime_use_unclassified).",
+    ],
+  ] as const) {
+    const cause = new RuntimeUseError({ reason, cause: new Error("PRIVATE") });
+    assert.equal(cause.message, "");
+    const error = openError(cause);
+    const message = startFailureCauseMessage(error, error.cause);
+    assert.equal(message, expected);
+    assert.equal(makeProviderFailure({ cause: error, message }).message, expected);
+  }
 });
 
 it("prefers a nonblank nested error or string reason", () => {

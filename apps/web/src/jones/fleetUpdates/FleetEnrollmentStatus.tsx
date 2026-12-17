@@ -1,3 +1,4 @@
+import { T, Var, useGT } from "gt-react";
 import { useId, useState } from "react";
 import { Button } from "../../components/ui/button";
 import { Checkbox } from "../../components/ui/checkbox";
@@ -24,6 +25,8 @@ const READINESS_HINT: Record<FleetHostReadiness, string | null> = {
 export function FleetEnrollmentStatus({
   label,
   enrolled,
+  disabling = false,
+  differentEnrollment = false,
   readiness,
   campaign,
   follower,
@@ -36,6 +39,8 @@ export function FleetEnrollmentStatus({
 }: {
   readonly label: string;
   readonly enrolled: boolean;
+  readonly disabling?: boolean;
+  readonly differentEnrollment?: boolean;
   readonly readiness: FleetHostReadiness;
   /** Progress of the latest laptop update this host takes part in. */
   readonly campaign?:
@@ -50,6 +55,7 @@ export function FleetEnrollmentStatus({
   readonly onToggle: () => void;
   readonly onRefresh: () => void;
 }) {
+  const gt = useGT();
   const [aboutOpen, setAboutOpen] = useState(false);
   const aboutId = useId();
   const hint = enrolled && readiness !== "unavailable" ? null : READINESS_HINT[readiness];
@@ -59,7 +65,13 @@ export function FleetEnrollmentStatus({
       : campaign !== undefined
         ? `Laptop update: ${campaign.laptopPhase} · Host: ${campaign.hostPhase}${campaign.reason ? ` · ${campaign.reason}` : ""}`
         : undefined;
-  const state = enrolled ? "On" : "Off";
+  const state = enrolled
+    ? "On"
+    : disabling
+      ? gt`Turning off`
+      : differentEnrollment
+        ? gt`Host on`
+        : "Off";
   return (
     <Popover>
       <PopoverTrigger
@@ -79,7 +91,7 @@ export function FleetEnrollmentStatus({
             <div className="min-w-0">
               <p className="text-sm font-medium text-foreground">Automatic updates</p>
               <p className="text-muted-foreground">
-                {hint === null ? "Install this laptop's build after each laptop update." : hint}
+                {hint === null ? gt`Follow verified builds reported by this laptop.` : hint}
               </p>
             </div>
             <div className="flex shrink-0 items-center gap-1">
@@ -97,18 +109,20 @@ export function FleetEnrollmentStatus({
                 >
                   <RefreshIcon refreshing={busy} />
                 </TooltipTrigger>
-                <TooltipPopup side="top">Refresh status</TooltipPopup>
+                <TooltipPopup side="top">
+                  {enrolled ? "Refresh laptop report and host status" : "Refresh status"}
+                </TooltipPopup>
               </Tooltip>
               <Switch
                 size="sm"
                 checked={enrolled}
                 aria-label={`${enrolled ? "Turn off" : "Turn on"} automatic updates for ${label}`}
-                disabled={busy || (!enrolled && readiness !== "qualified")}
+                disabled={busy || disabling || (!enrolled && readiness !== "qualified")}
                 onCheckedChange={onToggle}
               />
             </div>
           </div>
-          {!enrolled && readiness === "qualified" ? (
+          {!enrolled && !disabling && readiness === "qualified" ? (
             <label className="flex items-center gap-2 text-muted-foreground">
               <Checkbox
                 checked={continueThreads}
@@ -123,6 +137,19 @@ export function FleetEnrollmentStatus({
               {progress}
             </p>
           ) : null}
+          {disabling ? (
+            <p role="status">
+              <T>
+                Laptop dispatch is off. The host may still update until it confirms. Jones Code
+                retries when it can reach this host.
+              </T>
+            </p>
+          ) : null}
+          {differentEnrollment ? (
+            <p role="status">
+              <T>The host is using a different automatic-update enrollment.</T>
+            </p>
+          ) : null}
           {notice ? <p role="status">{notice}</p> : null}
           <DisclosureButton
             open={aboutOpen}
@@ -134,8 +161,12 @@ export function FleetEnrollmentStatus({
           {aboutOpen ? (
             <div id={aboutId} className={DETAIL_PANEL_CLASSNAME}>
               <p>
-                Turning this on enrolls only {label}’s qualified service. It installs a build after
-                this laptop commits the same source; an offline host updates when it reconnects.
+                <T>
+                  Turning this on enrolls only <Var>{label}</Var>’s qualified service. The host
+                  follows the latest eligible build this laptop reports. For a build installed
+                  through Install status, select the host in that plan or use Match laptop. These
+                  installs require review.
+                </T>
               </p>
               <p>
                 A host that updates itself prepares this laptop’s installed build as soon as it
@@ -144,8 +175,10 @@ export function FleetEnrollmentStatus({
                 apart.
               </p>
               <p>
-                Turning it off stops dispatch from this laptop first. Host transactions already
-                accepted still finish.
+                <T>
+                  Turning it off stops dispatch from this laptop first. Wait for the host to confirm
+                  the shutoff. Host transactions already accepted still finish.
+                </T>
               </p>
               {readiness === "setup-required" && !enrolled ? (
                 <p>Before enrolling, verify and adopt a source-qualified service on this host.</p>

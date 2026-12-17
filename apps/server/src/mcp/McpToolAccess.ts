@@ -1,6 +1,9 @@
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
+import * as HistoryMirror from "../jones/historyMirror/HistoryMirror.ts";
+import * as HistoryMirrorMcp from "../jones/historyMirror/mcp.ts";
 import * as PersonalForward from "../jones/mcp/workstreams/personalForward.ts";
 import * as RemoteAdmissionMcp from "../jones/remoteAdmissionIntegration/mcp.ts";
+import * as IngressProvenanceMcp from "../jones/ingressProvenance/mcp.ts";
 import {
   type EnvironmentId,
   type OrchestrationV2LinkOrigin,
@@ -15,6 +18,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
+import * as Semaphore from "effect/Semaphore";
 import * as Struct from "effect/Struct";
 import type * as Layer from "effect/Layer";
 import type * as Scope from "effect/Scope";
@@ -26,10 +30,17 @@ import {
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
-import { assertNotLinked, assertSameLink, callerLinkOrigin } from "./linkOrigin.ts";
+import * as ToolFailures from "./ToolFailures.ts";
+import {
+  assertFullAccessNamingLink,
+  assertNotLinked,
+  assertSameLink,
+  callerLinkOrigin,
+} from "./linkOrigin.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import {
+  assertBroadestAccess,
   assertFullAccess,
   assertLiveCaller,
   assertTargetWithinLimits,
@@ -139,19 +150,22 @@ const assertCheckoutAttached = Effect.fn("McpToolAccess.assertCheckoutAttached")
     yield* policy.value.assertAttached(caller.scope.thread.threadId).pipe(
       Effect.mapError(
         () =>
+          // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
           new OrchestratorMcpFailure({
             code: "attach_required",
-            message: "attach_required: call t3_worktree_handoff before T3 MCP writes.",
+            message:
+              "attach_required: call t3_worktree_handoff before this operation. For isolated delegation, request a new worktree.",
           }),
       ),
     );
 });
 
-const writingCaller = refuseReadOnlyClient.pipe(
+const writingCallerBase = refuseReadOnlyClient.pipe(
   Effect.andThen(loadCaller()),
   Effect.tap(assertLiveCaller),
-  Effect.tap(assertCheckoutAttached),
 );
+
+const writingCaller = writingCallerBase.pipe(Effect.tap(assertCheckoutAttached));
 
 const orchestratingCaller = refuseReadOnlyClient.pipe(
   Effect.andThen(readCaller()),
@@ -163,11 +177,18 @@ const requireThreadCaller = McpInvocationContext.McpInvocationContext.pipe(
   Effect.flatMap((scope) => McpInvocationContext.requireThreadScope(scope, "This tool")),
 );
 
-export const reads = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
-  declare(
-    (params: P) => handle(params),
-    () => Effect.void,
-  );
+export const reads = <P, A, E, R>(
+  handle: (params: P) => Effect.Effect<A, E, R>,
+  beforeForwarding?: RemoteCheck<P>,
+) => declare((params: P) => handle(params), beforeForwarding ?? (() => Effect.void));
+
+// Each of these reads holds one of the server's four SQLite readers for seconds on a large
+// database. A burst of agents reading history took every reader, and UI reads waited behind them.
+const historyReads = Semaphore.makeUnsafe(2);
+
+/** A read over many threads or a whole timeline. Only two run at once; the rest wait their turn. */
+export const readsHistory = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
+  reads((params: P) => historyReads.withPermits(1)(handle(params)));
 
 export const readsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
   declare((params: P) => requireThreadCaller.pipe(Effect.flatMap(() => handle(params))), undefined);
@@ -204,15 +225,20 @@ export const actsAsCallerWithReceipt = <P, A, E, R>(
     undefined,
   );
 
-export const actsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
-  declare(
+export const actsAsCaller = <P, A, E, R>(
+  handle: (params: P) => Effect.Effect<A, E, R>,
+  options?: { readonly allowUnattachedConversation?: true | ((params: P) => boolean) },
+) => {
+  const allow = options?.allowUnattachedConversation;
+  return declare(
     (params: P) =>
       requireThreadCaller.pipe(
-        Effect.andThen(writingCaller),
+        Effect.andThen(allow === true || allow?.(params) ? writingCallerBase : writingCaller),
         Effect.flatMap(() => handle(params)),
       ),
     undefined,
   );
+};
 
 /**
  * Changes something that belongs to no thread, such as a pending upload or a
@@ -239,6 +265,24 @@ export const writes = <P, A, E, R>(
     () => orchestratingCaller,
   );
 
+/**
+ * Drives work that runs for this environment's owner in modes its definition picks, such as a
+ * workflow run. `what` names it in a refusal, after "can" or "cannot".
+ */
+export const writesOwnerWork = <P, A, E, R>(
+  what: string,
+  handle: (params: P) => Effect.Effect<A, E, R>,
+) => {
+  const check = orchestratingCaller.pipe(
+    Effect.tap((caller) => assertNotLinked(caller, what)),
+    Effect.tap((caller) => assertBroadestAccess(caller, what)),
+  );
+  return declare(
+    (params: P) => check.pipe(Effect.flatMap(() => handle(params))),
+    () => check,
+  );
+};
+
 /** Requires handler capability checks, not thread control; linked work is refused the same way. */
 export const writesWithCapability = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
   declare(
@@ -253,18 +297,20 @@ export const writesWithCapability = <P, A, E, R>(handle: (params: P) => Effect.E
 export const writesThreads = <P, A, E, R>(
   threads: (params: P) => ReadonlyArray<ThreadId | undefined>,
   handle: (params: P) => Effect.Effect<A, E, R>,
-) =>
-  declare(
+  options?: { readonly allowUnattachedConversation?: true },
+) => {
+  const callerCheck = options?.allowUnattachedConversation ? writingCallerBase : writingCaller;
+  return declare(
     (params: P) =>
       Effect.gen(function* () {
-        const caller = yield* writingCaller;
+        const caller = yield* callerCheck;
         for (const threadId of threads(params)) {
           if (threadId === undefined || threadId === caller.scope.thread?.threadId) continue;
           const target = yield* caller.threads
             .getThreadShell(threadId)
             .pipe(Effect.mapError(unavailable));
           if (target !== null && target.deletedAt === null) {
-            yield* assertTargetWithinLimits(caller.limits, target);
+            yield* assertTargetWithinLimits(caller.limits, target, caller.scope.client);
             yield* assertSameLink(caller, target);
           }
         }
@@ -281,8 +327,9 @@ export const writesThreads = <P, A, E, R>(
           ),
         );
       }),
-    () => writingCaller,
+    () => callerCheck,
   );
+};
 
 /** Inspection stays readable; mutations use the same caller, mode and link checks as thread writes. */
 export const readsOrWritesThreads = <P, A, E, R>(
@@ -371,6 +418,7 @@ export const startsOrContinuesThreads = <P, A, E, R>(
   },
   handle: (params: P, gate: ThreadStartGate) => Effect.Effect<A, E, R>,
   linked: "stamped" | { readonly refused: string },
+  checkForwarding?: (params: P) => Effect.Effect<void, OrchestratorMcpFailure>,
 ) => {
   const started = Effect.fn("McpToolAccess.startsOrContinuesThreads.started")(function* (
     caller: Caller,
@@ -415,7 +463,10 @@ export const startsOrContinuesThreads = <P, A, E, R>(
         };
         return yield* handle(params, gate);
       }),
-    (params: P) => Effect.flatMap(writingCaller, (caller) => started(caller, params)),
+    (params: P) =>
+      Effect.flatMap(writingCaller, (caller) => started(caller, params)).pipe(
+        Effect.tap(() => checkForwarding?.(params) ?? Effect.void),
+      ),
   );
 };
 
@@ -458,6 +509,7 @@ export const afterForwarding = <P, A, E, R, E2, R2>(
 
 const fullAccessRequired =
   "Changing projects or environment settings needs a live full-access/default calling thread or a full-access client.";
+const changesEnvironment = "change projects or environment settings";
 
 /** Recheck after waits before writing; caller modes may have changed. */
 export const writesEnvironment = <P, A, E, R>(
@@ -477,9 +529,11 @@ export const writesEnvironment = <P, A, E, R>(
     Effect.tap((caller) =>
       options?.linkedCallers === "allowed"
         ? Effect.void
-        : assertNotLinked(caller, "change projects or environment settings"),
+        : assertNotLinked(caller, changesEnvironment),
     ),
-    Effect.tap((caller) => assertFullAccess(caller, fullAccessRequired)),
+    Effect.tap((caller) =>
+      assertFullAccessNamingLink(caller, fullAccessRequired, changesEnvironment),
+    ),
   );
   return declare(
     (params: P) => check.pipe(Effect.flatMap(() => handle(params, check))),
@@ -545,6 +599,11 @@ const linksUnavailable = new OrchestratorMcpFailure({
   message: "This environment cannot reach linked environments.",
 });
 
+const THREAD_ONLY = new Set<unknown>([
+  McpInvocationContext.hiddenFromOutsideClients,
+  McpInvocationContext.hiddenWithoutBackgroundWait,
+]);
+
 /**
  * Every tool that takes a linked environment runs there the same way: its
  * declaration checks the caller here, and the same call goes to the other
@@ -558,6 +617,8 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
 ) {
   // Optional so toolkits that never leave this environment build without it.
   const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+  // Jones: linked thread reads may fall back to a read-only history mirror when the peer is offline.
+  const historyMirror = yield* Effect.serviceOption(HistoryMirror.HistoryMirror);
   const handlers: Record<string, unknown> = { ...checked };
   for (const [name, declaration] of Object.entries<Declaration<unknown>>(declarations)) {
     const tool = toolkit.tools[name];
@@ -566,11 +627,16 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
       tool,
       handlers[name] as (params: object) => Effect.Effect<unknown, OrchestratorMcpFailure>,
     );
+    // Jones: a tainted run's lineage follows what it starts, and voice-raised answers are refused.
+    if (IngressProvenanceMcp.wrapsTool(tool))
+      handlers[name] = yield* IngressProvenanceMcp.wrap(
+        tool,
+        handlers[name] as (params: object) => Effect.Effect<unknown, OrchestratorMcpFailure>,
+      );
     const remote = remoteCheckOf(declaration);
     if (
       remote === undefined &&
-      Context.getOrUndefined(tool.annotations, McpSchema.EnabledWhen) !==
-        McpInvocationContext.hiddenFromOutsideClients
+      !THREAD_ONLY.has(Context.getOrUndefined(tool.annotations, McpSchema.EnabledWhen))
     )
       return yield* Effect.die(
         `${name} acts as its calling thread, so outside clients must not be offered it.`,
@@ -590,7 +656,10 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const target = PeerForwarding.remoteTarget(scope, environmentId);
-        if (target === undefined) return yield* here(params);
+        if (target === undefined) {
+          yield* HistoryMirrorMcp.checkLocalHistorySource(name, params);
+          return yield* here(params);
+        }
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
         yield* (remote as RemoteCheck<typeof params>)(params);
         if (Option.isNone(forwarding)) return yield* linksUnavailable;
@@ -599,6 +668,7 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
             ? yield* PersonalForward.enrichAssignment(params).pipe(
                 Effect.mapError(
                   () =>
+                    // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
                     new OrchestratorMcpFailure({
                       code: "orchestration_error",
                       message: "Personal Workstreams storage is unavailable.",
@@ -606,12 +676,40 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
                 ),
               )
             : params;
-        const result = yield* forwarding.value.call(scope, tool, target, {
-          ...enriched,
-          environmentId,
-        });
+        const forwardingService = forwarding.value;
+        const result = HistoryMirrorMcp.isMirrorReadTool(name)
+          ? yield* HistoryMirrorMcp.routeRead({
+              name,
+              target,
+              params: enriched as Record<string, unknown>,
+              mirror: historyMirror,
+              live: (live) =>
+                forwardingService.call(scope, tool, target, {
+                  ...(live as typeof enriched),
+                  environmentId,
+                }),
+            })
+          : yield* forwardingService.call(scope, tool, target, {
+              ...HistoryMirrorMcp.withoutHistorySource(enriched).params,
+              environmentId,
+            } as typeof enriched & { readonly environmentId?: EnvironmentId });
         return forwarded === undefined ? result : yield* forwarded(params, target, result);
       });
+  }
+  // The MCP result of a declared failure is its message, so its code is noted here for analytics.
+  for (const [name, handle] of Object.entries(handlers)) {
+    handlers[name] = (params: unknown) =>
+      (handle as (params: unknown) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>)(
+        params,
+      ).pipe(
+        Effect.tapError(
+          Effect.fnUntraced(function* (error) {
+            const failure = yield* ToolFailures.ToolCallFailure;
+            const code = ToolFailures.declaredFailureCode(error);
+            if (failure !== undefined && code !== undefined) failure.code = code;
+          }),
+        ),
+      );
   }
   return handlers as Toolkit.HandlersFrom<Tools>;
 });

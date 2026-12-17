@@ -1,7 +1,7 @@
 {
   "schema": "jones.boundary-fragment/v1",
   "feature": "preview-input-isolation",
-  "jonesOwnedPaths": [],
+  "jonesOwnedPaths": ["apps/desktop/src/jones/previewInputIsolation.test.ts"],
   "hookPaths": [],
   "tombstones": [],
   "allowedImports": []

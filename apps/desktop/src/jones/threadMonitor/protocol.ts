@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Native session adapter serves only local, confined static assets.
+// oxlint-disable effecttsgo/node-builtin-import -- Native session adapter serves only local, confined static assets.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import type { Session } from "electron";

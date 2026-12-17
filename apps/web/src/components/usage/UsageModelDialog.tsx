@@ -1,3 +1,4 @@
+import { T, useGT, useLocale, Var, plural, part } from "gt-react";
 import { formatPercent, formatTokens, formatUsd } from "@t3tools/shared/usageFormat";
 import { isModelCostUnknown, type ModelTotals } from "@t3tools/shared/usageMerge";
 
@@ -48,6 +49,8 @@ export function UsageModelDialog({
   readonly onSetPrice: () => void;
   readonly onClose: () => void;
 }) {
+  const gt = useGT();
+  const locale = useLocale();
   const usage = mergeAnsweredUsage(
     environments,
     (bucket) => bucket.provider === model.provider && bucket.model === model.model,
@@ -76,7 +79,9 @@ export function UsageModelDialog({
           </div>
           <DialogDescription>
             {presentation.label}
-            {costUnknown ? "" : ` · ${formatPercent(model.costShare)} of cost`}
+            {costUnknown
+              ? ""
+              : ` · ${gt`${{ share: formatPercent(model.costShare, undefined, locale) }} of cost`}`}
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
@@ -87,7 +92,7 @@ export function UsageModelDialog({
                 <div className="flex min-w-0 flex-col gap-0.5">
                   <dt className="text-xs text-muted-foreground">Cache hit</dt>
                   <dd className="text-2xl font-semibold text-foreground">
-                    {formatPercent(hitRate)}
+                    {formatPercent(hitRate, undefined, locale)}
                   </dd>
                 </div>
               </dl>
@@ -110,21 +115,21 @@ export function UsageModelDialog({
             <div className="grid gap-x-10 gap-y-8 sm:grid-cols-2">
               {costUnknown ? null : (
                 <UsageShareBar
-                  label="Cost by type"
+                  label={gt`Cost by type`}
                   segments={costTypeSegments(usage.categoryCost)}
-                  format={formatUsd}
+                  format={(value: number) => formatUsd(value, locale)}
                 />
               )}
               <UsageShareBar
-                label="Tokens by type"
+                label={gt`Tokens by type`}
                 segments={tokenTypeSegments(model.tokens)}
-                format={formatTokens}
+                format={(value) => formatTokens(value, locale)}
               />
               {usage.speedCost.fast + usage.speedCost.ultrafast > 0 ? (
                 <UsageShareBar
-                  label="Cost by speed"
+                  label={gt`Cost by speed`}
                   segments={speedCostSegments(usage.speedCost)}
-                  format={formatUsd}
+                  format={(value: number) => formatUsd(value, locale)}
                   aside={<SpeedPremium premiumUsd={usage.speedCost.premium} />}
                 />
               ) : null}
@@ -133,10 +138,18 @@ export function UsageModelDialog({
         </DialogPanel>
         {model.unpricedTokens > 0 ? (
           <DialogFooter variant="bare" className="items-center sm:justify-between">
-            <span className="text-xs text-muted-foreground">
-              {formatTokens(model.unpricedTokens)} tokens have no known price
+            <span className="text-xs text-muted-foreground sm:flex-1">
+              {gt`${plural(
+                { n: Math.round(model.unpricedTokens) },
+                {
+                  one: part`${{ tokens: formatTokens(model.unpricedTokens, locale) }} token has no known price`,
+                  other: part`${{ tokens: formatTokens(model.unpricedTokens, locale) }} tokens have no known price`,
+                },
+              )}`}
             </span>
-            <Button onClick={onSetPrice}>Set price</Button>
+            <Button onClick={onSetPrice}>
+              <T>Set price</T>
+            </Button>
           </DialogFooter>
         ) : null}
       </DialogPopup>
@@ -145,9 +158,15 @@ export function UsageModelDialog({
 }
 
 export function SpeedPremium({ premiumUsd }: { readonly premiumUsd: number }) {
+  const locale = useLocale();
   return (
     <span className="text-xs text-muted-foreground">
-      Premium <span className="text-foreground tabular-nums">{formatUsd(premiumUsd)}</span>
+      <T>
+        Premium{" "}
+        <span className="text-foreground tabular-nums">
+          <Var>{formatUsd(premiumUsd, locale)}</Var>
+        </span>
+      </T>
     </span>
   );
 }

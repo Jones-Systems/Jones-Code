@@ -38,13 +38,16 @@ function fixture() {
   const links = Layer.succeed(PeerLinks.PeerLinks, {
     enabled: Effect.succeed(true),
     list: Effect.succeed([]),
+    names: Effect.succeed([]),
     currentGeneration: () => Effect.sync(() => Option.fromNullishOr(generation)),
     link: unused,
+    linkUnlessLinked: unused,
     describe: unused,
     get: unused,
     unlink: unused,
     resolve: unused,
     recordOutcome: unused,
+    recordExpiry: unused,
   });
   const peers = Layer.succeed(PeerMcpClient.PeerMcpClient, {
     call: (input) =>
@@ -69,6 +72,7 @@ function fixture() {
         ).pipe(
           Effect.mapError(
             () =>
+              // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
               new OrchestratorMcpFailure({
                 code: "orchestration_error",
                 message: "Invalid response",

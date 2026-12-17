@@ -8,6 +8,8 @@ import * as StartRefusalProbe from "../../jones/startRefusal/Probe.ts";
 import * as GoalContinuityRuntime from "../../jones/goals/continuity/RuntimeIntegration.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import type * as CheckoutIntent from "../../jones/ordinaryCheckout/CheckoutIntent.ts";
+import * as RecoveryStartDenial from "../../jones/provider/RecoveryStartDenial.ts";
+import type { PreparedStartCheckout } from "../../jones/workspaceLifecycle/PreparedStartCheckout.ts";
 import * as RuntimeLayer from "../runtimeLayer.ts";
 import { resolveServerParallelismProfile } from "../../jones/serverParallelism/config.ts";
 import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
@@ -19,7 +21,9 @@ import type {
   ModelSelection,
   OrchestrationV2ProviderThread,
   ProviderDriverKind,
+  ProviderInstanceId,
   ProviderReplayTranscript,
+  ResponseStreamingMode,
   ThreadId,
 } from "@t3tools/contracts";
 import { ProviderRuntimeBinding } from "@t3tools/contracts";
@@ -40,6 +44,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import type { MigrationError } from "effect/sql/Migrator";
 import type { SqlError } from "effect/sql/SqlError";
 
+import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as CheckpointStore from "../../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../../config.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
@@ -64,6 +69,7 @@ import * as EventSink from "../EventSink.ts";
 import * as EventStore from "../EventStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Orchestrator from "../Orchestrator.ts";
+import * as ProjectionMaintenance from "../ProjectionMaintenance.ts";
 import * as ProjectionStore from "../ProjectionStore.ts";
 import * as ProjectStore from "../ProjectStore.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -76,6 +82,7 @@ import * as ProviderInstallationGate from "../../provider/ProviderInstallationGa
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "../ProviderRuntimeRecoveryService.ts";
 import * as ProviderSessionManager from "../ProviderSessionManager.ts";
+import * as CommandOutputHub from "../CommandOutputHub.ts";
 import * as CommandOutputRecorder from "./CommandOutputRecorder.ts";
 import * as ProviderSwitchService from "../ProviderSwitchService.ts";
 import * as ProviderTurnControlService from "../ProviderTurnControlService.ts";
@@ -87,10 +94,13 @@ import * as RunExecutionService from "../RunExecutionService.ts";
 import * as RunFinalizationService from "../RunFinalizationService.ts";
 import * as ThreadTitleRegenerationService from "../ThreadTitleRegenerationService.ts";
 import * as RuntimePolicy from "../RuntimePolicy.ts";
+import * as WorkspaceFolders from "../../workspace/WorkspaceFolders.ts";
+import * as TaskFolderStore from "../../workspace/TaskFolderStore.ts";
 import * as TurnItemPositionStore from "../TurnItemPositionStore.ts";
 import * as RuntimeRequestService from "../RuntimeRequestService.ts";
 import * as ThreadCommandExecutor from "../ThreadCommandExecutor.ts";
 import * as ThreadForkService from "../ThreadForkService.ts";
+import { ThreadWorktreeRestore } from "../../workspace/restoreMissingWorktree.ts";
 import {
   runOrchestratorV2Scenario,
   type OrchestratorV2ScenarioStepError,
@@ -102,8 +112,13 @@ import {
   type ProviderReplayGate,
 } from "@t3tools/provider-testing/replayGate";
 
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
+
 interface ReplayWriter {
-  readonly binding: typeof ProviderRuntimeBinding.Type;
+  readonly binding: ProviderRuntimeBinding;
   readonly pending: Set<Fiber.Fiber<void, ProviderAdapter.ProviderAdapterV2Error>>;
   retirement?: Deferred.Deferred<ProviderAdapter.RuntimeRetirementReceipt>;
 }
@@ -390,6 +405,7 @@ export function makeReplayServerConfig(
       providerStatusCacheDir,
       worktreesDir,
       worktreeCheckoutCacheDir: path.join(providerStatusCacheDir, "worktree-checkouts"),
+      workflowsDir: path.join(baseDir, "workflows"),
       attachmentsDir,
       browserArtifactsDir: path.join(stateDir, "browser-artifacts"),
       environmentThemesDir,
@@ -438,20 +454,7 @@ export function runOrchestratorV2ProviderReplayScenario<
 >(
   scenario: OrchestratorV2ProviderReplayScenario<Transcript>,
   harness: OrchestratorV2ProviderReplayHarness<Transcript, Error>,
-  options: {
-    readonly databaseLayer?: Layer.Layer<SqlClient.SqlClient, ReplayDatabaseError>;
-    readonly continuationRequestsLayer?: Layer.Layer<never>;
-    readonly startAdmissionLayer?: Layer.Layer<ControlAdmission.ControlAdmission>;
-    readonly configureMcp?: boolean;
-    readonly onSessionDetached?: (
-      input: Parameters<ProviderSessionManager.ProviderSessionManagerV2["Service"]["detach"]>[0],
-    ) => Effect.Effect<void>;
-    readonly runEffectWorker?: boolean;
-    readonly runContinuationWorker?: boolean;
-    readonly recoverOnStartup?: boolean;
-    readonly continueThreadsAfterServerUpdate?: boolean;
-    readonly managedPolicy?: ManagedPolicyDocument;
-  } = {},
+  options: ProviderReplayLayerOptions = {},
 ): Effect.Effect<
   OrchestratorV2ScenarioResult,
   | Orchestrator.OrchestratorV2Error
@@ -482,27 +485,14 @@ export function runOrchestratorV2ProviderReplayScenario<
 export function layerProviderReplay<Transcript extends ProviderReplayTranscript, Error>(
   scenario: OrchestratorV2ProviderReplayScenario<Transcript>,
   harness: OrchestratorV2ProviderReplayHarness<Transcript, Error>,
-  options: {
-    readonly databaseLayer?: Layer.Layer<SqlClient.SqlClient, ReplayDatabaseError>;
-    readonly continuationRequestsLayer?: Layer.Layer<never>;
-    readonly startAdmissionLayer?: Layer.Layer<ControlAdmission.ControlAdmission>;
-    readonly configureMcp?: boolean;
-    readonly onSessionDetached?: (
-      input: Parameters<ProviderSessionManager.ProviderSessionManagerV2["Service"]["detach"]>[0],
-    ) => Effect.Effect<void>;
-    readonly runEffectWorker?: boolean;
-    readonly runContinuationWorker?: boolean;
-    readonly recoverOnStartup?: boolean;
-    readonly continueThreadsAfterServerUpdate?: boolean;
-    readonly managedPolicy?: ManagedPolicyDocument;
-    readonly replayGate?: ProviderReplayGate;
-  } = {},
+  options: ProviderReplayLayerOptions & { readonly replayGate?: ProviderReplayGate } = {},
 ): Layer.Layer<
   | Orchestrator.OrchestratorV2
   | EffectWorker.OrchestrationEffectWorkerV2
   | EffectWorker.OrchestrationEffectExecutorV2
   | EffectOutbox.EffectOutboxV2
   | EventSink.EventSinkV2
+  | EventStore.EventStoreV2
   | CommandOutputRecorder.CommandOutputRecorder
   | ProviderSessionManager.ProviderSessionManagerV2,
   Error | ReplayInfrastructureError
@@ -522,9 +512,13 @@ export function layerWithRegistry<Error>(
   | EffectWorker.OrchestrationEffectExecutorV2
   | EffectOutbox.EffectOutboxV2
   | EventSink.EventSinkV2
+  | EventStore.EventStoreV2
   | ProviderSessionManager.ProviderSessionManagerV2
   | CommandOutputRecorder.CommandOutputRecorder
-  | ThreadCommandExecutor.ThreadCommandExecutor,
+  | CommandOutputHub.CommandOutputHub
+  | ThreadCommandExecutor.ThreadCommandExecutor
+  | PreviewAgentActivity.PreviewAgentActivity
+  | ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService,
   Error | ReplayInfrastructureError
 > {
   // Narrow the runtime context too: leaked mocks override consumers' real services.
@@ -540,6 +534,7 @@ export function layerWithRegistry<Error>(
     ),
     Layer.effect(EffectOutbox.EffectOutboxV2, EffectOutbox.EffectOutboxV2),
     Layer.effect(EventSink.EventSinkV2, EventSink.EventSinkV2),
+    Layer.effect(EventStore.EventStoreV2, EventStore.EventStoreV2),
     Layer.effect(
       ProviderSessionManager.ProviderSessionManagerV2,
       ProviderSessionManager.ProviderSessionManagerV2,
@@ -548,14 +543,85 @@ export function layerWithRegistry<Error>(
       CommandOutputRecorder.CommandOutputRecorder,
       CommandOutputRecorder.CommandOutputRecorder,
     ),
+    // Upstream thread management reads live command output from the recorder's hub.
+    Layer.effect(CommandOutputHub.CommandOutputHub, CommandOutputHub.CommandOutputHub),
     Layer.effect(
       ThreadCommandExecutor.ThreadCommandExecutor,
       ThreadCommandExecutor.ThreadCommandExecutor,
+    ),
+    Layer.effect(
+      PreviewAgentActivity.PreviewAgentActivity,
+      PreviewAgentActivity.PreviewAgentActivity,
+    ),
+    Layer.effect(
+      ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService,
+      ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService,
     ),
   ).pipe(Layer.provide(layerWithRegistryAndServices(...args)));
 }
 
 /** Exposes domain services for registered-tool tests without leaking workspace mocks. */
+/**
+ * Jones keeps its own replay graph; the upstream fields at the end map onto it so upstream
+ * stories and fixtures build against the same harness.
+ */
+export interface ProviderReplayLayerOptions {
+  readonly eventStoreLayer?: Layer.Layer<EventStore.EventStoreV2, never, SqlClient.SqlClient>;
+  readonly checkoutIntentLayer?: Layer.Layer<
+    CheckoutIntent.CheckoutIntent,
+    MigrationError | PlatformError.PlatformError | SqlError
+  >;
+  readonly serverConfigLayer?: Layer.Layer<ServerConfig.ServerConfig>;
+  readonly databaseLayer?: Layer.Layer<SqlClient.SqlClient, ReplayDatabaseError>;
+  readonly runEffectWorker?: boolean;
+  readonly useProductionThreadManagement?: boolean;
+  readonly idleTimeoutMs?: number;
+  readonly mcpSessionRegistryLayer?: Layer.Layer<McpSessionRegistry.McpSessionRegistry>;
+  readonly startRefusalProbeLayer?: Layer.Layer<StartRefusalProbe.Probe> | false;
+  readonly isMcpCallerAttached?: ProviderSessionManager.ProviderSessionManagerV2["Service"]["isMcpCallerAttached"];
+  readonly continuationRequestsLayer?: Layer.Layer<never>;
+  readonly startAdmissionLayer?: Layer.Layer<ControlAdmission.ControlAdmission>;
+  readonly configureMcp?: boolean;
+  readonly beforeEffectExecution?: (
+    effect: EffectOutbox.OrchestrationEffectV2,
+  ) => Effect.Effect<void>;
+  readonly onSessionDetached?: (
+    input: Parameters<ProviderSessionManager.ProviderSessionManagerV2["Service"]["detach"]>[0],
+  ) => Effect.Effect<void>;
+  readonly runContinuationWorker?: boolean;
+  readonly recoverOnStartup?: boolean;
+  readonly continueThreadsAfterServerUpdate?: boolean;
+  /** Lets a test hold a projection read open to order concurrent dispatches. */
+  readonly wrapProjectionStore?: (
+    store: ProjectionStore.ProjectionStoreV2Shape,
+  ) => ProjectionStore.ProjectionStoreV2Shape;
+  readonly wrapEventSink?: (sink: EventSink.EventSinkV2Shape) => EventSink.EventSinkV2Shape;
+  readonly preparedStartCheckoutLayer?: Layer.Layer<
+    PreparedStartCheckout,
+    ReplayInfrastructureError
+  >;
+  readonly managedPolicy?: ManagedPolicyDocument;
+  /** The instances the ingestor reads snapshots from, such as an endpoint behind a hub. */
+  readonly providerInstances?: Partial<
+    ProviderInstanceRegistry.ProviderInstanceRegistry["Service"]
+  >;
+  readonly threadGroupsEnabled?: boolean;
+  readonly responseStreamingMode?: ResponseStreamingMode;
+  /** Server settings over the harness defaults, such as to enable a provider instance. */
+  readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
+  /** Upstream's name for `continuationRequestsLayer`. */
+  readonly continuationRequests?: Layer.Layer<never>;
+}
+
+export const enabledInstanceSettings = (variant: {
+  readonly driver: ProviderDriverKind;
+  readonly modelSelection: { readonly instanceId: ProviderInstanceId };
+}) => ({
+  providerInstances: {
+    [variant.modelSelection.instanceId]: { driver: variant.driver, enabled: true },
+  },
+});
+
 export function layerWithRegistryAndServices<Error>(
   scenario: Pick<OrchestratorV2ProviderReplayScenario, "name" | "runtimePolicyOverride">,
   registryLayer: Layer.Layer<
@@ -563,36 +629,7 @@ export function layerWithRegistryAndServices<Error>(
     Error,
     McpProviderSessions.McpProviderSessions
   >,
-  options: {
-    readonly eventStoreLayer?: Layer.Layer<EventStore.EventStoreV2, never, SqlClient.SqlClient>;
-    readonly checkoutIntentLayer?: Layer.Layer<
-      CheckoutIntent.CheckoutIntent,
-      MigrationError | PlatformError.PlatformError | SqlError
-    >;
-    readonly serverConfigLayer?: Layer.Layer<ServerConfig.ServerConfig>;
-    readonly databaseLayer?: Layer.Layer<SqlClient.SqlClient, ReplayDatabaseError>;
-    readonly runEffectWorker?: boolean;
-    readonly mcpSessionRegistryLayer?: Layer.Layer<McpSessionRegistry.McpSessionRegistry>;
-    readonly startRefusalProbeLayer?: Layer.Layer<StartRefusalProbe.Probe> | false;
-    readonly isMcpCallerAttached?: ProviderSessionManager.ProviderSessionManagerV2["Service"]["isMcpCallerAttached"];
-    readonly continuationRequestsLayer?: Layer.Layer<never>;
-    readonly startAdmissionLayer?: Layer.Layer<ControlAdmission.ControlAdmission>;
-    readonly configureMcp?: boolean;
-    readonly beforeEffectExecution?: (
-      effect: EffectOutbox.OrchestrationEffectV2,
-    ) => Effect.Effect<void>;
-    readonly onSessionDetached?: (
-      input: Parameters<ProviderSessionManager.ProviderSessionManagerV2["Service"]["detach"]>[0],
-    ) => Effect.Effect<void>;
-    readonly runContinuationWorker?: boolean;
-    readonly recoverOnStartup?: boolean;
-    readonly continueThreadsAfterServerUpdate?: boolean;
-    /** Lets a test hold a projection read open to order concurrent dispatches. */
-    readonly wrapProjectionStore?: (
-      store: ProjectionStore.ProjectionStoreV2Shape,
-    ) => ProjectionStore.ProjectionStoreV2Shape;
-    readonly managedPolicy?: ManagedPolicyDocument;
-  } = {},
+  options: ProviderReplayLayerOptions = {},
 ): Layer.Layer<
   | RuntimeStop.CurrentRuntimeStop
   | AuthSessions.AuthSessionRepository
@@ -607,9 +644,13 @@ export function layerWithRegistryAndServices<Error>(
   | EffectOutbox.EffectOutboxV2
   | EffectWorker.OrchestrationEffectWorkerV2
   | EventSink.EventSinkV2
+  | EventStore.EventStoreV2
   | ProviderSessionManager.ProviderSessionManagerV2
   | CommandOutputRecorder.CommandOutputRecorder
-  | ThreadCommandExecutor.ThreadCommandExecutor,
+  | CommandOutputHub.CommandOutputHub
+  | ThreadCommandExecutor.ThreadCommandExecutor
+  | PreviewAgentActivity.PreviewAgentActivity
+  | ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService,
   Error | ReplayInfrastructureError
 > {
   const layerServerConfig =
@@ -618,25 +659,50 @@ export function layerWithRegistryAndServices<Error>(
       ServerConfig.ServerConfig,
       makeReplayServerConfig(scenario.name).pipe(Effect.orDie),
     ).pipe(Layer.provide(NodeServices.layer));
+  // A thread without a worktree would otherwise fall back to process.cwd(), so checkpoints
+  // would run git against the checkout running the tests and race its other users.
+  const layerScenarioWorkspacePolicy = Layer.effect(
+    RuntimePolicy.RuntimePolicyV2,
+    Effect.gen(function* () {
+      const workspace = yield* checkpointWorkspace(
+        scenario.name.replace(/[^a-z0-9_-]+/gi, "-"),
+      ).pipe(Effect.orDie);
+      return {
+        resolve: (input) =>
+          Effect.succeed({
+            runtimeMode: input.thread.runtimeMode,
+            interactionMode: input.thread.interactionMode,
+            cwd: input.thread.worktreePath ?? workspace,
+          }),
+      };
+    }),
+  );
   const layerRuntimeBase =
     scenario.runtimePolicyOverride === undefined
-      ? RuntimePolicy.layer
+      ? layerScenarioWorkspacePolicy
       : RuntimePolicy.layerWithOverride(scenario.runtimePolicyOverride).pipe(
-          Layer.provide(RuntimePolicy.layer),
+          Layer.provide(layerScenarioWorkspacePolicy),
         );
   const layerDatabase = options.databaseLayer ?? SqlitePersistence.layerMemory;
   // Share one continuation queue across adapters, orchestrator, and worker through layer memoization.
   const layerContinuationRequests =
     options.continuationRequestsLayer ??
+    options.continuationRequests ??
     (options.runContinuationWorker === true ? ProviderContinuationRequests.layer : Layer.empty);
   const layerServerSettings = Layer.unwrap(
     Effect.map(ManagedPolicy.fromDocument("/test/policy.json", options.managedPolicy), (policy) =>
       ServerSettings.layerTest(
         {
-          responseStreamingMode: "turn",
+          // Replays were recorded without prompt suggestions, which ask the provider for more.
+          promptSuggestionsEnabled: false,
+          responseStreamingMode: options.responseStreamingMode ?? "turn",
           ...(options.continueThreadsAfterServerUpdate === undefined
             ? {}
             : { continueThreadsAfterServerUpdate: options.continueThreadsAfterServerUpdate }),
+          ...(options.threadGroupsEnabled === undefined
+            ? {}
+            : { threadGroupsEnabled: options.threadGroupsEnabled }),
+          ...options.settings,
         },
         policy.summary,
       ),
@@ -685,11 +751,23 @@ export function layerWithRegistryAndServices<Error>(
             ),
           ),
         ));
-  const layerEventSinkProvided = EventSink.layerFromStores.pipe(
+  const layerEventSink = EventSink.layerFromStores.pipe(
     Layer.provide(
-      Layer.mergeAll(layerStores, layerStartRefusals, options.checkoutIntentLayer ?? Layer.empty),
+      Layer.mergeAll(
+        layerStores,
+        layerStartRefusals,
+        options.checkoutIntentLayer ?? Layer.empty,
+        options.preparedStartCheckoutLayer ?? Layer.empty,
+      ),
     ),
   );
+  const wrapEventSink = options.wrapEventSink;
+  const layerEventSinkProvided =
+    wrapEventSink === undefined
+      ? layerEventSink
+      : Layer.effect(EventSink.EventSinkV2, Effect.map(EventSink.EventSinkV2, wrapEventSink)).pipe(
+          Layer.provide(layerEventSink),
+        );
   const layerRuntime = RuntimePolicy.layerEnforcingCeiling.pipe(
     Layer.provide(Layer.merge(layerRuntimeBase, layerServerSettings)),
   );
@@ -702,10 +780,11 @@ export function layerWithRegistryAndServices<Error>(
         Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
           getInstance: () => Effect.undefined,
           getCatalogSource: () => undefined,
+          ...options.providerInstances,
         }),
         layerStores,
         layerEventSinkProvided,
-        IdAllocator.layer,
+        layerIdAllocatorWithRandom,
         ThreadCommandExecutor.layer,
         GitVcsDriver.layer.pipe(
           Layer.provide(layerServerConfig),
@@ -724,16 +803,26 @@ export function layerWithRegistryAndServices<Error>(
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
   const layerCheckpointServiceProvided = CheckpointService.layer.pipe(
-    Layer.provide(Layer.mergeAll(layerCheckpointStore, IdAllocator.layer)),
+    Layer.provide(
+      Layer.mergeAll(
+        layerCheckpointStore,
+        layerIdAllocatorWithRandom,
+        WorkspaceFolders.layer.pipe(
+          Layer.provide(layerStores),
+          Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
+          Layer.provide(TaskFolderStore.layer.pipe(Layer.provide(layerDatabase))),
+        ),
+      ),
+    ),
   );
   const layerContextHandoffServiceProvided = ContextHandoffService.layer.pipe(
-    Layer.provide(IdAllocator.layer),
+    Layer.provide(layerIdAllocatorWithRandom),
   );
   const layerPersistence = Layer.mergeAll(
     layerStores,
     layerEventSinkProvided,
     layerCommandReceiptStoreProvided,
-    IdAllocator.layer,
+    layerIdAllocatorWithRandom,
     layerProviderEventIngestorProvided,
   );
   const layerCommandOutputHubProvided = CommandOutputRecorder.layer.pipe(
@@ -741,19 +830,21 @@ export function layerWithRegistryAndServices<Error>(
   );
   const layerProviderSessionManagerBase = ProviderSessionManager.layerWithOptions({
     configureMcp: options.configureMcp ?? false,
+    ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
   }).pipe(
     Layer.provide(
       Layer.mergeAll(
         layerCommandOutputHubProvided,
         layerProvidedRegistry,
         layerEventSinkProvided,
-        IdAllocator.layer,
+        layerIdAllocatorWithRandom,
         McpProviderSessions.layer,
         options.mcpSessionRegistryLayer ?? McpSessionRegistryTestkit.layer,
         layerServerSettings,
         layerProviderEventIngestorProvided,
         layerStores,
         ProviderInstallationGate.layer,
+        ThreadCommandExecutor.layer,
       ),
     ),
   );
@@ -788,13 +879,14 @@ export function layerWithRegistryAndServices<Error>(
     ),
   );
   const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
+    Layer.provide(layerAdmissionProbe),
     Layer.provide(
       Layer.mergeAll(
         McpAppModelContext.layerEmpty,
         PreviewAgentActivity.layer,
         layerCheckpointServiceProvided,
         layerEventSinkProvided,
-        IdAllocator.layer,
+        layerIdAllocatorWithRandom,
         layerProviderEventIngestorProvided,
         layerServerSettings,
         layerStores,
@@ -812,6 +904,7 @@ export function layerWithRegistryAndServices<Error>(
         layerEventSinkProvided,
         layerControlAdmission,
         layerStartRefusals,
+        options.preparedStartCheckoutLayer ?? Layer.empty,
       ),
     ),
   );
@@ -832,7 +925,7 @@ export function layerWithRegistryAndServices<Error>(
       Layer.mergeAll(
         layerContextHandoffServiceProvided,
         layerEventSinkProvided,
-        IdAllocator.layer,
+        layerIdAllocatorWithRandom,
         layerStores,
         layerProviderSessionManagerProvided,
         Layer.mock(ProviderAuthService.ProviderAuthService)({
@@ -842,12 +935,23 @@ export function layerWithRegistryAndServices<Error>(
         layerRuntime,
         layerServerConfig,
         layerServerSettings,
+        Layer.mock(ThreadWorktreeRestore)({
+          markSetupPending: () => Effect.void,
+          pendingSetup: () => Effect.undefined,
+          setupDone: () => Effect.void,
+          runSetupOnce: (_worktreePath, setup) => setup,
+        }),
       ),
     ),
   );
   const layerProviderTurnControlServiceProvided = ProviderTurnControlService.layer.pipe(
     Layer.provide(
-      Layer.mergeAll(layerEventSinkProvided, layerStores, layerProviderSessionManagerProvided),
+      Layer.mergeAll(
+        layerEventSinkProvided,
+        McpAppModelContext.layerEmpty,
+        layerStores,
+        layerProviderSessionManagerProvided,
+      ),
     ),
   );
   const layerRuntimeRequestServiceProvided = RuntimeRequestService.layer.pipe(
@@ -858,7 +962,7 @@ export function layerWithRegistryAndServices<Error>(
       Layer.mergeAll(
         layerCheckpointServiceProvided,
         layerEventSinkProvided,
-        IdAllocator.layer,
+        layerIdAllocatorWithRandom,
         layerStores,
         layerProviderSessionManagerProvided,
         ThreadCommandExecutor.layer,
@@ -873,8 +977,9 @@ export function layerWithRegistryAndServices<Error>(
       Layer.mergeAll(
         layerCheckpointServiceProvided,
         layerEventSinkProvided,
-        IdAllocator.layer,
+        layerIdAllocatorWithRandom,
         layerStores,
+        ThreadCommandExecutor.layer,
       ),
     ),
   );
@@ -907,11 +1012,12 @@ export function layerWithRegistryAndServices<Error>(
         layerProviderSwitchServiceProvided,
         layerRunExecutionServiceProvided,
         layerServerSettings,
+        TaskFolderStore.layer.pipe(Layer.provide(layerDatabase)),
         ThreadForkService.layer,
       ),
     ),
   );
-  const layerThreadManagementProvided = Layer.unwrap(
+  const layerThreadManagementStub = Layer.unwrap(
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
@@ -941,6 +1047,20 @@ export function layerWithRegistryAndServices<Error>(
       });
     }),
   ).pipe(Layer.provide(Layer.merge(layerOrchestratorProvided, layerCommandReceiptStoreProvided)));
+  const layerThreadManagementProvided =
+    options.useProductionThreadManagement === true
+      ? ThreadManagementService.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              layerOrchestratorProvided,
+              layerProviderSessionManagerProvided,
+              layerCommandReceiptStoreProvided,
+              layerServerSettings,
+              layerDatabase,
+            ),
+          ),
+        )
+      : layerThreadManagementStub;
   const layerContinuationWorkerProvided =
     options.runContinuationWorker === true
       ? ProviderContinuationService.layer.pipe(
@@ -949,7 +1069,7 @@ export function layerWithRegistryAndServices<Error>(
               layerContinuationRequests,
               layerStartRefusals,
               layerThreadManagementProvided,
-              IdAllocator.layer,
+              layerIdAllocatorWithRandom,
             ),
           ),
         )
@@ -979,6 +1099,7 @@ export function layerWithRegistryAndServices<Error>(
         layerServerSettings,
         layerThreadManagementProvided,
         layerStores,
+        ProjectionMaintenance.layer.pipe(Layer.provide(layerStores)),
       ),
     ),
   );
@@ -999,10 +1120,35 @@ export function layerWithRegistryAndServices<Error>(
     }),
   ).pipe(Layer.provide(Layer.merge(layerEffectExecutorBase, layerCurrentRuntimeStop)));
   const layerEffectWorkerProvided = EffectWorker.layer.pipe(
+    Layer.provide(
+      RecoveryStartDenial.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(layerStores, layerEventSinkProvided, layerIdAllocatorWithRandom),
+        ),
+      ),
+    ),
     Layer.provide(Layer.merge(layerStores, layerEffectExecutorProvided)),
+  );
+  const layerRuntimeRecoveryProvided = ProviderRuntimeRecoveryService.layer.pipe(
+    Layer.provide(
+      // Environment identity needs the platform while it is built, not as a sibling.
+      Layer.mergeAll(
+        layerStores,
+        layerEventSinkProvided,
+        layerIdAllocatorWithRandom,
+        layerServerSettings,
+        layerStartRefusals,
+        layerRestartPreparation,
+        layerControlAdmission,
+        layerGoalContinuity,
+        layerEnvironment,
+      ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    ),
   );
   const layerReplayRuntime = Layer.mergeAll(
     layerCurrentRuntimeStop,
+    PreviewAgentActivity.layer,
+    layerRuntimeRecoveryProvided,
     layerStores,
     layerServerSettings,
     layerThreadManagementProvided,
@@ -1022,7 +1168,7 @@ export function layerWithRegistryAndServices<Error>(
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
 
-  if (options.runEffectWorker === false) {
+  if (options.runEffectWorker === false && options.recoverOnStartup !== true) {
     return layerReplayRuntime;
   }
   // Build recovery before runtime so it commits before the effect worker claims work.
@@ -1032,30 +1178,14 @@ export function layerWithRegistryAndServices<Error>(
           ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService.use(
             (recovery) => recovery.recover,
           ).pipe(Effect.orDie),
-        ).pipe(
-          Layer.provide(ProviderRuntimeRecoveryService.layer),
-          Layer.provide(
-            // Environment identity needs the platform while it is built, not as a sibling.
-            Layer.mergeAll(
-              layerStores,
-              layerEventSinkProvided,
-              IdAllocator.layer,
-              layerServerSettings,
-              layerStartRefusals,
-              layerRestartPreparation,
-              layerControlAdmission,
-              layerGoalContinuity,
-              layerEnvironment,
-            ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-          ),
-        )
+        ).pipe(Layer.provide(layerRuntimeRecoveryProvided))
       : Layer.empty;
   return Layer.effect(
     Orchestrator.OrchestratorV2,
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       yield* orchestrator.recoverDelegatedTasks;
-      yield* EffectWorker.runDaemon.pipe(Effect.forkScoped);
+      if (options.runEffectWorker !== false) yield* EffectWorker.runDaemon.pipe(Effect.forkScoped);
       return orchestrator;
     }),
   ).pipe(Layer.provideMerge(layerReplayRuntime), Layer.provide(layerStartupRecovery));

@@ -237,7 +237,7 @@ export function createSettlementNotificationController(deps: {
     timer = null;
     if (immediate) void requestWrite();
     else {
-      // @effect-diagnostics-next-line globalTimers:off - This React/external-store controller has no Effect runtime; flush owns cancellation of its persistence debounce.
+      // oxlint-disable-next-line effecttsgo/global-timers -- This React/external-store controller has no Effect runtime; flush owns cancellation of its persistence debounce.
       timer = setTimeout(() => {
         timer = null;
         void requestWrite();
@@ -310,7 +310,7 @@ export function createSettlementNotificationController(deps: {
         exhaust();
         return;
       }
-      // @effect-diagnostics-next-line globalTimers:off - Promise-based external-store boundary; finish cancels this bounded classification timer.
+      // oxlint-disable-next-line effecttsgo/global-timers -- Promise-based external-store boundary; finish cancels this bounded classification timer.
       retryTimer = setTimeout(() => attempt(index + 1), offsets[index + 1]! - offsets[index]!);
       void Promise.resolve()
         .then(() => resolveOrigins(arrivals))

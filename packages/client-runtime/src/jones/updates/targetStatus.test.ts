@@ -24,6 +24,19 @@ const state: JonesUpdateState = {
   },
 };
 
+it.each([
+  ["target-older-than-installed", "older than the build running on this host"],
+  ["unqualified", "The requested build could not be qualified."],
+  ["authentication-required", "Check the connection or authentication."],
+] as const)("explains the check failure %s", (reason, explanation) => {
+  expect(
+    jonesCheckOutcome({
+      ...state,
+      lastCheck: { at: "2026-07-10T15:05:00Z", outcome: "failed", reason },
+    }),
+  ).toMatchObject({ kind: "failure", text: expect.stringContaining(explanation) });
+});
+
 it("keeps held/unknown receipts and correlation visible while revoking action authority on stale or downgraded capability", () => {
   expect(
     jonesTargetStatus({ state, freshness: "fresh" }, { canOperate: true, planId: id }),
@@ -163,6 +176,31 @@ it("removes both install paths only for already-running staged builds", () => {
     expect(status.actions.reasons).toContain(
       "The downloaded build is already running on this host. Nothing to install.",
     );
+  }
+});
+
+it("explains cancelled runs without hiding a newer check failure", () => {
+  const checkedAt = "2026-01-10T15:00:00Z";
+  for (const cancelledQualificationCount of [1, 39]) {
+    const observed = {
+      ...state,
+      checkClassification: {
+        checkedAt,
+        kind: "no-eligible-package-in-window" as const,
+        cancelledQualificationCount,
+      },
+    };
+    expect(jonesCheckOutcome(observed)?.text).toContain(
+      cancelledQualificationCount === 1
+        ? "1 qualification check was cancelled."
+        : "39 qualification checks were cancelled.",
+    );
+    expect(
+      jonesCheckOutcome({
+        ...observed,
+        lastCheck: { at: "2026-01-10T15:05:00Z", outcome: "failed", reason: "unavailable" },
+      })?.text,
+    ).not.toContain("cancelled");
   }
 });
 

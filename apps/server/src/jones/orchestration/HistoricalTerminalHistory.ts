@@ -109,6 +109,7 @@ export const isHistoricalTerminalCandidate = (
   event: ProviderAdapterV2Event,
 ): event is Extract<ProviderAdapterV2Event, { type: "provider_turn.updated" }> =>
   event.type === "provider_turn.updated" &&
+  event.evidenceKind !== "local_failure" &&
   event.runtimeEvidence !== undefined &&
   isTerminal(event.providerTurn.status);
 

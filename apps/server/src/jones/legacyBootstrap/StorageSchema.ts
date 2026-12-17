@@ -139,4 +139,4 @@ export const TerminalCleanup = Schema.Struct({
   ),
 });
 export type TerminalCleanup = typeof TerminalCleanup.Type;
-export type PreflightBinding = typeof OrchestrationV2LegacyPreflightBinding.Type;
+export type PreflightBinding = OrchestrationV2LegacyPreflightBinding;

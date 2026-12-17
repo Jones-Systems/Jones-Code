@@ -1,11 +1,18 @@
+import { DISPATCHER_FAILOVER_SYNC_VERSION, DISPATCHER_SLOT_VERSION } from "@t3tools/contracts";
+import { THREAD_HISTORY_MIRROR_VERSION } from "@t3tools/contracts/jones/historyMirror";
+import {
+  WORKSPACE_FETCH_VERSION,
+  WORKSPACE_INSPECTION_VERSION,
+} from "@t3tools/contracts/jones/workspaceInspection";
+import { WORKTREE_PUBLISH_VERSION } from "@t3tools/contracts/jones/worktreePublish";
 import { THREAD_MONITOR_GUARDED_SETTLE_CAPABILITY } from "@t3tools/contracts/jones/guardedThreadSettlement";
 import { LINKED_THREADS_CAPABILITY } from "@t3tools/contracts/jones/linkedThreadsCapability";
-import { QUEUED_STEER_BATCH_LIMITS } from "@t3tools/contracts";
 import { THREAD_ATTENTION_CAPABILITY } from "@t3tools/contracts/jones/threadAttention";
 import {
   EnvironmentId,
   ORCHESTRATION_PROTOCOL_VERSION,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  QUEUED_STEER_BATCH_CAPABILITY,
   QUEUE_DISPATCH_CAPABILITY,
   SETTLEMENT_ORIGINS_CAPABILITY,
   SETTLEMENT_RESTORE_CAPABILITY,
@@ -16,23 +23,29 @@ import {
   readJonesBuildSource,
   readJonesBuildStartedAt,
 } from "@t3tools/contracts/jones/fleet-updates";
+import { MAX_SOCKET_ACK_WINDOW } from "@t3tools/shared/socketFrameParts";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import packageJson from "../../package.json" with { type: "json" };
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { resolveServerInstallation } from "../cli/invocation.ts";
+import { readAlwaysOn } from "../cloud/alwaysOn.ts";
 import { readAgentActivityPublishingActive } from "../cloud/config.ts";
 import { resolveServerSelfUpdateCapability } from "../cloud/selfUpdate.ts";
 import { resolveServiceLauncherMode } from "../cloud/serviceLauncherClient.ts";
 import * as ServerConfig from "../config.ts";
 import { databaseMigrationHead } from "../persistence/databaseMigrationHead.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { isSpeechPlatformSupported } from "../speech/platform.ts";
 import { resolveServerEnvironmentLabel } from "./ServerEnvironmentLabel.ts";
 import { detectServerEnvironmentMachineKind } from "./ServerEnvironmentMachine.ts";
@@ -165,12 +178,8 @@ const makeIdentity = Effect.gen(function* () {
     ),
   );
 
-  const environmentIdRaw = yield* Effect.gen(function* () {
-    const persisted = yield* readPersistedEnvironmentId;
-    if (persisted) {
-      return persisted;
-    }
-
+  let environmentIdRaw = yield* readPersistedEnvironmentId;
+  if (!environmentIdRaw) {
     const generated = yield* random.uuidV4();
     yield* persistEnvironmentId(generated, "create");
     let winner = yield* readPersistedEnvironmentId;
@@ -184,8 +193,8 @@ const makeIdentity = Effect.gen(function* () {
         environmentIdPath: serverConfig.environmentIdPath,
       });
     }
-    return winner;
-  });
+    environmentIdRaw = winner;
+  }
 
   const environmentId = EnvironmentId.make(environmentIdRaw);
   return ServerEnvironmentIdentity.of({
@@ -204,8 +213,15 @@ export const make = Effect.gen(function* () {
   const hostLibc = hostPlatform === "linux" ? yield* HostProcess.LinuxLibc : undefined;
   const environmentId = yield* identity.getEnvironmentId;
   const cwdBaseName = path.basename(serverConfig.cwd).trim();
-  const label = yield* resolveServerEnvironmentLabel({ cwdBaseName });
-  const machine = yield* detectServerEnvironmentMachineKind();
+  // Host label and machine probes spawn OS commands; run them concurrently with startup and join on descriptor reads.
+  const hostMetadataFiber = yield* Effect.all(
+    {
+      label: resolveServerEnvironmentLabel({ cwdBaseName }),
+      machine: detectServerEnvironmentMachineKind(),
+    },
+    { concurrency: "unbounded" },
+  ).pipe(Effect.forkScoped);
+  const serverSettings = yield* ServerSettings.ServerSettingsService;
   const launcher = yield* resolveServiceLauncherMode();
   const serverSelfUpdate = resolveServerSelfUpdateCapability({
     desktopManaged: serverConfig.mode === "desktop",
@@ -221,28 +237,37 @@ export const make = Effect.gen(function* () {
   const jonesSource = readJonesBuildSource(packageJson);
   const jonesBuildStartedAt = readJonesBuildStartedAt(packageJson);
   const databaseMigration = databaseMigrationHead(serverConfig.dbPath);
-  const descriptor: ExecutionEnvironmentDescriptor = {
+  const baseDescriptor: Omit<ExecutionEnvironmentDescriptor, "label" | "platform"> = {
     environmentId,
-    label,
-    platform: {
-      os: platformOs(hostPlatform),
-      arch: platformArch(hostArchitecture),
-      ...(machine === null ? {} : { machine }),
-    },
     serverVersion: packageJson.version,
     ...(jonesSource === undefined ? {} : { jonesSource }),
     ...(jonesBuildStartedAt === undefined ? {} : { jonesBuildStartedAt }),
     orchestrationProtocolVersion: ORCHESTRATION_PROTOCOL_VERSION,
     ...(databaseMigration === undefined ? {} : { databaseMigration }),
     capabilities: {
-      queuedSteerBatch: QUEUED_STEER_BATCH_LIMITS,
+      queuedSteerBatch: QUEUED_STEER_BATCH_CAPABILITY,
       queueDispatch: QUEUE_DISPATCH_CAPABILITY,
       threadAttention: THREAD_ATTENTION_CAPABILITY,
       linkedThreads: LINKED_THREADS_CAPABILITY,
+      workspaceInspectionVersion: WORKSPACE_INSPECTION_VERSION,
+      workspaceFetchVersion: WORKSPACE_FETCH_VERSION,
+      worktreePublishVersion: WORKTREE_PUBLISH_VERSION,
+      threadHistoryMirrorVersion: THREAD_HISTORY_MIRROR_VERSION,
       repoFreshness: true,
+      repoFreshnessHealth: true,
       workQueueMetadata: true,
+      dispatcherSlotVersion: DISPATCHER_SLOT_VERSION,
+      dispatcherFailoverSyncVersion: DISPATCHER_FAILOVER_SYNC_VERSION,
+      supportsDestructiveGuardHolds: true,
+      supportsAttentionInbox: true,
+      supportsThreadChecklists: true,
+      supportsIngressProvenance: true,
+      supportsMessageIngressProvenance: true,
       workstreamsPersonal: { version: 1 },
+      workstreamsPersonalFleet: { version: 1 },
       workstreamsPersonalHttp: { version: 1 },
+      // Version 2 adds the review-time settings routes.
+      voiceReview: { version: 2 },
       settlementOrigins: SETTLEMENT_ORIGINS_CAPABILITY,
       // Startup refuses to serve until Jones migrations, including the restore table, have run.
       settlementRestore: SETTLEMENT_RESTORE_CAPABILITY,
@@ -256,16 +281,25 @@ export const make = Effect.gen(function* () {
       connectionProbe: true,
       worktreeDefaultBase: true,
       attachmentUploads: true,
+      accessTokenRenewal: true,
+      sessionKeyPairing: true,
       questionAttachments: true,
       fileAttachments: { maxUploadBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES },
       pullRequests: true,
       pullRequestChecks: true,
+      issues: true,
+      issueLinkedThreads: true,
+      gitLabIssueSummaries: true,
+      issueTrackerAccounts: true,
       linkedThreadRefreshes: true,
+      requestManagement: true,
       sideChats: true,
+      sideChatDigest: true,
       vcsBranchStatus: true,
       inlineMessageContext: true,
       requiredWorktreeBootstrap: true,
       conversationWorkspace: true,
+      worktreeLaunchWithoutBaseRef: true,
       threadSettlement: true,
       threadAutoSettlement: true,
       storageCleanup: true,
@@ -273,6 +307,8 @@ export const make = Effect.gen(function* () {
       storageCleanupRun: true,
       databaseStorage: true,
       otlpEndpointCheck: true,
+      textGeneratorUpdates: true,
+      agentMcpServerUpdates: true,
       secretSourceCheck: true,
       projectWorktreeCleanup: true,
       settledWorktreeCleanup: true,
@@ -286,16 +322,20 @@ export const make = Effect.gen(function* () {
       projectProviderInstanceOverrides: true,
       threadSnooze: true,
       threadForceStop: true,
+      hostPressure: true,
       environmentThemes: true,
       usageLimitSources: true,
       providerWorkspaceSnapshotsOnDemand: true,
       modelCatalogRefresh: true,
+      accountAutoRouting: true,
       usagePriceOverrides: true,
       usageModelAliases: true,
       threadPinning: true,
       threadPinReorder: true,
       threadActiveReorder: true,
+      threadActiveReorderExpectedPosition: true,
       workMode: true,
+      providerAutoUpdate: true,
       threadAutoSettleOptOut: true,
       threadProjectFromScratch: true,
       threadTitleRegeneration: true,
@@ -309,9 +349,11 @@ export const make = Effect.gen(function* () {
       queuedToolBoundaryDelivery: true,
       queuedRunStart: true,
       threadStop: true,
+      threadWorkspaceMoves: true,
       ...(hostPlatform === "win32" ? {} : { localServerStop: true }),
       deviceDisplayName: true,
       environmentIcon: true,
+      environmentName: true,
       projectCloneTracking: true,
       projectOrganization: true,
       ignoredFileListing: true,
@@ -320,9 +362,11 @@ export const make = Effect.gen(function* () {
       oneTimeSchedules: true,
       freshContext: true,
       scheduledTaskThreadModes: true,
+      scheduledTaskGateScripts: true,
       npmReleaseLookup: true,
       voiceTranscription: isSpeechPlatformSupported(hostPlatform, hostArchitecture, hostLibc),
       cloudVoiceTranscription: true,
+      voicePcm16: true,
       ...(serverSelfUpdate === null ? {} : { serverSelfUpdate }),
       ...(serverInstallation === null ? {} : { serverInstallation }),
       ...(serverSelfUpdate === "boot-service" || desktopAppUpdate
@@ -332,24 +376,94 @@ export const make = Effect.gen(function* () {
       ...(desktopAppUpdate ? { desktopAppUpdate: true, desktopAppChannelSwitch: true } : {}),
       serverBrowser: true,
       peerLinks: true,
+      threadGroups: true,
       mcpModeLimitHeader: true,
       linkFence: true,
+      linkThreadStream: true,
+      linkClientPairing: true,
+      linkPairingForLink: true,
+      threadImport: true,
+      threadMoveEvents: true,
+      runScopedThreadWait: true,
       mcpApprovalCodes: true,
+      peerLinkPairingCodes: true,
       mcpHostedApproval: true,
       shellThreadFamilies: true,
       shellOlderSettled: true,
+      htmlPreviewTheme: true,
+      agentFeedback: true,
+      wsAckWindow: MAX_SOCKET_ACK_WINDOW,
     },
   };
 
+  // Publishing opt-in, relay links and uptime change at runtime (also from the `t3 connect` CLI),
+  // so they are read per request. The descriptor is the clients' liveness probe: when file I/O
+  // stalls, answer with the last values read and keep one shared read in flight instead of hanging.
+  const scope = yield* Effect.scope;
+  const readRuntimeFields = Effect.all({
+    agentActivityPublishing: readAgentActivityPublishingActive(secrets),
+    alwaysOn: readAlwaysOn(secrets),
+  });
+  type RuntimeFields = Effect.Success<typeof readRuntimeFields>;
+  let lastRuntimeFields: RuntimeFields = { agentActivityPublishing: false, alwaysOn: undefined };
+  let pendingRead: Deferred.Deferred<RuntimeFields> | undefined;
+  const startRead = Effect.suspend(() => {
+    if (pendingRead !== undefined) return Effect.succeed(pendingRead);
+    const read = Deferred.makeUnsafe<RuntimeFields>();
+    pendingRead = read;
+    return readRuntimeFields.pipe(
+      Effect.tap((fields) =>
+        Effect.sync(() => {
+          lastRuntimeFields = fields;
+        }),
+      ),
+      Effect.ensuring(
+        Effect.sync(() => {
+          pendingRead = undefined;
+        }),
+      ),
+      Deferred.into(read),
+      Effect.forkIn(scope),
+      Effect.as(read),
+    );
+  }).pipe(Effect.uninterruptible);
+  const runtimeFields = startRead.pipe(
+    Effect.flatMap((read) => Deferred.await(read).pipe(Effect.timeoutOption("1 second"))),
+    Effect.map(Option.getOrElse(() => lastRuntimeFields)),
+  );
+
+  // A settings `environmentName` renames this environment live; empty uses the machine's name.
+  // Settings are cached in memory, but a reload can wait on disk, so a stall keeps the last name.
+  let lastEnvironmentName = "";
+  const environmentName = serverSettings.getSettings.pipe(
+    Effect.map((settings) => {
+      lastEnvironmentName = settings.environmentName.trim();
+      return lastEnvironmentName;
+    }),
+    Effect.timeoutOption("1 second"),
+    Effect.map(Option.getOrElse(() => lastEnvironmentName)),
+    Effect.orElseSucceed(() => lastEnvironmentName),
+  );
+
   return ServerEnvironment.of({
     getEnvironmentId: Effect.succeed(environmentId),
-    // Publishing opt-in and relay links change at runtime; read the capability per request.
-    getDescriptor: readAgentActivityPublishingActive(secrets).pipe(
-      Effect.map((agentActivityPublishing) => ({
-        ...descriptor,
-        capabilities: { ...descriptor.capabilities, agentActivityPublishing },
-      })),
-    ),
+    getDescriptor: Effect.gen(function* () {
+      const [{ label: machineLabel, machine }, { agentActivityPublishing, alwaysOn }, name] =
+        yield* Effect.all([Fiber.join(hostMetadataFiber), runtimeFields, environmentName], {
+          concurrency: "unbounded",
+        });
+      return {
+        ...baseDescriptor,
+        label: name || machineLabel,
+        platform: {
+          os: platformOs(hostPlatform),
+          arch: platformArch(hostArchitecture),
+          ...(machine === null ? {} : { machine }),
+        },
+        ...(alwaysOn === undefined ? {} : { alwaysOn }),
+        capabilities: { ...baseDescriptor.capabilities, agentActivityPublishing },
+      };
+    }),
   });
 });
 

@@ -1,3 +1,4 @@
+import { msg } from "gt-react";
 import { useEffect } from "react";
 import type {
   PersonalWorkstreamsFailure,
@@ -5,6 +6,7 @@ import type {
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { toastManager } from "../../components/ui/toast";
 import { stackedThreadToast } from "../../components/ui/toastHelpers";
+import { m } from "../../i18n/messages";
 import { useEnvironments } from "../../state/environments";
 import { usePersonalWorkstreams } from "../../state/workstreamsPersonal";
 
@@ -20,6 +22,10 @@ const actions = {
   delete: "delete the Workstream",
   assign: "move this thread",
   unassign: "remove this thread",
+  alwaysShow: "update always showing",
+  cancelOperation: "cancel the close request",
+  manageFleet: "change Workstream sync settings",
+  resolveOperation: "resolve the Workstream conflict",
 };
 export function personalFailureMessage(failure: PersonalWorkstreamsFailure, environment: string) {
   const action = actions[failure.action];
@@ -41,12 +47,9 @@ export function personalFailureMessage(failure: PersonalWorkstreamsFailure, envi
     case "closure_unavailable":
       return "Couldn't verify every environment. Connect and update each environment, then try again.";
     case "changed_elsewhere":
-      return failure.action === "lifecycle" ||
-        failure.action === "nameIcon" ||
-        failure.action === "snooze" ||
-        failure.action === "unsnooze"
-        ? "This Workstream changed elsewhere. Try again."
-        : "This thread was moved somewhere else. Try again.";
+      return failure.action === "assign" || failure.action === "unassign"
+        ? "This thread was moved somewhere else. Try again."
+        : "This Workstream changed elsewhere. Try again.";
     case "unconfirmed":
       return "Couldn't confirm that change. Check the Workstream and try again.";
     case "failed":
@@ -71,6 +74,43 @@ export function showPersonalAssignment(workstreamName: string | null, pinned: bo
       ...(pinned ? { description: "This thread remains in Pinned." } : {}),
     }),
   );
+}
+export function showPersonalPositionWaiting() {
+  const key = "placement:waiting";
+  if (toasts.has(key)) return;
+  toasts.set(
+    key,
+    toastManager.add({
+      ...stackedThreadToast({
+        type: "warning",
+        title: m(msg("Still waiting to confirm the thread position")),
+      }),
+      onClose: () => toasts.delete(key),
+    }),
+  );
+}
+export function showPersonalPositionRejected() {
+  toastManager.add({
+    type: "warning",
+    title: m(msg("Thread can't be placed here")),
+    description: m(
+      msg("This position conflicts with saved thread order. Choose another position."),
+    ),
+  });
+}
+// A sequence failure may follow writes that landed, and a lost acknowledgement can hide one.
+export function showPersonalPositionUnconfirmed(assignmentSaved: boolean) {
+  toastManager.add({
+    type: "error",
+    title: m(msg("Thread position may not have been saved")),
+    description: assignmentSaved
+      ? m(
+          msg(
+            "The Workstream assignment was saved, but the drop position may not have been saved. Refresh before retrying.",
+          ),
+        )
+      : m(msg("The drop position may not have been saved. Refresh before retrying.")),
+  });
 }
 export function showPersonalFailure(failure: PersonalWorkstreamsFailure) {
   const persistent = ["offline", "read_only", "update_required"].includes(failure.reason);

@@ -112,7 +112,7 @@ it("fixes all command and helper controls while preserving Git excludes", () => 
     "-n",
     "-z",
     "-m",
-    "100",
+    "101",
     "-o",
     "--column",
     "-i",

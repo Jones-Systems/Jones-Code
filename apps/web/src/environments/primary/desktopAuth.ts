@@ -1,4 +1,8 @@
-let desktopBearerTokenPromise: Promise<string> | null = null;
+import {
+  readDesktopBearer,
+  refreshDesktopBearer,
+  resetDesktopBearer,
+} from "../../jones/localSession/desktopBearer";
 
 export function readDesktopPrimaryBearerToken(): Promise<string | null> {
   if (typeof window === "undefined") {
@@ -9,13 +13,15 @@ export function readDesktopPrimaryBearerToken(): Promise<string | null> {
     return Promise.resolve(null);
   }
 
-  desktopBearerTokenPromise ??= bridge.getLocalEnvironmentBearerToken().catch((error) => {
-    desktopBearerTokenPromise = null;
-    throw error;
-  });
-  return desktopBearerTokenPromise;
+  return readDesktopBearer(bridge);
+}
+
+/** Jones: each connection attempt asks again so a replaced desktop session reaches the page. */
+export function refreshDesktopPrimaryBearerToken(): Promise<string | null> {
+  const bridge = typeof window === "undefined" ? undefined : window.desktopBridge;
+  return bridge ? refreshDesktopBearer(bridge) : Promise.resolve(null);
 }
 
 export function __resetDesktopPrimaryAuthForTests(): void {
-  desktopBearerTokenPromise = null;
+  resetDesktopBearer();
 }

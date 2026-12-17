@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- server code uses Node built-ins directly; deliberate host timer outside the Effect clock
 // Private test entry. It measures one synthetic operation, not a loaded server or equal hash work.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
@@ -9,7 +9,7 @@ import * as NodePerfHooks from "node:perf_hooks";
 import * as NodeURL from "node:url";
 import { isEntrypoint } from "../../../entrypoint.ts";
 import { verifyStagedQualifiedRuntime } from "../../cloud/qualifiedRuntime.ts";
-import { preparationLifecycleJobIds } from "./lifecycle.ts";
+import { preparationRecordedJobIds } from "./lifecycle.ts";
 import { isPreparationJobId } from "./protocol.ts";
 import {
   BASELINE,
@@ -374,7 +374,7 @@ async function measureSourceParent(signal: AbortSignal): Promise<Frame> {
         captured,
         failed,
         cacheRoot: home.cacheRoot,
-        jobIds: () => preparationLifecycleJobIds(base),
+        jobIds: () => preparationRecordedJobIds(base),
       });
       if (!confirmedCleanup({ removed: true, jobs, workers }))
         throw new Error("Captured preparation cleanup is unconfirmed.");
@@ -406,6 +406,7 @@ async function measureSourceParent(signal: AbortSignal): Promise<Frame> {
   };
 }
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class ResponsivenessSourceError extends Error {
   readonly scratch: string;
   readonly stderr: string;

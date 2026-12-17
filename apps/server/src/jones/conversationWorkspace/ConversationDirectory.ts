@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Exact Jones-owned directory lifecycle uses no-follow identities and rmdir, never recursive removal.
+// oxlint-disable effecttsgo/node-builtin-import -- Exact Jones-owned directory lifecycle uses no-follow identities and rmdir, never recursive removal.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
@@ -27,6 +27,7 @@ export const placementRefusals = {
     "A project or thread workspace is inside the reserved conversation root",
 } as const;
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class ConversationPlacementError extends Error {
   readonly rule: keyof typeof placementRefusals;
 
@@ -132,11 +133,20 @@ export async function inspectConversationDirectory(
     throw cause;
   });
   if (stat === null) return "absent";
+  const parent = NodePath.dirname(identity.path);
+  const parentStat = await NodeFSP.lstat(parent, { bigint: true });
+  // macOS APFS and remounted filesystems can assign a new st_dev after reboot.
+  // Verify the directory remains a direct non-symlink child on the same mounted
+  // filesystem as its canonical parent root with the exact recorded inode.
   if (
+    parent === identity.path ||
     (await NodeFSP.realpath(identity.path)) !== identity.path ||
+    (await NodeFSP.realpath(parent)) !== parent ||
     !stat.isDirectory() ||
     stat.isSymbolicLink() ||
-    String(stat.dev) !== identity.device ||
+    !parentStat.isDirectory() ||
+    parentStat.isSymbolicLink() ||
+    stat.dev !== parentStat.dev ||
     String(stat.ino) !== identity.inode
   )
     throw new Error("Conversation directory identity changed");

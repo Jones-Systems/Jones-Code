@@ -11,6 +11,8 @@ import { REMOTE_ADMISSION_EVALUATION_TIMEOUT_MS } from "../remoteAdmission/evalu
 import * as RemoteAdmissionIntake from "./RemoteAdmissionIntake.ts";
 import * as TextGeneration from "../../textGeneration/TextGeneration.ts";
 import * as ServerConfig from "../../config.ts";
+import * as RequestManagement from "./RequestManagement.ts";
+import { bootWorkerStarted } from "../composition/BootWorkers.ts";
 
 const admissionLayer = Layer.unwrap(
   Effect.gen(function* () {
@@ -50,7 +52,8 @@ const admissionLayer = Layer.unwrap(
 );
 export const servicesLayer = RemoteAdmissionIntake.layer.pipe(Layer.provideMerge(admissionLayer));
 export const resumeLayer = Layer.effectDiscard(
-  RemoteAdmissionIntake.RemoteAdmissionIntake.pipe(
+  bootWorkerStarted("remote-admission-resume").pipe(
+    Effect.andThen(RemoteAdmissionIntake.RemoteAdmissionIntake),
     Effect.flatMap((intake) => intake.resumeApproved()),
   ),
 );
@@ -74,6 +77,7 @@ import { ReceiverInspection, inspectionStatus } from "./Inspection.ts";
 
 /** Parent supplies evidence/read adapters bound to this same receiver; no orchestrator construction cycle. */
 const reviewServicesLayer = Layer.mergeAll(
+  RequestManagement.layer,
   Layer.effect(
     RemoteAdmissionReviewService,
     Effect.gen(function* () {
@@ -101,6 +105,7 @@ const reviewServicesLayer = Layer.mergeAll(
           sql,
           yield* Receipts.CommandReceiptStoreV2,
           yield* Projections.ProjectionStoreV2,
+          (yield* ReceiverReviewReaders).receiverEnvironmentId,
         ),
         Option.getOrUndefined(changes),
       );

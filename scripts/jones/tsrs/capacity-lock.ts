@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Admission runs before compiler dependencies.
+// oxlint-disable effecttsgo/node-builtin-import -- Admission runs before compiler dependencies.
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as NodeCrypto from "node:crypto";
@@ -25,12 +25,17 @@ function absent(pid: number) {
 
 function privateInfo(path: string, directory: boolean) {
   const info = NodeFS.lstatSync(path);
-  if (
+  const unsafe =
     info.uid !== process.getuid!() ||
-    info.mode & 0o077 ||
+    (info.mode & 0o077) !== 0 ||
     info.isSymbolicLink() ||
-    (directory ? !info.isDirectory() : !info.isFile() || info.nlink !== 1 || info.size > 8192)
-  )
+    (directory ? !info.isDirectory() : !info.isFile() || info.size > 8192);
+  if (!unsafe && !directory && info.nlink === 0) {
+    // lstat can race unlink. Only a fresh ENOENT enters the missing-owner path.
+    // A replacement cannot validate the original snapshot.
+    NodeFS.lstatSync(path);
+  }
+  if (unsafe || (!directory && info.nlink !== 1))
     throw new Error(`Unsafe compiler lock metadata; preserved: ${path}`);
   return info;
 }

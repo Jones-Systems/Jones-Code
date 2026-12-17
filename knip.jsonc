@@ -9,14 +9,24 @@
       // Keep vendored reference repositories outside the root project.
       "project": ["*.{js,mjs,cjs,ts,mts,cts}", ".github/**/*.cjs"],
       "entry": [
+        // Playwright discovers the nearest test config from the working directory.
+        "playwright.config.ts",
         // CodeRabbit loads its configuration by filename.
         ".coderabbit.config.ts",
         ".github/scripts/thread-transfer-report.cjs",
         // Retained upstream helper; its publishing workflow stays disabled in Jones.
         ".github/scripts/mirror-play-apk.cjs",
+        // Retained upstream helpers; their mobile preview workflows are deleted in Jones.
+        ".github/scripts/mobile-ios-preview-record.cjs",
+        ".github/scripts/mobile-preview-comment.cjs",
+        ".github/scripts/test-delta.cjs",
       ],
       "vite": { "entry": [".github/**/*.test.cjs"] },
       "vitest": { "entry": [".github/**/*.test.cjs"] },
+    },
+    "evals": {
+      // The grader loads these answers by path, as the server loads a definitions file.
+      "entry": ["workflow-authoring/fixtures/*.ts"],
     },
     "scripts": {
       // Knip loads its preprocessor through a CLI option; native verification and
@@ -33,9 +43,14 @@
         // Companion declarations for the shared native/source scenario's .mjs modules.
         "jones/updates/packaged-picker-memory-ipc.d.mts",
         "jones/updates/packaged-picker-scenario.d.mts",
+        // Companion declarations for the native macOS runner gate's .mjs module.
+        "jones/ci-native-gate/native-gate.d.mts",
         // Retained release CLI; publication workflows stay disabled for this sync.
         "resolve-nightly-release.ts",
+        // Retained release CLI; the release workflow that runs it stays disabled for this sync.
+        "generate-release-notes.ts",
         "linux-after-pack.ts",
+        "mobile-behavior/fake-fx.ts",
         "mobile-behavior/run.ts",
         "mobile-native-client.ts",
         // e2e loads its config and scenarios by path.
@@ -50,6 +65,8 @@
         "jones/ci/chromium-setup.node-test.mjs",
         "jones/ci/server-result-cache.mjs",
         "jones/ci/server-result-cache.node-test.mjs",
+        "jones/pr-visuals/cli.mjs",
+        "jones/pr-visuals/*.node-test.mjs",
         // Companion declarations for the CommonJS selection module check-changed.ts imports.
         "jones/ci/local-selection.d.cts",
         "jones/server-shard-weights/select.ts",
@@ -57,6 +74,9 @@
         // Xvfb invokes this native Chromium qualifier through a wrapper command.
         "jones/updates/native-startup-chromium.mjs",
         "jones/updates/digest-benchmark.ts",
+        // The macOS rehearsal lab spawns its Node child entry by path.
+        "jones/updates/rehearse-macos-lab-install-cli.mjs",
+        "jones/updates/rehearse-fleet.ts",
         "jones/performance/*.node-test.mjs",
         "jones/performance/*.d.mts",
         "jones/performance/prepare-sources.mjs",
@@ -71,10 +91,11 @@
         "jones/native-enrollment/candidate.vite.config.ts",
         "jones/native-enrollment/sea-fixture.cjs",
         "jones/native-enrollment/sea-fixture.node-test.mjs",
+        "jones/publish-ui-variation.ts",
       ],
       "ignoreDependencies": ["agent-device", "esbuild"],
       // The `t3` npm package's files: copied into the package, never imported.
-      // knip-schemas.test.ts writes a throwaway project to .knip-test-*, which a
+      // knip-check.test.ts writes a throwaway project to .knip-test-*, which a
       // knip run beside it in check:changed must not report.
       "ignore": ["npm-launcher/**", ".knip-test-*/**"],
     },
@@ -100,6 +121,7 @@
         "scripts/probe-claude-fork-local-rollback-replay.ts",
         "scripts/update-test-shard-weights.ts",
         "scripts/verify-background-live.ts",
+        "scripts/jones/workstreamOrderFixture.ts",
         // The physical-host operator and relay launch these fixtures by filename.
         "integration/jones-e2e/physicalHost.ts",
         "integration/jones-e2e/physicalHost.worker.ts",
@@ -126,9 +148,12 @@
       "ignoreDependencies": [
         "@effect/platform-node-shared",
         "@t3tools/web",
-        "@napi-rs/keyring",
         "ffi-rs",
+        "koffi",
+        "speech-rule-engine",
         "transcribe-cpp",
+        // Required by name inside the cleanup tagger's inline worker.
+        "onnxruntime-node",
       ],
     },
     "apps/desktop": {
@@ -140,6 +165,7 @@
       // Electron loads these bundles by filename rather than importing them.
       "entry": [
         "gnome-extension/extension.js!",
+        "src/backend/DesktopBackendRecoveryWorker.ts!",
         "src/electron/WindowsForegroundFocusWorker.ts!",
         "src/snapShot/GlobalShiftShortcutWorker.ts!",
         "src/snapShot/RegionSnapShotWorker.ts!",
@@ -182,11 +208,16 @@
       // Vitest loads this through the per-file @vitest-environment directive.
       "ignoreDependencies": ["jsdom"],
       "entry": [
+        "playwright.config.ts",
         // Worktree setup (scripts/setup-worktree.ts) runs this directly.
         "scripts/warm-dep-cache.ts",
+        "src/epubPreviewMain.tsx!",
         // Qualification invokes the config by CLI and the fixture entry through HTML.
         "vite.install-preview.config.ts",
         "src/jones/updates/fixtures/install-preview-entry.ts",
+        // PR visuals invokes the config and renderer runner by path.
+        "vite.visuals.config.ts",
+        "src/jones/prVisuals/runner.visual.tsx",
         // The dev server serves this synthetic update-views fixture through its HTML page.
         "src/jones/updates/fixtures/environment-updates-entry.tsx",
         // The standalone client-notice HTML fixture loads this module through a script tag.
@@ -203,10 +234,25 @@
       // named subcomponents even before they have callers; the file audit still
       // reports an entire component module when nothing imports it.
       "ignoreIssues": { "src/components/ui/*.tsx": ["exports", "nsExports", "duplicates"] },
+      // Upstream's project-scope menu, retained for sync; the Jones sidebar does not mount it.
+      "ignore": ["src/components/sidebar/SidebarProjectScopeMenu.tsx"],
+    },
+    "apps/docs": {
+      // The blume CLI loads its config and component overrides by file name.
+      "entry": ["blume.config.ts!", "components.ts!"],
     },
     "apps/marketing": {
       // `astro check` runs from the typecheck task in vite.config.ts, which knip does not read.
-      "ignoreDependencies": ["@astrojs/check"],
+      // The build task in vite.config.ts depends on @t3tools/docs#build and copies its output.
+      "ignoreDependencies": ["@astrojs/check", "@t3tools/docs"],
+    },
+    "apps/mobile-nitro": {
+      // An explicit entry replaces knip's default entries, so list the app entry too.
+      // The release helper is retained; the Nitro CD workflow that runs it stays disabled in Jones.
+      "entry": ["src/index.tsx", "scripts/ios-release-identity.ts"],
+      // A ui primitive the trial's thread and PR screens adopt next; nothing renders it yet.
+      // Nitro UI loads the bundler plugin by its path in app.json.
+      "ignore": ["src/ui/EnvironmentConnectionNotice.tsx", "bundler/stripImportMetaEnv.ts"],
     },
     "apps/mobile": {
       // Awaited Metro generators create these string modules and license manifest.
@@ -278,6 +324,11 @@
       "includeEntryExports": true,
       "entry": ["test/fixtures/*.ts"],
       "ignoreIssues": { "src/_generated/**": ["exports", "types"] },
+    },
+    "packages/issue-tracker-linear": {
+      // graphqlgen reads its config; the generated operations export every selection's class.
+      "entry": ["graphql.config.ts"],
+      "ignoreIssues": { "**/*.graphql.ts": ["exports", "types", "namespaceMembers"] },
     },
     "packages/source-control-github": {
       // graphqlgen reads its config; the generated operations export every selection's class.

@@ -6,7 +6,7 @@ import {
 } from "../../scripts/jones/serverParallelism/buildIdentity.ts";
 import { typecheckTask } from "../../scripts/jones/tsrs/task-cache.ts";
 import "vite-plus/test/config";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- tsdown needs the asset path when it reads this config.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- tsdown needs the asset path when it reads this config.
 import * as NodePath from "node:path";
 import { defineConfig, mergeConfig } from "vite-plus";
 
@@ -16,8 +16,10 @@ import { loadRepoEnv } from "../../scripts/lib/public-config.ts";
 import rootPackageJson from "../../package.json" with { type: "json" };
 import packageJson from "./package.json" with { type: "json" };
 import { WeightedShardSequencer } from "./src/testUtils/weightedShardSequencer.ts";
+import { serverTestCompileCacheEnv } from "./src/jones/serverTestStartup/compileCacheEnv.ts";
 
 // NSIS install time tracks file count, not bytes.
+import { seaAssets } from "../../scripts/jones/serverParallelism/seaAssets.ts";
 import {
   isExternalCliDependency,
   shouldBundleCliDependency,
@@ -119,7 +121,7 @@ export default mergeConfig(
           repoEnv,
         }),
       ],
-      // SEA embeds one entry; expose the history worker as a hidden subcommand.
+      // SEA embeds one entry; expose the workers as hidden subcommands.
       entry: packBootstrap
         ? ["src/bin.ts"]
         : packCompute
@@ -135,9 +137,17 @@ export default mergeConfig(
             ? cliAssetDir
             : serverBundlePackProfile.outDir,
       sourcemap: !packExecutable,
+      // V8 keeps every loaded module's source resident.
+      minify: true,
       clean: serverBundlePackProfile.clean,
-      // SEA can only resolve built-ins; keep dynamic imports inside each emitted module.
-      ...(packExecutable ? { outputOptions: { codeSplitting: false } } : {}),
+      outputOptions: {
+        // One non-ASCII character makes V8 store a chunk's whole source as UTF-16.
+        charset: "ascii",
+        keepNames: true,
+        // The SEA main can only resolve built-ins; bin.ts serves the CLI's chunks from SEA assets.
+        // The compute worker is its own SEA asset, so it stays one file without chunks.
+        ...(packBootstrap || packCompute ? { codeSplitting: false } : {}),
+      },
       ...(packMode === "1"
         ? {
             exe: {
@@ -149,13 +159,7 @@ export default mergeConfig(
                 useCodeCache: false,
                 // The bootstrap loads the embedded CLI with require(esm).
                 execArgv: ["--require-module"],
-                assets: {
-                  "binMain.mjs": NodePath.join(cliAssetDir, "binMain.mjs"),
-                  "serverComputeWorker.mjs": NodePath.join(
-                    cliAssetDir,
-                    "compute/serverComputeWorker.mjs",
-                  ),
-                },
+                assets: seaAssets(cliAssetDir),
               },
             },
           }
@@ -197,9 +201,16 @@ export default mergeConfig(
       // Parallel sqlite/git/worktree/orchestration tests introduce load-sensitive flakes.
       fileParallelism: false,
       sequence: { sequencer: WeightedShardSequencer },
+      // Workers start with Node's compile cache on; compileCache.setup.ts removes it from test env.
+      env: serverTestCompileCacheEnv(process.env),
+      // Test processes of one run share the migration template captured by the first to migrate.
+      globalSetup: ["./src/jones/serverTestStartup/migrationTemplateStore.globalSetup.ts"],
       setupFiles: [
+        // Before the other server setup files; it removes the compile cache variables above.
+        "./src/jones/serverTestStartup/compileCache.setup.ts",
         "./src/testUtils/gitConfig.setup.ts",
         "./src/testUtils/managedServiceEnv.setup.ts",
+        "./src/jones/serverTestStartup/migrationTemplate.setup.ts",
       ],
       hookTimeout: 120_000,
       testTimeout: 120_000,

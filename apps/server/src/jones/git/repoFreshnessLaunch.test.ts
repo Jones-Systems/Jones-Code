@@ -1,9 +1,10 @@
 import { expect, it } from "@effect/vitest";
 import { ProjectId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
 
 import { RepoFreshness, type RepoFreshnessStatus } from "./RepoFreshness.ts";
-import { chooseFreshWorktreeBase, make } from "./repoFreshnessLaunch.ts";
+import { chooseFreshWorktreeBase, make, makeIndependent } from "./repoFreshnessLaunch.ts";
 
 const projectId = ProjectId.make("freshness-launch-project");
 const verified = {
@@ -66,6 +67,9 @@ it.effect("routes verified launch to status and only fetches on explicit request
     expect(requests).toEqual(["status", "check", "refresh", "check"]);
   }).pipe(
     Effect.provideService(RepoFreshness, {
+      activateWorkspace: () => Effect.void,
+      health: Stream.empty,
+      checkHealth: () => Effect.die("not a notification action"),
       status: (id) =>
         Effect.sync(() => {
           expect(id).toBe(projectId);
@@ -90,3 +94,49 @@ it.effect("routes verified launch to status and only fetches on explicit request
     }),
   );
 });
+
+it.effect(
+  "checks independent worktrees, preserves explicit bases and refuses stale evidence",
+  () => {
+    const live = { ...verified, branchName: "trunk", commitSha: "b".repeat(40) };
+    let status: RepoFreshnessStatus = {
+      ...cachedStatus,
+      latestAttempt: { status: "succeeded", verification: live },
+    };
+    let checks = 0;
+    return Effect.gen(function* () {
+      const select = yield* makeIndependent();
+      expect(yield* select(projectId, {})).toMatchObject({
+        status: "selected",
+        startRef: live.commitSha,
+        baseRefName: "refs/remotes/origin/trunk",
+      });
+      for (const strategy of [
+        { startFromOrigin: false },
+        { baseRef: "main" },
+        { baseRef: "feature/stack", startFromOrigin: true },
+        { baseRef: live.commitSha },
+      ]) {
+        expect(yield* select(projectId, strategy)).toBeUndefined();
+      }
+      expect(checks).toBe(1);
+      status = cachedStatus;
+      expect((yield* select(projectId, { startFromOrigin: true }))?.status).toBe("failed");
+      status = { ...cachedStatus, target: { status: "unavailable", reason: "remote-unresolved" } };
+      expect(yield* select(projectId, {})).toBeUndefined();
+    }).pipe(
+      Effect.provideService(RepoFreshness, {
+        status: () => Effect.die("requires a live check"),
+        refresh: () => Effect.die("must not update the primary checkout"),
+        checkHealth: () => Effect.die("not a notification action"),
+        activateWorkspace: () => Effect.void,
+        health: Stream.empty,
+        checkForLaunch: () =>
+          Effect.sync(() => {
+            checks++;
+            return status;
+          }),
+      }),
+    );
+  },
+);

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- server code uses Node built-ins directly; deliberate host timer outside the Effect clock
 // The preparation worker is its own process: it owns its signals, stdio and exit. `bin.ts`
 // dispatches here before the CLI module graph (and its signal handling) loads.
 import * as NodeOS from "node:os";
@@ -26,13 +26,14 @@ import {
   type PreparationRequest,
   type PreparationResult,
 } from "./protocol.ts";
+import { reserveStageStorage } from "../../cloud/stageStorage.ts";
 import { sweepPreparationLeftovers } from "./sweep.ts";
 import { preparationLifecycle } from "./lifecycle.ts";
+import { preparationCancellationBudget } from "./cancellationBudget.ts";
 
 const HEARTBEAT_MS = 2_000;
-/** Below the supervisor's grace, so a worker that cannot unwind still ends its own group first. */
-const HARD_EXIT_MS = 20_000;
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 class PreparationAborted extends Error {
   readonly reason: "cancelled" | "parent-exited" | "deadline";
   constructor(reason: PreparationAborted["reason"]) {
@@ -108,6 +109,23 @@ async function runJob(
   phase("downloading");
   const { stageQualifiedArtifact } = await import("./stageArtifact.ts");
   signal.throwIfAborted();
+  if (job.storage !== undefined) {
+    const mode = job.storage;
+    await withQualifiedRuntimeLock(request.baseDir, "qualified-runtime-lock", () =>
+      reserveStageStorage(
+        request.baseDir,
+        job.cacheRoot,
+        job.candidate.artifactBytes,
+        {
+          handle: request.jobId,
+          version: job.candidate.version,
+          mode,
+        },
+        jobDir,
+      ),
+    );
+  }
+  signal.throwIfAborted();
   const artifact = await new JonesActionsClient().stage(job.candidate, job.cacheRoot);
   signal.throwIfAborted();
   phase("verifying");
@@ -118,9 +136,11 @@ async function runJob(
     activeVersion: job.activeVersion,
     host: job.host,
     scratchParent: jobDir,
+    ...(job.storage === "private" ? { privateStageHandle: request.jobId } : {}),
     signal,
-    onNativeEffects: (phase) =>
-      preparationLifecycle(request.baseDir, request.jobId).effects(process.pid, phase),
+    reclaimOrphanedAttachment: true,
+    onNativeEffects: (phase, device) =>
+      preparationLifecycle(request.baseDir, request.jobId).effects(process.pid, phase, device),
   });
   const { migrationPlan, ...staged } = value;
   return {
@@ -157,6 +177,7 @@ async function runPreparationWorker(jobDir: string): Promise<number> {
     request = undefined;
   }
   if (request === undefined) return 65;
+  const { workerHardExitMs } = preparationCancellationBudget(request.job, process.env);
   const processGroup = request.processGroup;
   const emit = eventWriter(process.stdout);
   const controller = new AbortController();
@@ -176,7 +197,7 @@ async function runPreparationWorker(jobDir: string): Promise<number> {
     const hardExit = setTimeout(() => {
       if (processGroup) signalGroup("SIGKILL");
       process.exit(75);
-    }, HARD_EXIT_MS);
+    }, workerHardExitMs);
     timers.push(hardExit);
   };
   process.on("SIGTERM", () => abort("cancelled"));

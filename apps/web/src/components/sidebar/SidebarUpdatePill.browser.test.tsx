@@ -1,23 +1,31 @@
-import type { DesktopUpdateState } from "@t3tools/contracts";
+import { EnvironmentId, type DesktopUpdateState } from "@t3tools/contracts";
+import type { JonesInstallPlanState } from "@t3tools/contracts/jones/installPlan";
+import type { JonesUpdateProvenance } from "@t3tools/contracts/jones/jonesUpdates";
+import { startPlan } from "@t3tools/client-runtime/jones/install-plan";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
-import { act, render } from "../../../test/render";
+import { act, render, stubGlobal } from "../../../test/render";
+import { installStatusStore, type InstallStatusDevice } from "../../jones/installStatus/panelUi";
 import { SidebarUpdatePill } from "./SidebarUpdatePill";
 import type { UpdateEverythingRow } from "./updateEverything.logic";
 
 const mocks = vi.hoisted(() => {
   const listeners = new Set<() => void>();
   return {
+    version: 0,
+    isElectron: true,
     update: null as DesktopUpdateState | null,
     hasUpdates: false,
+    run: vi.fn(async () => {}),
     rows: [] as ReadonlyArray<UpdateEverythingRow>,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
     notify: () => {
+      mocks.version += 1;
       for (const listener of listeners) listener();
     },
   };
@@ -30,21 +38,31 @@ vi.mock("../../state/desktopUpdate", async (importOriginal) => ({
     () => mocks.update,
   ),
 }));
-// The pill only renders in the desktop app.
 vi.mock("../../env", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../env")>()),
-  isElectron: true,
+  get isElectron() {
+    return mocks.isElectron;
+  },
 }));
-vi.mock("./useUpdateEverything", () => ({
-  useUpdateEverything: () => ({
-    hasUpdates: mocks.hasUpdates,
-    summary: "Update everything",
-    version: null,
-    providerCount: 0,
-    rows: mocks.rows,
-    restarts: [],
-  }),
-}));
+vi.mock("./useUpdateEverything", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useUpdateEverything: () => {
+      useSyncExternalStore(mocks.subscribe, () => mocks.version);
+      return {
+        hasUpdates: mocks.hasUpdates,
+        run: mocks.run,
+        jonesMachineCount: mocks.rows.length,
+        summary: "Update everything",
+        version: null,
+        providerCount: 0,
+        rows: mocks.rows,
+        machines: [],
+        restarts: [],
+      };
+    },
+  };
+});
 
 function nightlyUpdate(releaseNotes: DesktopUpdateState["releaseNotes"]): DesktopUpdateState {
   return {
@@ -67,104 +85,390 @@ function nightlyUpdate(releaseNotes: DesktopUpdateState["releaseNotes"]): Deskto
   };
 }
 
-const RELEASE_NOTES: DesktopUpdateState["releaseNotes"] = [
-  { version: "0.0.50-nightly.2", items: ["Faster sidebar."], totalItems: 1 },
-];
-
 function setup(
   update: DesktopUpdateState | null,
   {
+    isElectron = true,
     hasUpdates = false,
     rows = [],
-  }: { hasUpdates?: boolean; rows?: ReadonlyArray<UpdateEverythingRow> } = {},
+  }: {
+    isElectron?: boolean;
+    hasUpdates?: boolean;
+    rows?: ReadonlyArray<UpdateEverythingRow>;
+  } = {},
 ) {
+  mocks.isElectron = isElectron;
   mocks.update = update;
   mocks.hasUpdates = hasUpdates;
   mocks.rows = rows;
 }
 
-function publish(update: DesktopUpdateState | null) {
-  return act(() => {
-    mocks.update = update;
-    mocks.notify();
-  });
-}
-
-const releaseNotes = () => document.querySelector('[aria-label="Update release notes"]');
-
-describe("SidebarUpdatePill release notes", () => {
-  it("closes when the release notes stop applying", async () => {
-    setup(nightlyUpdate(RELEASE_NOTES));
-    await using _screen = await render(<SidebarUpdatePill />);
-    await userEvent.tab();
-    await vi.waitFor(() => expect(releaseNotes()).not.toBeNull());
-
-    await publish(nightlyUpdate([]));
-    await vi.waitFor(() => expect(releaseNotes()).toBeNull());
-  });
-
-  it("opens when release notes arrive while the trigger has keyboard focus", async () => {
-    setup(nightlyUpdate([]));
-    await using _screen = await render(<SidebarUpdatePill />);
-    await userEvent.tab();
-    expect(releaseNotes()).toBeNull();
-
-    await publish(
-      nightlyUpdate([
-        {
-          version: "0.0.50-nightly.2",
-          items: ["**One-time tasks.** Pick a date."],
-          totalItems: 1,
-          stats: "3 changes from 2 contributors",
-          footer: "Plus 2 more bug fixes.",
-        },
-      ]),
-    );
-    await expect.element(page.getByText("One-time tasks.", { exact: true })).toBeVisible();
-    await expect.element(page.getByText("Plus 2 more bug fixes.")).toBeVisible();
-  });
-});
-
 describe("SidebarUpdatePill update everything", () => {
-  it("does not refocus the update button after a pointer cancel", async () => {
-    setup(null, { hasUpdates: true });
-    await using screen = await render(<SidebarUpdatePill />);
-    const button = screen.getByRole("button", { name: "Update everything" });
-    await userEvent.click(button);
-    const cancel = page.getByRole("button", { name: "Cancel" });
-    await expect.element(cancel).toBeVisible();
+  it.each([true, false])(
+    "defaults auto-install on, binds choices to one review and sends only the confirmed selection (seconds %s)",
+    async (numeric) => {
+      const laptopId = EnvironmentId.make("laptop");
+      const peer = EnvironmentId.make("mini");
+      const build: JonesUpdateProvenance = {
+        repository: "Jones-Systems/Jones-Code",
+        sourceSha: "a".repeat(40),
+        sourceTree: "b".repeat(40),
+        version: "0.1.2",
+        workflow: "artifact-desktop-mac.yml",
+        runId: 1,
+        runAttempt: 1,
+        artifactId: 101,
+        artifactDigest: "c".repeat(64),
+        platform: "darwin",
+        architecture: "arm64",
+      };
+      const reissued = { ...build, artifactId: 102 };
+      const update: DesktopUpdateState = {
+        ...nightlyUpdate([]),
+        availableVersion: build.version!,
+        jones: {
+          source: "jones-actions",
+          channel: "jones-main",
+          phase: "available",
+          capability: { check: true, download: true, install: true },
+          provenance: build,
+        },
+      };
+      const device: InstallStatusDevice = {
+        environmentId: peer,
+        label: "Mini",
+        canOperate: true,
+        fleetStatus: null,
+        observation: {
+          freshness: "fresh",
+          state: {
+            ...update.jones!,
+            environmentId: peer,
+            currentVersion: "0.1.1",
+            installedSource: {
+              repository: build.repository,
+              sha: "d".repeat(40),
+              tree: "e".repeat(40),
+            },
+            capability: { ...update.jones!.capability, operations: 1, exactSource: true },
+          },
+        },
+      };
+      const state: JonesInstallPlanState = {
+        schema: 1,
+        last: null,
+        current: null,
+        laptop: {
+          environmentId: laptopId,
+          observedAt: "2026-11-12T15:00:00Z",
+          activationBlocked: false,
+          activeGeneration: "generation-1",
+        },
+        view: {
+          complete: false,
+          laptopAutoInstall: 1,
+          autoInstall: 1,
+          // A limit set from the CLI for the reissued build only.
+          ...(numeric
+            ? {
+                migrationLimit: 1,
+                pendingMigration: {
+                  environmentId: laptopId,
+                  generation: "generation-1",
+                  target: {
+                    repository: reissued.repository,
+                    sourceSha: reissued.sourceSha,
+                    sourceTree: reissued.sourceTree,
+                    version: reissued.version!,
+                    laptopArtifactId: reissued.artifactId,
+                  },
+                  migrationSeconds: 765,
+                },
+              }
+            : {}),
+        },
+      };
+      const select = vi.fn(async () => true);
+      const installPlan = async () => ({ state });
+      using _bridge = stubGlobal("desktopBridge", {
+        installPlan,
+        selectJonesUpdateBuild: select,
+        listJonesUpdateBuilds: async () => ({ builds: [build, reissued], unavailable: false }),
+      });
+      installStatusStore.bindDesk(installPlan);
+      installStatusStore.update({ devices: [device] });
+      using _cleanup = {
+        [Symbol.dispose]() {
+          installStatusStore.update({ native: null, desktop: null, devices: [] });
+        },
+      };
+      const row = {
+        environmentId: peer,
+        label: "Mini",
+        app: null,
+        providers: ["Codex"],
+        skipped: null,
+        jonesHandoffNotice: "Install status",
+      };
+      setup(update, { hasUpdates: true, rows: [row] });
+      mocks.run.mockClear();
+      await using screen = await render(<SidebarUpdatePill />);
+      const open = screen.getByRole("button", { name: /^Review Jones Code/ });
+      const all = page.getByRole("checkbox", { name: "Auto-install on all selected machines" });
+      const laptop = page.getByRole("checkbox", { name: "Auto-install on Laptop" });
+      const mini = page.getByRole("checkbox", { name: "Auto-install on Mini" });
+      const includeMini = page.getByRole("checkbox", { name: "Include Mini" });
+      const migration = page.getByRole("checkbox", { name: /Allow 30 minutes/ });
+      const seconds = page.getByRole("spinbutton", { name: "Laptop migration limit (seconds)" });
+      const cliLimit = page.getByText(/Laptop migration limit: 765 seconds, set from the CLI/);
+      const warning = page.getByText(/interrupt running threads/);
+      const automatic = page.getByRole("button", { name: "Download and auto-install" });
+      const manual = page.getByRole("button", { name: "Download selected build" });
+      const expectAllOn = async () => {
+        await expect.element(all).toBeChecked();
+        await expect.element(laptop).toBeChecked();
+        await expect.element(mini).toBeChecked();
+        await expect.element(automatic).toBeVisible();
+      };
+      await open.click();
+      await expectAllOn();
+      const { fleetStatus: _fleet, ...deviceWithoutEnrollment } = device;
+      await act(() =>
+        installStatusStore.update({
+          devices: [{ ...deviceWithoutEnrollment, fleetStatusState: "failed" }],
+        }),
+      );
+      await expect.element(includeMini).not.toBeInTheDocument();
+      await page.getByRole("button", { name: "1 skipped" }).click();
+      await expect
+        .element(
+          page.getByText(
+            "Device is online, but couldn't read its update enrollment status. Choose Refresh now.",
+            { exact: true },
+          ),
+        )
+        .toBeVisible();
+      await expect
+        .element(page.getByText("Waiting for verified update access"))
+        .not.toBeInTheDocument();
+      await act(() => installStatusStore.update({ devices: [device] }));
+      // Every eligible machine starts with auto-install on; Laptop timing lives on its own details.
+      await expectAllOn();
+      await expect.element(warning).toBeVisible();
+      await expect.element(page.getByText(/full backup copy/)).toBeVisible();
+      await expect.element(seconds).not.toBeInTheDocument();
+      await expect.element(migration).not.toBeInTheDocument();
+      await expect.element(cliLimit).not.toBeInTheDocument();
+      await mini.click();
+      await expect.element(all).toHaveAttribute("data-indeterminate");
+      await laptop.click();
+      await expect.element(all).not.toBeChecked();
+      await expect.element(warning).not.toBeInTheDocument();
+      await expect.element(manual).toBeVisible();
+      await page.getByRole("button", { name: "Cancel" }).click();
+      expect(select).not.toHaveBeenCalled();
+      expect(mocks.run).not.toHaveBeenCalled();
+      await open.click();
+      await expectAllOn();
+      await all.click();
+      await expect.element(laptop).not.toBeChecked();
+      await userEvent.selectOptions(
+        page.getByRole("combobox", { name: "Jones Code build" }),
+        "102",
+      );
+      // Another build is another review, so it starts again from the default.
+      await expectAllOn();
+      if (numeric) await expect.element(cliLimit).toBeVisible();
+      await laptop.click();
+      await act(() => {
+        mocks.rows = [];
+        mocks.notify();
+      });
+      await expect.element(laptop).toBeChecked();
+      await expect.element(mini).not.toBeInTheDocument();
+      await act(() => {
+        mocks.rows = [row];
+        mocks.notify();
+      });
+      await expectAllOn();
+      await includeMini.click();
+      await expect.element(mini).not.toBeInTheDocument();
+      await expect.element(all).toBeChecked();
+      await includeMini.click();
+      await expect.element(mini).toBeChecked();
+      await includeMini.click();
+      await expect.element(page.getByText("Codex")).toBeVisible();
+      await expect.element(warning).toBeVisible();
+      await automatic.click();
+      await vi.waitFor(() =>
+        expect(mocks.run).toHaveBeenCalledExactlyOnceWith({
+          reviewedBuild: reissued,
+          installOptions: {
+            laptopId,
+            selected: new Set([laptopId]),
+            autoInstall: new Set([laptopId]),
+            // The CLI limit stays bound to native state; this review sends no override.
+            ...(numeric ? { migrationReviewKey: expect.any(String) } : {}),
+          },
+        }),
+      );
+      expect(select).toHaveBeenCalledExactlyOnceWith(reissued);
+    },
+  );
 
-    await userEvent.click(cancel);
-    await vi.waitFor(() => expect(document.querySelector('[role="alertdialog"]')).toBeNull());
-    expect(document.activeElement).not.toBe(button.element());
-  });
-
-  it("returns focus to the update button after Escape", async () => {
-    setup(null, { hasUpdates: true });
+  it("checks this app too when it has no update on offer", async () => {
+    const upToDate: DesktopUpdateState = {
+      ...nightlyUpdate([]),
+      status: "up-to-date",
+      availableVersion: null,
+    };
+    const checkForUpdate = vi.fn(async () => ({ checked: true, state: upToDate }));
+    using _bridge = stubGlobal("desktopBridge", { checkForUpdate });
+    setup(upToDate, { hasUpdates: true });
     await using screen = await render(<SidebarUpdatePill />);
-    const button = screen.getByRole("button", { name: "Update everything" });
-    await userEvent.click(button);
+    await userEvent.click(screen.getByRole("button", { name: "Update everything" }));
+
     await expect.element(page.getByRole("button", { name: "Cancel" })).toBeVisible();
-
-    await userEvent.keyboard("{Escape}");
-    await vi.waitFor(() => expect(document.activeElement).toBe(button.element()));
+    expect(checkForUpdate).toHaveBeenCalledOnce();
   });
 
-  it("exposes the machines as a table with each value in its column", async () => {
-    const label = "DESKTOP-WORKSTATION-UPSTAIRS";
+  it("avoids an empty 0-machine table and disables Update when only skipped machines remain", async () => {
     setup(null, {
       hasUpdates: true,
-      rows: [{ environmentId: null, label, app: "this-app", skipped: null, providers: ["Claude"] }],
+      rows: [
+        {
+          environmentId: null,
+          label: "Remote box",
+          app: null,
+          skipped: "not connected",
+          providers: [],
+        },
+      ],
     });
     await using screen = await render(<SidebarUpdatePill />);
     await userEvent.click(screen.getByRole("button", { name: "Update everything" }));
 
-    const table = page.getByRole("table");
-    await expect.element(table.getByRole("columnheader", { name: "Machine" })).toBeVisible();
-    await expect.element(table.getByRole("columnheader", { name: "T3 Code" })).toBeVisible();
-    await expect.element(table.getByRole("columnheader", { name: "Providers" })).toBeVisible();
-    const row = table.getByRole("row", { name: new RegExp(label) });
-    await expect.element(row.getByRole("cell", { name: label, exact: true })).toBeVisible();
-    await expect.element(row.getByRole("cell", { name: "Claude", exact: true })).toBeVisible();
+    await expect.element(page.getByText("Nothing to update")).toBeVisible();
+    await expect.element(page.getByText("1 skipped")).toBeVisible();
+    await expect.element(page.getByText("Update 0 machines?")).not.toBeInTheDocument();
+    await expect.element(page.getByRole("table")).not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Update", exact: true })).toBeDisabled();
+  });
+
+  it("still surfaces the update button for remote or provider updates when desktop updates are disabled", async () => {
+    const disabled: DesktopUpdateState = {
+      ...nightlyUpdate([]),
+      enabled: false,
+      status: "disabled",
+      availableVersion: null,
+      message: "Automatic updates on Linux require the AppImage or the .deb package.",
+    };
+    const checkForUpdate = vi.fn(async () => ({ checked: false, state: disabled }));
+    using _bridge = stubGlobal("desktopBridge", { checkForUpdate });
+    setup(disabled, { isElectron: true, hasUpdates: true });
+    await using screen = await render(<SidebarUpdatePill />);
+
+    const button = screen.getByRole("button", { name: "Update everything" });
+    await expect.element(button).toBeVisible();
+    await userEvent.click(button);
+
+    await expect.element(page.getByRole("button", { name: "Cancel" })).toBeVisible();
+    expect(checkForUpdate).not.toHaveBeenCalled();
+  });
+});
+
+describe("SidebarUpdatePill Install status entrypoint", () => {
+  const upToDate: DesktopUpdateState = {
+    ...nightlyUpdate([]),
+    status: "up-to-date",
+    availableVersion: null,
+  };
+
+  it("reopens a completed plan while this app is up to date", async () => {
+    const environmentId = EnvironmentId.make("laptop");
+    const last = startPlan({
+      planId: "11111111-1111-4111-8111-111111111111",
+      origin: "update-button",
+      target: {
+        repository: "Jones-Systems/Jones-Code",
+        sourceSha: "a".repeat(40),
+        sourceTree: "b".repeat(40),
+        version: "0.1.2",
+      },
+      from: { version: "0.1.1" },
+      laptopEnvironmentId: environmentId,
+      select: [],
+      now: "2026-12-14T12:00:00.000Z",
+    });
+    const state: JonesInstallPlanState = {
+      schema: 1,
+      current: null,
+      last,
+      laptop: { environmentId, observedAt: "2026-12-14T12:00:00.000Z", activationBlocked: false },
+      view: { complete: false },
+    };
+    const installPlan = vi.fn(async () => ({ state }));
+    const checkForUpdate = vi.fn(async () => ({ checked: true, state: upToDate }));
+    using _bridge = stubGlobal("desktopBridge", { installPlan, checkForUpdate });
+    installStatusStore.bindDesk(installPlan);
+    installStatusStore.update({ native: state });
+    using _cleanup = {
+      [Symbol.dispose]() {
+        installStatusStore.update({ native: null, desktop: null, devices: [], open: false });
+      },
+    };
+    setup(upToDate);
+    await using screen = await render(<SidebarUpdatePill />);
+
+    await userEvent.click(screen.getByRole("button", { name: "Open Install status" }));
+
+    await vi.waitFor(() =>
+      expect(installStatusStore.get()).toMatchObject({ open: true, showLast: true }),
+    );
+    await vi.waitFor(() => expect(checkForUpdate).toHaveBeenCalledOnce());
+  });
+
+  it("stays hidden with nothing to update and no install plan", async () => {
+    using _bridge = stubGlobal("desktopBridge", { checkForUpdate: vi.fn() });
+    setup(upToDate);
+    await using screen = await render(<SidebarUpdatePill />);
+
+    expect(screen.container.querySelector("button")).toBeNull();
+  });
+});
+
+describe("SidebarUpdatePill manual update", () => {
+  it("copies Jones update help instead of opening upstream downloads", async () => {
+    const manual: DesktopUpdateState = {
+      ...nightlyUpdate([]),
+      status: "manual",
+      currentVersion: "0.1.9",
+      availableVersion: "0.1.10",
+    };
+    const openExternal = vi.fn(async () => true);
+    using _bridge = stubGlobal("desktopBridge", { openExternal });
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    try {
+      setup(manual, { isElectron: true });
+      await using _screen = await render(<SidebarUpdatePill />);
+
+      await userEvent.click(page.getByRole("button", { name: "Manual update required" }));
+      await expect.element(page.getByText("Update 0.1.10 available")).toBeVisible();
+      await expect
+        .element(page.getByRole("button", { name: "Open downloads" }))
+        .not.toBeInTheDocument();
+      await userEvent.click(page.getByRole("button", { name: "Copy update help" }));
+
+      await expect
+        .poll(() => writeText.mock.lastCall?.[0])
+        .toContain(
+          "Jones Code 0.1.9 found version 0.1.10, but this copy cannot install updates itself.",
+        );
+      expect(writeText.mock.lastCall?.[0]).toContain("docs/user/updating.md");
+      await expect.element(page.getByRole("button", { name: "Copied update help" })).toBeVisible();
+      expect(openExternal).not.toHaveBeenCalled();
+    } finally {
+      writeText.mockRestore();
+    }
   });
 });

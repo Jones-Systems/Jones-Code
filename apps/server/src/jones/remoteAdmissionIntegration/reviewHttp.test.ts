@@ -1,7 +1,9 @@
-import { describe, expect, it } from "vite-plus/test";
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+import { describe, expect, it } from "@effect/vitest";
 import {
   AuthSessionId,
   AuthAccessWriteScope,
+  AuthRequestsManageScope,
   AuthSettingsWriteScope,
   AuthAdministrativeScopes,
   EnvironmentHttpApi,
@@ -9,6 +11,7 @@ import {
   type ServerAuthSessionMethod,
 } from "@t3tools/contracts";
 import { REMOTE_ADMISSION_REVIEW_VERSION } from "@t3tools/contracts/jones/remoteAdmissionReview";
+import { REQUESTS_CLI_SUBJECT } from "@t3tools/contracts/jones/requestManagement";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as HttpApi from "effect/http-api/HttpApi";
@@ -21,6 +24,15 @@ import { RemoteAdmissionIntakeError } from "./RemoteAdmissionIntake.ts";
 import { RemoteAdmissionReviewService } from "./ReviewService.ts";
 import { remoteAdmissionReviewHttpApiLayer } from "./http.ts";
 import { isRemoteAdmissionOwner } from "./owner.ts";
+import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as ServerConfig from "../../config.ts";
+import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
+
 function fixture(
   subject: string,
   method: ServerAuthSessionMethod,
@@ -128,6 +140,7 @@ describe("V2 review HTTP owner boundary", () => {
   );
   it.each([
     ["mcp-client", "bearer-access-token", AuthAdministrativeScopes],
+    [REQUESTS_CLI_SUBJECT, "bearer-access-token", [AuthRequestsManageScope]],
     ["mcp-client", "browser-session-cookie", AuthAdministrativeScopes],
     ["desktop-bootstrap", "browser-session-cookie", [AuthAccessWriteScope]],
     ["desktop-bootstrap", "browser-session-cookie", [AuthSettingsWriteScope]],
@@ -179,5 +192,64 @@ describe("V2 review HTTP owner boundary", () => {
         await server.dispose();
       }
     },
+  );
+});
+
+describe("remote admission owner", () => {
+  const bootstrapToken = "synthetic-desktop-bootstrap-token";
+  const config = Layer.effect(
+    ServerConfig.ServerConfig,
+    Effect.gen(function* () {
+      const defaults = yield* ServerConfig.ServerConfig;
+      return { ...defaults, desktopBootstrapToken: bootstrapToken };
+    }),
+  ).pipe(
+    Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "remote-admission-owner-" })),
+  );
+  const authLayer = EnvironmentAuth.layer.pipe(
+    Layer.provide(ManagedPolicy.layer),
+    Layer.provide(SqlitePersistence.layerMemory),
+    Layer.provide(ServerSecretStore.layer),
+    Layer.provide(ServerEnvironment.layerIdentity),
+    Layer.provide(config),
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
+
+  it.effect(
+    "binds desktop owner authority to the verified bootstrap session, not request claims",
+    () =>
+      Effect.gen(function* () {
+        const auth = yield* EnvironmentAuth.EnvironmentAuth;
+        const desktop = yield* auth.exchangeBootstrapCredentialForAccessToken(
+          bootstrapToken,
+          undefined,
+          { deviceType: "desktop" },
+        );
+        const ordinary = yield* auth.issuePairingCredential({ scopes: AuthAdministrativeScopes });
+        const paired = yield* auth.exchangeBootstrapCredentialForAccessToken(
+          ordinary.credential,
+          undefined,
+          { deviceType: "desktop" },
+        );
+        const cli = yield* auth.issueSession();
+        for (const [token, expectedSubject, owner] of [
+          [desktop.access_token, "desktop-bootstrap", true],
+          [paired.access_token, "one-time-token", false],
+          [cli.token, "cli-issued-session", false],
+        ] as const) {
+          const session = yield* auth.authenticateHttpRequest(
+            HttpServerRequest.fromWeb(
+              new Request("http://localhost/api/jones/remote-admission", {
+                headers: { authorization: `Bearer ${token}`, "x-subject": "desktop-bootstrap" },
+              }),
+            ),
+          );
+          expect(session.subject).toBe(expectedSubject);
+          expect(session.method).toBe("bearer-access-token");
+          expect(isRemoteAdmissionOwner({ ...session, scopes: new Set(session.scopes) })).toBe(
+            owner,
+          );
+        }
+      }).pipe(Effect.provide(authLayer)),
   );
 });

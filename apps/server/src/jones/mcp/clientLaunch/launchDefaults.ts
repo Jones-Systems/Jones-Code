@@ -1,3 +1,4 @@
+import { concreteLaunchSelection } from "../accountRouting.ts";
 import { type ProjectId, OrchestratorMcpFailure } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Effect from "effect/Effect";
@@ -31,11 +32,14 @@ export const resolveLaunchDefaults = Effect.fn("jones.clientLaunch.resolveDefaul
         ).settings
       : undefined;
   const modelSelection =
-    input.modelSelection ??
+    concreteLaunchSelection(input.modelSelection) ??
     caller.caller?.modelSelection ??
     defaults?.defaultModelSelection ??
     undefined;
-  if (modelSelection === undefined)
+  if (
+    modelSelection === undefined &&
+    (input.modelSelection === undefined || "instanceId" in input.modelSelection)
+  )
     return yield* new OrchestratorMcpFailure({
       code: "invalid_request",
       message:

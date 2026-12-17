@@ -7,7 +7,7 @@ it("hashes a heavy staged runtime without loading the serving event loop", async
   onTestFinished(() => helper.close());
   const measurement = await helper.result;
   const { worker, inProcess } = measurement;
-  // @effect-diagnostics-next-line globalConsole:off - Preserve the original single measurement log exemption.
+  // oxlint-disable-next-line effecttsgo/global-console -- Preserve the original single measurement log exemption.
   console.info(
     `[preparation responsiveness] ${JSON.stringify({ ...measurement, helper: helper.readback() })}`,
   );

@@ -1,0 +1,24 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "live-subscription-state",
+  "jonesOwnedPaths": [
+    "packages/client-runtime/src/jones/liveSubscription.ts",
+    "packages/client-runtime/src/jones/liveSubscription.test.ts",
+    "oxlint-plugin-t3code/rules/no-raw-subscription-atom-in-jones.ts",
+    "oxlint-plugin-t3code/rules/no-raw-subscription-atom-in-jones.test.ts",
+    "oxlint-plugin-t3code/rules/no-waiting-gate-on-open-subscription.ts",
+    "oxlint-plugin-t3code/rules/no-waiting-gate-on-open-subscription.test.ts"
+  ],
+  "hookPaths": ["oxlint-plugin-t3code/index.ts"],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "oxlint-plugin-t3code/index.ts",
+      "to": "oxlint-plugin-t3code/rules/no-raw-subscription-atom-in-jones.ts"
+    },
+    {
+      "from": "oxlint-plugin-t3code/index.ts",
+      "to": "oxlint-plugin-t3code/rules/no-waiting-gate-on-open-subscription.ts"
+    }
+  ]
+}

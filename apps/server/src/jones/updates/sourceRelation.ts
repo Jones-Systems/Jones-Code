@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off globalTimers:off - Promise-shared GitHub lookups need a wall-clock backoff and a timer that outlives any one request fiber; both are injectable for tests.
+// oxlint-disable effecttsgo/global-timers -- Promise-shared GitHub lookups need a wall-clock backoff and a timer that outlives any one request fiber; both are injectable for tests.
 import {
   JonesActionsClient,
   type JonesSourceRelationKind,

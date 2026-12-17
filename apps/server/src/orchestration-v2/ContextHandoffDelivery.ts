@@ -1,17 +1,27 @@
 import { makeHistoryDeliveryOutcome } from "../jones/provider/codex/HistoryDeliveryOutcome.ts";
+import { selectHandoffHistory } from "../jones/provider/codex/AuthoredHandoffHistory.ts";
 import type {
   OrchestrationV2ContextHandoff,
   OrchestrationV2ProviderThread,
+  RunId,
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { ContextHandoffBudgetError } from "@t3tools/provider-core/server/failure";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import {
-  historyCost,
-  renderHistory,
-  selectHistory,
-} from "@t3tools/provider-core/server/handoffBudget";
+import { historyCost, renderHistory } from "@t3tools/provider-core/server/handoffBudget";
+
+// A first word with a second slash is a path, not a command.
+const SLASH_COMMAND = /^\s*\/[^\s/]+(?:\s|$)/u;
+// agy runs a known command found anywhere in the prompt, so a word joiner keeps quoted ones inert.
+const QUOTED_SLASH_COMMAND = /(?<=^|\s)\/(?=[^\s/]+(?:\s|$))/gu;
+const quoteSlashCommands = (text: string) => text.replace(QUOTED_SLASH_COMMAND, "/\u2060");
+
+/** Providers only run a native command that opens the prompt, so its turn defers inline context to the next one. */
+export const isSlashCommandMessage = (message: {
+  readonly role: string;
+  readonly text: string;
+}): boolean => message.role === "user" && SLASH_COMMAND.test(message.text);
 
 /** The provider prompt for a turn that carries inline context ahead of the user's text. */
 export const withInlineContext = (context: string, userText: string): string =>
@@ -22,6 +32,7 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
   function* <InjectError = never, PersistError = never, BudgetError = never>(input: {
     readonly handoffs: ReadonlyArray<OrchestrationV2ContextHandoff>;
     readonly providerThread: OrchestrationV2ProviderThread;
+    readonly runId?: RunId;
     readonly budget: number | Effect.Effect<number, BudgetError>;
     readonly deferInline?: boolean;
     readonly alreadyDeliveredItemIds: ReadonlySet<string>;
@@ -41,7 +52,7 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
         handoff.delivery.status === "pending",
     );
     if (pending.length === 0 || (input.deferInline && input.inject === undefined))
-      return { context: "", delivered: Effect.void, unsent: Effect.void };
+      return { context: "", delivered: Effect.void, unsent: Effect.void, inlineHandoffs: [] };
     const budget = typeof input.budget === "number" ? input.budget : yield* input.budget;
     let coverage = pending
       .map(
@@ -63,24 +74,35 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
         if (seen.has(message.itemId)) return false;
         seen.add(message.itemId);
         return true;
-      });
-    const oldContext = pending
-      .filter((handoff) => handoff.history === undefined)
-      .map((handoff) => handoff.summaryText)
-      .join("\n\n");
+      })
+      .map((message) => ({ ...message, text: quoteSlashCommands(message.text) }));
+    const oldContext = quoteSlashCommands(
+      pending
+        .filter((handoff) => handoff.history === undefined)
+        .map((handoff) => handoff.summaryText)
+        .join("\n\n"),
+    );
     const fullCoverage =
       oldContext && historyCost([], `${coverage}\n${oldContext}`) + 512 <= budget
         ? `${coverage}\n${oldContext}`
         : coverage;
-    const selected = selectHistory({
-      messages,
-      coverage: fullCoverage,
-      omittedItems: pending.reduce((sum, handoff) => sum + (handoff.history?.omittedItems ?? 0), 0),
-      omittedItemIds: pending.flatMap((handoff) => handoff.history?.omittedItemIds ?? []),
-      budget,
-    });
+    const selected = selectHandoffHistory(
+      {
+        messages,
+        coverage: fullCoverage,
+        omittedItems: pending.reduce(
+          (sum, handoff) => sum + (handoff.history?.omittedItems ?? 0),
+          0,
+        ),
+        omittedItemIds: pending.flatMap((handoff) => handoff.history?.omittedItemIds ?? []),
+        budget,
+      },
+      pending,
+      input.alreadyDeliveredItemIds,
+    );
     if (historyCost(selected.messages, selected.context) > budget) {
-      if (input.deferInline) return { context: "", delivered: Effect.void, unsent: Effect.void };
+      if (input.deferInline)
+        return { context: "", delivered: Effect.void, unsent: Effect.void, inlineHandoffs: [] };
       return yield* new ContextHandoffBudgetError();
     }
     const omittedItemIds = new Set(selected.omittedItemIds);
@@ -97,6 +119,7 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
                   delivery: {
                     nativeThreadId,
                     status,
+                    ...(input.runId === undefined ? {} : { runId: input.runId }),
                     omittedItemIds: [
                       ...(handoff.history?.omittedItemIds ?? []),
                       ...(handoff.history?.messages ?? [])
@@ -138,7 +161,7 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
           );
           if (injected) {
             yield* persist("injected");
-            return { context: "", delivered: Effect.void, unsent: Effect.void };
+            return { context: "", delivered: Effect.void, unsent: Effect.void, inlineHandoffs: [] };
           }
         } else {
           yield* persist("pending");
@@ -146,12 +169,13 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
         if (input.deferInline) {
           // Compaction cannot carry inline transcripts; retain for the next turn if native injection is unsupported.
           yield* outcome.unsent;
-          return { context: "", delivered: Effect.void, unsent: Effect.void };
+          return { context: "", delivered: Effect.void, unsent: Effect.void, inlineHandoffs: [] };
         }
         return {
           context: renderHistory(selected.messages, selected.context),
           delivered: persist("inline"),
           unsent: outcome.unsent,
+          inlineHandoffs: pending,
         };
       }),
     );

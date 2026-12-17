@@ -1,15 +1,14 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Native preparation identities require synchronous SHA256 of canonical receipt bytes before effectful admission.
+// oxlint-disable effecttsgo/node-builtin-import -- Native preparation identities require synchronous SHA256 of canonical receipt bytes before effectful admission.
 import { importedHistoryCanonicalJson } from "@t3tools/shared/jones/importedHistoryCanonical";
 import * as NodeCrypto from "node:crypto";
 import * as NodeBuffer from "node:buffer";
+import type { OrchestrationV2Command } from "@t3tools/contracts";
 import {
   NativeBootstrapSubmission,
   NATIVE_BOOTSTRAP_MAX_PREPARATION_BYTES,
-  ProviderInstanceId,
-  RuntimeMode,
-  ProviderInteractionMode,
-  type OrchestrationV2Command,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nativeCreation";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { RuntimeMode, ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -288,6 +287,7 @@ export const decodeNativeBootstrapSubmission = Effect.fn("decodeNativeBootstrapS
     const submission = yield* decodeSubmission(input).pipe(
       Effect.mapError(
         () =>
+          // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
           new NativeCreationPreparationError({
             code: "invalid_preparation",
             message: "Native bootstrap submission is invalid",

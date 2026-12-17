@@ -14,7 +14,13 @@ const decodeResult = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ ok: Schema.Boolean, value: Schema.Unknown })),
 );
 const decodeFailure = Schema.decodeUnknownOption(OrchestratorMcpFailure);
-const noEffectFailures = new Set<OrchestratorMcpFailure["code"]>([
+/**
+ * Handler failures that are raised before the handler can have any effect. This is the single
+ * owner; the send observation here and the review classifier share it.
+ */
+export const noEffectFailures: ReadonlySet<OrchestratorMcpFailure["code"]> = new Set<
+  OrchestratorMcpFailure["code"]
+>([
   "capability_denied",
   "parent_not_active",
   "provider_unavailable",

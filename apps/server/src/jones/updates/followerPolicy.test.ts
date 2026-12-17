@@ -69,6 +69,17 @@ describe("automatic activation decision", () => {
     });
   });
 
+  it("describes active installs without adding a blocker literal to existing clients", () => {
+    const work = { ...idle, processEffects: 1, activeProviderUpdates: 2 };
+    expect(workBlockers(work, 0)).toContainEqual({ kind: "provider-update", count: 2 });
+    expect(automaticActivationDecision({ ...quiet, work })).toMatchObject({
+      ready: false,
+      blockers: [{ kind: "process-effect", count: 3 }],
+      reason:
+        "Waiting for provider requests in flight (1), provider installations in progress (2) to finish.",
+    });
+  });
+
   it("holds for running work but not for restart-survivable questions or held queues", () => {
     const work: HostWorkSnapshot = {
       ...idle,
@@ -132,7 +143,7 @@ describe("follower target refusal", () => {
 
 describe("activation withdrawal", () => {
   it("is found through the self-update error that carries it", () => {
-    const withdrawn = new AutomaticActivationWithdrawn("input arrived");
+    const withdrawn = new AutomaticActivationWithdrawn({ reason: "input arrived" });
     const error = new ServerSelfUpdateError({ reason: "withdrawn", cause: withdrawn });
     expect(findActivationWithdrawal(error)).toBe(withdrawn);
     expect(findActivationWithdrawal(new Error("other"))).toBeUndefined();

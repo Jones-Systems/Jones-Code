@@ -4,10 +4,12 @@ import {
   LinkedRequestProject,
   LinkedRequestProjectIcon,
   LinkedRequestThread,
+  OrchestrationV2DelegatedFrom,
   type RemoteAdmissionRecord,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
+import { resolveMachineIdentity } from "../remoteAgentLineage/model";
 
 const object = (value: unknown): Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value)
@@ -27,6 +29,15 @@ const decodeThread = Schema.decodeUnknownOption(LinkedRequestThread);
 const decodeParent = Schema.decodeUnknownOption(LinkedRequestParent);
 const decodeProject = Schema.decodeUnknownOption(LinkedRequestProject);
 const decodeIcon = Schema.decodeUnknownOption(LinkedRequestProjectIcon);
+const decodeDelegatedFrom = Schema.decodeUnknownOption(OrchestrationV2DelegatedFrom);
+
+export function formatSourceLabel(raw: string): string | null {
+  const cleaned = requestDisplayText(raw)
+    .replace(/^(?:T3|Jones)\s+Code\s*·\s*/i, "")
+    .trim();
+  if (!cleaned) return null;
+  return resolveMachineIdentity(cleaned).shortLabel;
+}
 const operationLabels = new Map([
   ["t3_thread_launch", "Start task"],
   ["t3_thread_send", "Send message"],
@@ -34,6 +45,11 @@ const operationLabels = new Map([
   ["update_scheduled_task", "Update a scheduled task"],
   ["run_scheduled_task_now", "Run a scheduled task now"],
   ["t3_thread_link", "Link threads"],
+  ["t3_remote_admission_capabilities_register", "Connection handshake"],
+  ["t3_remote_admission_attempt_register", "Register retry observation"],
+  ["t3_remote_admission_notice_register", "Register recovery notice"],
+  ["t3_remote_admission_ack", "Acknowledge request receipt"],
+  ["t3_remote_admission_notice_ack", "Acknowledge recovery notice"],
 ]);
 
 export function admissionTarget(request: RemoteAdmissionRecord) {
@@ -95,13 +111,24 @@ export function admissionPresentation(request: RemoteAdmissionRecord) {
     }),
   );
   const icon = Option.getOrNull(decodeIcon(projectInput.icon));
+  const delegatedFrom = Option.getOrNull(decodeDelegatedFrom(params.delegatedFrom));
+  const sourceEnvironmentId = boundOrigin ? string(origin.environmentId) : null;
+  const rawSource = display(sourceMetadata.label);
   const sentAt = isLinkedRequestSentAt(context.sentAt) ? context.sentAt : null;
   return {
     title: display(params.title),
     operation:
       operationLabels.get(request.envelope.operation) ??
       `Remote request · ${requestDisplayText(request.envelope.operation)}`,
-    source: display(sourceMetadata.label) ?? "Connected environment",
+    source: (rawSource === null ? null : formatSourceLabel(rawSource)) ?? "Connected environment",
+    sourceEnvironmentId,
+    delegatedFrom:
+      delegatedFrom === null
+        ? null
+        : {
+            ...delegatedFrom,
+            title: requestDisplayText(delegatedFrom.title),
+          },
     sentAt,
     invalidSentAt:
       sentAt !== null || context.sentAt === undefined

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - pre-ready Electron setup reads settings, prepares the Linux desktop entry, and asks Hyprland for its version synchronously before app services are available.
+// oxlint-disable effecttsgo/node-builtin-import -- pre-ready Electron setup reads settings, prepares the Linux desktop entry, and asks Hyprland for its version synchronously before app services are available.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -16,6 +16,8 @@ import * as DesktopEarlyElectronStartup from "./DesktopEarlyElectronStartup.ts";
 import { trimmedString } from "./DesktopConfig.ts";
 import { resolveDesktopAppBranding } from "./DesktopEnvironment.ts";
 import {
+  appImageUrlHandlerPath,
+  renderAppImageUrlHandler,
   renderUrlHandlerDesktopEntry,
   replacedVersionedAppImagePath,
 } from "./DesktopLinuxUrlHandler.ts";
@@ -74,6 +76,7 @@ export const make = Effect.gen(function* () {
       platform === "linux"
         ? readCommandLineSwitchValue(Electron.app.commandLine, "password-store")
         : null;
+    // oxlint-disable-next-line effecttsgo/process-env-in-effect -- The pre-ready platform probe reads the launch flag before desktop config services exist.
     const companion = process.env.JONES_PREVIEW_COMPANION_PRODUCT === "true";
     const linux = companionLinuxIdentity(
       platform === "linux" ? resolveEarlyLinuxElectronOptionsFromProcess(homeDirectory) : null,
@@ -147,6 +150,29 @@ export const make = Effect.gen(function* () {
               }
             } catch {}
           }
+          let execTarget =
+            Option.getOrUndefined(linuxDesktopEntryConfig.launcherPath) ?? process.execPath;
+          if (Option.isNone(linuxDesktopEntryConfig.launcherPath) && Option.isSome(appImagePath)) {
+            const handlerPath = appImageUrlHandlerPath(
+              applicationsDir,
+              linux.linuxDesktopEntryName,
+              NodePath.posix.join,
+            );
+            // Only the instance holding the single-instance lock records itself, after startup.
+            if (!NodeFS.existsSync(handlerPath)) {
+              NodeFS.mkdirSync(NodePath.posix.dirname(handlerPath), { recursive: true });
+              NodeFS.writeFileSync(
+                handlerPath,
+                renderAppImageUrlHandler({
+                  appImagePath: appImagePath.value,
+                  executablePath: process.execPath,
+                  pid: process.pid,
+                }),
+                { encoding: "utf8", mode: 0o755 },
+              );
+            }
+            execTarget = handlerPath;
+          }
           NodeFS.writeFileSync(
             desktopEntryPath,
             renderUrlHandlerDesktopEntry({
@@ -154,13 +180,7 @@ export const make = Effect.gen(function* () {
                 isDevelopment: linux.isDevelopment,
                 appVersion: Electron.app.getVersion(),
               }).displayName,
-              execTarget:
-                Option.getOrUndefined(
-                  Option.orElse(
-                    linuxDesktopEntryConfig.launcherPath,
-                    () => linuxDesktopEntryConfig.appImagePath,
-                  ),
-                ) ?? process.execPath,
+              execTarget,
               scheme: ElectronProtocol.getDesktopScheme(linux.isDevelopment),
               ...(iconPath === undefined ? {} : { iconPath }),
             }),

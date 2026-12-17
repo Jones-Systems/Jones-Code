@@ -1,4 +1,3 @@
-// @effect-diagnostics globalDate:off
 // The updater's check runs on the Promise boundary.
 import type { JonesUpdateLastCheck } from "@t3tools/contracts/jones/jonesUpdates";
 

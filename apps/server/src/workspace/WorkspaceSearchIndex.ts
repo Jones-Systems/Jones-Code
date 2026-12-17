@@ -17,7 +17,7 @@ import {
 export * from "../jones/serverCompute/workspaceErrors.ts";
 import { makeSearchWorkerProxy } from "../jones/workspace/searchWorkerProxy.ts";
 
-const WORKSPACE_INDEX_IDLE_TTL = "15 minutes";
+export const WORKSPACE_INDEX_IDLE_TTL = "15 minutes";
 export class WorkspaceSearchIndex extends Context.Service<
   WorkspaceSearchIndex,
   {
@@ -38,10 +38,9 @@ export class WorkspaceSearchIndex extends Context.Service<
       void,
       WorkspaceSearchIndexRefreshFailed | WorkspaceSearchIndexScanTimedOut
     >;
-    readonly refresh: () => Effect.Effect<
-      void,
-      WorkspaceSearchIndexRefreshFailed | WorkspaceSearchIndexScanTimedOut
-    >;
+    readonly refresh: (
+      mode?: "passive",
+    ) => Effect.Effect<void, WorkspaceSearchIndexRefreshFailed | WorkspaceSearchIndexScanTimedOut>;
   }
 >()("t3/workspace/WorkspaceSearchIndex") {}
 

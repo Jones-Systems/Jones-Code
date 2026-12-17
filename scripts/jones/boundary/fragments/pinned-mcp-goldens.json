@@ -1,0 +1,14 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "pinned-mcp-goldens",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts",
+    "apps/server/src/jones/mcp/toolCatalog/golden/PROVENANCE.md",
+    "apps/server/src/jones/mcp/toolCatalog/golden/SHA256SUMS",
+    "apps/server/src/jones/mcp/toolCatalog/golden/tool-catalog.ndjson",
+    "apps/server/src/jones/testing/PinnedFixtures.testkit.ts"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": []
+}

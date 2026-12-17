@@ -223,6 +223,8 @@ const qualification = Schema.Struct({
   ),
   capturedConfig: Schema.optionalKey(fields),
   sparsePatterns: Schema.optionalKey(Schema.String),
+  adminDigest: Schema.optionalKey(Schema.String),
+  checkoutDigest: Schema.optionalKey(Schema.String),
   fingerprint: Schema.optionalKey(Schema.String),
   details: Schema.optionalKey(Schema.mutable(Schema.Array(detail))),
   lineageObservation: Schema.optionalKey(

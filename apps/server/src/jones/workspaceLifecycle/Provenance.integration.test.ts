@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCryptoServices from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
@@ -33,6 +34,7 @@ import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
+import { layerNoTaskFolders } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
 import * as ProviderReplayHarness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
@@ -393,6 +395,12 @@ it.effect(
                 } as never),
             }),
             Layer.mock(GitWorkflow.GitWorkflowService)({
+              // Worktree status asks Git for the checked-out branch instead of the record.
+              currentBranch: (cwd) =>
+                run(cwd, ["symbolic-ref", "--short", "-q", "HEAD"]).pipe(
+                  Effect.map((result) => result.stdout.trim() || null),
+                  Effect.orElseSucceed(() => null),
+                ),
               listLocalBranchNames: () => Effect.succeed(["main", "renamed"]),
               listRefs: () =>
                 Effect.succeed({
@@ -437,7 +445,9 @@ it.effect(
             }),
           );
           const service = yield* WorktreeMcp.WorktreeMcpService.pipe(
-            Effect.provide(WorktreeMcp.layer.pipe(Layer.provide(external))),
+            Effect.provide(
+              WorktreeMcp.layer.pipe(Layer.provide(Layer.merge(external, layerNoTaskFolders))),
+            ),
           );
           yield* p.capture({ threadId: rootThreadId, reason: "reference", createdBy: "agent" });
           yield* service.handoff(scope, {

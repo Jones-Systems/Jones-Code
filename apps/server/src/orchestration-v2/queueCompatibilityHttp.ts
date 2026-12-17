@@ -23,8 +23,8 @@ export const queueCompatibilityHttpApiLayer = HttpApiBuilder.group(
       "dispatch",
       Effect.fn("queueDispatch.dispatch")(function* (args) {
         yield* annotateEnvironmentRequest(args.endpoint.name);
-        yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
-        return yield* queue.dispatch(args.payload).pipe(
+        const session = yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+        return yield* queue.dispatch(args.payload, "http", { session }).pipe(
           Effect.catchTags({
             QueueCompatibilityError: (
               error,

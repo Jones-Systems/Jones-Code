@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Task-owned synthetic filesystem/SQLite fixtures; every fixture has exact finally cleanup.
+// oxlint-disable effecttsgo/node-builtin-import -- Task-owned synthetic filesystem/SQLite fixtures; every fixture has exact finally cleanup.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -465,6 +465,84 @@ export const behaviorCases: Record<string, () => Promise<void>> = {
             await NodeFSP.chmod(NodePath.join(mod, directory), 0o755);
         }
       }),
+  "a regenerable descendant cannot clear a sensitive ignored container": async () =>
+    fixture(async ({ worktree, input }) => {
+      const container = NodePath.join(worktree, "notes");
+      const secret = NodePath.join(container, ".env.local");
+      const build = NodePath.join(secret, "build");
+      await NodeFSP.mkdir(build, { recursive: true });
+      await NodeFSP.writeFile(NodePath.join(build, "data"), "synthetic\n");
+      const classes = ["regenerable_output"];
+      const qualification = await qualify({ ...input, coverage: { classes } });
+      NodeAssert.equal(qualification.outcome, "hold");
+      NodeAssert.equal(qualification.recoverability?.reasons.sensitive_ignored, "unrecreatable");
+      NodeAssert.deepEqual(qualification.recoverability?.regenerable, []);
+      // Git may report the container, the sensitive directory, or just the output root.
+      for (const root of [container, secret, build]) {
+        const result = await classifyIgnored({
+          worktree,
+          root,
+          common: input.expected.git_common_dir,
+          coverage: { classes, exactRoots: [root] },
+        });
+        NodeAssert.equal(result.outcome, "hold", root);
+        NodeAssert.equal(result.reason, "sensitive_ignored", root);
+      }
+    }),
+  "regenerable roots cannot cover special entries or ambiguous names": async () =>
+    fixture(async ({ worktree, input }) => {
+      const classify = (root: string) =>
+        classifyIgnored({
+          worktree,
+          root,
+          common: input.expected.git_common_dir,
+          coverage: { classes: ["regenerable_output"], exactRoots: [root] },
+        });
+      const build = NodePath.join(worktree, "build");
+      const dependencies = NodePath.join(worktree, "node_modules");
+      await NodeFSP.mkdir(build);
+      await NodeFSP.mkdir(dependencies);
+      NodeChildProcess.execFileSync("mkfifo", [NodePath.join(build, "pipe")]);
+      const ambiguous = NodePath.join(dependencies, "\ufffd.tsbuildinfo");
+      await NodeFSP.writeFile(ambiguous, "unique\n");
+      NodeAssert.equal((await classify(build)).reason, "attestation_unverifiable");
+      NodeAssert.equal((await classify(dependencies)).reason, "observation_failed");
+      NodeAssert.equal((await classify(ambiguous)).reason, "observation_failed");
+    }),
+  "unattested ignored names alone do not grant regenerable discard": async () =>
+    fixture(async ({ worktree, input }) => {
+      const classify = (relative: string) =>
+        classifyIgnored({
+          worktree,
+          root: NodePath.join(worktree, relative),
+          common: input.expected.git_common_dir,
+          coverage: { classes: ["regenerable_output"] },
+        });
+      for (const name of [
+        ".generated",
+        ".expo",
+        "dist-electron",
+        "workstream-test-browsers",
+        ".vite-hooks/_",
+        "ios",
+        "android",
+        ".t3",
+      ]) {
+        const root = NodePath.join(worktree, name);
+        await NodeFSP.mkdir(root, { recursive: true });
+        await NodeFSP.writeFile(NodePath.join(root, "local"), "unique\n");
+        NodeAssert.equal((await classify(name)).reason, "unattested_ignored", name);
+      }
+      NodeAssert.equal((await classify(".vite-hooks")).reason, "unattested_ignored");
+      for (const name of ["app.tsbuildinfo", ".DS_Store", ".env.tsbuildinfo"]) {
+        await NodeFSP.writeFile(NodePath.join(worktree, name), "unique\n");
+        NodeAssert.equal(
+          (await classify(name)).reason,
+          name === ".env.tsbuildinfo" ? "sensitive_ignored" : "unattested_ignored",
+          name,
+        );
+      }
+    }),
   "dependency roots skip the name walk, output roots hold only user-placed secret names, and a nested repository holds every kind":
     async () =>
       fixture(async ({ repo, worktree }) => {

@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
@@ -5,8 +6,10 @@ import {
   MessageId,
   NodeId,
   OrchestratorMcpFailure,
+  OrchestratorMcpThreadSendReceiptLookupInput,
   ProviderDriverKind,
   RunId,
+  ThreadId,
   type OrchestrationV2Subagent,
   type OrchestratorMcpThreadSendResult,
 } from "@t3tools/contracts";
@@ -14,27 +17,51 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
+import { OrchestratorToolkit } from "../../mcp/toolkits/orchestrator/tools.ts";
+import { layerWorkspace } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
+import { OrchestratorProjectionError } from "../../orchestration-v2/Orchestrator.ts";
 import * as Links from "../../peer/PeerLinks.ts";
+import * as Forwarding from "../../peer/PeerForwarding.ts";
 import * as Peers from "../../peer/PeerMcpClient.ts";
+import * as ProjectService from "../../project/ProjectService.ts";
+import * as DependencyChanges from "../threadResultDependencies/DependencyChanges.ts";
 import { fixture as parentFixture } from "../taskContinuation/testkit.ts";
 import {
-  layer,
   envelope as legacyEnvelope,
   commandId as legacyCommand,
+  recordAcceptedAncestorStop,
 } from "./RemoteDelegation.testkit.ts";
 import * as Store from "./IntentStore.ts";
+import { layerMemory as layer } from "../../persistence/Sqlite.ts";
 import * as FollowUp from "./FollowUp.ts";
+import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
+import {
+  commandIdFor,
+  makeRemoteSendReceiptStore,
+  messageIdFor,
+} from "../orchestration/RemoteSendReceiptStore.ts";
+
+const hour = 60 * 60_000;
+const sweep = 2 * 60_000;
 
 // Real production mechanism + released SQLite ledger. Only the authoritative
 // core/peer ports are fakes: these do not qualify native locking or socket behavior.
 const isMcpFailure = Schema.is(OrchestratorMcpFailure);
+const decodeReceiptRequest = Schema.decodeUnknownEffect(
+  OrchestratorMcpThreadSendReceiptLookupInput,
+);
 const fixture = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const store = yield* Store.makeFollowUps;
+  const receiverReceipts = makeRemoteSendReceiptStore(sql, makeJonesTablePresence(sql));
+  const receiverNamespace = "client:peer-link-session";
   const base = parentFixture();
   const destination = EnvironmentId.make("destination");
   const oldTask: OrchestrationV2Subagent = {
@@ -52,14 +79,20 @@ const fixture = Effect.gen(function* () {
   let generation = "link-generation-1";
   let locked = false;
   let authenticated = true;
+  let activeCaller = base.scope;
   let supported = true;
   let offeredFeatures: Record<string, string> | undefined;
   let receipt: typeof FollowUp.FollowUpReceipt.Type | undefined;
   let sends = 0;
   let stopDebt = false;
   let failBind = false;
+  let failPostBindRead = false;
   let withdrawals = 0;
+  const probeEntered = yield* Deferred.make<void>();
+  const releaseProbe = yield* Deferred.make<void>();
+  let blockProbe = false;
   let withdrawalStatus = "dispatching";
+  let failWithdrawal = false;
   const readCalls: Array<{
     tool: string;
     arguments: Record<string, unknown>;
@@ -97,7 +130,8 @@ const fixture = Effect.gen(function* () {
         assert.isTrue(locked);
         if (
           !authenticated ||
-          scope.thread.providerSessionId !== base.scope.thread!.providerSessionId ||
+          scope.requestNamespace !== activeCaller.requestNamespace ||
+          scope.thread.providerSessionId !== activeCaller.thread!.providerSessionId ||
           !runs.some((run) => run.id === runId && Threads.isActiveRun(run))
         )
           return yield* new OrchestratorMcpFailure({
@@ -112,10 +146,28 @@ const fixture = Effect.gen(function* () {
             code: "orchestration_error",
             message: "injected bind failure",
           });
+        assert.isTrue(locked);
+        const replay = receipts.get(command.commandId);
+        if (replay) return replay;
+        if (
+          command.type === "delegated_task.remote.complete" &&
+          tasks.some(
+            (task) =>
+              task.id === command.taskId && task.result !== null && task.remoteChild === undefined,
+          )
+        )
+          return yield* new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: "A completion for a terminal, unbound task records no events.",
+          });
+        if (command.type === "delegated_task.remote.request")
+          yield* sql`INSERT INTO orchestration_command_receipts
+            (command_id, aggregate_kind, aggregate_id, command_type, accepted_at, result_sequence, status, error)
+            VALUES (${command.commandId}, 'thread', ${command.parentThreadId}, ${command.type},
+              ${DateTime.formatIso(base.now)}, ${receipts.size + 1}, 'accepted', NULL)`.pipe(
+            Effect.orDie,
+          );
         return yield* Effect.sync(() => {
-          assert.isTrue(locked);
-          const replay = receipts.get(command.commandId);
-          if (replay) return replay;
           let storedEvents: Array<{ event: { type: string; payload: unknown } }> = [];
           if (command.type === "delegated_task.remote.request") {
             const { remoteChild: _oldBinding, ...unbound } = oldTask;
@@ -133,8 +185,9 @@ const fixture = Effect.gen(function* () {
           } else if (command.type === "delegated_task.remote.bind") {
             tasks = tasks.map((task) => {
               if (task.id !== command.taskId) return task;
-              if (task.result !== null) stopDebt = true;
-              return { ...task, remoteChild: command.remoteChild };
+              if (task.result === null) return { ...task, remoteChild: command.remoteChild };
+              stopDebt = true;
+              return { ...task, remoteChild: { ...command.remoteChild, stoppedThere: false } };
             });
           } else if (command.type === "delegated_task.remote.complete") {
             tasks = tasks.map((task) =>
@@ -150,9 +203,22 @@ const fixture = Effect.gen(function* () {
       }),
   };
   const threadService = {
-    getThreadRecords: () => Effect.sync(() => ({ ...base.parent, runs, subagents: tasks })),
+    getThreadShell: () => Effect.succeed(base.parent.thread),
+    getThreadRecords: () =>
+      Effect.suspend(() => {
+        if (
+          failPostBindRead &&
+          !locked &&
+          tasks.some((task) => task.remoteChild?.runId === sent.runId)
+        ) {
+          failPostBindRead = false;
+          return Effect.fail(new OrchestratorProjectionError({ threadId: base.parent.thread.id }));
+        }
+        return Effect.succeed({ ...base.parent, runs, subagents: tasks });
+      }),
   } as unknown as Threads.ThreadManagementService["Service"];
   const linkService = {
+    enabled: Effect.succeed(true),
     get: () =>
       Effect.succeedSome({
         linkedAt: base.now,
@@ -173,6 +239,10 @@ const fixture = Effect.gen(function* () {
             : { generation: input.expectedGeneration }),
         });
         let result: unknown;
+        if (input.tool === "orchestrator_capabilities" && blockProbe) {
+          yield* Deferred.succeed(probeEntered, undefined);
+          yield* Deferred.await(releaseProbe);
+        }
         if (input.tool === "orchestrator_capabilities")
           result = {
             features:
@@ -185,15 +255,22 @@ const fixture = Effect.gen(function* () {
                 : {}),
           };
         else if (input.tool === "t3_thread_send_receipt_lookup") {
+          const request = yield* decodeReceiptRequest(input.arguments).pipe(Effect.orDie);
           result = receipt ?? {
             version: FollowUp.receiptVersion,
             environmentId: destination,
-            ...input.arguments,
-            outcome: "unknown",
-            sent: null,
+            ...request,
+            ...(yield* receiverReceipts
+              .lookup({ ...request, originNamespace: receiverNamespace })
+              .pipe(Effect.orDie)),
           };
         } else if (input.tool === "t3_remote_admission_cancel") {
           withdrawals++;
+          if (failWithdrawal)
+            return yield* new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: "The peer pruned the original admission.",
+            });
           result = {
             ...input.arguments,
             status: withdrawalStatus,
@@ -212,9 +289,23 @@ const fixture = Effect.gen(function* () {
       Effect.provideService(Links.PeerLinks, linkService),
       Effect.provideService(Peers.PeerMcpClient, peerService),
     );
-    return withOwner
+    const service = withOwner
       ? effect.pipe(Effect.provideService(FollowUp.FollowUpCommandOwner, commandOwner))
       : effect;
+    return service.pipe(
+      Effect.map((followUp) => ({
+        ...followUp,
+        prepareForwarded: followUp.prepare,
+        prepare: (input: Parameters<typeof followUp.prepare>[0]) =>
+          followUp.prepare(input).pipe(
+            Effect.map((prepared) => {
+              if (prepared !== undefined && "replayedSend" in prepared)
+                throw new Error("Expected a follow-up intent, got a replayed direct send");
+              return prepared;
+            }),
+          ),
+      })),
+    );
   };
   const service = yield* make();
   const capture: Store.FollowUpEnvelope["send"] = {
@@ -264,9 +355,32 @@ const fixture = Effect.gen(function* () {
   return {
     service,
     store,
+    threadService,
+    commandOwner,
+    linkService,
+    peerService,
     sql,
     input,
     oldTask,
+    setChildFinished: (finished: boolean) => {
+      tasks = [finished ? oldTask : { ...oldTask, status: "running", result: null }];
+    },
+    recordDirectReceipt: (clientRequestId: string, requestDigest: string) => {
+      const messageId = messageIdFor(receiverNamespace, clientRequestId);
+      return sql.withTransaction(
+        receiverReceipts.record(
+          {
+            commandId: commandIdFor(receiverNamespace, clientRequestId),
+            originNamespace: receiverNamespace,
+            clientRequestId,
+            requestDigest,
+            threadId: sent.threadId,
+            messageId,
+          },
+          { ...sent, messageId },
+        ),
+      );
+    },
     sent,
     network,
     make,
@@ -282,11 +396,39 @@ const fixture = Effect.gen(function* () {
     bindFailure: (value: boolean) => {
       failBind = value;
     },
+    failNextPostBindRead: () => {
+      failPostBindRead = true;
+    },
     withdrawal: (value: string) => {
       withdrawalStatus = value;
     },
+    failWithdrawal: () => {
+      failWithdrawal = true;
+    },
     authenticate: (value: boolean) => {
       authenticated = value;
+    },
+    renewCredential: () => {
+      activeCaller = {
+        ...activeCaller,
+        registryIssued: true,
+        requestNamespace: "renewed-parent-session",
+        thread: { ...activeCaller.thread!, providerSessionId: "renewed-mcp-parent" },
+      };
+      return activeCaller;
+    },
+    completeTask: (taskId: NodeId) => {
+      tasks = tasks.map((task) =>
+        task.id === taskId
+          ? {
+              ...task,
+              status: "completed",
+              result: "Follow-up finished",
+              completedAt: base.now,
+              updatedAt: DateTime.add(base.now, { seconds: 1 }),
+            }
+          : task,
+      );
     },
     replaceLink: () => {
       generation = "replacement-generation";
@@ -301,6 +443,19 @@ const fixture = Effect.gen(function* () {
     endParent: () => {
       runs = runs.map((run) => ({ ...run, status: "completed" }));
     },
+    stopReservation: (taskId: NodeId) => {
+      tasks = tasks.map((task) =>
+        task.id === taskId
+          ? { ...task, status: "interrupted", result: "Stopped with its parent." }
+          : task,
+      );
+    },
+    blockProbe: (hold = true) => {
+      blockProbe = hold;
+    },
+    recordAncestorStop: recordAcceptedAncestorStop(sql, base.parent.thread.id),
+    probeEntered,
+    releaseProbe,
     receipt: (
       intent: Store.FollowUpIntent,
       outcome: "accepted" | "rejected" | "unknown",
@@ -371,6 +526,413 @@ it.effect(
     }).pipe(Effect.provide(layer)),
 );
 
+const forwardingFixture = Effect.gen(function* () {
+  const f = yield* fixture;
+  const scope = { ...f.input.scope, registryIssued: true as const };
+  const parent = scope.thread!.threadId;
+  const at = f.input.targetCreatedAt;
+  yield* f.sql`INSERT INTO orchestration_v2_projection_threads
+    (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at, updated_at, payload_json)
+    VALUES (${parent}, 'project:parent', 'Parent', 'codex', 'full-access', 'default', ${at}, ${at}, '{}')`;
+  const destinations: unknown[] = [];
+  let holdReceipt = false;
+  let holdChildRead = false;
+  let finishDuringContext = false;
+  const call: Peers.PeerMcpClient["Service"]["call"] = (input) =>
+    Effect.gen(function* () {
+      if (input.tool === "t3_thread_read")
+        return {
+          thread: { ...f.input.targetModes, title: "Receiver", createdAt: at },
+          recentRuns: [],
+          remoteMessagePolicy: {
+            schemaVersion: "t3.linked-message-policy/v1",
+            authenticatedOrigin: true,
+            incomingAcceptance: true,
+          },
+        } as never;
+      if (input.tool === "orchestrator_capabilities")
+        return {
+          features: {
+            threadResultRequestVersion: "t3.thread-result-request/v1",
+            remoteFollowUpReceiptVersion: FollowUp.receiptVersion,
+            remoteFollowUpSendVersion: FollowUp.receiptVersion,
+          },
+        } as never;
+      if (input.tool === "t3_thread_send_receipt_lookup" && holdReceipt) {
+        yield* Deferred.succeed(f.probeEntered, undefined);
+        yield* Deferred.await(f.releaseProbe);
+      }
+      if (input.tool === "t3_thread_request_observe")
+        return yield* new OrchestratorMcpFailure({
+          code: "orchestration_error",
+          message: "No synthetic answer yet",
+        });
+      if (input.tool === "t3_thread_send") {
+        destinations.push(input.arguments.threadId);
+        if (input.arguments.expectedThreadCreatedAt === undefined)
+          return { ...f.sent, threadId: input.arguments.threadId } as never;
+        return (yield* f.network().pipe(Effect.orDie)) as never;
+      }
+      return yield* f.peerService.call(input);
+    });
+  const ports = Layer.mergeAll(
+    Layer.succeed(SqlClient.SqlClient, f.sql),
+    Layer.succeed(Threads.ThreadManagementService, {
+      ...f.threadService,
+      getThreadRecords: (id, fields, filter) =>
+        f.threadService.getThreadRecords(id, fields, filter).pipe(
+          Effect.tap(() => {
+            if (!holdChildRead || fields.length !== 1 || fields[0] !== "subagents")
+              return Effect.void;
+            holdChildRead = false;
+            return Deferred.succeed(f.probeEntered, undefined).pipe(
+              Effect.andThen(Deferred.await(f.releaseProbe)),
+            );
+          }),
+        ),
+    }),
+    Layer.succeed(Links.PeerLinks, f.linkService),
+    Layer.succeed(FollowUp.FollowUpCommandOwner, f.commandOwner),
+    Layer.succeed(Peers.PeerMcpClient, { call }),
+    layerWorkspace,
+    DependencyChanges.layer,
+    NodeCrypto.layer,
+  );
+  const forwardingLayer = Forwarding.layer.pipe(
+    Layer.updateService(ProjectService.ProjectService, (projects) => ({
+      ...projects,
+      // Context enrichment runs after the wait check and before follow-up preparation.
+      getById: (id, options) =>
+        Effect.suspend(() => {
+          if (finishDuringContext) f.setChildFinished(true);
+          return projects.getById(id, options);
+        }),
+    })),
+    Layer.provide(ports),
+  );
+  const forwarding = yield* Forwarding.PeerForwarding.pipe(Effect.provide(forwardingLayer));
+  const other = ThreadId.make("other");
+  const send = (
+    caller: typeof f.input.scope,
+    threadId: ThreadId,
+    awaitResult = false,
+    environmentId = f.input.environmentId,
+  ) =>
+    forwarding.call(caller, OrchestratorToolkit.tools.t3_thread_send, environmentId, {
+      threadId,
+      message: "Follow up",
+      clientRequestId: "one-owner",
+      ...(awaitResult ? { awaitResult: true } : {}),
+    });
+  return {
+    ...f,
+    scope,
+    other,
+    destinations,
+    send,
+    pauseReceipt: () => {
+      holdReceipt = true;
+    },
+    pauseChildRead: () => {
+      holdChildRead = true;
+    },
+    finishAfterWaitCheck: () => {
+      f.setChildFinished(false);
+      finishDuringContext = true;
+    },
+  };
+});
+
+it.effect("a conflicting awaitResult cannot claim a follow-up key on either retry", () =>
+  Effect.gen(function* () {
+    const f = yield* forwardingFixture;
+    const { send, scope, other, destinations } = f;
+    const original = yield* send(scope, f.sent.threadId);
+    assert.isDefined(original.taskId);
+    const conflict = yield* send(scope, other, true).pipe(Effect.flip);
+    const renewed = { ...f.renewCredential(), registryIssued: true as const };
+    const replay = yield* send(renewed, f.sent.threadId).pipe(Effect.result);
+    const retry = yield* send(renewed, other, true).pipe(Effect.flip);
+    assert.deepEqual(destinations, [f.sent.threadId]);
+    assert.equal(conflict.code, "request_conflict");
+    assert.equal(retry.code, "request_conflict");
+    assert.deepEqual(replay, Result.succeed(original));
+    assert.isEmpty(yield* f.sql`SELECT * FROM jones_linked_send_origins`);
+    assert.isEmpty(yield* f.sql`SELECT * FROM jones_thread_result_dependencies`);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a follow-up paused in a receipt probe loses the key to a committed result wait", () =>
+  Effect.gen(function* () {
+    const f = yield* forwardingFixture;
+    f.pauseReceipt();
+    const followUp = yield* f.send(f.scope, f.sent.threadId).pipe(Effect.result, Effect.forkChild);
+    yield* Deferred.await(f.probeEntered);
+    const sent = yield* f.send(f.scope, f.other, true);
+    yield* Deferred.succeed(f.releaseProbe, undefined);
+    const result = yield* Fiber.join(followUp);
+    assert.deepEqual(f.destinations, [f.other]);
+    assert.isDefined(sent.dependency);
+    assert.isTrue(Result.isFailure(result));
+    if (Result.isFailure(result)) assert.equal(result.failure.code, "request_conflict");
+    assert.deepEqual(f.tasks(), [f.oldTask]);
+    assert.isEmpty(yield* f.store.pending);
+    const renewed = { ...f.renewCredential(), registryIssued: true as const };
+    const retry = yield* f.send(renewed, f.other, true);
+    assert.deepEqual(retry.dependency, sent.dependency);
+    assert.lengthOf(yield* f.sql`SELECT * FROM jones_linked_send_origins`, 1);
+    assert.lengthOf(yield* f.sql`SELECT * FROM jones_thread_result_dependencies`, 1);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a follow-up key cannot become an ordinary result wait on another peer", () =>
+  Effect.gen(function* () {
+    const f = yield* forwardingFixture;
+    const original = yield* f.send(f.scope, f.sent.threadId);
+    const renewed = { ...f.renewCredential(), registryIssued: true as const };
+    const conflict = yield* f
+      .send(renewed, f.other, true, EnvironmentId.make("another-peer"))
+      .pipe(Effect.result);
+    assert.deepEqual(f.destinations, [f.sent.threadId]);
+    assert.isTrue(Result.isFailure(conflict));
+    if (Result.isFailure(conflict)) assert.equal(conflict.failure.code, "request_conflict");
+    assert.deepEqual(yield* f.send(renewed, f.sent.threadId), original);
+    assert.isEmpty(yield* f.sql`SELECT * FROM jones_linked_send_origins`);
+    assert.isEmpty(yield* f.sql`SELECT * FROM jones_thread_result_dependencies`);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a stale ordinary decision rolls back its wait if a follow-up reserved first", () =>
+  Effect.gen(function* () {
+    const f = yield* forwardingFixture;
+    // Stable non-registry scopes read children without taking the direct-child marker lock.
+    const { scope } = f.input;
+    f.pauseChildRead();
+    const wait = yield* f.send(scope, f.other, true).pipe(Effect.result, Effect.forkChild);
+    yield* Deferred.await(f.probeEntered);
+    const original = yield* f.send(scope, f.sent.threadId);
+    yield* Deferred.succeed(f.releaseProbe, undefined);
+    const result = yield* Fiber.join(wait);
+    assert.deepEqual(f.destinations, [f.sent.threadId]);
+    assert.isTrue(Result.isFailure(result));
+    if (Result.isFailure(result)) assert.equal(result.failure.code, "request_conflict");
+    assert.deepEqual(yield* f.send(scope, f.sent.threadId), original);
+    assert.isEmpty(yield* f.sql`SELECT * FROM jones_linked_send_origins`);
+    assert.isEmpty(yield* f.sql`SELECT * FROM jones_thread_result_dependencies`);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("child completion after the wait check cannot send an untracked result request", () =>
+  Effect.gen(function* () {
+    const f = yield* forwardingFixture;
+    f.finishAfterWaitCheck();
+    const result = yield* f.send(f.scope, f.sent.threadId, true).pipe(Effect.result);
+    assert.deepEqual(f.destinations, []);
+    assert.isTrue(Result.isFailure(result));
+    if (Result.isFailure(result)) assert.equal(result.failure.code, "invalid_request");
+    assert.deepEqual(f.tasks(), [f.oldTask]);
+    assert.isEmpty(yield* f.store.pending);
+    assert.isEmpty(yield* f.sql`SELECT * FROM jones_linked_send_origins`);
+    assert.isEmpty(yield* f.sql`SELECT * FROM jones_thread_result_dependencies`);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a pre-upgrade direct send receipt replays after the child finishes", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const clientRequestId = "thread-scoped-forwarded-key";
+    const requestDigest = "b".repeat(64);
+    const retry = {
+      ...f.input,
+      capture: {
+        ...f.input.capture,
+        arguments: { ...f.input.capture.arguments, clientRequestId },
+      },
+      directSend: { requestDigest, legacyFollowUpKey: "credential-scoped-forwarded-key" },
+    };
+    f.setChildFinished(false);
+    const accepted = yield* f.recordDirectReceipt(clientRequestId, requestDigest);
+    assert.isFalse(yield* f.store.directSendRecorded(f.input.environmentId, clientRequestId));
+    f.setChildFinished(true);
+
+    const service = yield* f.make();
+    const replayed = yield* service.prepareForwarded(retry);
+    assert.deepEqual(replayed, { replayedSend: accepted });
+    assert.deepEqual(f.tasks(), [f.oldTask]);
+    assert.deepEqual(yield* f.store.pending, []);
+    assert.equal(f.counts().sends, 0);
+    assert.isTrue(yield* f.store.directSendRecorded(f.input.environmentId, clientRequestId));
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a persisted follow-up retains its original wire key", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const original = (yield* f.service.prepare(f.input))!;
+    const replayed = yield* (yield* f.make()).prepare({
+      ...f.input,
+      capture: {
+        ...f.input.capture,
+        arguments: { ...f.input.capture.arguments, clientRequestId: "thread-scoped-forwarded-key" },
+      },
+      directSend: {
+        requestDigest: "b".repeat(64),
+        legacyFollowUpKey: String(f.input.capture.arguments.clientRequestId),
+      },
+    });
+    assert.deepEqual(replayed, original);
+    assert.deepEqual(f.readCalls, []);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "a completed follow-up replays across credential renewal without blocking a fresh key",
+  () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const initial = {
+        ...f.input,
+        scope: { ...f.input.scope, registryIssued: true as const },
+        directSend: { requestDigest: "b".repeat(64), legacyFollowUpKey: "old-credential-key" },
+      };
+      const intent = (yield* f.service.prepare(initial))!;
+      const first = yield* f.service.send(intent, () =>
+        Effect.gen(function* () {
+          const accepted = yield* f
+            .recordDirectReceipt(
+              String(initial.capture.arguments.clientRequestId),
+              initial.requestDigest,
+            )
+            .pipe(Effect.orDie);
+          return yield* f.network(accepted);
+        }),
+      );
+      f.completeTask(intent.taskId!);
+
+      const retry = {
+        ...initial,
+        scope: f.renewCredential(),
+        directSend: { ...initial.directSend, legacyFollowUpKey: "renewed-credential-key" },
+      };
+      const service = yield* f.make();
+      const replay = yield* service.prepare(retry).pipe(
+        Effect.flatMap((prepared) => service.send(prepared!, () => f.network(first))),
+        Effect.result,
+      );
+      const fresh = (yield* service.prepare({
+        ...retry,
+        capture: {
+          ...retry.capture,
+          arguments: { ...retry.capture.arguments, clientRequestId: "fresh-stable-key" },
+        },
+        directSend: { ...retry.directSend, legacyFollowUpKey: "fresh-credential-key" },
+      }))!;
+      const next = yield* service.send(fresh, () =>
+        f.network({ ...f.sent, runId: RunId.make("fresh-remote-run") }),
+      );
+
+      assert.deepInclude(replay, { _tag: "Success", success: first });
+      assert.notEqual(next.taskId, first.taskId);
+      assert.equal(f.tasks().length, 3);
+      assert.equal(f.counts().sends, 2);
+      assert.deepEqual(yield* f.store.pending, []);
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect("Stop during a pre-SEND probe releases the unstarted follow-up", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const intent = (yield* f.service.prepare(f.input))!;
+    f.blockProbe();
+    const sending = yield* f.service
+      .send(intent, () => f.network())
+      .pipe(Effect.result, Effect.forkChild);
+    yield* Deferred.await(f.probeEntered);
+    f.stopReservation(intent.taskId!);
+    yield* f.service.resumeStopped(intent.taskId!).pipe(Effect.result);
+    f.nextParentRun();
+    yield* Deferred.succeed(f.releaseProbe, undefined);
+    assert.equal((yield* Fiber.join(sending))._tag, "Failure");
+    assert.equal(f.counts().sends, 0);
+    assert.equal((yield* f.store.get(intent.commandId))?.status, "denied");
+    assert.equal(
+      f.tasks().find((task) => task.id === intent.taskId)?.result,
+      "Stopped with its parent.",
+    );
+    const next = yield* f.service.prepare({
+      ...f.input,
+      capture: {
+        ...f.input.capture,
+        arguments: { ...f.input.capture.arguments, clientRequestId: "after-stop" },
+      },
+    });
+    assert.isDefined(next?.taskId);
+    assert.notEqual(next?.taskId, intent.taskId);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a stale same-key retry preserves the claimed SEND and late cancellation binding", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const intent = (yield* f.service.prepare(f.input))!;
+    const claim = yield* Deferred.make<void>();
+    const receipt = yield* Deferred.make<void>();
+    f.blockProbe();
+    const stale = yield* f.service
+      .send(intent, () => f.network())
+      .pipe(Effect.result, Effect.forkChild);
+    yield* Deferred.await(f.probeEntered);
+    f.blockProbe(false);
+    const first = yield* f.service
+      .send(intent, () =>
+        f.network().pipe(
+          Effect.tap(() => Deferred.succeed(claim, undefined)),
+          Effect.tap(() => Deferred.await(receipt)),
+        ),
+      )
+      .pipe(Effect.forkChild);
+    yield* Deferred.await(claim);
+    yield* f.service.cancel(intent.taskId!, CommandId.make("command:cancel-in-flight"), "Stopped");
+    yield* Deferred.succeed(f.releaseProbe, undefined);
+    assert.equal((yield* Fiber.join(stale))._tag, "Failure");
+    assert.include((yield* f.store.get(intent.commandId))!, {
+      status: "pending",
+      launchStarted: true,
+    });
+    yield* Deferred.succeed(receipt, undefined);
+    assert.equal((yield* Fiber.join(first)).taskId, intent.taskId);
+    assert.equal((yield* f.store.get(intent.commandId))?.status, "recorded");
+    assert.equal(f.counts().sends, 1);
+    assert.isTrue(f.counts().stopDebt);
+    assert.equal(f.tasks().find((task) => task.id === intent.taskId)?.result, "Stopped");
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect.each([true, false])(
+  "ancestor Stop during follow-up claim blocks only an earlier reservation (%s)",
+  (stopAfterReservation) =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      if (!stopAfterReservation) yield* f.recordAncestorStop;
+      const intent = (yield* f.service.prepare(f.input))!;
+      f.blockProbe();
+      const sending = yield* f.service
+        .send(intent, () => f.network())
+        .pipe(Effect.result, Effect.forkChild);
+      yield* Deferred.await(f.probeEntered);
+      if (stopAfterReservation) yield* f.recordAncestorStop;
+      yield* Deferred.succeed(f.releaseProbe, undefined);
+      const result = yield* Fiber.join(sending);
+      assert.equal(result._tag, stopAfterReservation ? "Failure" : "Success");
+      assert.equal(f.counts().sends, stopAfterReservation ? 0 : 1);
+      const row = yield* f.store.get(intent.commandId);
+      assert.equal(row?.launchStarted, !stopAfterReservation);
+      assert.equal(row?.status, stopAfterReservation ? "denied" : "recorded");
+      if (stopAfterReservation)
+        assert.equal(f.tasks().find((task) => task.id === intent.taskId)?.status, "interrupted");
+    }).pipe(Effect.provide(layer)),
+);
+
 it.effect("timeout or lost ACK survives restart as unknown and never redispatches SEND", () =>
   Effect.gen(function* () {
     const f = yield* fixture;
@@ -429,6 +991,39 @@ it.effect("accepted binding write failure recovers the original exact receipt wi
   }).pipe(Effect.provide(layer)),
 );
 
+it.effect.each([false, true])(
+  "periodic recovery hands a committed follow-up to the follower even when projection reads fail (cancelled: %s)",
+  (cancelled) =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const intent = (yield* f.service.prepare(f.input))!;
+      f.bindFailure(true);
+      assert.equal(
+        (yield* f.service.send(intent, () => f.network()).pipe(Effect.result))._tag,
+        "Failure",
+      );
+      assert.include((yield* f.store.get(intent.commandId))!, { status: "pending" });
+      assert.deepEqual((yield* f.store.get(intent.commandId))?.launched, f.sent);
+      if (cancelled)
+        yield* f.service.cancel(intent.taskId!, CommandId.make("command:cancel-bound-late"));
+      f.bindFailure(false);
+      assert.deepEqual(yield* f.service.reconcileUncertain(120_000), []);
+
+      yield* TestClock.adjust(cancelled ? 72 * hour : 120_000);
+      f.failNextPostBindRead();
+      assert.deepEqual(yield* f.service.reconcileUncertain(120_000), [
+        { parentThreadId: intent.envelope.request.parentThreadId, taskId: intent.taskId! },
+      ]);
+      const task = f.tasks().find((task) => task.id === intent.taskId);
+      assert.equal(task?.remoteChild?.runId, f.sent.runId);
+      assert.equal(task?.remoteChild?.stoppedThere, cancelled ? false : undefined);
+      assert.equal((yield* f.store.get(intent.commandId))?.status, "recorded");
+      assert.deepEqual(yield* f.service.reconcileUncertain(0), []);
+      assert.equal(f.counts().sends, 1);
+      assert.isFalse(f.readCalls.some((call) => call.tool === "t3_thread_send_receipt_lookup"));
+    }).pipe(Effect.provide(layer)),
+);
+
 it.effect("old peers and missing core transaction owner fail before SEND", () =>
   Effect.gen(function* () {
     const f = yield* fixture;
@@ -466,7 +1061,9 @@ it.effect(
           ),
         )
         .pipe(Effect.result);
-      assert.isTrue(yield* f.service.cancel(intent.taskId!, "Stopped"));
+      assert.isTrue(
+        yield* f.service.cancel(intent.taskId!, CommandId.make("command:cancel"), "Stopped"),
+      );
       assert.equal((yield* f.store.get(intent.commandId))?.status, "pending");
       f.receipt(intent, "accepted");
       yield* (yield* f.make()).start;
@@ -573,9 +1170,9 @@ it.effect(
     }).pipe(Effect.provide(layer)),
 );
 
-it.effect(
-  "Stop withdraws original held admission and restart retains debt until definite cancellation",
-  () =>
+it.effect.each(["withdrawn", "pruned", "periodic"] as const)(
+  "Stop reconciles a %s held admission without sending the follow-up again",
+  (scenario) =>
     Effect.gen(function* () {
       const f = yield* fixture;
       const intent = (yield* f.service.prepare(f.input))!;
@@ -598,12 +1195,28 @@ it.effect(
           ),
         )
         .pipe(Effect.result);
-      yield* f.service.cancel(intent.taskId!, "Stopped");
+      if (scenario === "periodic") yield* TestClock.adjust(72 * hour);
+      yield* f.service.cancel(intent.taskId!, CommandId.make("command:cancel"), "Stopped");
       assert.equal((yield* f.store.get(intent.commandId))?.status, "pending");
       assert.equal(f.counts().withdrawals, 1);
-      f.withdrawal("cancelled");
-      yield* (yield* f.make()).start;
-      assert.equal((yield* f.store.get(intent.commandId))?.status, "stopped");
+      if (scenario !== "pruned") {
+        f.withdrawal("cancelled");
+      } else {
+        f.failWithdrawal();
+        f.receipt(intent, "accepted");
+      }
+      if (scenario === "periodic") yield* f.service.reconcileUncertain(sweep);
+      else yield* (yield* f.make()).start;
+      assert.equal(
+        (yield* f.store.get(intent.commandId))?.status,
+        scenario === "pruned" ? "recorded" : "stopped",
+      );
+      if (scenario === "pruned") {
+        assert.isTrue(f.counts().stopDebt);
+        const task = f.tasks().find(({ id }) => id === intent.taskId);
+        assert.equal(task?.result, "Stopped");
+        assert.equal(task?.remoteChild?.runId, f.sent.runId);
+      }
       assert.equal(f.counts().sends, 1);
       const withdrawal = f.readCalls.find((call) => call.tool === "t3_remote_admission_cancel");
       assert.deepEqual(withdrawal?.arguments, {
@@ -612,6 +1225,51 @@ it.effect(
       });
       assert.equal(withdrawal?.generation, intent.envelope.linkGeneration);
     }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a held response arriving after cancellation withdraws its exact admission", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const intent = (yield* f.service.prepare(f.input))!;
+    const sent = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const held = new OrchestratorMcpFailure({
+      code: "remote_admission_pending",
+      message: "held",
+      remoteAdmission: {
+        id: "late-held-admission",
+        bindingDigest: "a".repeat(64),
+        status: "held",
+      },
+    });
+    f.withdrawal("cancelled");
+    const sending = yield* f.service
+      .send(intent, () =>
+        f
+          .network()
+          .pipe(
+            Effect.andThen(Deferred.succeed(sent, undefined)),
+            Effect.andThen(Deferred.await(release)),
+            Effect.andThen(Effect.fail(held)),
+          ),
+      )
+      .pipe(Effect.result, Effect.forkChild);
+    yield* Deferred.await(sent);
+    yield* f.service.cancel(
+      intent.taskId!,
+      CommandId.make("command:cancel-before-hold"),
+      "Stopped",
+    );
+    assert.equal(f.counts().withdrawals, 0);
+    yield* Deferred.succeed(release, undefined);
+    assert.equal((yield* Fiber.join(sending))._tag, "Failure");
+    assert.deepEqual(f.counts(), { sends: 1, withdrawals: 1, stopDebt: false });
+    assert.equal((yield* f.store.get(intent.commandId))?.status, "stopped");
+    assert.deepEqual(
+      f.readCalls.find((call) => call.tool === "t3_remote_admission_cancel")?.arguments,
+      { id: "late-held-admission", bindingDigest: "a".repeat(64) },
+    );
+  }).pipe(Effect.provide(layer)),
 );
 
 it.effect("a late steer releases the reservation and cannot masquerade as a new task", () =>
@@ -823,6 +1481,7 @@ it.effect(
           ),
         )
         .pipe(Effect.result);
+      yield* TestClock.adjust(72 * hour);
       f.receipt(intent, "accepted");
       const refreshed = yield* f.service.refresh(intent.taskId!);
       assert.equal(refreshed?.remoteChild?.runId, f.sent.runId);
@@ -845,4 +1504,151 @@ it.effect("one advertised version never admits SEND; both exact versions are man
       assert.equal(f.counts().sends, 0);
     }
   }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "reads back an unanswered SEND while the server stays up, binds it, and never sends again",
+  () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const intent = (yield* f.service.prepare(f.input))!;
+      yield* f.service
+        .send(intent, () =>
+          f
+            .network()
+            .pipe(
+              Effect.andThen(
+                Effect.fail(
+                  new OrchestratorMcpFailure({ code: "orchestration_error", message: "lost ACK" }),
+                ),
+              ),
+            ),
+        )
+        .pipe(Effect.result);
+      assert.isNull((yield* f.store.get(intent.commandId))?.launched);
+      f.receipt(intent, "accepted");
+      const lookups = () =>
+        f.readCalls.filter((call) => call.tool === "t3_thread_send_receipt_lookup").length;
+      const before = lookups();
+      // Its own call may still be reading the answer: a recent send is left alone.
+      assert.deepEqual(yield* f.service.reconcileUncertain(120_000), []);
+      assert.equal(lookups(), before);
+      yield* TestClock.adjust(120_000);
+      assert.deepEqual(yield* f.service.reconcileUncertain(120_000), [
+        { parentThreadId: intent.envelope.request.parentThreadId, taskId: intent.taskId! },
+      ]);
+      assert.equal(
+        f.tasks().find((task) => task.id === intent.taskId)?.remoteChild?.runId,
+        f.sent.runId,
+      );
+      assert.equal((yield* f.store.get(intent.commandId))?.status, "recorded");
+      // Bound, it is no longer uncertain; and nothing was sent a second time.
+      assert.deepEqual(yield* f.service.reconcileUncertain(0), []);
+      assert.equal(f.counts().sends, 1);
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect("slows unknown SENDs at 72 hours and binds late exact proof without replay", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const intent = (yield* f.service.prepare(f.input))!;
+    yield* f.service
+      .send(intent, () =>
+        f
+          .network()
+          .pipe(
+            Effect.andThen(
+              Effect.fail(
+                new OrchestratorMcpFailure({ code: "orchestration_error", message: "lost ACK" }),
+              ),
+            ),
+          ),
+      )
+      .pipe(Effect.result);
+    f.receipt(intent, "unknown");
+    assert.deepEqual(yield* f.service.reconcileUncertain(0), []);
+    assert.deepEqual(yield* f.service.reconcileUncertain(0), []);
+    assert.equal((yield* f.store.get(intent.commandId))?.status, "pending");
+    const lookups = () =>
+      f.readCalls.filter((call) => call.tool === "t3_thread_send_receipt_lookup").length;
+    const before = lookups();
+    yield* TestClock.adjust(72 * hour - sweep);
+    yield* f.service.reconcileUncertain(sweep);
+    assert.equal(lookups(), before + 1);
+    yield* TestClock.adjust(sweep);
+    yield* f.service.reconcileUncertain(sweep);
+    assert.equal(lookups(), before + 1);
+    yield* TestClock.adjust(hour - 1);
+    yield* f.service.reconcileUncertain(sweep);
+    assert.equal(lookups(), before + 1);
+    yield* TestClock.adjust(1);
+    yield* f.service.reconcileUncertain(sweep);
+    assert.equal(lookups(), before + 2);
+    assert.equal((yield* f.store.get(intent.commandId))?.status, "pending");
+
+    f.receipt(intent, "accepted");
+    yield* TestClock.adjust(hour);
+    assert.deepEqual(yield* f.service.reconcileUncertain(sweep), [
+      { parentThreadId: intent.envelope.request.parentThreadId, taskId: intent.taskId! },
+    ]);
+    assert.equal(lookups(), before + 3);
+    assert.equal((yield* f.store.get(intent.commandId))?.status, "recorded");
+    assert.equal(f.counts().sends, 1);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "spreads old receipt probes after restart and an outage while newer work stays prompt",
+  () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const saved = (yield* f.service.prepare(f.input))!;
+      f.bindFailure(true);
+      yield* f.service.send(saved, () => f.network()).pipe(Effect.result);
+      f.bindFailure(false);
+      const seed = Effect.fnUntraced(function* (key: string) {
+        const commandId = CommandId.make(`command:${key}`);
+        const taskId = NodeId.make(`task:${key}`);
+        const { send, request } = saved.envelope;
+        const args = { ...send.arguments, clientRequestId: key, threadId: ThreadId.make(key) };
+        yield* f.store.prepare(
+          commandId,
+          { environmentId: f.input.environmentId, arguments: args },
+          {
+            ...saved.envelope,
+            request: { ...request, commandId },
+            send: { ...send, arguments: args },
+          },
+        );
+        yield* f.store.reserved(commandId, taskId);
+        assert.isTrue(yield* f.store.beginSend(commandId, taskId));
+      });
+      for (let i = 0; i < 30; i++) yield* seed(`old-${i}`);
+      yield* TestClock.adjust(80 * hour);
+      yield* seed("young");
+      const lookups = () =>
+        f.readCalls
+          .filter((call) => call.tool === "t3_thread_send_receipt_lookup")
+          .map((call) => call.arguments.clientRequestId);
+      const restarted = yield* f.make();
+      yield* restarted.start;
+      assert.equal((yield* f.store.get(saved.commandId))?.status, "recorded");
+      assert.equal(lookups()[0], "young");
+      assert.isAtMost(lookups().length, 5);
+
+      f.readCalls.length = 0;
+      for (let i = 0; i < 30; i++) {
+        yield* TestClock.adjust(sweep);
+        yield* restarted.reconcileUncertain(sweep);
+        assert.equal(lookups().length, (i + 1) * 2);
+      }
+      assert.equal(lookups().filter((key) => key === "young").length, 30);
+      assert.equal(new Set(lookups()).size, 31);
+      f.readCalls.length = 0;
+      yield* TestClock.adjust(12 * hour);
+      yield* restarted.reconcileUncertain(sweep);
+      assert.equal(lookups()[0], "young");
+      assert.isAtMost(lookups().length, 5);
+      assert.equal(f.counts().sends, 1);
+    }).pipe(Effect.provide(layer)),
 );

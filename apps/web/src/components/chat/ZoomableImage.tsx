@@ -1,8 +1,14 @@
-import { clampImageZoom, imageFit, type ImageView } from "~/jones/filePreview/imageView";
+import {
+  clampImageZoom,
+  imageFit,
+  shouldResetImageZoom,
+  type ImageView,
+} from "~/jones/filePreview/imageView";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { observeResize } from "~/lib/observeResize";
 import {
+  createContext,
   useImperativeHandle,
   useRef,
   useState,
@@ -18,6 +24,8 @@ import {
 } from "../../lib/windowControlsOverlay";
 
 import { AttachmentImage } from "../media/AttachmentImage";
+import { useGT } from "gt-react";
+import { cancelDetachedImage } from "../media/cancelDetachedImage";
 
 const MIN_ZOOM = 0.6;
 const MAX_ZOOM = 8;
@@ -46,6 +54,9 @@ function subscribeViewerSize(onChange: () => void) {
   };
 }
 
+/** The shown image's natural size, for an overlay drawn in its pixel space. */
+export const ZoomableImageNaturalSize = createContext({ width: 0, height: 0 });
+
 export interface ZoomableImageHandle {
   pan: (key: string) => boolean;
   zoomTo: (value: number) => void;
@@ -57,6 +68,10 @@ export function ZoomableImage({
   name,
   mimeType,
   onError,
+  onDecodeError,
+  onImageLoad,
+  allowLargeFile = false,
+  overlay,
   ref,
   layout = "dialog",
   controls = true,
@@ -66,12 +81,21 @@ export function ZoomableImage({
   name: string;
   mimeType?: string | undefined;
   onError: () => void;
+  /** A decode failure with its cause, so a size refusal can offer to load the file anyway. */
+  onDecodeError?: ((cause: unknown) => void) | undefined;
+  /** The loaded element, for callers that need the URL the browser actually displayed. */
+  onImageLoad?: ((image: HTMLImageElement) => void) | undefined;
+  allowLargeFile?: boolean | undefined;
+  /** Covers the image at its fitted size; zoom and pan are off while it is shown. */
+  overlay?: ReactNode;
   ref?: Ref<ZoomableImageHandle>;
   layout?: "dialog" | "panel";
   controls?: boolean;
   renderLayout?: ((content: ReactNode, view: ImageView) => ReactNode) | undefined;
 }) {
+  const gt = useGT();
   const viewportRef = useRef<HTMLDivElement>(null);
+  const [mounted, setMounted] = useState(false);
   const [naturalSize, setNaturalSize] = useState({ width: 0, height: 0 });
   const viewerSize = useSyncExternalStore(subscribeViewerSize, getViewerSize);
   const [panelSize, setPanelSize] = useState({ width: 0, height: 0 });
@@ -83,9 +107,12 @@ export function ZoomableImage({
     zoomSize.panelSize !== panelSize ||
     zoomSize.layout !== layout
   ) {
-    setZoomSize({ viewerSize, panelSize, layout });
-    setZoom(1);
-    setPercentInput("100");
+    const nextZoomSize = { viewerSize, panelSize, layout };
+    setZoomSize(nextZoomSize);
+    if (shouldResetImageZoom(zoomSize, nextZoomSize)) {
+      setZoom(1);
+      setPercentInput("100");
+    }
   }
   const dragRef = useRef<{
     pointerId: number;
@@ -95,11 +122,21 @@ export function ZoomableImage({
     top: number;
   } | null>(null);
   const suppressClickRef = useRef(false);
+  // Safari reports a pinch as gesture events with a cumulative scale.
+  const gestureScaleRef = useRef(1);
   const [dragging, setDragging] = useState(false);
-  const maxHeight = Math.max(1, Math.min(viewerSize.height * 0.86, viewerSize.height - 160));
+  // In short windows, move the image down to make room for the toolbar without shrinking it as much.
+  const toolbarSpace = overlay && viewerSize.width < 768 ? 128 : 0;
+  const availableHeight = viewerSize.height - 160 - toolbarSpace;
+  const toolbarOffset = Math.min(toolbarSpace, Math.max(0, 100 - availableHeight));
+  const fittedHeight = Math.min(viewerSize.height * 0.86, availableHeight + toolbarOffset);
+  const maxHeight = Math.max(1, fittedHeight);
   const fit = imageFit({ naturalSize, viewerSize, panelSize, layout, mimeType, maxHeight });
   const width = naturalSize.width * fit * zoom;
   const height = naturalSize.height * fit * zoom;
+  const panelFitPending =
+    layout === "panel" &&
+    (naturalSize.width === 0 || panelSize.width === 0 || panelSize.height === 0);
 
   const changeZoom = (next: number, point?: { x: number; y: number }) => {
     const viewport = viewportRef.current;
@@ -189,6 +226,7 @@ export function ZoomableImage({
   const attachViewport = (viewport: HTMLDivElement | null) => {
     viewportRef.current = viewport;
     if (!viewport) return;
+    setMounted(true);
     // Trackpad pinch arrives as a ctrlKey wheel; plain wheels pan through native overflow scrolling.
     // React's onWheel is passive and cannot stop the browser's own page zoom.
     const wheel = (event: WheelEvent) => {
@@ -202,9 +240,20 @@ export function ZoomableImage({
         y: event.clientY,
       });
     };
+    const gesture = (event: Event) => {
+      event.preventDefault();
+      const scale = (event as Event & { scale?: number }).scale;
+      if (typeof scale !== "number" || !Number.isFinite(scale) || scale <= 0) return;
+      if (event.type === "gesturechange") changeZoom(zoom * (scale / gestureScaleRef.current));
+      gestureScaleRef.current = scale;
+    };
     viewport.addEventListener("wheel", wheel, { passive: false });
+    viewport.addEventListener("gesturestart", gesture, { passive: false });
+    viewport.addEventListener("gesturechange", gesture, { passive: false });
     return () => {
       viewport.removeEventListener("wheel", wheel);
+      viewport.removeEventListener("gesturestart", gesture);
+      viewport.removeEventListener("gesturechange", gesture);
       viewportRef.current = null;
     };
   };
@@ -216,6 +265,7 @@ export function ZoomableImage({
           ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
           : "min-w-0 max-w-[var(--media-width)]"
       }
+      style={layout === "panel" ? undefined : { marginTop: toolbarOffset }}
     >
       {layout === "panel" && controls && (
         <div
@@ -359,36 +409,46 @@ export function ZoomableImage({
         >
           <div style={layout === "panel" ? { minHeight: "100%", display: "flex" } : undefined}>
             <AttachmentImage
+              ref={cancelDetachedImage}
               name={name}
               mimeType={mimeType}
-              src={src}
+              // A discarded render never attaches the ref that cancels the download.
+              src={mounted ? src : undefined}
+              allowLargeFile={allowLargeFile}
               alt={name}
               draggable={false}
               className="block max-w-none select-none"
               style={
-                naturalSize.width
-                  ? {
-                      width,
-                      height,
-                      flexShrink: 0,
-                      margin: layout === "panel" ? "auto" : undefined,
-                    }
-                  : { maxWidth: "var(--media-width)", maxHeight }
+                panelFitPending
+                  ? { maxWidth: "100%", maxHeight, visibility: "hidden" }
+                  : naturalSize.width
+                    ? {
+                        width,
+                        height,
+                        flexShrink: 0,
+                        margin: layout === "panel" ? "auto" : undefined,
+                      }
+                    : { maxWidth: "var(--media-width)", maxHeight }
               }
               onLoad={(event) => {
                 setNaturalSize({
                   width: event.currentTarget.naturalWidth,
                   height: event.currentTarget.naturalHeight,
                 });
+                onImageLoad?.(event.currentTarget);
               }}
               onError={onError}
+              {...(onDecodeError ? { onDecodeError } : {})}
             />
           </div>
         </div>
       </div>
       <span className="sr-only" aria-live="polite">
-        {Math.round(zoom * 100)}% zoom
+        {gt`${{ percent: Math.round(zoom * 100) }}% zoom`}
       </span>
+      {overlay && naturalSize.width ? (
+        <ZoomableImageNaturalSize value={naturalSize}>{overlay}</ZoomableImageNaturalSize>
+      ) : null}
     </div>
   );
   return renderLayout

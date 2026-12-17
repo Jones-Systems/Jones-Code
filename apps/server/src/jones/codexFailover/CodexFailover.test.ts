@@ -103,15 +103,19 @@ const catalog: ReadonlyArray<ServerProvider> = [source, target].map((instanceId)
 const registry = Registry.ProviderRegistry.of({
   getProviders: Effect.succeed(catalog),
   refresh: () => Effect.succeed(catalog),
+  rebuildMissingAndRefresh: Effect.succeed(catalog),
   reloadSecretsAndRefresh: () => Effect.succeed(catalog),
+  runtimeModeLimits: () => Effect.succeed([]),
   invalidateModelCaches: () => Effect.void,
   refreshModelCatalog: Effect.void,
+  prepareUpdate: () => Effect.void,
   applySecretAndRefresh: () => Effect.die("unused"),
   refreshInstance: () => Effect.succeed(catalog),
   refreshAfterUpdate: () => Effect.succeed(catalog),
   refreshWorkspaceSnapshot: () => Effect.succeed(catalog),
   getProviderMaintenanceCapabilitiesForInstance: () => Effect.die("unused"),
   setProviderMaintenanceActionState: () => Effect.succeed(catalog),
+  refreshUsageLimits: () => Effect.void,
   streamChanges: Stream.empty,
 });
 const adapters = Adapters.ProviderAdapterRegistryV2.of({
@@ -283,8 +287,7 @@ const makeService = Effect.fn("CodexFailover.test.makeService")(function* (
   let sourceFor: (command: {
     commandId: CommandId;
     threadId: ThreadId;
-  }) => Effect.Effect<RunId | undefined, Failover.CodexFailoverError> = () =>
-    Effect.sync(() => undefined);
+  }) => Effect.Effect<RunId | undefined, Failover.CodexFailoverError> = () => Effect.undefined;
   const wrappedSink: Sink.EventSinkV2["Service"] = {
     ...fixture.sink,
     commitCommand: (envelope) => {
@@ -856,6 +859,12 @@ it.effect(
       assert.equal((yield* ctx.store.getEvidence(providerTurnId))?.state, "deferred");
       assert.isTrue(yield* ctx.service.holdsChildResult(threadId, earlier));
       assert.isTrue(yield* ctx.service.holdsChildResult(threadId, failed));
+      assert.isFalse(
+        yield* ctx.service.holdsChildResult(threadId, earlier, undefined, new Set([earlier.id])),
+      );
+      assert.isTrue(
+        yield* ctx.service.holdsChildResult(threadId, failed, undefined, new Set([failed.id])),
+      );
       assert.isFalse(
         yield* ctx.service.holdsChildResult(threadId, earlier, earlier.delegatedTaskId),
       );

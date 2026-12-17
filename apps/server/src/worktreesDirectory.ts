@@ -6,6 +6,7 @@ import * as Path from "effect/Path";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 
 import * as ServerConfig from "./config.ts";
+import { matchManagedConversationWorktree } from "./jones/conversationWorkspace/ManagedWorktreePath.ts";
 import * as ServerSettings from "./serverSettings.ts";
 
 /** Null for filesystem roots or settings not absolute on this host, including synced foreign-platform paths. */
@@ -44,8 +45,8 @@ export function managedWorktreesDirectories(
   return [...directories];
 }
 
-// Client paths/branches are untrusted; recreate only real paths matching managed-folder/repo/branch.
-export const makeIsManagedWorktreePath = Effect.gen(function* () {
+// Client paths/branches are untrusted. Recreation is limited to managed checkout layouts.
+export const makeClassifyManagedWorktreePath = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const serverConfig = yield* ServerConfig.ServerConfig;
@@ -62,29 +63,40 @@ export const makeIsManagedWorktreePath = Effect.gen(function* () {
       }),
     );
 
-  return Effect.fn("worktreesDirectory.isManagedWorktreePath")(function* (worktreePath: string) {
+  return Effect.fn("worktreesDirectory.classifyManagedWorktreePath")(function* (
+    worktreePath: string,
+  ) {
     // git resolves a relative path against the project, not the server cwd.
-    if (!path.isAbsolute(worktreePath)) return false;
+    if (!path.isAbsolute(worktreePath)) return null;
     // Require normalized paths; Git and realPath disagree on .. after symlink traversal.
-    if (path.resolve(worktreePath) !== worktreePath) return false;
+    if (path.resolve(worktreePath) !== worktreePath) return null;
     const settings = yield* serverSettings.getSettings.pipe(
       Effect.orElseSucceed(() => ({
         worktreesDirectory: "",
         previousWorktreesDirectories: [],
       })),
     );
-    const roots = yield* Effect.forEach(
+    const resolvedRoots = yield* Effect.forEach(
       managedWorktreesDirectories(
         settings,
         serverConfig.worktreesDir,
         path,
         yield* HostProcess.HomeDirectory,
       ),
-      realLocation,
+      (configuredRoot) =>
+        realLocation(configuredRoot).pipe(Effect.map((root) => ({ configuredRoot, root }))),
     );
+    const roots = resolvedRoots.filter(({ root }) => !isFilesystemRoot(root, path));
     const candidate = yield* realLocation(worktreePath);
-    return roots.some((root) => {
-      if (isFilesystemRoot(root, path)) return false;
+    const conversation = yield* matchManagedConversationWorktree({
+      worktreePath,
+      realWorktreePath: candidate,
+      roots,
+      path,
+      fileSystem,
+    });
+    if (conversation !== undefined) return conversation ? ("conversation" as const) : null;
+    const ordinary = roots.some(({ root }) => {
       const relative = path.relative(root, candidate);
       const segments = relative.split(path.sep);
       return (
@@ -93,5 +105,13 @@ export const makeIsManagedWorktreePath = Effect.gen(function* () {
         segments.every((segment) => segment !== "" && segment !== "..")
       );
     });
+    return ordinary ? ("ordinary" as const) : null;
   });
 });
+
+export const makeIsManagedWorktreePath = makeClassifyManagedWorktreePath.pipe(
+  Effect.map(
+    (classify) => (worktreePath: string) =>
+      classify(worktreePath).pipe(Effect.map((layout) => layout !== null)),
+  ),
+);

@@ -1,23 +1,37 @@
+import type { M } from "gt-i18n";
 import type { EnvironmentId } from "@t3tools/contracts";
-import type { JonesInstallPlanState } from "@t3tools/contracts/jones/installPlan";
+import type {
+  JonesInstallPlan,
+  JonesInstallPlanDevice,
+  JonesInstallPlanLaptop,
+  JonesInstallPlanLaptopEvidence,
+  JonesInstallPlanState,
+} from "@t3tools/contracts/jones/installPlan";
 import type { JonesRecoveryPreflight } from "@t3tools/contracts/jones/jonesOperations";
 import type { FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
 import type { JonesUpdateObservation } from "../updates/jonesUpdates.ts";
 import { jonesTargetStatus } from "../updates/targetStatus.ts";
 import {
+  deviceHasPriorInstallForLatestDownload,
+  deviceHasRecoveryDuty,
+  deviceLedgerState,
   deviceSettled,
-  deviceState,
   matchesPlanTarget,
+  nextRunnerStep,
   planCompletion,
+  planHasLaptopRecoveryDuty,
   deviceStateWithRunningTarget,
   deviceActiveOperations,
   deviceStagedReceipt,
   deviceSelectionLocked,
+  hasUnconfirmedLauncherOutcome,
+  operationHasUnverifiedUnsupported,
   operationOutstanding,
   isPlanComplete,
   type InstallPlanDeviceState,
 } from "./model.ts";
 import { installProgressView, progressForOperation, type InstallProgressView } from "./progress.ts";
+import { deviceStageTimeline } from "./stages.ts";
 
 const copy: Record<InstallPlanDeviceState, string> = {
   removed: "Removed · never started",
@@ -42,10 +56,20 @@ const copy: Record<InstallPlanDeviceState, string> = {
   fenced: "Waiting for a new download reservation",
 };
 
+export type InstallSessionAccess =
+  | "granted"
+  | "checking"
+  | "check_failed"
+  | "signed_out"
+  | "scope_missing";
+export type FleetStatusReadState = "pending" | "ready" | "failed";
+
 export interface InstallPlanDeviceObservation {
   readonly observation: JonesUpdateObservation;
   readonly fleetStatus?: FleetHostStatus | null;
   readonly canOperate: boolean;
+  readonly sessionAccess?: InstallSessionAccess;
+  readonly fleetStatusState?: FleetStatusReadState;
 }
 
 /** Ledger states whose own text must stay visible over host step progress. */
@@ -67,11 +91,71 @@ function rowProgress(
   return progress === undefined ? undefined : installProgressView(progress, observation?.heardAt);
 }
 
+function settledInstallProgress(progress: InstallProgressView | undefined, committed: boolean) {
+  if (progress?.kind !== "install") return undefined;
+  const matches = committed
+    ? progress.phase === "done"
+    : progress.phase === "failed" && !progress.outcomeUnconfirmed;
+  return matches ? progress : undefined;
+}
+
+export function laptopGateIssue(laptop: JonesInstallPlanLaptop) {
+  const closed = laptop.gateClosed;
+  if (closed === undefined) return undefined;
+  if (laptop.gatePause === true && closed.reason === "blocked")
+    return {
+      phase: "gatePaused",
+      title: "Laptop verification paused",
+      reason: "Could not recheck the verified Laptop build. Other devices are paused.",
+    } as const;
+  const messages = {
+    changed: { title: "Laptop changed", reason: "Laptop no longer matches the verified build." },
+    blocked: {
+      title: "Laptop verification blocked",
+      reason: "Laptop reported a verification block.",
+    },
+    "rolled-back": {
+      title: "Laptop rolled back",
+      reason: "Laptop returned to the previous build.",
+    },
+  };
+  return { phase: "gateClosed", ...messages[closed.reason] } as const;
+}
+
+export function laptopInstallNeedsReopen(
+  plan: JonesInstallPlan | null | undefined,
+  evidence: JonesInstallPlanLaptopEvidence,
+): boolean {
+  const operation = plan?.laptop.operations.at(-1);
+  const status = operation?.result?.status;
+  return (
+    evidence.reopenToCheckInstall === true &&
+    evidence.environmentId === plan?.laptop.environmentId &&
+    operation?.step === "install" &&
+    (status === undefined || status === "running" || status === "held")
+  );
+}
+
 type ActiveWork = "install" | "download" | undefined;
 function activeWork(phase: string, progress: InstallProgressView | undefined): ActiveWork {
   if (progress?.active) return progress.kind;
   if (phase === "installing") return "install";
   if (phase === "downloading" || phase === "verifying") return "download";
+  return undefined;
+}
+
+function queuedDeviceReason(
+  plan: JonesInstallPlan,
+  device: JonesInstallPlanDevice,
+  observed: InstallPlanDeviceObservation | undefined,
+  now: number,
+): string | undefined {
+  if (observed === undefined) return "Waiting for fresh device status.";
+  const step = nextRunnerStep(plan, device, observed.observation, observed.fleetStatus, now);
+  if (step.kind === "wait") return step.reason;
+  if (!observed.canOperate) return "Update permission is unavailable for this device.";
+  if (step.kind === "claim-directive") return "Queued for update setup";
+  if (step.kind === "claim-download") return "Queued for download";
   return undefined;
 }
 
@@ -83,6 +167,8 @@ export function installPlanPresentation(
     readonly laptop?: JonesUpdateObservation;
     /** The plan is a local preview with no ledger, so any host progress is shown. */
     readonly planless?: boolean;
+    /** Resolves stage copy; defaults to the English source text. */
+    readonly resolve?: M;
   },
 ) {
   const planless = options.planless === true;
@@ -98,6 +184,8 @@ export function installPlanPresentation(
       gateText: "Others wait until Laptop is updated and verified.",
       summary: "No update plan",
     };
+  const closed = plan.dismissedAt !== undefined || plan.supersededAt !== undefined;
+  const nativeGate = plan.laptop.gate !== undefined && plan.laptop.gateClosed === undefined;
   const rows = plan.devices.map((device) => {
     const observed = options.devices?.get(device.environmentId);
     const status =
@@ -108,7 +196,6 @@ export function installPlanPresentation(
             targetSource: plan.target.sourceSha,
             planId: plan.planId,
           });
-    const nativeGate = plan.laptop.gate !== undefined && plan.laptop.gateClosed === undefined;
     const canRecover =
       !readOnly &&
       device.membership === "selected" &&
@@ -119,6 +206,7 @@ export function installPlanPresentation(
     const mutable = canRecover && nativeGate;
     const operations = deviceActiveOperations(device);
     const latest = operations.find(operationOutstanding) ?? operations.at(-1);
+    const setupUnconfirmed = latest?.step === "directive" && operationOutstanding(latest);
     const lastDownload = operations.findLast((o) => o.step === "download");
     const receipt = latest?.receipt;
     const ownedStage = deviceStagedReceipt(operations)?.staged;
@@ -142,25 +230,57 @@ export function installPlanPresentation(
         receipt.updateId === operationId &&
         receipt.outcome?.status === "committed",
     );
+    const reportedProgress = rowProgress(observed?.observation, latest?.operationId, planless);
+    const pendingAttempt = latest !== undefined && operationOutstanding(latest);
+    const installSettled = latest?.step === "install" && !pendingAttempt;
+    const launcherRejected = receipt?.code === "launcher-rejected";
+    const launcherOutcomeUnconfirmed =
+      latest?.step === "install" &&
+      !installSettled &&
+      (hasUnconfirmedLauncherOutcome(receipt) ||
+        reportedProgress?.outcomeUnconfirmed === true ||
+        reportedProgress?.phase === "done");
+    const explicitInstallOutcome =
+      installSettled &&
+      (receipt?.outcome !== undefined || receipt?.phase === "blocked" || launcherRejected);
+    const progress = installSettled
+      ? settledInstallProgress(reportedProgress, receipt?.phase === "completed")
+      : (launcherOutcomeUnconfirmed && !reportedProgress?.outcomeUnconfirmed) ||
+          (receipt !== undefined && !pendingAttempt && reportedProgress?.active)
+        ? undefined
+        : reportedProgress;
     const matchesTarget = matchesPlanTarget(plan, device, hostState);
     const runningTarget = observed?.observation.freshness === "fresh" && matchesTarget;
     const targetBuildRunning = !confirmedInstall && runningTarget;
-    const ledgerPhase = deviceState(plan, device, options.now);
+    const ledgerPhase = deviceLedgerState(plan, device, options.now);
     const phase = deviceStateWithRunningTarget(plan, device, runningTarget, options.now);
-    const supersedable =
-      deviceStateWithRunningTarget(plan, device, true, options.now) !== ledgerPhase;
+    const independentRunningTarget = phase === "updated-elsewhere" && phase !== ledgerPhase;
+    const queueReason =
+      !closed && nativeGate && (phase === "queued" || phase === "fenced")
+        ? readOnly
+          ? "Scheduling unavailable"
+          : queuedDeviceReason(plan, device, observed, options.now)
+        : undefined;
     const heardAt = observed?.observation.heardAt;
     const cachedTarget =
       observed?.observation.freshness !== "fresh" &&
       matchesTarget &&
       heardAt !== undefined &&
       Number.isFinite(heardAt);
-    const sourceText = runningTarget
-      ? "Updated · running the selected source"
-      : cachedTarget
-        ? `Last confirmed running the selected source · ${relativeAge(heardAt!, options.now)}`
+    const cachedAt = cachedTarget
+      ? heardAt
+      : ledgerPhase === "rolled-back"
+        ? device.verifiedElsewhere?.observedAt
         : undefined;
-    const sourceHeadline = supersedable && sourceText !== undefined;
+    const sourceText = runningTarget
+      ? launcherOutcomeUnconfirmed
+        ? "Running the selected source"
+        : "Updated · running the selected source"
+      : cachedAt !== undefined
+        ? `Last confirmed running the selected source · ${relativeAge(cachedAt, options.now)}`
+        : undefined;
+    const sourceHeadline =
+      runningTarget && independentRunningTarget && ledgerPhase !== "rolled-back";
     const matchingRetryStage =
       lastDownload?.receipt?.phase === "completed" &&
       stage !== undefined &&
@@ -170,15 +290,32 @@ export function installPlanPresentation(
       hostState.provenance?.sourceSha === stage.sourceSha &&
       hostState.provenance.sourceTree === stage.sourceTree;
     let text = copy[ledgerPhase];
+    if (ledgerPhase === "queued") {
+      if (closed)
+        text =
+          appliedDirective === undefined
+            ? "Not started · scheduling closed"
+            : "Setup confirmed · download not started";
+      else if (queueReason !== undefined) text = queueReason;
+    }
+    if (closed && ledgerPhase === "fenced") text = "Original request fenced";
+    if (closed && ledgerPhase === "staged") text = "Downloaded · staged files kept";
     if (ledgerPhase === "removed" && device.operations.length > 0)
       text =
         device.stageReplacement === undefined
           ? "Removed · earlier attempts kept"
           : "Removed · replacement kept";
-    if (latest?.step === "download" && latest.receipt?.phase === "refused")
+    if (
+      latest?.step === "download" &&
+      latest.receipt?.phase === "refused" &&
+      !operationHasUnverifiedUnsupported(latest)
+    )
       text = "Download request did not start";
-    if (phase === "directive") text = `Getting ${device.label} ready…`;
-    if (phase === "unknown" && latest?.step === "directive") text = "Update setup unconfirmed";
+    if (setupUnconfirmed)
+      text =
+        closed || ledgerPhase === "unknown"
+          ? "Update setup unconfirmed"
+          : `Getting ${device.label} ready…`;
     if (ledgerPhase === "ended")
       text =
         lastDownload?.receipt?.staged !== undefined &&
@@ -197,38 +334,71 @@ export function installPlanPresentation(
       phase === "staged" &&
       observed?.observation.freshness === "fresh" &&
       hostState?.stagedAlreadyRunning === true;
+    const autoInstall = device.autoInstall === true;
+    const autoInstallActive =
+      autoInstall &&
+      !closed &&
+      !device.abandoning &&
+      device.ended === undefined &&
+      device.verifiedElsewhere === undefined &&
+      !deviceHasPriorInstallForLatestDownload(device);
+    if (phase === "staged" && autoInstallActive && !alreadyRunning && !closed && nativeGate)
+      text = "Downloaded · auto-installing…";
     if (alreadyRunning) text = ALREADY_RUNNING_TEXT;
+    if (launcherRejected) text = "Install request did not start";
+    else if (latest?.step === "install" && ["failed", "interrupted"].includes(receipt?.phase ?? ""))
+      text = "Install didn't finish";
     const attemptText =
-      device.verifiedElsewhere !== undefined && latest?.receipt?.code === "launcher-unconfirmed"
+      independentRunningTarget && launcherOutcomeUnconfirmed
         ? "This plan’s launcher outcome remains unconfirmed."
-        : sourceHeadline
-          ? `This plan's attempt: ${text}${latest?.receipt?.code !== undefined && !text.endsWith(latest.receipt.code) ? ` · ${latest.receipt.code}` : ""}`
+        : independentRunningTarget && ledgerPhase !== "rolled-back" && latest !== undefined
+          ? `This plan's attempt: ${text}${receipt?.code !== undefined && !text.endsWith(receipt.code) ? ` · ${receipt.code}` : ""}`
           : undefined;
-    const reportedProgress = rowProgress(observed?.observation, latest?.operationId, planless);
-    // Older hosts can retain a restart warning after the exact install receipt commits.
-    const progress =
-      (phase === "done" && confirmedInstall && reportedProgress?.phase !== "done") ||
-      (device.verifiedElsewhere !== undefined && receipt?.code === "launcher-unconfirmed")
-        ? undefined
-        : reportedProgress;
-    if (progress?.text !== undefined && !LEDGER_TEXT_WINS.has(phase)) text = progress.text;
-    if (receipt?.code === "launcher-rejected") text = "Install request did not start";
-    if (sourceHeadline) text = sourceText!;
+    if (
+      progress?.text !== undefined &&
+      !explicitInstallOutcome &&
+      !launcherRejected &&
+      !LEDGER_TEXT_WINS.has(phase) &&
+      (receipt === undefined || pendingAttempt || observed?.observation.freshness === "fresh")
+    )
+      text = progress.text;
+    if (launcherOutcomeUnconfirmed && phase !== "updated-elsewhere")
+      text = progress?.text ?? "Install outcome unconfirmed";
+    if (sourceHeadline && sourceText !== undefined) text = sourceText;
+    else if (independentRunningTarget && ledgerPhase !== "rolled-back")
+      text = "Verified running the selected source";
     return {
       attemptText,
       sourceText: sourceHeadline ? undefined : sourceText,
       environmentId: device.environmentId,
       label: device.label,
+      autoInstall,
+      autoInstallActive,
       phase,
       copyKey: `device.${phase}`,
       text,
+      queueReason,
+      setupUnconfirmed,
+      hasRecoveryDuty: deviceHasRecoveryDuty(device),
       targetBuildRunning,
+      /** Fresh status shows this exact target source running, whatever this plan's ledger says. */
+      runningTarget,
+      /** The latest attempt's raw receipt code, for technical details rather than the status line. */
+      ...(receipt?.code === undefined ? {} : { code: receipt.code }),
+      launcherOutcomeUnconfirmed,
       downloadLabel: retryDownload ? "Retry download" : `Download on ${device.label}`,
       installLabel: retryInstall ? "Retry install" : `Install on ${device.label}`,
       settled: phase === "updated-elsewhere" || deviceSettled(plan, device),
       status,
-      activeWork: sourceHeadline ? undefined : activeWork(phase, progress),
+      activeWork:
+        sourceHeadline || launcherOutcomeUnconfirmed ? undefined : activeWork(phase, progress),
       ...(progress === undefined ? {} : { progress }),
+      /** Setup, Download and Install, each with the steps the host or plan can still show. */
+      stages: deviceStageTimeline(device, hostState, observed?.observation.heardAt, {
+        now: options.now,
+        targetSource: plan.target.sourceSha,
+        ...(options.resolve === undefined ? {} : { resolve: options.resolve }),
+      }),
       ...(latest === undefined ? {} : { operationId: latest.operationId }),
       actions: {
         remove:
@@ -267,8 +437,11 @@ export function installPlanPresentation(
         stop:
           canRecover &&
           phase === "downloading" &&
+          latest?.step === "download" &&
           latest?.receipt !== undefined &&
           ["accepted", "running"].includes(latest.receipt.phase) &&
+          hostState?.environmentId === device.environmentId &&
+          hostState.operation?.operationId === latest.operationId &&
           status?.actions.stop === true,
         end: canRecover && phase === "staged",
         checkAgain: true,
@@ -297,28 +470,27 @@ export function installPlanPresentation(
     laptopState.stagedHandle !== undefined &&
     laptopState.provenance?.sourceSha === plan.target.sourceSha &&
     laptopState.provenance.sourceTree === plan.target.sourceTree;
+  const gateIssue = laptopGateIssue(plan.laptop);
+  const reopenToCheckInstall = laptopInstallNeedsReopen(plan, state.laptop);
   const laptopPhase =
-    plan.laptop.gateClosed !== undefined
-      ? "gateClosed"
-      : plan.laptop.gate !== undefined ||
-          (plan.cancelled === true && laptopOperation?.result?.status === "committed")
-        ? "verified"
-        : laptopOperation?.result?.status === "committed"
-          ? "committedGatePending"
-          : laptopOperation?.result?.status === "completed"
-            ? "staged"
-            : laptopOperation?.result?.status === "running"
-              ? laptopOperation.step === "install"
-                ? "installing"
-                : options.laptop?.freshness === "fresh" &&
-                    options.laptop.state?.phase === "verifying"
-                  ? "verifying"
-                  : "downloading"
-              : coldStage
-                ? "staged"
-                : (laptopOperation?.result?.status ?? "preview");
+    gateIssue?.phase ??
+    (plan.laptop.gate !== undefined ||
+    (plan.cancelled === true && laptopOperation?.result?.status === "committed")
+      ? "verified"
+      : laptopOperation?.result?.status === "committed"
+        ? "committedGatePending"
+        : laptopOperation?.result?.status === "completed"
+          ? "staged"
+          : laptopOperation?.result?.status === "running"
+            ? laptopOperation.step === "install"
+              ? "installing"
+              : options.laptop?.freshness === "fresh" && options.laptop.state?.phase === "verifying"
+                ? "verifying"
+                : "downloading"
+            : coldStage
+              ? "staged"
+              : (laptopOperation?.result?.status ?? "preview"));
   const laptopCopy: Record<string, string> = {
-    gateClosed: "Laptop changed · others won't start",
     verified: "Updated · verified",
     committedGatePending: "Checking after restart…",
     staged: "Downloaded · ready to install",
@@ -338,21 +510,41 @@ export function installPlanPresentation(
   const complete = isPlanComplete(plan);
   const laptopAlreadyRunning =
     laptopPhase === "staged" && laptopState?.stagedAlreadyRunning === true;
-  const laptopProgress = rowProgress(
+  const reportedLaptopProgress = rowProgress(
     options.laptop?.freshness === "fresh" ? options.laptop : undefined,
     laptopOperation?.operationId,
     planless,
   );
+  const laptopCommitted = laptopPhase === "verified" || laptopPhase === "committedGatePending";
+  const explicitLaptopOutcome =
+    laptopCommitted ||
+    (laptopOperation?.step === "install" &&
+      ["rolled-back", "blocked", "failed", "refused", "interrupted"].includes(laptopPhase));
+  const laptopInstallUnconfirmed =
+    reopenToCheckInstall ||
+    (laptopOperation?.step === "install" &&
+      !explicitLaptopOutcome &&
+      (laptopPhase === "held" || reportedLaptopProgress?.phase === "done"));
+  const laptopProgress =
+    gateIssue !== undefined
+      ? undefined
+      : explicitLaptopOutcome
+        ? settledInstallProgress(reportedLaptopProgress, laptopCommitted)
+        : laptopInstallUnconfirmed && !reportedLaptopProgress?.outcomeUnconfirmed
+          ? undefined
+          : reportedLaptopProgress;
   const laptopText =
-    laptopOperation?.step === "download" && laptopPhase === "refused"
-      ? "Download request did not start"
-      : laptopOperation?.step === "install" && laptopPhase === "held"
-        ? "Install outcome unconfirmed"
-        : laptopOperation?.step === "install" && ["failed", "interrupted"].includes(laptopPhase)
-          ? "Install didn't finish"
-          : laptopAlreadyRunning
-            ? ALREADY_RUNNING_TEXT
-            : (laptopCopy[laptopPhase] ?? "Not confirmed");
+    gateIssue !== undefined
+      ? gateIssue.title
+      : laptopInstallUnconfirmed
+        ? (laptopProgress?.text ?? "Install outcome unconfirmed")
+        : laptopOperation?.step === "download" && laptopPhase === "refused"
+          ? "Download request did not start"
+          : laptopOperation?.step === "install" && ["failed", "interrupted"].includes(laptopPhase)
+            ? "Install didn't finish"
+            : laptopAlreadyRunning
+              ? ALREADY_RUNNING_TEXT
+              : (laptopCopy[laptopPhase] ?? "Not confirmed");
   const abandoningStage = plan.laptop.stageAbandonment;
   const laptopActions = {
     abandon:
@@ -387,6 +579,7 @@ export function installPlanPresentation(
     stop:
       !readOnly &&
       laptopPhase === "downloading" &&
+      laptopOperation?.step === "download" &&
       laptopState?.phase === "downloading" &&
       laptopState.capability.operations === 1,
     checkAgain: true,
@@ -412,9 +605,12 @@ export function installPlanPresentation(
       phase: laptopPhase,
       copyKey: `laptop.${laptopPhase}`,
       text:
-        laptopProgress?.text !== undefined && laptopPhase !== "held"
+        laptopProgress?.text !== undefined && !explicitLaptopOutcome && laptopPhase !== "held"
           ? laptopProgress.text
           : laptopText,
+      gateIssue,
+      reopenToCheckInstall,
+      hasRecoveryDuty: planHasLaptopRecoveryDuty(plan),
       downloadLabel: retryLaptopDownload ? "Retry download" : "Download on Laptop",
       actions: laptopActions,
       ...(laptopProgress === undefined ? {} : { progress: laptopProgress }),

@@ -76,6 +76,25 @@ const checkSameLink = Effect.fn("LinkedThreads.assertSameLink")(function* (
 ): Effect.fn.Return<void, OrchestratorMcpFailure> {
   yield* assertSameLink(caller, target);
 }, Effect.mapError(forbidden));
+
+export const requireLocalLinkThread = Effect.fn("LinkedThreads.requireLocalLinkThread")(function* (
+  threadId: ThreadId,
+) {
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const thread = yield* projections
+    .getThread(threadId)
+    .pipe(
+      Effect.catchTags({ ProjectionStoreThreadNotFoundError: () => Effect.succeed(null) }),
+      Effect.mapError(forbidden),
+    );
+  if (thread === null || thread.deletedAt !== null)
+    return yield* new LinkedThreadsError({
+      reason: "endpoint_not_found",
+      message: "A local thread endpoint was not found.",
+    });
+  return thread;
+});
+
 export const authorize = Effect.fn("LinkedThreads.authorize")(function* (
   actor: LinkActor,
   here: EnvironmentId,
@@ -106,19 +125,8 @@ export const authorize = Effect.fn("LinkedThreads.authorize")(function* (
       return yield* forbidden();
   }
   if (options.read) {
-    const projections = yield* ProjectionStore.ProjectionStoreV2;
     for (const endpoint of local) {
-      const thread = yield* projections
-        .getThread(endpoint.threadId)
-        .pipe(
-          Effect.catchTags({ ProjectionStoreThreadNotFoundError: () => Effect.succeed(null) }),
-          Effect.mapError(forbidden),
-        );
-      if (thread === null || thread.deletedAt !== null)
-        return yield* new LinkedThreadsError({
-          reason: "endpoint_not_found",
-          message: "A local thread endpoint was not found.",
-        });
+      const thread = yield* requireLocalLinkThread(endpoint.threadId);
       if (
         actor.type === "linked" &&
         actor.fenced &&

@@ -1,7 +1,3 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off - The HTTPS test server needs certificate bytes.
-import * as NodeFS from "node:fs";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - A peer with a certificate this machine does not trust.
-import * as NodeHttps from "node:https";
 import { NodeHttpServer } from "@effect/platform-node";
 import { type ExecutionEnvironmentDescriptor, OrchestratorMcpFailure } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
@@ -15,7 +11,6 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import * as HttpRouter from "effect/http/HttpRouter";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import { Tool, Toolkit } from "effect/ai";
@@ -40,8 +35,14 @@ import {
   type ServedPeer,
 } from "./PeerLinks.testkit.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
-
+import * as DateTime from "effect/DateTime";
+import * as HttpRouter from "effect/http/HttpRouter";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- the HTTPS test server needs certificate bytes.
+import * as NodeFS from "node:fs";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- a peer with a certificate this machine does not trust.
+import * as NodeHttps from "node:https";
 import { layerReaderDatabase, traceSqlRouting } from "../persistence/testkit/SqliteRouting.ts";
+import * as PeerNameLookup from "./PeerNameLookup.ts";
 
 /** What B's probe saw: the calling client and the modes it may start work with. */
 const Probe = Schema.Struct({ caller: Schema.String, modes: Schema.String });
@@ -156,7 +157,7 @@ it.effect("routes peer reads to readers and sees uncommitted link updates", () =
         expect((yield* links.list)[0]?.label).toBe("Uncommitted box");
       }),
     );
-    expect(yield* links.unlink(box.environmentId)).toBe(true);
+    expect(yield* links.unlink(box.environmentId)).toEqual({ removed: true, endedThere: false });
     expect(yield* links.list).toEqual([]);
   }),
 );
@@ -173,7 +174,10 @@ it.effect("links with a pairing code, and the peer holds its agents to the limit
       expect(refused.reason).toBe("pairing_rejected");
       expect(yield* linkedSessions(b)).toEqual([]);
 
-      const pairing = yield* b.auth.issuePairingCredential();
+      const pairing = yield* b.auth.issuePairingCredential({
+        access: "auto",
+        purpose: "peer-link",
+      });
       const linked = yield* a.links.link({
         url: b.url,
         pairingCode: pairing.credential,
@@ -202,45 +206,45 @@ it.effect("links with a pairing code, and the peer holds its agents to the limit
       // A refusal keeps the peer's reason.
       const notFound = yield* probe(a, undefined, "refuse").pipe(Effect.flip);
       expect(notFound).toMatchObject({ code: "thread_not_found", message: "No such thread." });
+
+      // Unlinking ends the session on B too, instead of leaving a live credential behind.
+      expect(yield* a.links.unlink(box.environmentId)).toEqual({ removed: true, endedThere: true });
+      expect(yield* linkedSessions(b)).toEqual([]);
+
+      // An address that now answers as another environment never receives the token.
+      const other = yield* serveApart(descriptorOf("environment-other", "Other"));
+      const relink = yield* b.auth.issuePairingCredential({ access: "auto", purpose: "peer-link" });
+      yield* a.links.link({ url: b.url, pairingCode: relink.credential, access: "auto" });
+      yield* a.sql`UPDATE jones_peer_environment_links SET urls_json = ${JSON.stringify([other.url])}`;
+      expect(yield* a.links.unlink(box.environmentId)).toEqual({
+        removed: true,
+        endedThere: false,
+      });
+      expect(yield* linkedSessions(b)).toHaveLength(1);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect(
-  "each machine's Linked environments beta gates links, and a link waits while it is off",
-  () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const b = yield* serveB(box);
-        const a = yield* makeA(laptop);
-        const pairing = yield* b.auth.issuePairingCredential();
-        const link = a.links.link({ url: b.url, pairingCode: pairing.credential, access: "auto" });
+it.effect("the peer names a linked environment by its current name after it is renamed", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const renamable: { -readonly [K in keyof typeof laptop]: (typeof laptop)[K] } = { ...laptop };
+      const a = yield* makeA(renamable);
+      yield* a.links.link({
+        url: b.url,
+        pairingCode: (yield* b.auth.issuePairingCredential({
+          access: "auto",
+          purpose: "peer-link",
+        })).credential,
+        access: "auto",
+      });
+      expect((yield* probe(a)).caller).toBe("T3 Code · Laptop");
 
-        yield* a.settings.updateSettings({ linkedEnvironmentsEnabled: false });
-        expect(yield* link.pipe(Effect.flip)).toMatchObject({
-          reason: "disabled",
-          message: PeerLinks.LINKED_ENVIRONMENTS_OFF,
-        });
-        expect(yield* Ref.get(b.bearers)).toEqual([]);
-
-        yield* a.settings.updateSettings({ linkedEnvironmentsEnabled: true });
-        yield* b.settings.updateSettings({ linkedEnvironmentsEnabled: false });
-        const refusedThere = yield* link.pipe(Effect.flip);
-        expect(refusedThere.reason).toBe("pairing_rejected");
-        expect(refusedThere.message).toContain("Linked environments is off on that machine");
-        expect(yield* linkedSessions(b)).toEqual([]);
-
-        yield* b.settings.updateSettings({ linkedEnvironmentsEnabled: true });
-        yield* link;
-        yield* b.settings.updateSettings({ linkedEnvironmentsEnabled: false });
-        // Not final, so a task already running there picks up again once it is back on.
-        const waiting = yield* probe(a).pipe(Effect.flip);
-        expect(waiting.code).toBe("orchestration_error");
-        expect(waiting.message).toContain("has Linked environments turned off");
-        yield* b.settings.updateSettings({ linkedEnvironmentsEnabled: true });
-        expect(yield* probe(a)).toEqual({ caller: "T3 Code · Laptop", modes: "auto/default" });
-      }),
-    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+      renamable.label = "Desk";
+      expect((yield* probe(a)).caller).toBe("T3 Code · Desk");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("a link whose row cannot be stored keeps none of its token", () =>
@@ -417,6 +421,118 @@ it.effect("lists a peer asleep at every address as unreachable within one probe 
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+/** The served peer's address under a host name that is not this machine's own `localhost`. */
+const byHostName = (peer: ServedPeer) => peer.url.replace("127.0.0.1", "localhost.");
+
+const LOOPBACK = [{ address: "127.0.0.1", family: 4 }];
+
+/** The served peer's address under another host name, which the test's resolver decides. */
+const underName = (peer: ServedPeer, host: string) => peer.url.replace("127.0.0.1", host);
+
+/** One more link, listed under `label`, to an environment whose only address is `url`. Jones keeps links in its own table. */
+const linkAlso = (a: Effect.Success<ReturnType<typeof makeA>>, url: string, label: string) => a.sql`
+  INSERT INTO jones_peer_environment_links (
+    environment_id, secret_name, label, urls_json, access, linked_at, expires_at,
+    last_reached_at, last_error, fenced
+  )
+  SELECT ${`environment-${label}`}, secret_name, ${label}, ${JSON.stringify([url])}, access,
+    linked_at, expires_at, last_reached_at, last_error, fenced
+  FROM jones_peer_environment_links WHERE environment_id = ${box.environmentId}
+`;
+
+it.effect("reaches a peer saved under a host name while other peers' names do not resolve", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const slow = Array.from({ length: 8 }, (_, index) => `asleep-${index}.tailnet.ts.net`);
+      const stalled = new Map<string, (addresses: typeof LOOPBACK) => void>();
+      const allStalled = yield* Deferred.make<void>();
+      const a = yield* makeA(laptop).pipe(
+        Effect.provideService(PeerNameLookup.Resolver, {
+          concurrent: 32,
+          lookup: (host) =>
+            slow.includes(host)
+              ? new Promise((resolve) => {
+                  stalled.set(host, resolve);
+                  if (stalled.size === slow.length) Deferred.doneUnsafe(allStalled, Effect.void);
+                })
+              : Promise.resolve(LOOPBACK),
+        }),
+      );
+      const pairing = yield* b.auth.issuePairingCredential();
+      yield* a.links.link({ url: b.url, pairingCode: pairing.credential, access: "auto" });
+      yield* a.sql`
+        UPDATE jones_peer_environment_links SET urls_json = ${JSON.stringify([byHostName(b)])}
+      `;
+      // Eight more links, listed before Box, whose names the resolver does not answer.
+      for (const [index, host] of slow.entries()) {
+        yield* linkAlso(a, underName(b, host), `A sleeper ${index}`);
+      }
+
+      const listing = yield* a.links.list.pipe(Effect.forkScoped);
+      yield* Deferred.await(allStalled);
+      // A call goes through while all eight lookups are still held.
+      expect((yield* probe(a)).caller).toContain("Laptop");
+      // The resolver answers at last, with an address where another environment lives.
+      for (const resolve of stalled.values()) resolve(LOOPBACK);
+      const listed = yield* Fiber.join(listing);
+      expect(listed.map((link) => link.status)).toEqual([
+        ...slow.map(() => "unreachable"),
+        "reachable",
+      ]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("reaches a peer by host name while unseen slow names are held and more names queue", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const aliases = Array.from({ length: 8 }, (_, index) => `box-${index}.tailnet.ts.net`);
+      const lookedUp: Array<string> = [];
+      const sleepers = ["asleep-a.tailnet.ts.net", "asleep-b.tailnet.ts.net"];
+      const release: Array<(addresses: typeof LOOPBACK) => void> = [];
+      const stalled = yield* Deferred.make<void>();
+      const a = yield* makeA(laptop).pipe(
+        Effect.provideService(PeerNameLookup.Resolver, {
+          concurrent: 3,
+          lookup: (host) => {
+            lookedUp.push(host);
+            if (!sleepers.includes(host)) return Promise.resolve(LOOPBACK);
+            return new Promise((resolve) => {
+              release.push(resolve);
+              if (release.length === sleepers.length) Deferred.doneUnsafe(stalled, Effect.void);
+            });
+          },
+        }),
+      );
+      const pairing = yield* b.auth.issuePairingCredential();
+      yield* a.links.link({ url: b.url, pairingCode: pairing.credential, access: "auto" });
+      // More names than may be looked up at once, all of them Box's. Its session uses the first.
+      yield* a.sql`
+        UPDATE jones_peer_environment_links
+        SET urls_json = ${JSON.stringify([byHostName(b), ...aliases.map((host) => underName(b, host))])}
+      `;
+      for (const [index, host] of sleepers.entries()) {
+        yield* linkAlso(a, underName(b, host), `A sleeper ${index}`);
+      }
+
+      const listing = yield* a.links.list.pipe(Effect.forkScoped);
+      yield* Deferred.await(stalled);
+      // The sleepers hold two of the three slots; the calls to Box queue for the third.
+      expect((yield* probe(a)).caller).toContain("Laptop");
+      expect(lookedUp).toEqual(expect.arrayContaining([...aliases, "localhost."]));
+      for (const resolve of release) resolve(LOOPBACK);
+      const listed = yield* Fiber.join(listing);
+      expect(listed.map((link) => link.status)).toEqual([
+        "unreachable",
+        "unreachable",
+        "reachable",
+      ]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("lists a peer as reachable at another address while its first one sleeps", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -571,7 +687,24 @@ it.effect("reads one stored link without asking the peer", () =>
       const stored = yield* a.links.get(box.environmentId);
       expect(Option.map(stored, (link) => link.label)).toEqual(Option.some("Box"));
       expect(Option.isNone(yield* a.links.get(laptop.environmentId))).toBe(true);
+      expect(yield* a.links.names).toEqual([{ environmentId: box.environmentId, label: "Box" }]);
       expect(yield* Ref.get(b.probes)).toBe(0);
+
+      // An older answer that lands after a newer one never moves the expiry back.
+      const expiresAt = Option.getOrThrow(stored).expiresAt;
+      const later = DateTime.add(expiresAt, { days: 20 });
+      const { generation } = yield* a.links.resolve(box.environmentId);
+      yield* a.links.recordExpiry(box.environmentId, generation, later);
+      yield* a.links.recordExpiry(
+        box.environmentId,
+        generation,
+        DateTime.add(expiresAt, { days: 10 }),
+      );
+      expect(
+        Option.map(yield* a.links.get(box.environmentId), (link) =>
+          DateTime.formatIso(link.expiresAt),
+        ),
+      ).toEqual(Option.some(DateTime.formatIso(later)));
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -595,6 +728,57 @@ it.effect("a linked peer that is renamed shows its new name", () =>
       expect(Option.map(storedAfterList, (link) => link.label)).toEqual(Option.some("Box Studio"));
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect.each(["reachable", "refused", "revoked", "relinked", "unreachable"] as const)(
+  "lookup preserves the persisted link when the peer is %s",
+  (state) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const b = yield* serveB(box);
+        const a = yield* makeA(laptop);
+        const pair = Effect.gen(function* () {
+          const pairing = yield* b.auth.issuePairingCredential();
+          yield* a.links.link({ url: b.url, pairingCode: pairing.credential, access: "auto" });
+        });
+        yield* pair;
+        const generation = Option.getOrThrow(yield* a.links.currentGeneration(box.environmentId));
+        if (state === "relinked") yield* pair;
+        if (state === "revoked") {
+          const [session] = yield* linkedSessions(b);
+          yield* b.auth.revokeSession(session!.sessionId);
+        }
+        yield* Ref.set(
+          b.descriptor,
+          state === "unreachable" ? laptop : descriptorOf(box.environmentId, "Renamed Box"),
+        );
+        yield* a.sql`CREATE TEMP TABLE lookup_link_updates (label TEXT)`;
+        yield* a.sql`CREATE TEMP TRIGGER capture_lookup_link_updates AFTER UPDATE ON jones_peer_environment_links BEGIN INSERT INTO lookup_link_updates VALUES (NEW.label); END`;
+        const links = a.sql`SELECT * FROM jones_peer_environment_links`;
+        const before = yield* links;
+        const probes = yield* Ref.get(b.probes);
+        const lookup = a.peer.call({
+          environmentId: box.environmentId,
+          expectedGeneration: generation,
+          recordLinkMetadata: false,
+          tool: state === "refused" ? "refuse" : "probe",
+          arguments: {},
+          limits: { runtimeMode: "auto", interactionMode: "default" },
+          success: Probe,
+        });
+        if (state === "reachable") expect(yield* lookup).toMatchObject({ modes: "auto/default" });
+        else {
+          const failure = yield* lookup.pipe(Effect.flip);
+          if (state === "relinked") expect(failure.message).toContain("not dispatched");
+          else if (state === "refused") expect(failure.code).toBe("thread_not_found");
+          else if (state === "revoked") expect(failure.message).toContain("revoked there");
+          else expect(failure.message).toContain("did not answer");
+        }
+        expect(yield* a.sql`SELECT * FROM lookup_link_updates`).toEqual([]);
+        expect(yield* links).toEqual(before);
+        if (state === "relinked") expect(yield* Ref.get(b.probes)).toBe(probes);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect(
@@ -676,6 +860,7 @@ it.effect("tells the agent to link again once the peer revokes the link or it ex
 
       yield* TestClock.adjust(Duration.days(31));
       expect((yield* a.links.list).map((link) => link.status)).toEqual(["expired"]);
+      expect(yield* a.links.names).toEqual([]);
       yield* Ref.set(b.bearers, []);
       const expired = yield* probe(a).pipe(Effect.flip);
       expect(expired.code).toBe("capability_denied");
@@ -802,6 +987,7 @@ it.effect("linking a picked machine that answers nowhere names it and links noth
         })
         .pipe(Effect.flip);
       expect(failed.reason).toBe("unreachable");
+      expect(failed.answeredAs).toBe("Impostor");
       expect(failed.message).toBe(
         `This environment could not reach Box: ${new URL(impostor.url).origin} answered as another environment, Impostor. http://192.168.1.20:3773 is plain http, which would send the link's credentials unencrypted. Use its https address, or its Tailscale address.`,
       );
@@ -827,9 +1013,8 @@ it.effect("linking a picked machine that answers nowhere names it and links noth
 it.live("linking an address with nothing listening says so, unlike one that is not T3 Code", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const closed = yield* Effect.scoped(
-        serveRaw(() => Effect.succeed(HttpServerResponse.empty({ status: 404 }))),
-      );
+      // Any test worker can reuse a closed ephemeral port; port 2 is privileged and outside that range.
+      const closed = "http://127.0.0.1:2";
       const notT3 = yield* serveRaw(() =>
         Effect.succeed(
           HttpServerResponse.text("<h1>Not Found</h1>", { status: 404, contentType: "text/html" }),

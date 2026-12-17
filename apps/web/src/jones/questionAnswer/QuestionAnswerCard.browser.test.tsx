@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { act, render as renderTest, type Screen } from "../../../test/render";
 import { seedUserInputDraftAnswers } from "@t3tools/client-runtime/state/thread-requests";
 import {
@@ -7,18 +8,19 @@ import {
   type UserInputQuestion,
 } from "@t3tools/contracts";
 import { useState } from "react";
-import ReactMarkdown from "react-markdown";
-import {
-  CHAT_MARKDOWN_REMARK_PLUGINS,
-  CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS,
-} from "@t3tools/shared/markdownPipeline";
+import { toJsxRuntime } from "hast-util-to-jsx-runtime";
+import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
-import { ComposerSurface } from "../../components/chat/ComposerSurface";
+import {
+  ComposerSurface,
+  composerMainSurfaceClassName,
+} from "../../components/chat/ComposerSurface";
 import { ComposerPendingUserInputPanel } from "../../components/chat/ComposerPendingUserInputPanel";
 import { ComposerBanner } from "../../components/chat/ComposerBanner";
 import "@fontsource-variable/inter";
 import "../../index.css";
+import { wordsHast } from "../../markdown/wordsHast";
 import {
   buildPendingUserInputAnswers,
   setPendingUserInputCustomAnswer,
@@ -30,13 +32,16 @@ vi.mock(import("../../components/ChatMarkdown"), async (importOriginal) => ({
   ...(await importOriginal()),
   default: (({ text, lineBreaks }: { text: string; lineBreaks?: boolean }) => (
     <div data-testid="question-markdown">
-      <ReactMarkdown
-        remarkPlugins={
-          lineBreaks ? CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS : CHAT_MARKDOWN_REMARK_PLUGINS
-        }
-      >
-        {text}
-      </ReactMarkdown>
+      {toJsxRuntime(
+        wordsHast(text, {
+          breaks: lineBreaks === true,
+          math: false,
+          escapeHtml: true,
+          insights: false,
+          extensions: {},
+        }),
+        { Fragment, jsx, jsxs },
+      )}
     </div>
   )) as never,
 }));
@@ -112,7 +117,7 @@ function Harness({
       questionIndex={index}
       onSelectQuestion={setIndex}
       {...cardCallbacks}
-      onToggleOption={(id, value) =>
+      onToggleOption={(id, value) => {
         setAnswers((existing) => ({
           ...existing,
           [id]: togglePendingUserInputOptionSelection(
@@ -121,8 +126,9 @@ function Harness({
             value,
             { notes: capability === "message" },
           ),
-        }))
-      }
+        }));
+        return true;
+      }}
       onAdvance={() => {
         if (index < questions.length - 1) setIndex(index + 1);
         else
@@ -149,11 +155,11 @@ function Harness({
             <ComposerBanner.Root data-testid="layout-card">{card}</ComposerBanner.Root>
           </ComposerBanner.Attachment>
           <ComposerSurface.Host>
-            <ComposerSurface.Main>
+            <div data-chat-composer-main-surface="true" className={composerMainSurfaceClassName()}>
               <div className="p-4" data-testid="thread-composer">
                 Independent thread composer
               </div>
-            </ComposerSurface.Main>
+            </div>
           </ComposerSurface.Host>
         </ComposerSurface.Shell>
       ) : (

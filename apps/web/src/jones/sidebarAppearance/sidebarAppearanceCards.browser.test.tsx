@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import type { ComponentProps } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -24,6 +25,7 @@ vi.mock("../../state/environments", async (original) => ({
   useEnvironment: () => ({
     label: device.label,
     displayLabel: device.visible,
+    connection: { phase: "disconnected" },
     serverConfig: { settings: { environmentIcon: device.override ? "server" : null } },
   }),
 }));
@@ -49,6 +51,7 @@ function rowProps(
     settlementSupported: false,
     snoozeSupported: false,
     pinningSupported: false,
+    multiplePullRequestsSupported: false,
     isPinned: false,
     dropVerb: null,
     dragOverPinned: false,
@@ -59,10 +62,8 @@ function rowProps(
     isRouteThread: false,
     readOpensPullRequestsInRightPanel: () => false,
     jumpLabel: null,
-    currentEnvironmentId: thread.environmentId,
     environmentLabel: "Laptop",
     environmentMachine: "laptop",
-    scratchMachineLabel: null,
     project: null,
     projectDisplayName: null,
     providerEntryByInstanceId: new Map(),

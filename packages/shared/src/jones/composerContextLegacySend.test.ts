@@ -170,4 +170,19 @@ describe("serializeLegacyContextMessage", () => {
     expect(legacy).toContain("3 | boom\n  4 | again");
     expect(legacy).not.toContain("5 |");
   });
+
+  it("prefixes workstream references with Workstream: for legacy servers", () => {
+    const workstream = {
+      version: 1 as const,
+      kind: "workstream" as const,
+      contextId: "workstream_mac-mini" as ComposerContextRecord["contextId"],
+      label: "Mac Mini Setup Threads",
+      workstreamId: "mac-mini",
+      name: "Mac Mini Setup Threads",
+    } satisfies ComposerContextRecord;
+    const text = `Check ${formatComposerContextReference(workstream)} please`;
+    const legacy = serializeLegacyContextMessage({ text, records: [workstream] });
+
+    expect(legacy).toBe("Check Workstream: Mac Mini Setup Threads please");
+  });
 });

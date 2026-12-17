@@ -3,6 +3,8 @@
   "feature": "install-retention",
   "jonesOwnedPaths": [
     "apps/desktop/src/jones/updates/installRetention.test.ts",
+    "apps/desktop/src/jones/updates/installRetentionGc.test.ts",
+    "apps/desktop/src/jones/updates/installRetentionGc.ts",
     "apps/server/src/jones/cloud/runtimeStagingRetention.ts"
   ],
   "hookPaths": [],

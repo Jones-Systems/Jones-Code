@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Verify raw original Git bytes and exact fixture filesystem changes outside the Effect runtime.
+// oxlint-disable effecttsgo/node-builtin-import -- Verify raw original Git bytes and exact fixture filesystem changes outside the Effect runtime.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

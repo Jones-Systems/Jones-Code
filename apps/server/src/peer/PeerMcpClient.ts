@@ -28,6 +28,8 @@ export class PeerMcpClient extends Context.Service<
     readonly call: <S extends Schema.Decoder<unknown>>(input: {
       readonly environmentId: EnvironmentId;
       readonly expectedGeneration?: string;
+      /** Evidence reads can leave persisted reachability and label metadata untouched. */
+      readonly recordLinkMetadata?: false;
       readonly origin?: LinkedMessageOrigin;
       readonly context?: LinkedRequestContext;
       readonly tool: string;

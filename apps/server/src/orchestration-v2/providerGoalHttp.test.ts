@@ -1,3 +1,5 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as OrchestrationHttpApi from "./http.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { EventSinkV2 } from "./EventSink.ts";
@@ -129,7 +131,13 @@ function fixture(
   if (!options.missingService) group = group.pipe(Layer.provide(provider));
   const routes = HttpApiBuilder.layer(
     HttpApi.make("environment").add(EnvironmentOrchestrationHttpApi),
-  ).pipe(Layer.provide(group), Layer.provide(auth), Layer.provide(HttpServer.layerServices));
+  ).pipe(
+    Layer.provide(group),
+    Layer.provide(auth),
+    Layer.provide(HttpServer.layerServices),
+    // HTTP handlers hash response bodies for ETags.
+    Layer.provide(NodeCrypto.layerDigest),
+  );
   return { ...HttpRouter.toWebHandler(routes, { disableLogger: true }), calls: () => calls, input };
 }
 

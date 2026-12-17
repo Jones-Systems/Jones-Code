@@ -497,6 +497,40 @@ it.effect(
           [162, "OrdinaryPreparation"],
           [163, "RemoteSendReceipts"],
           [164, "LegacyBootstrap"],
+          [165, "RequestManagement"],
+          [166, "TaskFolderTeardown"],
+          [167, "WorkflowAgentJournal"],
+          [168, "PersonalWorkstreamFleet"],
+          [169, "PreparedStartCheckouts"],
+          [170, "DiscardedSteerBatches"],
+          [171, "WakeSteerOutcomes"],
+          [172, "DelegatedLaunchFences"],
+          [173, "TaskOwnedStops"],
+          [174, "TaskStopAttempts"],
+          [175, "ProjectRootRecovery"],
+          [176, "AutoAccountBindings"],
+          [177, "DirectRemoteChildSends"],
+          [178, "RemoteAdmissionQuestionAnswers"],
+          [179, "ThreadLinkMirrorRevision"],
+          [180, "PeerLinkSourceReadGrants"],
+          [181, "SlotPools"],
+          [182, "WorkstreamRoutedUnseen"],
+          [183, "UserResponseRequestCancellations"],
+          [184, "WorktreePublish"],
+          [185, "DispatcherSlots"],
+          [186, "IngressProvenanceGuardHolds"],
+          [187, "AccountRoutingPolicies"],
+          [188, "AccountRoutingProvenance"],
+          [189, "DispatcherFailover"],
+          [190, "UsageLimitRecovery"],
+          [191, "HistoryMirrorControlPlane"],
+          [192, "UnreleasedWorkspaceClaims"],
+          [193, "LinkedSendOrigins"],
+          [194, "LinkedSendRejections"],
+          [195, "WorkstreamAlwaysShow"],
+          [196, "ThreadChecklists"],
+          [197, "IngressProvenanceThreadIndex"],
+          [198, "RemoteDelegationTaskIndex"],
         ],
       );
       assert.deepStrictEqual(
@@ -743,6 +777,40 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [162, "OrdinaryPreparation"],
       [163, "RemoteSendReceipts"],
       [164, "LegacyBootstrap"],
+      [165, "RequestManagement"],
+      [166, "TaskFolderTeardown"],
+      [167, "WorkflowAgentJournal"],
+      [168, "PersonalWorkstreamFleet"],
+      [169, "PreparedStartCheckouts"],
+      [170, "DiscardedSteerBatches"],
+      [171, "WakeSteerOutcomes"],
+      [172, "DelegatedLaunchFences"],
+      [173, "TaskOwnedStops"],
+      [174, "TaskStopAttempts"],
+      [175, "ProjectRootRecovery"],
+      [176, "AutoAccountBindings"],
+      [177, "DirectRemoteChildSends"],
+      [178, "RemoteAdmissionQuestionAnswers"],
+      [179, "ThreadLinkMirrorRevision"],
+      [180, "PeerLinkSourceReadGrants"],
+      [181, "SlotPools"],
+      [182, "WorkstreamRoutedUnseen"],
+      [183, "UserResponseRequestCancellations"],
+      [184, "WorktreePublish"],
+      [185, "DispatcherSlots"],
+      [186, "IngressProvenanceGuardHolds"],
+      [187, "AccountRoutingPolicies"],
+      [188, "AccountRoutingProvenance"],
+      [189, "DispatcherFailover"],
+      [190, "UsageLimitRecovery"],
+      [191, "HistoryMirrorControlPlane"],
+      [192, "UnreleasedWorkspaceClaims"],
+      [193, "LinkedSendOrigins"],
+      [194, "LinkedSendRejections"],
+      [195, "WorkstreamAlwaysShow"],
+      [196, "ThreadChecklists"],
+      [197, "IngressProvenanceThreadIndex"],
+      [198, "RemoteDelegationTaskIndex"],
     ]);
     const proofs = yield* sql<{
       native_command_id: string;
@@ -909,7 +977,7 @@ it.effect("current independent Jones history needs no migration write transactio
 it.effect("Jones pending batch rollback leaves the completed upstream head durable", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    yield* runMigrations({ toMigrationInclusive: 96 });
+    yield* runMigrations({ toMigrationInclusive: migrationManifest.at(-1)![0] });
     yield* runJonesMigrations(originals);
     const before = yield* readLedger;
     const failedBatch = runJonesMigrations([
@@ -937,7 +1005,7 @@ it.effect("Jones pending batch rollback leaves the completed upstream head durab
   }).pipe(Effect.provide(memory)),
 );
 
-it.effect("late guarded Jones failure suppresses FINISHED after upstream 96 commits", () =>
+it.effect("late guarded Jones failure suppresses FINISHED after the upstream track commits", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* runMigrations({ toMigrationInclusive: 80 });
@@ -965,5 +1033,13 @@ it.effect("late guarded Jones failure suppresses FINISHED after upstream 96 comm
     );
     yield* sql`DROP TABLE jones_peer_wake_holds`;
     assert.deepStrictEqual(yield* runMigrations(), []);
+    assert.deepStrictEqual(
+      yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id = 100`,
+      [{ name: "TurnStartReadIndexes" }],
+    );
+    assert.deepStrictEqual(
+      yield* sql`SELECT name FROM jones_sql_migrations WHERE migration_id = 100`,
+      [{ name: "NativeCreationExecution" }],
+    );
   }).pipe(Effect.provide(memory)),
 );

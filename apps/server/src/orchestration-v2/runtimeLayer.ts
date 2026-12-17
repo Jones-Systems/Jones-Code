@@ -10,7 +10,9 @@ import * as NativeCreationRepositorySqlite from "../jones/nativeCreation/NativeC
 import * as NativeCreationAuthority from "../jones/nativeCreation/NativeCreationAuthority.ts";
 import * as NativeCreationProviderExecutor from "../jones/nativeCreation/NativeCreationProviderExecutor.ts";
 import * as NativeStartAdmission from "../jones/nativeCreation/NativeStartAdmission.ts";
+import * as RecoveryStartDenial from "../jones/provider/RecoveryStartDenial.ts";
 import * as StartAdmission from "../jones/provider/StartAdmission.ts";
+import * as UnattendedStartAdmission from "../jones/provider/UnattendedStartAdmission.ts";
 import * as GoalContinuity from "../jones/goals/continuity/GoalContinuity.ts";
 import * as RuntimeStop from "../jones/runtime/RuntimeStop.ts";
 import * as CapturedRuntimeStop from "../jones/provider/CapturedRuntimeStop.ts";
@@ -21,7 +23,9 @@ import * as ThreadSelfConfiguration from "../jones/threadConfiguration/ThreadSel
 import * as TitleStore from "../jones/threadTitle/store.ts";
 import * as WorkspaceLifecycleRuntime from "../jones/workspaceLifecycle/RuntimeIntegration.ts";
 import * as WorkspaceProvenance from "../jones/workspaceLifecycle/Provenance.ts";
+import * as PreparedStartCheckout from "../jones/workspaceLifecycle/PreparedStartCheckout.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
+import * as IngressProvenance from "../jones/ingressProvenance/IngressProvenanceService.ts";
 import * as WorktreeMcpService from "../mcp/WorktreeMcpService.ts";
 import * as AuthSessions from "../persistence/AuthSessions.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -37,6 +41,8 @@ import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as McpAppRequests from "../mcpApps/McpAppRequests.ts";
+import * as McpSignInNotices from "../mcp/McpSignInNotices.ts";
+import * as McpSignIn from "../mcpApps/McpSignIn.ts";
 import * as ProviderSessionRuntime from "../persistence/ProviderSessionRuntime.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
@@ -46,7 +52,8 @@ import * as AgentSessionScanner from "../project/AgentSessionScanner.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
-import * as ScratchThreadPromotion from "../project/ScratchThreadPromotion.ts";
+import * as ThreadWorkspaceService from "../project/ThreadWorkspaceService.ts";
+import * as BackgroundCompactionService from "./BackgroundCompactionService.ts";
 import * as CheckpointCaptureService from "./CheckpointCaptureService.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
@@ -82,11 +89,21 @@ import * as ResourceCleanupService from "./ResourceCleanupService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as RuntimeRequestService from "./RuntimeRequestService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as ProcessRunner from "../processRunner.ts";
+import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import * as WorkflowRuntime from "../workflows/WorkflowRuntime.ts";
+import * as ThreadIssueService from "./ThreadIssueService.ts";
+import * as ThreadImportService from "./ThreadImportService.ts";
 import * as ThreadLaunchService from "./ThreadLaunchService.ts";
 import * as ThreadForkService from "./ThreadForkService.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
+import * as ThreadViewers from "./ThreadViewers.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
+import * as FeedbackStore from "../feedback/FeedbackStore.ts";
+import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
+import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 
 export const layerEventInfrastructure = Layer.mergeAll(
   OrchestrationEventStore.layer,
@@ -111,7 +128,12 @@ export const layerStartAdmission = StartRefusalProbe.layer.pipe(
   Layer.provide(ServerEnvironment.layerIdentity),
 );
 
+const layerWorkspaceFoldersProvided = WorkspaceFolders.layer.pipe(
+  Layer.provide(Layer.mergeAll(ProjectStore.layer, TaskFolderStore.layer, GitVcsDriver.layer)),
+);
+
 const layerRuntimePolicyProvided = RuntimePolicy.layerFromProjectStore.pipe(
+  Layer.provide(layerWorkspaceFoldersProvided),
   Layer.provide(ProjectStore.layer),
 );
 
@@ -132,11 +154,16 @@ const layerStores = Layer.mergeAll(
   TurnItemPositionStore.layer,
 );
 
+const layerPreparedStartCheckout = PreparedStartCheckout.layer.pipe(
+  Layer.provide(Layer.merge(GitVcsDriver.layer, ServerEnvironment.layerIdentity)),
+);
+
 export const layerEventSink = EventSink.layerFromStores.pipe(
   Layer.provide(StartRefusal.layer),
   Layer.provide(DependencyChanges.layer),
   Layer.provide(nativeCreationOwnersProvided),
   Layer.provide(layerStores),
+  Layer.provide(layerPreparedStartCheckout),
 );
 const layerRestartPreparationProvided = RestartPreparation.layer.pipe(
   Layer.provide(Layer.merge(layerStores, layerEventSink)),
@@ -147,6 +174,7 @@ export const layerNativeStartAdmission = NativeStartAdmission.layer.pipe(
   Layer.provide(
     Layer.mergeAll(layerStores, layerEventSink, ControlAdmission.layer, StartRefusal.layer),
   ),
+  Layer.provide(layerPreparedStartCheckout),
 );
 const layerProjectionMaintenanceProvided = ProjectionMaintenance.layer.pipe(
   Layer.provide(layerStores),
@@ -181,7 +209,7 @@ const layerProviderEventIngestorProvided = ProviderEventIngestor.layer.pipe(
 );
 
 const layerCheckpointServiceProvided = CheckpointService.layer.pipe(
-  Layer.provide(IdAllocator.layer),
+  Layer.provide(Layer.merge(IdAllocator.layer, layerWorkspaceFoldersProvided)),
 );
 const layerContextHandoffServiceProvided = ContextHandoffService.layer.pipe(
   Layer.provide(IdAllocator.layer),
@@ -207,6 +235,8 @@ const layerProviderSessionManagerProvided = ProviderSessionManager.layer.pipe(
       layerProviderEventIngestorProvided,
       ProjectionStore.layer,
       ProviderInstallationGate.layer,
+      ThreadCommandExecutor.layer,
+      ThreadViewers.layer,
     ),
   ),
 );
@@ -249,12 +279,15 @@ const providerConversationReselectionProvided = ProviderConversationReselection.
 );
 
 const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
+  Layer.provide(layerStartAdmission),
+  Layer.provide(ProjectionStore.layer),
   Layer.provide(
     Layer.mergeAll(
       McpAppModelContext.layer,
       PreviewAgentActivity.layer,
       layerCheckpointServiceProvided,
       layerEventSink,
+      ThreadViewers.layer,
       IdAllocator.layer,
       layerProviderEventIngestorProvided,
       TurnItemPositionStore.layer,
@@ -314,8 +347,10 @@ const layerProviderTurnStartServiceProvided = layerCapturedProviderTurnStart.pip
   Layer.provide(layerRestartPreparationProvided),
   Layer.provide(layerPlannedUpdateContinuityProvided),
   Layer.provide(ServerEnvironment.layerIdentity),
+  Layer.provide(IngressProvenance.layer),
   Layer.provide(
     Layer.mergeAll(
+      BackgroundCompactionService.layer,
       layerContextHandoffServiceProvided,
       layerEventSink,
       IdAllocator.layer,
@@ -325,6 +360,7 @@ const layerProviderTurnStartServiceProvided = layerCapturedProviderTurnStart.pip
       layerRunExecutionServiceProvided,
       layerRuntimePolicyProvided,
       TurnItemPositionStore.layer,
+      layerThreadWorktreeRestore,
     ),
   ),
 );
@@ -342,8 +378,14 @@ const nativeCreationProviderExecutorProvided = NativeCreationProviderExecutor.la
 );
 
 const layerProviderTurnControlServiceProvided = ProviderTurnControlService.layer.pipe(
+  Layer.provide(IngressProvenance.layer),
   Layer.provide(
-    Layer.mergeAll(layerEventSink, ProjectionStore.layer, layerProviderSessionManagerProvided),
+    Layer.mergeAll(
+      layerEventSink,
+      McpAppModelContext.layer,
+      ProjectionStore.layer,
+      layerProviderSessionManagerProvided,
+    ),
   ),
 );
 const layerRuntimeRequestServiceProvided = RuntimeRequestService.layer.pipe(
@@ -370,6 +412,7 @@ const layerCheckpointCaptureServiceProvided = CheckpointCaptureService.layer.pip
       layerEventSink,
       IdAllocator.layer,
       ProjectionStore.layer,
+      ThreadCommandExecutor.layer,
     ),
   ),
 );
@@ -385,6 +428,7 @@ const layerOrchestratorProvided = Orchestrator.layer.pipe(
   Layer.provide(DependencyChanges.layer),
   Layer.provide(
     Layer.mergeAll(
+      BackgroundCompactionService.layer,
       layerCheckpointServiceProvided,
       CommandPolicy.layer,
       layerStores,
@@ -393,6 +437,7 @@ const layerOrchestratorProvided = Orchestrator.layer.pipe(
       layerContextHandoffServiceProvided,
       IdAllocator.layer,
       ProjectStore.layer,
+      TaskFolderStore.layer,
       ProviderAdapterRegistry.layerFromProviderInstanceRegistry,
       // Reuse the continuation worker's layer reference so memoization shares one request queue.
       ProviderContinuationRequests.layer,
@@ -422,6 +467,7 @@ const layerAgentSessionImporterProvided = AgentSessionImporter.layer.pipe(
       ProviderSessionRuntime.layer,
       ProviderAdapterRegistry.layerFromProviderInstanceRegistry,
       ThreadCommandExecutor.layer,
+      layerProjectionMaintenanceProvided,
     ),
   ),
 );
@@ -434,6 +480,8 @@ const layerThreadManagementProvided = ThreadManagementService.layerWithLegacyImp
       layerCommandReceiptStoreProvided,
       layerProviderSessionManagerProvided,
       layerThreadWorktreeRestore,
+      // Memoized: the same hub the session manager and the runtime export.
+      layerCommandOutputHubProvided,
     ),
   ),
 );
@@ -453,16 +501,37 @@ const layerThreadLaunchProvided = ThreadLaunchService.layerProduction.pipe(
       nativeCreationOwnersProvided,
       EffectOutbox.layer,
       layerEventStoreProvided,
-      layerProjectSetupScriptRunner,
       layerManagedProjectFoldersProvided,
       layerThreadManagementProvided,
       layerCommandReceiptStoreProvided,
       layerEventSink,
+      ProjectionStore.layer,
       IdAllocator.layer,
-    ).pipe(Layer.provideMerge(layerProjectService)),
+    ).pipe(
+      Layer.provideMerge(layerProjectSetupScriptRunner),
+      Layer.provideMerge(layerProjectService),
+    ),
   ),
 );
+const layerThreadImportProvided = ThreadImportService.layer.pipe(
+  Layer.provide(Layer.merge(layerEventSink, layerThreadManagementProvided)),
+);
+const layerWorkflowsProvided = WorkflowRuntime.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      layerThreadLaunchProvided,
+      layerThreadManagementProvided,
+      ThreadIssueService.layer.pipe(Layer.provide(layerOrchestratorProvided)),
+    ).pipe(Layer.provideMerge(layerProjectService)),
+  ),
+  // Layers memoize by reference, so these are the links Settings and agents use.
+  Layer.provide(PeerMcpClient.layer.pipe(Layer.provideMerge(PeerLinks.layer))),
+);
 const layerSecretRequestsProvided = SecretRequests.layer.pipe(
+  Layer.provide(layerThreadManagementProvided),
+);
+// Cards are shown from /mcp and answered over WebSocket; one instance serializes both.
+const layerFeedbackStoreProvided = FeedbackStore.layer.pipe(
   Layer.provide(layerThreadManagementProvided),
 );
 const layerScheduledTaskProvided = ScheduledTaskService.layer.pipe(
@@ -472,10 +541,11 @@ const layerScheduledTaskProvided = ScheduledTaskService.layer.pipe(
       layerThreadManagementProvided,
       layerManagedProjectFoldersProvided,
       layerSecretRequestsProvided,
+      ProcessRunner.layer,
     ),
   ),
 );
-const layerScratchThreadPromotionProvided = ScratchThreadPromotion.layer.pipe(
+const layerThreadWorkspaceServiceProvided = ThreadWorkspaceService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
       layerManagedProjectFoldersProvided,
@@ -520,10 +590,16 @@ const layerEffectExecutorProvided = CapturedRuntimeStop.layer.pipe(
       layerThreadManagementProvided,
       currentRuntimeStopProvided,
       ProjectionStore.layer,
+      layerProjectionMaintenanceProvided,
     ),
   ),
 );
 const layerEffectWorkerProvided = EffectWorker.layer.pipe(
+  Layer.provide(
+    RecoveryStartDenial.layer.pipe(
+      Layer.provide(Layer.mergeAll(layerStores, layerEventSink, IdAllocator.layer)),
+    ),
+  ),
   Layer.provide(
     Layer.mergeAll(
       layerStores,
@@ -534,11 +610,24 @@ const layerEffectWorkerProvided = EffectWorker.layer.pipe(
   ),
 );
 const layerProviderRuntimeRecoveryProvided = ProviderRuntimeRecoveryService.layer.pipe(
+  Layer.provide(layerPreparedStartCheckout),
   Layer.provide(
     Layer.mergeAll(
       layerEffectWorkerProvided,
+      layerOrchestratorProvided,
       layerStores,
       layerEventSink,
+      UnattendedStartAdmission.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            ControlAdmission.layer,
+            layerRestartPreparationProvided,
+            layerGoalContinuity,
+            ServerEnvironment.layerIdentity,
+            StartRefusal.layer,
+          ),
+        ),
+      ),
       IdAllocator.layer,
       ProjectionStore.layer,
       OrphanedRunRecords.layer.pipe(Layer.provide(Layer.merge(layerEventSink, IdAllocator.layer))),
@@ -557,7 +646,21 @@ const layerMcpAppRequestsProvided = McpAppRequests.layer.pipe(
   ),
 );
 
+const layerMcpSignInProvided = McpSignIn.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      layerThreadManagementProvided,
+      layerProviderSessionManagerProvided,
+      ProjectionStore.layer,
+      McpSignInNotices.layer.pipe(
+        Layer.provide(Layer.mergeAll(ProjectionStore.layer, layerEventSink, IdAllocator.layer)),
+      ),
+    ),
+  ),
+);
+
 export const layer = Layer.mergeAll(
+  BackgroundCompactionService.layer,
   layerGoalContinuity,
   layerStores,
   layerEventSink,
@@ -573,12 +676,14 @@ export const layer = Layer.mergeAll(
         layerProviderSessionManagerProvided,
         ThreadCommandExecutor.layer,
         layerProviderSwitchServiceProvided,
+        layerOrchestratorProvided,
       ),
     ),
   ),
   layerCommandOutputHubProvided,
   layerOrchestratorProvided,
   layerMcpAppRequestsProvided,
+  layerMcpSignInProvided,
   layerThreadManagementProvided,
   layerEffectWorkerProvided,
   layerProviderSessionManagerProvided,
@@ -588,6 +693,8 @@ export const layer = Layer.mergeAll(
   layerLegacyV1ThreadImporterProvided,
 );
 
+export const layerScheduledTask = layerScheduledTaskProvided;
+
 import * as LegacyCleanup from "../jones/legacyBootstrap/TerminalCleanupWorker.ts";
 
 export const layerProduction = Layer.mergeAll(
@@ -596,9 +703,12 @@ export const layerProduction = Layer.mergeAll(
   ),
   layerManagedProjectFoldersProvided,
   layerThreadLaunchProvided,
+  layerThreadImportProvided,
   layerScheduledTaskProvided,
-  layerScratchThreadPromotionProvided,
+  layerWorkflowsProvided,
+  layerThreadWorkspaceServiceProvided,
   layerSecretRequestsProvided,
+  layerFeedbackStoreProvided,
   GuestShareService.layer.pipe(
     Layer.provide(Layer.merge(layerOrchestratorProvided, layerCommandOutputHubProvided)),
   ),
@@ -614,6 +724,8 @@ export const layerProduction = Layer.mergeAll(
   layerProviderContinuationWorkerProvided,
   layerAgentSessionScannerProvided,
   layerAgentSessionImporterProvided,
+  // Terminal launch restores through it, so turn start still runs setup.
+  layerThreadWorktreeRestore,
   EffectOutbox.layerPruneWorker.pipe(Layer.provide(EffectOutbox.layer)),
 ).pipe(
   Layer.provideMerge(layer),

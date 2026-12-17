@@ -1,19 +1,30 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
   EnvironmentId,
   EventId,
+  MessageId,
   NodeId,
+  OrchestratorMcpTarget,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderThreadId,
+  ProviderTurnId,
+  RunAttemptId,
   RunId,
   ThreadId,
+  TurnItemId,
+  type ChatAttachment,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ServerCommand,
   type OrchestratorMcpDelegateTaskInput,
+  type ProviderOptionDescriptor,
   type RuntimeMode,
   type ServerProvider,
 } from "@t3tools/contracts";
@@ -22,6 +33,7 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 import { emptyProjection } from "../../../orchestration-v2/ProjectionStore.ts";
@@ -38,6 +50,12 @@ import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import type { McpInvocationScope } from "../../../mcp/McpInvocationContext.ts";
 import * as OrchestratorMcpService from "../../../mcp/OrchestratorMcpService.ts";
+import {
+  selectionWithBooleanOptionValues,
+  withBooleanOptionValues,
+} from "../../mcp/booleanOptionValues.ts";
+
+const decodeTarget = Schema.decodeEffect(OrchestratorMcpTarget);
 
 const layerOrchestratorService = OrchestratorMcpService.layer.pipe(
   Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
@@ -53,6 +71,9 @@ describe("Jones MCP provider compatibility", () => {
   const projectId = ProjectId.make("project:mcp-providers");
   const codexInstanceId = ProviderInstanceId.make("codex");
   const antigravityInstanceId = ProviderInstanceId.make("antigravity");
+  const layerProjectService = Layer.mock(ProjectService.ProjectService)({
+    getById: () => Effect.succeedNone,
+  });
 
   const scope: McpInvocationScope = {
     environmentId: EnvironmentId.make("environment:mcp-providers"),
@@ -184,7 +205,7 @@ describe("Jones MCP provider compatibility", () => {
           },
         ]),
         adapterRegistryLayer([codexInstanceId]),
-        Layer.mock(ProjectService.ProjectService)({}),
+        layerProjectService,
         Layer.mock(SecretRequests.SecretRequests)({}),
         Layer.mock(RemoteDelegation.RemoteDelegation)({}),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
@@ -273,7 +294,7 @@ describe("Jones MCP provider compatibility", () => {
             ]),
           }),
           adapterRegistryLayer([codexInstanceId, antigravityInstanceId]),
-          Layer.mock(ProjectService.ProjectService)({}),
+          layerProjectService,
           Layer.mock(SecretRequests.SecretRequests)({}),
           Layer.mock(RemoteDelegation.RemoteDelegation)({}),
           Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
@@ -301,6 +322,147 @@ describe("Jones MCP provider compatibility", () => {
         }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
       }),
   );
+
+  describe("boolean model options an agent's tool call sends as text", () => {
+    const claudeInstanceId = ProviderInstanceId.make("claudeAgent");
+    const claude: ServerProvider = {
+      ...providerSnapshot({
+        instanceId: claudeInstanceId,
+        driver: ProviderDriverKind.make("claudeAgent"),
+      }),
+      models: [
+        {
+          slug: "claude-opus-5-5",
+          name: "Claude Opus 5.5",
+          isCustom: false,
+          capabilities: {
+            optionDescriptors: [
+              { id: "fastMode", label: "Fast", type: "boolean" },
+              { id: "ultracode", label: "Ultracode", type: "boolean" },
+            ],
+          },
+        },
+      ],
+    };
+    const claudeTask = {
+      id: taskId,
+      threadId: parentThreadId,
+      runId: parentRunId,
+      parentNodeId,
+      origin: "app_owned",
+      createdBy: "agent",
+      driver: ProviderDriverKind.make("claudeAgent"),
+      providerInstanceId: claudeInstanceId,
+      providerThreadId: null,
+      childThreadId,
+      nativeTaskRef: null,
+      prompt: "Summarize the diff.",
+      title: null,
+      model: "claude-opus-5-5",
+      status: "running",
+      result: null,
+      startedAt: null,
+      completedAt: null,
+    };
+    /** delegate_task as the MCP tool decodes it, with `options` as the caller sent the map. */
+    const delegate = (options: Record<string, string | boolean>) =>
+      Effect.gen(function* () {
+        const dispatched = yield* Ref.make<ReadonlyArray<OrchestrationV2ServerCommand>>([]);
+        const dependencies = Layer.mergeAll(
+          Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getCommandReceipt: () => Effect.succeedNone,
+            assertProviderInstanceEnabled: () => Effect.void,
+            getThreadRecords: (threadId) =>
+              Ref.get(dispatched).pipe(
+                Effect.map((commands) =>
+                  threadId === parentThreadId
+                    ? parentProjection(commands.length > 0 ? [claudeTask] : [])
+                    : childProjection,
+                ),
+              ),
+            dispatch: (command) =>
+              Ref.update(dispatched, (commands) => [...commands, command]).pipe(
+                Effect.as({
+                  sequence: 1,
+                  storedEvents: [
+                    {
+                      sequence: 1,
+                      commandId: null,
+                      event: { type: "subagent.updated", payload: claudeTask },
+                    },
+                  ],
+                } as never),
+              ),
+          }),
+          ServerSettings.layerTest(),
+          providerRegistryLayer([
+            providerSnapshot({
+              instanceId: codexInstanceId,
+              driver: ProviderDriverKind.make("codex"),
+              model: "gpt-5.4",
+            }),
+            claude,
+          ]),
+          adapterRegistryLayer([codexInstanceId, claudeInstanceId]),
+          layerProjectService,
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+        );
+        return yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const target = yield* decodeTarget({
+            providerInstanceId: claudeInstanceId,
+            model: "claude-opus-5-5",
+            options,
+          });
+          const result = yield* service
+            .delegateTask(scope, {
+              task: "Summarize the diff.",
+              target,
+              mode: "async",
+              clientRequestId: "delegate-boolean-options",
+            })
+            .pipe(Effect.result);
+          return { result, commands: yield* Ref.get(dispatched) };
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+      });
+
+    it.effect.each([
+      { label: "JSON booleans", sent: { fastMode: false, ultracode: true } },
+      { label: "true and false text", sent: { fastMode: "false", ultracode: "true" } },
+    ])("delegates with real booleans for $label", ({ sent }) =>
+      Effect.gen(function* () {
+        const { result, commands } = yield* delegate(sent);
+        assert.equal(result._tag, "Success");
+        assert.equal(commands.length, 1);
+        const command = commands[0];
+        assert.equal(command?.type, "delegated_task.request");
+        if (command?.type === "delegated_task.request")
+          assert.deepEqual(command.modelSelection, {
+            instanceId: claudeInstanceId,
+            model: "claude-opus-5-5",
+            options: [
+              { id: "fastMode", value: false },
+              { id: "ultracode", value: true },
+            ],
+          });
+      }),
+    );
+
+    it.effect("refuses other text before dispatching a task", () =>
+      Effect.gen(function* () {
+        const { result, commands } = yield* delegate({ fastMode: "maybe" });
+        assert.equal(result._tag, "Failure");
+        if (result._tag === "Failure") {
+          assert.equal(result.failure.code, "invalid_request");
+          assert.include(result.failure.message, "Option fastMode expects a boolean value.");
+        }
+        assert.deepEqual(commands, []);
+      }),
+    );
+  });
 
   it.effect("resolves a driverKind target to a capable Antigravity instance", () =>
     Effect.gen(function* () {
@@ -373,7 +535,7 @@ describe("Jones MCP provider compatibility", () => {
           ]),
         }),
         adapterRegistryLayer([codexInstanceId, antigravityInstanceId]),
-        Layer.mock(ProjectService.ProjectService)({}),
+        layerProjectService,
         Layer.mock(SecretRequests.SecretRequests)({}),
         Layer.mock(RemoteDelegation.RemoteDelegation)({}),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
@@ -518,7 +680,7 @@ describe("Jones MCP provider compatibility", () => {
             }),
         }),
         adapterRegistryLayer([codexInstanceId]),
-        Layer.mock(ProjectService.ProjectService)({}),
+        layerProjectService,
         Layer.mock(SecretRequests.SecretRequests)({}),
         Layer.mock(RemoteDelegation.RemoteDelegation)({}),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
@@ -576,7 +738,7 @@ describe("Jones MCP provider compatibility", () => {
 });
 
 it.effect(
-  "serializes historical and blocked flags through actual MCP thread list and detail methods",
+  "serializes thread flags, requested and executed models, and attachments within the MCP timeline page budget",
   () =>
     Effect.gen(function* () {
       const providerInstanceId = ProviderInstanceId.make("codex");
@@ -610,20 +772,158 @@ it.effect(
           }),
           ...(blocked === undefined ? {} : { threadMessagesBlocked: blocked }),
         };
-        const projection = emptyProjection({
+        const empty = emptyProjection({
           type: "thread.created",
           id: EventId.make("fixture:mcp-block-serializer"),
           threadId,
           occurredAt: shell.createdAt,
           payload: { ...shell, lastVisitedAt: null },
         });
+        const sourceThreadId = ThreadId.make("thread:attachment-source");
+        const image = {
+          id: "image",
+          type: "image",
+          name: "snapshot.png",
+          mimeType: "image/png",
+          sizeBytes: 101,
+        } as const;
+        const file = {
+          id: "file",
+          type: "file",
+          name: "notes.txt",
+          mimeType: "text/plain",
+          sizeBytes: 202,
+        } as const;
+        const snapshot = {
+          ...image,
+          source: {
+            kind: "snap-shot",
+            capturedAt: "2026-10-04T00:00:00Z",
+            appName: "Test",
+            windowTitle: "Test",
+            accessibleText: "Private window contents",
+            appIconDataUrl: "data:image/png;base64,AA==",
+          },
+          dataUrl: "data:image/png;base64,AQ==",
+        } as const;
+        const enrichedFile = {
+          ...file,
+          name: "C:\\private\\notes.txt",
+          path: "/private/file",
+          url: "https://example.invalid/upload",
+          bytes: [0, 1],
+        };
+        const many = Array.from({ length: 100 }, (_, i) => ({
+          ...file,
+          id: `file-${i}`,
+          name: `${"界".repeat(240)}.txt`,
+        }));
+        const messageAttachments: ReadonlyArray<
+          readonly [ThreadId, ReadonlyArray<ChatAttachment>]
+        > = [
+          [sourceThreadId, [enrichedFile]],
+          [threadId, [snapshot]],
+          [threadId, []],
+          ...Array.from({ length: 5 }, () => [threadId, many] as const),
+        ];
+        const messages = messageAttachments.map(
+          ([owner, attachments], position): OrchestrationV2ConversationMessage => ({
+            id: MessageId.make(`message:attachment:${position}`),
+            threadId: owner,
+            runId: null,
+            nodeId: null,
+            role: "user",
+            createdBy: "user",
+            creationSource: "web",
+            attachments,
+            text: "message",
+            streaming: false,
+            createdAt: shell.createdAt,
+            updatedAt: shell.updatedAt,
+          }),
+        );
+        const timeline = messages.map((message, position): OrchestrationV2ProjectedTurnItem => {
+          const id = TurnItemId.make(`item:attachment:${position}`);
+          return {
+            position,
+            visibility: message.threadId === threadId ? "local" : "inherited",
+            sourceThreadId: message.threadId,
+            sourceItemId: id,
+            item: {
+              type: "user_message",
+              id,
+              messageId: message.id,
+              threadId: message.threadId,
+              runId: null,
+              nodeId: null,
+              status: "completed",
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              text: message.text,
+              inputIntent: "turn_start",
+              createdBy: "user",
+              creationSource: "web",
+              attachments: [],
+              ordinal: position,
+              title: null,
+              startedAt: null,
+              completedAt: null,
+              updatedAt: shell.updatedAt,
+            },
+          };
+        });
+        const timestamp = DateTime.makeUnsafe(shell.createdAt);
+        const providerThreadId = ProviderThreadId.make("provider-thread:mcp-model-evidence");
+        const runs: OrchestrationV2ThreadProjection["runs"] = [1, 2].map((ordinal) => ({
+          id: RunId.make(`run:mcp-model-evidence-${ordinal}`),
+          threadId,
+          ordinal,
+          providerInstanceId,
+          modelSelection: shell.modelSelection,
+          providerThreadId,
+          userMessageId: MessageId.make(`message:mcp-model-evidence-${ordinal}`),
+          rootNodeId: NodeId.make(`node:mcp-model-evidence-${ordinal}`),
+          activeAttemptId: RunAttemptId.make(`attempt:mcp-model-evidence-${ordinal}`),
+          status: "completed",
+          requestedAt: timestamp,
+          startedAt: timestamp,
+          completedAt: timestamp,
+          checkpointId: null,
+          contextHandoffId: null,
+        }));
+        const projection: OrchestrationV2ThreadProjection = {
+          ...empty,
+          runs,
+          providerTurns: runs.map((run) => ({
+            id: ProviderTurnId.make(`turn:mcp-model-evidence-${run.ordinal}`),
+            providerThreadId,
+            nodeId: run.rootNodeId!,
+            runAttemptId: run.activeAttemptId,
+            nativeTurnRef: null,
+            ordinal: run.ordinal,
+            status: "completed",
+            startedAt: timestamp,
+            completedAt: timestamp,
+            ...(run.ordinal === 1 ? { model: "native-model" } : {}),
+          })),
+        };
         const dependencies = Layer.mergeAll(
           Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
           ServerSettings.layerTest(),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
-            getThreadRecords: () => Effect.succeed(projection),
+            getThreadRecords: (source, _fields, filter) =>
+              Effect.succeed({
+                ...projection,
+                messages: messages.filter(
+                  (message) =>
+                    message.threadId === source && filter?.messageIds?.includes(message.id),
+                ),
+              }),
             getThreadShell: () => Effect.succeed(shell),
             getProjectThreadRecords: () => Effect.succeed(projection),
+            getRunCount: () => Effect.succeed(projection.runs.length),
             listProjectThreads: () => Effect.succeed([shell]),
             getShellSnapshot: (options) =>
               Effect.succeed({
@@ -642,8 +942,16 @@ it.effect(
                       backgroundStatus: "known" as const,
                     }),
                 }),
-            getTimelinePage: () =>
-              Effect.succeed({ items: [], totalItems: 0, hasMore: false, hasEarlier: false }),
+            getTimelinePage: (_id, options) =>
+              Effect.succeed({
+                items: timeline.filter(
+                  (row) =>
+                    options.beforePosition === undefined || row.position < options.beforePosition,
+                ),
+                totalItems: timeline.length,
+                hasMore: false,
+                hasEarlier: false,
+              }),
           }),
           Layer.mock(ProviderRegistry.ProviderRegistry)({}),
           Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
@@ -655,7 +963,12 @@ it.effect(
         yield* Effect.gen(function* () {
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
           const listed = yield* service.listThreads(scope, {});
-          const detail = yield* service.readThread(scope, { threadId });
+          // Upstream lists runs only on the first page by default; ask for them here.
+          const detail = yield* service.readThread(scope, {
+            threadId,
+            beforePosition: 3,
+            runLimit: 2,
+          });
           assert.equal(listed.threads[0]?.threadMessagesBlocked, blocked ?? false);
           assert.equal(listed.threads[0]?.status, shell.activityRunStatus ?? shell.status);
           assert.equal(
@@ -667,7 +980,187 @@ it.effect(
           assert.equal(detail.thread.threadId, threadId);
           assert.equal(listed.threads[0]?.title, "Serializer fixture");
           assert.equal(detail.thread.title, "Serializer fixture");
+          assert.deepEqual(
+            detail.recentRuns.map(({ model, executedModel }) => [model, executedModel]),
+            [
+              ["test-model", undefined],
+              ["test-model", "native-model"],
+            ],
+          );
+          // Upstream omits an unknown executed model from the wire shape.
+          assert.isFalse(Object.hasOwn(detail.recentRuns[0]!, "executedModel"));
+          assert.equal(detail.items[0]?.visibility, "inherited");
+          assert.deepEqual(detail.items[0]?.attachments, [file]);
+          assert.deepEqual(detail.items[1]?.attachments, [image]);
+          assert.isUndefined(detail.items[2]?.attachments);
+          const bounded = yield* service.readThread(scope, { threadId });
+          // The default first page lists only the newest run.
+          assert.deepEqual(bounded.recentRuns, detail.recentRuns.slice(0, 1));
+          assert.isNotNull(bounded.earlierPosition);
+          assert.isBelow(Buffer.byteLength(JSON.stringify(bounded), "utf8"), 30_000);
+          assert.isTrue(bounded.items.at(-1)?.attachmentsTruncated);
         }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
       }
     }),
 );
+
+describe("Jones boolean model option values", () => {
+  const descriptors: ReadonlyArray<ProviderOptionDescriptor> = [
+    { id: "fastMode", label: "Fast", type: "boolean" },
+    { id: "ultracode", label: "Ultracode", type: "boolean" },
+    {
+      id: "effort",
+      label: "Effort",
+      type: "select",
+      options: [
+        { id: "high", label: "High" },
+        { id: "xhigh", label: "Extra high" },
+      ],
+    },
+    // A select whose choices happen to read as booleans keeps its text.
+    {
+      id: "verbose",
+      label: "Verbose",
+      type: "select",
+      options: [
+        { id: "true", label: "On" },
+        { id: "false", label: "Off" },
+      ],
+    },
+  ];
+
+  const instanceId = ProviderInstanceId.make("claudeAgent");
+  const model = "claude-opus-5-5";
+  const provider: ServerProvider = {
+    instanceId,
+    driver: ProviderDriverKind.make("claudeAgent"),
+    enabled: true,
+    installed: true,
+    version: "test",
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-12-15T00:00:00.000Z",
+    models: [
+      {
+        slug: model,
+        name: "Claude Opus",
+        isCustom: false,
+        capabilities: { optionDescriptors: descriptors },
+      },
+    ],
+    slashCommands: [],
+    skills: [],
+  };
+
+  describe("withBooleanOptionValues", () => {
+    it("reads exactly true and false text as booleans for boolean options", () => {
+      assert.deepEqual(
+        withBooleanOptionValues(descriptors, [
+          { id: "fastMode", value: "false" },
+          { id: "ultracode", value: "true" },
+          { id: "effort", value: "high" },
+        ]),
+        [
+          { id: "fastMode", value: false },
+          { id: "ultracode", value: true },
+          { id: "effort", value: "high" },
+        ],
+      );
+    });
+
+    it("returns selections it has nothing to read as they came", () => {
+      const booleans = [
+        { id: "fastMode", value: true },
+        { id: "ultracode", value: false },
+      ];
+      assert.strictEqual(withBooleanOptionValues(descriptors, booleans), booleans);
+      for (const value of ["maybe", "yes", "1", "True", "FALSE"]) {
+        const selections = [{ id: "fastMode", value }];
+        assert.strictEqual(withBooleanOptionValues(descriptors, selections), selections, value);
+      }
+      const selectText = [{ id: "verbose", value: "true" }];
+      assert.strictEqual(withBooleanOptionValues(descriptors, selectText), selectText);
+      const undeclared = [{ id: "fastMode", value: "true" }];
+      assert.strictEqual(withBooleanOptionValues(undefined, undeclared), undeclared);
+      assert.strictEqual(withBooleanOptionValues([], undeclared), undeclared);
+      assert.strictEqual(withBooleanOptionValues(descriptors, undefined), undefined);
+      assert.strictEqual(withBooleanOptionValues(descriptors, null), null);
+    });
+
+    it("reads a whole selection by its provider's declared options", () => {
+      const selection = { instanceId, model, options: [{ id: "fastMode", value: "true" }] };
+      assert.deepEqual(selectionWithBooleanOptionValues(provider, selection), {
+        instanceId,
+        model,
+        options: [{ id: "fastMode", value: true }],
+      });
+      assert.strictEqual(selectionWithBooleanOptionValues(undefined, selection), selection);
+      const unchanged = { instanceId, model, options: [{ id: "fastMode", value: false }] };
+      assert.strictEqual(selectionWithBooleanOptionValues(provider, unchanged), unchanged);
+    });
+  });
+
+  describe("validateModelOptions with boolean options", () => {
+    const validate = (options: ReadonlyArray<{ id: string; value: string | boolean }>) =>
+      OrchestratorMcpService.validateModelOptions(provider, model, options);
+
+    it.effect("accepts JSON booleans as they came", () =>
+      Effect.gen(function* () {
+        for (const [fastMode, ultracode] of [
+          [true, false],
+          [false, true],
+        ] as const) {
+          assert.deepEqual(
+            yield* validate([
+              { id: "fastMode", value: fastMode },
+              { id: "ultracode", value: ultracode },
+            ]),
+            [
+              { id: "fastMode", value: fastMode },
+              { id: "ultracode", value: ultracode },
+            ],
+          );
+        }
+      }),
+    );
+
+    it.effect("normalizes true and false text to booleans instead of refusing it", () =>
+      Effect.gen(function* () {
+        assert.deepEqual(
+          yield* validate([
+            { id: "fastMode", value: "false" },
+            { id: "ultracode", value: "true" },
+          ]),
+          [
+            { id: "fastMode", value: false },
+            { id: "ultracode", value: true },
+          ],
+        );
+        // The legacy ultracode effort still maps when the toggle arrives as text.
+        assert.deepEqual(
+          yield* validate([
+            { id: "effort", value: "ultracode" },
+            { id: "ultracode", value: "false" },
+          ]),
+          [
+            { id: "effort", value: "xhigh" },
+            { id: "ultracode", value: false },
+          ],
+        );
+      }),
+    );
+
+    it.effect("still refuses any other text for a boolean option", () =>
+      Effect.gen(function* () {
+        for (const value of ["maybe", "yes", "1", "True"]) {
+          const error = yield* validate([{ id: "fastMode", value }]).pipe(Effect.flip);
+          assert.equal(error.code, "invalid_request", value);
+          assert.equal(
+            error.message,
+            `Model ${model} on provider ${instanceId} rejected options: Option fastMode expects a boolean value.`,
+          );
+        }
+      }),
+    );
+  });
+});

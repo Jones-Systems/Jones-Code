@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { expect, it, vi } from "vite-plus/test";
 
 // Supplementary import check only; emitted scan and runtime evidence remain separate.
@@ -13,7 +14,10 @@ vi.mock("@clerk/electron", () => {
 vi.mock("@clerk/electron/preload", () => {
   throw new Error("Forbidden core dependency: Clerk preload");
 });
-it("imports the core without Electron, updater, Clerk or application startup", async () => {
+vi.mock("@t3tools/client-runtime/jones/updates", () => {
+  throw new Error("Forbidden core dependency: live update client");
+});
+it("imports the core without Electron, updater, Clerk, the live update client or application startup", async () => {
   const core = await import("./pickerVerificationCore.ts");
   expect(typeof core.createPickerVerificationCore).toBe("function");
 });

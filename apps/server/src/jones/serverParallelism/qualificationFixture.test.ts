@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- One task-owned fixed native traversal fixture; no provider/live state.
+// oxlint-disable effecttsgo/node-builtin-import -- One task-owned fixed native traversal fixture; no provider/live state.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

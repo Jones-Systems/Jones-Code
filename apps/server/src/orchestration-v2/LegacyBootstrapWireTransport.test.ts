@@ -1,7 +1,10 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as PeerLinkRequests from "../peer/PeerLinkRequests.ts";
+import * as PeerThreadRelay from "../peer/PeerThreadRelay.ts";
+import * as ThreadHandoff from "../peer/handoff/ThreadHandoff.ts";
+import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as QueueCompatibility from "./QueueCompatibility.ts";
-import * as ScratchThreadPromotion from "../project/ScratchThreadPromotion.ts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as SourceControlSignIn from "../sourceControl/SourceControlSignIn.ts";
 import * as TriageService from "../triage/TriageService.ts";
@@ -16,11 +19,13 @@ import * as WsAgentSessionScanner from "../project/AgentSessionScanner.ts";
 import * as WsDirectEndpoints from "../environment/DirectEndpoints.ts";
 import * as WsPeerLinks from "../peer/PeerLinks.ts";
 import * as WsMcpAppRequests from "../mcpApps/McpAppRequests.ts";
+import * as McpSignIn from "../mcpApps/McpSignIn.ts";
 import * as WsSecretRequests from "../secrets/SecretRequests.ts";
 import * as WsServerBrowser from "../preview/ServerBrowser.ts";
 import * as OrchestrationHttpApi from "./http.ts";
 import * as EnvironmentAuth from "../auth/http.ts";
 import * as WebSocketRpc from "../ws.ts";
+import { WorkstreamFleetWorker } from "../jones/workstreams/personal/fleetWorker.ts";
 import * as WsGuestShareService from "../guest/GuestShareService.ts";
 import * as ShellMaterialization from "../jones/orchestration/shellMaterialization.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
@@ -93,12 +98,27 @@ import * as WsAntigravityInstallation from "../provider/AntigravityInstallation.
 import * as WsApplicationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as WsProjectService from "../project/ProjectService.ts";
 import * as WsManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import * as WsThreadWorkspaceService from "../project/ThreadWorkspaceService.ts";
+import * as WsBuiltInDrivers from "../sourceControl/builtInDrivers.ts";
+import * as WsAgentMcpServers from "../mcp/AgentMcpServers.ts";
+import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import * as WsThreadSearch from "../orchestration-v2/ThreadSearch.ts";
 import * as WsProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as WsAnalyticsService from "../telemetry/AnalyticsService.ts";
 import * as WsThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as WsScheduledTasks from "../scheduledTasks/ScheduledTaskService.ts";
 import * as WsPullRequestService from "../pullRequest/PullRequestService.ts";
+import * as IssueService from "../issue/IssueService.ts";
+import * as IssueTrackerConnections from "../issue/IssueTrackerConnections.ts";
+import * as ThreadIssueService from "./ThreadIssueService.ts";
+import * as PeerClientPairing from "../peer/PeerClientPairing.ts";
+import * as FeedbackStore from "../feedback/FeedbackStore.ts";
+import * as WorkflowRuntime from "../workflows/WorkflowRuntime.ts";
+import * as Workflows from "../workflows/Workflows.ts";
+import * as TaskFolders from "../workspace/TaskFolders.ts";
+import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
+// oxlint-disable-next-line t3code/no-layout-command-approval-writes -- The WebSocket harness supplies a fail-on-use mock for the client RPC writer.
+import * as LayoutCommandApprovalWrites from "../workspace/LayoutCommandApprovalWrites.ts";
 import * as WsPullRequestSyncReactor from "../orchestration-v2/PullRequestSyncReactor.ts";
 import * as WsDeviceService from "../device/DeviceService.ts";
 import * as WsOrchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -146,6 +166,7 @@ import * as WsServerRuntimeStartup from "../serverRuntimeStartup.ts";
 import * as WsWorkspaceEntries from "../workspace/WorkspaceEntries.ts";
 import * as WsWorkspaceFileSystem from "../workspace/WorkspaceFileSystem.ts";
 import * as WsServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as WorkspacePreviewRevisions from "../assets/WorkspacePreviewRevisions.ts";
 import * as PersonalWorkstreams from "../jones/workstreams/personal/service.ts";
 import * as WsBackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as WsEnvironmentAuth from "../auth/EnvironmentAuth.ts";
@@ -194,6 +215,7 @@ import * as EventStore from "./EventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as Threads from "./ThreadManagementService.ts";
+import * as ThreadViewers from "./ThreadViewers.ts";
 import { OrchestratorProjectionError, OrchestratorDispatchError } from "./Orchestrator.ts";
 import {
   LegacyReleaseDecision,
@@ -203,6 +225,7 @@ import {
   RecordedRunJson,
   RecordedThreadBoundedSnapshot,
 } from "./RecordedTypes.ts";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 
 // Building the GitHub source-control layer reads gh's Unix socket setting; none is configured here.
 // Any other VCS process from these transport scenarios is still a defect.
@@ -540,6 +563,8 @@ it("serves authenticated full, bounded and shell HTTP snapshots from recorded SQ
     Layer.provide(OrchestrationHttpApi.layer.pipe(Layer.provide(dependencies))),
     Layer.provide(auth),
     Layer.provide(HttpServer.layerServices),
+    // HTTP handlers hash response bodies for ETags.
+    Layer.provide(NodeCrypto.layerDigest),
   );
   const http = HttpRouter.toWebHandler(routes, { disableLogger: true });
   try {
@@ -604,6 +629,26 @@ it("serves authenticated full, bounded and shell HTTP snapshots from recorded SQ
   }
 });
 
+const unrelatedWsOwners = Layer.mergeAll(
+  WorkspacePreviewRevisions.layer,
+  Layer.mock(ThreadHandoff.ThreadHandoff)({}),
+  Layer.mock(WorkstreamFleetWorker)({}),
+  Layer.mock(IssueService.IssueService)({}),
+  Layer.mock(IssueTrackerConnections.IssueTrackerConnections)({}),
+  Layer.mock(ThreadIssueService.ThreadIssueService)({}),
+  Layer.mock(PeerClientPairing.PeerClientPairing)({}),
+  Layer.mock(PeerThreadRelay.PeerThreadRelay)({}),
+  Layer.mock(McpSignIn.McpSignIn)({}),
+  FeatureFlags.layerTest(),
+  ThreadViewers.layer,
+  Layer.mock(FeedbackStore.FeedbackStore)({}),
+  Layer.mock(WorkflowRuntime.WorkflowDefinitions)({}),
+  Workflows.layerDisabled,
+  Layer.mock(TaskFolders.TaskFolders)({}),
+  Layer.mock(WorkspaceFolders.WorkspaceFolders)({}),
+  Layer.mock(LayoutCommandApprovalWrites.LayoutCommandApprovalWrites)({}),
+);
+
 it("rejects unauthenticated and query-token WebSocket ingress at the actual production auth boundary with zero RPC work", async () => {
   let rpcWork = 0;
   const denyRpcWork = () =>
@@ -621,6 +666,7 @@ it("rejects unauthenticated and query-token WebSocket ingress at the actual prod
   );
   // Unrelated owners are deliberately unavailable; rejection must precede any RPC layer construction.
   const deniedRpcOwners = Layer.mergeAll(
+    unrelatedWsOwners,
     Layer.mock(DocumentText.DocumentText)({ ensure: denyRpcWork }),
     Layer.mock(ShellMaterialization.ShellMaterialization)({}),
     Layer.mock(WsGuestShareService.GuestShareService)({}),
@@ -639,6 +685,10 @@ it("rejects unauthenticated and query-token WebSocket ingress at the actual prod
     Layer.mock(WsManagedProjectFolders.ManagedProjectFolders)({
       namedProjectsRoot: "/synthetic-unused-projects",
     }),
+    Layer.mock(WsThreadWorkspaceService.ThreadWorkspaceService)({}),
+    Layer.mock(WsAgentMcpServers.AgentMcpServers)({}),
+    Layer.mock(ThreadWorktreeRestore)({}),
+    Layer.succeed(WsBuiltInDrivers.SourceControlDrivers, WsBuiltInDrivers.fromInstances([])),
     Layer.mock(WsProviderMaintenanceRunner.ProviderMaintenanceRunner)({}),
     Layer.mock(WsSourceControlDiscovery.SourceControlDiscovery)({}),
     Layer.mock(WsOtlpEndpointCheck.OtlpEndpointCheck)({}),
@@ -711,6 +761,7 @@ it("rejects unauthenticated and query-token WebSocket ingress at the actual prod
     Layer.mock(PersonalWorkstreams.PersonalWorkstreams)({}),
     Layer.mock(WsAntigravityInstallation.AntigravityInstallation)({
       managedDirectory: "/synthetic-unused-antigravity",
+      supported: true,
     }),
     Layer.mock(WsCodexInstallation.CodexInstallation)({
       managedDirectory: "/synthetic-unused-codex",
@@ -727,7 +778,6 @@ it("rejects unauthenticated and query-token WebSocket ingress at the actual prod
     Layer.mock(WsTraceDiagnostics.TraceDiagnostics)({}),
     Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
     Layer.mock(QueueCompatibility.QueueCompatibility)({}),
-    Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
     Layer.mock(SecretResolver.SecretResolver)({}),
     Layer.mock(SourceControlSignIn.SourceControlSignIn)({}),
     Layer.mock(TriageService.TriageService)({}),
@@ -741,6 +791,7 @@ it("rejects unauthenticated and query-token WebSocket ingress at the actual prod
     Layer.mock(ProjectEnrichment.ProjectEnrichmentService)({}),
     Layer.succeed(HostProcess.Environment, {}),
     Layer.succeed(HostProcess.Platform, "linux"),
+    Layer.mock(McpProviderSessions.McpProviderSessions)({}),
   );
   const dependencies = Layer.mergeAll(auth, deniedRpcOwners).pipe(
     Layer.provideMerge(config),
@@ -1060,7 +1111,8 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
         yield* Effect.addFinalizer(() => releaseWorktree);
 
         const receivingOwners = actualReceiving
-          ? yield* Effect.gen(function* () {
+          ? // oxlint-disable-next-line effecttsgo/nested-effect-gen-yield -- legacy Jones control flow keeps its nested generator
+            yield* Effect.gen(function* () {
               const manager = yield* WsTerminalManager.makeWithOptions({
                 logsDir: `${cwd}/terminal-logs`,
                 env: {},
@@ -1198,7 +1250,8 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
               const outbox = WsEffectOutbox.layer.pipe(Layer.provide(receivingDatabase));
               const store = EventStore.layer.pipe(Layer.provide(receivingDatabase));
               const successfulCheckout = successfulWorktree
-                ? yield* Effect.gen(function* () {
+                ? // oxlint-disable-next-line effecttsgo/nested-effect-gen-yield -- legacy Jones control flow keeps its nested generator
+                  yield* Effect.gen(function* () {
                     // Native terminal admission reads the actual filesystem/Git owner,
                     // independently of the synthetic VCS command transport below.
                     const nativeRunner = yield* ProcessRunner.ProcessRunner.pipe(
@@ -1292,6 +1345,12 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
                           exitCode: Effect.succeed(
                             ChildProcessSpawner.ExitCode(args.includes("--get-regexp") ? 1 : 0),
                           ),
+                          exitStatus: Effect.map(
+                            Effect.succeed(
+                              ChildProcessSpawner.ExitCode(args.includes("--get-regexp") ? 1 : 0),
+                            ),
+                            (code) => ({ _tag: "Exited" as const, code }),
+                          ),
                           isRunning: Effect.succeed(false),
                           kill: () => Effect.die("No process to kill in synthetic checkout"),
                           unref: Effect.succeed(Effect.void),
@@ -1315,6 +1374,10 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
                 projectOwner,
                 runner,
                 WsWorktreeSetupTracker.layer,
+                Layer.mock(TaskFolders.TaskFolders)({
+                  plan: () => Effect.succeed(null),
+                  find: () => Effect.succeed(null),
+                }),
                 Layer.mock(WsProjectCloneTracker.ProjectCloneTracker)({
                   get: () => Effect.succeed(null),
                 }),
@@ -1462,6 +1525,13 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
                   isScratchProject: () => Effect.succeed(false),
                   folderForThread: () => Effect.succeedNone,
                 }),
+                Layer.mock(WsThreadWorkspaceService.ThreadWorkspaceService)({}),
+                Layer.mock(WsAgentMcpServers.AgentMcpServers)({}),
+                Layer.mock(ThreadWorktreeRestore)({}),
+                Layer.succeed(
+                  WsBuiltInDrivers.SourceControlDrivers,
+                  WsBuiltInDrivers.fromInstances([]),
+                ),
               );
               const launchSink = Layer.effect(
                 EventSink.EventSinkV2,
@@ -1527,6 +1597,7 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
         >[0][] = [];
         const order: string[] = [];
         const rpcOwners = Layer.mergeAll(
+          unrelatedWsOwners,
           Layer.mock(DocumentText.DocumentText)({
             ensure: (path) => Effect.succeed(new Map<string, string>().get(path)),
           }),
@@ -1565,6 +1636,10 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
           Layer.mock(WsManagedProjectFolders.ManagedProjectFolders)({
             namedProjectsRoot: "/synthetic-unused-projects",
           }),
+          Layer.mock(WsThreadWorkspaceService.ThreadWorkspaceService)({}),
+          Layer.mock(WsAgentMcpServers.AgentMcpServers)({}),
+          Layer.mock(ThreadWorktreeRestore)({}),
+          Layer.succeed(WsBuiltInDrivers.SourceControlDrivers, WsBuiltInDrivers.fromInstances([])),
           Layer.mock(WsProviderMaintenanceRunner.ProviderMaintenanceRunner)({}),
           Layer.mock(WsSourceControlDiscovery.SourceControlDiscovery)({}),
           Layer.mock(WsOtlpEndpointCheck.OtlpEndpointCheck)({}),
@@ -1572,7 +1647,7 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
           Layer.mock(WsThreadSearch.ThreadSearch)({}),
           Layer.mock(WsProviderSessionManager.ProviderSessionManagerV2)({}),
           Layer.mock(WsAnalyticsService.AnalyticsService)({
-            record: () => Effect.void,
+            record: () => Effect.succeed(false),
             recordOwners: () => Effect.void,
           }),
           Layer.mock(WsThreadLaunchService.ThreadLaunchService)({
@@ -1695,6 +1770,7 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
           Layer.mock(PersonalWorkstreams.PersonalWorkstreams)({}),
           Layer.mock(WsAntigravityInstallation.AntigravityInstallation)({
             managedDirectory: "/synthetic-unused-antigravity",
+            supported: true,
           }),
           Layer.mock(WsCodexInstallation.CodexInstallation)({
             managedDirectory: "/synthetic-unused-codex",
@@ -1711,7 +1787,6 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
           Layer.mock(WsTraceDiagnostics.TraceDiagnostics)({}),
           Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
           Layer.mock(QueueCompatibility.QueueCompatibility)({}),
-          Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
           Layer.mock(SecretResolver.SecretResolver)({}),
           Layer.mock(SourceControlSignIn.SourceControlSignIn)({}),
           Layer.mock(TriageService.TriageService)({}),
@@ -1730,6 +1805,7 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
           Layer.mock(ProjectEnrichment.ProjectEnrichmentService)({}),
           Layer.succeed(HostProcess.Environment, {}),
           Layer.succeed(HostProcess.Platform, "linux"),
+          Layer.mock(McpProviderSessions.McpProviderSessions)({}),
         );
 
         const baseDependencies = Layer.mergeAll(auth, rpcOwners, receivingOwners).pipe(
@@ -2611,7 +2687,7 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
               }),
             );
             let cancelAccepted = false;
-            let cancelledWireCard: typeof WorktreeSetupStreamEvent.Type | undefined;
+            let cancelledWireCard: WorktreeSetupStreamEvent | undefined;
             for (
               let frameCount = 0;
               frameCount < 8 && (!cancelAccepted || cancelledWireCard === undefined);

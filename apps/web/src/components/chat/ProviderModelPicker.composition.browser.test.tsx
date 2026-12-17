@@ -4,7 +4,6 @@ import {
   ProviderInstanceId,
   type ResolvedKeybindingsConfig,
 } from "@t3tools/contracts";
-import { compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
 import { useState } from "react";
 import { expect, it } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -12,6 +11,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { act, render } from "../../../test/render";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { ProviderModelPicker } from "./ProviderModelPicker";
+import { compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
 
 const instanceId = ProviderInstanceId.make("codex");
 
@@ -95,7 +95,6 @@ it("keeps composition keys out of model selection and dismissal", async () => {
   await userEvent.keyboard("{Escape}");
   await expect.element(search).not.toBeInTheDocument();
 });
-
 it("keeps composing keys from triggering model jump shortcuts", async () => {
   const keybindings = compileResolvedKeybindingsConfig([
     { key: "enter", command: "modelPicker.jump.1", when: "modelPickerOpen" },

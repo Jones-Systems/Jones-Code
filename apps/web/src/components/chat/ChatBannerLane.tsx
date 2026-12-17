@@ -5,6 +5,7 @@ import type {
   ServerProvider,
   ThreadId,
 } from "@t3tools/contracts";
+import { DispatcherFailureRecoveryBanner } from "../../jones/dispatcher/DispatcherFailureRecoveryBanner";
 import type { Dispatch, SetStateAction } from "react";
 import {
   dismissProviderStatusBannerForSession,
@@ -43,6 +44,9 @@ export function ChatBannerLane(props: {
   } = props;
   return (
     <div className="chat-banner-lane pointer-events-none absolute top-0 z-30 flex flex-col">
+      <DispatcherFailureRecoveryBanner
+        threadRef={{ environmentId: props.environmentId, threadId }}
+      />
       <ProviderStatusBanner
         environmentId={props.environmentId}
         status={providerStatus}

@@ -1,3 +1,4 @@
+import type { LinkedDelegatedSendResult } from "./SendProof.ts";
 import {
   OrchestratorMcpFailure,
   type OrchestratorMcpThreadReadInput,
@@ -23,25 +24,53 @@ export const lastReply = Effect.fn("RemoteDelegation.lastReply")(function* (
   threadId: ThreadId,
   runId: RunId,
   failed = false,
+  probeSuccess = false,
+  acceptedSend?: LinkedDelegatedSendResult,
 ) {
   const incomplete = new OrchestratorMcpFailure({
     code: "orchestration_error",
     message:
       "The linked environment returned incomplete task text; reconciliation remains pending.",
   });
+  if (acceptedSend?.replyItemId === null) return undefined;
   let reply: OrchestratorMcpThreadTimelineItem | undefined;
   let error: OrchestratorMcpThreadTimelineItem | undefined;
-  let afterPosition: number | undefined;
+  // Position 0 contains the launch prompt; a cursorless linked read starts at the newest page.
+  let afterPosition = 0;
   let run: OrchestratorMcpThreadRun | undefined;
+  let remainingItems = 0;
+  let tailProbed = false;
   while (true) {
-    const read = yield* readThread({
-      threadId,
-      view: failed ? "activity" : "messages",
-      limit: 100,
-      runLimit: 50,
-      ...(afterPosition === undefined ? {} : { afterPosition }),
-    });
+    const read = yield* readThread(
+      acceptedSend === undefined
+        ? {
+            threadId,
+            view: failed ? "activity" : "messages",
+            limit: 100,
+            runLimit: 50,
+            maxCharsPerItem: failed && remainingItems > 100 ? 1 : 20_000,
+            afterPosition,
+          }
+        : {
+            threadId,
+            ...(acceptedSend.replyItemId === null ? {} : { itemId: acceptedSend.replyItemId }),
+            maxCharsPerItem: 20_000,
+          },
+    );
     if (read.thread.threadId !== threadId) return yield* incomplete;
+    if (acceptedSend !== undefined) {
+      const item = read.items[0];
+      if (
+        read.items.length !== 1 ||
+        item?.itemId !== acceptedSend.replyItemId ||
+        item.runId !== runId ||
+        item.sourceThreadId !== threadId ||
+        (item.type !== "assistant_message" && (!failed || item.type !== "error"))
+      )
+        return yield* incomplete;
+      reply = item;
+      break;
+    }
     run ??= read.recentRuns.find((candidate) => candidate.runId === runId);
     reply =
       read.items.findLast((item) => item.type === "assistant_message" && item.runId === runId) ??
@@ -50,9 +79,34 @@ export const lastReply = Effect.fn("RemoteDelegation.lastReply")(function* (
       error = read.items.findLast((item) => item.type === "error" && item.runId === runId) ?? error;
     }
     if (!read.hasMore) break;
-    if (read.nextPosition === null || read.nextPosition <= (afterPosition ?? -1))
-      return yield* incomplete;
+    if (read.nextPosition === null || read.nextPosition <= afterPosition) return yield* incomplete;
+    if (!failed && probeSuccess && !tailProbed) {
+      tailProbed = true;
+      const tailPosition = Math.floor((read.thread.itemCount - 1) / 100) * 100 - 1;
+      if (tailPosition > read.nextPosition) {
+        const tail = yield* readThread({
+          threadId,
+          view: "messages",
+          limit: 100,
+          maxCharsPerItem: 20_000,
+          afterPosition: tailPosition,
+        });
+        if (tail.thread.threadId !== threadId) return yield* incomplete;
+        run ??= tail.recentRuns.find((candidate) => candidate.runId === runId);
+        const tailReply = tail.items.findLast(
+          (item) =>
+            item.position > tailPosition &&
+            item.type === "assistant_message" &&
+            item.runId === runId,
+        );
+        if (!tail.hasMore && tailReply !== undefined) {
+          reply = tailReply;
+          break;
+        }
+      }
+    }
     afterPosition = read.nextPosition;
+    remainingItems = read.thread.itemCount - afterPosition - 1;
   }
   reply = error ?? reply;
   if (reply === undefined) return undefined;
@@ -73,7 +127,7 @@ export const lastReply = Effect.fn("RemoteDelegation.lastReply")(function* (
       threadId,
       itemId: reply.itemId,
       textOffset,
-      maxCharsPerItem: 50_000,
+      maxCharsPerItem: 20_000,
     });
     const next = rest.items[0];
     if (
@@ -92,5 +146,7 @@ export const lastReply = Effect.fn("RemoteDelegation.lastReply")(function* (
     previousOffset = textOffset;
     part = next;
   }
+  if (acceptedSend !== undefined)
+    return withExecutedModelNote(text, acceptedSend.model, acceptedSend.executedModel);
   return run === undefined ? text : withExecutedModelNote(text, run.model, run.executedModel);
 });

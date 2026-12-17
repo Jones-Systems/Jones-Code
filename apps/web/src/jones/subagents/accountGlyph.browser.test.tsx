@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { RegistryContext } from "@effect/atom-react";
 import {
   EnvironmentId,
@@ -92,6 +93,10 @@ it("renders the owning environment account and retains the fallback when a remot
       screen.container.querySelector('[data-case="local"] [data-provider-shortcut-label] defs')
         ?.textContent,
     ).toBe("CM");
+    const inlineLabel = screen.container.querySelector(
+      '[data-case="local"] [data-provider-shortcut-label]',
+    );
+    expect(inlineLabel && getComputedStyle(inlineLabel).fontSize).toBe("8px");
     expect(
       screen.container.querySelector('[data-case="remote"] [data-provider-shortcut-label] defs')
         ?.textContent,

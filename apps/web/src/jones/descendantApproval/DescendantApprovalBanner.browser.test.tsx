@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { ThreadNow } from "../../components/chat/ThreadNow";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
@@ -169,7 +170,7 @@ function ParentQuestion({ h }: { h: ReturnType<typeof fixture> }) {
       respondingRequestIds={[]}
       answers={answers}
       questionIndex={0}
-      onToggleOption={() => {}}
+      onToggleOption={() => false}
       onChangeCustomAnswer={(questionId, value) =>
         setAnswers((previous) => ({ ...previous, [questionId]: { customAnswer: value } }))
       }
@@ -198,9 +199,7 @@ function Harness({ h, coexist = false }: { h: ReturnType<typeof fixture>; coexis
     icon: null,
     title: "Other warning",
   };
-  const now = (
-    <ThreadNow attention={questionItem ?? null} work={null} syncPhase={null} goal={null} />
-  );
+  const now = <ThreadNow attention={questionItem ?? null} work={null} goal={null} />;
   return (
     <>
       {coexist ? now : null}

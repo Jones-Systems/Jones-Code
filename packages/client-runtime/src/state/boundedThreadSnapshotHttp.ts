@@ -7,6 +7,7 @@ import * as Option from "effect/Option";
 import { HttpClient } from "effect/http";
 
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
+import { THREAD_MOVE_EVENTS_CAPABILITY } from "../connection/compatibility.ts";
 import type { PreparedConnection } from "../connection/model.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
 import {
@@ -22,10 +23,12 @@ export const fetchEnvironmentBoundedThreadSnapshot = Effect.fn(
 )(function* (input: {
   readonly prepared: PreparedConnection;
   readonly threadId: ThreadId;
+  readonly threadMoveEvents?: boolean;
   readonly signer: Option.Option<ManagedRelay.ManagedRelayDpopSigner["Service"]>;
   readonly remoteAuthorization?: Option.Option<
     RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization["Service"]
   >;
+  readonly deferTurns?: boolean;
   readonly timeoutMs?: number;
 }) {
   const endpoint = {
@@ -34,13 +37,19 @@ export const fetchEnvironmentBoundedThreadSnapshot = Effect.fn(
       compactTurnItems: "1",
       dedupeBodies: "1",
       compactIds: "1",
+      compactItemBodies: "1",
+      pruneOffWindowMessages: "1",
       deferWork: "1",
+      ...(input.deferTurns === false ? {} : { deferTurns: "1" }),
     },
   };
   return yield* executeAuthenticatedEnvironmentHttpRequest({
     ...input,
     group: "orchestration",
     method: "GET",
+    ...(input.threadMoveEvents === true && {
+      extraQueryParameter: [THREAD_MOVE_EVENTS_CAPABILITY, "1"],
+    }),
     url: (urls) => urls.threadBoundedSnapshot(endpoint),
     timeoutMs: input.timeoutMs ?? DEFAULT_BOUNDED_THREAD_SNAPSHOT_TIMEOUT_MS,
     request: ({ client, headers }) =>
@@ -76,12 +85,15 @@ export const layer: Layer.Layer<
       load: Effect.fn("ThreadSnapshotLoader.load")(function (
         prepared: PreparedConnection,
         threadId: ThreadId,
+        options?: ThreadSnapshotLoader.ThreadSnapshotLoadOptions,
       ) {
         return fetchEnvironmentBoundedThreadSnapshot({
           prepared,
           threadId,
+          threadMoveEvents: true,
           signer,
           remoteAuthorization,
+          ...(options?.deferTurns === undefined ? {} : { deferTurns: options.deferTurns }),
         }).pipe(
           Effect.map((bounded): ThreadSnapshotLoader.ThreadSnapshotLoadResult => ({
             _tag: "present",

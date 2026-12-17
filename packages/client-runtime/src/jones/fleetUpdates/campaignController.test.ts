@@ -7,6 +7,7 @@ import type {
 } from "@t3tools/contracts/jones/fleet-updates";
 import {
   advanceFleetCampaigns,
+  refreshFleetFollowerReport,
   type FleetCampaignDriver,
   type FleetPublicationReport,
 } from "./campaignController.ts";
@@ -382,6 +383,66 @@ it("retires an occupied old stage before driving a newer campaign, including aft
   expect(f.operation()?.input.targetSource).toBe("c".repeat(40));
 });
 
+it("holds stage retirement even after the desktop enrollment is disabled", async () => {
+  const f = fixture();
+  const state = f.state();
+  const campaign = state.campaigns[0]!;
+  f.setState({
+    ...state,
+    enrollments: [{ ...enrollment, enabled: false }],
+    campaigns: [
+      {
+        ...campaign,
+        phase: "rolled-back",
+        members: [
+          { ...campaign.members[0]!, phase: "retiring", expectedInstalledSource: installed },
+        ],
+      },
+    ],
+  });
+  f.setOperation({
+    input: {
+      operationId,
+      enrollmentId: enrollment.enrollmentId,
+      environmentId,
+      expectedInstalledSource: installed,
+      targetSource: source,
+    },
+    phase: "staged",
+    currentVersion: "old",
+    stagedHandle: "old-stage",
+    continueRunningThreads: false,
+  });
+  const original = f.driver.host.getMockImplementation()!;
+  f.driver.host.mockImplementation(async (id, request) => {
+    if (request.action === "retire") f.setOperation({ ...f.operation()!, phase: "superseded" });
+    return original(id, request);
+  });
+  let held = true;
+  const driver: FleetCampaignDriver = {
+    ...f.driver,
+    publication: async () => ({
+      kind: "withheld",
+      code: "plan-managed",
+      message: "Install recovery is pending.",
+      heldEnvironments: held ? [environmentId] : [],
+    }),
+  };
+
+  await advanceFleetCampaigns(driver);
+  expect(f.driver.host.mock.calls.map(([, request]) => request.action)).toEqual(["status"]);
+  expect(f.state().campaigns[0]?.members[0]?.phase).toBe("retiring");
+
+  held = false;
+  f.driver.host.mockClear();
+  await advanceFleetCampaigns(driver);
+  expect(f.driver.host.mock.calls.map(([, request]) => request.action)).toEqual([
+    "status",
+    "retire",
+  ]);
+  expect(f.state().campaigns[0]?.members[0]?.phase).toBe("superseded");
+});
+
 it("keeps uncertain native acceptance occupying its host while observing it", async () => {
   const f = fixture(true);
   const old = f.state().campaigns[0]!;
@@ -465,6 +526,36 @@ describe("hosts that follow the laptop themselves", () => {
     expect(leaders).toEqual([laptopSource]);
   });
 
+  it("binds publication to the host report it read and upgrades an existing receipt", async () => {
+    const f = fixture(true);
+    const legacy = f.driver.host.getMockImplementation()!;
+    const revision = "1".repeat(64);
+    let ordered = false;
+    f.driver.host.mockImplementation(async (id, request) => {
+      if (request.action === "leader") {
+        expect(request.input.expectedLeaderRevision).toBe(revision);
+        ordered = true;
+      }
+      return {
+        ...(await legacy(id, request)),
+        follower: {
+          protocol: 1,
+          leaderSource: laptopSource,
+          leaderReport: { revision: ordered ? "2".repeat(64) : revision, ordered },
+          state: "preparing",
+        },
+      };
+    });
+    await advanceFleetCampaigns({ ...f.driver, committedSource: async () => laptop });
+    expect(
+      f.driver.host.mock.calls.filter(([, request]) => request.action === "leader"),
+    ).toHaveLength(1);
+    await advanceFleetCampaigns({ ...f.driver, committedSource: async () => laptop });
+    expect(
+      f.driver.host.mock.calls.filter(([, request]) => request.action === "leader"),
+    ).toHaveLength(1);
+  });
+
   it("keeps settling an activation the campaign already dispatched", async () => {
     const f = fixture(true);
     followerHost(f, laptopSource);
@@ -514,7 +605,7 @@ describe("hosts that follow the laptop themselves", () => {
 
 describe("publication acknowledgement boundaries", () => {
   const laptop = {
-    repository: "Jones-Systems/Jones-Code",
+    repository: "Jones-Systems/Jones-Code" as const,
     sha: "d".repeat(40),
     tree: "e".repeat(40),
   };
@@ -666,6 +757,122 @@ describe("publication acknowledgement boundaries", () => {
     expect(actions(f).every((action) => action === "status")).toBe(true);
   });
 
+  it("reports a later verified source through a retained directive without releasing the campaign hold", async () => {
+    const f = followingFixture();
+    f.setFollower({
+      protocol: 1,
+      leaderSource: installed,
+      leaderPublishedAt: "2026-11-11T11:00:00.000Z",
+      state: "waiting-for-leader",
+      planDirective: directive,
+    });
+    const report = vi.fn<(value: FleetPublicationReport) => void>();
+    const driver = {
+      ...f.driver,
+      publication: async () => ({ kind: "ordinary-verified", source: laptop }) as const,
+      onPublication: report,
+    };
+    await advanceFleetCampaigns(driver);
+    expect(actions(f).filter((action) => action !== "status")).toEqual(["leader"]);
+    expect(f.state().campaigns[0]!.members[0]!.phase).toBe("waiting");
+    expect(report.mock.calls[0]?.[0].hosts[0]).toMatchObject({
+      outcome: "directive-held",
+      publicationAcknowledged: true,
+      follower: { leaderSource: laptop.sha, planDirective: directive },
+    });
+    await advanceFleetCampaigns(driver);
+    expect(actions(f).filter((action) => action === "leader")).toHaveLength(1);
+  });
+
+  it.each(["selected", "unrelated", "selected-during-read"] as const)(
+    "honors host-only plan holds on publication and campaign dispatch (%s)",
+    async (scenario) => {
+      const f = followingFixture();
+      let reads = 0;
+      const report = vi.fn<(value: FleetPublicationReport) => void>();
+      await advanceFleetCampaigns({
+        ...f.driver,
+        publication: async () => {
+          reads += 1;
+          return {
+            kind: "ordinary-verified",
+            source: laptop,
+            heldEnvironments: [
+              scenario === "selected" || (scenario === "selected-during-read" && reads > 1)
+                ? environmentId
+                : EnvironmentId.make("another-host"),
+            ],
+          };
+        },
+        onPublication: report,
+      });
+      expect(actions(f).filter((action) => action !== "status")).toEqual(
+        scenario === "unrelated" ? ["leader"] : [],
+      );
+      expect(report.mock.calls[0]?.[0].hosts[0]?.outcome).toBe(
+        scenario === "unrelated" ? "following" : scenario === "selected" ? "plan-held" : "unknown",
+      );
+      expect(f.state().campaigns[0]!.members[0]!.phase).toBe(
+        scenario === "unrelated" ? "superseded" : "waiting",
+      );
+    },
+  );
+
+  it.each(["directive-target", "unproved"] as const)(
+    "holds ordinary publication for %s",
+    async (reason) => {
+      const f = followingFixture();
+      f.setFollower({
+        protocol: 1,
+        leaderSource: installed,
+        state: "waiting-for-leader",
+        planDirective:
+          reason === "directive-target" ? { ...directive, targetSource: laptop.sha } : directive,
+      });
+      const report = vi.fn<(value: FleetPublicationReport) => void>();
+      await advanceFleetCampaigns({
+        ...f.driver,
+        publication: async () =>
+          reason === "unproved"
+            ? { kind: "withheld", code: "unproved", message: "Native proof is missing." }
+            : { kind: "ordinary-verified", source: laptop },
+        onPublication: report,
+      });
+      expect(actions(f).every((action) => action === "status")).toBe(true);
+      expect(report.mock.calls[0]?.[0].hosts[0]).toMatchObject({
+        outcome: "directive-held",
+        follower: { leaderSource: installed },
+      });
+      expect(report.mock.calls[0]?.[0].hosts[0]?.publicationAcknowledged).toBeUndefined();
+    },
+  );
+
+  it("refreshes only the bound host report without advancing its campaign", async () => {
+    const f = followingFixture();
+    const other = { ...enrollment, environmentId: EnvironmentId.make("other-host") };
+    f.setState({ ...f.state(), enrollments: [enrollment, other] });
+    const report = vi.fn<(value: FleetPublicationReport) => void>();
+    const driver = { ...f.driver, committedSource: async () => laptop, onPublication: report };
+
+    await refreshFleetFollowerReport(driver, {
+      ...enrollment,
+      enrollmentId: directive.directiveId,
+    });
+    expect(actions(f)).toEqual([]);
+    expect(report).not.toHaveBeenCalled();
+
+    await refreshFleetFollowerReport(driver, enrollment);
+    expect(actions(f)).toEqual(["status", "leader"]);
+    expect(f.driver.host.mock.calls.map(([id]) => id)).toEqual([environmentId, environmentId]);
+    expect(f.state().campaigns[0]!.members[0]!.phase).toBe("waiting");
+    expect(report.mock.calls[0]?.[0].hosts[0]).toMatchObject({
+      enrollment,
+      outcome: "following",
+      publicationAcknowledged: true,
+      follower: { leaderSource: laptop.sha },
+    });
+  });
+
   it.each(["source-read", "status", "leader"] as const)(
     "rechecks cancellation after %s",
     async (at) => {
@@ -791,7 +998,7 @@ describe("publication acknowledgement boundaries", () => {
           outcome: "observed",
           follower: { leaderSource: installed, leaderPublishedAt: "2026-11-11T11:00:00.000Z" },
         },
-        { enrollment: offline, outcome: "unknown" },
+        { enrollment: offline, outcome: "unknown", failure: "unreachable" },
       ],
     });
   });

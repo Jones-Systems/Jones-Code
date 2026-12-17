@@ -3,8 +3,17 @@ import {
   GoalNotificationDeliveryUnknown,
   isGoalNotificationNotDelivered,
 } from "../jones/goals/GoalNotificationDelivery.ts";
-import { planQueuedSteerBatch } from "@t3tools/shared/jones/queuedSteerBatch";
+import {
+  planQueuedSteerBatch,
+  type QueuedSteerBatchMessage,
+} from "@t3tools/shared/jones/queuedSteerBatch";
+import { IngressProvenanceService } from "../jones/ingressProvenance/IngressProvenanceService.ts";
+import {
+  resolveMessageOriginNote,
+  withMessageOriginNote,
+} from "../jones/ingressProvenance/turnOriginNote.ts";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
+import { Quiescence } from "@t3tools/shared/Quiescence";
 import {
   MessageId,
   ModelSelection,
@@ -13,7 +22,9 @@ import {
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
+  type RunId,
   ThreadId,
+  withMessageSenderNote,
 } from "@t3tools/contracts";
 import type * as DateTime from "effect/DateTime";
 import * as Clock from "effect/Clock";
@@ -29,9 +40,11 @@ import { ProviderControlDeadline } from "@t3tools/provider-core/server/jones/pro
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import { capturedTurnEnded } from "../jones/remoteDelegation/StopScope.ts";
 import { awaitRestartTerminal } from "../jones/orchestration/RestartPreparation.ts";
 import { findSteerFailure } from "../jones/orchestration/LateSteer.ts";
 import { STOP_CHILD_BUDGET_MS, STOP_RECOVERY_BUDGET_MS } from "../jones/provider/stopBudgets.ts";
+import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 
 export class ProviderTurnControlError extends Schema.TaggedError<ProviderTurnControlError>()(
   "ProviderTurnControlError",
@@ -51,6 +64,13 @@ const isProviderTurnControlError = Schema.is(ProviderTurnControlError);
 
 export interface ProviderTurnControlServiceV2Shape {
   readonly interrupt: (input: {
+    /** The outbox verified the accepted Stop receipt for this exact effect. */
+    readonly committedStop?: true;
+    readonly owned?: {
+      readonly runId: RunId;
+      readonly attemptId: RunAttemptId;
+      readonly backgroundTaskId?: string;
+    };
     readonly subagent?: {
       readonly id: NodeId;
       readonly nativeTaskId: string;
@@ -72,7 +92,12 @@ export interface ProviderTurnControlServiceV2Shape {
     readonly messageId: MessageId;
     readonly modelSelection?: ModelSelection;
     readonly messageIds?: ReadonlyArray<MessageId>;
-  }) => Effect.Effect<void, ProviderTurnControlError>;
+    readonly onBatchDiscarded?: (nativeOfferId: string) => Effect.Effect<void>;
+    readonly onNativeSteerOutcome?: ProviderAdapter.ProviderAdapterV2SteerOutcomeCallback;
+  }) => Effect.Effect<
+    void | ProviderAdapter.ProviderAdapterV2SteerResult,
+    ProviderTurnControlError
+  >;
   /** Best effort: a turn that ended or moved sessions picks the selection up when it next starts. */
   readonly applyModelSelection: (input: {
     readonly threadId: ThreadId;
@@ -114,6 +139,7 @@ export const layer: Layer.Layer<
   ProviderTurnControlServiceV2,
   never,
   | EventSink.EventSinkV2
+  | McpAppModelContext.McpAppModelContext
   | ProjectionStore.ProjectionStoreV2
   | ProviderSessionManager.ProviderSessionManagerV2
 > = Layer.effect(
@@ -122,6 +148,8 @@ export const layer: Layer.Layer<
     const eventSink = yield* EventSink.EventSinkV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    const mcpAppModelContext = yield* McpAppModelContext.McpAppModelContext;
+    const ingressProvenance = yield* Effect.serviceOption(IngressProvenanceService);
 
     const load = Effect.fn("ProviderTurnControlService.load")(function* (input: {
       readonly threadId: ThreadId;
@@ -130,6 +158,7 @@ export const layer: Layer.Layer<
       readonly providerThreadId: ProviderThreadId;
       readonly providerTurnId: ProviderTurnId;
       readonly operation: "interrupt" | "restart" | "steer";
+      readonly attemptId?: RunAttemptId;
       readonly messageId?: MessageId;
     }) {
       const context = yield* projections.getProviderControlContext(input.threadId, input);
@@ -174,6 +203,7 @@ export const layer: Layer.Layer<
             providerTurnId: input.providerTurnId,
             turnCompleted:
               providerTurn.status === "completed" || context.message?.notification !== undefined,
+            ...(context.message?.delegatedCompletion === undefined ? {} : { steerDeclined: true }),
             cause: "The provider turn ended before the steering message was delivered.",
           });
         }
@@ -229,29 +259,36 @@ export const layer: Layer.Layer<
       };
     });
 
+    const quiescence = yield* Quiescence;
+
     const awaitSettled = Effect.fn("ProviderTurnControlService.awaitSettled")(function* (
       threadId: ThreadId,
       target: ProjectionStore.ProjectionProviderControlTarget,
+      requireCapturedRecords = false,
     ) {
       const isSettled = projections
         .getProviderControlContext(threadId, target)
         .pipe(
-          Effect.map(
-            ({ providerTurn, attempt }) =>
-              providerTurn?.status !== "running" && attempt?.status !== "running",
+          Effect.map(({ providerTurn, attempt }) =>
+            requireCapturedRecords
+              ? capturedTurnEnded(providerTurn, attempt)
+              : providerTurn?.status !== "running" && attempt?.status !== "running",
           ),
         );
       const afterSequence = yield* eventSink.latestSequence({ threadId });
-      if (yield* isSettled) return;
-      yield* eventSink.stream({ threadId, afterSequence }).pipe(
-        Stream.filter(
-          ({ event }) =>
-            event.type === "provider-turn.updated" || event.type === "run-attempt.updated",
+      if (yield* isSettled) return true;
+      const settled = yield* quiescence.waiting(
+        eventSink.stream({ threadId, afterSequence }).pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "provider-turn.updated" || event.type === "run-attempt.updated",
+          ),
+          Stream.mapEffect(() => isSettled),
+          Stream.filter((settled) => settled),
+          Stream.runHead,
         ),
-        Stream.mapEffect(() => isSettled),
-        Stream.takeUntil((settled) => settled),
-        Stream.runDrain,
       );
+      return Option.isSome(settled);
     });
 
     return ProviderTurnControlServiceV2.of({
@@ -291,11 +328,80 @@ export const layer: Layer.Layer<
         function* (input) {
           // One Stop budget covers the child fleet; adapters inherit it as their control deadline.
           const interruptDeadline = (yield* Clock.currentTimeMillis) + STOP_CHILD_BUDGET_MS;
-          const loaded = yield* load({ ...input, operation: "interrupt" });
+          const owned = input.owned;
+          const loaded = yield* load({
+            ...input,
+            operation: "interrupt",
+            ...(owned === undefined ? {} : { attemptId: owned.attemptId }),
+          });
+          if (owned !== undefined) {
+            const stale = () =>
+              new ProviderTurnControlError({
+                threadId: input.threadId,
+                operation: "interrupt",
+                providerTurnId: input.providerTurnId,
+                cause: "The task-owned provider execution is no longer current.",
+              });
+            if (
+              loaded.providerTurn.runAttemptId !== owned.attemptId ||
+              loaded.context.attempt?.runId !== owned.runId
+            )
+              return yield* stale();
+            const background = loaded.providerThread.pendingBackgroundTasks ?? [];
+            if (owned.backgroundTaskId === undefined) {
+              if (capturedTurnEnded(loaded.providerTurn, loaded.context.attempt)) return;
+              if (
+                loaded.providerTurn.status !== "pending" &&
+                loaded.providerTurn.status !== "running"
+              )
+                return yield* new ProviderTurnControlError({
+                  threadId: input.threadId,
+                  operation: "interrupt",
+                  providerTurnId: input.providerTurnId,
+                  cause: "The captured turn ended locally without exact provider evidence.",
+                });
+              const { runs } = yield* projections.getThreadRecords(input.threadId, ["runs"], {
+                runStatuses: ["preparing", "starting", "running", "waiting"],
+              });
+              // Cursor's exact interrupt cancels the captured run handle without retiring its agent.
+              if (
+                (loaded.providerThread.driver !== "cursor" &&
+                  background.some(
+                    (task) =>
+                      task.runId !== owned.runId ||
+                      (task.attemptId !== undefined && task.attemptId !== owned.attemptId),
+                  )) ||
+                runs.some(
+                  (run) =>
+                    run.providerThreadId === input.providerThreadId &&
+                    (run.id !== owned.runId || run.activeAttemptId !== owned.attemptId),
+                )
+              )
+                return yield* stale();
+            } else {
+              const matches = background.filter((task) => task.taskId === owned.backgroundTaskId);
+              if (
+                matches.length > 1 ||
+                (matches[0] !== undefined &&
+                  (matches[0].runId !== owned.runId ||
+                    (matches[0].attemptId !== undefined &&
+                      matches[0].attemptId !== owned.attemptId)))
+              )
+                return yield* stale();
+            }
+          }
           const session = Option.isSome(loaded.session)
             ? loaded.session
             : yield* sessions.get(input.providerSessionId);
           if (Option.isNone(session)) {
+            if (owned !== undefined) {
+              return yield* new ProviderTurnControlError({
+                threadId: input.threadId,
+                operation: "interrupt",
+                providerTurnId: input.providerTurnId,
+                cause: "No live provider session can confirm the task-owned Stop.",
+              });
+            }
             if (input.subagent !== undefined) {
               return yield* new ProviderTurnControlError({
                 threadId: input.threadId,
@@ -304,6 +410,43 @@ export const layer: Layer.Layer<
                 cause: "No live provider session can confirm this subagent's outcome.",
               });
             }
+            return;
+          }
+          if (owned?.backgroundTaskId !== undefined) {
+            const task = {
+              providerThread: loaded.providerThread,
+              runId: owned.runId,
+              attemptId: owned.attemptId,
+              taskId: owned.backgroundTaskId,
+            };
+            const remaining = Math.max(0, interruptDeadline - (yield* Clock.currentTimeMillis));
+            if (session.value.stopTaskAndConfirm === undefined) {
+              if (
+                loaded.providerThread.pendingBackgroundTasks?.some(
+                  ({ taskId }) => taskId === task.taskId,
+                )
+              )
+                yield* (session.value.stopTask?.(task) ?? Effect.void).pipe(
+                  Effect.timeoutOption(remaining),
+                );
+              return yield* new ProviderTurnControlError({
+                threadId: input.threadId,
+                operation: "interrupt",
+                providerTurnId: input.providerTurnId,
+                cause: "The provider cannot confirm this background task's individual Stop.",
+              });
+            }
+            const confirmed = yield* session.value
+              .stopTaskAndConfirm(task)
+              .pipe(Effect.timeoutOption(remaining));
+            if (Option.isNone(confirmed))
+              return yield* new ProviderTurnControlError({
+                threadId: input.threadId,
+                operation: "interrupt",
+                providerTurnId: input.providerTurnId,
+                unresponsive: true,
+                cause: "The provider did not confirm that the captured background task ended.",
+              });
             return;
           }
           if (input.subagent !== undefined) {
@@ -323,12 +466,20 @@ export const layer: Layer.Layer<
                 : { requestedAt: input.subagent.requestedAt }),
             });
           }
+          const { runAttemptId } = loaded.providerTurn;
           // Settled turns still reach adapters, which alone know whether background work remains.
           yield* session.value
             .interruptTurn({
               providerThread: loaded.providerThread,
               providerTurnId: loaded.providerTurn.id,
-              requestRuntimeRestart: true,
+              ...(owned === undefined
+                ? { requestRuntimeRestart: true }
+                : { requireExactActiveTurn: true, retainStopAfterCallerTimeout: true }),
+              ...(input.committedStop === true &&
+              loaded.providerTurn.status === "running" &&
+              runAttemptId !== null
+                ? { committedQueuedStopAttemptId: runAttemptId }
+                : {}),
             })
             .pipe(
               Effect.provideService(ProviderControlDeadline, interruptDeadline),
@@ -345,16 +496,29 @@ export const layer: Layer.Layer<
                   ),
               }),
             );
-          if (loaded.providerTurn.status === "running") {
-            // Let native terminal ingestion finalize the attempt before the Stop follow-up repairs it.
-            // The wait spends only what remains of the Stop budget, at most two seconds.
+          if (loaded.providerTurn.status === "running" || owned !== undefined) {
+            // Scoped Stop requires terminal evidence for the captured turn.
+            // Public Stop leaves at most two seconds for native terminal ingestion.
             const remaining = Math.max(0, interruptDeadline - (yield* Clock.currentTimeMillis));
-            const { runAttemptId } = loaded.providerTurn;
-            yield* awaitSettled(input.threadId, {
-              providerThreadId: input.providerThreadId,
-              providerTurnId: input.providerTurnId,
-              ...(runAttemptId === null ? {} : { attemptId: runAttemptId }),
-            }).pipe(Effect.timeoutOption(Math.min(remaining, 2_000)));
+            const terminal = yield* awaitSettled(
+              input.threadId,
+              {
+                providerThreadId: input.providerThreadId,
+                providerTurnId: input.providerTurnId,
+                ...(runAttemptId === null ? {} : { attemptId: runAttemptId }),
+              },
+              owned !== undefined,
+            ).pipe(
+              Effect.timeoutOption(owned === undefined ? Math.min(remaining, 2_000) : remaining),
+            );
+            if (owned !== undefined && !Option.getOrElse(terminal, () => false))
+              return yield* new ProviderTurnControlError({
+                threadId: input.threadId,
+                operation: "interrupt",
+                providerTurnId: input.providerTurnId,
+                unresponsive: true,
+                cause: "The provider did not confirm that the captured turn ended.",
+              });
           }
         },
         (effect, input) =>
@@ -450,7 +614,7 @@ export const layer: Layer.Layer<
               cohort.delivery.generation !== ownership.generation ||
               cohort.delivery.taskIds.length === 0
             )
-              return;
+              return "obsolete" as const;
           }
           const loaded = yield* load({ ...input, operation: "steer" });
           if (Option.isNone(loaded.session)) return;
@@ -487,18 +651,21 @@ export const layer: Layer.Layer<
                 providerTurnId: input.providerTurnId,
                 cause: "The persisted batch membership changed.",
               });
-            const plan = planQueuedSteerBatch(
-              messages.map((row) => ({
-                message: {
-                  ...row!,
-                  text: projectComposerContextForProvider({
-                    text: row!.text,
-                    records: row!.context?.records ?? [],
-                  }),
-                },
+            const batchCandidates: Array<{
+              readonly message: QueuedSteerBatchMessage;
+              readonly eligible: boolean;
+            }> = [];
+            for (const row of messages) {
+              const originNote = yield* resolveMessageOriginNote({
+                message: row!,
+                ingressProvenance: Option.getOrUndefined(ingressProvenance),
+              });
+              batchCandidates.push({
+                message: originNote === undefined ? row! : { ...row!, originNote },
                 eligible: true,
-              })),
-            );
+              });
+            }
+            const plan = planQueuedSteerBatch(batchCandidates);
             if (plan.count !== messages.length)
               return yield* new ProviderTurnControlError({
                 threadId: input.threadId,
@@ -509,6 +676,10 @@ export const layer: Layer.Layer<
             batchPayload = plan;
             capturedMessages = messages.map((row) => row!);
           }
+          const appContext = yield* McpAppModelContext.forProvider(
+            mcpAppModelContext,
+            input.threadId,
+          );
           const fresh = yield* projections.getProviderControlContext(input.threadId, input);
           const live = yield* sessions.get(input.providerSessionId, { touchActivity: false });
           const stopped =
@@ -560,7 +731,28 @@ export const layer: Layer.Layer<
                   ? "The captured steering target or persisted batch changed before dispatch."
                   : new GoalNotificationNotDelivered(),
             });
-          yield* loaded.session.value
+          if (yield* eventSink.hasAttributedRuntimeStop(input.threadId, run.id)) {
+            return yield* new ProviderTurnControlError({
+              threadId: input.threadId,
+              operation: "steer",
+              providerTurnId: input.providerTurnId,
+              cause: "Captured runtime Stop reached this turn before native steer dispatch.",
+            });
+          }
+          const steerText =
+            batchPayload?.text ??
+            (yield* withMessageOriginNote({
+              message,
+              text: withMessageSenderNote(
+                message,
+                projectComposerContextForProvider({
+                  text: message.text,
+                  records: message.context?.records ?? [],
+                }),
+              ),
+              ingressProvenance: Option.getOrUndefined(ingressProvenance),
+            }));
+          return yield* loaded.session.value
             .steerTurn({
               threadId: input.threadId,
               runId: run.id,
@@ -569,14 +761,16 @@ export const layer: Layer.Layer<
               ...(input.modelSelection === undefined
                 ? {}
                 : { modelSelection: input.modelSelection }),
+              ...(appContext.length === 0 ? {} : { appContext }),
+              ...(batchPayload === undefined || input.onBatchDiscarded === undefined
+                ? {}
+                : { onBatchDiscarded: input.onBatchDiscarded }),
+              ...(ownership !== undefined && input.onNativeSteerOutcome !== undefined
+                ? { onNativeSteerOutcome: input.onNativeSteerOutcome }
+                : {}),
               message: {
                 messageId: message.id,
-                text:
-                  batchPayload?.text ??
-                  projectComposerContextForProvider({
-                    text: message.text,
-                    records: message.context?.records ?? [],
-                  }),
+                text: steerText,
                 attachments: batchPayload?.attachments ?? message.attachments,
                 createdBy: message.createdBy,
                 creationSource: message.creationSource,
@@ -604,19 +798,19 @@ export const layer: Layer.Layer<
               Effect.catch((cause) =>
                 Effect.gen(function* () {
                   if (isProviderTurnControlError(cause)) return yield* cause;
-                  const current = yield* projections.getProviderControlContext(
-                    input.threadId,
-                    input,
-                  );
-                  // A plain rejection from a turn the projection shows completed took nothing in.
-                  // Typed steer outcomes stay unknown, as does any other notification failure;
-                  // only the provider's explicit not-delivered result proves no delivery.
+                  const explicitlyNotDelivered = isGoalNotificationNotDelivered(cause);
+                  // A diagnostic read must not replace a typed outcome that prevents replay.
                   const rejectedByCompletedTurn =
+                    ownership === undefined &&
+                    !explicitlyNotDelivered &&
                     findSteerFailure(cause) === undefined &&
-                    current.providerTurn?.status === "completed";
+                    (yield* projections.getProviderControlContext(input.threadId, input).pipe(
+                      Effect.map(({ providerTurn }) => providerTurn?.status === "completed"),
+                      Effect.orElseSucceed(() => false),
+                    ));
                   if (
                     message.notification !== undefined &&
-                    !isGoalNotificationNotDelivered(cause) &&
+                    !explicitlyNotDelivered &&
                     !rejectedByCompletedTurn
                   ) {
                     return yield* new ProviderTurnControlError({
@@ -630,7 +824,7 @@ export const layer: Layer.Layer<
                     threadId: input.threadId,
                     operation: "steer",
                     providerTurnId: input.providerTurnId,
-                    turnCompleted: isGoalNotificationNotDelivered(cause) || rejectedByCompletedTurn,
+                    turnCompleted: explicitlyNotDelivered || rejectedByCompletedTurn,
                     cause,
                   });
                 }),

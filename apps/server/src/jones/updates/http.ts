@@ -6,13 +6,16 @@ import {
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpEffect from "effect/http/HttpEffect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import { requireEnvironmentScope } from "../../auth/http.ts";
+import { failEnvironmentInternal, requireEnvironmentScope } from "../../auth/http.ts";
+import { InstallDiagnostics } from "./diagnostics.ts";
 import { JonesUpdates } from "./service.ts";
 import * as SourceRelation from "./sourceRelation.ts";
 import { stampProgressReportedAt } from "./progress.ts";
+import { JONES_OPERATION_RECEIPTS_HEADER } from "./serverCapability.ts";
 
 const noStore = HttpEffect.appendPreResponseHandler((_request, response) =>
   Effect.succeed(HttpServerResponse.setHeader(response, "cache-control", "no-store")),
@@ -25,12 +28,37 @@ export const jonesUpdatesHttpApiLayer = HttpApiBuilder.group(
     Effect.gen(function* () {
       const updates = yield* JonesUpdates;
       const sourceRelation = yield* SourceRelation.JonesSourceRelation;
+      const diagnostics = yield* Effect.serviceOption(InstallDiagnostics);
       return handlers
+        .handle("diagnostics", ({ query: { includePlan, ...query } }) =>
+          Effect.gen(function* () {
+            yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+            yield* noStore;
+            if (Option.isNone(diagnostics)) return yield* failEnvironmentInternal("internal_error");
+            return yield* diagnostics.value.read(
+              {
+                ...query,
+                ...(includePlan === undefined ? {} : { includePlan: includePlan === "true" }),
+              },
+              {
+                fenced: false,
+                limits: { runtimeMode: "approval-required", interactionMode: "default" },
+              },
+            );
+          }),
+        )
         .handle("operationStart", ({ payload }) =>
           Effect.gen(function* () {
             yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
             yield* noStore;
             return yield* updates.operationStart(payload);
+          }),
+        )
+        .handle("operationStartBound", ({ payload }) =>
+          Effect.gen(function* () {
+            yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+            yield* noStore;
+            return yield* updates.operationStartBound(payload);
           }),
         )
         .handle("operationStop", ({ payload }) =>
@@ -47,12 +75,28 @@ export const jonesUpdatesHttpApiLayer = HttpApiBuilder.group(
             return yield* updates.operationFence(payload);
           }),
         )
+        .handle("operationFenceBound", ({ payload }) =>
+          Effect.gen(function* () {
+            yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+            yield* noStore;
+            return yield* updates.operationFenceBound(payload);
+          }),
+        )
         .handle("operationRead", ({ payload }) =>
           Effect.gen(function* () {
             yield* requireEnvironmentScope(AuthOrchestrationReadScope);
             yield* noStore;
             if (payload.inspectCleanup !== undefined || payload.refreshInstallOutcome !== undefined)
               yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+            yield* HttpEffect.appendPreResponseHandler((_request, response) =>
+              Effect.succeed(
+                HttpServerResponse.setHeader(
+                  response,
+                  JONES_OPERATION_RECEIPTS_HEADER,
+                  updates.operationReceiptReadsSupported ? "supported" : "unsupported",
+                ),
+              ),
+            );
             return yield* updates.operationRead(payload);
           }),
         )

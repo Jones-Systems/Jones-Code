@@ -3,6 +3,11 @@ import {
   jonesTargetStatus,
 } from "@t3tools/client-runtime/jones/updates/target-status";
 import {
+  isProvisionalUnsupportedReceipt,
+  isSettledOperationReceipt,
+  validateReceipt,
+} from "@t3tools/client-runtime/jones/install-plan";
+import {
   prepareReviewedInstall,
   resolveDownloadAction,
   type JonesDownloadResolution,
@@ -15,8 +20,10 @@ import {
 import {
   executeWebJonesAction,
   unresolvedJonesExecution,
+  pendingJonesOperationIds,
   reconcileJonesExecution,
   stopWebJonesDownload,
+  unconfirmedJonesStopMessage,
 } from "../installStatus/execution";
 import { useJonesExecutionJournal } from "../installStatus/executionJournal";
 import { useWebReviewAuthority } from "../installStatus/webReviewAuthority";
@@ -26,12 +33,15 @@ import {
   jonesUpdateActionError,
   jonesInstallRefusal,
   compareJonesSource,
+  isJonesOperationNotSentError,
 } from "@t3tools/client-runtime/jones/updates";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
   AuthOrchestrationOperateScope,
   sessionGrantsScope,
   type EnvironmentId,
 } from "@t3tools/contracts";
+import { VERIFIED_LAPTOP_MAX_AGE_MS } from "@t3tools/contracts/jones/installPlan";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
 import { layerRemoteHttpClient } from "@t3tools/client-runtime/rpc";
@@ -53,38 +63,11 @@ import {
 import type { JonesSourceComparison } from "../fleetUpdates/sourceCurrency";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { isElectron } from "../../env";
-import { readPrimaryEnvironmentTarget } from "../../environments/primary/target";
-import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
+import { useNowAfter } from "../../hooks/useDeadline";
+import { installStatusStore } from "../installStatus/panelUi";
+import { runningLaptop, useInstallPlan } from "../installStatus/useInstallPlan";
 import { environmentSession } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
-
-const noLaptopSourceAtom = Atom.make(() => undefined);
-
-/** This laptop's installed source and the verified local connection that reported it. */
-const laptopInstalledSourceAtom = Atom.make((get) => {
-  if (!isElectron) return undefined;
-  const environmentId = get(primaryEnvironmentIdAtom);
-  if (environmentId === null) return undefined;
-  try {
-    const localTarget = readPrimaryEnvironmentTarget();
-    if (localTarget?.source !== "desktop-managed") return undefined;
-    const prepared = get(environmentSession.preparedConnectionValueAtom(environmentId));
-    if (prepared._tag === "None" || prepared.value.target._tag !== "PrimaryConnectionTarget")
-      return undefined;
-    const target = prepared.value.target;
-    if (
-      new URL(target.httpBaseUrl).toString() !==
-        new URL(localTarget.target.httpBaseUrl).toString() ||
-      new URL(target.wsBaseUrl).toString() !== new URL(localTarget.target.wsBaseUrl).toString()
-    )
-      return undefined;
-  } catch {
-    return undefined;
-  }
-  const observation = get(jonesUpdates.observation(environmentId));
-  const source = observation.freshness === "fresh" ? observation.state?.installedSource : undefined;
-  return source === undefined ? undefined : { environmentId, source };
-});
 
 type AncestryAtom = Atom.Atom<AsyncResult.AsyncResult<JonesSourceComparison | undefined, unknown>>;
 
@@ -102,7 +85,7 @@ const installedSourceAncestryAtom = Atom.family((key: string): AncestryAtom => {
     .atom((get) => {
       const prepared = get(environmentSession.preparedConnectionValueAtom(environmentId));
       return prepared._tag === "None" || prepared.value.environmentId !== environmentId
-        ? Effect.sync(() => undefined)
+        ? Effect.undefined
         : readInstalledSourceAncestry(prepared.value, pair).pipe(
             Effect.provide(layerRemoteHttpClient(globalThis.fetch)),
           );
@@ -129,6 +112,7 @@ export function JonesUpdateControls({
 }) {
   const observed = useAtomValue(jonesUpdates.observation(environmentId));
   const journal = useJonesExecutionJournal();
+  const pendingOperationIds = pendingJonesOperationIds(environmentId, journal);
   const stopDuty = journal.duties.find(
     (d) => d.environmentId === environmentId && d.kind === "stop",
   );
@@ -145,23 +129,44 @@ export function JonesUpdateControls({
     stopDuty?.receipt ??
     journal.duties.find((d) => d.environmentId === environmentId)?.receipt ??
     settled?.receipt;
+  const liveReceipt = observed.freshness === "fresh" ? observed.state?.operation : undefined;
+  const freshSettlement =
+    liveReceipt !== undefined &&
+    retained !== undefined &&
+    isSettledOperationReceipt(liveReceipt) &&
+    validateReceipt(retained, liveReceipt);
   const observation =
-    observed.state === null || retained === undefined
+    observed.state === null || retained === undefined || freshSettlement
       ? observed
       : {
           ...observed,
           state: { ...observed.state, operation: retained },
         };
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Exact fresh receipts reconcile persisted duties; rendering never clears an unknown request.
+  const awaitingLedgerRead =
+    retained !== undefined &&
+    liveReceipt?.operationId === retained.operationId &&
+    isProvisionalUnsupportedReceipt(retained);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reconcile exact fresh receipts after any provisional refusal has been verified.
   useEffect(() => {
-    if (observed.freshness === "fresh" && observed.state?.operation !== undefined)
-      void reconcileJonesExecution(environmentId, observed.state.operation).catch(() => undefined);
-  }, [observed, environmentId]);
-  const laptop = useAtomValue(compareWithLaptop ? laptopInstalledSourceAtom : noLaptopSourceAtom);
+    if (liveReceipt !== undefined && !awaitingLedgerRead)
+      void reconcileJonesExecution(environmentId, liveReceipt).catch(() => undefined);
+  }, [liveReceipt, environmentId, awaitingLedgerRead]);
+  const installStatus = useInstallPlan();
+  const observedAt = Date.parse(installStatus.native?.laptop.observedAt ?? "");
+  const laptopNow = useNowAfter(
+    compareWithLaptop && Number.isFinite(observedAt)
+      ? observedAt + VERIFIED_LAPTOP_MAX_AGE_MS
+      : null,
+  );
+  const laptop = compareWithLaptop ? runningLaptop(installStatus, laptopNow) : undefined;
+  const laptopSource =
+    laptop === undefined
+      ? undefined
+      : { repository: laptop.target.repository, sha: laptop.target.sourceSha };
   const hostInstalledSource =
     observation.freshness === "fresh" ? observation.state?.installedSource : undefined;
   const pair = compareWithLaptop
-    ? installedSourcePair(hostInstalledSource, laptop?.source)
+    ? installedSourcePair(hostInstalledSource, laptopSource)
     : undefined;
   const ancestryAtom: AncestryAtom =
     pair === undefined || laptop === undefined
@@ -181,6 +186,7 @@ export function JonesUpdateControls({
   const session = useAtomValue(environmentSession.sessionStateAtom(environmentId));
   const allowed =
     session._tag === "Success" &&
+    !session.waiting &&
     session.value.authenticated &&
     sessionGrantsScope(session.value, AuthOrchestrationOperateScope);
   const authority = useWebReviewAuthority(environmentId, allowed);
@@ -192,11 +198,18 @@ export function JonesUpdateControls({
   });
   const inFlight = useRef(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [unconfirmedStop, setUnconfirmedStop] = useState<string | null>(null);
+  const showOperationFeedback = (message: string | null, operationId?: string) => {
+    const unconfirmed = message === unconfirmedJonesStopMessage && operationId !== undefined;
+    setUnconfirmedStop(unconfirmed ? operationId : null);
+    setActionError(unconfirmed ? null : message);
+  };
   const run = async (input: JonesBuildRequest) => {
     if (inFlight.current) return;
     inFlight.current = true;
     setPending(true);
     setActionError(null);
+    setUnconfirmedStop(null);
     await (async () => {
       if (input.action === "install" || input.action === "download") {
         const host = connectionExecutorHost(
@@ -256,7 +269,7 @@ export function JonesUpdateControls({
           host,
           ...(proposed.review === undefined ? {} : { review: proposed.review }),
         });
-        setActionError(result.message);
+        showOperationFeedback(result.message, result.receipt?.operationId);
         return;
       }
       if (input.action === "check") {
@@ -283,23 +296,23 @@ export function JonesUpdateControls({
   };
   const comparison = compareWithLaptop
     ? compareJonesSource(
-        laptop?.source,
+        laptopSource,
         observation.freshness === "fresh" ? observation.state?.provenance : undefined,
       )
     : null;
   const installedComparison = compareWithLaptop
-    ? installedComparisonFor({ host: hostInstalledSource, laptop: laptop?.source, ancestry })
+    ? installedComparisonFor({ host: hostInstalledSource, laptop: laptopSource, ancestry })
     : null;
   const showMatch =
     compareWithLaptop &&
     isElectron &&
-    environmentId !== laptop?.environmentId &&
-    !(laptop !== undefined && hostInstalledSource?.sha === laptop.source.sha) &&
+    environmentId !== installStatus.native?.laptop.environmentId &&
+    !(laptopSource !== undefined && hostInstalledSource?.sha === laptopSource.sha) &&
     !(
-      laptop !== undefined &&
+      laptopSource !== undefined &&
       observation.freshness === "fresh" &&
       observation.state?.stagedHandle !== undefined &&
-      observation.state.provenance?.sourceSha === laptop.source.sha
+      observation.state.provenance?.sourceSha === laptopSource.sha
     );
   return (
     <div className="min-w-0 space-y-1">
@@ -313,7 +326,12 @@ export function JonesUpdateControls({
         pending={
           pending || unresolvedJonesExecution(environmentId, undefined, journal) !== undefined
         }
-        actionError={actionError}
+        actionError={
+          actionError ??
+          (unconfirmedStop !== null && pendingOperationIds.includes(unconfirmedStop)
+            ? unconfirmedJonesStopMessage
+            : null)
+        }
         layout={layout}
         check={jonesCheckOutcome(observation.state)}
         operation={
@@ -329,11 +347,15 @@ export function JonesUpdateControls({
                 <ProductionExactSourceUpdateAction
                   environmentId={environmentId}
                   label="this host"
-                  targetSource={laptop?.source.sha ?? ""}
+                  targetSource={laptopSource?.sha ?? ""}
+                  matchRunningGeneration={laptop?.generation}
                   readTargetSource={() => {
-                    const latest = appAtomRegistry.get(laptopInstalledSourceAtom);
-                    return latest !== undefined && latest.environmentId === laptop?.environmentId
-                      ? latest.source.sha
+                    const latest = runningLaptop(installStatusStore.get(), Date.now());
+                    return latest !== undefined &&
+                      laptop !== undefined &&
+                      latest.environmentId === laptop.environmentId &&
+                      latest.generation === laptop.generation
+                      ? latest.target.sourceSha
                       : undefined;
                   }}
                   subject="this laptop"
@@ -375,20 +397,23 @@ export function JonesUpdateControls({
                     );
                     return (
                       latest._tag === "Success" &&
+                      !latest.waiting &&
                       latest.value.authenticated &&
                       sessionGrantsScope(latest.value, AuthOrchestrationOperateScope)
                     );
                   })(),
-                send: async (input) => {
+                send: async (input, beforeSend) => {
                   const result = await stop({
                     environmentId,
-                    input: { action: "operationStop", input },
+                    input: { action: "operationStop", input, beforeSend },
                   });
-                  if (result._tag !== "Success") throw new Error("Stop is not confirmed.");
-                  return result.value;
+                  if (result._tag === "Success") return result.value;
+                  const error = squashAtomCommandFailure(result);
+                  if (isJonesOperationNotSentError(error)) throw error;
+                  throw new Error("Stop is not confirmed.");
                 },
               })
-                .then(setActionError)
+                .then((message) => showOperationFeedback(message, receipt.operationId))
                 .catch(() => setActionError("Stop is not confirmed. Read its exact operation."))
                 .finally(() => setStopping(false));
             }}
@@ -396,7 +421,8 @@ export function JonesUpdateControls({
             Stop download
           </Button>
         ) : null}
-        {journal.duties.some((d) => d.environmentId === environmentId && d.kind !== "legacy") ? (
+        {pendingOperationIds.length > 0 ||
+        journal.duties.some((d) => d.environmentId === environmentId && d.kind === "native") ? (
           <Button
             size="xs"
             variant="outline"

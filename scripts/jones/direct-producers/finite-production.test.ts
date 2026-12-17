@@ -1,5 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Configured fixtures run actual CLI handlers with private files and a fake native child.
-// @effect-diagnostics unsafeEffectTypeAssertion:off -- Command.make interception captures only the two explicitly typed build handlers.
+// oxlint-disable effecttsgo/node-builtin-import -- Configured fixtures run actual CLI handlers with private files and a fake native child.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -148,11 +147,11 @@ it.each([
                 released++;
               }),
           );
+          const exited = ChildProcessSpawner.ExitCode(scenario === "leader-failure" ? 7 : 0);
           return ChildProcessSpawner.makeHandle({
             pid: ChildProcessSpawner.ProcessId(123),
-            exitCode: Effect.succeed(
-              ChildProcessSpawner.ExitCode(scenario === "leader-failure" ? 7 : 0),
-            ),
+            exitCode: Effect.succeed(exited),
+            exitStatus: Effect.succeed({ _tag: "Exited", code: exited }),
             isRunning: Effect.succeed(false),
             kill: () => Effect.void,
             stdin: Sink.drain,

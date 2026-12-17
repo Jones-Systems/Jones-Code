@@ -1,7 +1,9 @@
 import { randomUUID } from "../../../lib/utils";
 import { EnvironmentId, type DesktopUpdateState } from "@t3tools/contracts";
 import type {
+  JonesInstallPlan,
   JonesInstallPlanGrant,
+  JonesInstallPlanHostOperation,
   JonesInstallPlanRequest,
   JonesInstallPlanResult,
   JonesInstallPlanState,
@@ -14,18 +16,28 @@ import type { JonesUpdateProgress, JonesUpdateState } from "@t3tools/contracts/j
 import type { FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
 import {
   applyEdit,
+  deviceHasPriorInstallForLatestDownload,
+  deviceHasRecoveryDuty,
   isPlanComplete,
+  planHasLaptopRecoveryDuty,
   startPlan,
+  validateDirectiveEvidence,
+  validateOperationEvidence,
   validateReceipt,
   deviceState,
 } from "@t3tools/client-runtime/jones/install-plan";
-import { JonesInstallPlanState as PlanStateSchema } from "@t3tools/contracts/jones/installPlan";
+import { JonesOperationNotSentError } from "@t3tools/client-runtime/jones/updates";
+import {
+  JonesInstallPlan as PlanSchema,
+  JonesInstallPlanState as PlanStateSchema,
+} from "@t3tools/contracts/jones/installPlan";
 import * as Schema from "effect/Schema";
 import { createInstallStatusStore, type InstallStatusStore } from "../../installStatus/panelUi";
 import type { InstallPlanServices } from "../../installStatus/services";
 
 const FIXTURE_LAPTOP = EnvironmentId.make("install-fixture-laptop");
 const decodePlanState = Schema.decodeUnknownSync(PlanStateSchema);
+const decodeArchivedPlans = Schema.decodeUnknownSync(Schema.Array(PlanSchema));
 export const FIXTURE_HOSTS = ["VPS", "Mini", "Test"].map((label) => ({
   label,
   environmentId: EnvironmentId.make(`install-fixture-${label.toLowerCase()}`),
@@ -110,6 +122,9 @@ export function createScriptedInstallPlan(input: {
   readonly store?: InstallStatusStore;
   readonly nextLaptopOutcome?: (action: "download" | "install") => "accept" | "reject" | "refuse";
   readonly confirmManualClosure?: (message: string) => Promise<boolean>;
+  readonly recoveryHistory?: boolean;
+  readonly laptopOptions?: boolean;
+  readonly migrationLimit?: boolean;
 }) {
   const now = input.now ?? Date.now;
   const iso = () => new Date(now()).toISOString();
@@ -117,6 +132,9 @@ export function createScriptedInstallPlan(input: {
   const store = input.store ?? createInstallStatusStore();
   const listeners = new Set<(state: JonesInstallPlanState) => void>();
   const receipts = new Map<string, JonesOperationReceipt>();
+  const archived = new Map<string, JonesInstallPlan>();
+  const cleanupTokens = new Map<string, string>();
+  const permissions = new Map<EnvironmentId, boolean>();
   const hosts = new Map<EnvironmentId, JonesUpdateState>(
     FIXTURE_HOSTS.map((host) => [
       host.environmentId,
@@ -130,6 +148,7 @@ export function createScriptedInstallPlan(input: {
           install: true,
           exactSource: true,
           operations: 1 as const,
+          boundAdmission: 1 as const,
         },
       },
     ]),
@@ -157,13 +176,26 @@ export function createScriptedInstallPlan(input: {
     schema: 1,
     current: null,
     last: null,
-    laptop: { environmentId: FIXTURE_LAPTOP, observedAt: iso(), activationBlocked: false },
-    view: { complete: false },
+    laptop: {
+      environmentId: FIXTURE_LAPTOP,
+      observedAt: iso(),
+      activationBlocked: false,
+      ...(input.migrationLimit ? { activeGeneration: "fixture-generation-1" } : {}),
+    },
+    view: { complete: false, autoInstall: 1 },
   };
   if (input.storageKey !== undefined) {
     const saved = sessionStorage.getItem(input.storageKey);
-    if (saved !== null) native = decodePlanState(JSON.parse(saved));
-    for (const device of native.current?.devices ?? []) {
+    if (saved !== null) {
+      const data = JSON.parse(saved);
+      native = decodePlanState(data);
+      if (input.recoveryHistory && Array.isArray(data.archived))
+        for (const plan of decodeArchivedPlans(data.archived)) archived.set(plan.planId, plan);
+    }
+    for (const device of [
+      ...[...archived.values()].flatMap((plan) => plan.devices),
+      ...(native.current?.devices ?? []),
+    ]) {
       for (const operation of device.operations)
         if (operation.receipt !== undefined) receipts.set(operation.operationId, operation.receipt);
       const latest = device.operations.at(-1)?.receipt;
@@ -183,17 +215,54 @@ export function createScriptedInstallPlan(input: {
         });
     }
   }
+  let durableState = "";
   const notify = () => {
+    const history = [...archived.values()].reverse().flatMap((plan) => {
+      const pendingLaptop = planHasLaptopRecoveryDuty(plan);
+      const pendingDevices = plan.devices
+        .filter(deviceHasRecoveryDuty)
+        .map(({ environmentId, label }) => ({ environmentId, label }));
+      return !pendingLaptop && pendingDevices.length === 0
+        ? []
+        : [
+            {
+              planId: plan.planId,
+              revision: plan.revision,
+              targetVersion: plan.target.version,
+              closedAt: plan.dismissedAt ?? plan.supersededAt ?? plan.createdAt,
+              pendingLaptop,
+              pendingDevices,
+            },
+          ];
+    });
+    const nextState = JSON.stringify([native.current, native.last, [...archived.values()]]);
     native = {
       ...native,
+      ...(input.recoveryHistory
+        ? {
+            documentRevision: (native.documentRevision ?? 0) + (nextState === durableState ? 0 : 1),
+            recoveryHistory: history,
+          }
+        : {}),
       view: {
         ...native.view,
         complete: native.current !== null && isPlanComplete(native.current),
+        boundAdmission: 1,
+        autoInstall: 1,
+        ...(input.laptopOptions ? { laptopAutoInstall: 1 } : {}),
+        ...(input.migrationLimit ? { migrationLimit: 1 } : {}),
         ...(native.current === null ? {} : { cancelPlan: 1 }),
+        ...(input.recoveryHistory ? { recoveryHistory: 1 } : {}),
       },
     };
+    durableState = nextState;
     if (input.storageKey !== undefined)
-      sessionStorage.setItem(input.storageKey, JSON.stringify(native));
+      sessionStorage.setItem(
+        input.storageKey,
+        JSON.stringify(
+          input.recoveryHistory ? { ...native, archived: [...archived.values()] } : native,
+        ),
+      );
     store.update({ native, desktop: input.readDesktop(), devices: devices() });
     for (const listener of listeners) listener(native);
   };
@@ -204,7 +273,7 @@ export function createScriptedInstallPlan(input: {
         return {
           ...host,
           observation: { state: hosts.get(host.environmentId)!, freshness: "fresh" as const },
-          canOperate: true,
+          canOperate: permissions.get(host.environmentId) ?? true,
           fleetStatus: fleets.get(host.environmentId)!,
           lastObservedAt: iso(),
         };
@@ -219,7 +288,7 @@ export function createScriptedInstallPlan(input: {
             ? { message: "Update status is temporarily unavailable; retrying." }
             : {}),
         },
-        canOperate: true,
+        canOperate: permissions.get(host.environmentId) ?? true,
         fleetStatus: fleets.get(host.environmentId)!,
         lastObservedAt: new Date(heardAt).toISOString(),
       };
@@ -230,7 +299,17 @@ export function createScriptedInstallPlan(input: {
   const refuse = (code: NonNullable<JonesInstallPlanResult["refused"]>["code"], message: string) =>
     result({ refused: { code, message } });
   const revise = (plan: NonNullable<JonesInstallPlanState["current"]>) => {
-    native = { ...native, current: { ...plan, revision: plan.revision + 1 } };
+    const revised = { ...plan, revision: plan.revision + 1 };
+    if (archived.has(plan.planId)) {
+      archived.set(plan.planId, revised);
+      if (native.last?.planId === plan.planId) native = { ...native, last: revised };
+    } else native = { ...native, current: revised };
+    notify();
+  };
+  const close = (plan: JonesInstallPlan) => {
+    const last = { ...plan, revision: plan.revision + 1, dismissedAt: iso() };
+    if (input.recoveryHistory) archived.set(plan.planId, last);
+    native = { ...native, current: null, last, view: { complete: false } };
     notify();
   };
   function laptopChanged() {
@@ -244,6 +323,7 @@ export function createScriptedInstallPlan(input: {
         observedAt: iso(),
         activationBlocked: jones.phase === "preparing" || jones.phase === "installing",
         activeVersion: desktop.currentVersion,
+        ...(input.migrationLimit ? { activeGeneration: "fixture-generation-1" } : {}),
         ...(jones.installedSource === undefined
           ? {}
           : { activeSource: jones.installedSource.sha, activeTree: jones.installedSource.tree }),
@@ -301,6 +381,7 @@ export function createScriptedInstallPlan(input: {
   async function laptop(
     action: "download" | "install" | "stop",
     review?: import("@t3tools/contracts/jones/installPlan").JonesInstallPlanReview,
+    expectedOperationId?: string,
   ) {
     const plan = native.current;
     if (plan === null) return refuse("plan-mismatch", "No current fixture plan.");
@@ -313,9 +394,14 @@ export function createScriptedInstallPlan(input: {
     )
       return refuse("invalid-evidence", "Fixture install requires the reviewed stage.");
     const outcome = action === "stop" ? "accept" : (input.nextLaptopOutcome?.(action) ?? "accept");
-    const download = plan.laptop.operations.filter((o) => o.step === "download").at(-1);
-    if (action === "stop" && download === undefined)
-      return refuse("outstanding-operation", "No Laptop download is recorded.");
+    const download = plan.laptop.operations.findLast((o) => o.step === "download");
+    if (
+      action === "stop" &&
+      (download === undefined ||
+        (expectedOperationId !== undefined && expectedOperationId !== download.operationId) ||
+        download.result?.status !== "running")
+    )
+      return refuse("outstanding-operation", "The fixture Laptop download is no longer running.");
     const op = {
       operationId: uuid(),
       step: action,
@@ -327,7 +413,14 @@ export function createScriptedInstallPlan(input: {
         at: iso(),
       },
     };
-    revise({ ...plan, laptop: { ...plan.laptop, operations: [...plan.laptop.operations, op] } });
+    revise({
+      ...plan,
+      laptop: {
+        ...plan.laptop,
+        ...(action === "install" && input.laptopOptions ? { autoInstall: false } : {}),
+        operations: [...plan.laptop.operations, op],
+      },
+    });
     input.record(`fixture-laptop-${action}`, {
       planId: plan.planId,
       operationId: op.operationId,
@@ -377,7 +470,37 @@ export function createScriptedInstallPlan(input: {
   async function request(request: JonesInstallPlanRequest): Promise<JonesInstallPlanResult> {
     input.record("fixture-installPlan", request);
     if (request.type === "read") return result();
-    if (request.type === "recovery-preflight")
+    if (request.type === "set-migration-limit") {
+      if (
+        !input.migrationLimit ||
+        native.current ||
+        request.expectedGeneration !== native.laptop.activeGeneration
+      )
+        return refuse("unsupported", "Only preview limits are scripted.");
+      native = {
+        ...native,
+        view: {
+          ...native.view,
+          pendingMigration: {
+            target: request.target,
+            environmentId: request.environmentId,
+            generation: request.expectedGeneration,
+            migrationSeconds: request.migrationSeconds,
+          },
+        },
+      };
+      notify();
+      return result();
+    }
+    if (request.type === "read-history") {
+      const historyPlan =
+        archived.get(request.planId) ??
+        (native.last?.planId === request.planId ? native.last : undefined);
+      return input.recoveryHistory && historyPlan !== undefined
+        ? result({ historyPlan })
+        : refuse("plan-mismatch", "This closed fixture plan is unavailable.");
+    }
+    if (request.type === "recovery-preflight" || request.type === "reconcile-orphan")
       return refuse("unsupported", "Fixture recovery capability is not advertised.");
     if (request.type === "publication")
       return result({
@@ -388,6 +511,26 @@ export function createScriptedInstallPlan(input: {
         },
       });
     if (request.type === "start") {
+      if (input.recoveryHistory && [...archived.values()].some(planHasLaptopRecoveryDuty))
+        return refuse(
+          "outstanding-operation",
+          "An earlier Laptop operation still needs verification.",
+        );
+      if (
+        input.recoveryHistory &&
+        request.select.some((selection) =>
+          [...archived.values()].some((plan) =>
+            plan.devices.some(
+              (d) => d.environmentId === selection.environmentId && deviceHasRecoveryDuty(d),
+            ),
+          ),
+        )
+      ) {
+        return refuse(
+          "outstanding-operation",
+          "An earlier operation on this fixture device needs recovery.",
+        );
+      }
       if (native.current !== null && native.current.laptop.operations.length > 0)
         return refuse("plan-active", "Finish the current plan first.");
       if (request.laptop === undefined && native.laptop.activeSource !== request.target.sourceSha)
@@ -395,45 +538,87 @@ export function createScriptedInstallPlan(input: {
           "laptop-action-required",
           "Start with Download on Laptop; review staged installation from Install status.",
         );
+      const started = startPlan({
+        planId: uuid(),
+        origin: request.origin,
+        target: request.target,
+        from: { version: input.readDesktop().currentVersion },
+        laptopEnvironmentId: FIXTURE_LAPTOP,
+        select: request.select,
+        now: iso(),
+      });
+      const { pendingMigration, ...view } = native.view;
+      const migrationSeconds =
+        request.laptop?.migrationSeconds ??
+        (pendingMigration &&
+        pendingMigration.environmentId === native.laptop.environmentId &&
+        pendingMigration.generation === native.laptop.activeGeneration &&
+        pendingMigration.target.laptopArtifactId === request.target.laptopArtifactId &&
+        pendingMigration.target.version === request.target.version &&
+        pendingMigration.target.sourceTree === request.target.sourceTree &&
+        pendingMigration.target.sourceSha === request.target.sourceSha
+          ? pendingMigration.migrationSeconds
+          : undefined);
       native = {
         ...native,
+        view,
         last: native.current ?? native.last,
-        current: startPlan({
-          planId: uuid(),
-          origin: request.origin,
-          target: request.target,
-          from: { version: input.readDesktop().currentVersion },
-          laptopEnvironmentId: FIXTURE_LAPTOP,
-          select: request.select,
-          now: iso(),
-        }),
+        current:
+          input.laptopOptions && request.laptop !== undefined
+            ? {
+                ...started,
+                laptop: {
+                  ...started.laptop,
+                  autoInstall: request.laptop.autoInstall === true,
+                  ...(migrationSeconds === undefined
+                    ? { extendedMigration: request.laptop.extendedMigration === true }
+                    : { migrationSeconds }),
+                },
+              }
+            : started,
       };
       notify();
       return request.laptop === undefined
         ? result()
         : laptop(request.laptop.action, request.laptop.review);
     }
-    const plan = native.current;
+    const historical =
+      request.type === "report" || request.type === "claim"
+        ? archived.get(request.planId)
+        : undefined;
+    const plan = historical ?? native.current;
     if (plan === null || plan.planId !== request.planId)
       return refuse("plan-mismatch", "The fixture plan changed.");
+    if (
+      (request.type === "claim" || request.type === "laptop") &&
+      (historical !== undefined || request.expectedRevision !== undefined) &&
+      request.expectedRevision !== plan.revision
+    )
+      return refuse("stale-revision", "The exact fixture attempt changed.");
     if (request.type === "edit") {
       const edit = applyEdit(plan, request, iso());
       if (edit.refused !== undefined)
         return refuse(edit.refused, "The plan changed during Edit. Review the current rows.");
-      native = { ...native, current: edit.plan };
+      const current =
+        input.laptopOptions && request.laptop
+          ? {
+              ...edit.plan,
+              revision: plan.revision + 1,
+              laptop: { ...edit.plan.laptop, ...request.laptop },
+            }
+          : edit.plan;
+      native = { ...native, current };
       notify();
       return result({ applied: edit.applied });
     }
     if (request.type === "cancel-plan") {
       if (request.expectedRevision !== plan.revision)
         return refuse("stale-revision", "The plan changed before cancelling.");
-      native = {
-        ...native,
-        current: null,
-        last: { ...plan, revision: plan.revision + 1, dismissedAt: iso(), cancelled: true },
-        view: { complete: false },
-      };
-      notify();
+      close({
+        ...plan,
+        cancelled: true,
+        ...(input.recoveryHistory ? { cancelledFromRevision: request.expectedRevision } : {}),
+      });
       return result();
     }
     if (request.type === "dismiss") {
@@ -441,8 +626,7 @@ export function createScriptedInstallPlan(input: {
         return refuse("stale-revision", "The plan changed before Done.");
       if (!isPlanComplete(plan))
         return refuse("not-complete", "The whole chosen plan has not finished.");
-      native = { ...native, current: null, last: { ...plan, dismissedAt: iso() } };
-      notify();
+      close(plan);
       return result();
     }
     if (request.type === "close-after-manual-install") {
@@ -450,24 +634,13 @@ export function createScriptedInstallPlan(input: {
         return refuse("stale-revision", "The plan changed before closing.");
       if (!native.view.manualClose)
         return refuse("invalid-evidence", "The fixture has no proof of manual installation.");
-      native = {
-        ...native,
-        current: null,
-        last: {
-          ...plan,
-          revision: plan.revision + 1,
-          dismissedAt: iso(),
-          manualClosure: { ...native.view.manualClose, devices: request.devices },
-        },
-        view: { complete: false },
-      };
-      notify();
+      close({ ...plan, manualClosure: { ...native.view.manualClose, devices: request.devices } });
       return result();
     }
     if (request.type === "laptop")
       return request.action === "preflight" || request.action === "abandon-stage"
         ? refuse("unsupported", "Fixture recovery capability is not advertised.")
-        : laptop(request.action, request.review);
+        : laptop(request.action, request.review, request.operationId);
     const device = plan.devices.find((d) => d.environmentId === request.environmentId);
     if (device === undefined || device.membership !== "selected")
       return refuse("not-selectable", "The fixture device is not selected.");
@@ -483,32 +656,48 @@ export function createScriptedInstallPlan(input: {
       return result();
     }
     if (request.type === "report") {
-      if (request.evidence.kind !== "receipt")
-        return refuse("invalid-evidence", "This fixture scripts manual hosts only.");
-      const receipt = request.evidence.receipt;
       const op = device.operations.find((o) => o.operationId === request.operationId);
+      const evidence = request.evidence;
+      const replace = (next: JonesInstallPlanHostOperation) =>
+        revise({
+          ...plan,
+          devices: plan.devices.map((d) =>
+            d === device ? { ...d, operations: d.operations.map((o) => (o === op ? next : o)) } : d,
+          ),
+        });
+      if (
+        op?.request.kind === "plan-directive" &&
+        evidence.kind === "directive" &&
+        validateDirectiveEvidence(op.request.input, evidence.status) &&
+        evidence.status.follower?.planDirective !== undefined
+      ) {
+        if (op.directive === undefined)
+          replace({
+            ...op,
+            directive: {
+              kind: "applied",
+              observedAt: iso(),
+              directive: evidence.status.follower.planDirective,
+            },
+          });
+        return result();
+      }
+      if (evidence.kind !== "receipt")
+        return refuse("invalid-evidence", "Fixture setup evidence did not match.");
+      const receipt = evidence.receipt;
       if (
         op?.request.kind !== "operation-start" ||
-        !validateReceipt(op.request.input, receipt) ||
-        (op.receipt !== undefined && !validateReceipt(op.receipt, receipt))
+        !validateOperationEvidence(op.request.input, receipt, evidence) ||
+        (op.receipt !== undefined && !validateReceipt(op.receipt, receipt, evidence))
       )
         return refuse("invalid-evidence", "Receipt binding failed.");
       if (op.receipt !== undefined && JSON.stringify(op.receipt) === JSON.stringify(receipt))
         return result();
-      revise({
-        ...plan,
-        devices: plan.devices.map((d) =>
-          d === device
-            ? { ...d, operations: d.operations.map((o) => (o === op ? { ...o, receipt } : o)) }
-            : d,
-        ),
-      });
+      replace({ ...op, receipt });
       return result();
     }
     if (request.type !== "claim")
       return refuse("unsupported", "The fixture has no recovery script for this operation.");
-    if (plan.laptop.gate === undefined || plan.laptop.gateClosed !== undefined)
-      return refuse("gate-closed", "Laptop is not verified.");
     const lease = {
       claimant: request.claimant,
       reservedAt: iso(),
@@ -520,9 +709,30 @@ export function createScriptedInstallPlan(input: {
         return refuse("outstanding-operation", "No bound operation.");
       if (
         request.step === "stop" &&
-        (op.receipt === undefined || !["accepted", "running"].includes(op.receipt.phase))
+        (!request.explicit ||
+          op.step !== "download" ||
+          op.receipt === undefined ||
+          !["accepted", "running", "stop-requested"].includes(op.receipt.phase))
       )
         return refuse("outstanding-operation", "Download cannot be stopped in this phase.");
+      if (
+        request.step === "fence" &&
+        (op.receipt !== undefined ||
+          Date.parse(op.lease.leaseUntil) > now() ||
+          (historical !== undefined && !request.explicit))
+      )
+        return refuse("outstanding-operation", "Only the exact expired reservation can be fenced.");
+      const stopId = request.step === "stop" ? (op.stop?.stopId ?? uuid()) : undefined;
+      const reserved =
+        stopId === undefined ? { ...op, fence: { lease } } : { ...op, stop: { stopId, lease } };
+      revise({
+        ...plan,
+        devices: plan.devices.map((d) =>
+          d === device
+            ? { ...d, operations: d.operations.map((o) => (o === op ? reserved : o)) }
+            : d,
+        ),
+      });
       const grant: JonesInstallPlanGrant = {
         planId: plan.planId,
         environmentId: device.environmentId,
@@ -530,12 +740,12 @@ export function createScriptedInstallPlan(input: {
         step: request.step,
         leaseUntil: lease.leaseUntil,
         request:
-          request.step === "stop"
+          stopId !== undefined
             ? {
                 kind: "operation-stop",
                 input: {
                   operationId: op.operationId,
-                  stopId: op.stop?.stopId ?? uuid(),
+                  stopId,
                   environmentId: device.environmentId,
                 },
               }
@@ -543,6 +753,10 @@ export function createScriptedInstallPlan(input: {
       };
       return result({ grant });
     }
+    if (historical !== undefined)
+      return refuse("plan-mismatch", "This closed fixture plan cannot issue new work.");
+    if (plan.laptop.gate === undefined || plan.laptop.gateClosed !== undefined)
+      return refuse("gate-closed", "Laptop is not verified.");
     if (request.step !== "download" && request.step !== "install")
       return refuse("unsupported", "Fixture directive is not advertised.");
     const latest = device.operations.at(-1);
@@ -571,8 +785,42 @@ export function createScriptedInstallPlan(input: {
       return refuse("outstanding-operation", "An operation is outstanding.");
     if (request.action === undefined || request.expectedInstalledSource === undefined)
       return refuse("invalid-evidence", "A bound action is required.");
-    if (request.step === "install" && (!request.explicit || request.review === undefined))
+    if (
+      request.step === "install" &&
+      !request.explicit &&
+      device.autoInstall === true &&
+      deviceHasPriorInstallForLatestDownload(device)
+    )
+      return refuse(
+        "outstanding-operation",
+        "Another install requires an explicit retry after a proved terminal result.",
+      );
+    if (
+      request.step === "install" &&
+      ((!request.explicit && device.autoInstall !== true) || request.review === undefined)
+    )
       return refuse("invalid-evidence", "Every install needs review.");
+    let admission: JonesOperationStartInput["admission"];
+    if (request.boundAdmission === 1) {
+      if (device.route === "operations") admission = { kind: "ordinary" };
+      else {
+        const directive = device.operations.findLast(
+          (op) => op.directive?.kind === "applied",
+        )?.directive;
+        if (directive?.kind !== "applied" || device.enrollmentId === undefined)
+          return refuse(
+            "directive-required",
+            "The fixture needs the exact applied setup directive.",
+          );
+        admission = {
+          kind: "follower",
+          enrollmentId: device.enrollmentId,
+          directiveId: directive.directive.directiveId,
+          targetSource: plan.target.sourceSha,
+          targetTree: plan.target.sourceTree,
+        };
+      }
+    }
     const operationId = uuid();
     const start: JonesOperationStartInput = {
       operationId,
@@ -580,6 +828,7 @@ export function createScriptedInstallPlan(input: {
       expectedInstalledSource: request.expectedInstalledSource,
       action: request.action,
       correlation: { planId: plan.planId, deviceKey: device.environmentId },
+      ...(admission === undefined ? {} : { admission }),
     };
     const op = {
       operationId,
@@ -608,6 +857,13 @@ export function createScriptedInstallPlan(input: {
   const publishReceipt = (receipt: JonesOperationReceipt) => {
     receipts.set(receipt.operationId, receipt);
     const old = hosts.get(receipt.environmentId)!;
+    const planId = receipt.correlation?.planId;
+    const plan =
+      native.current?.planId === planId
+        ? native.current
+        : planId === undefined
+          ? undefined
+          : archived.get(planId);
     const committed = receipt.phase === "completed" && receipt.action.kind === "install";
     hosts.set(receipt.environmentId, {
       ...old,
@@ -623,23 +879,23 @@ export function createScriptedInstallPlan(input: {
                 ? "committed"
                 : "available",
       ...(receipt.staged === undefined ? {} : { stagedHandle: receipt.staged.stagedHandle }),
-      ...(native.current === null || old.provenance === undefined
+      ...(plan?.target === undefined || old.provenance === undefined
         ? {}
         : {
             provenance: {
               ...old.provenance,
-              sourceSha: native.current.target.sourceSha,
-              sourceTree: native.current.target.sourceTree,
-              version: native.current.target.version,
+              sourceSha: plan.target.sourceSha,
+              sourceTree: plan.target.sourceTree,
+              version: plan.target.version,
             },
           }),
-      ...(committed
+      ...(committed && plan?.target !== undefined
         ? {
-            currentVersion: native.current!.target.version,
+            currentVersion: plan.target.version,
             installedSource: {
               repository: "Jones-Systems/Jones-Code",
-              sha: native.current!.target.sourceSha,
-              tree: native.current!.target.sourceTree,
+              sha: plan.target.sourceSha,
+              tree: plan.target.sourceTree,
             },
           }
         : {}),
@@ -665,27 +921,82 @@ export function createScriptedInstallPlan(input: {
       throw new Error("Fixture host effects require operations.");
     },
     operation: async (id, command) => {
+      if (
+        (command.action === "operationStart" || command.action === "operationFence") &&
+        command.beforeSend !== undefined &&
+        !(await command.beforeSend())
+      )
+        throw new JonesOperationNotSentError({});
       input.record(`fixture-host-${command.action}`, { environmentId: id, input: command.input });
-      if (command.action === "operationRead")
+      if (command.action === "operationRead") {
+        if (reachability.get(id)?.freshness === "stale")
+          throw new Error("Synthetic host is offline.");
+        const inspected = command.input.inspectCleanup;
+        const held = inspected === undefined ? undefined : receipts.get(inspected);
+        const recoveryToken =
+          input.recoveryHistory &&
+          held?.environmentId === id &&
+          held.phase === "held" &&
+          held.code === "cleanup-unconfirmed" &&
+          held.jobId !== undefined
+            ? (cleanupTokens.get(held.operationId) ?? uuid())
+            : undefined;
+        if (recoveryToken !== undefined && inspected !== undefined)
+          cleanupTokens.set(inspected, recoveryToken);
         return {
+          ...(recoveryToken === undefined || inspected === undefined
+            ? {}
+            : {
+                cleanupInspection: {
+                  operationId: inspected,
+                  status: "eligible" as const,
+                  recoveryToken,
+                },
+              }),
           receipts: command.input.operationIds.map((operationId) => ({
             operationId,
             receipt: receipts.get(operationId) ?? null,
           })),
         };
-      if (command.action === "recoverCleanup") return { recoveredCleanup: null };
+      }
+      if (command.action === "recoverCleanup") {
+        const { operationId, jobId, recoveryToken } = command.input;
+        const held = receipts.get(operationId);
+        if (
+          !input.recoveryHistory ||
+          held?.environmentId !== id ||
+          held.jobId !== jobId ||
+          held.phase !== "held" ||
+          held.code !== "cleanup-unconfirmed" ||
+          cleanupTokens.get(operationId) !== recoveryToken
+        )
+          return { recoveredCleanup: null };
+        cleanupTokens.delete(operationId);
+        const released = {
+          ...held,
+          phase: "interrupted" as const,
+          code: "cleanup-recovered" as const,
+          updatedAt: iso(),
+          message: "Synthetic cleanup hold released.",
+        };
+        publishReceipt(released);
+        return { recoveredCleanup: released };
+      }
       if (command.action === "abandonStage")
         return { receipt: null, reason: "Fixture has no owned stage." };
       if (command.action === "recoveryPreflight")
         throw new Error("Fixture recovery is unsupported.");
       const previous = receipts.get(command.input.operationId);
       if (previous !== undefined) return previous;
+      // One clock read: the receipt validator rejects acceptedAt later than updatedAt, which two
+      // separate reads allow whenever the clock ticks between them.
+      const receivedAt = iso();
       const receipt: JonesOperationReceipt = {
         protocol: 1,
         ...command.input,
         phase: command.action === "operationFence" ? "fenced" : "running",
-        updatedAt: iso(),
-        ...(command.action === "operationFence" ? {} : { acceptedAt: iso(), jobId: uuid() }),
+        updatedAt: receivedAt,
+        ...(command.action === "operationFence" ? {} : { acceptedAt: receivedAt, jobId: uuid() }),
       };
       publishReceipt(receipt);
       return receipt;
@@ -816,7 +1127,7 @@ export function createScriptedInstallPlan(input: {
    * Replace the plan with a verified Laptop and four hosts mid-flight: VPS preparing an install,
    * Mini failed at a step, Test stalled mid-download, and Studio unreachable. Synthetic only.
    */
-  const showcaseStepProgress = () => {
+  const showcaseStepProgress = (showUnconfirmedLauncher = false) => {
     const desktop = input.readDesktop();
     const provenance = desktop.jones?.provenance;
     if (provenance === undefined) throw new Error("The showcase needs a Laptop target build.");
@@ -899,6 +1210,13 @@ export function createScriptedInstallPlan(input: {
     ];
     const devicesWithWork = plan.devices.map((device) => {
       const scenario = scenarios.find((s) => s.host.environmentId === device.environmentId)!;
+      const unconfirmed = showUnconfirmedLauncher && device.label === "VPS";
+      const progressError = unconfirmed
+        ? {
+            code: "outcome-unavailable",
+            message: "The launcher reported no outcome for this install.",
+          }
+        : scenario.error;
       const operationId = uuid();
       const start: JonesOperationStartInput = {
         operationId,
@@ -931,19 +1249,31 @@ export function createScriptedInstallPlan(input: {
         ...hosts.get(device.environmentId)!,
         operation: receipt,
         phase:
-          scenario.phase === "failed"
+          scenario.phase === "failed" || unconfirmed
             ? "error"
             : scenario.step === "install"
               ? "preparing"
               : "downloading",
+        ...(unconfirmed
+          ? {
+              currentVersion: target.version,
+              installedSource: {
+                repository: target.repository,
+                sha: target.sourceSha,
+                tree: target.sourceTree,
+              },
+              capability: { check: true, download: false, install: false, operationReceipts: 1 },
+            }
+          : {}),
         progress: showcaseProgress({
           ...scenario.progress,
+          ...(unconfirmed ? { phase: "failed", stepIndex: 5 } : {}),
           operationId,
           stepAgoMs: scenario.stepAgoMs,
           updatedAgoMs: scenario.updatedAgoMs,
           reportedAgoMs: scenario.reach.heardAgoMs,
           at,
-          ...(scenario.error === undefined ? {} : { error: scenario.error }),
+          ...(progressError === undefined ? {} : { error: progressError }),
         }),
       });
       reachability.set(device.environmentId, {
@@ -1014,6 +1344,7 @@ export function createScriptedInstallPlan(input: {
         environmentId: device.environmentId,
         action,
         expectedInstalledSource: "b".repeat(40),
+        correlation: { planId: plan.planId, deviceKey: device.environmentId },
         phase,
         acceptedAt: at(600_000),
         updatedAt: at(300_000),
@@ -1110,12 +1441,177 @@ export function createScriptedInstallPlan(input: {
     };
     notify();
   };
+  const showcaseRecoveryHistory = () => {
+    const desktop = input.readDesktop();
+    const provenance = desktop.jones!.provenance!;
+    const [vps, mini, test] = FIXTURE_HOSTS;
+    const enrollmentId = uuid();
+    const select = [
+      { ...vps!, route: "follower-operations" as const, enrollmentId },
+      { ...mini!, route: "operations" as const },
+      { ...test!, route: "operations" as const },
+    ];
+    const base =
+      native.current ??
+      startPlan({
+        planId: uuid(),
+        origin: "update-button",
+        target: {
+          repository: provenance.repository,
+          sourceSha: provenance.sourceSha,
+          sourceTree: provenance.sourceTree,
+          version: provenance.version ?? desktop.availableVersion!,
+        },
+        from: { version: desktop.currentVersion },
+        laptopEnvironmentId: FIXTURE_LAPTOP,
+        select,
+        now: iso(),
+      });
+    const laptop = base.laptop.operations.at(-1) ?? {
+      operationId: uuid(),
+      step: "download" as const,
+      requestedAt: iso(),
+      result: { status: "running" as const, at: iso() },
+    };
+    const lease = {
+      claimant: "fixture-recovery",
+      reservedAt: new Date(now() - 180_000).toISOString(),
+      leaseUntil: new Date(now() - 60_000).toISOString(),
+    };
+    const seeded = select.map((selection) => {
+      const { label, environmentId } = selection;
+      const operationId = uuid();
+      let operation: JonesInstallPlanHostOperation;
+      if (label === "VPS") {
+        const fleet = fleets.get(environmentId)!;
+        fleets.set(environmentId, {
+          ...fleet,
+          enrollment: { environmentId, enrollmentId, enabled: true, continueRunningThreads: false },
+          follower: {
+            protocol: 1,
+            state: "waiting-for-leader",
+            leaderSource: base.target.sourceSha,
+          },
+        });
+        operation = {
+          operationId,
+          lease,
+          step: "directive",
+          request: {
+            kind: "plan-directive",
+            input: {
+              environmentId,
+              enrollmentId,
+              directiveId: operationId,
+              expectedDirectiveId: uuid(),
+              repository: base.target.repository,
+              targetSource: base.target.sourceSha,
+              targetTree: base.target.sourceTree,
+            },
+          },
+        };
+      } else {
+        const currentVersion = desktop.currentVersion;
+        const start: JonesOperationStartInput = {
+          operationId,
+          environmentId,
+          expectedInstalledSource: hosts.get(environmentId)!.installedSource!.sha,
+          correlation: { planId: base.planId, deviceKey: environmentId },
+          action:
+            label === "Test"
+              ? {
+                  kind: "install",
+                  stagedHandle: "fixture-recovery-test-stage",
+                  targetSource: base.target.sourceSha,
+                  currentVersion,
+                }
+              : { kind: "download-exact", targetSource: base.target.sourceSha },
+        };
+        const receipt: JonesOperationReceipt = {
+          ...start,
+          protocol: 1,
+          phase: label === "Test" ? "accepted" : "held",
+          acceptedAt: lease.reservedAt,
+          jobId: uuid(),
+          updatedAt: iso(),
+          ...(label === "Mini" ? { code: "cleanup-unconfirmed" as const } : {}),
+        };
+        operation = {
+          operationId,
+          lease,
+          step: label === "Test" ? "install" : "download",
+          request: { kind: "operation-start", input: start },
+          receipt,
+        };
+        publishReceipt(receipt);
+      }
+      return {
+        ...selection,
+        membership: "selected" as const,
+        addedAt: base.createdAt,
+        operations: [operation],
+      };
+    });
+    revise({ ...base, laptop: { ...base.laptop, operations: [laptop] }, devices: seeded });
+    return native.current!;
+  };
+  const setHostReachability = (label: string, fresh: boolean) => {
+    const id = FIXTURE_HOSTS.find((host) => host.label === label)!.environmentId;
+    reachability.set(id, {
+      freshness: fresh ? "fresh" : "stale",
+      heardAt: fresh ? now() : now() - 16 * 60_000,
+    });
+    notify();
+  };
   notify();
   return {
     request,
     showcaseStepProgress,
     showcaseSourceProof,
     showcaseManualInstall,
+    showcaseRecoveryHistory,
+    setHostReachability,
+    setHostPermission(label: string, allowed: boolean) {
+      permissions.set(FIXTURE_HOSTS.find((host) => host.label === label)!.environmentId, allowed);
+      notify();
+    },
+    confirmRetainedLaptop(planId: string) {
+      const plan = archived.get(planId);
+      if (plan === undefined) throw new Error("The exact closed fixture plan is unavailable.");
+      revise({
+        ...plan,
+        laptop: {
+          ...plan.laptop,
+          operations: plan.laptop.operations.map((op) =>
+            op.result?.status === "running"
+              ? { ...op, result: { status: "completed", at: iso() } }
+              : op,
+          ),
+        },
+      });
+    },
+    confirmRetainedSetup(planId: string) {
+      const device = archived.get(planId)?.devices.find((d) => d.label === "VPS");
+      const request = device?.operations.at(-1)?.request;
+      if (device === undefined || request?.kind !== "plan-directive")
+        throw new Error("The exact fixture setup is unavailable.");
+      const host = fleets.get(device.environmentId)!;
+      const { directiveId, targetSource, targetTree } = request.input;
+      fleets.set(device.environmentId, {
+        ...host,
+        follower: {
+          ...host.follower!,
+          planDirective: {
+            directiveId,
+            targetSource,
+            targetTree,
+            mode: "manual-review",
+            issuedAt: iso(),
+          },
+        },
+      });
+      setHostReachability(device.label, true);
+    },
     onInstallPlan: (listener: (state: JonesInstallPlanState) => void) => {
       listeners.add(listener);
       return () => {
@@ -1128,6 +1624,42 @@ export function createScriptedInstallPlan(input: {
     publishHostReceipt: publishReceipt,
     settleHost,
     settleLaptopStop,
+    // Supply the native side of the restart boundary, without a renderer install request.
+    beginAutomaticLaptopInstall() {
+      const plan = native.current;
+      const desktop = input.readDesktop();
+      const stage = desktop.jones?.stagedHandle;
+      const from = desktop.jones?.installedSource;
+      if (
+        !plan?.laptop.autoInstall ||
+        !stage ||
+        !from ||
+        plan.laptop.operations.at(-1)?.result?.status !== "completed"
+      )
+        throw new Error("Missing scripted Laptop consent or stage.");
+      return laptop("install", {
+        stagedHandle: stage,
+        targetSource: plan.target.sourceSha,
+        currentVersion: desktop.currentVersion,
+        expectedInstalledSource: from.sha,
+        reviewedAt: iso(),
+      });
+    },
+    setLaptopGatePaused(paused: boolean) {
+      const plan = native.current;
+      if (plan?.laptop.gate === undefined) throw new Error("Fixture Laptop was never verified.");
+      const { gatePause: _pause, gateClosed: _closed, ...laptop } = plan.laptop;
+      revise({
+        ...plan,
+        laptop: paused
+          ? { ...laptop, gatePause: true, gateClosed: { at: iso(), reason: "blocked" } }
+          : laptop,
+      });
+    },
+    requireLaptopReopen() {
+      native = { ...native, laptop: { ...native.laptop, reopenToCheckInstall: true } };
+      notify();
+    },
     setSupported,
     snapshot: () => native,
   };

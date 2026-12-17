@@ -1,6 +1,6 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Fixture placement needs native statfs to reject memory-backed storage before constructing DatabaseSync.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Fixture placement needs native statfs to reject memory-backed storage before constructing DatabaseSync.
 import * as NodeFS from "node:fs";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Synchronous fixture placement guards share native paths with DatabaseSync and statfs.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Synchronous fixture placement guards share native paths with DatabaseSync and statfs.
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import type * as NodeWorkerThreads from "node:worker_threads";

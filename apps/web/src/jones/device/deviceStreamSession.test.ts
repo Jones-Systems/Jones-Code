@@ -1,9 +1,10 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import type { DeviceStreamClient, DeviceStreamEvents } from "@t3tools/client-runtime/device/stream";
 import { EnvironmentId } from "@t3tools/contracts";
 import { AtomRegistry } from "effect/reactivity";
 import { afterEach, expect, it, vi } from "vite-plus/test";
+import { deviceStreamScreenAtom } from "../../components/device/deviceStreamScreen";
 import {
-  deviceStreamScreenAtom,
   deviceStreamSessionAtom,
   type DeviceStreamLifecycle,
 } from "../../components/device/deviceStreamSession";

@@ -13,11 +13,14 @@ import { HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
 
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
+import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
 import { SERVICE_LAUNCHER_PROTOCOL } from "./cloud/serviceProtocol.ts";
 import * as ServerConfig from "./config.ts";
 import { resolveServerParallelismProfile } from "./jones/serverParallelism/config.ts";
+import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
+import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -125,12 +128,14 @@ it.effect("parks automatic pull until activation without delaying command readin
         Layer.succeed(SqlClient.SqlClient, sql),
         FileSystem.layerNoop({}),
         Layer.succeed(HostProcess.Environment, {}),
+        Layer.mock(BackgroundPolicy.BackgroundPolicy)({ shouldRunHostWork: Effect.succeed(true) }),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
         Layer.mock(EventSink.EventSinkV2)({
           supersededTerminalTrace: SupersededTerminalTrace.make(),
         }),
         Layer.mock(EffectOutbox.EffectOutboxV2)({}),
         Layer.mock(Keybindings.Keybindings)({ start: Effect.void }),
+        Layer.mock(DirectEndpoints.DirectEndpoints)({}),
         Layer.mock(LegacyV1ThreadImporter.LegacyV1ThreadImporter)({
           pendingThreadCount: Effect.succeed(0),
           reconcileShells: Effect.succeed(importSummary),
@@ -145,6 +150,7 @@ it.effect("parks automatic pull until activation without delaying command readin
           ...unusedCorePorts(),
           recoverCodexFailover: Effect.void,
           recoverSelfSettlements: Effect.void,
+          recoverUsageLimitObligations: Effect.void,
           recoverDelegatedTasks: Effect.void,
           recoverRemoteTaskQuestions: Effect.void,
           recoverPlannedUpdateQueues: Effect.void,
@@ -192,13 +198,14 @@ it.effect("parks automatic pull until activation without delaying command readin
             ),
         }),
         Layer.mock(GitVcsDriver.GitVcsDriver)({
-          statusDetails: (root) =>
+          statusDetailsRemote: (root) =>
             Deferred.succeed(statusCalled, root).pipe(
               Effect.andThen(Effect.never),
               Effect.onInterrupt(() => Deferred.succeed(statusInterrupted, undefined)),
             ),
         }),
-        Layer.mock(AnalyticsService.AnalyticsService)({ record: () => Effect.void }),
+        Layer.mock(GitWorkflowService.GitWorkflowService)({}),
+        Layer.mock(AnalyticsService.AnalyticsService)({ record: () => Effect.succeed(false) }),
         // No provider logins or Connect link, so startup records no owners.
         FileSystem.layerNoop({}),
         Layer.mock(ServerSecretStore.ServerSecretStore)({ get: () => Effect.succeedNone }),

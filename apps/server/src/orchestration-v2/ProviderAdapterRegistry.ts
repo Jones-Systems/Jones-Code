@@ -2,6 +2,7 @@ import {
   ProviderInstanceId,
   ProviderSetupError,
   type OrchestrationV2ProviderCapabilities,
+  type ServerProvider,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -9,8 +10,11 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 
+import * as ModelManifest from "../provider/ModelManifest.ts";
+import { brokenRuntimeError } from "../provider/providerCompatibility.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import { ProviderAdapterDriverCreateError } from "@t3tools/provider-core/server/adapterDriver";
+import type { ProviderAuthController } from "@t3tools/provider-core/server/auth";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 const isProviderSetupError = Schema.is(ProviderSetupError);
@@ -22,6 +26,9 @@ export class ProviderAdapterRegistryLookupError extends Schema.TaggedError<Provi
   },
 ) {
   override get message(): string {
+    if (this.instanceId === "grok") {
+      return "The legacy Grok Build ACP integration was retired. Choose another provider to continue.";
+    }
     return `No orchestration provider adapter is registered for ${this.instanceId}.`;
   }
 }
@@ -38,10 +45,14 @@ export const ProviderAdapterRegistryV2Error = Schema.Union([
 ]);
 export type ProviderAdapterRegistryV2Error = typeof ProviderAdapterRegistryV2Error.Type;
 
+type RegisteredProviderAdapter = ProviderAdapter.ProviderAdapterV2["Service"] & {
+  readonly credentialBinding?: ProviderAuthController["credentialBinding"];
+};
+
 export interface ProviderAdapterRegistryV2Shape {
   readonly get: (
     instanceId: ProviderInstanceId,
-  ) => Effect.Effect<ProviderAdapter.ProviderAdapterV2["Service"], ProviderAdapterRegistryV2Error>;
+  ) => Effect.Effect<RegisteredProviderAdapter, ProviderAdapterRegistryV2Error>;
   readonly list: () => Effect.Effect<ReadonlyArray<ProviderInstanceId>>;
   readonly getMetadata?: (instanceId: ProviderInstanceId) => Effect.Effect<
     {
@@ -62,11 +73,12 @@ export class ProviderAdapterRegistryV2 extends Context.Service<
 export const layerFromProviderInstanceRegistry: Layer.Layer<
   ProviderAdapterRegistryV2,
   never,
-  ProviderInstanceRegistry.ProviderInstanceRegistry
+  ProviderInstanceRegistry.ProviderInstanceRegistry | ModelManifest.ModelManifest
 > = Layer.effect(
   ProviderAdapterRegistryV2,
   Effect.gen(function* () {
     const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
+    const manifest = yield* ModelManifest.ModelManifest;
     return ProviderAdapterRegistryV2.of({
       get: Effect.fn("ProviderAdapterRegistryV2.get")(function (instanceId) {
         return instances.getInstance(instanceId).pipe(
@@ -75,12 +87,33 @@ export const layerFromProviderInstanceRegistry: Layer.Layer<
               return new ProviderAdapterRegistryLookupError({ instanceId });
             const adapter = instance.orchestrationAdapter;
             const auth = instance.auth;
-            if (!auth) return Effect.succeed(adapter);
+            const binding = auth?.credentialBinding;
+            const refuseBroken = Effect.fnUntraced(function* (snapshot: ServerProvider) {
+              return snapshot.version
+                ? brokenRuntimeError({
+                    instanceId,
+                    name: snapshot.displayName ?? instance.displayName ?? adapter.driver,
+                    version: snapshot.version,
+                    advisory: ModelManifest.providerCompatibility(
+                      yield* manifest.current,
+                      adapter.driver,
+                      snapshot.version,
+                    ),
+                  })
+                : undefined;
+            });
             return Effect.succeed({
               ...adapter,
+              credentialBinding: binding,
               openSession: (input) => {
                 const open = Effect.gen(function* () {
-                  const binding = auth.credentialBinding;
+                  if (!adapter.checksVersionAtHandshake) {
+                    let refused = yield* refuseBroken(yield* instance.snapshot.getSnapshot);
+                    // The last probe may predate an update, so look again before refusing.
+                    if (refused) refused = yield* refuseBroken(yield* instance.snapshot.refresh);
+                    if (refused) return yield* refused;
+                  }
+                  if (!auth) return yield* adapter.openSession(input);
                   const related = binding
                     ? (yield* instances.listInstances).filter(
                         (instance) =>
@@ -122,7 +155,7 @@ export const layerFromProviderInstanceRegistry: Layer.Layer<
                   ),
                 );
               },
-            } satisfies ProviderAdapter.ProviderAdapterV2["Service"]);
+            } satisfies RegisteredProviderAdapter);
           }),
         );
       }),
@@ -156,25 +189,48 @@ export const layerFromProviderInstanceRegistry: Layer.Layer<
 
 function makeRegistry(
   adapters: ReadonlyArray<ProviderAdapter.ProviderAdapterV2["Service"]>,
+  continuationKeys?: Readonly<Record<string, string>>,
 ): ProviderAdapterRegistryV2Shape {
+  const get = Effect.fn("ProviderAdapterRegistry.get")(function* (instanceId: ProviderInstanceId) {
+    const adapter = adapters.find((candidate) => candidate.instanceId === instanceId);
+    if (!adapter) {
+      return yield* new ProviderAdapterRegistryLookupError({ instanceId });
+    }
+    return adapter;
+  });
   return {
-    get: Effect.fn("ProviderAdapterRegistry.get")(function* (instanceId) {
-      const adapter = adapters.find((candidate) => candidate.instanceId === instanceId);
-      if (!adapter) {
-        return yield* new ProviderAdapterRegistryLookupError({ instanceId });
-      }
-      return adapter;
-    }),
+    get,
     list: () => Effect.succeed(adapters.map((adapter) => adapter.instanceId)),
+    ...(continuationKeys === undefined
+      ? {}
+      : {
+          getMetadata: Effect.fn("ProviderAdapterRegistry.getMetadata")(function* (instanceId) {
+            const adapter = yield* get(instanceId);
+            const capabilities = yield* adapter
+              .getCapabilities()
+              .pipe(
+                Effect.mapError(
+                  (cause) => new ProviderAdapterRegistryMetadataError({ instanceId, cause }),
+                ),
+              );
+            return {
+              driver: adapter.driver,
+              continuationKey: continuationKeys[instanceId] ?? `${adapter.driver}:${instanceId}`,
+              enabled: true,
+              capabilities,
+            };
+          }),
+        }),
   };
 }
 
 export function layerFromAdapters(
   adapters: ReadonlyArray<ProviderAdapter.ProviderAdapterV2["Service"]>,
+  options?: { readonly continuationKeys?: Readonly<Record<string, string>> },
 ): Layer.Layer<ProviderAdapterRegistryV2> {
   return Layer.succeed(
     ProviderAdapterRegistryV2,
-    ProviderAdapterRegistryV2.of(makeRegistry(adapters)),
+    ProviderAdapterRegistryV2.of(makeRegistry(adapters, options?.continuationKeys)),
   );
 }
 

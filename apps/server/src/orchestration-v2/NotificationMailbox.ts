@@ -19,8 +19,8 @@ export function isBufferedProviderNotification(
   );
 }
 
-/** Acceptance and receipts cannot commit atomically; reuse message ids for at-least-once delivery. */
-export function isUndeliveredMailboxSteer(
+/** Terminal state identifies the steer's old target. Delivery still needs its own evidence. */
+export function isSettledMailboxSteer(
   projection: Pick<OrchestrationV2ThreadProjection, "messages" | "runs" | "providerTurns">,
   messageId: MessageId,
 ): boolean {

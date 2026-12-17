@@ -97,8 +97,11 @@ const ports = (input: {
   readonly observation?: Effect.Effect<RuntimeObservation.ProviderRuntimeObservation>;
 }) =>
   Layer.succeed(ProviderSessionManager.ProviderSessionManagerV2, {
+    checkCompatible: () => Effect.void,
+    holdForTurnStart: (_input, effect) => effect,
     isMcpCallerAttached: () => Effect.succeed(false),
     releaseUnlessBusy: () => Effect.die("Unexpected releaseUnlessBusy"),
+    forgetLoadedProviderThread: () => Effect.die("Unexpected provider retirement"),
     otherWorkingThreads: () => Effect.die("Unexpected otherWorkingThreads"),
     subscribePromptSuggestion: () => Stream.empty,
     isLive: () => Effect.die("A census must use captured runtime attachment evidence"),

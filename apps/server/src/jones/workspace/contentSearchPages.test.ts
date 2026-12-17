@@ -142,13 +142,15 @@ it.effect(
           truncated: false,
         });
         expect(grep).toHaveBeenCalledTimes(2);
+        // fff's plain search folds ASCII only, so an accented query is searched as a folded regex.
         expect(grep).toHaveBeenCalledWith(
-          "café",
+          "[cC][aA][fF](?:É|é)",
           expect.objectContaining({
-            mode: "plain",
-            smartCase: true,
+            mode: "regex",
+            smartCase: false,
             pageSize: 2,
-            maxMatchesPerFile: 2,
+            // One past the per-file cap, so a file with more hits than it reports truncation.
+            maxMatchesPerFile: 3,
           }),
         );
       }),
@@ -268,20 +270,27 @@ it.effect("preserves the result limit and first regex fallback across empty page
       expect(result.matches).toHaveLength(2);
       expect(result.truncated).toBe(true);
       expect(result.regexFallbackError).toBe("first compile failure");
-      // An invalid case-insensitive regex retries the same page literally, so `(?i)` is not searched.
-      expect(grep).toHaveBeenCalledTimes(3);
+      // The whole-word wrapper is used only after fff compiles the regex as typed; it reports the
+      // invalid regex, so pages search the typed regex and then, literally, the same page.
+      expect(grep).toHaveBeenCalledTimes(4);
       expect(grep).toHaveBeenNthCalledWith(
         1,
+        "(?i)[",
+        expect.objectContaining({ mode: "regex", smartCase: false, pageSize: 1 }),
+      );
+      // An invalid case-insensitive regex retries the same page literally, so `(?i)` is not searched.
+      expect(grep).toHaveBeenNthCalledWith(
+        2,
         "(?i)[",
         expect.objectContaining({ mode: "regex", smartCase: false, cursor: null }),
       );
       expect(grep).toHaveBeenNthCalledWith(
-        2,
+        3,
         "[",
         expect.objectContaining({ mode: "plain", smartCase: true, cursor: null }),
       );
       expect(grep).toHaveBeenNthCalledWith(
-        3,
+        4,
         "[",
         expect.objectContaining({ mode: "plain", smartCase: true, cursor: next }),
       );
@@ -315,15 +324,17 @@ it.effect(
     Effect.scoped(
       Effect.gen(function* () {
         const next = cursor(1);
-        const grep = vi.fn<FileFinder["grep"]>((_query, options) => {
+        const grep = vi.fn<FileFinder["grep"]>((query, options) => {
+          expect(query).toBe(String.raw`(?-u)\bneedle\b`);
+          expect(options?.mode).toBe("regex");
           expect(options?.pageSize).toBe(100);
-          expect(options?.maxMatchesPerFile).toBe(100);
+          expect(options?.maxMatchesPerFile).toBe(101);
           return {
             ok: true,
             value:
               options?.cursor === null
-                ? page([match("needleSuffix")], next)
-                : page([match()], null),
+                ? page([match("éneedle", [[2, 8]])], next)
+                : page([match("needle, needle")], null),
           };
         });
         const { index } = makeIndex(grep);
@@ -332,10 +343,62 @@ it.effect(
 
         expect(grep).toHaveBeenCalledTimes(2);
         expect(grep.mock.calls[1]?.[1]?.cursor).toBe(next);
-        expect(result.matches.map((item) => item.lineContent)).toEqual(["needle"]);
+        expect(result.matches).toMatchObject([
+          {
+            lineContent: "needle, needle",
+            matchRanges: [
+              { start: 0, end: 6 },
+              { start: 8, end: 14 },
+            ],
+          },
+        ]);
         expect(result.truncated).toBe(false);
       }),
     ),
+);
+
+it.effect("retries a failed internal whole-word prefilter at the current cursor", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const next = cursor(1);
+      const grep = vi.fn<FileFinder["grep"]>((_query, options) => ({
+        ok: true,
+        value:
+          options?.cursor === null
+            ? page([match("éneedle", [[2, 8]])], next)
+            : options?.mode === "regex"
+              ? { ...page([], cursor(2)), regexFallbackError: "unsupported prefilter" }
+              : page([match()], null),
+      }));
+      const { index } = makeIndex(grep);
+      const searchIndex = yield* index;
+      const result = yield* searchIndex.searchContents({ ...input, wholeWord: true });
+
+      expect(grep).toHaveBeenCalledTimes(3);
+      expect(grep).toHaveBeenNthCalledWith(
+        2,
+        String.raw`(?-u)\bneedle\b`,
+        expect.objectContaining({ mode: "regex", cursor: next, enforceTimeBudget: true }),
+      );
+      expect(grep).toHaveBeenNthCalledWith(
+        3,
+        "needle",
+        expect.objectContaining({ mode: "plain", cursor: next, enforceTimeBudget: true }),
+      );
+      expect(grep.mock.calls[2]?.[1]?.cursor).toBe(next);
+      expect(result).toEqual({
+        matches: [
+          {
+            path: "src/words.ts",
+            lineNumber: 1,
+            lineContent: "needle",
+            matchRanges: [{ start: 0, end: 6 }],
+          },
+        ],
+        truncated: false,
+      });
+    }),
+  ),
 );
 
 it.effect("applies the deadline after a raw match even if whole-word filtering removes it", () =>

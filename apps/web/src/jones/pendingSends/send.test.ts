@@ -7,10 +7,16 @@ import {
   ThreadId,
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
-import type { PreparedThreadTurn, StartThreadTurnInput } from "@t3tools/client-runtime/operations";
+import {
+  AccountAutoRoutingSessionError,
+  type PreparedThreadTurn,
+  type StartThreadTurnInput,
+} from "@t3tools/client-runtime/operations";
 import { createPendingSendStore } from "./store";
 import { sendPendingTurn } from "./send";
-import { startFanoutThread } from "../../components/chat/chatViewSend";
+import { useAttachmentUploadStore } from "../../lib/attachmentUploadQueue";
+import { DraftId } from "../../composerDraftStore";
+import { prepareTurnAttachments, startFanoutThread } from "../../components/chat/chatViewSend";
 const environmentId = EnvironmentId.make("env");
 const input: StartThreadTurnInput = {
   threadId: ThreadId.make("thread"),
@@ -36,6 +42,49 @@ const deferred = <A>() => {
 };
 
 describe("prepared pending turn", () => {
+  it("reports the failed attachment reason only for the sending environment", async () => {
+    const id = "failed-file";
+    const send = () =>
+      prepareTurnAttachments({
+        environmentId,
+        usesAttachmentUploads: true,
+        draftTarget: DraftId.make("draft"),
+        attachments: [
+          {
+            id,
+            type: "file",
+            name: "notes.pdf",
+            mimeType: "application/pdf",
+            sizeBytes: 3,
+            file: null,
+          },
+        ],
+      });
+    const original = useAttachmentUploadStore.getState();
+    try {
+      useAttachmentUploadStore.setState({
+        uploadsByImageId: {
+          [id]: { status: "failed", environmentId, reason: "Upload rejected (413)" },
+        },
+      });
+      await expect(send()).rejects.toThrow(
+        "Attachment 'notes.pdf' failed to upload: Upload rejected (413)",
+      );
+      useAttachmentUploadStore.setState({
+        uploadsByImageId: {
+          [id]: {
+            status: "failed",
+            environmentId: EnvironmentId.make("other"),
+            reason: "Private failure",
+          },
+        },
+      });
+      await expect(send()).rejects.toThrow("Attachment 'notes.pdf' failed to upload.");
+    } finally {
+      useAttachmentUploadStore.setState(original);
+    }
+  });
+
   it("admits before asynchronous preparation and never dispatches a preparation failure", async () => {
     const store = createPendingSendStore();
     const preparation = deferred<ReturnType<typeof failure>>();
@@ -54,6 +103,61 @@ describe("prepared pending turn", () => {
     await result;
     expect(store.getSnapshot()).toMatchObject([{ delivery: "failed", working: false }]);
     expect(dispatch).not.toHaveBeenCalled();
+  });
+  it("waits for the recovery write and never issues when that write fails", async () => {
+    const store = createPendingSendStore();
+    const saving = deferred<boolean>();
+    const beforeDispatch = vi.fn(async () => {
+      if (!(await saving.promise)) throw new Error("Storage unavailable");
+    });
+    const dispatch = vi.fn(async () => AsyncResult.success({ sequence: 1 }));
+    const result = sendPendingTurn({
+      environmentId,
+      input,
+      store,
+      prepare: async () => AsyncResult.success(prepared),
+      beforeDispatch,
+      dispatch,
+    });
+    await Promise.resolve();
+    expect(beforeDispatch).toHaveBeenCalledWith(prepared);
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(store.getSnapshot()[0]?.issued).toBe(false);
+
+    saving.resolve(false);
+    expect((await result)._tag).toBe("Failure");
+    expect(store.getSnapshot()[0]).toMatchObject({ issued: false, delivery: "failed" });
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+  it("restores an unsent draft on capability loss and preserves uncertain earlier attempts", async () => {
+    const unsupported = () =>
+      AsyncResult.failure<never, Error>(
+        Cause.fail(
+          new AccountAutoRoutingSessionError({ message: "Automatic accounts unavailable" }),
+        ),
+      );
+    const prepare = async () => AsyncResult.success(prepared);
+    const first = createPendingSendStore();
+    await sendPendingTurn({
+      environmentId,
+      input,
+      store: first,
+      prepare,
+      dispatch: async () => unsupported(),
+    });
+    expect(first.getSnapshot()[0]?.delivery).toBe("failed");
+
+    const issued = createPendingSendStore();
+    await sendPendingTurn({
+      environmentId,
+      input,
+      store: issued,
+      prepare,
+      dispatch: vi.fn().mockResolvedValueOnce(failure()).mockResolvedValueOnce(unsupported()),
+    });
+    expect(issued.getSnapshot()[0]?.delivery).toBe("uncertain");
+    await issued.getSnapshot()[0]!.retry!();
+    expect(issued.getSnapshot()[0]?.delivery).toBe("uncertain");
   });
   it("manual Retry is single-flight and dispatches the same prepared object without preparation or reconnect dispatch", async () => {
     const store = createPendingSendStore();

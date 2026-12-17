@@ -1,3 +1,6 @@
+import { msg } from "gt-react-native";
+import { m } from "../i18n/messages";
+import { cloudOutboxArchiveFencesAtom } from "../jones/accountRouting/cloudOutboxFence";
 import { appAtomRegistry } from "./atom-registry";
 import { createThreadOutboxManager } from "./thread-outbox-manager";
 import type { QueuedThreadMessage } from "./thread-outbox-model";
@@ -16,8 +19,13 @@ export async function flushThreadOutbox(): Promise<void> {
   await flushThreadOutboxWrites();
 }
 
-export function enqueueThreadOutboxMessage(message: QueuedThreadMessage): Promise<void> {
-  return threadOutboxManager.enqueue({
+export async function enqueueThreadOutboxMessage(message: QueuedThreadMessage): Promise<void> {
+  // Read the durable ordering floor before assigning a position after cold start.
+  await threadOutboxManager.load();
+  if (appAtomRegistry.get(cloudOutboxArchiveFencesAtom).has(message.environmentId)) {
+    throw new Error(m(msg("Could not preserve queued messages.")));
+  }
+  await threadOutboxManager.enqueue({
     ...message,
     issuance: message.issuance ?? { state: "unissued" },
   });
@@ -33,6 +41,14 @@ export function updateThreadOutboxMessage(
   expectedRevision?: number,
 ): Promise<boolean> {
   return threadOutboxManager.update(message, expectedRevision);
+}
+
+/** Changes the message as it is when its turn comes; false when it is gone or `change` returns null. */
+export function modifyThreadOutboxMessage(
+  messageId: QueuedThreadMessage["messageId"],
+  change: (message: QueuedThreadMessage) => QueuedThreadMessage | null,
+): Promise<boolean> {
+  return threadOutboxManager.modify(messageId, change);
 }
 
 export function threadOutboxRevision(messageId: QueuedThreadMessage["messageId"]): number {

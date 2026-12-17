@@ -1,5 +1,5 @@
 import { JonesDesktopUpdateController } from "./JonesDesktopUpdatesCore.ts";
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Disposable synthetic qualification state and explicit effect ports.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Disposable synthetic qualification state and explicit effect ports.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
@@ -70,7 +70,7 @@ async function assertPickerOwnedState(
 
 export async function createPickerVerificationCore(input: PickerVerificationInput) {
   await assertPickerOwnedState(input);
-  const scope = Effect.runSync(Scope.make());
+  const scope = Scope.makeUnsafe();
   const nativeCalls: string[] = [];
   const forbidden = async (name: string): Promise<never> => {
     nativeCalls.push(name);

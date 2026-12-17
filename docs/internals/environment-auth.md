@@ -66,10 +66,12 @@ parameters only pick targets; see
 [threadAccess](../../apps/server/src/mcp/threadAccess.ts).
 
 These clients have no calling thread, so `/mcp` does not offer them tools that
-act as one, such as `request_secret` or `delegate_task`. Hiding is only
-discovery: the handlers still refuse such a call with
-`thread_credential_required`. A secret card belongs to a thread's run, so an
-outside agent that needs a secret starts a thread and lets that agent ask.
+act as one, such as `request_secret` or `delegate_task`. The tools are hidden
+from calls as well as from listing: such a call gets JSON-RPC `-32602`
+`Tool '<name>' not found` before any handler runs. The handlers still refuse
+with `thread_credential_required` if a call ever reaches them. A secret card
+belongs to a thread's run, so an outside agent that needs a secret starts a
+thread and lets that agent ask.
 
 Issuer and resource URLs come from the request's Host and
 `X-Forwarded-Proto`, so one server answers over loopback, Tailscale Serve and a

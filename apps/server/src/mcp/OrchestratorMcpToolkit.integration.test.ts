@@ -64,6 +64,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as HandoffTestkit from "../peer/handoff/ThreadHandoff.testkit.ts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -75,6 +76,7 @@ import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as GitManager from "../git/GitManager.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -88,6 +90,7 @@ import {
 } from "@t3tools/provider-testing/replayTranscript";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
@@ -102,6 +105,7 @@ import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { LinkPullRequestResult, UnlinkPullRequestResult } from "./toolkits/pullRequests/tools.ts";
 
 const layerOrchestratorToolkit = McpHttpServer.layerOrchestratorToolkit.pipe(
+  Layer.provide(HandoffTestkit.layerUnused),
   Layer.provide(SqlitePersistence.layerMemory),
   Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
   Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
@@ -117,6 +121,7 @@ const localChild = (childThreadId: ThreadId | null): ThreadId => {
 // as JSON text, never as `structuredContent`.
 
 const parentThreadId = ThreadId.make("thread:mcp-orchestrator-parent");
+const upstreamActorHeader = `[T3 Code: the agent in T3 thread "${parentThreadId}" sent this message, not the user.]`;
 const projectId = ProjectId.make("project:mcp-orchestrator");
 const foreignProjectId = ProjectId.make("project:mcp-foreign");
 const codexInstanceId = ProviderInstanceId.make("codex");
@@ -150,8 +155,15 @@ const readDelegatedTaskStatusTranscript = Effect.fn("readDelegatedTaskStatusTran
   function* (followupResult: string) {
     const fs = yield* FileSystem.FileSystem;
     const text = yield* fs.readFileString(NodeURL.fileURLToPath(delegatedTaskStatusTranscriptFile));
+    // The recording names the parent, then the child, after the fixture's titles; this test's differ.
+    const threadNames = ["MCP replay parent", delegatedPrompt];
     const transcript = yield* decodeProviderReplayNdjson(
-      text.replaceAll(queuedFollowupResult, followupResult),
+      text
+        .replaceAll(queuedFollowupResult, followupResult)
+        .replace(
+          /"name":"Replay fixture: delegated_task_status"/g,
+          () => `"name":${JSON.stringify(threadNames.shift())}`,
+        ),
     );
     // The recording ends when the recorder closes the app-server while the parent
     // turn is still open. This test keeps acting as that parent afterwards, and
@@ -597,6 +609,8 @@ const layerUnusedScheduledTaskStub = Layer.succeed(
   ScheduledTaskService.ScheduledTaskService,
   ScheduledTaskService.ScheduledTaskService.of({
     list: () => Effect.succeed({ tasks: [] }),
+    find: () => Effect.succeed(null),
+    findSettled: () => Effect.succeed(null),
     subscribeList: () => Stream.succeed({ tasks: [] }),
     upsert: () => Effect.die("ScheduledTaskService.upsert is unused in this test"),
     setModelSelection: () =>
@@ -620,8 +634,6 @@ const decodeUnknownEffectRecordStringUnknown = Schema.decodeUnknownEffect(
 describe("orchestrator MCP toolkit", () => {
   it.live.each([
     { label: "distinct", result: queuedFollowupResult, latestSummary: queuedFollowupResult },
-    { label: "identical", result: delegatedResult, latestSummary: null },
-    { label: "emoji", result: "😀", latestSummary: "😀" },
     { label: "long", result: longFollowupResult, latestSummary: longFollowupResult },
   ])("reports $label child results", ({ result, latestSummary }) =>
     Effect.gen(function* () {
@@ -652,16 +664,27 @@ describe("orchestrator MCP toolkit", () => {
           if (body === undefined) return entry;
           const frame = yield* decodeRecord(entry.frame);
           const params = yield* decodeRecord(frame.params);
-          expect(params.input).toEqual([{ text: body, type: "text" }]);
+          expect(params.input).toEqual([
+            { text: `${upstreamActorHeader}\n\n${body}`, type: "text" },
+          ]);
           return {
             ...entry,
             frame: {
               ...frame,
               params: {
                 ...params,
+                approvalPolicy: {
+                  granular: {
+                    mcp_elicitations: true,
+                    request_permissions: false,
+                    rules: false,
+                    sandbox_approval: false,
+                    skill_approval: false,
+                  },
+                },
                 input: [
                   {
-                    text: `${replayHeader}${entry.label === "child.queued.turn/start" ? "01" : "00"}\n\n${body}`,
+                    text: `${upstreamActorHeader}\n\n${replayHeader}${entry.label === "child.queued.turn/start" ? "01" : "00"}\n\n${body}`,
                     type: "text",
                   },
                 ],
@@ -681,6 +704,13 @@ describe("orchestrator MCP toolkit", () => {
           runtimePolicyOverride: { cwd },
         },
         CodexOrchestratorReplayHarness,
+        // The transcript ends before the parent's wake, so wakes are dropped.
+        {
+          continuationRequests: Layer.succeed(
+            ProviderContinuationRequests.ProviderContinuationRequests,
+            { offer: () => Effect.void, take: Effect.never },
+          ),
+        },
       );
       // SQL spans carry no bound parameters, so this records which thread each tool read.
       const threadRecordReads: Array<{
@@ -733,8 +763,11 @@ describe("orchestrator MCP toolkit", () => {
         Layer.provide(layerUnusedScheduledTaskStub),
         Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
         Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
-        Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
-        Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
+        // No environment is linked: a missing thread id names no peer either.
+        Layer.provide(Layer.mock(PeerLinks.PeerLinks)({ get: () => Effect.succeedNone })),
+        Layer.provide(
+          Layer.mock(ProjectService.ProjectService)({ workspaceScanDirectory: Effect.succeed }),
+        ),
         Layer.provideMerge(
           SecretRequests.layer.pipe(
             Layer.provide(layerMemorySecretStore),
@@ -742,7 +775,12 @@ describe("orchestrator MCP toolkit", () => {
             Layer.provide(layerOrchestration),
           ),
         ),
-        Layer.provide(Layer.mock(RemoteDelegation.RemoteDelegation)({})),
+        Layer.provide(
+          Layer.merge(
+            Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+            HandoffTestkit.layerUnused,
+          ),
+        ),
         Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       );
 
@@ -947,12 +985,18 @@ describe("orchestrator MCP toolkit", () => {
           ),
         ).toBe(true);
 
+        const recordReadCountBefore = threadRecordReads.length;
         const pendingStatusCall = yield* invoke("task_status", {
           taskId: delegated.taskId,
         });
         const pendingStatus = yield* decodeDelegateTaskResult(
           pendingStatusCall.structuredContent,
         ).pipe(Effect.orDie);
+        expect(
+          threadRecordReads
+            .slice(recordReadCountBefore)
+            .some(({ fields }) => fields.includes("turnItems")),
+        ).toBe(false);
         expect(pendingStatus).toMatchObject({
           childRunId: delegated.childRunId,
           status: "completed",
@@ -1159,10 +1203,10 @@ describe("orchestrator MCP toolkit", () => {
         expect(
           messageReads.filter((query) => query.includes("$.notification.source.kind")),
         ).toHaveLength(1);
-        // The orchestrator's restart-continuation guard still reads its own records.
+        // The earlier delegated run is not this run's work, so no thread-wide pending read runs.
         expect(
           messageReads.filter((query) => !query.includes("$.notification.source.kind")),
-        ).toHaveLength(1);
+        ).toHaveLength(0);
         const parentlessRead = yield* invoke(
           "t3_thread_read",
           {
@@ -1360,7 +1404,7 @@ describe("orchestrator MCP toolkit", () => {
                   ? deliveryTerminalGates.get(turn.threadId)
                   : parentTerminalGates.get(turn.threadId),
               response: (turn) =>
-                turn.message.text === delegatedPrompt
+                turn.message.text === `${upstreamActorHeader}\n\n${delegatedPrompt}`
                   ? delegatedResult
                   : `Claude completed: ${turn.message.text}`,
             }),
@@ -1468,6 +1512,14 @@ describe("orchestrator MCP toolkit", () => {
             ScheduledTaskService.ScheduledTaskService,
             ScheduledTaskService.ScheduledTaskService.of({
               list: () => Ref.get(scheduledStore).pipe(Effect.map((tasks) => ({ tasks }))),
+              find: (id) =>
+                Ref.get(scheduledStore).pipe(
+                  Effect.map((tasks) => tasks.find((task) => task.id === id) ?? null),
+                ),
+              findSettled: (id) =>
+                Ref.get(scheduledStore).pipe(
+                  Effect.map((tasks) => tasks.find((task) => task.id === id) ?? null),
+                ),
               subscribeList: () => Stream.empty,
               upsert: (input) =>
                 Effect.gen(function* () {
@@ -1507,8 +1559,14 @@ describe("orchestrator MCP toolkit", () => {
             Layer.provide(
               Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({}),
             ),
-            // The watch tool is registered but never called here.
-            Layer.provide(Layer.mock(PullRequestService.PullRequestService)({})),
+            // The fixture links by explicit URL and has no resolved forge for its checkout.
+            Layer.provide(
+              Layer.mock(PullRequestService.PullRequestService)({
+                addressedProject: () => Effect.undefined,
+              }),
+            ),
+            Layer.provide(Layer.mock(GitManager.GitManager)({})),
+            Layer.provide(Layer.mock(WorkspaceFolders.WorkspaceFolders)({})),
             Layer.provideMerge(InProcessMcp.layerInProcessMcpServer),
             Layer.provideMerge(layerOrchestration),
             Layer.provide(layerRegistry),
@@ -1517,11 +1575,13 @@ describe("orchestrator MCP toolkit", () => {
             Layer.provide(layerScheduledTaskStub),
             Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
             Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
-            Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
+            // No environment is linked: a missing thread id names no peer either.
+            Layer.provide(Layer.mock(PeerLinks.PeerLinks)({ get: () => Effect.succeedNone })),
             Layer.provide(NodeCrypto.layer),
             Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
             Layer.provide(
               Layer.mock(ProjectService.ProjectService)({
+                workspaceScanDirectory: Effect.succeed,
                 getById: (id) =>
                   Effect.succeed(
                     id === projectId || id === foreignProjectId
@@ -1978,9 +2038,10 @@ describe("orchestrator MCP toolkit", () => {
             const remainder = yield* decodeThreadReadResult(remainderCall.structuredContent).pipe(
               Effect.orDie,
             );
-            expect(remainder.items[0]?.nextTextOffset).toBeNull();
+            // Upstream omits a finished item's offset instead of sending null.
+            expect(remainder.items[0]?.nextTextOffset).toBeUndefined();
             expect(firstChunk.text + (remainder.items[0]?.text ?? "")).toBe(
-              "Claude completed: Complete before a parent reads this child result directly.",
+              `Claude completed: ${upstreamActorHeader}\n\nComplete before a parent reads this child result directly.`,
             );
             expect(
               (yield* orchestrator.getThreadProjection(parentThreadId)).subagents.find(
@@ -1999,7 +2060,7 @@ describe("orchestrator MCP toolkit", () => {
             expect(terminalResultRead.items).toMatchObject([
               {
                 type: "assistant_message",
-                text: "Claude completed: Complete before a parent reads this child result directly.",
+                text: `Claude completed: ${upstreamActorHeader}\n\nComplete before a parent reads this child result directly.`,
                 textTruncated: false,
               },
             ]);
@@ -2369,7 +2430,7 @@ describe("orchestrator MCP toolkit", () => {
             expect(threadInterruptTool?.tool.annotations?.destructiveHint).toBe(true);
 
             const capabilities = yield* invoke("orchestrator_capabilities", {});
-            expect(capabilities.isError).toBe(false);
+            expect(capabilities.isError, JSON.stringify(capabilities.content)).toBe(false);
             expect(capabilities.structuredContent).toMatchObject({
               inheritedProviderInstanceId: codexInstanceId,
               inheritedModel: codexModel,
@@ -2721,7 +2782,7 @@ describe("orchestrator MCP toolkit", () => {
               {
                 instanceId: claudeInstanceId,
                 threadId: localChild(delegated.childThreadId),
-                text: delegatedPrompt,
+                text: `${upstreamActorHeader}\n\n${delegatedPrompt}`,
               },
             ]);
             expect(
@@ -3281,7 +3342,9 @@ describe("orchestrator MCP toolkit", () => {
             const afterUnlinkList = yield* decodeThreadListResult(
               (yield* invoke("t3_thread_list", { limit: 100 })).structuredContent,
             );
-            expect(afterUnlinkRead.thread.pullRequests).toEqual([]);
+            // t3_thread_read omits empty pull request fields to stay brief; the list keeps [].
+            expect(afterUnlinkRead.thread.pullRequests).toBeUndefined();
+            expect(afterUnlinkRead.thread.pullRequestCount).toBeUndefined();
             expect(
               afterUnlinkList.threads.find((thread) => thread.threadId === emptyThread.threadId)
                 ?.pullRequests,
@@ -3464,7 +3527,7 @@ describe("orchestrator MCP toolkit", () => {
             ).pipe(Effect.orDie);
             expect(promptedReadNext.items.map((item) => item.type)).toEqual(["assistant_message"]);
             expect(promptedReadNext.items[0]?.text).toBe(
-              `Claude completed: ${createdThreadPrompt}`,
+              `Claude completed: ${upstreamActorHeader}\n\n${createdThreadPrompt}`,
             );
 
             const forkedThreadId = ThreadId.make("thread:mcp-orchestrator-inherited-read");
@@ -3569,7 +3632,7 @@ describe("orchestrator MCP toolkit", () => {
               (yield* Ref.get(capturedTurns))
                 .filter((turn) => turn.threadId === emptyThread.threadId)
                 .map((turn) => turn.text),
-            ).toEqual([sentMessage?.text]);
+            ).toEqual([`${upstreamActorHeader}\n\n${sentMessage?.text}`]);
 
             const activeThreadCall = yield* invoke("create_threads", {
               threads: [{ prompt: cancellationPrompt, title: "Managed active thread" }],

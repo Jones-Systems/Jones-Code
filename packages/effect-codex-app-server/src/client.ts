@@ -26,6 +26,11 @@ export interface CodexAppServerClientOptions {
   readonly logger?: (
     event: CodexProtocol.CodexAppServerProtocolLogEvent,
   ) => Effect.Effect<void, never>;
+  /**
+   * Called when a known notification fails to decode. Returned params are decoded once more
+   * and dispatched in place of the rejected ones; `undefined` drops the notification.
+   */
+  readonly recoverUndecodableNotification?: (method: string, params: unknown) => unknown;
 }
 
 interface CodexAppServerClientRaw {
@@ -155,17 +160,25 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
       >
     | undefined => CodexRpc.CLIENT_NOTIFICATION_PARAMS[method] as never;
 
-  // A notification the schema rejects has no reply to fail, so it is dropped.
+  // A notification the schema rejects has no reply to fail, so it is dropped unless the
+  // owner recovers params the schema accepts.
   // A Codex build that drifted from the generated schema repeats the bad shape
   // on every frame, so each distinct failure is warned about once per client.
   const warnedDecodeFailures = new Set<string>();
-  const warnUndecodableNotification = (error: CodexError.CodexAppServerProtocolParseError) => {
-    const key = `${error.method}\n${error.issueKinds?.join(",")}`;
+  const warnUndecodableNotification = (
+    error: CodexError.CodexAppServerProtocolParseError,
+    recovered = false,
+  ) => {
+    const key = `${error.method}\n${error.issueKinds?.join(",")}\n${recovered}`;
     if (warnedDecodeFailures.has(key)) {
       return Effect.void;
     }
     warnedDecodeFailures.add(key);
-    return Effect.logWarning("Dropped a Codex App Server notification that failed to decode").pipe(
+    return Effect.logWarning(
+      recovered
+        ? "Recovered a Codex App Server notification that failed to decode"
+        : "Dropped a Codex App Server notification that failed to decode",
+    ).pipe(
       Effect.annotateLogs({
         operation: error.operation,
         ...(error.method === undefined ? {} : { method: error.method }),
@@ -176,6 +189,14 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
           : { maximumPathDepth: error.maximumPathDepth }),
       }),
     );
+  };
+
+  const recoverUndecodableParams = (method: string, params: unknown): unknown => {
+    try {
+      return options.recoverUndecodableNotification?.(method, params);
+    } catch {
+      return undefined;
+    }
   };
 
   const dispatchNotification = (
@@ -191,7 +212,17 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
 
     if (schema) {
       return decodeNotificationPayload(notification.method, schema, notification.params).pipe(
-        Effect.tapError(warnUndecodableNotification),
+        Effect.catch((error) => {
+          const params = recoverUndecodableParams(notification.method, notification.params);
+          return (
+            params === undefined
+              ? Effect.fail(error)
+              : decodeNotificationPayload(notification.method, schema, params).pipe(
+                  Effect.tap(() => warnUndecodableNotification(error, true)),
+                  Effect.mapError(() => error),
+                )
+          ).pipe(Effect.tapError(warnUndecodableNotification));
+        }),
         Effect.flatMap((decoded) =>
           Effect.forEach(handlers, (handler) => handler(decoded), { discard: true }),
         ),

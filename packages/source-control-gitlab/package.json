@@ -14,7 +14,7 @@
   },
   "scripts": {
     "typecheck": "vp run tsrs:typecheck",
-    "test": "vp test run --config ../../vite.config.ts --dir .",
+    "test": "vp test run",
     "typecheck:native": "node ../../scripts/jones/tsrs/typecheck.ts --noEmit"
   },
   "dependencies": {
@@ -24,6 +24,7 @@
     "effect": "catalog:"
   },
   "devDependencies": {
+    "@effect/platform-node": "catalog:",
     "@effect/vitest": "catalog:",
     "@t3tools/source-control-testing": "workspace:*",
     "@types/node": "catalog:",

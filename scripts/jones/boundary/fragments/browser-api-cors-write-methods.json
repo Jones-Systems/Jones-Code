@@ -1,0 +1,16 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "browser-api-cors-write-methods",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/httpCors.ts",
+    "apps/server/src/jones/httpCors.test.ts"
+  ],
+  "hookPaths": ["apps/server/src/http.ts"],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/http.ts",
+      "to": "apps/server/src/jones/httpCors.ts"
+    }
+  ]
+}

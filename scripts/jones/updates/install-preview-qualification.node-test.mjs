@@ -1,3 +1,4 @@
+// oxlint-disable eslint/no-unsafe-finally -- Cleanup that cannot be proved complete deliberately fails the run from `finally`, even after an earlier result.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeTest from "node:test";
 import * as NodeChildProcess from "node:child_process";
@@ -17,6 +18,7 @@ import {
   atomicJson,
   redact,
   scenarioFromPrompt,
+  writeVerifierScenario,
   createMilestoneChannel,
   publishMilestone,
   awaitMilestoneRelease,
@@ -38,8 +40,10 @@ import {
   scenarioSteps,
   rendererSteps,
   indexedDbBrowserProof,
+  verifierRunEvidence,
   waitInactive,
   waitProviderReady,
+  waitForVerifierReport,
   openRpc,
   waitForFixtureStartup,
   issueFixturePairing,
@@ -60,21 +64,16 @@ function startupChildFixture() {
 }
 
 NodeTest.test(
-  "fixture readiness uses the nonsecret issuance marker, never a printed token",
+  "fixture readiness recognizes a headless stdout banner split across chunks",
   async () => {
     const child = startupChildFixture();
-    let ready = false;
-    const startup = waitForFixtureStartup(child, "synthetic", undefined, 5_000).then((output) => {
-      ready = true;
-      return output;
-    });
-    child.stdout.write("Pairing URL: http://127.0.0.1:1234/pair#token=SYNTHETIC_OLD_TOKEN\n");
-    await Promise.resolve();
-    NodeAssert.equal(ready, false);
-    child.stdout.write("Startup pairing credential issued; credential ");
-    child.stdout.write("output withheld.\n");
+    const startup = waitForFixtureStartup(child, "synthetic", undefined, 5_000);
+    child.stdout.write("T3 Code server ");
+    child.stderr.write("Interleaved server diagnostic\n");
+    child.stdout.write("is ready.\r\n");
     const output = await startup;
-    NodeAssert.match(output(), /credential output withheld/);
+    child.stdout.write("Post-startup diagnostic\n");
+    NodeAssert.match(output(), /Post-startup diagnostic/);
     child.emit("exit", 0);
     NodeAssert.equal(child.stdout.listenerCount("data"), 0);
     NodeAssert.equal(child.stderr.listenerCount("data"), 0);
@@ -89,11 +88,29 @@ for (const outcome of ["exit", "error", "abort", "timeout"]) {
       const child = startupChildFixture();
       const controller = new AbortController();
       const startup = waitForFixtureStartup(child, "synthetic", controller.signal, 20);
-      child.stderr.write("SYNTHETIC_PRIVATE_DIAGNOSTIC\n");
+      const stderr = "T3 Code server is ready.\nSYNTHETIC_PRIVATE_DIAGNOSTIC\n";
+      child.stderr.write(stderr);
+      const stdout = [
+        "Startup pairing credential issued; credential output withheld.",
+        "Pairing URL: http://127.0.0.1:1234/pair#token=SYNTHETIC_PRIVATE_TOKEN",
+        "Quoting T3 Code server is ready.",
+        "T3 Code server is ready.",
+      ].join("\n");
+      if (outcome === "timeout") child.stdout.write(stdout);
       const rejected = NodeAssert.rejects(startup, (error) => {
         NodeAssert.match(error.message, /^Owned synthetic server /);
         NodeAssert.equal(JSON.stringify(error).includes("SYNTHETIC_PRIVATE"), false);
         NodeAssert.equal(error.message.includes("SYNTHETIC_PRIVATE"), false);
+        if (outcome === "timeout") {
+          NodeAssert.ok(
+            error.message.includes("waiting for the headless readiness banner on stdout"),
+          );
+          NodeAssert.ok(
+            error.message.includes(
+              `received ${Buffer.byteLength(stdout)} stdout bytes and ${Buffer.byteLength(stderr)} stderr bytes`,
+            ),
+          );
+        }
         return true;
       });
       if (outcome === "exit") child.emit("exit", 1);
@@ -229,22 +246,26 @@ NodeTest.test("fixture pairing refuses another base before spawning", async () =
 
 NodeTest.test(
   "native ACP framing retains the exact scenario through T3's instruction wrapper",
-  () => {
-    const scenario = { mode: "active", steps: [{ action: "wait", text: "Jones main" }] };
-    const marker = `JONES_PREVIEW_SCENARIO:${Buffer.from(JSON.stringify(scenario)).toString("base64")}`;
-    NodeAssert.deepEqual(
-      scenarioFromPrompt([
+  async () => {
+    await withOwnedScratch(NodeOS.tmpdir(), async (root) => {
+      const report = NodePath.join(root, "report.json");
+      const scenario = { mode: "active", steps: [{ action: "wait", text: "A".repeat(128_000) }] };
+      const marker = await writeVerifierScenario(report, scenario);
+      NodeAssert.ok(marker.length < 100);
+      const prompt = [
         {
           type: "text",
           text: `<t3_code_instructions>\nNative context\n</t3_code_instructions>\n\n<user_request>\n${marker}\n</user_request>`,
         },
-      ]),
-      scenario,
-    );
-    NodeAssert.throws(
-      () => scenarioFromPrompt([{ type: "text", text: JSON.stringify(scenario) }]),
-      /scenario marker/,
-    );
+      ];
+      NodeAssert.deepEqual(await scenarioFromPrompt(prompt, report), scenario);
+      await NodeAssert.rejects(
+        scenarioFromPrompt([{ type: "text", text: JSON.stringify(scenario) }], report),
+        /scenario marker/,
+      );
+      await writeVerifierScenario(report, { ...scenario, mode: "browser-disabled" });
+      await NodeAssert.rejects(scenarioFromPrompt(prompt, report), /differs from the ACP prompt/);
+    });
   },
 );
 
@@ -459,6 +480,90 @@ NodeTest.test(
     NodeAssert.equal((await waiting).thread.activeRunId, null);
   },
 );
+
+NodeTest.test("the verifier report wait fails promptly for the exact failed run", async () => {
+  const fixture = shellSubscriptionFixture();
+  let milestoneSignal;
+  const report = waitForVerifierReport({
+    rpc: fixture.rpc,
+    threadId: "owned-thread",
+    runId: "run:verifier",
+    channel: {
+      wait(names, signal) {
+        NodeAssert.deepEqual(names, ["report", "final"]);
+        milestoneSignal = signal;
+        return new Promise((_, reject) =>
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+        );
+      },
+    },
+    signal: AbortSignal.timeout(1_000),
+  });
+  const observed = NodeAssert.rejects(report, /verifier run failed before reporting/);
+  const failed = { id: "owned-thread", activeRunId: null, status: "failed" };
+  fixture.snapshot({ ...failed, latestRunId: "run:earlier" });
+  fixture.update({ ...failed, latestRunId: "run:verifier", status: "completed" });
+  fixture.update({ ...failed, latestRunId: "run:verifier", id: "other-thread" });
+  await Promise.resolve();
+  NodeAssert.equal(fixture.interrupts, 0);
+  fixture.update({ ...failed, latestRunId: "run:verifier" });
+  await Promise.resolve();
+  fixture.acknowledgeInterrupt();
+  await observed;
+  NodeAssert.equal(milestoneSignal.aborted, true);
+});
+
+NodeTest.test("an acknowledged verifier report releases the shell subscription", async () => {
+  const fixture = shellSubscriptionFixture();
+  const receipt = { name: "report", sha256: "fixture-digest" };
+  let finished = false;
+  const report = waitForVerifierReport({
+    rpc: fixture.rpc,
+    threadId: "owned-thread",
+    runId: "run:verifier",
+    channel: { wait: async () => receipt },
+    signal: AbortSignal.timeout(1_000),
+  }).then((value) => {
+    finished = true;
+    return value;
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  NodeAssert.equal(fixture.interrupts, 1);
+  NodeAssert.equal(finished, false);
+  fixture.acknowledgeInterrupt();
+  NodeAssert.equal(await report, receipt);
+});
+
+NodeTest.test("verifier evidence records fixed stage labels for the exact run", () => {
+  const runId = "run:verifier";
+  const projection = {
+    runs: [
+      { id: runId, status: "failed", activeAttemptId: "attempt", startedAt: null, completedAt: 1 },
+    ],
+    attempts: [
+      { runId, status: "failed" },
+      { runId: "run:other", status: "running" },
+    ],
+    providerTurns: [{ runAttemptId: "other", status: "completed" }],
+    turnItems: [
+      { runId, type: "error", title: "Provider start could not verify its run state" },
+      { runId, type: "error", title: "synthetic untrusted content" },
+      { runId: "run:other", type: "error", title: "Turn failed to start" },
+    ],
+  };
+  NodeAssert.deepEqual(verifierRunEvidence(projection, runId), {
+    outcome: "observed",
+    runId,
+    status: "failed",
+    started: false,
+    completed: true,
+    attemptStates: ["failed"],
+    nativeTurnStates: [],
+    failureStages: ["run-state-unavailable", "other"],
+  });
+});
 
 NodeTest.test(
   "missing, inherited and invalid activeRunId never count as native inactivity",
@@ -962,7 +1067,14 @@ NodeTest.test(
     const seededHold = at("Hold the saved Off current-version catalog connection");
     NodeAssert.ok(hold < seed && seed < seededHold && seededHold < checkpoint);
     NodeAssert.deepEqual(steps[seed + 2], { action: "navigate", path: "/settings/connections" });
-    NodeAssert.equal(steps.filter((step) => step.action === "navigate").length, 3);
+    const navigations = steps.flatMap((step, index) => (step.action === "navigate" ? [index] : []));
+    NodeAssert.equal(navigations.length, 3);
+    for (const navigation of navigations) {
+      NodeAssert.deepEqual(steps[navigation + 1], {
+        action: "click",
+        locator: '[aria-label="Show environments as"] >> button:text-is("List")',
+      });
+    }
     NodeAssert.ok(steps.some((step) => step.name === "saved-connection-reload"));
   },
 );
@@ -1955,7 +2067,7 @@ NodeTest.test(
         await NodeFSP.mkdir(NodePath.dirname(descriptorPath), { recursive: true });
         await atomicJson(descriptorPath, {
           label: "Unmanaged fixture origin",
-          capabilities: { serverBrowser: true },
+          capabilities: { serverBrowser: true, accessTokenRenewal: true },
           orchestrationProtocolVersion: 42,
         });
         const upstream = await serveRendererFixture(root);
@@ -2465,12 +2577,10 @@ NodeTest.test(
         });
         NodeAssert.equal(initialized.result.protocolVersion, 1);
         const created = await request("session/new", { cwd: root, mcpServers: [] });
-        const scenario = Buffer.from(JSON.stringify({ mode: "active", steps: [] })).toString(
-          "base64",
-        );
+        const marker = await writeVerifierScenario(report, { mode: "active", steps: [] });
         const result = await request("session/prompt", {
           sessionId: created.result.sessionId,
-          prompt: [{ type: "text", text: `JONES_PREVIEW_SCENARIO:${scenario}` }],
+          prompt: [{ type: "text", text: marker }],
         });
         NodeAssert.match(result.error.message, /Normal T3 MCP injection is required/);
         const final = await readAcknowledgedMilestone(

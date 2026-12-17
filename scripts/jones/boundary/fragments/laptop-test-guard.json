@@ -1,0 +1,27 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "laptop-test-guard",
+  "jonesOwnedPaths": ["apps/web/playwright.config.ts", "playwright.config.ts"],
+  "hookPaths": [
+    "apps/marketing/vite.config.ts",
+    "apps/web/scripts/verify-built-boot.ts",
+    "scripts/metrics/web/client-metrics.ts",
+    "scripts/smoke-desktop-app.ts"
+  ],
+  "tombstones": [],
+  "allowedImports": [
+    { "from": "vite.config.ts", "to": "scripts/jones/laptop-test-guard.ts" },
+    { "from": "apps/desktop/vite.config.ts", "to": "scripts/jones/laptop-test-guard.ts" },
+    { "from": "apps/marketing/vite.config.ts", "to": "scripts/jones/laptop-test-guard.ts" },
+    { "from": "apps/mobile/vite.config.ts", "to": "scripts/jones/laptop-test-guard.ts" },
+    { "from": "apps/mobile-nitro/vite.config.ts", "to": "scripts/jones/laptop-test-guard.ts" },
+    { "from": "apps/web/vite.config.ts", "to": "scripts/jones/laptop-test-guard.ts" },
+    { "from": "apps/web/scripts/verify-built-boot.ts", "to": "scripts/jones/laptop-test-guard.ts" },
+    {
+      "from": "packages/client-runtime/vite.config.ts",
+      "to": "scripts/jones/laptop-test-guard.ts"
+    },
+    { "from": "scripts/metrics/web/client-metrics.ts", "to": "scripts/jones/laptop-test-guard.ts" },
+    { "from": "scripts/smoke-desktop-app.ts", "to": "scripts/jones/laptop-test-guard.ts" }
+  ]
+}

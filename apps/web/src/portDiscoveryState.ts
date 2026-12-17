@@ -8,7 +8,7 @@ import {
 import { isLoopbackHost } from "@t3tools/shared/preview";
 
 import { previewEnvironment } from "./state/preview";
-import { useEnvironmentQuery } from "./state/query";
+import { useEnvironmentSubscription } from "./state/query";
 
 const EMPTY_PORTS: ReadonlyArray<DiscoveredLocalServer> = Object.freeze([]);
 
@@ -52,7 +52,7 @@ export function useDiscoveredPortsState(
   configuredUrls?: ReadonlyArray<string>,
 ): DiscoveredPortsState {
   const boundedConfiguredUrls = boundConfiguredLocalServerUrls(configuredUrls);
-  const query = useEnvironmentQuery(
+  const query = useEnvironmentSubscription(
     environmentId === null
       ? null
       : previewEnvironment.discoveredServers({

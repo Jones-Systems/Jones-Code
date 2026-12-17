@@ -1,5 +1,6 @@
 import { makeRemoteAdmissionHttpGroup } from "./remoteAdmissionHttp.ts";
 import { makeRemoteAdmissionReviewHttpGroup } from "./remoteAdmissionReview.ts";
+import { makeRequestManagementHttpGroup } from "./requestManagement.ts";
 import { makePersonalWorkstreamsHttpGroup } from "./workstreamsPersonalHttp.ts";
 import {
   ImportedHistoryStart,
@@ -20,9 +21,11 @@ import {
   JonesUpdateState,
 } from "./jonesUpdates.ts";
 import {
-  JonesOperationStartInput,
+  JonesLegacyOperationStartInput,
+  JonesBoundOperationStartInput,
   JonesOperationStopInput,
-  JonesOperationFenceInput,
+  JonesLegacyOperationFenceInput,
+  JonesBoundOperationFenceInput,
   JonesOperationReadInput,
   JonesOperationReceipt,
   JonesOperationReadResult,
@@ -33,6 +36,11 @@ import {
   JonesRecoveryPreflightInput,
   JonesRecoveryPreflight,
 } from "./jonesOperations.ts";
+import {
+  InstallDiagnosticsQueryFields,
+  InstallDiagnosticsInput,
+  JonesInstallDiagnosticsReport,
+} from "./jonesUpdateDiagnostics.ts";
 import { WorkQueueMetadataResult } from "./workQueueMetadata.ts";
 import { SettlementOriginsRequest, SettlementOriginsResult } from "./settlementOrigins.ts";
 import {
@@ -55,6 +63,9 @@ import {
   VoiceReviewSendOptions,
   VoiceReviewSendReviewedPayload,
   VoiceReviewSendReviewedResult,
+  VoiceReviewHoldSettings,
+  VoiceReviewHoldSettingsPayload,
+  VOICE_REVIEW_SETTINGS_PATH,
 } from "../voiceReview.ts";
 import {
   ThreadRegistryComposedSnapshot,
@@ -67,83 +78,8 @@ import {
 import * as Schema from "effect/Schema";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
 import * as HttpApiGroup from "effect/http-api/HttpApiGroup";
-import * as HttpApiSchema from "effect/http-api/HttpApiSchema";
-import { TrimmedNonEmptyString } from "../baseSchemas.ts";
 import { HostStatusSnapshot } from "../hostStatus.ts";
 import type * as Environment from "../environmentHttp.ts";
-import {
-  CONVERSATION_LIBRARY_PATH,
-  LibraryErrorCodeSchema,
-  LibraryReplySchema,
-  LibraryRequestSchema,
-} from "../conversationLibrary.ts";
-
-const EnvironmentConversationLibraryInvalidError = Schema.Struct({
-  kind: Schema.Literal("error"),
-  code: Schema.Literal("invalid"),
-  message: Schema.String,
-  traceId: TrimmedNonEmptyString,
-}).pipe(HttpApiSchema.status(400));
-
-const EnvironmentConversationLibraryForbiddenError = Schema.Struct({
-  kind: Schema.Literal("error"),
-  code: Schema.Literal("forbidden"),
-  message: Schema.String,
-  traceId: TrimmedNonEmptyString,
-}).pipe(HttpApiSchema.status(403));
-
-const EnvironmentConversationLibraryNotFoundError = Schema.Struct({
-  kind: Schema.Literal("error"),
-  code: Schema.Literal("not-found"),
-  message: Schema.String,
-  traceId: TrimmedNonEmptyString,
-}).pipe(HttpApiSchema.status(404));
-
-const EnvironmentConversationLibraryConflictError = Schema.Struct({
-  kind: Schema.Literal("error"),
-  code: Schema.Literal("conflict"),
-  message: Schema.String,
-  traceId: TrimmedNonEmptyString,
-}).pipe(HttpApiSchema.status(409));
-
-const EnvironmentConversationLibraryTooLargeError = Schema.Struct({
-  kind: Schema.Literal("error"),
-  code: Schema.Literal("too-large"),
-  message: Schema.String,
-  traceId: TrimmedNonEmptyString,
-}).pipe(HttpApiSchema.status(413));
-
-const EnvironmentConversationLibraryStorageError = Schema.Struct({
-  kind: Schema.Literal("error"),
-  code: Schema.Literal("storage"),
-  message: Schema.String,
-  traceId: TrimmedNonEmptyString,
-}).pipe(HttpApiSchema.status(500));
-
-const EnvironmentConversationLibraryUnsupportedError = Schema.Struct({
-  kind: Schema.Literal("error"),
-  code: Schema.Literal("unsupported"),
-  message: Schema.String,
-  traceId: TrimmedNonEmptyString,
-}).pipe(HttpApiSchema.status(501));
-
-const EnvironmentConversationLibraryErrorSchemas = [
-  EnvironmentConversationLibraryInvalidError,
-  EnvironmentConversationLibraryForbiddenError,
-  EnvironmentConversationLibraryNotFoundError,
-  EnvironmentConversationLibraryConflictError,
-  EnvironmentConversationLibraryTooLargeError,
-  EnvironmentConversationLibraryStorageError,
-  EnvironmentConversationLibraryUnsupportedError,
-] as const;
-
-export const EnvironmentConversationLibraryErrorSchema = Schema.Union(
-  EnvironmentConversationLibraryErrorSchemas,
-);
-export type EnvironmentConversationLibraryError =
-  typeof EnvironmentConversationLibraryErrorSchema.Type;
-
-export const EnvironmentConversationLibraryErrorCode = LibraryErrorCodeSchema;
 
 export const makeJonesHttpGroups = ({
   OptionalBearerHeaders,
@@ -163,14 +99,6 @@ export const makeJonesHttpGroups = ({
   readonly EnvironmentHttpConflictError: typeof Environment.EnvironmentHttpConflictError;
   readonly EnvironmentHttpBadRequestError: typeof Environment.EnvironmentHttpBadRequestError;
 }) => {
-  class EnvironmentConversationLibraryHttpApi extends HttpApiGroup.make("conversationLibrary").add(
-    HttpApiEndpoint.post("conversationLibrary", CONVERSATION_LIBRARY_PATH, {
-      headers: OptionalBearerHeaders,
-      payload: LibraryRequestSchema,
-      success: LibraryReplySchema,
-      error: [...EnvironmentConversationLibraryErrorSchemas, EnvironmentScopeRequiredError],
-    }).middleware(EnvironmentAuthenticatedAuth),
-  ) {}
   const VoiceReviewParams = Schema.Struct({
     id: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(256)),
   });
@@ -340,6 +268,22 @@ export const makeJonesHttpGroups = ({
       }).middleware(EnvironmentAuthenticatedAuth),
     )
     .add(
+      // Null when the source's broker has no review-time route.
+      HttpApiEndpoint.get("holdSettings", VOICE_REVIEW_SETTINGS_PATH, {
+        headers: VoiceReviewHeaders,
+        success: Schema.NullOr(VoiceReviewHoldSettings),
+        error: VoiceReviewErrors,
+      }).middleware(EnvironmentAuthenticatedAuth),
+    )
+    .add(
+      HttpApiEndpoint.put("updateHoldSettings", VOICE_REVIEW_SETTINGS_PATH, {
+        headers: VoiceReviewHeaders,
+        payload: VoiceReviewHoldSettingsPayload,
+        success: VoiceReviewHoldSettings,
+        error: VoiceReviewErrors,
+      }).middleware(EnvironmentAuthenticatedAuth),
+    )
+    .add(
       HttpApiEndpoint.post("delete", "/api/voice-review/drafts/:id/delete", {
         headers: VoiceReviewHeaders,
         params: VoiceReviewParams,
@@ -497,6 +441,18 @@ export const makeJonesHttpGroups = ({
       }).middleware(EnvironmentAuthenticatedAuth),
     )
     .add(
+      HttpApiEndpoint.get("diagnostics", "/api/jones-updates/diagnostics", {
+        query: Schema.Struct({
+          ...InstallDiagnosticsQueryFields,
+          includePlan: Schema.optionalKey(Schema.Literals(["true", "false"])),
+          peerEnvironmentId: InstallDiagnosticsInput.fields.peerEnvironmentId,
+        }),
+        headers: OptionalBearerHeaders,
+        success: JonesInstallDiagnosticsReport,
+        error: [EnvironmentScopeRequiredError, EnvironmentInternalError],
+      }).middleware(EnvironmentAuthenticatedAuth),
+    )
+    .add(
       // A read of public ancestry between two exact commits; it never stages or installs.
       HttpApiEndpoint.get("sourceRelation", "/api/jones-updates/source-relation", {
         query: JonesSourceRelationQuery,
@@ -539,7 +495,7 @@ export const makeJonesHttpGroups = ({
     .add(
       HttpApiEndpoint.post("operationStart", "/api/jones-updates/operations/start", {
         headers: OptionalBearerHeaders,
-        payload: JonesOperationStartInput,
+        payload: JonesLegacyOperationStartInput,
         success: JonesOperationReceipt,
         error: [EnvironmentScopeRequiredError, EnvironmentInternalError],
       }).middleware(EnvironmentAuthenticatedAuth),
@@ -555,7 +511,23 @@ export const makeJonesHttpGroups = ({
     .add(
       HttpApiEndpoint.post("operationFence", "/api/jones-updates/operations/fence", {
         headers: OptionalBearerHeaders,
-        payload: JonesOperationFenceInput,
+        payload: JonesLegacyOperationFenceInput,
+        success: JonesOperationReceipt,
+        error: [EnvironmentScopeRequiredError, EnvironmentInternalError],
+      }).middleware(EnvironmentAuthenticatedAuth),
+    )
+    .add(
+      HttpApiEndpoint.post("operationStartBound", "/api/jones-updates/operations/v2/start", {
+        headers: OptionalBearerHeaders,
+        payload: JonesBoundOperationStartInput,
+        success: JonesOperationReceipt,
+        error: [EnvironmentScopeRequiredError, EnvironmentInternalError],
+      }).middleware(EnvironmentAuthenticatedAuth),
+    )
+    .add(
+      HttpApiEndpoint.post("operationFenceBound", "/api/jones-updates/operations/v2/fence", {
+        headers: OptionalBearerHeaders,
+        payload: JonesBoundOperationFenceInput,
         success: JonesOperationReceipt,
         error: [EnvironmentScopeRequiredError, EnvironmentInternalError],
       }).middleware(EnvironmentAuthenticatedAuth),
@@ -620,6 +592,11 @@ export const makeJonesHttpGroups = ({
     ) {}
 
   return {
+    EnvironmentRequestManagementHttpApi: makeRequestManagementHttpGroup({
+      OptionalBearerHeaders,
+      EnvironmentAuthenticatedAuth,
+      EnvironmentInternalError,
+    }),
     EnvironmentRemoteAdmissionReviewHttpApi: makeRemoteAdmissionReviewHttpGroup({
       OptionalBearerHeaders,
       EnvironmentAuthenticatedAuth,
@@ -664,7 +641,6 @@ export const makeJonesHttpGroups = ({
     EnvironmentSettlementRestoreHttpApi,
     EnvironmentVoiceReviewHttpApi,
     EnvironmentHostStatusHttpApi,
-    EnvironmentConversationLibraryHttpApi,
     EnvironmentWorkstreamAppearanceHttpApi,
   };
 };

@@ -2,10 +2,11 @@ import { decodeJson } from "./json.ts";
 import { managedAccessGrantId } from "./managedAccessLink.ts";
 import type { ReviewChanges } from "../remoteAdmission/ReviewChanges.ts";
 import * as NodeBuffer from "node:buffer";
-import { findGrantSourceAdmission } from "./grantSource.ts";
+import { findGrantSourceAdmission, withGrantDestination } from "./grantSource.ts";
 import { lookupRestoreCommand } from "./restoreReadback.ts";
 import { recordedLaunchResult } from "./recordedResult.ts";
 import { classifyLaunchEvidence } from "./LaunchRecovery.ts";
+import { isUnresolvedDispatchOutcome, readDispatchResult } from "./DispatchOutcome.ts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
@@ -26,6 +27,7 @@ import { makeRecoveryStore, ReceiverRecoveryEvidence, RecoveryConflict } from ".
 const decodeReviewItem = Schema.decodeUnknownEffect(DTO.RemoteAdmissionReviewItem);
 const decodeReviewPage = Schema.decodeUnknownEffect(DTO.RemoteAdmissionReviewPage);
 const isIntakeError = Schema.is(Intake.RemoteAdmissionIntakeError);
+const isSenderUnauthorized = Schema.is(RemoteAdmission.RemoteAdmissionSenderUnauthorized);
 const isReviewError = Schema.is(DTO.RemoteAdmissionReviewError);
 const decodeScopesJson = Schema.decodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
 const decodeAccessBindingJson = Schema.decodeEffect(
@@ -69,6 +71,8 @@ export function makeReviewService(
   signals?: ReviewChanges["Service"],
 ) {
   const recovery = makeRecoveryStore(sql, admissions, evidence);
+  // Linked environments are always on unless a managed policy turns them off.
+  const linksAllowed = settings.managedPolicy?.limits?.linkedEnvironments !== false;
   const nowIso = DateTime.now.pipe(Effect.map(DateTime.formatIso));
   const owner = (principal: EnvironmentSessionPrincipalShape) =>
     isRemoteAdmissionOwner(principal) ? Effect.void : Effect.fail(forbidden);
@@ -118,6 +122,28 @@ export function makeReviewService(
           Effect.orElseSucceed(() => false),
         );
     }
+    // The effective launch result is the recovered one when present, else the original.
+    // An unknown one is explained by current evidence; a failed read leaves the diagnosis null.
+    const launchDiagnosis: DTO.RemoteAdmissionLaunchDiagnosis | null | undefined =
+      record.status === "dispatched" &&
+      record.envelope.operation === "t3_thread_launch" &&
+      (recoveredResult?.result ?? originalResult)?.outcome === "unknown"
+        ? yield* evidence.read(record).pipe(
+            Effect.map((raw) => {
+              const classified = classifyLaunchEvidence(raw);
+              return {
+                reasonCode: classified.result.reasonCode,
+                contradictions: classified.evidence.contradictions,
+                observedAt: classified.evidence.observedAt,
+              };
+            }),
+            Effect.orElseSucceed(() => null),
+          )
+        : undefined;
+    // A malformed stored result must not hide the rest of the item.
+    const dispatch = yield* readDispatchResult(sql, record, ext?.outcome ?? null).pipe(
+      Effect.orElseSucceed(() => null),
+    );
     const grantable =
       ["t3_thread_send", "t3_thread_launch"].includes(record.envelope.operation) &&
       (yield* sql`SELECT 1 FROM jones_remote_admission_extensions WHERE admission_id=${id} AND binding_json IS NOT NULL`)
@@ -153,7 +179,12 @@ export function makeReviewService(
         originNotifiedAt: acknowledgment?.acknowledged_at ?? null,
         retryEligible,
         recheckEligible:
-          record.envelope.operation === "t3_thread_launch" && record.status === "dispatched",
+          record.status === "dispatched" &&
+          (record.envelope.operation === "t3_thread_launch" ||
+            (record.envelope.operation === "t3_thread_send" &&
+              isUnresolvedDispatchOutcome(ext?.outcome))),
+        ...(dispatch === null ? {} : { dispatch }),
+        ...(launchDiagnosis === undefined ? {} : { launchDiagnosis }),
       },
     });
   });
@@ -199,7 +230,9 @@ export function makeReviewService(
           const currentGrant = grant
             ? yield* admissions.access.grantView(grant, yield* nowIso)
             : null;
+          const senderUnauthorized = isSenderUnauthorized(cause);
           if (
+            senderUnauthorized ||
             [
               "ReceiverAccessConflict",
               "RecoveryConflict",
@@ -210,8 +243,9 @@ export function makeReviewService(
           )
             return yield* Effect.fail({
               code: "conflict",
-              reason:
-                tag === "ReceiverAccessConflict"
+              reason: senderUnauthorized
+                ? "authority_changed"
+                : tag === "ReceiverAccessConflict"
                   ? "generation_changed"
                   : tag === "RemoteAdmissionBindingMismatch"
                     ? "binding_changed"
@@ -232,7 +266,9 @@ export function makeReviewService(
                           ].includes(String(cause.reason))
                         ? (cause.reason as DTO.RemoteAdmissionReviewConflict["reason"])
                         : "state_changed",
-              message: "The receiving state changed. Review the current state.",
+              message: senderUnauthorized
+                ? cause.message
+                : "The receiving state changed. Review the current state.",
               current: {
                 admission: record ? publicRemoteAdmission(record) : null,
                 grant: currentGrant,
@@ -261,8 +297,8 @@ export function makeReviewService(
       ),
     );
   const locked = <A, E>(effect: Effect.Effect<A, E>) =>
-    settings.withSettingsSnapshot((s): Effect.Effect<A, E | DTO.RemoteAdmissionReviewConflict> =>
-      s.linkedEnvironmentsEnabled
+    settings.withSettingsSnapshot((): Effect.Effect<A, E | DTO.RemoteAdmissionReviewConflict> =>
+      linksAllowed
         ? effect
         : Effect.fail({
             code: "conflict",
@@ -286,7 +322,10 @@ export function makeReviewService(
           liveDestinations: readers.liveDestinations,
           validLeaseIds: linkedEnabled ? readers.validLeaseIds : () => Effect.succeed([]),
           projectItem: (id: string) =>
-            item(id).pipe(Effect.mapError(() => new ReviewHistoryUnavailable({}))),
+            item(id).pipe(
+              Effect.tapError(Effect.logDebug),
+              Effect.mapError(() => new ReviewHistoryUnavailable({})),
+            ),
         };
         const projected = yield* admissions.review.page({
           ...shared,
@@ -363,11 +402,14 @@ export function makeReviewService(
     if (input.after) {
       const cursor = yield* decodeChangesCursorJson(
         NodeBuffer.Buffer.from(input.after, "base64url").toString("utf8"),
-      ).pipe(Effect.mapError(() => new ReviewHistoryUnavailable({})));
+      ).pipe(
+        Effect.tapError(Effect.logDebug),
+        Effect.mapError(() => new ReviewHistoryUnavailable({})),
+      );
       if (cursor.scope !== p.sessionId) return yield* new ReviewHistoryUnavailable({});
       after = cursor.revision;
     } else after = (yield* admissions.review.revision()).revision;
-    const read = settings.withSettingsSnapshot((currentSettings) =>
+    const read = settings.withSettingsSnapshot(() =>
       sql.withTransaction(
         Effect.gen(function* () {
           if (signals) {
@@ -383,11 +425,7 @@ export function makeReviewService(
               } satisfies DTO.RemoteAdmissionReviewUnauthorized);
           }
           const delta = yield* admissions.review.changes(after);
-          const snapshot = yield* page(
-            { view: "current", limit: 1 },
-            p,
-            currentSettings.linkedEnvironmentsEnabled,
-          );
+          const snapshot = yield* page({ view: "current", limit: 1 }, p, linksAllowed);
           return {
             after: encode(delta.next),
             snapshotRevision: String(delta.revision),
@@ -417,7 +455,7 @@ export function makeReviewService(
     return yield* signals
       ? signals.waitFor({
           read,
-          isReady: (response) => !input.after || response.changes.length > 0,
+          isReady: (response) => !input.after || response.after !== input.after,
           timeoutMs: input.timeoutMs ?? 0,
         })
       : read;
@@ -444,9 +482,7 @@ export function makeReviewService(
         principal: { canDecide: isRemoteAdmissionOwner(principal) },
       } satisfies DTO.RemoteAdmissionReviewCapabilities),
     page: (q: DTO.RemoteAdmissionReviewQuery, p: EnvironmentSessionPrincipalShape) =>
-      mapFailure(
-        settings.withSettingsSnapshot((current) => page(q, p, current.linkedEnvironmentsEnabled)),
-      ),
+      mapFailure(settings.withSettingsSnapshot(() => page(q, p, linksAllowed))),
     item: (id: string, p: EnvironmentSessionPrincipalShape) =>
       mapFailure(owner(p).pipe(Effect.andThen(sql.withTransaction(item(id)))), id),
     decide: (input: DTO.RemoteAdmissionReviewDecision, p: EnvironmentSessionPrincipalShape) =>
@@ -581,18 +617,11 @@ export function makeReviewService(
                     function* (binding: DTO.RemoteAdmissionAccessBinding) {
                       const record = yield* findGrantSourceAdmission(sql, admissions, old);
                       if (!record || !binding.destinationThreadId) return false;
-                      const current = {
-                        ...record,
-                        envelope: {
-                          ...record.envelope,
-                          target: {
-                            ...record.envelope.target,
-                            threadId: binding.destinationThreadId,
-                            runtimeMode: binding.runtimeMode,
-                            interactionMode: binding.interactionMode,
-                          },
-                        },
-                      };
+                      const current = withGrantDestination(
+                        record,
+                        binding,
+                        binding.destinationThreadId,
+                      );
                       return (
                         (yield* evidence.authorize(current)) &&
                         (yield* readers.liveDestinations([binding.destinationThreadId])).includes(
@@ -600,6 +629,8 @@ export function makeReviewService(
                         )
                       );
                     },
+                    Effect.tapError(Effect.logDebug),
+                    // oxlint-disable-next-line t3code/require-error-cause -- receiver access failures stay opaque; the tapError above logs the cause.
                     Effect.mapError(() => new ReceiverAccessUnavailable({})),
                   ),
                 });
@@ -623,8 +654,13 @@ export function makeReviewService(
           Effect.andThen(
             locked(
               Effect.gen(function* () {
-                const recoveredResult = yield* recovery.recheck(input);
-                return { item: yield* item(input.id), recoveredResult };
+                // An inconclusive recheck is a normal 200 with its diagnosis, never an error.
+                const { recoveredResult, diagnosis } = yield* recovery.recheck(input);
+                return {
+                  item: yield* item(input.id),
+                  recoveredResult,
+                  ...(diagnosis === null ? {} : { diagnosis }),
+                };
               }),
             ),
           ),

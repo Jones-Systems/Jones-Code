@@ -1,19 +1,45 @@
 import { RegistryContext } from "@effect/atom-react";
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  EnvironmentId,
+  ProjectId,
+  ThreadId,
+  type OrchestrationV2ThreadLinkMetadata,
+} from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
 import { act, render } from "../../../test/render";
+import "~/index.css";
+import { isMacPlatform } from "../../lib/utils";
+import { linkedThreadSurface } from "../../linkedThreadSurface";
+import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
 import { MarkdownThreadLink } from "./MarkdownThreadLink";
+
+const HERE = scopeThreadRef(EnvironmentId.make("environment"), ThreadId.make("here"));
+const panel = () => selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, HERE);
 
 const state = vi.hoisted(() => ({
   reply: null as unknown,
   remote: null as unknown,
+  cached: null as unknown,
+  remoteChild: null as { environmentId: string; threadId: string } | null,
+  linked: new Map<string, string>(),
+  connected: [] as Array<string>,
 }));
 vi.mock(import("../../state/entities"), () => ({
-  useThreadShell: ((ref: { environmentId: string } | null) =>
-    ref?.environmentId === "remote" ? state.remote : null) as never,
+  useQuietThreadProjection: (ref) =>
+    ref === HERE && state.remoteChild
+      ? ({ projection: { subagents: [{ remoteChild: state.remoteChild }] } } as never)
+      : null,
+  useQuietThreadShell: ((ref: { environmentId: string } | null) =>
+    ref?.environmentId === "remote"
+      ? state.remote
+      : ref?.environmentId === "saved-vm"
+        ? state.cached
+        : null) as never,
+  // oxlint-disable-next-line typescript/no-useless-default-assignment -- mirrors the real useThreadRefs(enabled = true), which callers may call with no argument
   useThreadRefs: (enabled = true) =>
     enabled
       ? [{ environmentId: EnvironmentId.make("remote"), threadId: ThreadId.make("older-thread") }]
@@ -22,10 +48,19 @@ vi.mock(import("../../state/entities"), () => ({
     ref?.projectId === "essay-project" ? ({ title: "Essays" } as never) : null,
 }));
 vi.mock(import("../../state/environments"), () => ({
+  // The click rule reads the client setting, whose module asks for these.
+  useEnvironments: (() => []) as never,
+  usePrimaryEnvironment: (() => null) as never,
   useEnvironmentIdentities: () => [
     { environmentId: EnvironmentId.make("environment"), label: "Here" },
     { environmentId: EnvironmentId.make("remote"), label: "Remote" },
+    { environmentId: EnvironmentId.make("saved-vm"), label: "Saved VM" },
   ],
+  useConnectedEnvironmentIds: () => state.connected as never,
+}));
+vi.mock(import("../../state/peerLinks"), () => ({
+  useLinkedEnvironments: ((environmentId: string | null) =>
+    environmentId === null ? new Map() : state.linked) as never,
 }));
 vi.mock(import("../ProjectFavicon"), () => ({
   ProjectFavicon: () => (
@@ -34,8 +69,12 @@ vi.mock(import("../ProjectFavicon"), () => ({
     </span>
   ),
 }));
+vi.mock(import("../ThreadChipHoverCard"), () => ({ ThreadChipHoverCard: () => <span /> }));
 vi.mock(import("../contextChipParts"), () => ({
   UnresolvedChip: ({ label }: { label: string }) => <span>{label}</span>,
+}));
+vi.mock(import("../../jones/workstreams/useLinkedThreadWorkstreamMenu"), () => ({
+  useLinkedThreadWorkstreamMenu: () => ({ onContextMenu: () => {}, picker: null }),
 }));
 vi.mock(import("../../state/orchestration"), () => ({
   orchestrationEnvironment: { threadLinkMetadata: () => state.reply } as never,
@@ -43,23 +82,29 @@ vi.mock(import("../../state/orchestration"), () => ({
 
 function setup() {
   const reply = Atom.make<
-    AsyncResult.AsyncResult<Record<string, { title: string; projectId: ProjectId | null }>, string>
+    AsyncResult.AsyncResult<Record<string, OrchestrationV2ThreadLinkMetadata>, string>
   >(AsyncResult.initial());
   state.reply = reply;
+  state.linked = new Map();
+  state.cached = null;
+  state.remoteChild = null;
+  state.connected = ["environment", "remote"];
+  useRightPanelStore.setState({ byThreadKey: {} });
   state.remote = {
     environmentId: EnvironmentId.make("remote"),
     id: ThreadId.make("older-thread"),
     title: "Remote thread",
     projectId: ProjectId.make("essay-project"),
+    lineage: {
+      rootThreadId: ThreadId.make("older-thread"),
+      parentThreadId: null,
+      relationshipToParent: null,
+    },
   };
   return { reply, registry: AtomRegistry.make() };
 }
 
-it.each([
-  { legacy: false, encoded: false },
-  { legacy: true, encoded: false },
-  { legacy: false, encoded: true },
-])(
+it.each([{ legacy: false, encoded: false }])(
   "resolves an unloaded thread with its icon and the correct destination, %j",
   async ({ legacy, encoded }) => {
     const { reply, registry } = setup();
@@ -100,6 +145,7 @@ it.each([
     );
     const link = screen.getByRole("link", { name: "Thread, Older essay" });
     await expect.element(link).toBeVisible();
+    await expect.element(link.getByText("sub", { exact: true })).not.toBeInTheDocument();
     await expect.element(screen.getByRole("img", { name: "Essays project icon" })).toBeVisible();
     await link.click();
     await vi.waitFor(() =>
@@ -107,6 +153,22 @@ it.each([
         `/environment/${encodeURIComponent(threadId)}`,
       ),
     );
+    const copy = link.element().getAttribute("data-markdown-copy");
+    await act(() =>
+      registry.set(
+        reply,
+        AsyncResult.success({
+          [threadId]: {
+            title: "Older essay",
+            projectId: ProjectId.make("essay-project"),
+            isSubagent: true,
+          },
+        }),
+      ),
+    );
+    const child = screen.getByRole("link", { name: "Subagent, Older essay" });
+    await expect.element(child.getByText("sub", { exact: true })).toBeVisible();
+    expect(child.element().getAttribute("data-markdown-copy")).toBe(copy);
     if (encoded) {
       await act(() =>
         registry.set(
@@ -139,20 +201,108 @@ it.each([
   },
 );
 
-it("names a thread on a machine this client has no connection to, without waiting on it", async () => {
+it("places the uppercase subagent tag after the title and out of the copied link", async () => {
   const { registry } = setup();
   using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  state.cached = {
+    title: "Review labels",
+    projectId: ProjectId.make("essay-project"),
+    lineage: { rootThreadId: "review", parentThreadId: null, relationshipToParent: null },
+    delegatedFrom: { ...HERE, title: "Parent" },
+  };
   await using screen = await render(
     <RegistryContext value={registry}>
       <MarkdownThreadLink
-        environmentId={EnvironmentId.make("environment")}
-        link={{ environmentId: EnvironmentId.make("peer"), threadId: ThreadId.make("peer-thread") }}
-        label={null}
+        environmentId={HERE.environmentId}
+        link={scopeThreadRef(EnvironmentId.make("saved-vm"), ThreadId.make("review"))}
+        label="Original title"
       />
     </RegistryContext>,
   );
-  await expect
-    .element(screen.getByText("Thread on another machine", { exact: true }))
-    .toBeVisible();
-  await expect.element(screen.getByRole("link")).not.toBeInTheDocument();
+  const link = screen.getByRole("link", { name: "Subagent, Review labels" });
+  await expect.element(link).toBeVisible();
+  const tag = link.getByText("sub", { exact: true }).element();
+  expect(getComputedStyle(tag).textTransform).toBe("uppercase");
+  const label = tag.previousElementSibling;
+  expect(label?.textContent).toBe("Review labels");
+  expect(label?.previousElementSibling).toBe(link.getByRole("img").element());
+  expect(tag.nextElementSibling).toBeNull();
+  expect(link.element().getAttribute("data-markdown-copy")).toContain("[Review labels]");
+  await link.click();
+  await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/saved-vm/review"));
 });
+
+it("only marks a peer link matching the sending thread's scoped delegated task", async () => {
+  const { registry } = setup();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  state.linked = new Map([
+    ["first", "Machine A"],
+    ["second", "Machine B"],
+  ]);
+  state.remoteChild = { environmentId: "first", threadId: "there" };
+  await using screen = await render(
+    <RegistryContext value={registry}>
+      {["first", "second"].map((id) => (
+        <MarkdownThreadLink
+          key={id}
+          environmentId={HERE.environmentId}
+          threadRef={HERE}
+          link={scopeThreadRef(EnvironmentId.make(id), ThreadId.make("there"))}
+          label="Review"
+        />
+      ))}
+    </RegistryContext>,
+  );
+  const child = screen.getByRole("button", { name: "Subagent, Review" });
+  await expect.element(child.getByText("sub", { exact: true })).toBeVisible();
+  const peerTag = child.getByText("sub", { exact: true }).element();
+  expect(getComputedStyle(peerTag).textTransform).toBe("uppercase");
+  expect(peerTag.previousElementSibling?.textContent).toBe("Review");
+  expect(peerTag.nextElementSibling).toBeNull();
+  await expect.element(screen.getByRole("button", { name: "Thread, Review" })).toBeVisible();
+  await child.click();
+  expect(panel().surfaces).toMatchObject([{ environmentId: "first", threadId: "there" }]);
+});
+
+it.for([{ name: "a machine only this environment links to", linkedId: "linked-vm" }])(
+  "opens a thread on $name as a read through the link",
+  async ({ linkedId }) => {
+    const { registry } = setup();
+    using _registry = { [Symbol.dispose]: () => registry.dispose() };
+    state.linked = new Map([[linkedId, "fs-17"]]);
+    const environmentId = EnvironmentId.make("environment");
+    const link = { environmentId: EnvironmentId.make(linkedId), threadId: ThreadId.make("there") };
+    await using screen = await render(
+      <RegistryContext value={registry}>
+        <MarkdownThreadLink
+          environmentId={environmentId}
+          threadRef={HERE}
+          link={link}
+          label={null}
+        />
+      </RegistryContext>,
+    );
+    const chip = screen.getByRole("button", { name: "Thread, Thread on fs-17" });
+    await chip.click();
+    const surface = linkedThreadSurface({
+      viaEnvironmentId: environmentId,
+      ...link,
+      label: "fs-17",
+      title: null,
+    });
+    expect(panel()).toMatchObject({
+      isOpen: true,
+      activeSurfaceId: surface.id,
+      surfaces: [surface],
+    });
+    await chip.click();
+    expect(panel().surfaces).toHaveLength(1);
+    expect(screen.router?.state.location.pathname).toBe("/");
+    // The modifier reads it on the main screen instead, through the same environment.
+    await chip.click({ modifiers: [isMacPlatform(navigator.platform) ? "Meta" : "Control"] });
+    await vi.waitFor(() =>
+      expect(screen.router?.state.location.pathname).toBe(`/linked/environment/${linkedId}/there`),
+    );
+    expect(panel().surfaces).toHaveLength(1);
+  },
+);

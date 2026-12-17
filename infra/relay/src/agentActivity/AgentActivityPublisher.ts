@@ -7,11 +7,13 @@ import type {
   RelayDeliveryResult,
   RelayPublishResponse,
 } from "@t3tools/contracts/relay";
+import type { DispatcherDegradation } from "@t3tools/contracts";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 
 import { isTerminalPhase } from "./agentActivityPayloads.ts";
 
@@ -27,9 +29,27 @@ export type AgentActivityPublishError =
   | AgentActivityRows.AgentActivityRowUpsertPersistenceError
   | AgentActivityRows.AgentActivityRowDeletePersistenceError
   | AgentActivityRows.AgentActivityRowListPersistenceError
-  | EnvironmentLinks.EnvironmentLinkUserListPersistenceError
+  | LiveActivities.LiveActivityEnvironmentTargetListPersistenceError
   | LiveActivities.LiveActivityTargetListPersistenceError
   | ApnsDeliveries.ApnsDeliveryError;
+
+// Per environment. Normal hosts stay under ~50 publishes a minute (p99); this sheds retry storms
+// before they reach Postgres. Hosts retry rejected publishes with backoff, so state still converges.
+export const AGENT_ACTIVITY_PUBLISH_RATE_LIMIT = { limit: 120, periodSeconds: 60 } as const;
+
+export class AgentActivityPublishRateLimiter extends Context.Service<
+  AgentActivityPublishRateLimiter,
+  { readonly allow: (environmentId: string) => Effect.Effect<boolean> }
+>()("t3code-relay/agentActivity/AgentActivityPublisher/AgentActivityPublishRateLimiter") {}
+
+export class AgentActivityPublishRateLimited extends Schema.TaggedError<AgentActivityPublishRateLimited>()(
+  "AgentActivityPublishRateLimited",
+  {},
+) {
+  override get message(): string {
+    return "Too many agent activity publishes for this environment";
+  }
+}
 
 export class AgentActivityPublisher extends Context.Service<
   AgentActivityPublisher,
@@ -39,6 +59,7 @@ export class AgentActivityPublisher extends Context.Service<
       readonly environmentPublicKey: string;
       readonly threadId: string;
       readonly state: RelayAgentActivityState | null;
+      readonly dispatcherDegradation?: DispatcherDegradation;
     }) => Effect.Effect<RelayPublishResponse, AgentActivityPublishError>;
     readonly replayForLiveActivityRegistration: (input: {
       readonly userId: string;
@@ -53,17 +74,17 @@ export class AgentActivityPublisher extends Context.Service<
 
 const make = Effect.gen(function* () {
   const rows = yield* AgentActivityRows.AgentActivityRows;
-  const links = yield* EnvironmentLinks.EnvironmentLinks;
   const liveActivities = yield* LiveActivities.LiveActivities;
   const apnsDeliveries = yield* ApnsDeliveries.ApnsDeliveries;
   const fcmDeliveries = yield* FcmDeliveries.FcmDeliveries;
 
   const publishForDeliveryUser = Effect.fnUntraced(function* (input: {
     readonly deliveryUser: EnvironmentLinks.AgentAwarenessDeliveryUserRecord;
+    readonly targets: ReadonlyArray<LiveActivities.TargetRow>;
     readonly state: RelayAgentActivityState | null;
     readonly nowMs: number;
   }) {
-    const targets = yield* liveActivities.listTargets({ userId: input.deliveryUser.userId });
+    const { targets } = input;
     // Only iOS targets with a running Live Activity read the aggregate, and few users have one,
     // so skip the per-user activity query otherwise.
     const liveActivityAggregate =
@@ -186,6 +207,45 @@ const make = Effect.gen(function* () {
         "relay.thread_id": input.threadId,
         "relay.agent_activity.phase": input.state?.phase ?? "deleted",
       });
+      if (input.dispatcherDegradation) {
+        const degradation = input.dispatcherDegradation;
+        const deliveryTargets = yield* liveActivities.listDeliveryTargetsForEnvironment({
+          environmentId: input.environmentId,
+          environmentPublicKey: input.environmentPublicKey,
+        });
+        const now = yield* DateTime.now;
+        const deliveries = yield* Effect.forEach(
+          deliveryTargets.filter(({ deliveryUser }) => deliveryUser.notificationsEnabled),
+          Effect.fnUntraced(function* ({ targets }) {
+            return yield* Effect.forEach(
+              targets,
+              Effect.fnUntraced(function* (target) {
+                const dispatcherAlert = {
+                  environmentId: input.environmentId,
+                  environmentPublicKey: input.environmentPublicKey,
+                  degradation,
+                };
+                if (target.platform === "android") {
+                  return yield* fcmDeliveries.enqueue({ target, state: null, dispatcherAlert });
+                }
+                return yield* apnsDeliveries.sendForTarget({
+                  target,
+                  aggregate: null,
+                  nowMs: now.epochMilliseconds,
+                  dispatcherAlert,
+                });
+              }),
+              { concurrency: 4 },
+            );
+          }),
+          { concurrency: 4 },
+        );
+        return {
+          ok: true,
+          dispatcherDegradationAccepted: true as const,
+          deliveries: deliveries.flat().filter((delivery) => delivery !== null),
+        };
+      }
       if (input.state) {
         // Retain terminal rows until cron pruning so completed threads remain visible alongside active ones.
         yield* rows.upsert({
@@ -200,16 +260,17 @@ const make = Effect.gen(function* () {
         });
       }
 
-      const deliveryUsers = yield* links.listDeliveryUsersForEnvironment({
+      const deliveryTargets = yield* liveActivities.listDeliveryTargetsForEnvironment({
         environmentId: input.environmentId,
         environmentPublicKey: input.environmentPublicKey,
       });
       const now = yield* DateTime.now;
       const deliveriesByUser = yield* Effect.forEach(
-        deliveryUsers,
-        (deliveryUser) =>
+        deliveryTargets,
+        ({ deliveryUser, targets }) =>
           publishForDeliveryUser({
             deliveryUser,
+            targets,
             state: input.state,
             nowMs: now.epochMilliseconds,
           }),

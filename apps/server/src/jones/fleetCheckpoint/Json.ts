@@ -1,5 +1,5 @@
 // Native synchronous hashing binds the frozen cross-language wire identity before any effect.
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 import * as NodeCrypto from "node:crypto";
 
 export type Document = { readonly [key: string]: unknown };

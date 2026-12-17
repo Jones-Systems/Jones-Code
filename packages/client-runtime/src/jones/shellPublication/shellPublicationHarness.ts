@@ -31,6 +31,7 @@ import { createOptimisticThreadLifecycle } from "../../state/threadLifecycle.ts"
 import * as ShellSnapshotLoader from "../../state/shellSnapshotHttp.ts";
 import { createEnvironmentThreadShellAtoms } from "../../state/threadShell.ts";
 import { v2ShellSnapshot, v2ThreadShell } from "../../state/orchestrationV2TestFixtures.ts";
+import { initialThreadFamilyAtom, liveShellStateAtom } from "../threadShellTestInputs.ts";
 
 export const makeShellPublicationHarness = Effect.fn("TestShellPublication.make")(
   function* (options: {
@@ -98,6 +99,7 @@ export const makeShellPublicationHarness = Effect.fn("TestShellPublication.make"
         ready: Effect.void,
         probe: Effect.void,
         inboundFrames: Effect.succeed(0),
+        awaitingReply: Effect.succeed(false),
         closed: Effect.never,
       };
       const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
@@ -153,6 +155,7 @@ export const makeShellPublicationHarness = Effect.fn("TestShellPublication.make"
         new Map(),
       ),
       networkStatus: yield* SubscriptionRef.make<NetworkStatus>("online"),
+      relayGeneration: Effect.succeed(0),
       start: Effect.void,
       register: Effect.fn("Fixture.register")(() => Effect.die("Unexpected registration")),
       assertKnownAddress: Effect.fn("Fixture.assertKnownAddress")(() =>
@@ -164,11 +167,18 @@ export const makeShellPublicationHarness = Effect.fn("TestShellPublication.make"
       remove: Effect.fn("Fixture.remove")(() => Effect.die("Unexpected removal")),
       removeRoute: Effect.fn("Fixture.removeRoute")(() => Effect.die("Unexpected removal")),
       reorderRoutes: Effect.fn("Fixture.reorderRoutes")(() => Effect.die("Unexpected reorder")),
+      reorderEnvironments: Effect.fn("Fixture.reorderEnvironments")(() =>
+        Effect.die("Unexpected environment reorder"),
+      ),
       removeRelayEnvironments: Effect.fn("Fixture.removeRelayEnvironments")(() =>
         Effect.die("Unexpected removal"),
       ),
       retryNow: Effect.fn("Fixture.retryNow")(() => Effect.void),
       setEnabled: Effect.fn("Fixture.setEnabled")(() => Effect.die("Unexpected toggle")),
+      setPinned: Effect.fn("Fixture.setPinned")(() => Effect.die("Unexpected environment pin")),
+      followServerLabel: Effect.fn("Fixture.followServerLabel")(() =>
+        Effect.die("Unexpected label update"),
+      ),
       setCompatibility: Effect.fn("Fixture.setCompatibility")(() =>
         Effect.die("Unexpected compatibility"),
       ),
@@ -216,7 +226,7 @@ export const makeShellPublicationHarness = Effect.fn("TestShellPublication.make"
     const shell = createEnvironmentShellAtoms(runtime);
     const stateAtom = shell.stateAtom;
     const snapshots = createEnvironmentSnapshotAtom(stateAtom);
-    const lifecycle = createOptimisticThreadLifecycle(snapshots);
+    const lifecycle = createOptimisticThreadLifecycle(snapshots, shell.commandHistoryAtom);
     const catalog = Atom.make({
       isReady: true,
       entries: new Map(
@@ -227,8 +237,12 @@ export const makeShellPublicationHarness = Effect.fn("TestShellPublication.make"
       ),
     });
     const threads = createEnvironmentThreadShellAtoms({
+      shellStateAtom: liveShellStateAtom,
+      threadFamilyAtom: initialThreadFamilyAtom,
       hiddenThreadTagsAtom: () => Atom.make(null),
+      threadGroupsEnabledAtom: () => Atom.make(false),
       catalogValueAtom: catalog,
+      connectionPhaseAtom: Atom.family((_id: EnvironmentId) => Atom.make(undefined)),
       snapshotAtom: lifecycle.snapshotAtom,
     });
     const metrics = {
@@ -238,6 +252,38 @@ export const makeShellPublicationHarness = Effect.fn("TestShellPublication.make"
       emissions: 0,
       publications: 0,
     };
+    const startOptimisticRenames = Effect.fn("Fixture.startOptimisticRenames")(function* (
+      environmentId: EnvironmentId,
+      threadIds: ReadonlyArray<ThreadId>,
+    ) {
+      const replies = yield* Effect.forEach(threadIds, () =>
+        Deferred.make<{ sequence: number }, string>(),
+      );
+      const replyByThread = new Map(threadIds.map((id, index) => [id, replies[index]!]));
+      const command = lifecycle.wrap<
+        { readonly threadId: ThreadId; readonly title: string },
+        string
+      >(
+        {
+          label: "synthetic rename",
+          run: Effect.fn("Fixture.rename")(function* (registry, { input, environmentId }) {
+            const session = Option.getOrUndefined(
+              yield* SubscriptionRef.get(environments.get(environmentId)!.supervisor.session),
+            );
+            const history = registry.get(shell.commandHistoryAtom(environmentId));
+            const value = yield* Deferred.await(replyByThread.get(input.threadId)!);
+            return { value, dispatched: session === undefined ? undefined : { session, history } };
+          }),
+        },
+        (thread, input) => ({ ...thread, title: input.title }),
+      );
+      const pending = yield* Effect.forEach(threadIds, (threadId, index) =>
+        command
+          .run(registry, { environmentId, input: { threadId, title: `Optimistic ${index}` } })
+          .pipe(Effect.forkScoped({ startImmediately: true })),
+      );
+      return { pending, replies };
+    });
     if (options.instrument) {
       const read = threads.quietThreadShellsAtom.read;
       Object.defineProperty(threads.quietThreadShellsAtom, "read", {
@@ -388,7 +434,7 @@ export const makeShellPublicationHarness = Effect.fn("TestShellPublication.make"
       shell,
       stateAtom,
       snapshots,
-      lifecycle,
+      startOptimisticRenames,
       threads,
       catalog,
       ids,

@@ -18,7 +18,6 @@ import {
 import { acpRegistryClient } from "@t3tools/provider-acp-registry/client";
 import { cursorClient } from "@t3tools/provider-cursor/client";
 import { fxClient } from "@t3tools/provider-fx/client";
-import { grokClient } from "@t3tools/provider-grok/client";
 import { kiroClient } from "@t3tools/provider-kiro/client";
 import { museClient } from "@t3tools/provider-muse/client";
 import { openCodeClient } from "@t3tools/provider-opencode/client";
@@ -44,7 +43,6 @@ const known = (
 
 const PACKAGED_CLIENTS: ReadonlyArray<ProviderClientDefinition> = [
   cursorClient,
-  grokClient,
   fxClient,
   kiroClient,
   museClient,
@@ -92,6 +90,7 @@ type PinnedConfigField = (typeof PINNED_CONFIG_FIELDS)[number];
 const LAUNCH_CONFIG_FIELDS = [
   "binaryPath",
   "launchArgs",
+  "launchOptions",
   "homePath",
   "shadowHomePath",
   "commandPath",
@@ -177,6 +176,7 @@ export const providerHostEnvironment = (
       configurable: true,
       get: () => environment.PATH ?? environment.Path ?? environment.path,
       set: (value) =>
+        // oxlint-disable-next-line eslint/no-setter-return -- the concise arrow body replaces the accessor with a data property on first write; the value it evaluates to is discarded by the setter
         Object.defineProperty(next, "PATH", {
           value,
           enumerable: true,
@@ -311,12 +311,14 @@ export function makeManagedProviders(
   // Windows reads a variable name without regard to case, so there a lock covers every spelling.
   const variableKey = (name: string) => (platform === "win32" ? name.toUpperCase() : name);
   for (const driver of limits.allowedDrivers ?? []) {
-    if (!KNOWN_DRIVERS.has(driver)) {
+    if (driver !== "grok" && !KNOWN_DRIVERS.has(driver)) {
       return { _tag: "Invalid", reason: `"${driver}" in allowedDrivers is not a known provider` };
     }
   }
   const pins = new Map<ProviderDriverKind, ManagedProviderInstance>();
   for (const [rawDriver, pin] of Object.entries(limits.instances ?? {})) {
+    // A policy from before the ACP driver was retired must still enforce its allowlist.
+    if (rawDriver === "grok") continue;
     const driver = ProviderDriverKind.make(rawDriver);
     const known = KNOWN_DRIVERS.get(driver);
     if (known === undefined) {
@@ -359,10 +361,19 @@ export function makeManagedProviders(
         (pin.environment ?? []).some(
           (variable) => variableKey(variable.name) === variableKey(home.variable),
         );
+      const lockedLaunchOptions =
+        pin.launchArgs !== undefined && known.configFields.has("launchOptions")
+          ? ["launchOptions"]
+          : [];
       rules.set(driver, {
         pin,
         config: pin.locked
-          ? [...pinnedFields(pin), ...bypasses, ...(homeLocked ? home.fields : [])]
+          ? [
+              ...pinnedFields(pin),
+              ...lockedLaunchOptions,
+              ...bypasses,
+              ...(homeLocked ? home.fields : []),
+            ]
           : [],
         fill: pin.locked ? [] : pinnedFields(pin),
         environment: pin.locked ? "locked" : "fill",

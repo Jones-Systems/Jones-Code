@@ -1,5 +1,6 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Node-only launcher/desktop transport and receipt boundary; clock is injected for qualification tests.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Node-only launcher/desktop transport and receipt boundary; clock is injected for qualification tests.
 import { parseJonesBuildStartedAt } from "./buildTime.ts";
+import { makePrivateDirectory } from "./privateUpdateDirectory.ts";
 import * as NodeCrypto from "node:crypto";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -39,11 +40,13 @@ export type JonesActionsBlockedReason =
   | "rate-limited"
   | "unavailable"
   | "unqualified"
+  | "target-older-than-installed"
   | "integrity"
   | "occupied-cache"
   | "unsupported-platform";
 
 /** Messages deliberately exclude gh stderr, credentials and artifact redirect URLs. */
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Jones boundary error with an established instanceof and field contract; migrating it is outside this upstream sync.
 export class JonesActionsError extends Error {
   readonly reason: JonesActionsBlockedReason;
   constructor(reason: JonesActionsBlockedReason) {
@@ -118,6 +121,9 @@ export type JonesActionsCheckResult = { readonly classification?: JonesCheckClas
 
 export type JonesSourceRelationKind = "ahead" | "behind" | "identical" | "diverged";
 
+type AncestryProof = "ahead" | "behind" | "identical" | "unproved";
+const includesBase = (proof: AncestryProof) => proof === "ahead" || proof === "identical";
+
 interface JonesActionsCheckInput {
   readonly installedSource: string;
   readonly targetSource?: string;
@@ -143,7 +149,7 @@ type CheckOperation =
 type PendingBasis = "producer-not-completed" | "ci-not-completed" | "ci-not-observed";
 type SourceAssurance = "listed-main-only" | "ancestry-proved";
 type PendingStatus = "queued" | "in_progress" | "requested" | "waiting" | "pending" | "unknown";
-type FailedConclusion =
+type UnsuccessfulConclusion =
   | "failure"
   | "cancelled"
   | "timed_out"
@@ -160,9 +166,9 @@ interface CheckWitness {
 interface PendingWitness extends CheckWitness {
   readonly reportedStatus?: PendingStatus;
 }
-interface FailedWitness extends CheckWitness {
+interface TerminalWitness extends CheckWitness {
   readonly stage: "producer-list" | "producer-detail" | "ci-list";
-  readonly conclusion: FailedConclusion;
+  readonly conclusion: UnsuccessfulConclusion;
 }
 interface WitnessCount<Witness> {
   count: number;
@@ -205,7 +211,8 @@ interface CheckEvidence {
   readonly checkedAt: string;
   readonly mainObservedAt?: string;
   readonly pending: Record<PendingBasis, WitnessCount<PendingWitness>>;
-  readonly failedQualification: WitnessCount<FailedWitness>;
+  readonly failedQualification: WitnessCount<TerminalWitness>;
+  readonly cancelledQualification: WitnessCount<TerminalWitness>;
   readonly rejections: {
     installedSource: number;
     noncanonicalOrWrongTarget: number;
@@ -256,6 +263,7 @@ export interface JonesCheckClassification {
   };
   readonly pendingCount: number;
   readonly failedQualificationCount: number;
+  readonly cancelledQualificationCount?: number;
 }
 
 export function classifyJonesActionsCheck(
@@ -274,6 +282,9 @@ export function classifyJonesActionsCheck(
       0,
     ),
     failedQualificationCount: observation.failedQualification.count,
+    ...(observation.cancelledQualification.count > 0
+      ? { cancelledQualificationCount: observation.cancelledQualification.count }
+      : {}),
   };
 }
 
@@ -345,7 +356,7 @@ function pendingStatus(value: unknown): PendingStatus {
       return "unknown";
   }
 }
-function failedConclusion(value: unknown): FailedConclusion | undefined {
+function unsuccessfulConclusion(value: unknown): UnsuccessfulConclusion | undefined {
   switch (value) {
     case "failure":
     case "cancelled":
@@ -401,6 +412,31 @@ function source(value: unknown): string {
   const result = text(value);
   if (!SHA.test(result)) throw new JonesActionsError("unqualified");
   return result;
+}
+
+function provedSourceRelation(
+  comparison: Record<string, unknown>,
+  base: string,
+  head: string,
+): JonesSourceRelationKind {
+  const mergeBase = source(record(comparison.merge_base_commit).sha);
+  const aheadBy = count(comparison.ahead_by);
+  const behindBy = count(comparison.behind_by);
+  if (source(record(comparison.base_commit).sha) !== base)
+    throw new JonesActionsError("unqualified");
+  if (comparison.status === "ahead" && mergeBase === base && aheadBy > 0 && behindBy === 0)
+    return "ahead";
+  if (comparison.status === "behind" && mergeBase === head && behindBy > 0 && aheadBy === 0)
+    return "behind";
+  if (
+    comparison.status === "diverged" &&
+    mergeBase !== base &&
+    mergeBase !== head &&
+    aheadBy > 0 &&
+    behindBy > 0
+  )
+    return "diverged";
+  throw new JonesActionsError("unqualified");
 }
 function digest(value: unknown): string {
   const result = text(value).replace(/^sha256:/, "");
@@ -647,7 +683,7 @@ export class JonesActionsClient {
   private readonly transport: JonesActionsTransport;
   private readonly now: () => number;
   /** Immutable `base...head` ancestry answers, oldest first; bounded by `ANCESTRY_MEMO_LIMIT`. */
-  private readonly ancestry = new Map<string, boolean>();
+  private readonly ancestry = new Map<string, AncestryProof>();
   constructor(
     options: { readonly transport?: JonesActionsTransport; readonly now?: () => number } = {},
   ) {
@@ -701,6 +737,7 @@ export class JonesActionsClient {
       "ci-not-observed": { count: 0 },
     };
     const failedQualification: CheckEvidence["failedQualification"] = { count: 0 };
+    const cancelledQualification: CheckEvidence["cancelledQualification"] = { count: 0 };
     const rejections: CheckEvidence["rejections"] = {
       installedSource: 0,
       noncanonicalOrWrongTarget: 0,
@@ -719,6 +756,7 @@ export class JonesActionsClient {
       scope,
       pending,
       failedQualification,
+      cancelledQualification,
       rejections,
       discovery,
       checkedAt: new Date(this.now()).toISOString(),
@@ -736,29 +774,33 @@ export class JonesActionsClient {
       context.origin = "validation";
       return response;
     };
-    const descends = async (base: string, head: string): Promise<boolean> => {
+    const readAncestry = async (base: string, head: string): Promise<AncestryProof> => {
       context.operation = "ancestry";
       context.origin = "unknown";
-      const proven = await this.descends(base, head, api);
+      const proof = await this.readAncestry(base, head, api);
       context.origin = "validation";
-      return proven;
+      return proof;
     };
+    const descends = async (base: string, head: string) =>
+      includesBase(await readAncestry(base, head));
     const observeTerminal = (
       run: Record<string, unknown>,
-      stage: FailedWitness["stage"],
+      stage: TerminalWitness["stage"],
       sourceAssurance: SourceAssurance,
       unresolved = true,
     ) => {
       if (run.status !== "completed" || run.conclusion === "success") return;
-      const conclusion = failedConclusion(run.conclusion);
+      const conclusion = unsuccessfulConclusion(run.conclusion);
       if (conclusion === undefined) {
         if (unresolved) addLimit(discovery, "unknown-terminal-evidence");
-      } else
-        addWitness(failedQualification, {
-          ...checkWitness(run, sourceAssurance),
-          stage,
-          conclusion,
-        });
+        return;
+      }
+      // GitHub reports cancellation without proving why a run stopped.
+      addWitness(conclusion === "cancelled" ? cancelledQualification : failedQualification, {
+        ...checkWitness(run, sourceAssurance),
+        stage,
+        conclusion,
+      });
     };
     try {
       scope.installedSource = source(input.installedSource);
@@ -773,12 +815,12 @@ export class JonesActionsClient {
       // Installed source must itself be on canonical main, including after a force rewrite.
       if (!(await descends(input.installedSource, mainSource)))
         throw new JonesActionsError("unqualified");
-      if (
-        targetSource !== undefined &&
-        (!(await descends(input.installedSource, targetSource)) ||
-          !(await descends(targetSource, mainSource)))
-      )
-        throw new JonesActionsError("unqualified");
+      if (targetSource !== undefined) {
+        const proof = await readAncestry(input.installedSource, targetSource);
+        if (proof === "behind") throw new JonesActionsError("target-older-than-installed");
+        if (!includesBase(proof) || !(await descends(targetSource, mainSource)))
+          throw new JonesActionsError("unqualified");
+      }
       if ((targetSource ?? mainSource) === input.installedSource) {
         discovery.termination = "target-proved";
         return { ...completedEvidence(), kind: "target-already-running" };
@@ -984,61 +1026,47 @@ export class JonesActionsClient {
       const comparison = record(
         await this.transport.api(`${API_ROOT}/compare/${base}...${head}?per_page=1`),
       );
-      const mergeBase = source(record(comparison.merge_base_commit).sha);
-      const aheadBy = count(comparison.ahead_by),
-        behindBy = count(comparison.behind_by);
-      if (source(record(comparison.base_commit).sha) !== base)
-        throw new JonesActionsError("unqualified");
-      if (comparison.status === "ahead" && mergeBase === base && aheadBy > 0 && behindBy === 0)
-        return "ahead";
-      if (comparison.status === "behind" && mergeBase === head && behindBy > 0 && aheadBy === 0)
-        return "behind";
-      if (
-        comparison.status === "diverged" &&
-        mergeBase !== base &&
-        mergeBase !== head &&
-        aheadBy > 0 &&
-        behindBy > 0
-      )
-        return "diverged";
-      throw new JonesActionsError("unqualified");
+      return provedSourceRelation(comparison, base, head);
     } catch (error) {
       throw safeTransportError(error);
     }
   }
 
   /**
-   * Whether `base` is an ancestor of `head` and the merge base is `base`. Ancestry between two
-   * exact commits never changes, so a parsed answer is remembered for this client; main
-   * membership is still proven on every check because the fresh main SHA is part of the pair.
-   * Transport failures and unparsable comparisons are never remembered.
+   * Ancestry between exact commits is immutable. Each check still reads the current main SHA
+   * to prove membership. Transport failures and unparsable comparisons are never remembered.
    */
-  private async descends(
+  private async readAncestry(
     base: string,
     head: string,
     api: JonesActionsTransport["api"] = (endpoint) => this.transport.api(endpoint),
-  ): Promise<boolean> {
-    if (base === head) return true;
+  ): Promise<AncestryProof> {
+    if (base === head) return "identical";
     const pair = `${source(base)}...${source(head)}`;
     const known = this.ancestry.get(pair);
     if (known !== undefined) return known;
     const comparison = record(await api(`${API_ROOT}/compare/${pair}?per_page=1`));
-    if (comparison.status === "ahead") {
-      const proven = record(comparison.merge_base_commit).sha === base;
-      if (proven) this.remember(pair, true);
-      return proven;
+    if (comparison.status === "ahead" && record(comparison.merge_base_commit).sha === base) {
+      this.remember(pair, "ahead");
+      return "ahead";
     }
-    if (comparison.status === "behind" || comparison.status === "diverged")
-      this.remember(pair, false);
-    return false;
+    if (
+      comparison.status === "behind" &&
+      provedSourceRelation(comparison, base, head) === "behind"
+    ) {
+      this.remember(pair, "behind");
+      return "behind";
+    }
+    if (comparison.status === "diverged") this.remember(pair, "unproved");
+    return "unproved";
   }
 
-  private remember(pair: string, descends: boolean): void {
+  private remember(pair: string, proof: AncestryProof): void {
     if (this.ancestry.size >= ANCESTRY_MEMO_LIMIT) {
       const oldest = this.ancestry.keys().next();
       if (!oldest.done) this.ancestry.delete(oldest.value);
     }
-    this.ancestry.set(pair, descends);
+    this.ancestry.set(pair, proof);
   }
 
   /** Download changes only the staging cache; it never extracts or launches the candidate app/runtime. */
@@ -1062,8 +1090,8 @@ export class JonesActionsClient {
       ci.head_sha !== candidate.source ||
       commit.sha !== candidate.source ||
       record(commit.tree).sha !== candidate.tree ||
-      !(await this.descends(candidate.installedSource, candidate.source)) ||
-      !(await this.descends(candidate.source, source(main.sha)))
+      !includesBase(await this.readAncestry(candidate.installedSource, candidate.source)) ||
+      !includesBase(await this.readAncestry(candidate.source, source(main.sha)))
     )
       throw new JonesActionsError("unqualified");
     const artifact = record(
@@ -1086,7 +1114,7 @@ export class JonesActionsClient {
       throw new JonesActionsError("unqualified");
     }
     const stagedHandle = jonesCandidateHandle(candidate);
-    await NodeFSP.mkdir(NodePath.resolve(cacheRoot), { recursive: true, mode: 0o700 });
+    await makePrivateDirectory(NodePath.resolve(cacheRoot), { recursive: true });
     const root = await NodeFSP.realpath(NodePath.resolve(cacheRoot));
     try {
       const completed = await findJonesCompletedStage(
@@ -1190,7 +1218,11 @@ export class JonesActionsClient {
           await NodeFSP.rm(attempt.attemptRoot, { recursive: true, force: true });
         } catch (cleanup) {
           if (failure !== undefined)
-            throw new AggregateError([failure, cleanup], "Artifact staging and cleanup failed.");
+            // oxlint-disable-next-line no-unsafe-finally -- A cleanup failure must replace the pending outcome so a leaked attempt is never reported as success.
+            throw new AggregateError([failure, cleanup], "Artifact staging and cleanup failed.", {
+              cause: cleanup,
+            });
+          // oxlint-disable-next-line no-unsafe-finally -- A cleanup failure must replace the pending outcome so a leaked attempt is never reported as success.
           throw cleanup;
         }
       }

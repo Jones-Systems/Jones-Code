@@ -86,9 +86,10 @@ export function PersonalWorkstreamsHeader({
       >
         <MinusIcon aria-hidden />
       </Button>
-      <div className="pointer-events-none relative z-10 ml-auto flex shrink-0 items-center gap-0.5 [&_[data-personal-status-pill]]:pointer-events-none [&_button]:pointer-events-auto">
+      <div className="pointer-events-none relative z-10 ml-auto flex shrink-0 items-center gap-0.5 [&_button]:pointer-events-auto">
         <PersonalStatusPill
           ref={pillRef}
+          surface="header"
           summary={summary}
           statusFilter={statusFilter}
           onStatusFilterChange={onStatusFilterChange}

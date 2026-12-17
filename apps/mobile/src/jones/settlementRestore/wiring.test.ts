@@ -11,7 +11,9 @@ const source = (path: string) =>
 describe("persistent Undo settle production entry points", () => {
   it("passes the hook action from HomeRouteScreen through HomeScreen to the shared row", () => {
     const route = source("home/HomeRouteScreen.tsx");
-    expect(route).toMatch(/undoSettleThread,[\s\S]*?\} = useThreadListActions\(/);
+    expect(route).toMatch(
+      /= useThreadListActions\(\);\s*const \{[\s\S]*?undoSettleThread,[\s\S]*?\} = threadListActions;/,
+    );
     expect(route).toContain("onUndoSettleThread={undoSettleThread}");
     expect(source("home/HomeScreen.tsx")).toContain(
       "onUndoSettleThread={props.onUndoSettleThread}",
@@ -19,7 +21,9 @@ describe("persistent Undo settle production entry points", () => {
   });
   it("passes the same action from ThreadNavigationSidebar to the shared row", () => {
     const sidebar = source("threads/ThreadNavigationSidebar.tsx");
-    expect(sidebar).toMatch(/undoSettleThread,[\s\S]*?\} = useThreadListActions\(/);
+    expect(sidebar).toMatch(
+      /= useThreadListActions\(\);\s*const \{[\s\S]*?undoSettleThread,[\s\S]*?\} = threadListActions;/,
+    );
     expect(sidebar).toContain("onUndoSettleThread={undoSettleThread}");
     const row = source("threads/thread-list-v2-items.tsx");
     expect(row).toContain("...settlementRestoreMenuItems({");
@@ -35,7 +39,9 @@ describe("persistent Undo settle production entry points", () => {
     expect(detail).toMatch(
       /await undoSettleThread\(\{\s*environmentId: props.environmentId,\s*id: props.selectedThread.id,?\s*\}\)/,
     );
-    expect(detail).toContain('text: "Undo settle", onPress: () => void runUndoSettle()');
-    expect(detail).toContain('text: "Un-settle", onPress: () => void runStatusAction("unsettle")');
+    expect(detail).toMatch(/text: gt`Undo settle`,\s*onPress: \(\) => void runUndoSettle\(\)/);
+    expect(detail).toMatch(
+      /text: gt\(\{ context: "verb, thread action" \}\)`Un-settle`,\s*onPress: \(\) => void runStatusAction\("unsettle"\)/,
+    );
   });
 });

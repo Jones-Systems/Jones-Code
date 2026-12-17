@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { summarizeT3ToolCalls, type T3ToolSummaryCall } from "./t3ToolSummary.ts";
+import {
+  summarizeT3ToolCalls,
+  t3ToolOutcomeLabel,
+  type T3ToolSummaryCall,
+} from "./t3ToolSummary.ts";
 
 function completed(input: unknown, output?: unknown): T3ToolSummaryCall {
   return { input, output, outcome: "completed" };
@@ -37,49 +41,27 @@ describe("summarizeT3ToolCalls", () => {
     ).toEqual({ label: "Tried to save thread defaults for future runs 1 time", failedCount: 1 });
   });
 
-  it("reads provider result envelopes without treating JSON in the message as result data", () => {
-    const result = { messageId: "message-1", threadId: "actual-thread" };
-    const json = JSON.stringify(result);
-    const outputs = [
-      result,
-      { structuredContent: result },
-      [{ type: "text", text: json }],
-      { content: [{ text: { text: json } }], isError: false },
-      json,
-    ];
-    const calls = outputs.map((output) =>
-      completed(
-        {
-          toolName: "t3_thread_send",
-          args: { threadId: "input-thread", message: '{"threadId":"fake"}' },
-        },
-        output,
-      ),
-    );
-    expect(summarizeT3ToolCalls("thread-send", calls).label).toBe("Sent 1 message to 1 thread");
-    expect(
-      summarizeT3ToolCalls("thread-send", [
-        completed({ toolName: "t3_thread_send", args: { threadId: "input-thread" } }),
-        completed({ threadId: "input-thread" }),
-      ]).label,
-    ).toBe("Sent 2 messages to 1 thread");
-  });
+  it.each([
+    ["thread-self-configure", {}, "Tried to save thread defaults for future runs 1 time"],
+    ["thread-settle", { threadId: "thread-1" }, "Tried to request settlement for 1 thread"],
+    ["thread-interrupt", { status: "no_active_run" }, "Tried to interrupt 1 thread"],
+    ["thread-launch-resolve", { state: "absent" }, "Tried to resolve 1 unknown thread launch"],
+  ] as const)(
+    "reports only the attempt when %s has no confirming result",
+    (action, output, label) => {
+      const call = completed({ threadId: "thread-1" }, output);
+      expect(summarizeT3ToolCalls(action, [call])).toEqual({ label, failedCount: 0 });
+      expect(t3ToolOutcomeLabel(action, call)).toBe(label);
+    },
+  );
 
-  it("counts the pull requests batch link and unlink calls changed", () => {
-    const urls = ["https://github.com/o/r/pull/1", "https://github.com/o/r/pull/1", "not-a-pr"];
-    const links = completed({ urls }, { linkedCount: 1 });
-    expect(summarizeT3ToolCalls("link-pr", [links, completed({ number: 3 })]).label).toBe(
-      "Linked 2 pull requests",
-    );
-    expect(summarizeT3ToolCalls("link-pr", [completed({ urls }, {})]).label).toBe(
-      "Linked pull requests",
-    );
-    const batch = completed({ states: ["merged"] }, { unlinkedCount: 2 });
-    expect(summarizeT3ToolCalls("unlink-pr", [batch, completed({ number: 3 })]).label).toBe(
-      "Unlinked 3 pull requests",
-    );
-    const uncounted = completed({ states: ["merged"] }, { isError: false });
-    expect(summarizeT3ToolCalls("unlink-pr", [uncounted]).label).toBe("Unlinked pull requests");
+  it("counts only threads for which an interrupt was requested", () => {
+    expect(
+      summarizeT3ToolCalls("thread-interrupt", [
+        completed({}, { threadId: "thread-1", status: "interrupt_requested" }),
+        completed({}, { threadId: "thread-2", status: "no_active_run" }),
+      ]),
+    ).toEqual({ label: "Requested interrupts for 1 thread", failedCount: 0 });
   });
 
   it("excludes failed and unfinished sends even if the provider reports completed", () => {

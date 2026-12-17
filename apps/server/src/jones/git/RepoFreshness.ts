@@ -4,6 +4,11 @@ import type {
   ServerSettings,
   ServerSettingsError,
 } from "@t3tools/contracts";
+import type {
+  LocalDefaultHealth,
+  RepoFreshnessProjectHealth,
+} from "@t3tools/contracts/jones/repoFreshness";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -11,6 +16,8 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import { forkParked } from "../../serverActivation.ts";
@@ -24,6 +31,8 @@ import {
 import type { RepoFreshnessRemote, VerifiedRepoDefault } from "./repoFreshnessGit.ts";
 
 type Cadence = NonNullable<ProjectSettingsOverrides["repoFreshnessCadenceSeconds"]>;
+type AutomaticPull = { readonly automaticPullRoot: string };
+type BackgroundRefresh = AutomaticPull | { readonly scheduledRoot: string };
 type Verification = VerifiedRepoDefault & { readonly checkedAtMs: number };
 type Attempt =
   | { readonly status: "succeeded"; readonly verification: Verification }
@@ -46,11 +55,14 @@ export interface RepoFreshnessStatus {
   readonly latestVerified: Verification | null;
   readonly latestAttempt: Attempt | null;
   readonly freshness: "unknown" | "fresh" | "stale" | "cadence-off";
+  readonly localDefault?: LocalDefaultHealth;
 }
 
 type ProjectBinding =
   | {
       readonly cadence: Cadence;
+      readonly autoPull: boolean;
+      readonly projectTitle: string;
       readonly remote: RepoFreshnessRemote;
       readonly workspaceRoot: string;
     }
@@ -70,7 +82,13 @@ export class RepoFreshness extends Context.Service<
     readonly status: (projectId: ProjectId) => Effect.Effect<RepoFreshnessStatus>;
     /** Fetch-only verification for launch. */
     readonly checkForLaunch: (projectId: ProjectId) => Effect.Effect<RepoFreshnessStatus>;
-    readonly refresh: (projectId: ProjectId) => Effect.Effect<RefreshResult>;
+    readonly activateWorkspace: (cwd: string) => Effect.Effect<void>;
+    readonly health: Stream.Stream<ReadonlyArray<RepoFreshnessProjectHealth>>;
+    readonly checkHealth: (
+      projectId: ProjectId,
+      action: "check" | "fast-forward",
+    ) => Effect.Effect<RefreshResult>;
+    readonly refresh: (projectId: ProjectId, pull?: AutomaticPull) => Effect.Effect<RefreshResult>;
   }
 >()("t3/jones/git/RepoFreshness") {}
 
@@ -82,6 +100,8 @@ const attemptTime = (attempt: Attempt) =>
   attempt.status === "succeeded" ? attempt.verification.checkedAtMs : attempt.checkedAtMs;
 
 const TICK_MS = 5_000;
+const ACTIVE_CADENCE_SECONDS = 300;
+const ACTIVE_LIFETIME_MS = 60 * 60 * 1_000;
 const MAX_EVIDENCE = 2_048;
 const staggerMs = (projectId: ProjectId) => {
   let hash = 0;
@@ -96,8 +116,39 @@ const make = Effect.gen(function* () {
   const scope = yield* Effect.scope;
   const evidence = new Map<string, { observed?: Evidence }>();
   const flights = new Map<string, Fiber.Fiber<Evidence>>();
-  const due = new Map<ProjectId, { cadence: Cadence; at: number }>();
+  const due = new Map<ProjectId, { root: string; cadence: Cadence; at: number }>();
   const scheduledProjects = new Set<ProjectId>();
+  const active = new Map<ProjectId, number>();
+  const health = yield* SubscriptionRef.make<ReadonlyArray<RepoFreshnessProjectHealth>>([]);
+  let healthSubscribers = 0;
+  const localBindings = new Map<
+    ProjectId,
+    {
+      identity: string;
+      root: string;
+      autoPull: boolean;
+      attemptedAt: number | null;
+    }
+  >();
+  const projectChecks = yield* KeyedLock.make<ProjectId>();
+
+  const publish = (row: RepoFreshnessProjectHealth) =>
+    SubscriptionRef.update(health, (rows) => [
+      ...rows.filter((item) => item.projectId !== row.projectId),
+      row,
+    ]);
+
+  const markActive = Effect.fn("RepoFreshness.markActive")(function* (projectId: ProjectId) {
+    active.set(projectId, (yield* Clock.currentTimeMillis) + ACTIVE_LIFETIME_MS);
+  });
+
+  const activateWorkspace = Effect.fn("RepoFreshness.activateWorkspace")(
+    function* (cwd: string) {
+      const project = yield* projects.findActiveByWorkspaceRoot(cwd);
+      if (Option.isSome(project)) yield* markActive(project.value.projectId);
+    },
+    (effect) => Effect.ignore(effect),
+  );
 
   const resolve = Effect.fn("RepoFreshness.resolve")(
     function* (
@@ -108,12 +159,15 @@ const make = Effect.gen(function* () {
         projects.getShell(projectId),
       ]);
       const cadence = cadenceFor(current, projectId);
-      if (Option.isNone(project)) return { cadence, reason: "project-missing" } as const;
+      if (Option.isNone(project) || project.value.archivedAt != null)
+        return { cadence, reason: "project-missing" } as const;
       const remote = yield* git.resolveRepoFreshnessRemote(project.value.workspaceRoot);
       return remote === null
         ? ({ cadence, reason: "remote-unresolved" } as const)
         : {
             cadence,
+            autoPull: resolveProjectSettings(current, projectId).settings.defaultAutoPull,
+            projectTitle: project.value.title,
             remote,
             workspaceRoot: project.value.workspaceRoot,
           };
@@ -126,6 +180,7 @@ const make = Effect.gen(function* () {
     cadenceSeconds: Cadence,
     target: RepoFreshnessStatus["target"],
     observed?: Evidence,
+    localDefault?: LocalDefaultHealth,
   ) {
     const latestVerified = observed?.latestVerified ?? null;
     const now = yield* Clock.currentTimeMillis;
@@ -135,6 +190,7 @@ const make = Effect.gen(function* () {
       target,
       latestVerified,
       latestAttempt: observed?.latestAttempt ?? null,
+      ...(localDefault === undefined ? {} : { localDefault }),
       freshness:
         latestVerified === null
           ? "unknown"
@@ -189,12 +245,19 @@ const make = Effect.gen(function* () {
 
   const status = Effect.fn("RepoFreshness.status")(function* (projectId: ProjectId) {
     const binding = yield* resolve(projectId);
+    const local = (yield* SubscriptionRef.get(health)).find((row) => row.projectId === projectId);
+    const cachedBinding = localBindings.get(projectId);
     return "remote" in binding
       ? yield* snapshot(
           projectId,
           binding.cadence,
           { status: "resolved", remoteName: binding.remote.remoteName },
           evidence.get(binding.remote.identity)?.observed,
+          cachedBinding?.identity === binding.remote.identity &&
+            cachedBinding.root === binding.workspaceRoot &&
+            local?.localDefault
+            ? { ...local.localDefault, autoPull: binding.autoPull }
+            : undefined,
         )
       : yield* snapshot(projectId, binding.cadence, {
           status: "unavailable",
@@ -204,7 +267,7 @@ const make = Effect.gen(function* () {
 
   const checkProject = Effect.fn("RepoFreshness.checkProject")(function* (
     projectId: ProjectId,
-    scheduledRoot?: string,
+    background?: BackgroundRefresh,
   ) {
     const binding = yield* resolve(projectId);
     if (!("remote" in binding)) {
@@ -217,32 +280,33 @@ const make = Effect.gen(function* () {
       } as const;
     }
     const target = { status: "resolved", remoteName: binding.remote.remoteName } as const;
-    if (
-      scheduledRoot !== undefined &&
-      (scheduledRoot !== binding.workspaceRoot || !binding.cadence)
-    ) {
+    const scheduled = background !== undefined && "scheduledRoot" in background;
+    const root = scheduled ? background.scheduledRoot : background?.automaticPullRoot;
+    const disabled = scheduled
+      ? !binding.cadence && !active.has(projectId)
+      : background !== undefined && !binding.autoPull;
+    if ((root !== undefined && root !== binding.workspaceRoot) || disabled) {
       return {
         status: yield* snapshot(projectId, binding.cadence, target),
-        reason: binding.cadence ? "target-changed" : "cadence-disabled",
+        reason:
+          root !== binding.workspaceRoot
+            ? "target-changed"
+            : scheduled
+              ? "cadence-disabled"
+              : "auto-pull-disabled",
       } as const;
     }
     const identity = binding.remote.identity;
     const prior = evidence.get(identity)?.observed;
     const pending = flights.get(identity);
     const now = yield* Clock.currentTimeMillis;
-    const dueAt =
-      prior === undefined ? 0 : attemptTime(prior.latestAttempt) + cadenceMs(binding.cadence);
+    const cadence = binding.cadence || ACTIVE_CADENCE_SECONDS;
+    const dueAt = prior === undefined ? 0 : attemptTime(prior.latestAttempt) + cadenceMs(cadence);
     // Only the remote evidence is shared. Each due project evaluates its own checkout and opt-in.
     const checked =
-      scheduledRoot !== undefined && pending === undefined && prior !== undefined && dueAt > now
+      scheduled && pending === undefined && prior !== undefined && dueAt > now
         ? prior
         : yield* Fiber.join(yield* startCheck(binding.remote));
-    if (scheduledRoot !== undefined) {
-      due.set(projectId, {
-        cadence: binding.cadence,
-        at: attemptTime(checked.latestAttempt) + cadenceMs(binding.cadence),
-      });
-    }
     const current = yield* resolve(projectId);
     if (!("remote" in current) || current.remote.identity !== identity) {
       return {
@@ -254,52 +318,176 @@ const make = Effect.gen(function* () {
       } as const;
     }
     const status = yield* snapshot(projectId, current.cadence, target, checked);
-    if (checked.latestAttempt.status === "failed")
-      return { status, reason: "verification-failed" } as const;
-    return { status, binding, current, checked, verified: checked.latestAttempt.verification };
+    if (
+      current.workspaceRoot !== binding.workspaceRoot ||
+      current.remote.checkoutIdentity !== binding.remote.checkoutIdentity
+    ) {
+      return { status, reason: "target-changed" } as const;
+    }
+    return { status, current, checked };
   });
 
   const refreshProject = Effect.fn("RepoFreshness.refreshProject")(function* (
     projectId: ProjectId,
-    scheduledRoot?: string,
+    action: "auto" | "check" | "fast-forward",
+    background?: BackgroundRefresh,
   ): Effect.fn.Return<RefreshResult> {
-    const outcome = yield* checkProject(projectId, scheduledRoot);
+    const outcome = yield* checkProject(projectId, background);
     const { status } = outcome;
-    if ("reason" in outcome) return { status, checkout: skipRepoFreshnessCheckout(outcome.reason) };
-    const { binding, current, checked, verified } = outcome;
-    if (
-      current.workspaceRoot !== binding.workspaceRoot ||
-      current.remote.checkoutIdentity !== binding.remote.checkoutIdentity
-    )
-      return { status, checkout: skipRepoFreshnessCheckout("target-changed") };
+    if ("reason" in outcome && outcome.reason !== undefined)
+      return { status, checkout: skipRepoFreshnessCheckout(outcome.reason) };
+    const { current: binding, checked } = outcome;
+    const previousBinding = localBindings.get(projectId);
+    const prior =
+      previousBinding?.identity === binding.remote.identity &&
+      previousBinding.root === binding.workspaceRoot
+        ? (yield* SubscriptionRef.get(health)).find((row) => row.projectId === projectId)
+            ?.localDefault
+        : null;
+    const finish = Effect.fnUntraced(function* (
+      localDefault: LocalDefaultHealth | null,
+      checkout: RepoFreshnessCheckout,
+    ) {
+      localBindings.set(projectId, {
+        identity: binding.remote.identity,
+        root: binding.workspaceRoot,
+        autoPull: binding.autoPull,
+        // A launch or sibling checkout can verify the remote without inspecting this checkout.
+        attemptedAt:
+          action === "check" && binding.autoPull ? null : attemptTime(checked.latestAttempt),
+      });
+      if (action === "auto") due.delete(projectId);
+      yield* publish({
+        projectId,
+        projectTitle: binding.projectTitle,
+        checking: false,
+        localDefault,
+      });
+      return {
+        status: { ...status, ...(localDefault === null ? {} : { localDefault }) },
+        checkout,
+      };
+    });
+
+    if (!binding.remote.isPrimaryCheckout) {
+      return yield* finish(
+        null,
+        skipRepoFreshnessCheckout(
+          checked.latestAttempt.status === "failed" ? "verification-failed" : "linked-worktree",
+        ),
+      );
+    }
+
+    if (checked.latestAttempt.status === "failed") {
+      return yield* finish(
+        {
+          branchName: prior?.branchName ?? checked.latestVerified?.branchName ?? null,
+          aheadCount: prior?.aheadCount ?? null,
+          behindCount: prior?.behindCount ?? null,
+          behindSinceMs: prior?.behindSinceMs ?? null,
+          lastVerifiedAtMs: prior?.lastVerifiedAtMs ?? null,
+          autoPull: binding.autoPull,
+          blocker: "fetch_or_auth_failed",
+        },
+        skipRepoFreshnessCheckout("verification-failed"),
+      );
+    }
+    const verified = checked.latestAttempt.verification;
 
     const authorize = Effect.gen(function* () {
       const project = yield* projects.getShell(projectId);
       if (
         Option.isNone(project) ||
+        project.value.archivedAt != null ||
         project.value.workspaceRoot !== binding.workspaceRoot ||
         evidence.get(binding.remote.identity)?.observed !== checked
       )
         return "target-changed";
       const policy = yield* settings.getSettings;
-      if (scheduledRoot !== undefined && !cadenceFor(policy, projectId)) return "cadence-disabled";
-      return resolveProjectSettings(policy, projectId).settings.defaultAutoPull
+      return action === "fast-forward" ||
+        resolveProjectSettings(policy, projectId).settings.defaultAutoPull
         ? null
         : "auto-pull-disabled";
     }).pipe(
       Effect.orElseSucceed(() => "target-unavailable" as const),
     ) satisfies Effect.Effect<RepoFreshnessCheckoutSkipReason | null>;
-    const permission = yield* authorize;
-    if (permission !== null) return { status, checkout: skipRepoFreshnessCheckout(permission) };
-    return {
-      status,
-      checkout: yield* binding.remote.updateCheckout(verified, authorize),
-    };
+    const permission = action === "check" ? "inspection-only" : yield* authorize;
+    const checkout =
+      permission === null
+        ? yield* binding.remote.updateCheckout(verified, authorize)
+        : skipRepoFreshnessCheckout(permission);
+    const measurement = yield* binding.remote.inspectCheckout(
+      verified,
+      permission === null ? checkout : undefined,
+    );
+    const usePrior = measurement.behindCount === null && prior?.branchName === verified.branchName;
+    return yield* finish(
+      {
+        ...measurement,
+        ...(usePrior
+          ? {
+              aheadCount: prior.aheadCount,
+              behindCount: prior.behindCount,
+              behindSinceMs: prior.behindSinceMs ?? null,
+            }
+          : {}),
+        branchName: verified.branchName,
+        lastVerifiedAtMs:
+          measurement.behindCount === null
+            ? usePrior
+              ? prior.lastVerifiedAtMs
+              : null
+            : verified.checkedAtMs,
+        autoPull: binding.autoPull,
+      },
+      checkout,
+    );
+  });
+
+  const runProject = Effect.fn("RepoFreshness.runProject")(
+    function* (
+      projectId: ProjectId,
+      action: "auto" | "check" | "fast-forward",
+      background?: BackgroundRefresh,
+    ) {
+      const existing = (yield* SubscriptionRef.get(health)).find(
+        (row) => row.projectId === projectId,
+      );
+      if (existing) yield* publish({ ...existing, checking: true });
+      return yield* refreshProject(projectId, action, background);
+    },
+    (effect, projectId) =>
+      Effect.ensuring(
+        effect,
+        SubscriptionRef.update(health, (rows) =>
+          rows.some((row) => row.projectId === projectId && row.checking)
+            ? rows.map((row) => (row.projectId === projectId ? { ...row, checking: false } : row))
+            : rows,
+        ),
+      ),
+  );
+
+  const registeredProjects = Effect.fn("RepoFreshness.registeredProjects")(function* () {
+    const registered = yield* projects.listShells();
+    const available = new Map(registered.filter((p) => p.archivedAt == null).map((p) => [p.id, p]));
+    for (const [id, binding] of localBindings) {
+      if (available.get(id)?.workspaceRoot !== binding.root) localBindings.delete(id);
+    }
+    yield* SubscriptionRef.update(health, (rows) =>
+      rows.some((row) => !localBindings.has(row.projectId))
+        ? rows.filter((row) => localBindings.has(row.projectId))
+        : rows,
+    );
+    return available;
   });
 
   const tick = Effect.fn("RepoFreshness.tick")(function* () {
     const current = yield* settings.getSettings;
+    const now = yield* Clock.currentTimeMillis;
+    for (const [id, until] of active) if (until <= now) active.delete(id);
     if (
+      active.size === 0 &&
+      (localBindings.size === 0 || healthSubscribers === 0) &&
       !Object.values(current.projectSettingsOverrides).some(
         (entry) => entry.repoFreshnessCadenceSeconds,
       )
@@ -307,37 +495,58 @@ const make = Effect.gen(function* () {
       due.clear();
       return;
     }
-    const registered = yield* projects.listShells();
-    const now = yield* Clock.currentTimeMillis;
+    const available = yield* registeredProjects();
     const enabled = new Set<ProjectId>();
-    const ready: Array<{ project: (typeof registered)[number]; cadence: Cadence; at: number }> = [];
-    for (const project of registered) {
-      const cadence = cadenceFor(current, project.id);
+    const ready: Array<{ id: ProjectId; root: string; cadence: Cadence; at: number }> = [];
+    for (const project of available.values()) {
+      const cadence =
+        cadenceFor(current, project.id) || (active.has(project.id) ? ACTIVE_CADENCE_SECONDS : 0);
       if (cadence === 0) continue;
       enabled.add(project.id);
+      const root = project.workspaceRoot;
       const previous = due.get(project.id);
-      const at = previous?.cadence === cadence ? previous.at : now + staggerMs(project.id);
-      due.set(project.id, { cadence, at });
-      if (at <= now && !scheduledProjects.has(project.id)) ready.push({ project, cadence, at });
+      const local = localBindings.get(project.id);
+      let at = now + staggerMs(project.id);
+      if (previous?.cadence === cadence && previous.root === root) {
+        at = previous.at;
+      } else if (
+        local &&
+        local.attemptedAt !== null &&
+        local.autoPull === resolveProjectSettings(current, project.id).settings.defaultAutoPull
+      ) {
+        at = Math.max(at, local.attemptedAt + cadenceMs(cadence));
+      }
+      due.set(project.id, { root, cadence, at });
+      if (at <= now && !scheduledProjects.has(project.id))
+        ready.push({ id: project.id, root, cadence, at });
     }
     for (const id of due.keys()) if (!enabled.has(id)) due.delete(id);
+    if (ready.length === 0) return;
+    const busy = new Set(yield* projectChecks.activeKeys);
     ready.sort((a, b) => a.at - b.at);
-    for (const {
-      project: { id, workspaceRoot },
-      cadence,
-    } of ready) {
+    for (const { id, root, cadence } of ready) {
       if (scheduledProjects.size >= 2) break;
-      due.set(id, { cadence, at: now + cadenceMs(cadence) });
+      if (busy.has(id)) continue;
       scheduledProjects.add(id);
+      // Reconsider a busy project next tick so a pull in progress can satisfy this deadline.
       yield* Effect.forkIn(
-        refreshProject(id, workspaceRoot).pipe(
-          Effect.provideService(GitVcsDriver.BackgroundGitWork, true),
-          Effect.ensuring(
-            Effect.sync(() => {
-              scheduledProjects.delete(id);
+        projectChecks
+          .tryWithLock(
+            id,
+            Effect.suspend(() => {
+              if (!due.has(id)) return Effect.void;
+              due.set(id, { root, cadence, at: now + cadenceMs(cadence) });
+              return runProject(id, "auto", { scheduledRoot: root }).pipe(Effect.asVoid);
             }),
+          )
+          .pipe(
+            Effect.provideService(GitVcsDriver.BackgroundGitWork, true),
+            Effect.ensuring(
+              Effect.sync(() => {
+                scheduledProjects.delete(id);
+              }),
+            ),
           ),
-        ),
         scope,
       );
     }
@@ -349,10 +558,35 @@ const make = Effect.gen(function* () {
   return RepoFreshness.of({
     status,
     checkForLaunch: Effect.fn("RepoFreshness.checkForLaunch")(function* (projectId: ProjectId) {
+      yield* markActive(projectId);
+      // Worktree creation only needs the verified object. The active-project
+      // check uses the same evidence and inspects the checkout off the launch path.
       return (yield* checkProject(projectId)).status;
     }),
-    refresh: Effect.fnUntraced(function* (projectId: ProjectId) {
-      return yield* refreshProject(projectId);
+    activateWorkspace,
+    health: Stream.unwrap(
+      Effect.gen(function* () {
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            healthSubscribers++;
+          }),
+          () =>
+            Effect.sync(() => {
+              healthSubscribers--;
+            }),
+        );
+        // With no observers we stop polling for archives. Reconcile before replay.
+        if (localBindings.size > 0) yield* registeredProjects().pipe(Effect.ignore);
+        return SubscriptionRef.changes(health).pipe(Stream.changesWith((a, b) => a === b));
+      }),
+    ),
+    checkHealth: Effect.fn("RepoFreshness.checkHealth")(function* (projectId, action) {
+      yield* markActive(projectId);
+      return yield* projectChecks.withLock(projectId, runProject(projectId, action));
+    }),
+    refresh: Effect.fnUntraced(function* (projectId: ProjectId, pull?: AutomaticPull) {
+      if (!pull) yield* markActive(projectId);
+      return yield* projectChecks.withLock(projectId, runProject(projectId, "auto", pull));
     }),
   });
 });

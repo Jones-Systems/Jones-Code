@@ -1,23 +1,19 @@
-import * as ThreadMetadataReads from "./jones/orchestration/threadMetadataReads.ts";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   DEFAULT_SERVER_SETTINGS,
-  ThreadId,
   ProjectId,
   ProviderInstanceId,
   ProviderDriverKind,
   CommandId,
   EnvironmentId,
   type ServerLifecycleStreamEvent,
+  ThreadId,
 } from "@t3tools/contracts";
 import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
-import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
 import { HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
-import * as DateTime from "effect/DateTime";
-import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Exit from "effect/Exit";
@@ -25,25 +21,24 @@ import * as Fiber from "effect/Fiber";
 import * as Ref from "effect/Ref";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
-import * as SqlClient from "effect/sql/SqlClient";
+import * as Duration from "effect/Duration";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
-
+import * as GitWorkflowService from "./git/GitWorkflowService.ts";
+import * as GitManager from "./git/GitManager.ts";
+import * as VcsDriverRegistry from "./vcs/VcsDriverRegistry.ts";
 import * as ServerConfig from "./config.ts";
-import { resolveServerParallelismProfile } from "./jones/serverParallelism/config.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
+import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as EffectWorker from "./orchestration-v2/EffectWorker.ts";
-import * as EffectOutbox from "./orchestration-v2/EffectOutbox.ts";
-import * as EventSink from "./orchestration-v2/EventSink.ts";
-import * as SupersededTerminalTrace from "./jones/orchestration/SupersededTerminalTrace.ts";
-import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as LegacyV1ThreadImporter from "./orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
-import { unusedCorePorts } from "./jones/testing/UnusedCorePorts.testkit.ts";
+import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ProviderRuntimeRecovery from "./orchestration-v2/ProviderRuntimeRecoveryService.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
@@ -57,6 +52,16 @@ import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerSettings from "./serverSettings.ts";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
+import * as ThreadMetadataReads from "./jones/orchestration/threadMetadataReads.ts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Deferred from "effect/Deferred";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Background from "./background/BackgroundPolicy.ts";
+import { resolveServerParallelismProfile } from "./jones/serverParallelism/config.ts";
+import * as EffectOutbox from "./orchestration-v2/EffectOutbox.ts";
+import * as EventSink from "./orchestration-v2/EventSink.ts";
+import * as SupersededTerminalTrace from "./jones/orchestration/SupersededTerminalTrace.ts";
+import { unusedCorePorts } from "./jones/testing/UnusedCorePorts.testkit.ts";
 
 it.effect.each([
   "disabled-codex",
@@ -77,24 +82,9 @@ it.effect.each([
       const events: ServerLifecycleStreamEvent[] = [];
       const heartbeat = yield* Deferred.make<{ threadCount: number; projectCount: number }>();
       const existingId = ThreadId.make("bootstrap-existing-root");
-      const subagentId = ThreadId.make("bootstrap-subagent");
-      const queries: ThreadMetadataReads.ThreadMetadataQuery[] = [];
-      const metadataDefaults: Omit<ThreadMetadataReads.ThreadMetadata, "id" | "lineage"> = {
-        projectId,
-        branch: null,
-        worktreePath: null,
-        pullRequests: [],
-        archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
-        createdAt: DateTime.makeUnsafe("2026-10-01T00:00:00Z"),
-        updatedAt: DateTime.makeUnsafe("2026-10-01T00:00:00Z"),
-        pinnedAt: null,
-        pinOrderKey: null,
-        deletedAt: null,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-      };
+      // The store's welcome lookup skips subagent threads, so a project with only a
+      // subagent thread has no welcome thread, as upstream now looks it up.
+      const welcomeLookups: ProjectId[] = [];
       let launchCalls = 0;
       const recovery = {
         terminalizedRuns: 0,
@@ -106,6 +96,7 @@ it.effect.each([
       const imports = { importedThreadCount: 0, importedMessageCount: 0 };
       const sql = yield* SqlClient.SqlClient;
       const dependencies = Layer.mergeAll(
+        Layer.mock(Background.BackgroundPolicy)({ shouldRunHostWork: Effect.succeed(false) }),
         Layer.mock(ThreadMetadataReads.ThreadMetadataReads)({
           count:
             scenario === "count-failure"
@@ -115,45 +106,17 @@ it.effect.each([
                   }),
                 )
               : Effect.succeed(7),
-          list: (query = {}) =>
-            Effect.sync(() => {
-              queries.push(query);
-              return {
-                snapshotSequence: 0,
-                threads:
-                  scenario === "existing-root" || scenario === "subagent-only"
-                    ? [
-                        {
-                          ...metadataDefaults,
-                          id: subagentId,
-                          lineage: {
-                            parentThreadId: existingId,
-                            rootThreadId: existingId,
-                            relationshipToParent: "subagent" as const,
-                          },
-                        },
-                        ...(scenario === "existing-root"
-                          ? [
-                              {
-                                ...metadataDefaults,
-                                id: existingId,
-                                lineage: {
-                                  parentThreadId: null,
-                                  rootThreadId: existingId,
-                                  relationshipToParent: null,
-                                },
-                              },
-                            ]
-                          : []),
-                      ]
-                    : [],
-              };
-            }),
         }),
         NodeCrypto.layer,
         Path.layer,
         Layer.succeed(SqlClient.SqlClient, sql),
-        Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
+        Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          findWelcomeThreadId: (id) =>
+            Effect.sync(() => {
+              welcomeLookups.push(id);
+              return scenario === "existing-root" ? existingId : null;
+            }),
+        }),
         Layer.mock(EventSink.EventSinkV2)({
           supersededTerminalTrace: SupersededTerminalTrace.make(),
         }),
@@ -193,6 +156,7 @@ it.effect.each([
           autoBootstrapProjectFromCwd: true,
         }),
         Layer.mock(Keybindings.Keybindings)({ start: Effect.void }),
+        Layer.mock(DirectEndpoints.DirectEndpoints)({}),
         Layer.mock(LegacyV1ThreadImporter.LegacyV1ThreadImporter)({
           pendingThreadCount: Effect.succeed(0),
           reconcileShells: Effect.succeed(imports),
@@ -207,6 +171,7 @@ it.effect.each([
           ...unusedCorePorts(),
           recoverCodexFailover: Effect.void,
           recoverSelfSettlements: Effect.void,
+          recoverUsageLimitObligations: Effect.void,
           recoverDelegatedTasks: Effect.void,
           recoverRemoteTaskQuestions: Effect.void,
           recoverPlannedUpdateQueues: Effect.void,
@@ -308,14 +273,15 @@ it.effect.each([
           prepareTrial: () => Effect.undefined,
         }),
         Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+        Layer.mock(GitWorkflowService.GitWorkflowService)({}),
         Layer.mock(AnalyticsService.AnalyticsService)({
           record: (event, properties) =>
             event === "server.boot.heartbeat"
               ? Deferred.succeed(heartbeat, {
                   threadCount: Number(properties?.threadCount),
                   projectCount: Number(properties?.projectCount),
-                }).pipe(Effect.asVoid)
-              : Effect.void,
+                }).pipe(Effect.as(true))
+              : Effect.succeed(false),
           recordOwners: () => Effect.void,
         }),
         // No provider logins or Connect link, so startup records no owners.
@@ -347,10 +313,15 @@ it.effect.each([
             if (scenario === "existing-root")
               assert.equal(welcome.payload.bootstrapThreadId, existingId);
             else assert.isUndefined(welcome.payload.bootstrapThreadId);
+            // The web first-run gate needs this to open the Welcome page on a new install.
+            assert.equal(
+              welcome.payload.bootstrapProjectCreated,
+              scenario === "project-refused" ? undefined : true,
+            );
           }
         }
         if (scenario !== "project-failure" && scenario !== "project-refused") {
-          assert.deepEqual(queries, [{ projectId, location: "active" }]);
+          assert.deepEqual(welcomeLookups, [projectId]);
           assert.equal(launchCalls, scenario === "existing-root" ? 0 : 1);
           const counts = yield* Deferred.await(heartbeat);
           assert.deepEqual(counts, {
@@ -364,25 +335,6 @@ it.effect.each([
       );
     }),
   ).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
-);
-
-it.effect("interrupts the effect worker when awareness relay startup fails", () =>
-  Effect.gen(function* () {
-    const workerInterrupted = yield* Ref.make(false);
-    const workerFiberRef = yield* Ref.make<Fiber.Fiber<void, never> | null>(null);
-
-    const exit = yield* ServerRuntimeStartup.startEffectWorkerWithRelay({
-      runWorker: Effect.never.pipe(Effect.ensuring(Ref.set(workerInterrupted, true))),
-      startRelay: Effect.yieldNow.pipe(
-        Effect.andThen(Effect.die("awareness relay startup failed")),
-      ),
-      workerFiberRef,
-    }).pipe(Effect.exit);
-
-    assert.isTrue(Exit.isFailure(exit));
-    assert.isTrue(yield* Ref.get(workerInterrupted));
-    assert.isNull(yield* Ref.get(workerFiberRef));
-  }),
 );
 
 it.effect("queues commands until startup signals readiness", () =>
@@ -400,52 +352,134 @@ it.effect("queues commands until startup signals readiness", () =>
   }),
 );
 
-it.effect("enqueueCommand fails queued work when readiness fails", () =>
+it.effect("automatic pull backs off failing checkouts and paces slow ones", () =>
   Effect.gen(function* () {
-    const commandGate = yield* ServerRuntimeStartup.makeCommandGate;
-    const failure = yield* Deferred.make<void, never>();
-
-    const queuedCommandFiber = yield* commandGate
-      .enqueueCommand(Deferred.await(failure).pipe(Effect.as("should-not-run")))
-      .pipe(Effect.forkScoped);
-
-    yield* commandGate.failCommandReady(
-      new ServerRuntimeStartup.ServerRuntimeStartupError({
-        mode: "web",
-        host: "127.0.0.1",
-        port: 3773,
-        cause: new Error("test startup failure"),
-      }),
+    const attempts: string[] = [];
+    let slowFails = true;
+    let bigScan = Duration.seconds(20);
+    const git = Layer.mock(GitVcsDriver.GitVcsDriver)({
+      statusDetailsRemote: (cwd: string) =>
+        Effect.suspend(() => {
+          attempts.push(cwd);
+          if (cwd === "/big") {
+            return TestClock.adjust(bigScan).pipe(
+              Effect.as({ isRepo: true, isDefaultBranch: false, branch: "feature" } as never),
+            );
+          }
+          return cwd === "/slow" && slowFails
+            ? Effect.fail(new Error("Git command timed out.") as never)
+            : Effect.succeed({
+                isRepo: true,
+                branch: "main",
+                isDefaultBranch: true,
+                hasUpstream: true,
+                aheadCount: 0,
+                behindCount: 0,
+              } as never);
+        }),
+    });
+    const workflow = Layer.mock(GitWorkflowService.GitWorkflowService)({});
+    const projects = ["/slow", "/fast"].map(
+      (workspaceRoot) => ({ id: ProjectId.make(workspaceRoot), workspaceRoot }) as never,
     );
+    const pacing: ServerRuntimeStartup.AutoPullPacing = {
+      interval: Duration.seconds(30),
+      roots: new Map(),
+    };
+    const pass = ServerRuntimeStartup.autoPullProjects(
+      projects,
+      { ...DEFAULT_SERVER_SETTINGS, defaultAutoPull: true },
+      pacing,
+    ).pipe(Effect.provide([git, workflow]));
+    const passAfter = (seconds: number) =>
+      Effect.gen(function* () {
+        attempts.length = 0;
+        yield* TestClock.adjust(Duration.seconds(seconds));
+        yield* pass;
+        return [...attempts].sort();
+      });
 
-    const error = yield* Effect.flip(Fiber.join(queuedCommandFiber));
-    assert.equal(error.message, "Server runtime startup failed before command readiness.");
+    yield* pass;
+    // Failures wait 30 s, 60 s, 120 s, ... before the next try; healthy roots keep every pass.
+    assert.deepStrictEqual(yield* passAfter(30), ["/fast", "/slow"]);
+    assert.deepStrictEqual(yield* passAfter(30), ["/fast"]);
+    assert.deepStrictEqual(yield* passAfter(30), ["/fast", "/slow"]);
+    assert.deepStrictEqual(yield* passAfter(60), ["/fast"]);
+    slowFails = false;
+    assert.deepStrictEqual(yield* passAfter(60), ["/fast", "/slow"]);
+    assert.strictEqual(pacing.roots.get("/slow")?.consecutiveFailures, 0);
+    assert.deepStrictEqual(yield* passAfter(30), ["/fast", "/slow"]);
+
+    // A scan that succeeds but takes 20 s waits 4x its duration (80 s) before the next one.
+    const projectsBig = [{ id: ProjectId.make("/big"), workspaceRoot: "/big" }] as never;
+    const bigPass = ServerRuntimeStartup.autoPullProjects(
+      projectsBig,
+      { ...DEFAULT_SERVER_SETTINGS, defaultAutoPull: true },
+      pacing,
+    ).pipe(Effect.provide([git, workflow]));
+    const bigPassAfter = (seconds: number) =>
+      Effect.gen(function* () {
+        attempts.length = 0;
+        yield* TestClock.adjust(Duration.seconds(seconds));
+        yield* bigPass;
+        return attempts.length;
+      });
+    yield* bigPass;
+    bigScan = Duration.zero;
+    assert.strictEqual(yield* bigPassAfter(30), 0);
+    assert.strictEqual(yield* bigPassAfter(30), 0);
+    assert.strictEqual(yield* bigPassAfter(30), 1);
+    // Once the scan is fast again, it runs on every pass.
+    assert.strictEqual(yield* bigPassAfter(30), 1);
   }),
 );
 
 it.effect("automatic pull only updates enabled, behind, clean default-branch checkouts", () =>
   Effect.gen(function* () {
     const pulled: string[] = [];
-    const git = {
-      statusDetails: (cwd: string) =>
-        Effect.succeed({
-          isRepo: true,
-          isDefaultBranch: cwd !== "/feature",
-          hasUpstream: true,
-          hasWorkingTreeChanges: cwd === "/dirty",
-          aheadCount: cwd === "/ahead" ? 1 : 0,
-          behindCount: cwd === "/current" ? 0 : 1,
-        } as never),
-      pullCurrentBranch: (cwd: string) =>
+    const workingTreeReads: string[] = [];
+    const facts = (cwd: string) => ({
+      isRepo: true,
+      branch: cwd === "/feature" ? "feature" : "main",
+      isDefaultBranch: cwd !== "/feature",
+      hasUpstream: true,
+      aheadCount: cwd === "/ahead" ? 1 : 0,
+      behindCount: cwd === "/current" ? 0 : 1,
+    });
+    const git = Layer.mock(GitVcsDriver.GitVcsDriver)({
+      statusDetailsRemote: (cwd: string) =>
+        Effect.gen(function* () {
+          // Ahead/behind must come from the fetch this pass waits for, not old references.
+          assert.isTrue(yield* GitVcsDriver.AwaitStatusFetch);
+          return facts(cwd) as never;
+        }),
+      // The working-tree scan is the expensive part, so only a behind checkout may pay for it.
+      statusDetailsLocal: (cwd: string) =>
+        Effect.sync(() => {
+          workingTreeReads.push(cwd);
+          return {
+            ...facts(cwd),
+            ...(cwd === "/switched" ? { branch: "feature", isDefaultBranch: false } : {}),
+            hasWorkingTreeChanges: cwd === "/dirty",
+          } as never;
+        }),
+      pullCurrentBranch: (cwd) =>
         Effect.sync(() => {
           pulled.push(cwd);
-          return {
-            status: "pulled" as const,
-            refName: "main",
-            upstreamRef: "origin/main",
-          };
+          return { status: "pulled" as const, refName: "main", upstreamRef: "origin/main" };
         }),
-    } as unknown as GitVcsDriver.GitVcsDriver["Service"];
+    });
+    const workflow = GitWorkflowService.layer.pipe(
+      Layer.provide([
+        git,
+        Layer.mock(GitManager.GitManager)({}),
+        Layer.mock(VcsDriverRegistry.VcsDriverRegistry)({
+          resolve: ({ cwd }) =>
+            Effect.succeed({ repository: { rootPath: cwd } } as VcsDriverRegistry.VcsDriverHandle),
+        }),
+        FileSystem.layerNoop({ realPath: Effect.succeed }),
+      ]),
+    );
     const project = (workspaceRoot: string) =>
       ({ id: ProjectId.make(workspaceRoot), workspaceRoot }) as never;
     const overrides = (entries: Record<string, boolean>) => ({
@@ -465,6 +499,7 @@ it.effect("automatic pull only updates enabled, behind, clean default-branch che
         project("/dirty"),
         project("/ahead"),
         project("/feature"),
+        project("/switched"),
         project("/disabled"),
       ],
       overrides({
@@ -473,17 +508,19 @@ it.effect("automatic pull only updates enabled, behind, clean default-branch che
         "/dirty": true,
         "/ahead": true,
         "/feature": true,
+        "/switched": true,
         "/disabled": false,
       }),
-    ).pipe(Effect.provideService(GitVcsDriver.GitVcsDriver, git));
+    ).pipe(Effect.provide([git, workflow]));
 
     assert.deepStrictEqual(pulled, ["/clean"]);
+    assert.deepStrictEqual(workingTreeReads, ["/clean", "/dirty", "/switched"]);
 
     pulled.length = 0;
     yield* ServerRuntimeStartup.autoPullProjects(
       [project("/inherited"), project("/opted-out"), project("/dirty")],
       { ...overrides({ "/opted-out": false }), defaultAutoPull: true },
-    ).pipe(Effect.provideService(GitVcsDriver.GitVcsDriver, git));
+    ).pipe(Effect.provide([git, workflow]));
     assert.deepStrictEqual(pulled, ["/inherited"]);
   }),
 );
@@ -504,6 +541,7 @@ it.effect("holds recovery, activation and queued commands before the trial grant
         ),
         importLegacyShells: record("legacy"),
         recover: record("provider"),
+        recoverUsageLimitObligations: record("usage-limit-obligations"),
         recoverCodexFailover: record("codex-failover"),
         recoverSelfSettlements: record("self-settlements"),
         recoverDelegatedTasks: record("delegated"),
@@ -525,6 +563,7 @@ it.effect("holds recovery, activation and queued commands before the trial grant
         "reservation",
         "legacy",
         "provider",
+        "usage-limit-obligations",
         "codex-failover",
         "self-settlements",
         "delegated",

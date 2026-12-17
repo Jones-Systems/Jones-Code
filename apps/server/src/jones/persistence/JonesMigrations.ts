@@ -92,6 +92,41 @@ import JonesMigration0161 from "./Migrations/161_JonesWorkstreamNameIcons.ts";
 import JonesMigration0162 from "./Migrations/162_JonesOrdinaryPreparation.ts";
 import JonesMigration0163 from "./Migrations/163_JonesRemoteSendReceipts.ts";
 import JonesMigration0164 from "./Migrations/164_JonesLegacyBootstrap.ts";
+import JonesMigration0165 from "./Migrations/165_JonesRequestManagement.ts";
+import JonesMigration0166 from "./Migrations/166_JonesTaskFolderTeardown.ts";
+import JonesMigration0167 from "./Migrations/167_JonesWorkflowAgentJournal.ts";
+import JonesMigration0168 from "./Migrations/168_JonesPersonalWorkstreamFleet.ts";
+import JonesMigration0169 from "./Migrations/169_JonesPreparedStartCheckouts.ts";
+import JonesMigration0170 from "./Migrations/170_JonesDiscardedSteerBatches.ts";
+import JonesMigration0171 from "./Migrations/171_JonesWakeSteerOutcomes.ts";
+import JonesMigration0172 from "./Migrations/172_JonesDelegatedLaunchFences.ts";
+import JonesMigration0173 from "./Migrations/173_JonesTaskOwnedStops.ts";
+
+import JonesMigration0174 from "./Migrations/174_JonesTaskStopAttempts.ts";
+import JonesMigration0175 from "./Migrations/175_JonesProjectRootRecovery.ts";
+import JonesMigration0176 from "./Migrations/176_JonesAutoAccountBindings.ts";
+import JonesMigration0177 from "./Migrations/177_JonesDirectRemoteChildSends.ts";
+import JonesMigration0178 from "./Migrations/178_JonesRemoteAdmissionQuestionAnswers.ts";
+import JonesMigration0179 from "./Migrations/179_JonesThreadLinkMirrorRevision.ts";
+import JonesMigration0180 from "./Migrations/180_JonesPeerLinkSourceReadGrants.ts";
+import JonesMigration0181 from "./Migrations/181_JonesSlotPools.ts";
+import JonesMigration0182 from "./Migrations/182_JonesWorkstreamRoutedUnseen.ts";
+import JonesMigration0183 from "./Migrations/183_JonesUserResponseRequestCancellations.ts";
+import JonesMigration0184 from "./Migrations/184_JonesWorktreePublish.ts";
+import JonesMigration0185 from "./Migrations/185_JonesDispatcherSlots.ts";
+import JonesMigration0186 from "./Migrations/186_JonesIngressProvenanceGuardHolds.ts";
+import JonesMigration0187 from "./Migrations/187_JonesAccountRoutingPolicies.ts";
+import JonesMigration0188 from "./Migrations/188_JonesAccountRoutingProvenance.ts";
+import JonesMigration0189 from "./Migrations/189_JonesDispatcherFailover.ts";
+import JonesMigration0190 from "./Migrations/190_JonesUsageLimitRecovery.ts";
+import JonesMigration0191 from "./Migrations/191_JonesHistoryMirrorControlPlane.ts";
+import JonesMigration0192 from "./Migrations/192_JonesUnreleasedWorkspaceClaims.ts";
+import JonesMigration0193 from "./Migrations/193_JonesLinkedSendOrigins.ts";
+import JonesMigration0194 from "./Migrations/194_JonesLinkedSendRejections.ts";
+import JonesMigration0195 from "./Migrations/195_JonesWorkstreamAlwaysShow.ts";
+import JonesMigration0196 from "./Migrations/196_JonesThreadChecklists.ts";
+import JonesMigration0197 from "./Migrations/197_JonesIngressProvenanceThreadIndex.ts";
+import JonesMigration0198 from "./Migrations/198_JonesRemoteDelegationTaskIndex.ts";
 
 export const jonesMigrationEntries = [
   [1, "WorktreeOwnershipLeases", JonesMigration0001],
@@ -159,6 +194,40 @@ export const jonesMigrationEntries = [
   [162, "OrdinaryPreparation", JonesMigration0162],
   [163, "RemoteSendReceipts", JonesMigration0163],
   [164, "LegacyBootstrap", JonesMigration0164],
+  [165, "RequestManagement", JonesMigration0165],
+  [166, "TaskFolderTeardown", JonesMigration0166],
+  [167, "WorkflowAgentJournal", JonesMigration0167],
+  [168, "PersonalWorkstreamFleet", JonesMigration0168],
+  [169, "PreparedStartCheckouts", JonesMigration0169],
+  [170, "DiscardedSteerBatches", JonesMigration0170],
+  [171, "WakeSteerOutcomes", JonesMigration0171],
+  [172, "DelegatedLaunchFences", JonesMigration0172],
+  [173, "TaskOwnedStops", JonesMigration0173],
+  [174, "TaskStopAttempts", JonesMigration0174],
+  [175, "ProjectRootRecovery", JonesMigration0175],
+  [176, "AutoAccountBindings", JonesMigration0176],
+  [177, "DirectRemoteChildSends", JonesMigration0177],
+  [178, "RemoteAdmissionQuestionAnswers", JonesMigration0178],
+  [179, "ThreadLinkMirrorRevision", JonesMigration0179],
+  [180, "PeerLinkSourceReadGrants", JonesMigration0180],
+  [181, "SlotPools", JonesMigration0181],
+  [182, "WorkstreamRoutedUnseen", JonesMigration0182],
+  [183, "UserResponseRequestCancellations", JonesMigration0183],
+  [184, "WorktreePublish", JonesMigration0184],
+  [185, "DispatcherSlots", JonesMigration0185],
+  [186, "IngressProvenanceGuardHolds", JonesMigration0186],
+  [187, "AccountRoutingPolicies", JonesMigration0187],
+  [188, "AccountRoutingProvenance", JonesMigration0188],
+  [189, "DispatcherFailover", JonesMigration0189],
+  [190, "UsageLimitRecovery", JonesMigration0190],
+  [191, "HistoryMirrorControlPlane", JonesMigration0191],
+  [192, "UnreleasedWorkspaceClaims", JonesMigration0192],
+  [193, "LinkedSendOrigins", JonesMigration0193],
+  [194, "LinkedSendRejections", JonesMigration0194],
+  [195, "WorkstreamAlwaysShow", JonesMigration0195],
+  [196, "ThreadChecklists", JonesMigration0196],
+  [197, "IngressProvenanceThreadIndex", JonesMigration0197],
+  [198, "RemoteDelegationTaskIndex", JonesMigration0198],
 ] as const;
 
 export const runMigrations = Effect.fn("JonesMigrations.runMigrations")(function* () {

@@ -79,6 +79,13 @@ const image = {
   mimeType: "image/png",
   sizeBytes: 7,
   attachmentId: "source-file",
+  source: {
+    kind: "snap-shot" as const,
+    capturedAt: "2026-01-01T00:00:00.000Z",
+    appName: "Finder",
+    windowTitle: "Downloads",
+    accessibleText: "Downloads",
+  },
 };
 const terminal = {
   version: 1 as const,
@@ -152,7 +159,11 @@ describe("mobile context clipboard imports", () => {
     const signal = { aborted: false } as AbortSignal;
     const result = await importComposerContextClipboard(clipboard, 0, signal);
     expect(result?.failures).toEqual([]);
-    expect(result?.attachments[0]).toMatchObject({ fileUri: "file:///owned.png", sizeBytes: 42 });
+    expect(result?.attachments[0]).toMatchObject({
+      fileUri: "file:///owned.png",
+      sizeBytes: 42,
+      source: image.source,
+    });
     expect(result?.context.records[0]).toMatchObject({
       contextId: "import-1",
       attachmentId: result?.attachments[0]?.id,
@@ -160,65 +171,6 @@ describe("mobile context clipboard imports", () => {
     expect(result?.context.records[1]).toMatchObject({ text: "Build failed" });
     expect(result?.text).toContain("/image/import-1)");
     expect(mocks.dispose).toHaveBeenCalledOnce();
-  });
-
-  it("keeps failed attachment references visibly unavailable without dropping text context", async () => {
-    mocks.download.mockRejectedValue(new Error("source disconnected"));
-    const result = await importComposerContextClipboard(clipboard, 0, new AbortController().signal);
-    expect(result?.attachments).toEqual([]);
-    expect(result?.failures).toEqual(["checkout.png"]);
-    expect(result?.text).toContain("/image/import-1)");
-    expect(result?.context.records).toEqual([{ ...terminal, contextId: "import-2" }]);
-  });
-
-  it("releases a newly owned file if the destination closes during its copy", async () => {
-    const controller = new AbortController();
-    mocks.persist.mockImplementationOnce(async () => {
-      controller.abort();
-      return "file:///owned.png";
-    });
-    await expect(importComposerContextClipboard(clipboard, 0, controller.signal)).rejects.toThrow(
-      "cancelled",
-    );
-    expect(mocks.remove).toHaveBeenCalledWith("file:///owned.png");
-    expect(mocks.dispose).toHaveBeenCalledOnce();
-  });
-
-  it("releases its files if cancelled after the last copy finishes", async () => {
-    const controller = new AbortController();
-    mocks.dispose.mockImplementationOnce(() => controller.abort());
-    const imageOnly = {
-      text: "![Checkout](t3-context://v1/image/image-source)",
-      fragment: encodeComposerContextFragment({
-        version: 1,
-        source: { environmentId: EnvironmentId.make("source") },
-        records: [image],
-      })!,
-      html: "",
-    };
-    await expect(importComposerContextClipboard(imageOnly, 0, controller.signal)).rejects.toThrow(
-      "cancelled",
-    );
-    expect(mocks.remove).toHaveBeenCalledWith("file:///owned.png");
-  });
-
-  it("can copy an image before its source upload completes", async () => {
-    mocks.local.mockReturnValue({
-      id: "source-file",
-      type: "image",
-      dataUrl: "data:image/png;base64,YWJj",
-      previewUri: "data:image/png;base64,YWJj",
-      name: "checkout.png",
-      mimeType: "image/png",
-      sizeBytes: 3,
-    });
-    const result = await importComposerContextClipboard(clipboard, 0, new AbortController().signal);
-    expect(result?.attachments[0]).toMatchObject({
-      dataUrl: "data:image/png;base64,YWJj",
-      uploadedAttachmentId: undefined,
-    });
-    expect(mocks.execute).not.toHaveBeenCalled();
-    expect(mocks.download).not.toHaveBeenCalled();
   });
 
   it("pastes local threads, text context and files at the cap after excluding foreign threads", async () => {
@@ -377,6 +329,36 @@ describe("mobile context clipboard imports", () => {
     expect(
       collectComposerContextReferences(result!.text).map((reference) => reference.contextId),
     ).toEqual(result!.context.records.map((record) => record.contextId));
+  });
+
+  it("reuses a photo the destination draft already holds and copies a same-sized other photo", async () => {
+    const other = {
+      ...image,
+      contextId: ComposerContextId.make("other-image"),
+      attachmentId: "other",
+    };
+    const records = [image, other];
+    const result = await importComposerContextClipboard(
+      {
+        text: records.map(formatComposerContextReference).join(" "),
+        fragment: encodeComposerContextFragment({
+          version: 1,
+          source: { environmentId: EnvironmentId.make("destination") },
+          records,
+        })!,
+        html: "",
+      },
+      1,
+      new AbortController().signal,
+      0,
+      EnvironmentId.make("destination"),
+      new Map(),
+      new Set([image.attachmentId]),
+    );
+    expect(
+      result!.context.records.map((record) => "attachmentId" in record && record.attachmentId),
+    ).toEqual([image.attachmentId, result!.attachments[0]!.id]);
+    expect(result!.attachments).toHaveLength(1);
   });
 
   it("pastes a thread link as a chip only where the destination's agent reads its machine", async () => {

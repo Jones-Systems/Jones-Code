@@ -45,14 +45,6 @@
       "to": "apps/server/src/jones/goals/continuity/admission.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-      "to": "apps/server/src/jones/goals/continuity/admission.testkit.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-      "to": "packages/provider-core/src/server/jones/GoalContinuityContext.ts"
-    },
-    {
       "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.testkit.ts",
       "to": "apps/server/src/jones/goals/continuity/admission.testkit.ts"
     },
@@ -103,10 +95,6 @@
     {
       "from": "apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts",
       "to": "apps/server/src/jones/goals/continuity/admission.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-      "to": "apps/server/src/jones/goals/continuity/GoalContinuity.ts"
     },
     {
       "from": "apps/server/src/orchestration-v2/runtimeLayer.ts",

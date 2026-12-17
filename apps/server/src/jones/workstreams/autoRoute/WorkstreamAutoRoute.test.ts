@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -33,7 +34,9 @@ import personalMigration from "../../persistence/Migrations/153_JonesPersonalWor
 import lifecycleMigration from "../../persistence/Migrations/159_JonesWorkstreamLifecycleRevision.ts";
 import snoozeMigration from "../../persistence/Migrations/160_JonesWorkstreamSnooze.ts";
 import nameIconMigration from "../../persistence/Migrations/161_JonesWorkstreamNameIcons.ts";
+import fleetMigration from "../../persistence/Migrations/168_JonesPersonalWorkstreamFleet.ts";
 import autoRouteMigration from "../../persistence/Migrations/158_JonesWorkstreamAutoRoute.ts";
+import routedUnseenMigration from "../../persistence/Migrations/182_JonesWorkstreamRoutedUnseen.ts";
 import * as Personal from "../personal/service.ts";
 import * as AutoRoute from "./WorkstreamAutoRoute.ts";
 import * as Model from "./WorkstreamClassifierModel.ts";
@@ -69,7 +72,9 @@ const makeFixture = () => {
       yield* lifecycleMigration;
       yield* snoozeMigration;
       yield* nameIconMigration;
+      yield* fleetMigration;
       yield* autoRouteMigration;
+      yield* routedUnseenMigration;
     }),
   ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })));
   const base = Personal.layer.pipe(
@@ -216,6 +221,23 @@ it.effect("assigns a clear match, marks it automatic, and stores no prompt text"
       const [before, after] = yield* Fiber.join(updates);
       assert.strictEqual(after?.sequence, before!.sequence + 1);
       assert.deepStrictEqual(after?.autoAssignments, snapshot.autoAssignments);
+      const routedAt = read.assignment.updatedAt;
+      if (routedAt === null) throw new Error("Expected an assignment timestamp");
+      const arrival = {
+        threadId: target,
+        workstreamId: "voice",
+        revision: 1,
+        routedAt,
+      };
+      assert.deepStrictEqual(after?.routedUnseen, [arrival]);
+      const acknowledged = yield* s.acknowledgeRouted({
+        arrivals: [{ threadId: target, workstreamId: "voice", revision: 1 }],
+      });
+      assert.strictEqual(acknowledged.acknowledgedCount, 1);
+      const acknowledgedSnapshot = yield* s.snapshot();
+      assert.deepStrictEqual(acknowledgedSnapshot.routedUnseen, []);
+      assert.deepStrictEqual(acknowledgedSnapshot.autoAssignments, snapshot.autoAssignments);
+      assert.deepStrictEqual((yield* s.readThread(target)).autoRoute, read.autoRoute);
       const stored = yield* rows;
       assert.strictEqual(stored.length, 1);
       assert.include(f.model.prompts[0]!, SECRET_PROMPT);
@@ -293,6 +315,36 @@ it.effect(
         assert.strictEqual((yield* s.readThread(assigned)).assignment.revision, 1);
       }),
     ),
+);
+
+it.effect("cannot route a prompt to a group whose offline close the laptop accepted", () =>
+  run((f) =>
+    Effect.gen(function* () {
+      const s = yield* seed(f);
+      const target = yield* f.thread("target", "Release updates");
+      const [group] = yield* s.readDefinitions(["updates"]);
+      yield* s.designateFleet([
+        { environmentId: EnvironmentId.make("offline-peer"), linkGeneration: "fixture-link" },
+      ]);
+      const close = yield* s.requestOperation({
+        requestId: "close-updates",
+        workstreamId: "updates",
+        expected: group!,
+        action: { kind: "edit", patch: { lifecycle: "completed" } },
+      });
+      assert.strictEqual(close.operation.status, "pending");
+      assert.strictEqual(close.workstream?.lifecycle, "active");
+
+      const router = yield* route;
+      f.model.next = () => Effect.succeed(reply(2, { basis: "name" }));
+      const result = yield* router.process(observation(target));
+      assert.deepStrictEqual(result.type === "decided" && result.outcome, {
+        state: "failed",
+        code: "workstream_unavailable",
+      });
+      assert.strictEqual((yield* s.readThread(target)).assignment.workstreamId, null);
+    }),
+  ),
 );
 
 it.effect("a concurrent human assignment wins the compare-and-swap", () =>
@@ -593,6 +645,7 @@ it.effect("a group deleted during classification is not assigned", () =>
       const target = yield* f.thread("target", "Deleted");
       const router = yield* route;
       f.model.next = () =>
+        // oxlint-disable-next-line effecttsgo/redundant-or-die -- legacy Jones generator dies per step
         Effect.gen(function* () {
           const [voice] = yield* s.readDefinitions(["voice"]).pipe(Effect.orDie);
           yield* s

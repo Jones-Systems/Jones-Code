@@ -1,0 +1,71 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "scheduled-task-timing-reliability",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/scheduledTasks/dueDispatch.ts",
+    "apps/server/src/jones/scheduledTasks/dispatchTimeout.ts",
+    "apps/server/src/jones/scheduledTasks/schedulePolicy.ts",
+    "apps/server/src/jones/scheduledTasks/schedulerHealth.ts",
+    "apps/desktop/src/jones/backendAppNap/backendAppNapGuard.ts",
+    "apps/server/src/jones/scheduledTasks/dueDispatch.test.ts",
+    "apps/server/src/jones/scheduledTasks/dispatchTimeout.test.ts",
+    "apps/server/src/jones/scheduledTasks/schedulePolicy.test.ts",
+    "apps/server/src/jones/scheduledTasks/schedulerHealth.test.ts",
+    "apps/server/src/jones/scheduledTasks/dispatchTelemetry.test.ts",
+    "apps/server/src/jones/scheduledTasks/scheduledDispatchReliability.test.ts",
+    "apps/server/src/jones/scheduledTasks/mcpDiagnostics.test.ts",
+    "apps/desktop/src/jones/backendAppNap/backendAppNapGuard.test.ts"
+  ],
+  "hookPaths": ["apps/server/src/scheduledTasks/Schedule.ts"],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/scheduledTasks/ScheduledTaskService.ts",
+      "to": "apps/server/src/jones/scheduledTasks/dueDispatch.ts"
+    },
+    {
+      "from": "apps/server/src/scheduledTasks/ScheduledTaskService.ts",
+      "to": "apps/server/src/jones/scheduledTasks/dispatchTimeout.ts"
+    },
+    {
+      "from": "apps/server/src/scheduledTasks/ScheduledTaskService.ts",
+      "to": "apps/server/src/jones/scheduledTasks/schedulePolicy.ts"
+    },
+    {
+      "from": "apps/server/src/scheduledTasks/ScheduledTaskService.ts",
+      "to": "apps/server/src/jones/updates/UpdateAdmissionFence.ts"
+    },
+    {
+      "from": "apps/server/src/scheduling/Scheduler.ts",
+      "to": "apps/server/src/jones/scheduledTasks/schedulerHealth.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ThreadManagementService.ts",
+      "to": "apps/server/src/jones/scheduledTasks/dispatchTimeout.ts"
+    },
+    {
+      "from": "packages/contracts/src/index.ts",
+      "to": "packages/contracts/src/jones/scheduledTaskDiagnostics.ts"
+    },
+    {
+      "from": "packages/contracts/src/orchestratorMcp.ts",
+      "to": "packages/contracts/src/jones/scheduledTaskDiagnostics.ts"
+    },
+    {
+      "from": "apps/desktop/src/backend/DesktopBackendManager.ts",
+      "to": "apps/desktop/src/jones/backendAppNap/backendAppNapGuard.ts"
+    },
+    {
+      "from": "apps/server/src/scheduledTasks/ScheduledTaskService.interval.test.ts",
+      "to": "apps/server/src/jones/scheduledTasks/dueDispatch.ts"
+    },
+    {
+      "from": "apps/server/src/scheduledTasks/ScheduledTaskService.schedule.test.ts",
+      "to": "apps/server/src/jones/scheduledTasks/dueDispatch.ts"
+    },
+    {
+      "from": "apps/desktop/src/backend/DesktopBackendManager.test.ts",
+      "to": "apps/desktop/src/jones/backendAppNap/backendAppNapGuard.ts"
+    }
+  ]
+}

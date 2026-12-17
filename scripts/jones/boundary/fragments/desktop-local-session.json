@@ -1,0 +1,25 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "desktop-local-session",
+  "jonesOwnedPaths": [
+    "apps/desktop/src/jones/localSession/currentBearerToken.ts",
+    "apps/desktop/src/jones/localSession/currentBearerToken.test.ts",
+    "apps/web/src/jones/localSession/desktopBearer.ts",
+    "apps/web/src/jones/localSession/desktopPrimaryBearerRefresh.test.ts"
+  ],
+  "hookPaths": [
+    "apps/desktop/src/backend/DesktopLocalEnvironmentAuth.ts",
+    "apps/web/src/environments/primary/desktopAuth.ts"
+  ],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/desktop/src/backend/DesktopLocalEnvironmentAuth.ts",
+      "to": "apps/desktop/src/jones/localSession/currentBearerToken.ts"
+    },
+    {
+      "from": "apps/web/src/environments/primary/desktopAuth.ts",
+      "to": "apps/web/src/jones/localSession/desktopBearer.ts"
+    }
+  ]
+}

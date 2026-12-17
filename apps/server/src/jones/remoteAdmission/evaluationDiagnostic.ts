@@ -1,4 +1,5 @@
-import { TextGenerationError, type ModelSelection } from "@t3tools/contracts";
+import type { ModelSelection } from "@t3tools/contracts";
+import { TextGenerationError } from "@t3tools/contracts/git";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 
@@ -133,7 +134,7 @@ const safeIdentifier = (value: string | undefined): string => {
   if (value === undefined) return "unselected";
   if (
     value.length > 128 ||
-    !/^[a-zA-Z0-9][a-zA-Z0-9._/\[\]-]*$/.test(value) ||
+    !/^[a-zA-Z0-9][a-zA-Z0-9._/[\]-]*$/.test(value) ||
     /^(sk-|gh[pousr]_|github_pat_|eyJ)/i.test(value)
   )
     return "[redacted]";

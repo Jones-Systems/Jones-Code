@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 import * as DateTime from "effect/DateTime";
+import { knownOr } from "./tolerantDecode.ts";
 
 export const WORK_QUEUE_METADATA_MAX_BYTES = 1_048_576;
 const closed = <Fields extends Schema.Struct.Fields>(fields: Fields) => {
@@ -242,7 +243,7 @@ export const WorkQueueMetadata = Schema.Union([
   WorkQueueMetadataV4,
 ]);
 export type WorkQueueMetadata = typeof WorkQueueMetadata.Type;
-export const WorkQueueMetadataResult = Schema.Union([
+const KnownWorkQueueMetadataResult = Schema.Union([
   closed({
     status: Schema.Literals(["ready", "partial", "stale"]),
     snapshot: WorkQueueMetadata,
@@ -260,4 +261,14 @@ export const WorkQueueMetadataResult = Schema.Union([
     ]),
   }),
 ]);
+/**
+ * The result variants stay closed so the exporter artifact is verified exactly. Clients released
+ * before tolerant decoding reject any new snapshot version, reason or key, so a server must only
+ * send a new version to a client that opts in to it; other clients get the existing values.
+ * A result that cannot be read, such as a later version, decodes as `invalid_artifact`.
+ */
+export const WorkQueueMetadataResult = knownOr(KnownWorkQueueMetadataResult, {
+  status: "unavailable",
+  reason: "invalid_artifact",
+});
 export type WorkQueueMetadataResult = typeof WorkQueueMetadataResult.Type;

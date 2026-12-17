@@ -1,22 +1,29 @@
 import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
-import type {
-  EnvironmentId,
-  RunId,
-  ScopedThreadRef,
-  ThreadId,
-  WorktreeSetupSnapshot,
+import {
+  pendingWorktreeSetupStage,
+  WORKTREE_SETUP_STAGE_ORDER,
+  type EnvironmentId,
+  type RunId,
+  type ScopedThreadRef,
+  type ThreadId,
+  type WorktreeSetupSnapshot,
 } from "@t3tools/contracts";
 import { workspacePreparationRetryRunIds } from "@t3tools/client-runtime/state/turn-item-presentation";
 import { useState } from "react";
 import { useStableCallback } from "../../hooks/useStableCallback";
-import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentSubscription } from "../../state/query";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { vcsEnvironment } from "../../state/vcs";
 import { useTerminalUiStateStore } from "../../terminalUiStateStore";
 import type { Thread } from "../../types";
 import { focusTerminal } from "../../lib/terminalFocus";
-import { resolveVisibleWorktreeSetup, resolveWorktreeSetupProgress } from "../ChatView.logic";
+import {
+  holdWorktreeSetupSnapshot,
+  resolveVisibleWorktreeSetup,
+  resolveWorktreeSetupProgress,
+  type HeldWorktreeSetup,
+} from "../ChatView.logic";
 import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
 
 // Share in-flight preparation retries across ChatView instances.
@@ -34,7 +41,7 @@ export function useWorktreeSetup(input: {
   readonly activityRun: Thread["latestRun"] | null;
   readonly localPreparing: boolean;
   readonly sendQueuesBehindSetup: boolean;
-  readonly followUpSent: boolean;
+  readonly userMessages: ReadonlyArray<{ readonly id: string; readonly createdAt: string }>;
 }) {
   const {
     routeThreadRef,
@@ -45,7 +52,7 @@ export function useWorktreeSetup(input: {
     activityRun,
     localPreparing,
     sendQueuesBehindSetup,
-    followUpSent,
+    userMessages,
   } = input;
   const cancelWorktreeSetup = useAtomCommand(vcsEnvironment.cancelWorktreeSetup, {
     reportFailure: false,
@@ -56,39 +63,49 @@ export function useWorktreeSetup(input: {
     readonly environmentId: EnvironmentId;
     readonly threadId: ThreadId;
     readonly ownerKey: string;
+    readonly projectCheck: WorktreeSetupSnapshot | null;
   } | null>(null);
   // Retain the dropped snapshot until settled activity reaches the projection.
-  const [heldSnapshot, setHeldSnapshot] = useState<WorktreeSetupSnapshot | null>(null);
+  const [held, setHeld] = useState<HeldWorktreeSetup | null>(null);
+  const heldSnapshot = held?.snapshot ?? null;
   const started = startedSetup !== null && startedSetup.ownerKey === ownerKey;
   const target = started ? startedSetup : routeThreadRef;
   const runPreparing = activityRun?.status === "preparing";
-  const snapshotQuery = useEnvironmentQuery(
+  const retryableRunIdsKey = [
+    ...workspacePreparationRetryRunIds(
+      serverProjection?.runs ?? [],
+      serverProjection?.turnItems ?? [],
+    ),
+  ].join("\n");
+  // Stop settles the run before checkout cleanup publishes the final setup snapshot.
+  const snapshotQuery = useEnvironmentSubscription(
     started ||
+      (heldSnapshot?.threadId === target.threadId && heldSnapshot.phase === "running") ||
       (activeThread?.id === routeThreadRef.threadId &&
-        (localPreparing || runPreparing || activeThread.worktreePath !== null))
+        (localPreparing ||
+          runPreparing ||
+          activeThread.worktreePath !== null ||
+          retryableRunIdsKey !== ""))
       ? vcsEnvironment.worktreeSetup({
           environmentId: target.environmentId,
           input: { threadId: target.threadId },
         })
       : null,
   );
-  const latestSnapshot = snapshotQuery.data;
+  const latestSnapshot = snapshotQuery.isSuccess ? snapshotQuery.data : undefined;
   const [heldFor, setHeldFor] = useState<{
     readonly routeThreadRef: ScopedThreadRef;
     readonly latestSnapshot: WorktreeSetupSnapshot | null | undefined;
-  }>({ routeThreadRef, latestSnapshot: null });
+  }>({ routeThreadRef, latestSnapshot: undefined });
   const routeChanged =
     heldFor.routeThreadRef.environmentId !== routeThreadRef.environmentId ||
     heldFor.routeThreadRef.threadId !== routeThreadRef.threadId;
   if (routeChanged || heldFor.latestSnapshot !== latestSnapshot) {
     setHeldFor({ routeThreadRef, latestSnapshot });
-    if (routeChanged) {
-      setHeldSnapshot(null);
-    } else if (latestSnapshot) {
-      setHeldSnapshot((current) =>
-        current?.threadId === latestSnapshot.threadId && current.sequence > latestSnapshot.sequence
-          ? current
-          : latestSnapshot,
+    // A cached subscription can answer for the new thread on the switch render itself.
+    if (routeChanged || latestSnapshot !== undefined) {
+      setHeld((current) =>
+        holdWorktreeSetupSnapshot(routeChanged ? null : current, latestSnapshot ?? null),
       );
     }
   }
@@ -99,12 +116,15 @@ export function useWorktreeSetup(input: {
     latest: latestSnapshot,
     held: heldSnapshot,
   });
-  const worktreeSetup = resolveVisibleWorktreeSetup({
-    live: liveSnapshot,
-    recorded: null,
-    runs: serverProjection?.runs ?? [],
-    followUpSent,
-  });
+  const projectCheck = started && liveSnapshot === null ? startedSetup.projectCheck : null;
+  const worktreeSetup =
+    projectCheck ??
+    resolveVisibleWorktreeSetup({
+      live: liveSnapshot,
+      recorded: null,
+      runs: serverProjection?.runs ?? [],
+      userMessages,
+    });
   // After agent handoff, sends queue behind setup without awaiting its scripts.
   const blocksSend =
     !sendQueuesBehindSetup &&
@@ -112,12 +132,6 @@ export function useWorktreeSetup(input: {
       ? worktreeSetup.phase === "running" && !worktreeSetupAgentStarted(worktreeSetup)
       : isPreparingWorktree);
 
-  const retryableRunIdsKey = [
-    ...workspacePreparationRetryRunIds(
-      serverProjection?.runs ?? [],
-      serverProjection?.turnItems ?? [],
-    ),
-  ].join("\n");
   const [retryableRunIds, setRetryableRunIds] = useState({
     key: retryableRunIdsKey,
     ids: new Set(retryableRunIdsKey === "" ? [] : (retryableRunIdsKey.split("\n") as RunId[])),
@@ -130,11 +144,46 @@ export function useWorktreeSetup(input: {
   }
 
   const begin = useStableCallback(
-    (thread: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId } | null) =>
-      setStartedSetup(thread === null ? null : { ...thread, ownerKey }),
+    (
+      thread: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId } | null,
+      checkingProject = false,
+    ) => {
+      const startedAt = checkingProject ? new Date().toISOString() : null;
+      const projectCheck: WorktreeSetupSnapshot | null =
+        thread && startedAt
+          ? {
+              threadId: thread.threadId,
+              phase: "running",
+              startedAt,
+              endedAt: null,
+              branch: null,
+              baseRef: null,
+              worktreePath: null,
+              setupScript: null,
+              stages: [
+                {
+                  ...pendingWorktreeSetupStage("check-project"),
+                  status: "running",
+                  startedAt,
+                },
+                ...WORKTREE_SETUP_STAGE_ORDER.map(pendingWorktreeSetupStage),
+              ],
+              error: null,
+              sequence: 0,
+            }
+          : null;
+      const setup = thread === null ? null : { ...thread, ownerKey, projectCheck };
+      setStartedSetup(setup);
+      if (!setup?.projectCheck) return;
+      return () => {
+        setStartedSetup((current) =>
+          current === setup ? { ...setup, projectCheck: null } : current,
+        );
+      };
+    },
   );
   const cancel = useStableCallback(async () => {
-    if (!worktreeSetup || worktreeSetup.phase !== "running") return false;
+    if (!worktreeSetup || projectCheck || worktreeSetup.phase !== "running") return false;
     const result = await cancelWorktreeSetup({
       environmentId: target.environmentId,
       input: { threadId: worktreeSetup.threadId },

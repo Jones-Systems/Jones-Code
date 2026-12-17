@@ -76,6 +76,7 @@ import {
 type LegacyPreparationStep = LegacyPreparation["steps"][number];
 
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+const isProjectionError = Schema.is(Orchestrator.OrchestratorProjectionError);
 
 const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.1-codex" };
 const adapter = {
@@ -112,7 +113,13 @@ class FailureFixturePty implements PtyAdapter.PtyProcess {
 const decodeLegacyNoTerminalControl = Schema.decodeEffect(LegacyNoTerminalControl);
 const encodeOrchestrationV2ThreadStreamItem = Schema.encodeEffect(OrchestrationV2ThreadStreamItem);
 
-it.layer(NodeServices.layer, { excludeTestServices: true })(
+// Keep the template's setup layer separate from each file's WAL initialization.
+const legacyFailureFixtures = Layer.merge(
+  NodeServices.layer,
+  Layer.fresh(SqlitePersistence.layerMemory),
+);
+
+it.layer(legacyFailureFixtures, { excludeTestServices: true })(
   "Legacy absent C actual owner and SQL",
   (it) => {
     it.effect.each([
@@ -160,7 +167,11 @@ it.layer(NodeServices.layer, { excludeTestServices: true })(
                   : Effect.die("Actual no-control D must never spawn"),
             },
           }).pipe(Effect.provide(ProcessRunner.layer));
-          const database = SqlitePersistence.layerFromPath(`${root}/journal.sqlite`).pipe(
+          // Copy the migrated schema and seed rows. Restart cases reopen their own file.
+          const template = yield* SqlClient.SqlClient;
+          const filename = `${root}/journal.sqlite`;
+          yield* template`VACUUM INTO ${filename}`;
+          const database = SqlitePersistence.layerFromPath(filename).pipe(
             Layer.provide(NodeServices.layer),
           );
           const registry = ProviderAdapterRegistry.layerFromAdapters([adapter]);
@@ -230,6 +241,12 @@ it.layer(NodeServices.layer, { excludeTestServices: true })(
                 pid: ChildProcessSpawner.ProcessId(1),
                 exitCode: Effect.succeed(
                   ChildProcessSpawner.ExitCode(entered || args.includes("--get-regexp") ? 1 : 0),
+                ),
+                exitStatus: Effect.map(
+                  Effect.succeed(
+                    ChildProcessSpawner.ExitCode(entered || args.includes("--get-regexp") ? 1 : 0),
+                  ),
+                  (code) => ({ _tag: "Exited" as const, code }),
                 ),
                 isRunning: Effect.succeed(false),
                 kill: () => Effect.void,
@@ -641,7 +658,22 @@ it.layer(NodeServices.layer, { excludeTestServices: true })(
                     : -1,
                   failed.sequence,
                 );
-                assert.deepEqual(yield* outbox.listByCommandId(commandId), []);
+                assert.deepEqual(
+                  (yield* outbox.listByCommandId(commandId)).map(
+                    ({ request, status, threadId }) => ({
+                      request,
+                      status,
+                      threadId,
+                    }),
+                  ),
+                  [
+                    {
+                      request: { type: "thread-content.purge" },
+                      status: "pending",
+                      threadId,
+                    },
+                  ],
+                );
                 const publicEvents = deletionEvents.map((event) =>
                   projectDomainEventForWire(event.event),
                 );
@@ -724,29 +756,27 @@ it.layer(NodeServices.layer, { excludeTestServices: true })(
                         acceptCompactThreadVisits: true,
                         requestCompletionMarker: true,
                       }),
-                    ).pipe(Stream.take(3), Stream.runCollect, Effect.timeout("5 seconds")),
+                    ).pipe(Stream.take(2), Stream.runCollect, Effect.timeout("5 seconds")),
                   );
                   assert.deepEqual(
                     replayFrames.map((frame) => frame.kind),
-                    ["event", "event", "synchronized"],
+                    ["event", "synchronized"],
                   );
                   assert.deepEqual(
                     replayFrames
                       .filter((frame) => frame.kind === "event")
-                      .map((frame) => frame.sequence),
-                    deletionEvents.map((event) => event.sequence),
+                      .map((frame) => [frame.event.type, frame.sequence]),
+                    [["thread.deleted", deletionEvents[1]!.sequence]],
                   );
-                  const snapshotFrames = Array.from(
-                    yield* Stream.unwrap(
-                      subscribeOrchestrationV2Thread({
-                        threadId,
-                        requestCompletionMarker: true,
-                      }),
-                    ).pipe(Stream.take(2), Stream.runCollect, Effect.timeout("5 seconds")),
-                  );
-                  assert.deepEqual(
-                    snapshotFrames.map((frame) => frame.kind),
-                    ["snapshot", "synchronized"],
+                  const snapshotError = yield* subscribeOrchestrationV2Thread({
+                    threadId,
+                    requestCompletionMarker: true,
+                  }).pipe(Effect.flip);
+                  const projectionError = snapshotError.cause;
+                  if (!isProjectionError(projectionError)) return yield* Effect.die(snapshotError);
+                  assert.instanceOf(
+                    projectionError.cause,
+                    ProjectionStore.ProjectionStoreThreadNotFoundError,
                   );
                   const ready = yield* Deferred.make<void>();
                   const live = yield* Stream.unwrap(
@@ -804,7 +834,7 @@ it.layer(NodeServices.layer, { excludeTestServices: true })(
                     liveFrames[1]!.kind === "event" ? liveFrames[1]!.sequence : -1,
                     staleCommit.receipt.resultSequence,
                   );
-                  for (const frames of [replayFrames, snapshotFrames, liveFrames]) {
+                  for (const frames of [replayFrames, liveFrames]) {
                     const publicFrames = yield* Effect.forEach(frames, (frame) =>
                       encodeOrchestrationV2ThreadStreamItem(frame),
                     );

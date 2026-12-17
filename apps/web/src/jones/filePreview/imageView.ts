@@ -36,3 +36,23 @@ export function imageFit({
 export function clampImageZoom(value: number, fit: number): number {
   return Math.min(Math.max(8, 1 / (fit || 1)), Math.max(0.6, value));
 }
+
+export interface ImageZoomSizing {
+  readonly viewerSize: { readonly width: number; readonly height: number };
+  readonly panelSize: { readonly width: number; readonly height: number };
+  readonly layout: "dialog" | "panel";
+}
+
+export function shouldResetImageZoom(previous: ImageZoomSizing, next: ImageZoomSizing): boolean {
+  if (previous.layout !== next.layout || previous.viewerSize !== next.viewerSize) return true;
+  if (
+    previous.panelSize === next.panelSize ||
+    (previous.panelSize.width === next.panelSize.width &&
+      previous.panelSize.height === next.panelSize.height)
+  ) {
+    return false;
+  }
+  // The first ResizeObserver delivery completes initial panel measurement rather than resizing
+  // an already-fitted panel, so keep any zoom interaction that happened while fit was pending.
+  return previous.panelSize.width > 0 && previous.panelSize.height > 0;
+}

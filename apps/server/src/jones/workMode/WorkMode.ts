@@ -12,6 +12,7 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as Scheduler from "../../scheduling/Scheduler.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { workModeCandidate, workModeTiming, type WorkModeTiming } from "./Policy.ts";
+import { bootWorkerStarted } from "../composition/BootWorkers.ts";
 
 export class WorkMode extends Context.Service<
   WorkMode,
@@ -106,7 +107,12 @@ const make = Effect.gen(function* () {
     ),
     Effect.catchCause((cause) => Effect.logWarning("Work Mode sweep failed", { cause })),
   );
-  return WorkMode.of({ sweep, start: scheduler.register("jones-work-mode", sweep) });
+  return WorkMode.of({
+    sweep,
+    start: bootWorkerStarted("work-mode").pipe(
+      Effect.andThen(scheduler.register("jones-work-mode", sweep)),
+    ),
+  });
 });
 
 export const layer = Layer.effect(WorkMode, make);

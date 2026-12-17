@@ -1,3 +1,4 @@
+import { makeTaskStopStore, TASK_OWNED_STOP_RECEIPT } from "../remoteDelegation/StopScope.ts";
 import {
   PlannedContinuityError,
   PlannedUpdateContinuity,
@@ -75,6 +76,7 @@ export const make = Effect.gen(function* () {
   >(undefined);
   const safe = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(Effect.mapError((cause) => new PlannedContinuityError({ cause })));
+  const scopedStops = makeTaskStopStore(sql);
   const liveOwner = (owner: NonNullable<ReturnType<typeof workModeContext>>) =>
     owner.providerSessionId === null
       ? Effect.succeed(false)
@@ -97,6 +99,7 @@ export const make = Effect.gen(function* () {
       WHERE operation_id=${current.operationId} AND thread_id=${threadId}`;
     const row = rows[0];
     if (row === undefined) return undefined;
+    // oxlint-disable-next-line effecttsgo/effect-try-without-catch -- legacy Jones code keeps the default UnknownError mapping
     const snapshot = yield* Effect.try(() => decodeSnapshot(row.snapshot_json));
     return { ...row, snapshot, operationId: current.operationId };
   });
@@ -119,9 +122,12 @@ export const make = Effect.gen(function* () {
     }>`
       SELECT command_id,command_type,accepted_at FROM orchestration_command_receipts
       WHERE aggregate_kind='thread' AND aggregate_id=${snapshot.threadId}
-        AND rowid>${snapshot.receiptRowId} AND status='accepted'`;
+        AND rowid>${snapshot.receiptRowId} AND status='accepted'
+        AND command_type <> ${TASK_OWNED_STOP_RECEIPT}`;
     const ids = continuationRunIds(snapshot, projection);
     if (receipts.some((receipt) => changesPlannedControl(receipt, snapshot, ids))) return false;
+    const stopped = yield* scopedStops.readRunsAfter(snapshot.threadId, snapshot.receiptRowId);
+    if (stopped.some(({ run_id }) => ids.has(run_id))) return false;
     const preferences = yield* settings.getSettings;
     return (
       snapshot.explicitContinuation ||
@@ -248,6 +254,7 @@ export const make = Effect.gen(function* () {
             activated: number;
           }>`SELECT binding_json,activated FROM jones_planned_update_continuity WHERE operation_id=${proof.operationId}`;
           if (rows[0] === undefined || rows[0].activated !== 0) return;
+          // oxlint-disable-next-line effecttsgo/effect-try-without-catch -- legacy Jones code keeps the default UnknownError mapping
           const binding = yield* Effect.try(() => decodeBinding(rows[0]!.binding_json));
           const expectedVersion =
             proof.outcome === "committed" ? binding.targetVersion : binding.currentVersion;
@@ -270,6 +277,7 @@ export const make = Effect.gen(function* () {
             snapshot_json: string;
             queue_done: number;
           }>`SELECT thread_id,snapshot_json,queue_done FROM jones_planned_update_threads WHERE operation_id=${proof.operationId}`;
+          // oxlint-disable-next-line effecttsgo/effect-try-without-catch -- legacy Jones code keeps the default UnknownError mapping
           const queued = yield* Effect.try(() =>
             threads.filter(
               (row) => row.queue_done === 0 && decodeSnapshot(row.snapshot_json).queue !== null,

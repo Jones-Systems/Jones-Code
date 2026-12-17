@@ -2,7 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { ProviderSessionId } from "@t3tools/contracts";
 import { resolveComposerDispatchMode } from "@t3tools/client-runtime/state/composer-dispatch";
 
-import { resolveQuestionAwareDispatchMode } from "./composerDispatch";
+import { approvalRedirectTarget, resolveQuestionAwareDispatchMode } from "./composerDispatch";
 
 const liveQuestion = {
   kind: "user_input" as const,
@@ -14,6 +14,14 @@ const liveQuestion = {
 };
 
 describe("question-aware mobile message delivery", () => {
+  it("uses the leading approval for redirect only while the Input panel is clear", () => {
+    const first = { supportsFeedback: true };
+    const second = { supportsFeedback: false };
+    expect(approvalRedirectTarget([first, second], false)).toBe(first);
+    expect(approvalRedirectTarget([first, second], true)).toBeNull();
+    expect(approvalRedirectTarget([], false)).toBeNull();
+  });
+
   it.each([
     { activeTurnDefault: "steer" as const, alternateModifier: false },
     { activeTurnDefault: "queue" as const, alternateModifier: true },

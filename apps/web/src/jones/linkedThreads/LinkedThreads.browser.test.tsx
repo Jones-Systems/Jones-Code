@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { RegistryContext } from "@effect/atom-react";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import type {
@@ -304,7 +305,7 @@ it("fans out only to connected capable environments, counts a deduped union with
   expect(
     [...new Set(state.list.mock.calls.map(([target]) => target.environmentId))].sort(),
   ).toEqual(["failed", "origin", "receiver"]);
-  expect(screen.container.textContent).toContain("Linked (1+)");
+  expect(screen.container.textContent).toContain("Linked · 1+");
   expect(screen.container.querySelector("[data-thread-relationships-panel]")).not.toBeNull();
   expect(screen.container.querySelector("li")).toBeNull();
   await act(() => button(screen.container, "Continued").click());
@@ -388,7 +389,7 @@ it("keeps legacy environments lineage-only and still reads a capable receiver's 
       <Probe />
     </RegistryContext>,
   );
-  expect(screen.container.textContent).toContain("Linked (1)");
+  expect(screen.container.textContent).toContain("Linked · 1");
   expect(button(screen.container, "Link thread…")).toBeUndefined();
   expect(button(screen.container, "Copy handoff text…")).toBeUndefined();
 });
@@ -542,7 +543,7 @@ it("copies a portable handoff with the shared envelope", async () => {
   await page.getByRole("button", { name: "Copy handoff text", exact: true }).click();
   expect(state.copy).toHaveBeenCalledWith(
     expect.stringContaining("**Thread handoff** (t3.thread-handoff/v1)"),
-    "handoff text",
+    expect.objectContaining({ target: "handoff text" }),
   );
   const copied = state.copy.mock.calls[0]?.[0] as string;
   expect(copied).toContain("not assigned (portable)");
@@ -550,6 +551,45 @@ it("copies a portable handoff with the shared envelope", async () => {
   expect(copied).toContain("environment `receiver`");
   expect(copied).toContain("UI only");
   expect(copied).toContain("file: src/app.ts");
+});
+
+it("keeps a continuation on the same side chat row", () => {
+  const child = ref("origin", "side");
+  const continuation = {
+    endpoint: child,
+    label: "Continued in",
+    group: "continuations" as const,
+    link: link({ to: child }),
+  };
+  const entries = buildLinkedEntries({
+    subject: origin,
+    active: [],
+    previous: [],
+    related: [],
+    sideChats: [
+      {
+        fromThreadId: origin.threadId,
+        threadId: child.threadId,
+        depth: 1,
+        edge: {
+          kind: "fork",
+          sourceThreadId: origin.threadId,
+          targetThreadId: child.threadId,
+          status: "completed",
+        },
+      },
+    ],
+    relations: [continuation],
+    snapshots: new Map(),
+  });
+  expect(entries).toMatchObject([
+    {
+      group: "sideChats",
+      labels: ["Side chat", "Continued in"],
+      lineage: [{ kind: "local", status: "completed" }],
+      relations: [continuation],
+    },
+  ]);
 });
 
 it("retains a delegated row when a fork and continuation target the same endpoint", () => {

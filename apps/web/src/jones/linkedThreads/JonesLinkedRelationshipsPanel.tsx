@@ -1,6 +1,7 @@
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { RemoteSubagentRow, RemoteParentRow } from "../remoteAgentLineage/RemoteRows";
 import { groupLineageRows } from "../remoteAgentLineage/model";
+import { computeDescendantTreeStats } from "../remoteAgentLineage/subagentSummary";
 import { useMachineLocation } from "../remoteAgentLineage/useMachineLocation";
 import { useParentLink } from "../remoteAgentLineage/useParentLink";
 import { LinkedThreadsSection, LinkedContinuationFocusContext } from "./LinkedThreadsSection";
@@ -17,6 +18,8 @@ import { SectionHeaderStatus } from "../../components/ui/collapsible-section-hea
 import { SubagentTooltipContent } from "../../components/chat/SubagentTooltipContent";
 import { PullRequestGlyph } from "../../components/pullRequest/pullRequestIcons";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { sameEndpoint } from "@t3tools/client-runtime/jones/linked-threads";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import {
   deriveWorkflowGroups,
   projectedSubagentsToRuntime,
@@ -32,6 +35,7 @@ import {
   orderWebThreadLineageRows,
   resolveMergeBackTargetThreadId,
   type ThreadRelationshipEdge,
+  type ThreadRelationshipWalkRow,
 } from "@t3tools/client-runtime/state/thread-relationships";
 import {
   canDetachThreadProviderSession,
@@ -44,11 +48,16 @@ import {
   type EnvironmentId,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadShell,
+  type ScopedThreadRef,
   type ThreadId,
 } from "@t3tools/contracts";
+import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import { deriveSubagentElapsedMs } from "@t3tools/shared/orchestrationTiming";
 import * as DateTime from "effect/DateTime";
+import { useOwnerWindow } from "../../lib/ownerWindow";
+import { textDirection } from "../../textDirection";
 import { useNavigate } from "@tanstack/react-router";
+import { useGT } from "gt-react";
 import {
   ArrowRightIcon,
   BotIcon,
@@ -56,6 +65,7 @@ import {
   CornerLeftUpIcon,
   GitForkIcon,
   LoaderCircleIcon,
+  MessagesSquareIcon,
   PlusIcon,
   SquareIcon,
 } from "lucide-react";
@@ -64,9 +74,11 @@ import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useArchivedThreadSnapshots } from "../../components/../lib/archivedThreadsState";
 import { buildThreadRouteParams } from "../../components/../threadRoutes";
 import {
+  useHiddenThreadKeys,
   useProjects,
   useThreadProjection,
   useThreadRelationshipShells,
+  useThreadShells,
 } from "../../components/../state/entities";
 import { useEnvironment, useEnvironmentProviders } from "../../components/../state/environments";
 import { threadEnvironment } from "../../components/../state/threads";
@@ -79,6 +91,8 @@ import {
   threadRelationshipStatusLabel,
 } from "../../components/chat/ThreadRelationshipIcon";
 import { ThreadLineageWorkflowRow } from "../../components/chat/ThreadLineageWorkflowRow";
+import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
+import { openSideThread, resolveThreadOpenRoute } from "../../lib/sideChatPane";
 
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { toastManager } from "../../components/ui/toast";
@@ -108,19 +122,29 @@ function ThreadLineageRowList(props: {
   readonly onShowMore: () => void;
   readonly children: ReactNode;
 }) {
+  const listRef = useRef<HTMLUListElement>(null);
+  const showMore = () => {
+    props.onShowMore();
+    // The Show more button unmounts after the last page.
+    if (props.hiddenCount <= THREAD_LINEAGE_PAGE_COUNT) {
+      listRef.current?.focus({ preventScroll: true });
+    }
+  };
   return (
     <>
       {/* ScrollArea's max-height viewport measures badly inside this scrolling panel. */}
       <ul
+        ref={listRef}
+        tabIndex={-1}
         aria-label="Related threads"
-        className="m-0 max-h-[13.5rem] list-none overflow-y-auto p-0 has-data-workflow-expanded:max-h-[min(28rem,55dvh)]"
+        className="m-0 max-h-[13.5rem] list-none overflow-y-auto p-0 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70 has-data-workflow-expanded:max-h-[min(28rem,55dvh)]"
       >
         {props.children}
       </ul>
       {props.hiddenCount > 0 ? (
         <button
           type="button"
-          onClick={props.onShowMore}
+          onClick={showMore}
           className={`flex h-8 w-full cursor-pointer items-center rounded-lg ${THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS} text-sm font-medium text-muted-foreground/70 hover:bg-black/[0.055] hover:text-foreground/80 dark:hover:bg-white/[0.075]`}
         >
           <PlusIcon aria-hidden className="size-4 shrink-0" />
@@ -158,6 +182,7 @@ function ThreadLineageGroup(props: {
   const failedCount = props.rows.filter((entry) =>
     entry.lineage.some(({ status }) => status === "failed" || status === "error"),
   ).length;
+  const GroupIcon = props.id === "side-chats" ? MessagesSquareIcon : BotIcon;
   if (props.rows.length === 0) return null;
   return (
     <div ref={element} data-linked-group={props.id}>
@@ -169,7 +194,7 @@ function ThreadLineageGroup(props: {
             setManualFocusRequest(focusRequest);
           }}
         >
-          <BotIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+          <GroupIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
           <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>{props.label}</span>
           <span aria-hidden className="min-w-2 flex-1" />
           {failedCount > 0 ? <SectionHeaderStatus>{failedCount} failed</SectionHeaderStatus> : null}
@@ -250,13 +275,17 @@ function currentSubagent<Agent extends RuntimeSubagent>(
 export function JonesLinkedRelationshipsPanel(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  readonly showSideChats: boolean;
 }) {
+  const gt = useGT();
   const ref = scopeThreadRef(props.environmentId, props.threadId);
   const projection = useThreadProjection(ref)?.projection ?? null;
   const providersByEnvironment = useEnvironmentProviders();
   const environment = useEnvironment(props.environmentId);
   const machine = useMachineLocation(props.environmentId);
   const relationshipShells = useThreadRelationshipShells(ref);
+  const hiddenKeys = useHiddenThreadKeys();
+  const allThreadShells = useThreadShells();
   const allProjects = useProjects();
   const archived = useArchivedThreadSnapshots([props.environmentId]);
   const archivedShells = archived.snapshots.find(
@@ -288,6 +317,8 @@ export function JonesLinkedRelationshipsPanel(props: {
       : null;
   const parentProjection = useThreadProjection(parentRef)?.projection;
   const navigate = useNavigate();
+  const view = useOwnerWindow();
+  const trigger = useSideThreadTrigger();
   const mergeBack = useAtomCommand(threadEnvironment.mergeBack);
   const stopSession = useAtomCommand(threadEnvironment.stopSession);
   const interruptTurn = useAtomCommand(threadEnvironment.interruptTurn);
@@ -380,18 +411,25 @@ export function JonesLinkedRelationshipsPanel(props: {
   );
   const resolvedThreadTitles = threadTitles.data ?? {};
   // Omitted and archived threads remain reachable; only a settled lookup proves one is gone.
+  // Transfers can outlive their endpoints, so wait for the lookup before rendering a transfer-only row.
   const visibleRelationships = relationshipRows.filter(
     ({ threadId, edge }) =>
       edge.kind === "subagent" ||
       !unlistedThreadIds.includes(threadId) ||
-      !threadTitles.isSuccess ||
-      threadTitles.isPending ||
-      Object.hasOwn(resolvedThreadTitles, threadId),
+      Object.hasOwn(resolvedThreadTitles, threadId) ||
+      ((!threadTitles.isSuccess || threadTitles.isPending) &&
+        (edge.kind !== "transfer" ||
+          graph.nodes.get(threadId)?.missing !== true ||
+          threadTitles.error !== null)),
   );
   const canDetach = projection ? canDetachThreadProviderSession(projection) : false;
+  const isChildSideChat = ({ threadId, edge }: ThreadRelationshipWalkRow) =>
+    !isParentThreadRelationship(edge, props.threadId) &&
+    graph.nodes.get(threadId)?.thread?.lineage.sideChat === true;
 
+  const sideChats = visibleRelationships.filter(isChildSideChat);
   const { related, active, previous, runningCount } = groupLineageRows(
-    visibleRelationships,
+    visibleRelationships.filter((row) => !isChildSideChat(row)),
     projected,
     props.threadId,
   );
@@ -400,17 +438,46 @@ export function JonesLinkedRelationshipsPanel(props: {
     related,
     active,
     previous,
+    sideChats,
     relations: linked.relations,
     snapshots: linked.snapshots,
     ...(parentLink?.remote ? { remoteParent: parentLink.ref } : {}),
-  });
-  if (entries.length === 0 && runningCount === 0 && !parentLink?.remote && !linked.visible)
+  }).filter(
+    (entry) =>
+      entry.group !== "sideChats" ||
+      (props.showSideChats && !hiddenKeys.has(threadKey(entry.endpoint))),
+  );
+  // A thread with only side chats still needs the Disconnect action in the Linked heading.
+  const canDetachWithSideChats = canDetach && sideChats.length > 0;
+  if (
+    entries.length === 0 &&
+    runningCount === 0 &&
+    !parentLink?.remote &&
+    !linked.visible &&
+    !canDetachWithSideChats
+  )
     return null;
 
-  const openThread = (threadId: ThreadId) => {
+  const navigateToThread = (threadRef: ScopedThreadRef) => {
     void navigate({
       to: "/$environmentId/$threadId",
-      params: buildThreadRouteParams(scopeThreadRef(props.environmentId, threadId)),
+      params: buildThreadRouteParams(threadRef),
+    });
+  };
+  const openThread = (threadId: ThreadId) => {
+    const route = resolveThreadOpenRoute(
+      scopeThreadRef(props.environmentId, threadId),
+      graph.nodes.get(threadId)?.thread ?? null,
+      view !== window,
+    );
+    if (route.threadId !== ref.threadId) navigateToThread(route);
+  };
+  const openChild = (threadId: ThreadId, intent: SideThreadOpenIntent) => {
+    openSideThread({
+      threadRef: scopeThreadRef(props.environmentId, threadId),
+      panelRef: ref,
+      intent,
+      navigate: navigateToThread,
     });
   };
 
@@ -494,13 +561,38 @@ export function JonesLinkedRelationshipsPanel(props: {
       ? null
       : (graph.nodes.get(mergeTargetThreadId)?.thread?.title ?? null);
 
+  const directSubagentRoots: ScopedThreadRef[] = [];
+  for (const row of visibleRelationships) {
+    if (row.edge.kind === "subagent" && !isParentThreadRelationship(row.edge, props.threadId)) {
+      directSubagentRoots.push(scopeThreadRef(props.environmentId, row.threadId));
+    }
+  }
+  for (const agent of projected) {
+    if (agent.remoteChild !== undefined) {
+      directSubagentRoots.push(
+        scopeThreadRef(agent.remoteChild.environmentId, agent.remoteChild.threadId),
+      );
+    } else if (agent.childThreadId !== null) {
+      directSubagentRoots.push(scopeThreadRef(props.environmentId, agent.childThreadId));
+    }
+  }
+  const descendantStats = computeDescendantTreeStats(directSubagentRoots, allThreadShells);
+  const treeRunningCount = runningCount + descendantStats.nestedRunningCount;
+  const totalSpawnedCount = entries.length + descendantStats.nestedSpawnedCount;
+
   return (
     <LinkedThreadsSection
       key={scopedThreadKey(ref)}
       runningCount={runningCount}
+      treeRunningCount={treeRunningCount}
       count={entries.length}
+      totalSpawnedCount={totalSpawnedCount}
       incomplete={linked.incomplete}
-      continued={linked.hasSuccessor}
+      continued={entries.some((entry) =>
+        entry.relations.some(
+          ({ link }) => link.kind === "continuation" && sameEndpoint(link.from, ref),
+        ),
+      )}
       onExpand={linked.onExpand}
       actions={
         <LinkedThreadsActions
@@ -543,6 +635,7 @@ export function JonesLinkedRelationshipsPanel(props: {
                       <RemoteSubagentRow
                         key={`${scopedThreadKey(scopeThreadRef(agent.remoteChild.environmentId, agent.remoteChild.threadId))}:${agent.id}`}
                         agent={agent}
+                        parentRef={ref}
                         // Its provider instance belongs to the environment it runs in.
                         provider={providersByEnvironment
                           .get(agent.remoteChild.environmentId)
@@ -564,6 +657,7 @@ export function JonesLinkedRelationshipsPanel(props: {
                   const { threadId, edge } = lineageRow.row;
                   const node = graph.nodes.get(threadId);
                   const isSubagent = edge.kind === "subagent";
+                  const isSideChat = entry.group === "sideChats";
                   const isMergeTarget = threadId === mergeTargetThreadId;
                   const isParent = isParentThreadRelationship(edge, props.threadId);
                   const rowStatus =
@@ -572,9 +666,11 @@ export function JonesLinkedRelationshipsPanel(props: {
                       : undefined) ?? threadRelationshipRowStatus(graph, { threadId, edge });
                   const RelationshipIcon = isParent
                     ? CornerLeftUpIcon
-                    : isSubagent
-                      ? BotIcon
-                      : GitForkIcon;
+                    : isSideChat
+                      ? MessagesSquareIcon
+                      : isSubagent
+                        ? BotIcon
+                        : GitForkIcon;
                   const relationship = relationshipLabel(edge, props.threadId);
                   const projectedAgent =
                     isSubagent && !isParent ? subagentsByThreadId.get(threadId) : undefined;
@@ -626,7 +722,16 @@ export function JonesLinkedRelationshipsPanel(props: {
                   const project = projects.find(
                     (project) => project.id === node?.thread?.projectId,
                   );
-                  const relationshipHint = `Open ${relationship.toLowerCase()} in this chat`;
+                  const isChildAgent = isSubagent && !isParent;
+                  const relationshipHint = isSideChat
+                    ? gt`Open side chat`
+                    : isChildAgent
+                      ? "Open subagent"
+                      : `Open ${relationship.toLowerCase()} in this chat`;
+                  const openProps =
+                    isSideChat || isChildAgent
+                      ? trigger((intent) => openChild(threadId, intent))
+                      : { onClick: () => openThread(threadId) };
                   const RelationshipPopup = agent ? ThreadHoverCardPopup : TooltipPopup;
                   const relationshipTooltip = agent ? (
                     <SubagentTooltipContent
@@ -649,9 +754,10 @@ export function JonesLinkedRelationshipsPanel(props: {
                     />
                   ) : (
                     <>
-                      {threadTitle}
-                      <br />
-                      {relationshipHint}
+                      <span className="block font-medium" dir={textDirection(threadTitle)}>
+                        {threadTitle}
+                      </span>
+                      <span className="block text-muted-foreground">{relationshipHint}</span>
                     </>
                   );
                   const relationshipContent = (
@@ -663,10 +769,15 @@ export function JonesLinkedRelationshipsPanel(props: {
                         status={rowStatus}
                       />
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-left text-sm font-medium leading-4 text-foreground/85">
+                        <span
+                          className="block truncate text-left text-sm font-medium leading-4 text-foreground/85"
+                          dir={textDirection(threadTitle)}
+                        >
                           {threadTitle}
                         </span>
-                        <LinkedEntryLabels entry={entry} />
+                        {!isSideChat || entry.relations.length > 0 ? (
+                          <LinkedEntryLabels entry={entry} />
+                        ) : null}
                       </span>
                       {agent ? null : (
                         <ArrowRightIcon className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
@@ -708,7 +819,7 @@ export function JonesLinkedRelationshipsPanel(props: {
                             size="sm"
                             variant="ghost"
                             part={workflowGroup ? "primary" : "row"}
-                            onClick={() => openThread(threadId)}
+                            {...openProps}
                           />
                         }
                       >
@@ -727,7 +838,9 @@ export function JonesLinkedRelationshipsPanel(props: {
                         providers={providers}
                         providerEntries={deriveProviderInstanceEntries(providers ?? [])}
                         driver={providerDriver}
-                        onOpenThread={(memberThreadId) => openThread(memberThreadId as ThreadId)}
+                        onOpenThread={(memberThreadId, intent) =>
+                          openChild(memberThreadId as ThreadId, intent)
+                        }
                         onStop={canStopWorkflow ? () => void stopWorkflow(agent.id) : undefined}
                         stopping={stoppingId === agent.id}
                         stopDisabled={stoppingId !== null}

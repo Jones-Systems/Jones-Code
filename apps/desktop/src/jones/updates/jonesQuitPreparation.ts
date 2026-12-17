@@ -1,18 +1,33 @@
 import * as Effect from "effect/Effect";
 import type * as Mac from "effect/crypto/Mac";
 import * as Option from "effect/Option";
+import type { DesktopBackendInstance } from "../../backend/DesktopBackendManager.ts";
 import * as DesktopBackendPool from "../../backend/DesktopBackendPool.ts";
+import * as DesktopLocalEnvironmentAuth from "../../backend/DesktopLocalEnvironmentAuth.ts";
 import * as DesktopObservability from "../../app/DesktopObservability.ts";
-import { jonesNativeBootstrapCredential, prepareJonesQuit } from "./jonesNativePreparation.ts";
+import {
+  jonesNativeBootstrapCredential,
+  jonesPreparationAccessToken,
+  prepareJonesQuit,
+} from "./jonesNativePreparation.ts";
 
 const { logInfo, logWarning } = DesktopObservability.makeComponentLogger(
   "desktop-quit-preparation",
 );
 
 export const prepareLocalBackendsForQuit = Effect.fn("desktop.quit.prepareLocalBackends")(
-  function* (): Effect.fn.Return<void, never, DesktopBackendPool.DesktopBackendPool | Mac.Mac> {
+  function* (
+    target?: DesktopBackendInstance,
+  ): Effect.fn.Return<
+    void,
+    never,
+    | DesktopBackendPool.DesktopBackendPool
+    | DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth
+    | Mac.Mac
+  > {
     const pool = yield* DesktopBackendPool.DesktopBackendPool;
-    const instances = yield* pool.list;
+    const localAuth = yield* DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth;
+    const instances = target === undefined ? yield* pool.list : [target];
     yield* Effect.forEach(
       instances,
       (instance) =>
@@ -27,9 +42,28 @@ export const prepareLocalBackendsForQuit = Effect.fn("desktop.quit.prepareLocalB
           ) {
             return;
           }
-          const bootstrapToken = yield* jonesNativeBootstrapCredential(config.value.bootstrap);
+          // A feature-flag restart keeps the app running, so the primary backend must not mint a
+          // desktop session: that would revoke the renderer's. Other backends stop only on quit.
+          // The cached token skips the revocation check, which would not fit the 3 s budget; the
+          // renderer's next connection attempt still replaces a revoked session.
+          const accessToken =
+            instance.id === DesktopBackendPool.PRIMARY_INSTANCE_ID
+              ? yield* localAuth.getBearerToken
+              : yield* Effect.flatMap(
+                  jonesNativeBootstrapCredential(config.value.bootstrap),
+                  (bootstrapToken) =>
+                    // oxlint-disable-next-line effecttsgo/effect-try-without-catch -- The catchCause below absorbs every failure and logs preparation as unavailable.
+                    Effect.tryPromise(() =>
+                      jonesPreparationAccessToken({
+                        listener: listener.href,
+                        bootstrapToken,
+                        timeoutMs: 1500,
+                      }),
+                    ),
+                );
+          // oxlint-disable-next-line effecttsgo/effect-try-without-catch -- The catchCause below absorbs every failure and logs preparation as unavailable.
           const result = yield* Effect.tryPromise(() =>
-            prepareJonesQuit({ listener: listener.href, bootstrapToken, timeoutMs: 1500 }),
+            prepareJonesQuit({ listener: listener.href, accessToken, timeoutMs: 1500 }),
           );
           yield* logInfo("backend quit preparation finished", {
             instanceId: instance.id,

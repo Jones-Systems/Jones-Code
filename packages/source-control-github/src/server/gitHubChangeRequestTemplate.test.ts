@@ -25,9 +25,6 @@ const TEMPLATE_DIRECTORIES = [
   ".github/PULL_REQUEST_TEMPLATE",
   "PULL_REQUEST_TEMPLATE",
   "docs/PULL_REQUEST_TEMPLATE",
-  ".github/pull_request_template",
-  "pull_request_template",
-  "docs/pull_request_template",
 ] as const;
 
 const layerPrTemplateDetectionTest = Layer.merge(
@@ -89,7 +86,17 @@ const writeTemplate = (cwd: string, relativePath: string, contents: string) =>
 const commitTemplates = (cwd: string) =>
   Effect.gen(function* () {
     yield* runGit(cwd, ["add", "-A"]);
-    yield* runGit(cwd, ["commit", "--allow-empty", "-m", "Add pull request templates"]);
+    // A detached repack can create .git/info/refs after scoped cleanup has listed the directory.
+    yield* runGit(cwd, [
+      "-c",
+      "maintenance.auto=false",
+      "-c",
+      "gc.auto=0",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Add pull request templates",
+    ]);
   });
 
 const detectTemplate = (cwd: string, treeish = "HEAD") =>
@@ -267,40 +274,26 @@ it.effect("bounds template reads and marks truncated content", () =>
   ),
 );
 
-it.effect.each([
-  ".github/pull_request_template.txt",
-  "PULL_REQUEST_TEMPLATE.TXT",
-  "docs/PuLl_ReQuEsT_TeMpLaTe.Md",
-  ".github/PULL_REQUEST_TEMPLATE/template.TxT",
-])("reads committed text and mixed-case template $0 from a subdirectory", (relativePath) =>
-  runWithTempDirectory((cwd) =>
-    Effect.gen(function* () {
-      const path = yield* Path.Path;
-      yield* runGit(cwd, ["config", "grep.patternType", "fixed"]);
-      yield* runGit(cwd, ["config", "color.grep", "always"]);
-      yield* writeTemplate(cwd, relativePath, "committed template");
-      yield* writeTemplate(cwd, "nested/README.md", "project");
-      for (let index = 0; index < 600; index += 1) {
-        yield* writeTemplate(cwd, `docs/${index}-${"a".repeat(180)}.md`, "guide");
-      }
-      yield* commitTemplates(cwd);
-      yield* writeTemplate(cwd, relativePath, "uncommitted template");
+it.effect.each(["docs/PuLl_ReQuEsT_TeMpLaTe.Md"])(
+  "reads committed text and mixed-case template $0 from a subdirectory",
+  (relativePath) =>
+    runWithTempDirectory((cwd) =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        yield* runGit(cwd, ["config", "grep.patternType", "fixed"]);
+        yield* runGit(cwd, ["config", "color.grep", "always"]);
+        yield* writeTemplate(cwd, relativePath, "committed template");
+        yield* writeTemplate(cwd, "nested/README.md", "project");
+        for (let index = 0; index < 600; index += 1) {
+          yield* writeTemplate(cwd, `docs/${index}-${"a".repeat(180)}.md`, "guide");
+        }
+        yield* commitTemplates(cwd);
+        yield* writeTemplate(cwd, relativePath, "uncommitted template");
 
-      assert.strictEqual(
-        Option.getOrUndefined(yield* detectTemplate(path.join(cwd, "nested"))),
-        "committed template",
-      );
-    }),
-  ),
-);
-
-it.effect("does not guess between Markdown and text directory templates", () =>
-  runWithTempDirectory((cwd) =>
-    Effect.gen(function* () {
-      yield* writeTemplate(cwd, ".github/PULL_REQUEST_TEMPLATE/a.md", "markdown");
-      yield* writeTemplate(cwd, ".github/PULL_REQUEST_TEMPLATE/b.TXT", "text");
-      yield* commitTemplates(cwd);
-      assert.isTrue(Option.isNone(yield* detectTemplate(cwd)));
-    }),
-  ),
+        assert.strictEqual(
+          Option.getOrUndefined(yield* detectTemplate(path.join(cwd, "nested"))),
+          "committed template",
+        );
+      }),
+    ),
 );

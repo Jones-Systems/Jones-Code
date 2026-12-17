@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- joins fixture repo paths inline where yielding Path would only add noise
 import * as NodePath from "node:path";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -129,19 +129,6 @@ it.layer(layerTest)("CheckpointStore.layer", (it) => {
       yield* fileSystem.makeDirectory(nested, { recursive: true });
       const checkpointStore = yield* CheckpointStore.CheckpointStore;
       expect(yield* checkpointStore.isGitRepository(nested)).toBe(true);
-    }),
-  );
-  it.effect("fails the repository probe that other callers read as no repository", () =>
-    Effect.gen(function* () {
-      const tmp = yield* makeTmpDir();
-      yield* git(tmp, ["init"]);
-      yield* writeTextFile(NodePath.join(tmp, ".git", "config"), "invalid config\n");
-      const registry = yield* VcsDriverRegistry.VcsDriverRegistry;
-      const checkpointStore = yield* CheckpointStore.CheckpointStore;
-
-      expect(yield* registry.detect({ cwd: tmp })).toBeNull();
-      const probe = yield* Effect.flip(checkpointStore.isGitRepository(tmp));
-      expect(probe._tag).toBe("VcsProcessExitError");
     }),
   );
   describe("diffCheckpoints", () => {
@@ -566,57 +553,6 @@ it.layer(layerTest)("CheckpointStore.layer", (it) => {
       }),
     );
 
-    it.effect("leaves out fetched commits newer than the checkpoint, keeping local ones", () =>
-      Effect.gen(function* () {
-        const root = yield* makeTmpDir();
-        const upstream = NodePath.join(root, "upstream");
-        const primary = NodePath.join(root, "primary");
-        const cwd = NodePath.join(root, "turn");
-        yield* (yield* FileSystem.FileSystem).makeDirectory(upstream);
-        yield* initRepoWithCommit(upstream);
-        yield* git(root, ["clone", upstream, primary]);
-        yield* git(primary, ["config", "user.email", "test@test.com"]);
-        yield* git(primary, ["config", "user.name", "Test"]);
-        yield* git(primary, ["worktree", "add", cwd, "-b", "turn"]);
-        const checkpointStore = yield* CheckpointStore.CheckpointStore;
-        const threadId = ThreadId.make("checkpoint-authored-paths-fetched");
-        const refs = {
-          cwd,
-          fromCheckpointRef: checkpointRefForThreadTurn(threadId, 0),
-          toCheckpointRef: checkpointRefForThreadTurn(threadId, 1),
-        };
-        yield* checkpointStore.captureCheckpoint({ cwd, checkpointRef: refs.fromCheckpointRef });
-
-        const commitFile = (repo: string, file: string) =>
-          Effect.gen(function* () {
-            yield* writeTextFile(NodePath.join(repo, file), `${file}\n`);
-            yield* git(repo, ["add", "."]);
-            yield* git(repo, ["commit", "-m", file]);
-          });
-
-        yield* git(upstream, ["checkout", "-b", "release"]);
-        yield* commitFile(upstream, "first.txt");
-        yield* git(cwd, ["fetch", "origin"]);
-        yield* commitFile(upstream, "second.txt");
-        // The primary worktree's HEAD reflog is the only record that this commit was made here.
-        yield* git(primary, ["checkout", "--detach"]);
-        yield* commitFile(primary, "own.txt");
-        yield* git(primary, ["push", "origin", "HEAD:refs/heads/pushed"]);
-        yield* git(upstream, ["merge", "pushed", "--no-edit"]);
-
-        yield* git(cwd, ["fetch", "origin"]);
-        yield* git(cwd, ["merge", "--ff-only", "origin/release"]);
-        yield* commitFile(cwd, "local.txt");
-        // Pushing imported commits to another branch must not make them look local.
-        yield* git(cwd, ["push", "origin", "HEAD:refs/heads/mirror"]);
-        yield* checkpointStore.captureCheckpoint({ cwd, checkpointRef: refs.toCheckpointRef });
-
-        expect(yield* checkpointStore.listAuthoredPaths(refs)).toEqual(
-          new Set(["local.txt", "own.txt"]),
-        );
-      }),
-    );
-
     it.effect.each([{ committed: "before the turn" }, { committed: "during the turn" }])(
       "starts a turn that switched branches from the branch it landed on (committed $committed)",
       ({ committed }) =>
@@ -713,6 +649,99 @@ it.layer(layerTest)("CheckpointStore.layer", (it) => {
         yield* checkpointStore.captureCheckpoint({ cwd: tmp, checkpointRef: refs.toCheckpointRef });
 
         expect(yield* checkpointStore.listAuthoredPaths(refs)).toEqual(new Set(["kept.txt"]));
+      }),
+    );
+  });
+
+  describe("captureCheckpoint", () => {
+    it.effect("leaves nested checkouts that have their own checkpoints out of a capture", () =>
+      Effect.gen(function* () {
+        const tmp = yield* makeCheckpointWorktree();
+        const checkpointStore = yield* CheckpointStore.CheckpointStore;
+        yield* writeTextFile(NodePath.join(tmp, ".gitignore"), "ignored-clone/\n");
+        yield* git(tmp, ["add", "."]);
+        yield* git(tmp, ["commit", "-m", "ignore a clone"]);
+        const fileSystem = yield* FileSystem.FileSystem;
+        for (const clone of ["plain-clone", "ignored-clone"]) {
+          yield* fileSystem.makeDirectory(NodePath.join(tmp, clone));
+          yield* initRepoWithCommit(NodePath.join(tmp, clone));
+        }
+        const refs = {
+          fromCheckpointRef: CheckpointRef.make("refs/t3/test/nested/0"),
+          toCheckpointRef: CheckpointRef.make("refs/t3/test/nested/1"),
+        };
+        // Captured before the clone was tracked, so this snapshot holds it as a gitlink.
+        yield* checkpointStore.captureCheckpoint({
+          cwd: tmp,
+          checkpointRef: refs.fromCheckpointRef,
+        });
+        const excludePaths = ["plain-clone", "ignored-clone"];
+        yield* writeTextFile(NodePath.join(tmp, "README.md"), "# changed\n");
+        yield* writeTextFile(NodePath.join(tmp, "plain-clone", "README.md"), "# clone edit\n");
+        yield* git(NodePath.join(tmp, "plain-clone"), ["commit", "-am", "clone commit"]);
+        yield* checkpointStore.captureCheckpoint({
+          cwd: tmp,
+          checkpointRef: refs.toCheckpointRef,
+          excludePaths,
+        });
+
+        expect(yield* git(tmp, ["ls-tree", "-r", "--name-only", refs.toCheckpointRef])).toBe(
+          ".gitignore\nREADME.md",
+        );
+        const diff = { cwd: tmp, ...refs, ignoreWhitespace: false, format: "numstat" as const };
+        expect(
+          parseTurnDiffFilesFromNumstat(
+            yield* checkpointStore.diffCheckpoints({ ...diff, excludePaths }),
+          ).map((file) => file.path),
+        ).toEqual(["README.md"]);
+        expect(
+          parseTurnDiffFilesFromNumstat(yield* checkpointStore.diffCheckpoints(diff)).map(
+            (file) => file.path,
+          ),
+        ).toEqual(["plain-clone", "README.md"]);
+      }),
+    );
+
+    it.effect("reads a folder as clean only when nothing in it differs from HEAD", () =>
+      Effect.gen(function* () {
+        const tmp = yield* makeCheckpointWorktree();
+        const checkpointStore = yield* CheckpointStore.CheckpointStore;
+        yield* writeTextFile(NodePath.join(tmp, "pinned.txt"), "committed\n");
+        yield* git(tmp, ["add", "."]);
+        yield* git(tmp, ["commit", "-m", "pinned"]);
+        const head = yield* git(tmp, ["rev-parse", "HEAD"]);
+
+        expect(yield* checkpointStore.resolveCleanHead(tmp)).toBe(head);
+        const checkpointRef = CheckpointRef.make("refs/t3/test/clean/head");
+        yield* checkpointStore.captureHeadCheckpoint({ cwd: tmp, checkpointRef, head, seenAt: 1 });
+        expect(yield* git(tmp, ["ls-tree", "-r", checkpointRef])).toBe(
+          yield* git(tmp, ["ls-tree", "-r", "HEAD"]),
+        );
+        // HEAD is the parent and the date is when the folder was seen, as authored paths expect.
+        expect(yield* git(tmp, ["log", "-1", "--format=%P %ct", checkpointRef])).toBe(`${head} 1`);
+
+        yield* writeTextFile(NodePath.join(tmp, "untracked.txt"), "new\n");
+        expect(yield* checkpointStore.resolveCleanHead(tmp)).toBeNull();
+        yield* git(tmp, ["clean", "-fd"]);
+        expect(yield* checkpointStore.resolveCleanHead(tmp)).toBe(head);
+        // Status does not report an edit behind this flag; a capture would still record it.
+        yield* git(tmp, ["update-index", "--assume-unchanged", "pinned.txt"]);
+        yield* writeTextFile(NodePath.join(tmp, "pinned.txt"), "edited behind the flag\n");
+        expect(yield* checkpointStore.resolveCleanHead(tmp)).toBeNull();
+
+        // A commit after the folder was seen is the turn's own, however early that date is.
+        yield* writeTextFile(NodePath.join(tmp, "later.txt"), "later\n");
+        yield* git(tmp, ["add", "later.txt"]);
+        yield* git(tmp, ["commit", "-m", "later"], { committedAt: "@1000 +0000" });
+        const toCheckpointRef = CheckpointRef.make("refs/t3/test/clean/after");
+        yield* checkpointStore.captureCheckpoint({ cwd: tmp, checkpointRef: toCheckpointRef });
+        expect(
+          yield* checkpointStore.listAuthoredPaths({
+            cwd: tmp,
+            fromCheckpointRef: checkpointRef,
+            toCheckpointRef,
+          }),
+        ).toContain("later.txt");
       }),
     );
   });

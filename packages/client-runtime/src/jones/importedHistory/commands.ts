@@ -7,6 +7,7 @@ import {
   type CommandId,
 } from "@t3tools/contracts";
 import { importedHistoryCanonicalJson } from "@t3tools/shared/jones/importedHistoryCanonical";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Option from "effect/Option";
@@ -78,12 +79,15 @@ export const importedHistoryIdentity = Effect.fn("jonesImportedHistory.identity"
 ) {
   const encoded = yield* encodeImportedHistoryStart(command);
   const digest = (value: unknown) =>
-    Effect.tryPromise(async () => {
-      const bytes = new TextEncoder().encode(importedHistoryCanonicalJson(value));
-      const hash = await globalThis.crypto.subtle.digest("SHA-256", bytes);
-      return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join(
-        "",
-      );
+    Effect.tryPromise({
+      try: async () => {
+        const bytes = new TextEncoder().encode(importedHistoryCanonicalJson(value));
+        const hash = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+        return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join(
+          "",
+        );
+      },
+      catch: (cause) => new Cause.UnknownError(cause, "Imported history digest failed."),
     });
   return { commandDigest: yield* digest(encoded), deliveryDigest: yield* digest(encoded.delivery) };
 });

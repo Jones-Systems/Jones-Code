@@ -1,8 +1,8 @@
-// @effect-diagnostics globalDate:off - Pure model parses recorded timestamps; scheduling time is supplied by the caller.
 import type { EnvironmentId } from "@t3tools/contracts";
 import type {
   JonesInstallPlan,
   JonesInstallPlanDevice,
+  JonesInstallPlanCommandReceipt,
   JonesInstallPlanHostOperation,
   JonesInstallPlanOrigin,
   JonesInstallPlanSelection,
@@ -17,11 +17,13 @@ import type {
 } from "@t3tools/contracts/jones/jonesOperations";
 import type {
   FleetHostStatus,
+  FleetPlanDirectiveFenceEvidence,
   FleetPlanDirectiveInput,
 } from "@t3tools/contracts/jones/fleet-updates";
 import * as Schema from "effect/Schema";
-import type { JonesUpdateObservation } from "../updates/jonesUpdates.ts";
+import { jonesInstallBlock, type JonesUpdateObservation } from "../updates/installEligibility.ts";
 import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
+import type { FleetStatusReadState, InstallPlanDeviceObservation } from "./presentation.ts";
 
 const terminal = new Set<JonesOperationReceipt["phase"]>([
   "completed",
@@ -53,32 +55,91 @@ function equal(left: unknown, right: unknown): boolean {
 
 const isReceipt = Schema.is(ReceiptSchema);
 
+type ReceiptEvidenceOptions = { readonly ledgerRead?: boolean };
+
+export function isProvisionalUnsupportedReceipt(receipt: JonesOperationReceipt): boolean {
+  return (
+    receipt.phase === "refused" &&
+    receipt.code === "unsupported" &&
+    receipt.acceptedAt === undefined
+  );
+}
+
+export function isPreacceptanceOperationConflict(receipt: JonesOperationReceipt): boolean {
+  return (
+    receipt.phase === "refused" &&
+    receipt.code === "operation-conflict" &&
+    receipt.acceptedAt === undefined
+  );
+}
+
+function hasExecutionEvidence(receipt: JonesOperationReceipt): boolean {
+  return (
+    receipt.jobId !== undefined ||
+    receipt.staged !== undefined ||
+    receipt.stageRetiredAt !== undefined ||
+    receipt.updateId !== undefined ||
+    receipt.outcome !== undefined ||
+    receipt.recovery !== undefined
+  );
+}
+
+/** A host conflict describes another ledger binding. Older unsupported replies need exact readback. */
+export function validateOperationEvidence(
+  prev: JonesOperationStartInput | JonesOperationReceipt,
+  next: JonesOperationReceipt,
+  options: ReceiptEvidenceOptions = {},
+): boolean {
+  return (
+    !isPreacceptanceOperationConflict(next) &&
+    (options.ledgerRead === true || !isProvisionalUnsupportedReceipt(next)) &&
+    validateReceipt(prev, next, options)
+  );
+}
+
 /** Validate against the original request first, then against the last accepted receipt. */
 export function validateReceipt(
   prev: JonesOperationStartInput | JonesOperationReceipt,
   next: JonesOperationReceipt,
+  options: ReceiptEvidenceOptions = {},
 ): boolean {
   if (!isReceipt(next)) return false;
-  if (!Number.isFinite(Date.parse(next.updatedAt))) return false;
-  if (!["refused", "fenced"].includes(next.phase) && next.acceptedAt === undefined) return false;
+  const updatedAt = Date.parse(next.updatedAt);
+  if (!Number.isFinite(updatedAt)) return false;
+  if (next.acceptedAt === undefined) {
+    if (!["refused", "fenced"].includes(next.phase) || hasExecutionEvidence(next)) return false;
+  } else {
+    const acceptedAt = Date.parse(next.acceptedAt);
+    if (!Number.isFinite(acceptedAt) || acceptedAt > updatedAt || next.phase === "fenced")
+      return false;
+  }
   for (const key of [
     "operationId",
     "environmentId",
     "action",
     "expectedInstalledSource",
     "correlation",
+    "admission",
   ] as const) {
     if (!equal(prev[key], next[key])) return false;
   }
   const action = next.action;
+  const source = action.kind === "download" ? action.sourceSha : action.targetSource;
+  const admission = next.admission;
+  if (
+    admission !== undefined &&
+    (next.correlation === undefined ||
+      (admission.kind === "follower" &&
+        (admission.targetSource !== source ||
+          (next.staged !== undefined && next.staged.sourceTree !== admission.targetTree))))
+  )
+    return false;
   if (
     next.staged !== undefined &&
-    (next.staged.sourceSha !==
-      (action.kind === "download" ? action.sourceSha : action.targetSource) ||
+    (next.staged.sourceSha !== source ||
       (action.kind === "download" && next.staged.artifactId !== action.artifactId))
   )
     return false;
-  if (next.phase === "fenced" && next.acceptedAt !== undefined) return false;
   if (next.phase === "completed") {
     if (action.kind === "install") {
       if (next.updateId !== next.operationId || next.outcome?.status !== "committed") return false;
@@ -95,11 +156,18 @@ export function validateReceipt(
   )
     return false;
   if (!("phase" in prev)) return true;
+  const previousUpdate = Date.parse(prev.updatedAt);
+  if (prev.protocol !== next.protocol || !Number.isFinite(previousUpdate)) return false;
   if (
-    !Number.isFinite(Date.parse(next.updatedAt)) ||
-    Date.parse(next.updatedAt) < Date.parse(prev.updatedAt)
-  )
-    return false;
+    options.ledgerRead === true &&
+    isProvisionalUnsupportedReceipt(prev) &&
+    prev.stop === undefined &&
+    !hasExecutionEvidence(prev)
+  ) {
+    // The synthetic reply's clock does not order the durable ledger.
+    return true;
+  }
+  if (updatedAt < previousUpdate) return false;
   // A stable field may first appear as work advances, but cannot be removed or rebound.
   for (const key of ["acceptedAt", "jobId", "staged", "updateId", "outcome", "recovery"] as const) {
     if (prev[key] !== undefined && !equal(prev[key], next[key])) {
@@ -125,17 +193,27 @@ export function validateReceipt(
       return false;
   }
   if (terminal.has(prev.phase)) {
-    if (
+    const stopRequestedAt = Date.parse(next.stop?.requestedAt ?? "");
+    const expectedStopResult =
+      prev.phase === "completed" && prev.staged !== undefined ? "too-late" : "not-stoppable-phase";
+    const lateStop =
+      prev.stop === undefined &&
+      next.stop?.result === expectedStopResult &&
+      stopRequestedAt >= previousUpdate &&
+      stopRequestedAt <= updatedAt;
+    const retiredAt = Date.parse(next.stageRetiredAt ?? "");
+    const stageRetired =
       prev.phase === "completed" &&
       prev.staged?.createdByOperation === true &&
       prev.stageRetiredAt === undefined &&
-      next.stageRetiredAt !== undefined &&
-      Number.isFinite(Date.parse(next.stageRetiredAt))
-    ) {
-      const { stageRetiredAt: _retired, ...rest } = next;
-      return equal(prev, { ...rest, updatedAt: prev.updatedAt });
-    }
-    return equal(prev, next);
+      retiredAt >= previousUpdate &&
+      retiredAt <= updatedAt;
+    if (!lateStop && !stageRetired) return equal(prev, next);
+    // A read may observe both annotations at once. Ignore only the first valid addition of each.
+    const finalEvidence = { ...next, updatedAt: prev.updatedAt };
+    if (lateStop) delete finalEvidence.stop;
+    if (stageRetired) delete finalEvidence.stageRetiredAt;
+    return equal(prev, finalEvidence);
   }
   if (next.phase === "fenced") return false; // acceptance can never be erased by a fence
   if (terminal.has(next.phase)) return true;
@@ -159,12 +237,74 @@ export function validateDirectiveEvidence(
     status.environmentId === input.environmentId &&
     status.planDirectiveProtocol === 1 &&
     status.enrollment?.enabled === true &&
+    status.enrollment.environmentId === input.environmentId &&
     status.enrollment.enrollmentId === input.enrollmentId &&
     directive?.directiveId === input.directiveId &&
     directive.targetSource === input.targetSource &&
     directive.targetTree === input.targetTree &&
     directive.mode === "manual-review"
   );
+}
+
+export function validateDirectiveFenceEvidence(
+  input: FleetPlanDirectiveInput,
+  proof: FleetPlanDirectiveFenceEvidence,
+): boolean {
+  return (
+    proof.protocol === 1 &&
+    sameDirectiveBinding(input, proof.input) &&
+    (proof.outcome !== "applied" ||
+      (proof.directive.directiveId === input.directiveId &&
+        proof.directive.targetSource === input.targetSource &&
+        proof.directive.targetTree === input.targetTree &&
+        proof.directive.mode === "manual-review" &&
+        Number.isFinite(Date.parse(proof.directive.issuedAt))))
+  );
+}
+
+export function sameDirectiveBinding(
+  left: FleetPlanDirectiveInput,
+  right: FleetPlanDirectiveInput,
+) {
+  return equal(left, right);
+}
+
+export function exactOperationRequest(
+  planId: string,
+  environmentId: EnvironmentId,
+  operation: Pick<JonesInstallPlanHostOperation, "operationId" | "request">,
+) {
+  const input = operation.request.kind === "operation-start" ? operation.request.input : undefined;
+  return input?.environmentId === environmentId &&
+    input.operationId === operation.operationId &&
+    input.correlation?.planId === planId &&
+    input.correlation.deviceKey === environmentId
+    ? input
+    : undefined;
+}
+
+export function sameOperationBinding(
+  left: JonesOperationStartInput,
+  right: JonesOperationStartInput,
+) {
+  return equal(left, right);
+}
+
+/** The V1 replay record can identify a remote receipt, but cannot recreate a dispatch body. */
+export function orphanReceiptCheck(receipt: JonesInstallPlanCommandReceipt) {
+  const { command, planId, operationId, bodyHash } = receipt;
+  if (
+    receipt.outcome !== "reserved" ||
+    receipt.requestType !== "claim" ||
+    planId === undefined ||
+    command.planId !== planId ||
+    !Number.isSafeInteger(command.expectedRevision) ||
+    operationId === undefined ||
+    bodyHash === undefined ||
+    (command.action === "install") !== (command.stagedHandle !== undefined)
+  )
+    return undefined;
+  return { command, planId, operationId, bodyHash };
 }
 
 /** A fresh host status still shows the predecessor required by this exact request. */
@@ -183,45 +323,201 @@ export function canReplayDirective(
   );
 }
 
+export type JoinBlockerCategory = "info" | "permission" | "capability" | "unresolved_work";
+
+export type JoinBlockerCode =
+  | "no_device_status"
+  | "status_loading"
+  | "status_stale"
+  | "updates_unsupported"
+  | "session_checking"
+  | "session_check_failed"
+  | "session_signed_out"
+  | "permission_denied"
+  | "missing_operations_capability"
+  | "missing_installed_source"
+  | "missing_environment_id"
+  | "enrollment_pending"
+  | "enrollment_read_failed"
+  | "identity_changed"
+  | "missing_directive_support"
+  | "following_enrollment_pending"
+  | "locked_active_work"
+  | "recovery_history_required";
+
+export interface JoinBlockedHistory {
+  readonly code: JoinBlockerCode;
+  readonly category: JoinBlockerCategory;
+  readonly reason: string;
+  readonly firstSeenAt: string;
+  readonly lastSeenAt: string;
+  readonly clearedAt?: string;
+}
+
 export type InstallPlanSelectability =
   | {
       readonly selectable: true;
       readonly route: JonesInstallPlanSelection["route"];
       readonly enrollmentId?: string;
     }
-  | { readonly selectable: false; readonly reason: string };
+  | {
+      readonly selectable: false;
+      readonly code: JoinBlockerCode;
+      readonly category: JoinBlockerCategory;
+      readonly reason: string;
+    };
+
+function joinBlocked(code: JoinBlockerCode, category: JoinBlockerCategory, reason: string) {
+  return { selectable: false as const, code, category, reason };
+}
+
+function joinIdentityChanged() {
+  return joinBlocked(
+    "identity_changed",
+    "capability",
+    "The host identity changed. Refresh now or reconnect this device.",
+  );
+}
+
+export function supportsInstallPlanMutations(capability: JonesUpdateState["capability"]): boolean {
+  return capability.operations === 1 && capability.download && capability.install;
+}
+
+export type PlanEnrollmentMatch = "match" | "unknown" | "identity-changed" | "route-changed";
+
+type PlanEnrollment = Pick<JonesInstallPlanDevice, "environmentId" | "route" | "enrollmentId">;
+
+function hostIdentityChanged(
+  environmentId: EnvironmentId,
+  state: JonesUpdateState | null,
+  fleetStatus: FleetHostStatus | null | undefined,
+): boolean {
+  const statusId = state?.environmentId;
+  const fleetUpdateId = fleetStatus?.update?.environmentId;
+  const enrollment = fleetStatus?.enrollment;
+  return (
+    (statusId !== undefined && statusId !== environmentId) ||
+    (fleetStatus != null && fleetStatus.environmentId !== environmentId) ||
+    (fleetUpdateId !== undefined && fleetUpdateId !== environmentId) ||
+    (enrollment != null && enrollment.environmentId !== environmentId)
+  );
+}
+
+/** Route evidence pairs a fresh ordinary status with a fresh fleet status from the same host. */
+export function matchPlanEnrollment(
+  device: PlanEnrollment,
+  state: JonesUpdateState | null,
+  fleetStatus: FleetHostStatus | null | undefined,
+): PlanEnrollmentMatch {
+  const { environmentId, route, enrollmentId } = device;
+  if (hostIdentityChanged(environmentId, state, fleetStatus)) return "identity-changed";
+  if (state?.environmentId !== environmentId || fleetStatus === undefined) return "unknown";
+  if (route === "operations" && enrollmentId !== undefined) return "unknown";
+  if (route === "follower-operations" && enrollmentId === undefined) return "unknown";
+  if (fleetStatus === null)
+    return route === "operations" && state.policy === undefined ? "match" : "unknown";
+  const { enrollment } = fleetStatus;
+  const sameRoute =
+    route === "operations"
+      ? enrollment?.enabled !== true &&
+        state.policy === undefined &&
+        fleetStatus.update?.policy === undefined
+      : enrollment?.enabled === true && enrollment.enrollmentId === enrollmentId;
+  return sameRoute ? "match" : "route-changed";
+}
+
+/** Compatibility for automatic fences when only the fleet status read is unavailable. */
+export function canFenceWithUnavailableFleet(
+  device: PlanEnrollment,
+  state: JonesUpdateState | null,
+  fleetStatus: FleetHostStatus | null | undefined,
+): boolean {
+  return (
+    state?.environmentId === device.environmentId &&
+    fleetStatus === undefined &&
+    (device.route === "operations"
+      ? device.enrollmentId === undefined && state.policy === undefined
+      : device.enrollmentId !== undefined)
+  );
+}
+
+/** Callers separately qualify the exact operation, current host scope, and applicable lease. */
+export function allowsOperationRecovery(
+  enrollment: PlanEnrollmentMatch,
+  action: "read" | "start" | "fence" | "stop" | "cleanup",
+  allowUnavailableFence = false,
+): boolean {
+  if (enrollment === "identity-changed") return false;
+  if (enrollment === "match" || action === "read") return true;
+  if (action === "start") return false;
+  return enrollment === "route-changed" || (action === "fence" && allowUnavailableFence);
+}
 
 export function selectability(
   observation: JonesUpdateObservation,
   fleetStatus?: FleetHostStatus | null,
+  options?: { readonly fleetStatusState?: FleetStatusReadState | undefined },
 ): InstallPlanSelectability {
   const state = observation.state;
+  if (observation.freshness === "unsupported")
+    return joinBlocked(
+      "updates_unsupported",
+      "capability",
+      observation.message ?? "This device doesn't support remote Jones Code updates from here.",
+    );
+  if (observation.freshness === "loading")
+    return joinBlocked(
+      "status_loading",
+      "info",
+      observation.message ??
+        "Waiting for current update status. This refreshes automatically, or choose Refresh now.",
+    );
   if (observation.freshness !== "fresh" || state === null)
-    return { selectable: false, reason: "Waiting for fresh update status." };
-  if (
-    state.capability.operations !== 1 ||
-    !state.capability.download ||
-    !state.capability.install ||
-    state.installedSource === undefined
-  )
-    return {
-      selectable: false,
-      reason: "This host needs durable update operations and a verified installed source.",
-    };
+    return joinBlocked(
+      "status_stale",
+      "info",
+      observation.message ??
+        "Update status is stale. Check the connection, then choose Refresh now.",
+    );
+  if (!supportsInstallPlanMutations(state.capability))
+    return joinBlocked(
+      "missing_operations_capability",
+      "capability",
+      "This build doesn't support coordinated plan updates yet. Update it directly first.",
+    );
+  if (state.installedSource === undefined)
+    return joinBlocked(
+      "missing_installed_source",
+      "capability",
+      "This build has no verified installed source commit, so it can't join a source-matched plan.",
+    );
   if (state.environmentId === undefined)
-    return { selectable: false, reason: "This host has no verified environment identity." };
+    return joinBlocked(
+      "missing_environment_id",
+      "capability",
+      "This host has no verified environment identity.",
+    );
   if (fleetStatus === undefined)
-    return { selectable: false, reason: "Waiting for fleet enrollment status." };
-  if (
-    fleetStatus !== undefined &&
-    fleetStatus !== null &&
-    fleetStatus.environmentId !== state.environmentId
-  )
-    return { selectable: false, reason: "The host identity changed." };
+    return options?.fleetStatusState === "failed"
+      ? joinBlocked(
+          "enrollment_read_failed",
+          "info",
+          "Device is online, but couldn't read its update enrollment status. Choose Refresh now.",
+        )
+      : joinBlocked(
+          "enrollment_pending",
+          "info",
+          "Device is online; still checking how it receives updates. Choose Refresh now if this doesn't clear.",
+        );
+  if (hostIdentityChanged(state.environmentId, state, fleetStatus)) return joinIdentityChanged();
   const enrollment = fleetStatus?.enrollment;
   if (enrollment?.enabled) {
     if (fleetStatus?.planDirectiveProtocol !== 1)
-      return { selectable: false, reason: "This enrolled host needs plan directive support." };
+      return joinBlocked(
+        "missing_directive_support",
+        "capability",
+        "This enrolled host needs plan directive support from a newer build.",
+      );
     return {
       selectable: true,
       route: "follower-operations",
@@ -230,8 +526,72 @@ export function selectability(
   }
   // A follower policy without fresh enrollment evidence cannot be treated as a manual host.
   if (state.policy !== undefined)
-    return { selectable: false, reason: "Waiting for this following host's enrollment status." };
+    return joinBlocked(
+      "following_enrollment_pending",
+      "info",
+      "Waiting for this following host's enrollment status. Choose Refresh now.",
+    );
   return { selectable: true, route: "operations" };
+}
+
+export function evaluateDeviceJoinability(
+  device: (InstallPlanDeviceObservation & { readonly environmentId: EnvironmentId }) | undefined,
+  options?: {
+    readonly locked?: boolean;
+    readonly recoveryHeld?: boolean;
+    readonly recoveryMessage?: string | undefined;
+  },
+): InstallPlanSelectability {
+  if (options?.locked)
+    return joinBlocked(
+      "locked_active_work",
+      "unresolved_work",
+      "Unresolved update work is still active. Open device details for recovery options.",
+    );
+  if (options?.recoveryHeld)
+    return joinBlocked(
+      "recovery_history_required",
+      "unresolved_work",
+      options.recoveryMessage ?? "Review this device in Recovery history first.",
+    );
+  if (device === undefined)
+    return joinBlocked(
+      "no_device_status",
+      "info",
+      "Waiting for update status from this device. Choose Refresh now to check.",
+    );
+  const { observation, fleetStatus, fleetStatusState } = device;
+  if (observation.freshness !== "fresh" || observation.state === null)
+    return selectability(observation, fleetStatus, { fleetStatusState });
+
+  const access = device.sessionAccess ?? (device.canOperate ? "granted" : "scope_missing");
+  switch (access) {
+    case "checking":
+      return joinBlocked(
+        "session_checking",
+        "info",
+        "Checking your permission to update this device. This refreshes automatically.",
+      );
+    case "check_failed":
+      return joinBlocked(
+        "session_check_failed",
+        "info",
+        "Couldn't verify your permission to update this device. Choose Refresh now.",
+      );
+    case "signed_out":
+      return joinBlocked(
+        "session_signed_out",
+        "permission",
+        "Sign in to this device's session before installing updates.",
+      );
+  }
+  if (access === "scope_missing" || !device.canOperate)
+    return joinBlocked("permission_denied", "permission", "This session cannot change updates.");
+
+  const evaluation = selectability(observation, fleetStatus, { fleetStatusState });
+  return evaluation.selectable && observation.state.environmentId !== device.environmentId
+    ? joinIdentityChanged()
+    : evaluation;
 }
 
 export function startPlan(input: {
@@ -258,9 +618,10 @@ export function startPlan(input: {
     target: input.target,
     from: input.from,
     laptop: { environmentId: input.laptopEnvironmentId, operations: [] },
-    devices: input.select.map((selection) => ({
+    devices: input.select.map(({ autoInstall, ...selection }) => ({
       ...selection,
       membership: "selected",
+      ...(autoInstall === true ? { autoInstall: true } : {}),
       addedAt: input.now,
       operations: [],
     })),
@@ -269,6 +630,26 @@ export function startPlan(input: {
 
 export function deviceActiveOperations(device: JonesInstallPlanDevice) {
   return device.operations.slice(device.archivedOperationCount ?? 0);
+}
+
+/** True when a non-fenced install was already attempted after the latest download. */
+export function deviceHasPriorInstallForLatestDownload(device: JonesInstallPlanDevice): boolean {
+  const operations = deviceActiveOperations(device);
+  const lastDownloadIndex = operations.findLastIndex((op) => op.step === "download");
+  if (lastDownloadIndex < 0) return false;
+  return operations
+    .slice(lastDownloadIndex + 1)
+    .some((op) => op.step === "install" && op.receipt?.phase !== "fenced");
+}
+
+function withDeviceAutoInstall(
+  device: JonesInstallPlanDevice,
+  autoInstall: boolean,
+): JonesInstallPlanDevice {
+  if (autoInstall) return device.autoInstall === true ? device : { ...device, autoInstall: true };
+  if (device.autoInstall === undefined) return device;
+  const { autoInstall: _removed, ...rest } = device;
+  return rest;
 }
 
 export function deviceStagedReceipt(operations: readonly JonesInstallPlanHostOperation[]) {
@@ -312,6 +693,10 @@ export function applyEdit(
     readonly expectedRevision: number;
     readonly select: readonly JonesInstallPlanSelection[];
     readonly deselect: readonly EnvironmentId[];
+    readonly autoInstall?: readonly {
+      readonly environmentId: EnvironmentId;
+      readonly autoInstall: boolean;
+    }[];
   },
   now: string,
 ): {
@@ -325,6 +710,13 @@ export function applyEdit(
     plan.supersededAt !== undefined
   )
     return { plan, applied: [], refused: "stale-revision" };
+  const autoInstallEntries = edit.autoInstall ?? [];
+  if (
+    autoInstallEntries.length > 16 ||
+    new Set(autoInstallEntries.map((entry) => entry.environmentId)).size !==
+      autoInstallEntries.length
+  )
+    return { plan, applied: [], refused: "bounds" };
   const ids = new Set([...edit.select.map((s) => s.environmentId), ...edit.deselect]);
   if (
     ids.size > 16 ||
@@ -336,6 +728,7 @@ export function applyEdit(
     return { plan, applied: [], refused: "bounds" };
   const devices = [...plan.devices];
   const applied: NonNullable<JonesInstallPlanResult["applied"]>[number][] = [];
+  let autoInstallChanged = false;
   for (const id of ids) {
     const index = devices.findIndex((d) => d.environmentId === id);
     const old = devices[index];
@@ -351,14 +744,30 @@ export function applyEdit(
         result: selection === undefined ? "locked-started" : "unchanged",
       });
     } else if (selection !== undefined) {
-      if (old?.membership === "selected") applied.push({ environmentId: id, result: "unchanged" });
-      else {
+      if (old?.membership === "selected") {
+        if (selection.autoInstall !== undefined) {
+          const updated = withDeviceAutoInstall(old, selection.autoInstall);
+          if (updated !== old) {
+            devices[index] = updated;
+            autoInstallChanged = true;
+          }
+        }
+        applied.push({ environmentId: id, result: "unchanged" });
+      } else {
+        const { autoInstall, ...selectionFields } = selection;
         const next: JonesInstallPlanDevice =
           old === undefined
-            ? { ...selection, membership: "selected", addedAt: now, operations: [] }
-            : {
-                ...selection,
+            ? {
+                ...selectionFields,
                 membership: "selected",
+                ...(autoInstall === true ? { autoInstall: true } : {}),
+                addedAt: now,
+                operations: [],
+              }
+            : {
+                ...selectionFields,
+                membership: "selected",
+                ...(autoInstall === true ? { autoInstall: true } : {}),
                 addedAt: now,
                 operations: old.operations,
                 ...(old.archivedOperationCount === undefined
@@ -370,11 +779,30 @@ export function applyEdit(
         applied.push({ environmentId: id, result: "added" });
       }
     } else if (old?.membership === "selected") {
-      devices[index] = { ...old, membership: "removed", removedAt: now };
+      const { autoInstall: _cleared, ...removedBase } = old;
+      devices[index] = { ...removedBase, membership: "removed", removedAt: now };
       applied.push({ environmentId: id, result: "removed" });
     } else applied.push({ environmentId: id, result: "unchanged" });
   }
-  const changed = applied.some((a) => a.result === "added" || a.result === "removed");
+  for (const entry of autoInstallEntries) {
+    const index = devices.findIndex((d) => d.environmentId === entry.environmentId);
+    const current = devices[index];
+    if (
+      current === undefined ||
+      current.membership !== "selected" ||
+      current.abandoning === true ||
+      current.ended !== undefined ||
+      current.verifiedElsewhere !== undefined
+    )
+      continue;
+    const updated = withDeviceAutoInstall(current, entry.autoInstall);
+    if (updated !== current) {
+      devices[index] = updated;
+      autoInstallChanged = true;
+    }
+  }
+  const changed =
+    autoInstallChanged || applied.some((a) => a.result === "added" || a.result === "removed");
   return { plan: changed ? { ...plan, devices, revision: plan.revision + 1 } : plan, applied };
 }
 
@@ -383,27 +811,66 @@ export function operationOutstanding(operation: JonesInstallPlanHostOperation): 
   return outstanding(operation);
 }
 
-function outstanding(operation: JonesInstallPlanHostOperation): boolean {
-  if (
-    operation.receipt?.code === "launcher-unconfirmed" ||
-    operation.receipt?.code === "launcher-unreadable"
-  )
-    return true;
-  return operation.step === "directive"
-    ? operation.directive === undefined
-    : operation.receipt === undefined || !terminal.has(operation.receipt.phase);
+export function operationHasUnverifiedUnsupported(
+  operation: JonesInstallPlanHostOperation,
+): boolean {
+  return (
+    operation.receipt !== undefined &&
+    isProvisionalUnsupportedReceipt(operation.receipt) &&
+    operation.unsupportedReceiptVerified !== true
+  );
 }
 
-export function laptopSettled(plan: JonesInstallPlan): boolean {
-  if (
+export function canFenceExpiredOperation(
+  operation: JonesInstallPlanHostOperation,
+  now: number,
+): boolean {
+  return (
+    operation.request.kind === "operation-start" &&
+    (operation.receipt === undefined || operationHasUnverifiedUnsupported(operation)) &&
+    Date.parse(operation.lease.leaseUntil) <= now
+  );
+}
+
+export function hasUnconfirmedLauncherOutcome(receipt: JonesOperationReceipt | undefined): boolean {
+  return receipt?.code === "launcher-unconfirmed" || receipt?.code === "launcher-unreadable";
+}
+
+export function isSettledOperationReceipt(receipt: JonesOperationReceipt): boolean {
+  return terminal.has(receipt.phase) && !hasUnconfirmedLauncherOutcome(receipt);
+}
+
+function outstanding(operation: JonesInstallPlanHostOperation): boolean {
+  return operation.step === "directive"
+    ? operation.directive === undefined && operation.directiveFence === undefined
+    : operation.receipt === undefined ||
+        !isSettledOperationReceipt(operation.receipt) ||
+        operationHasUnverifiedUnsupported(operation);
+}
+
+/** Recovery follows all retained work, even after visual completion or a membership change. */
+export function deviceHasRecoveryDuty(device: JonesInstallPlanDevice): boolean {
+  // Stop and fence can affect only their original operation. Its exact terminal receipt
+  // releases that hold once there is no unconfirmed launcher outcome.
+  return device.abandoning === true || device.operations.some(outstanding);
+}
+
+/** A paused rollout gate alone does not indicate outstanding native work. */
+export function planHasLaptopRecoveryDuty(plan: JonesInstallPlan): boolean {
+  return (
     (plan.laptop.stageAbandonment !== undefined &&
       plan.laptop.stageAbandonment.status !== "retired") ||
     plan.laptop.operations.some(
       (o) =>
-        o.result === undefined || ["running", "stop-requested", "held"].includes(o.result.status),
+        o.result === undefined ||
+        o.result.code === "native-unconfirmed" ||
+        ["running", "stop-requested", "held"].includes(o.result.status),
     )
-  )
-    return false;
+  );
+}
+
+export function laptopSettled(plan: JonesInstallPlan): boolean {
+  if (plan.laptop.gatePause === true || planHasLaptopRecoveryDuty(plan)) return false;
   if (plan.laptop.gate !== undefined && plan.laptop.gateClosed === undefined) return true;
   const latest = plan.laptop.operations.at(-1);
   return (
@@ -436,7 +903,8 @@ export type InstallPlanDeviceState =
   | "unknown"
   | "fenced";
 
-export function deviceState(
+/** The attempt's ledger state, independently of recorded proof of a running build. */
+export function deviceLedgerState(
   plan: JonesInstallPlan,
   device: JonesInstallPlanDevice,
   now: number = Number.POSITIVE_INFINITY,
@@ -444,19 +912,19 @@ export function deviceState(
   if (device.membership === "removed") return "removed";
   const operations = deviceActiveOperations(device);
   const pending = operations.find(outstanding);
-  if (device.verifiedElsewhere !== undefined && canRecordRunningTarget(device))
-    return "updated-elsewhere";
   const latest = pending ?? operations.at(-1);
   if (latest !== undefined) {
     if (latest.step === "directive") {
-      if (latest.directive?.kind === "refused") return "not-updated";
+      if (latest.directive?.kind === "refused" || latest.directiveFence !== undefined)
+        return "not-updated";
       if (latest.directive === undefined)
         return Date.parse(latest.lease.leaseUntil) > now ? "directive" : "unknown";
     } else {
       const receipt = latest.receipt;
       if (receipt === undefined)
         return Date.parse(latest.lease.leaseUntil) > now ? "reserved" : "unknown";
-      if (receipt.code === "launcher-unconfirmed") return "unknown";
+      if (hasUnconfirmedLauncherOutcome(receipt) || operationHasUnverifiedUnsupported(latest))
+        return "unknown";
       if (receipt.phase === "held") return "held";
       if (receipt.phase === "fenced") return "fenced";
       if (receipt.phase === "stop-requested") return "stop-requested";
@@ -482,6 +950,20 @@ export function deviceState(
     (plan.laptop.gate === undefined || plan.laptop.gateClosed !== undefined)
     ? "not-started"
     : "queued";
+}
+
+export function deviceState(
+  plan: JonesInstallPlan,
+  device: JonesInstallPlanDevice,
+  now: number = Number.POSITIVE_INFINITY,
+): InstallPlanDeviceState {
+  const ledger = deviceLedgerState(plan, device, now);
+  return ledger !== "rolled-back" &&
+    device.membership === "selected" &&
+    device.verifiedElsewhere !== undefined &&
+    canRecordRunningTarget(device)
+    ? "updated-elsewhere"
+    : ledger;
 }
 
 /**
@@ -605,6 +1087,11 @@ export type InstallPlanRunnerStep =
   | { readonly kind: "wait"; readonly reason: string }
   | { readonly kind: "reservation"; readonly operation: JonesInstallPlanHostOperation }
   | { readonly kind: "read"; readonly operation: JonesInstallPlanHostOperation }
+  | {
+      readonly kind: "report-directive";
+      readonly operationId: string;
+      readonly status: FleetHostStatus;
+    }
   | { readonly kind: "claim-fence"; readonly operationId: string }
   | {
       readonly kind: "claim-directive";
@@ -615,7 +1102,17 @@ export type InstallPlanRunnerStep =
       readonly kind: "claim-download";
       readonly action: JonesOperationAction;
       readonly expectedInstalledSource: string;
+    }
+  | {
+      readonly kind: "claim-install";
+      readonly stagedHandle: string;
+      readonly currentVersion: string;
+      readonly expectedInstalledSource: string;
     };
+
+export function supportsOperationReceiptReads(capability: JonesUpdateState["capability"]): boolean {
+  return capability.operations === 1 || capability.operationReceipts === 1;
+}
 
 /** Pure scheduling advice. Only the native coordinator can grant dispatch authority. */
 export function nextRunnerStep(
@@ -633,41 +1130,112 @@ export function nextRunnerStep(
     device.abandoning === true
   )
     return wait("Plan is inactive for this device.");
-  if (
-    observation.freshness !== "fresh" ||
-    observation.state?.environmentId !== device.environmentId ||
-    observation.state.capability.operations !== 1
-  )
-    return wait("Fresh operation support is required.");
+  const { state } = observation;
+  if (observation.freshness !== "fresh" || state?.environmentId !== device.environmentId)
+    return wait("Fresh matching update status is required.");
+  const capability = state.capability;
+  const mutationsSupported = supportsInstallPlanMutations(capability);
+  const enrollment = matchPlanEnrollment(device, state, fleetStatus);
+  if (!allowsOperationRecovery(enrollment, "read"))
+    return wait("The selected host identity changed.");
   const operations = deviceActiveOperations(device);
   const pending = operations.find(outstanding);
-  if (pending !== undefined) {
-    if (pending.receipt !== undefined) return { kind: "read", operation: pending };
-    if (pending.step === "directive") {
-      // A directive has no operation ledger fence. Its reservation can only be replayed by ID.
-      return { kind: "reservation", operation: pending };
-    }
-    return Date.parse(pending.lease.leaseUntil) > now
+  if (pending?.request.kind === "operation-start") {
+    const leaseUntil = Date.parse(pending.lease.leaseUntil);
+    const leaseLive = leaseUntil > now;
+    const allowFence = canFenceWithUnavailableFleet(device, state, fleetStatus);
+    if (
+      pending.receipt !== undefined ||
+      !mutationsSupported ||
+      (pending.request.input.admission !== undefined && capability.boundAdmission !== 1) ||
+      !Number.isFinite(leaseUntil) ||
+      !allowsOperationRecovery(enrollment, leaseLive ? "start" : "fence", allowFence)
+    )
+      return supportsOperationReceiptReads(capability)
+        ? { kind: "read", operation: pending }
+        : wait("Fresh receipt capability is required.");
+    return leaseLive
       ? { kind: "reservation", operation: pending }
       : { kind: "claim-fence", operationId: pending.operationId };
+  }
+  if (
+    pending?.step === "directive" &&
+    pending.request.kind === "plan-directive" &&
+    pending.request.input.environmentId === device.environmentId &&
+    pending.request.input.directiveId === pending.operationId &&
+    capability.operations === 1 &&
+    enrollment === "match" &&
+    fleetStatus != null &&
+    validateDirectiveEvidence(pending.request.input, fleetStatus)
+  )
+    return { kind: "report-directive", operationId: pending.operationId, status: fleetStatus };
+  if (!mutationsSupported) return wait("Fresh download and install capability is required.");
+  if (pending !== undefined) {
+    if (pending.step === "directive") {
+      // Only an explicit recovery action on a closed plan can fence follower setup.
+      return enrollment === "match"
+        ? { kind: "reservation", operation: pending }
+        : wait("The selected host route could not be confirmed.");
+    }
+    return wait("The exact pending request could not be identified.");
   }
   if (plan.laptop.gate === undefined || plan.laptop.gateClosed !== undefined)
     return wait("Waits for Laptop.");
   if (device.ended !== undefined || device.verifiedElsewhere !== undefined)
     return wait("This device's update was ended.");
-  if (matchesPlanTarget(plan, device, observation.state))
+  if (matchesPlanTarget(plan, device, state))
     return wait("The selected source is already running.");
   const selectable = selectability(observation, fleetStatus);
-  if (
-    !selectable.selectable ||
-    selectable.route !== device.route ||
-    selectable.enrollmentId !== device.enrollmentId
-  )
+  if (!selectable.selectable || enrollment !== "match" || selectable.route !== device.route)
     return wait(selectable.selectable ? "The selected host route changed." : selectable.reason);
   const lastDownload = operations.findLast((o) => o.step === "download");
-  if (lastDownload !== undefined && lastDownload.receipt?.phase !== "fenced")
+  if (
+    lastDownload === undefined &&
+    operations.some((o) => o.step === "install" && o.receipt?.phase !== "fenced")
+  )
+    return wait("Install already attempted; another attempt needs an explicit action.");
+  if (lastDownload !== undefined && lastDownload.receipt?.phase !== "fenced") {
+    const staged =
+      lastDownload.receipt?.phase === "completed" &&
+      lastDownload.receipt.stageRetiredAt === undefined
+        ? lastDownload.receipt.staged
+        : undefined;
+    if (
+      device.autoInstall === true &&
+      staged !== undefined &&
+      !deviceHasPriorInstallForLatestDownload(device) &&
+      staged.sourceSha === plan.target.sourceSha &&
+      staged.sourceTree === plan.target.sourceTree &&
+      state.stagedHandle === staged.stagedHandle &&
+      state.stagedAlreadyRunning !== true &&
+      state.currentVersion !== undefined &&
+      state.installedSource !== undefined &&
+      state.provenance?.sourceSha === plan.target.sourceSha &&
+      state.provenance.sourceTree === plan.target.sourceTree &&
+      state.capability.install &&
+      jonesInstallBlock(
+        {
+          environmentId: device.environmentId,
+          stagedHandle: state.stagedHandle,
+          currentVersion: state.currentVersion,
+        },
+        observation,
+      ) === undefined
+    ) {
+      if (
+        device.route === "follower-operations" &&
+        !operations.some((o) => o.step === "directive" && o.directive?.kind === "applied")
+      )
+        return wait("Apply the manual-review directive first.");
+      return {
+        kind: "claim-install",
+        stagedHandle: state.stagedHandle,
+        currentVersion: state.currentVersion,
+        expectedInstalledSource: state.installedSource.sha,
+      };
+    }
     return wait("Download already attempted; another attempt needs an explicit action.");
-  const state = observation.state;
+  }
   if (
     device.route === "follower-operations" &&
     state.installedSource?.sha !== plan.target.sourceSha &&
@@ -687,12 +1255,7 @@ export function nextRunnerStep(
       expectedDirectiveId: fleetStatus.follower?.planDirective?.directiveId ?? null,
     };
   }
-  if (
-    state.installedSource === undefined ||
-    !state.capability.download ||
-    !state.capability.install
-  )
-    return wait("The host cannot download now.");
+  if (state.installedSource === undefined) return wait("The host cannot download now.");
   if (
     state.stagedHandle !== undefined ||
     ["downloading", "verifying", "preparing", "installing"].includes(state.phase)

@@ -1,6 +1,10 @@
 import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
+  sortActiveThreadsByOrderKey,
+  sortPinnedThreadsByOrderKey,
+} from "@t3tools/client-runtime/state/thread-sort";
+import {
   groupPersonalThreads,
   type PersonalWorkstreamsState,
   personalThreadKey,
@@ -35,15 +39,16 @@ export function summarizePersonalThreads(
 
 export type PersonalThreadSummary = ReturnType<typeof summarizePersonalThreads>;
 
+export function personalSidebarUnsettledThreads(threads: readonly EnvironmentThreadShell[]) {
+  return threads.filter((thread) => thread.settledOverride !== "settled");
+}
+
 /** Roster totals include snoozed members and are independent of attention filters and row windows. */
 export function personalSidebarRosterTotals(
   state: PersonalWorkstreamsState,
   threads: readonly EnvironmentThreadShell[],
 ): ReadonlyMap<string, number> {
-  const roster = groupPersonalThreads(
-    state,
-    threads.filter((thread) => thread.settledOverride !== "settled"),
-  );
+  const roster = groupPersonalThreads(state, personalSidebarUnsettledThreads(threads));
   return new Map(
     roster.groups.map((group) => [
       group.workstream.id,
@@ -56,7 +61,7 @@ export function formatPersonalThreadCount(total: number) {
   return `${total} ${total === 1 ? "thread" : "threads"}`;
 }
 
-/** Named Workstreams own their pinned and working members; the other shelves keep unassigned rows. */
+/** Workstreams and Unassigned own all pins; the Working shelf keeps its unassigned rows. */
 export function personalSidebarRoster(
   state: PersonalWorkstreamsState,
   partition: {
@@ -66,22 +71,53 @@ export function personalSidebarRoster(
   },
   keepsAwakeMemberUnassigned: (thread: EnvironmentThreadShell) => boolean = () => false,
 ) {
-  const candidates = [
-    ...partition.activeThreads,
-    ...partition.pinnedThreads,
-    ...partition.workingThreads,
-  ];
-  const { workstreamIdByThreadKey } = groupPersonalThreads(state, candidates);
+  const { workstreamIdByThreadKey } = groupPersonalThreads(state, partition.workingThreads);
   const assigned = (thread: EnvironmentThreadShell) =>
     workstreamIdByThreadKey.has(personalThreadKey(thread)) || keepsAwakeMemberUnassigned(thread);
-  const activeKeys = new Set(partition.activeThreads.map(personalThreadKey));
   return {
-    pinnedThreads: partition.pinnedThreads.filter((thread) => !assigned(thread)),
-    activeThreads: candidates.filter(
-      (thread) => assigned(thread) || activeKeys.has(personalThreadKey(thread)),
-    ),
+    pinnedThreads: [],
+    activeThreads: [
+      ...partition.pinnedThreads,
+      ...partition.activeThreads,
+      ...partition.workingThreads.filter(assigned),
+    ],
     workingThreads: partition.workingThreads.filter((thread) => !assigned(thread)),
   };
+}
+
+type ActiveOrderFields = Pick<
+  EnvironmentThreadShell,
+  "id" | "environmentId" | "createdAt" | "unsettledAt" | "activeOrderKey"
+>;
+type WorkstreamOrderFields = ActiveOrderFields &
+  Pick<EnvironmentThreadShell, "pinnedAt" | "pinOrderKey">;
+
+export function orderPersonalActiveThreads<T extends ActiveOrderFields>(
+  threads: readonly T[],
+): T[] {
+  const keyless: T[] = [];
+  const arranged: T[] = [];
+  for (const thread of threads) {
+    if (thread.activeOrderKey == null) keyless.push(thread);
+    else arranged.push(thread);
+  }
+  // Older manual moves can have leading-tier keys. They still follow truly keyless arrivals.
+  return [...sortActiveThreadsByOrderKey(keyless), ...sortActiveThreadsByOrderKey(arranged)];
+}
+
+export function orderPersonalWorkstreamThreads<T extends WorkstreamOrderFields>(
+  threads: readonly T[],
+): T[] {
+  return [
+    ...sortPinnedThreadsByOrderKey(threads.filter((thread) => thread.pinnedAt != null)),
+    ...orderPersonalActiveThreads(threads.filter((thread) => thread.pinnedAt == null)),
+  ];
+}
+
+export function orderPersonalUnassignedThreads<T extends WorkstreamOrderFields>(
+  threads: readonly T[],
+): T[] {
+  return orderPersonalWorkstreamThreads(threads);
 }
 
 export function personalSidebarSummaryThreads(

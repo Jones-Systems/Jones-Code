@@ -1,9 +1,13 @@
 import type {
   VoiceReviewDraft,
+  VoiceReviewQueueDeliveryOmission,
   WorkQueueAssignment,
   WorkQueueMetadataResult,
 } from "@t3tools/contracts";
+import { msg } from "gt-react";
+import { m, type MessageResolver } from "../../i18n/messages";
 import type { PromptDestination, PromptItem, PromptTextState } from "./promptItems";
+import { formatCountdown } from "./reviewTime";
 
 /**
  * Plain-language labels for Prompts. Every function is total: an unrecognized value returns a
@@ -56,7 +60,7 @@ export function draftStateLabel(state: string | null | undefined) {
 }
 
 export interface DraftLocalState {
-  /** Whole seconds left on the release countdown, or null when the source reports none. */
+  /** Whole seconds of review time left, or null when the source reports no countdown. */
   readonly seconds: number | null;
   readonly busy: boolean;
   readonly uncertain: boolean;
@@ -65,6 +69,13 @@ export interface DraftLocalState {
   readonly ownsEdit: boolean;
   /** The server is disconnected or the source failed its last read. */
   readonly unavailable: boolean;
+  /**
+   * The source is known to keep prompts until someone sends them, because it serves review time.
+   * Otherwise (an older source, or review time loading, failed or refused) whether a prompt
+   * sends by itself when its countdown ends is unknown, so the copy neither promises nor rules
+   * out an automatic release.
+   */
+  readonly manualSend: boolean;
 }
 
 /** Badge and explanation for a pending draft, in the precedence the page acts on. */
@@ -90,18 +101,49 @@ export function draftStatus(draft: VoiceReviewDraft, local: DraftLocalState): Pr
     };
   switch (draft.state) {
     case "held":
-      return local.seconds === null
-        ? { label: "Held", tone: "info", explanation: "Waiting to release." }
-        : {
-            label: `Releasing in ${local.seconds}s`,
+      if (!local.manualSend)
+        return {
+          label:
+            local.seconds === null
+              ? m(msg("Held"))
+              : local.seconds === 0
+                ? m(msg("Review time over"))
+                : m(msg`${{ time: formatCountdown(local.seconds) }} left`),
+          tone: "info",
+          explanation: m(
+            msg(
+              "Whether this source sends a prompt by itself is unknown. Choose Send now when it's ready, or Pause to keep it here.",
+            ),
+          ),
+        };
+      // The countdown only shows review time. When it ends, or with review time off, the
+      // prompt stays here: nothing sends until someone chooses Send now.
+      return local.seconds === null || local.seconds === 0
+        ? {
+            label: m(msg("Waiting for you")),
             tone: "info",
-            explanation: "Releases to the queue when the countdown ends.",
+            explanation:
+              local.seconds === null
+                ? "No countdown. It sends only when you choose Send now."
+                : "Review time is over. It sends only when you choose Send now.",
+          }
+        : {
+            label: m(msg`${{ time: formatCountdown(local.seconds) }} to review`),
+            tone: "info",
+            explanation:
+              "Review time left. It won't send by itself; choose Send now when it's ready.",
           };
     case "paused":
       return {
-        label: local.seconds === null ? "Paused" : `Paused · ${local.seconds}s left`,
+        label: local.seconds
+          ? m(msg`Paused · ${{ time: formatCountdown(local.seconds) }} left`)
+          : m(msg("Paused")),
         tone: "neutral",
-        explanation: "Will not release until you resume or send.",
+        explanation: !local.manualSend
+          ? m(msg("It won't send by itself while paused. Choose Send now when it's ready."))
+          : local.seconds
+            ? "Countdown stopped. It sends only when you choose Send now."
+            : "It sends only when you choose Send now.",
       };
     case "editing":
       return local.ownsEdit
@@ -124,7 +166,9 @@ export function draftStatus(draft: VoiceReviewDraft, local: DraftLocalState): Pr
       return {
         label: "Released",
         tone: "neutral",
-        explanation: "Released to the queue. It moves to Queued on the next read.",
+        explanation: m(
+          msg("Released. Delivery is not confirmed yet; the next Queued read shows its progress."),
+        ),
       };
     case "deleted":
       return { label: "Deleted", tone: "neutral", explanation: null };
@@ -328,6 +372,81 @@ export function textStateLabel(text: PromptTextState) {
   }
 }
 
+const REMEMBERED_HANDOFF_LABEL = msg(
+  "Handed off · confirmed earlier, no longer in the queue sample",
+);
+
+/**
+ * Copy for why a voice entry's queue delivery links were withheld. It never says links were
+ * deleted, will not return, or that the prompt was not delivered; "none" or an older server
+ * that omits the field keeps the existing copy.
+ */
+export function deliveryOmissionCopy(
+  omission: VoiceReviewQueueDeliveryOmission | undefined,
+  resolve: MessageResolver = m,
+): { readonly status: string | null; readonly detail: string | null } {
+  switch (omission) {
+    case "text_retention":
+      return {
+        status: resolve(msg("Released · delivery details not shown")),
+        detail: resolve(
+          msg(
+            "Delivery details aren't shown because this prompt's text is no longer kept on the voice source.",
+          ),
+        ),
+      };
+    case "no_command":
+      return {
+        status: resolve(msg("Released · no queue command reported")),
+        detail: resolve(msg("The voice source reported no queue command for this prompt.")),
+      };
+    case "unknown":
+      return {
+        status: null,
+        detail: resolve(msg("Delivery details aren't available from this server version.")),
+      };
+    default:
+      return { status: null, detail: null };
+  }
+}
+
+/**
+ * Why a prompt review source check failed. The capability flag only says the routes exist; an
+ * absent flag is unknown (servers before it still serve prompt review), never "not supported".
+ */
+export type VoiceProbeFailure = "not_configured" | "not_responding" | "other";
+export function voiceProbeFailure(error: unknown): VoiceProbeFailure {
+  const tag =
+    typeof error === "object" && error !== null && "_tag" in error ? String(error._tag) : null;
+  if (tag === "VoiceReviewNotConfiguredError") return "not_configured";
+  if (
+    tag === "VoiceReviewUnavailableError" ||
+    tag === "RemoteEnvironmentAuthTimeoutError" ||
+    tag === "RemoteEnvironmentAuthFetchError"
+  )
+    return "not_responding";
+  return "other";
+}
+export function voiceProbeMessage(
+  failure: VoiceProbeFailure,
+  label: string,
+  flagged: boolean,
+  resolve: MessageResolver = m,
+) {
+  switch (failure) {
+    case "not_configured":
+      return resolve(msg`Prompt review is not set up on ${{ label }}.`);
+    case "not_responding":
+      return resolve(msg`Prompt review on ${{ label }} is not responding.`);
+    default:
+      return flagged
+        ? resolve(msg`Prompt review could not be checked on ${{ label }}.`)
+        : resolve(
+            msg`Prompt review could not be reached on ${{ label }}. Its server may predate prompt review.`,
+          );
+  }
+}
+
 /** The assignment carried by a v4 queue item, when the snapshot schema has one. */
 export function destinationAssignment(destination: PromptDestination | null) {
   const item = destination?.queueItem;
@@ -348,13 +467,52 @@ export function destinationNeedsAttention(destination: PromptDestination) {
 }
 
 /** Badge for a queued or sent item. Pending items use `draftStatus`. */
-export function itemStatus(item: PromptItem): PromptStatus {
+export function itemStatus(item: PromptItem, resolve: MessageResolver = m): PromptStatus {
+  const direct = item.entry?.direct_delivery_receipts ?? [];
+  if (item.destinations.length === 0 && direct.length > 0) {
+    if (direct.some((receipt) => receipt.failureCategory != null))
+      return {
+        label: resolve(msg("Dispatcher needs attention")),
+        tone: "warning",
+        explanation: null,
+      };
+    // Every receipt is an acceptance, but only Sent proves no other delivery is still pending
+    // or unknown, so a Queued item does not read as a success.
+    return item.stage === "sent"
+      ? { label: resolve(msg("Dispatcher accepted")), tone: "success", explanation: null }
+      : {
+          label: resolve(msg("Dispatcher accepted · other deliveries not confirmed")),
+          tone: "neutral",
+          explanation: null,
+        };
+  }
   if (item.stage === "sent") {
     const turn = item.destinations.find((destination) =>
       turnNeedsAttention(destination.handoff?.providerState),
     );
+    if (item.confirmation === "remembered")
+      return {
+        label: resolve(REMEMBERED_HANDOFF_LABEL),
+        tone: "neutral",
+        explanation: resolve(
+          msg(
+            "An earlier queue sample in this tab confirmed this handoff. The current sample no longer lists it, so no receipt is shown.",
+          ),
+        ),
+      };
+    const links = item.entry?.queue_delivery_links;
+    const handedOff = item.destinations.length;
+    const total =
+      links?.status === "ready" && links.unlinked_delivery_count !== undefined
+        ? links.deliveries.length + links.unlinked_delivery_count
+        : null;
     return {
-      label: "Handed off",
+      label:
+        item.origin === "queue" || total === handedOff
+          ? resolve(msg("Handed off"))
+          : total === null
+            ? resolve(msg`${{ handedOff }} handed off · total unknown`)
+            : resolve(msg`${{ handedOff }} of ${{ total }} handed off`),
       tone: turn ? "warning" : "success",
       explanation: null,
     };
@@ -366,12 +524,15 @@ export function itemStatus(item: PromptItem): PromptStatus {
       null;
     const explanation =
       "Queued items are read-only here. Accepted dispatch does not prove a handoff.";
-    if (!destination?.queueItem)
-      return {
+    if (!destination?.queueItem) {
+      const notObserved: PromptStatus = {
         label: "Released · queue intake not observed",
         tone: "neutral",
         explanation,
       };
+      const omitted = deliveryOmissionCopy(item.entry?.queue_delivery_omission, resolve).status;
+      return omitted === null ? notObserved : { ...notObserved, label: omitted };
+    }
     const state = queueStateLabel(destination.queueItem.queue_state);
     return { ...state, explanation };
   }
@@ -397,12 +558,15 @@ export function promptProgressSteps(
   item: PromptItem,
   destination: PromptDestination | null,
   pendingStatus?: PromptStatus,
+  resolve: MessageResolver = m,
 ): readonly PromptStep[] {
   const draft = item.draft;
   const created = draft ? Date.parse(draft.created_at) : Number.NaN;
   const released = draft !== null && (draft.state === "released" || draft.command_id !== null);
   const queueItem = destination?.queueItem ?? null;
   const handoff = destination?.handoff ?? null;
+  const direct = destination === null ? (item.entry?.direct_delivery_receipts ?? []) : [];
+  const directAccepted = direct.some((receipt) => receipt.failureCategory == null);
   const queueState =
     queueItem?.queue_state === "observed_terminal" && handoff
       ? "Queue entry ended"
@@ -449,18 +613,33 @@ export function promptProgressSteps(
     {
       key: "queued",
       label: "In queue",
-      status: queueItem ? "observed" : "not_observed",
+      status: queueItem ? "observed" : direct.length > 0 ? "not_applicable" : "not_observed",
       detail: queueItem
         ? `${queueState} · ${queueItem.lane === "high" ? "high" : "normal"} lane`
-        : "Queue intake not observed",
+        : direct.length > 0
+          ? resolve(msg("Direct Dispatcher delivery"))
+          : item.confirmation === "remembered"
+            ? resolve(msg("No longer in the queue sample"))
+            : "Queue intake not observed",
       time: queueItem?.submitted_at_ms ?? null,
     },
     {
       key: "handoff",
       label: "Handed to thread",
-      status: handoff ? "observed" : "not_observed",
-      detail: handoff ? "Handoff confirmed" : "Handoff not confirmed in this sample",
-      time: handoff?.sentAt ?? null,
+      status:
+        handoff || directAccepted || item.confirmation === "remembered"
+          ? "observed"
+          : "not_observed",
+      detail: handoff
+        ? "Handoff confirmed"
+        : directAccepted
+          ? resolve(msg("Dispatcher accepted the message"))
+          : item.confirmation === "remembered"
+            ? resolve(msg("Confirmed by an earlier sample · no longer in the queue sample"))
+            : "Handoff not confirmed in this sample",
+      time:
+        handoff?.sentAt ??
+        (item.confirmation === "remembered" ? (destination?.rememberedSentAt ?? null) : null),
     },
     {
       key: "turn",

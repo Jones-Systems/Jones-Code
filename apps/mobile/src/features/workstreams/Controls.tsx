@@ -1,8 +1,11 @@
 import { useEffect, useState } from "react";
+import { useGT } from "gt-react-native";
 import { Alert, Modal, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { isClosedPersonalWorkstream } from "@t3tools/contracts/jones/workstreamsPersonal";
 import {
+  acceptedPersonalWorkstreamClose,
   openPersonalWorkstreams,
+  personalWorkstreamClosedLifecycle,
   personalThreadKey,
   type PersonalWorkstreamHistory,
   type PersonalThreadRef,
@@ -24,16 +27,24 @@ export function MobileWorkstreamControls(props: {
   perform: <A>(action: () => Promise<PersonalResult<A>>) => Promise<boolean>;
   environmentNames: ReadonlyMap<string, string>;
 }) {
+  const gt = useGT();
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [colorOpen, setColorOpen] = useState(false);
   const group = props.state.workstreams.find((entry) => entry.id === props.selection?.groupKey);
+  const request = group ? acceptedPersonalWorkstreamClose(props.state, group.id) : undefined;
+  const closeRequest = request?.status === "applied" ? undefined : request;
+  const waitingOn = closeRequest?.peers
+    .filter((peer) => peer.state !== "delivered")
+    .map((peer) => props.environmentNames.get(peer.environmentId) ?? peer.environmentId);
   const thread = props.selection?.thread;
   const openWorkstreams = openPersonalWorkstreams(props.state);
-  const closedWorkstreams = props.state.workstreams.filter((entry) =>
-    isClosedPersonalWorkstream(entry.lifecycle),
-  );
-  const closedId = group && isClosedPersonalWorkstream(group.lifecycle) ? group.id : null;
+  const closedWorkstreams = props.state.workstreams.flatMap((workstream) => {
+    const lifecycle = personalWorkstreamClosedLifecycle(props.state, workstream);
+    return lifecycle ? [{ workstream, lifecycle }] : [];
+  });
+  const closedLifecycle = group ? personalWorkstreamClosedLifecycle(props.state, group) : null;
+  const closedId = closedLifecycle && group ? group.id : null;
   const [history, setHistory] = useState<PersonalWorkstreamHistory | null>(null);
   const controller = props.controller;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Read history for the mounted group and discard late results on close.
@@ -50,7 +61,9 @@ export function MobileWorkstreamControls(props: {
       live = false;
     };
   }, [controller, closedId]);
-  const writable = thread ? props.controller.canAssign(thread) : props.state.canCreate;
+  const writable = thread
+    ? props.controller.canAssign(thread)
+    : props.state.canCreate && !closeRequest;
   const run = async (action: () => Promise<PersonalResult<unknown>>) => {
     if (busy) return;
     setBusy(true);
@@ -100,6 +113,26 @@ export function MobileWorkstreamControls(props: {
         <Text accessibilityRole="header" style={{ fontSize: 24, fontWeight: "600" }}>
           {group?.name ?? "Workstreams"}
         </Text>
+        {closeRequest ? (
+          <View>
+            <Text accessibilityLiveRegion="polite">
+              {closeRequest.status === "stale"
+                ? gt`Close requested · environment list changed`
+                : closeRequest.reason === "unsettled_threads"
+                  ? gt`Close requested · settle or move active threads on the authority`
+                  : waitingOn?.length
+                    ? gt`Close requested · waiting for ${{ environments: waitingOn.join(", ") }}`
+                    : gt`Close requested`}
+            </Text>
+            {controller.cancelOperation
+              ? button(
+                  gt`Cancel close request`,
+                  () => void run(() => controller.cancelOperation!(closeRequest.requestId)),
+                  !props.state.canCreate,
+                )
+              : null}
+          </View>
+        ) : null}
         {!closedId && (
           <TextInput
             accessibilityLabel={group ? "Workstream name" : "New Workstream name"}
@@ -113,7 +146,7 @@ export function MobileWorkstreamControls(props: {
         )}
         {group && closedId ? (
           <>
-            <Text>{group.lifecycle === "completed" ? "Completed" : "Abandoned"}</Text>
+            <Text>{closedLifecycle === "completed" ? "Completed" : "Abandoned"}</Text>
             <Text accessibilityRole="header">Assigned threads</Text>
             {!history && <Text>Loading threads…</Text>}
             {history && !history.complete && (
@@ -133,11 +166,12 @@ export function MobileWorkstreamControls(props: {
                 <Text>{member.settled ? "Settled" : "Unsettled"}</Text>
               </View>
             ))}
-            {button(
-              "Reopen Workstream",
-              () => void run(() => props.controller.setLifecycle(group.id, "active")),
-              !writable,
-            )}
+            {isClosedPersonalWorkstream(group.lifecycle) &&
+              button(
+                "Reopen Workstream",
+                () => void run(() => props.controller.setLifecycle(group.id, "active")),
+                !writable,
+              )}
             {button("All Workstreams", () => props.onSelect({}))}
           </>
         ) : group ? (
@@ -232,16 +266,17 @@ export function MobileWorkstreamControls(props: {
                     props.onSelect({ groupKey: entry.id });
                   }
                 },
-                !!thread && !writable,
+                !!thread &&
+                  (!writable || props.state.pendingCloseWorkstreamIds?.has(entry.id) === true),
               ),
             )}
             {!thread && closedWorkstreams.length > 0 && (
               <View>
                 <Text accessibilityRole="header">Closed Workstreams</Text>
-                {closedWorkstreams.map((entry) => (
-                  <View key={entry.id}>
-                    {button(entry.name, () => props.onSelect({ groupKey: entry.id }))}
-                    <Text>{entry.lifecycle === "completed" ? "Completed" : "Abandoned"}</Text>
+                {closedWorkstreams.map(({ workstream, lifecycle }) => (
+                  <View key={workstream.id}>
+                    {button(workstream.name, () => props.onSelect({ groupKey: workstream.id }))}
+                    <Text>{lifecycle === "completed" ? "Completed" : "Abandoned"}</Text>
                   </View>
                 ))}
               </View>

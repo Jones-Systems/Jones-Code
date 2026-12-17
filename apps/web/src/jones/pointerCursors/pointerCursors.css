@@ -1,0 +1,48 @@
+/*
+ * Jones-owned: restore the pointer cursor on interactive controls.
+ *
+ * Tailwind v4 preflight no longer gives buttons `cursor: pointer`, so any control
+ * that did not carry its own `cursor-pointer` utility (raw `<button>`s in toasts,
+ * banners, rows and pills; Base UI role-based parts) showed the default arrow.
+ *
+ * This lives in the base layer and is wrapped in `:where()` so it has zero
+ * specificity: every `cursor-*` utility, component rule or inline style still
+ * wins, so text inputs, drag handles (`cursor-grab`), resize handles
+ * (`cursor-col-resize`) and `cursor-default` / `cursor-not-allowed` surfaces
+ * keep their own cursor. Disabled controls are excluded here and keep the UA
+ * default.
+ */
+@layer base {
+  :where(
+    :is(
+      button,
+      summary,
+      select,
+      a[href],
+      area[href],
+      [role="button"],
+      [role="link"],
+      [role="tab"],
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"],
+      [role="switch"],
+      [role="checkbox"],
+      [role="radio"],
+      input:is(
+        [type="checkbox"],
+        [type="radio"],
+        [type="button"],
+        [type="submit"],
+        [type="reset"],
+        [type="image"],
+        [type="file"],
+        [type="color"],
+        [type="range"]
+      )
+    ):not(:disabled, [disabled], [aria-disabled="true"], [data-disabled], [inert])
+  ) {
+    cursor: pointer;
+  }
+}

@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeNet from "node:net";
 
 import { describe, expect, it } from "@effect/vitest";
@@ -234,7 +235,10 @@ describe("Connect caller composition", () => {
               "http://127.0.0.1:43129/.well-known/t3/environment",
             ]);
             expect(restarts).toBe(0);
-            expect(yield* service.latest).toMatchObject({ value: result });
+            // The secret store holds a tunnel token and connector 7 is running.
+            expect(yield* service.latest({ configured: true, connectorPid: 7 })).toMatchObject({
+              value: result,
+            });
           }).pipe(Effect.provide(layer));
         }
       }),

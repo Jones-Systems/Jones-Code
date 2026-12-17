@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off -- Explicit standalone adapter; reconciliation stays in the producer owner.
 import { resolveProductions } from "../../../apps/server/src/jones/workspaceRetirement/ProducerFinalizer.ts";
 
 export async function resolveCommand(args: readonly string[]) {

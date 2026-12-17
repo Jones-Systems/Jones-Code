@@ -1,0 +1,40 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "provider-recovery-delivery",
+  "jonesOwnedPaths": [],
+  "hookPaths": [
+    "apps/server/src/orchestration-v2/NotificationMailbox.ts",
+    "packages/provider-core/src/server/ProviderContinuationRequests.ts"
+  ],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/orchestration-v2/EffectOutbox.ts",
+      "to": "apps/server/src/jones/orchestration/DelegatedWakeDelivery.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/EffectWorker.ts",
+      "to": "apps/server/src/jones/orchestration/DelegatedWakeDelivery.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "to": "apps/server/src/jones/orchestration/DelegatedWakeDelivery.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderContinuationService.ts",
+      "to": "apps/server/src/jones/orchestration/DelegatedWakeDelivery.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/EffectWorker.ts",
+      "to": "apps/server/src/jones/orchestration/LiveAnswerRecovery.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts",
+      "to": "apps/server/src/jones/orchestration/LiveAnswerRecovery.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "to": "apps/server/src/jones/provider/UnsentStartProof.ts"
+    }
+  ]
+}
