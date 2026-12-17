@@ -317,34 +317,38 @@ function pilotDriverChanged(run, comparison) {
   }
 }
 
+// Git uses the fresh checkout config and public HTTPS, independent of the API token.
+function runCommand(command, args, options) {
+  return execFileSync(command, args, {
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+    timeout: 15_000,
+    killSignal: "SIGKILL",
+    ...options,
+    env:
+      command === "git"
+        ? {
+            PATH: process.env.PATH,
+            GIT_CONFIG_NOSYSTEM: "1",
+            GIT_CONFIG_GLOBAL: "/dev/null",
+            GIT_TERMINAL_PROMPT: "0",
+            GIT_ASKPASS: "/bin/false",
+            GIT_NO_REPLACE_OBJECTS: "1",
+            GIT_ALLOW_PROTOCOL: "https",
+          }
+        : { ...process.env, GH_HOST: "github.com" },
+  });
+}
+
 function main() {
   let change = { files: null, reason: "Missing event evidence; full qualification" };
+  let event;
   try {
-    const event = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
+    event = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
     change = changedPaths(
       process.env.GITHUB_EVENT_NAME,
       event,
-      (command, args, options) =>
-        execFileSync(command, args, {
-          encoding: "utf8",
-          maxBuffer: 64 * 1024 * 1024,
-          timeout: 15_000,
-          killSignal: "SIGKILL",
-          ...options,
-          // Git uses the fresh checkout config and public HTTPS, independent of the API token.
-          env:
-            command === "git"
-              ? {
-                  PATH: process.env.PATH,
-                  GIT_CONFIG_NOSYSTEM: "1",
-                  GIT_CONFIG_GLOBAL: "/dev/null",
-                  GIT_TERMINAL_PROMPT: "0",
-                  GIT_ASKPASS: "/bin/false",
-                  GIT_NO_REPLACE_OBJECTS: "1",
-                  GIT_ALLOW_PROTOCOL: "https",
-                }
-              : { ...process.env, GH_HOST: "github.com" },
-        }),
+      runCommand,
       process.env.GITHUB_REPOSITORY,
       process.env.GITHUB_RUN_ATTEMPT,
     );
@@ -352,10 +356,26 @@ function main() {
     console.error(`Could not read event: ${error.message}`);
   }
   console.error(change.reason);
-  const outputs = select(change.files, readWorkspace());
-  outputs.server_cache_eligible = change.serverCacheEligible === true;
-  outputs.server_cache_pilot =
+  const selected = select(change.files, readWorkspace());
+  selected.server_cache_eligible = change.serverCacheEligible === true;
+  selected.server_cache_pilot =
     change.serverCachePilot === true && fs.existsSync(SERVER_CACHE_DRIVER);
+  // A canonical main push whose exact tree a same-repository pull request already qualified
+  // replays that qualification; everything else, and every doubt, keeps the selection above.
+  const { applyMainTreeReplay, evaluateMainTreeReplay } = require("./main-tree-replay.cjs");
+  const replay = event
+    ? evaluateMainTreeReplay({
+        env: process.env,
+        event,
+        run: runCommand,
+        requiresFullQualification,
+      })
+    : { replay: false, reason: "missing event evidence" };
+  const outputs = applyMainTreeReplay(selected, replay);
+  if (["push", "workflow_dispatch"].includes(process.env.GITHUB_EVENT_NAME)) {
+    console.error(`Main tree replay: ${replay.reason}`);
+    change.reason += `\n\nMain tree replay: ${replay.reason}`;
+  }
   const lines =
     Object.entries(outputs)
       .map(([key, value]) => `${key}=${value}`)

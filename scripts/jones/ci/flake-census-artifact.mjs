@@ -1,6 +1,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeZlib from "node:zlib";
 import { normalizeSignature } from "./flake-census-classify.mjs";
+import { SCHEMA_V1, SCHEMA_V2 } from "./test-receipt.cjs";
 
 export const archiveLimit = 4 * 1024 * 1024;
 const entryLimit = 16 * 1024 * 1024;
@@ -78,7 +79,7 @@ export function parseCaseArtifact(zip, { repo, run, artifact, laterExecution }) 
   if (!raw) return { unknown: "no-test-case-output" };
   const receipt = JSON.parse(entries.get("test-receipt.json") ?? "null");
   if (
-    receipt?.schema !== "jones.ci-test-receipt/v1" ||
+    ![SCHEMA_V1, SCHEMA_V2].includes(receipt?.schema) ||
     receipt.repository?.toLowerCase() !== repo.toLowerCase() ||
     String(receipt.run) !== String(run.id) ||
     Number(receipt.attempt) !== artifact.attempt ||

@@ -564,6 +564,7 @@ NodeTest.test(
       "server-result-cache.mjs",
       "server-result-manifest.mjs",
       "server-result-cases.mjs",
+      "test-receipt.cjs",
       "../../lib/sharded-tests.ts",
       "../../lib/cached-tests.ts",
     ]) {
@@ -664,8 +665,14 @@ NodeTest.test(
         captures: readCaptures(captures, attempt),
         cacheReceipts: readCaptures(captures, attempt, "server-result-cache.json"),
       });
+      // The hosted lanes overlap files, so Server Timings declines to rewrite serial weights.
       NodeAssert.equal(outcome.status, "ineligible", outcome.reason);
-      NodeAssert.match(outcome.reason, /per-file/);
+      NodeAssert.match(outcome.reason, /ran parallel lanes; serial weights are not rewritten/);
+      NodeAssert.equal(
+        JSON.parse(NodeFS.readFileSync(NodePath.join(work, "server-result-cache.json"), "utf8"))
+          .executionMode,
+        "parallel",
+      );
     }
   },
 );

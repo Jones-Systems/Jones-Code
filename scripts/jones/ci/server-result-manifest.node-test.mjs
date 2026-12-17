@@ -63,6 +63,7 @@ import {
   text,
   token,
   twoShards,
+  v2Receipts,
   writeReceipts,
 } from "./server-result-stubs.node-test-support.mjs";
 
@@ -93,7 +94,7 @@ async function planShard(options) {
 
 NodeTest.test("manifest preparation and environment capture run without Vite or the app", (t) => {
   const directory = scratch(t);
-  for (const file of ["server-result-manifest.mjs", "server-result-cases.mjs"])
+  for (const file of ["server-result-manifest.mjs", "server-result-cases.mjs", "test-receipt.cjs"])
     NodeFS.copyFileSync(NodePath.join(import.meta.dirname, file), NodePath.join(directory, file));
   const env = {
     RUNNER_TEMP: directory,
@@ -1489,4 +1490,117 @@ NodeTest.test("a manifest is built only from complete, fresh, matching main rece
   );
   writeReceipts(NodePath.join(moved, "receipts"), relocated);
   NodeAssert.equal(build(moved).entries, 2);
+});
+
+const receiptNow = Date.parse("2026-12-17T10:00:00.000Z");
+const buildAt = (directory) =>
+  buildRunManifest({
+    directory: NodePath.join(directory, "receipts"),
+    env: runEnvironment(directory),
+    serverRoot: server(directory),
+    expectedShards: 2,
+    inputsFor: () => publisherInputs,
+    runtime,
+    now: receiptNow,
+  });
+
+NodeTest.test("the publisher decodes v1 serial, v2 serial and v2 parallel main receipts", (t) => {
+  const digests = new Map();
+  for (const [name, mode, overrides] of [
+    ["v1 serial", "serial", () => ({})],
+    ["v2 serial", "serial", (shards) => v2Receipts(shards, "serial")],
+    ["v2 parallel", "parallel", (shards) => v2Receipts(shards, "parallel")],
+  ]) {
+    const directory = scratch(t);
+    writeReceipts(
+      NodePath.join(directory, "receipts"),
+      twoShards(directory),
+      overrides(twoShards(directory)),
+    );
+    const built = buildAt(directory);
+    NodeAssert.equal(built.executionMode, mode, name);
+    NodeAssert.equal(built.entries, 2, name);
+    digests.set(name, built.sha256);
+  }
+  // How files ran is evidence about the run, not part of what each file produced.
+  NodeAssert.equal(new Set(digests.values()).size, 1);
+});
+
+NodeTest.test("parallel and v2 evidence is rejected unless the receipt itself proves it", (t) => {
+  const parallel = (shards, extra) => v2Receipts(shards, "parallel", extra);
+  const cases = [
+    [
+      "a v1 receipt cannot claim parallel files",
+      (shards) =>
+        parallel(shards).map((receipt) => ({ ...receipt, schema: "jones.ci-test-receipt/v1" })),
+      /does not belong/,
+    ],
+    [
+      "an unknown schema version",
+      (shards) => parallel(shards, () => ({ schema: "jones.ci-test-receipt/v3" })),
+      /does not belong/,
+    ],
+    [
+      "a mode that disagrees with the command",
+      (shards) => parallel(shards, () => ({ executionMode: "serial" })),
+      /does not belong/,
+    ],
+    [
+      "a serial command recorded as parallel",
+      (shards) => v2Receipts(shards, "serial", () => ({ executionMode: "parallel" })),
+      /does not belong/,
+    ],
+    [
+      "a parallel shard that is not the plain hosted lane runner command",
+      (shards) =>
+        parallel(shards, (index) => ({
+          command: `node scripts/jones/ci/server-hosted-run.mjs --shard ${index + 1}/2 --r2-manifest-path x`,
+        })),
+      /does not belong/,
+    ],
+    [
+      "a missing freshProducedAt",
+      (shards) => parallel(shards, () => ({ freshProducedAt: undefined })),
+      /does not belong/,
+    ],
+    [
+      "a freshProducedAt that is not an exact UTC timestamp",
+      (shards) => parallel(shards, () => ({ freshProducedAt: "2026-12-17 09:30:00" })),
+      /does not belong/,
+    ],
+    [
+      "a freshProducedAt from the future",
+      (shards) => parallel(shards, () => ({ freshProducedAt: "2026-12-17T11:00:00.000Z" })),
+      /incomplete or from the future/,
+    ],
+    [
+      "no file timings",
+      (shards) => parallel(shards, () => ({ fileTimings: null })),
+      /incomplete or from the future/,
+    ],
+    [
+      "timings that do not cover every reported file",
+      (shards) => parallel(shards, () => ({ fileTimings: { "apps/server/src/a.test.ts": 5 } })),
+      /incomplete or from the future/,
+    ],
+    [
+      "a negative file timing",
+      (shards) => parallel(shards, () => ({ fileTimings: { "apps/server/src/a.test.ts": -1 } })),
+      /does not belong/,
+    ],
+    [
+      "one serial and one parallel shard",
+      (shards) => [v2Receipts(shards, "serial")[0], parallel(shards)[1]],
+      /does not belong/,
+    ],
+  ];
+  for (const [name, overrides, pattern] of cases) {
+    const directory = scratch(t);
+    writeReceipts(
+      NodePath.join(directory, "receipts"),
+      twoShards(directory),
+      overrides(twoShards(directory)),
+    );
+    NodeAssert.throws(() => buildAt(directory), pattern, name);
+  }
 });

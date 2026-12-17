@@ -7,6 +7,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import { caseResults } from "./server-result-cases.mjs";
+import { decodeTestReceipt, serverShardCommand } from "./test-receipt.cjs";
 
 // Server-relative tests that always run fresh. The pilot driver keeps the same list.
 export const alwaysFresh = [
@@ -896,6 +897,9 @@ export function shardEvidence({
     schema: "jones.server-result-cache/v1",
     ...consumer,
     shard,
+    // Only the hosted lane runner writes this evidence. Its files overlap in time, so Server
+    // Timings takes no serial weights from it.
+    executionMode: "parallel",
     weightsDigest: weightsDigest || null,
     elapsedMs,
     cacheHits: plan.cachedFiles.length,
@@ -916,10 +920,19 @@ export function shardEvidence({
   };
 }
 
-function readReceipts(directory, { attempt, repository, commit, run }, expectedShards) {
+// Receipts are stamped by the runner that produced them; allow for a little clock skew.
+const receiptClockSkewMs = 5 * 60_000;
+
+function readReceipts(
+  directory,
+  { attempt, repository, commit, run },
+  expectedShards,
+  now = Date.now(),
+) {
   if (!Number.isSafeInteger(expectedShards) || expectedShards < 1)
     throw new Error("Expected --expected-shards with a positive shard count");
   let environmentDigest;
+  let executionMode;
   const shards = new Map();
   const names = NodeFS.readdirSync(directory).filter((name) =>
     new RegExp(`^test-cases-test_server-a${attempt}-s\\d+$`).test(name),
@@ -929,13 +942,16 @@ function readReceipts(directory, { attempt, repository, commit, run }, expectedS
       NodeFS.readFileSync(NodePath.join(directory, name, "test-receipt.json"), "utf8"),
     );
     const reportBytes = NodeFS.readFileSync(NodePath.join(directory, name, "test-results.json"));
-    // Only the serial test command and its reporting options are valid evidence.
-    const shard =
-      /^vp run --filter t3 test --shard ([1-9]\d*)\/([1-9]\d*)(?: --reporter=[\w./-]+)+(?: --outputFile\.json="\$RUNNER_TEMP\/test-results\.json")?$/.exec(
-        receipt.command ?? "",
-      );
+    // Only the serial test command or the hosted lane runner, each with its own shard, is valid evidence.
+    const shard = serverShardCommand(receipt.command);
+    let decoded = null;
+    try {
+      decoded = decodeTestReceipt(receipt);
+    } catch {
+      // An undecodable receipt is rejected with the others below.
+    }
     if (
-      receipt.schema !== "jones.ci-test-receipt/v1" ||
+      !decoded ||
       receipt.job !== "test_server" ||
       receipt.outcome !== "success" ||
       receipt.repository !== repository ||
@@ -947,20 +963,31 @@ function readReceipts(directory, { attempt, repository, commit, run }, expectedS
       receipt.ref !== "refs/heads/main" ||
       receipt.reportSha256 !== sha256(reportBytes) ||
       !shard ||
-      Number(shard[2]) !== expectedShards ||
-      Number(shard[1]) > expectedShards ||
+      // Parallel files are valid evidence only when the receipt itself records that mode.
+      (shard.mode === "parallel" && decoded.version !== 2) ||
+      shard.count !== expectedShards ||
+      shard.index > expectedShards ||
       !sha256Pattern.test(receipt.serverEnvironmentDigest ?? "") ||
-      (environmentDigest && environmentDigest !== receipt.serverEnvironmentDigest)
+      (environmentDigest && environmentDigest !== receipt.serverEnvironmentDigest) ||
+      (executionMode && executionMode !== shard.mode)
     )
       throw new Error("Receipt does not belong to this fresh main run: " + name);
+    const report = JSON.parse(reportBytes);
+    if (
+      decoded.version === 2 &&
+      (Date.parse(decoded.freshProducedAt) > now + receiptClockSkewMs ||
+        decoded.fileTimings === null ||
+        Object.keys(decoded.fileTimings).length !== report?.testResults?.length)
+    )
+      throw new Error("Receipt timing evidence is incomplete or from the future: " + name);
     environmentDigest = receipt.serverEnvironmentDigest;
-    const index = Number(shard[1]);
-    if (shards.has(index)) throw new Error("Duplicate shard receipt " + index);
-    shards.set(index, JSON.parse(reportBytes));
+    executionMode = shard.mode;
+    if (shards.has(shard.index)) throw new Error("Duplicate shard receipt " + shard.index);
+    shards.set(shard.index, report);
   }
   if (shards.size !== expectedShards)
     throw new Error(`Expected ${expectedShards} fresh shard receipts, found ${shards.size}`);
-  return { shards, environmentDigest };
+  return { shards, environmentDigest, executionMode };
 }
 
 /** Build the manifest for one fresh main run from its downloaded shard receipts. */
@@ -971,6 +998,7 @@ export function buildRunManifest({
   inputsFor,
   runtime,
   expectedShards,
+  now = Date.now(),
 }) {
   const producer = {
     repository: env.GITHUB_REPOSITORY,
@@ -978,7 +1006,12 @@ export function buildRunManifest({
     run: env.GITHUB_RUN_ID,
     attempt: env.GITHUB_RUN_ATTEMPT,
   };
-  const { shards, environmentDigest } = readReceipts(directory, producer, expectedShards);
+  const { shards, environmentDigest, executionMode } = readReceipts(
+    directory,
+    producer,
+    expectedShards,
+    now,
+  );
   const inputs = inputsFor(environmentDigest);
   const outcomes = new Map();
   for (const report of shards.values()) {
@@ -996,7 +1029,14 @@ export function buildRunManifest({
     else entries.set(file, { ...outcome, inputDigest: input.inputDigest });
   }
   const manifest = buildManifest({ producer, runtime, shardCount: expectedShards, entries });
-  return { ...manifest, producer, files: outcomes.size, entries: entries.size, excluded };
+  return {
+    ...manifest,
+    producer,
+    files: outcomes.size,
+    entries: entries.size,
+    excluded,
+    executionMode,
+  };
 }
 
 /** Publish this canonical main run's manifest. Cache outages warn; integrity problems throw. */
