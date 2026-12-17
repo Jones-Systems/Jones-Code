@@ -15,6 +15,7 @@ import {
 import { describe, expect, it, vi } from "vite-plus/test";
 import { Atom, AtomRegistry, AsyncResult } from "effect/reactivity";
 import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
 import { applyOrchestrationV2ProjectionEvent } from "./orchestrationV2Projection.ts";
 import { v2Now, v2Projection, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 import {
@@ -26,6 +27,8 @@ import {
   declinePendingApprovals,
   sendApprovalFeedback,
   makeThreadRequestsResolvedAnnouncer,
+  pendingUserInputPriority,
+  sortPendingUserInputs,
   onThreadRequestsResolved,
   pruneResolvedUserInputDrafts,
   seedUserInputDraftAnswers,
@@ -268,6 +271,61 @@ describe("pending v2 questions", () => {
         ],
       },
     ]);
+  });
+});
+
+describe("pending input priority", () => {
+  const question = projection.turnItems[0] as Extract<
+    OrchestrationV2ThreadProjection["turnItems"][number],
+    { readonly type: "user_input_request" }
+  >;
+  const pending = (
+    id: string,
+    minutes: number,
+    responseCapability: OrchestrationV2ThreadProjection["runtimeRequests"][number]["responseCapability"],
+    questionId = "next",
+  ) => {
+    const request = {
+      ...projection.runtimeRequests[0]!,
+      id: RuntimeRequestId.make(id),
+      responseCapability,
+      createdAt: DateTime.add(v2Now, { minutes }),
+    };
+    const item = {
+      ...question,
+      id: TurnItemId.make(`${id}-item`),
+      requestId: request.id,
+      questions: [{ ...question.questions[0]!, id: questionId }],
+    };
+    return { request, item };
+  };
+  const live = { type: "live", providerSessionId: ProviderSessionId.make("session") } as const;
+
+  it("shows checkout recovery, then live, message and stale requests, oldest first in each", () => {
+    const requests = [
+      pending("older-card", 0, { type: "message" }),
+      pending("stale", 1, { type: "not_resumable", reason: "provider exited" }),
+      pending("live", 2, live),
+      pending("checkout-recovery:run", 3, { type: "message" }),
+      pending("newer-card", 4, { type: "message" }),
+      pending("recovery-question", 5, { type: "message" }, "checkout-recovery"),
+    ];
+    const ordered = derivePendingThreadRequests({
+      runtimeRequests: requests.map(({ request }) => request),
+      turnItems: requests.map(({ item }) => item),
+    }).userInputs;
+    expect(ordered.map(({ requestId }) => requestId)).toEqual([
+      "checkout-recovery:run",
+      "recovery-question",
+      "live",
+      "older-card",
+      "newer-card",
+      "stale",
+    ]);
+    expect(ordered.map(pendingUserInputPriority)).toEqual([0, 0, 1, 2, 2, 3]);
+    // Sorting already sorted requests keeps them; a same-priority tie keeps chronological order.
+    expect(sortPendingUserInputs(ordered)).toEqual(ordered);
+    expect(sortPendingUserInputs(ordered.toReversed())).toEqual(ordered);
   });
 });
 
