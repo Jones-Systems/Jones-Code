@@ -26170,5 +26170,6 @@
   "65cc15382cc0ff4a": "Sprawdzanie dostępu",
   "7cbdaa5e5b82439a": "Nieaktualny stan",
   "312fd14abb741b80": "Nie można zweryfikować",
-  "f6df6fd9b0976840": ["Zaktualizuj w sekcji Połączenia po zweryfikowaniu laptopa: ", ["reason"]]
+  "f6df6fd9b0976840": ["Zaktualizuj w sekcji Połączenia po zweryfikowaniu laptopa: ", ["reason"]],
+  "76d72ecebc92e91f": "Informacje o limicie migracji laptopa"
 }
