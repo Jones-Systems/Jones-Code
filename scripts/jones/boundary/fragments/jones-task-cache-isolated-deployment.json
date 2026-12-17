@@ -12,11 +12,17 @@
     "infra/task-cache/jones/deploymentProfile.test.ts",
     "infra/task-cache/jones/deploymentProfile.ts",
     "infra/task-cache/jones/identity.ts",
+    "infra/task-cache/jones/migrations/0001_cache.sql",
+    "infra/task-cache/jones/migrations/0002_pull_requests.sql",
+    "infra/task-cache/jones/migrations/0003_entries_per_key.sql",
+    "infra/task-cache/jones/migrations/0004_scope_reader_tokens.sql",
+    "infra/task-cache/jones/projects.ts",
     "infra/task-cache/jones/readerAuth.ts",
     "infra/task-cache/jones/seedCli.test.ts",
     "infra/task-cache/jones/seedCli.ts",
     "infra/task-cache/jones/seedScope.test.ts",
     "infra/task-cache/jones/seedScope.ts",
+    "infra/task-cache/jones/seedScopeReader.ts",
     "infra/task-cache/jones/testDatabase.ts",
     "infra/task-cache/jones/workerConfig.ts",
     "infra/task-cache/jones/writerAuth.test.ts",
@@ -53,6 +59,10 @@
     },
     {
       "from": "infra/task-cache/src/Cache.ts",
+      "to": "infra/task-cache/jones/projects.ts"
+    },
+    {
+      "from": "infra/task-cache/src/Cache.ts",
       "to": "infra/task-cache/jones/readerAuth.ts"
     },
     {
@@ -74,6 +84,10 @@
     {
       "from": "infra/task-cache/src/resources.ts",
       "to": "infra/task-cache/jones/deploymentProfile.ts"
+    },
+    {
+      "from": "infra/task-cache/src/resources.ts",
+      "to": "infra/task-cache/jones/identity.ts"
     },
     {
       "from": "infra/task-cache/src/telemetryAuth.ts",
