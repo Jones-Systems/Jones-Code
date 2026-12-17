@@ -13,6 +13,11 @@ import type {
   RuntimeRequestId,
 } from "@t3tools/contracts";
 import { withApprovalChoices } from "../jones/approvalChoices.ts";
+import { sortPendingUserInputs } from "../jones/pendingUserInputPriority.ts";
+export {
+  pendingUserInputPriority,
+  sortPendingUserInputs,
+} from "../jones/pendingUserInputPriority.ts";
 import { Atom } from "effect/reactivity";
 import { parseThreadKey, threadKey } from "./entities.ts";
 import { getProjectionArrayReplacementIndex } from "./orchestrationV2Projection.ts";
@@ -548,7 +553,8 @@ export function derivePendingThreadRequests(
     });
   }
 
-  return { approvals, userInputs };
+  // Jones: a request that blocks the thread or a running turn shows ahead of older message requests.
+  return { approvals, userInputs: sortPendingUserInputs(userInputs) };
 }
 
 export function createQuestionHistoryProjector<
