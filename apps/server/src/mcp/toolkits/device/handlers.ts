@@ -36,11 +36,9 @@ const commandWord = (value: string, platform: NodeJS.Platform) =>
     ? "& '" + value.replaceAll("'", "''") + "'"
     : shellWord(value);
 
-/** `targetArgs` are the flags the command still needs; a bound launcher needs none. */
-function agentDeviceQuickStart(
+export function agentDeviceQuickStart(
   device: DeviceSummary,
-  targetArgs = AgentDeviceInteraction.agentDeviceTargetArgs(device),
-  command = "agent-device",
+  command: string,
   host:
     | { readonly kind: "eas" }
     | { readonly kind: "simlock"; readonly installDirectory?: string }
@@ -48,8 +46,6 @@ function agentDeviceQuickStart(
   platform: NodeJS.Platform,
 ): string {
   const executable = commandWord(command, platform);
-  const target = targetArgs.map(shellWord).join(" ");
-  const run = (args: string) => [executable, args, target].filter(Boolean).join(" ");
   const platformNotes =
     host?.kind === "simlock"
       ? [
@@ -69,34 +65,17 @@ function agentDeviceQuickStart(
           : "The Android snapshot helper installs itself on first use.";
   return [
     `The user is watching ${device.name} (${device.version}) in the Device panel.`,
-    target === ""
-      ? `Drive it with ${executable}. It is bound to this device and session, so it needs no --platform, --udid, --serial, --config or --session flags. Use this exact path; login shells may reset PATH.`
-      : `Drive it with ${executable}. Use this exact path; login shells may reset PATH. Always pass ${target}.`,
-    // Screenshots and input need the session agent-device's open starts, and an iOS snapshot also
-    // needs its app. device_open does not run open itself: on iOS that can start a minutes-long
-    // XCTest runner build.
-    "Every app launch, deep link, tap, text entry, alert, setting, screenshot and recording on this device goes through it. Run open <bundle-or-package-id> (apps lists them) before snapshots, CLI screenshots or input; it starts the session they need. Use device_screenshot just to look.",
-    `  ${run("open <bundle-or-package-id> --relaunch")}  # restarts the app; Expo dev clients connect to their Metro, --metro-port <port> picks it`,
-    `  ${run("open <bundle-or-package-id> <deep-link-url>")}`,
-    `  ${run("snapshot -i")}  # accessibility tree with @eN refs`,
-    // Refs are quoted because PowerShell reads a bare @e3 as a splat and passes no argument.
-    `  ${run('press "@e3" --settle')}`,
-    `  ${run('fill "@e5" "text" --settle')}`,
-    `  ${run("alert accept")}`,
-    `  ${run("settings appearance dark")}  # also text-size, permission grant <name>`,
-    device.platform === "ios" && !device.physical
-      ? `  ${run("screenshot /tmp/shot.png --pixel-density <native-density> --scale 1 --json")}  # use the simulator's pixels per point (for example, 2 or 3) and check the reported dimensions`
-      : `  ${run("screenshot /tmp/shot.png")}  # or call device_screenshot to look`,
-    `  ${run("record start --scope device /tmp/run.mp4")}  # then record stop`,
-    `  ${run("install <app> <path-to-.app-or-.apk>")}`,
-    `Prefer snapshot refs over coordinates. Run ${executable} help <command> for flags and ${executable} help workflow for guides.`,
-    "Do not use simctl, idb, adb or ssh for those actions. They stay fine for builds, installs, code sync, Metro, port forwards, logs, test runners and what this command cannot do; come back to it for every UI action and screenshot so the user can watch.",
-    "Each device_open returns its own command; opening another device does not retarget this one.",
-    ...(target === ""
-      ? [
-          "The command is removed when the device closes or T3 Code restarts. If it is missing, call device_open again.",
-        ]
-      : []),
+    "Use device_open_app with the bundle or package ID before snapshots, screenshots, or input. Pass relaunch: true to restart the app.",
+    "Use device_snapshot for accessibility refs, device_press to tap a ref, device_fill to replace text at a ref, device_scroll to scroll, and device_screenshot to look at the screen. Call device_snapshot after an unconfirmed action before sending more input.",
+    `Use ${executable} only for actions the typed tools do not cover. This exact path is bound to the device and session and needs no --platform, --udid, --serial, --config or --session flags.`,
+    `  ${executable} open <bundle-or-package-id> <deep-link-url>`,
+    `  ${executable} alert accept`,
+    `  ${executable} settings appearance dark`,
+    `  ${executable} record start --scope device /tmp/run.mp4  # then record stop`,
+    `  ${executable} install <app> <path-to-.app-or-.apk>`,
+    `Run ${executable} help <command> for flags and ${executable} help workflow for guides.`,
+    "Use the typed tools and the bound command for device interaction so the user can watch. simctl, idb, adb and ssh are available for builds, installs, code sync, Metro, port forwards, logs, test runners and operations the device tools cannot do.",
+    "Each device_open returns its own command. The command is removed when the device closes or T3 Code restarts. If it is missing, call device_open again.",
     platformNotes,
   ].join("\n");
 }
@@ -435,7 +414,6 @@ const handlers = {
             : []),
           agentDeviceQuickStart(
             device,
-            [],
             command,
             hostKind === "simlock"
               ? {
@@ -503,7 +481,7 @@ const handlers = {
               .locateSession({ threadId: scope.thread.threadId, deviceId, hostId: inputHostId })
               .pipe(mapLocateErrors);
       const hostId = Option.isSome(open) ? open.value.hostId : inputHostId;
-      yield* devices.close({
+      yield* AgentDeviceInteraction.close({
         threadId: scope.thread.threadId,
         ...(hostId === undefined ? {} : { hostId }),
         ...(deviceId === undefined ? {} : { deviceId }),
