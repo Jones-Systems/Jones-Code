@@ -143,5 +143,8 @@ if (stderrText) {
   process.stderr.write(stderrText + "\n");
 }
 
-process.stdout.write(process.env.T3_FAKE_CLAUDE_OUTPUT ?? "");
+const outputFormat = argv[argv.indexOf("--output-format") + 1];
+const streamOutput =
+  outputFormat === "stream-json" ? process.env.T3_FAKE_CLAUDE_STREAM_OUTPUT : undefined;
+process.stdout.write(streamOutput ?? process.env.T3_FAKE_CLAUDE_OUTPUT ?? "");
 process.exitCode = Number(process.env.T3_FAKE_CLAUDE_EXIT_CODE ?? 0);
