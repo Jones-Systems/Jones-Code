@@ -18,6 +18,7 @@ import {
   type HistoryMirrorRun,
   HistoryMirrorThread,
 } from "@t3tools/contracts/jones/historyMirror";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -34,6 +35,11 @@ const decodePayload = Schema.decodeOption(
 
 /** Response budget for one sync page; a page stops adding threads past it. */
 const SYNC_PAGE_BUDGET_BYTES = 8 * 1024 * 1024;
+/**
+ * Time budget for one sync page; a page stops adding threads past it. The mirror gives a peer call
+ * 60 s, so a page of slow threads answers with what it has and the cursor carries on.
+ */
+const SYNC_PAGE_BUDGET_MS = 15_000;
 const DELTA_OVERLAP_MS = 2_000;
 const ACTORS = new Set(["user", "agent", "system"]);
 const SOURCES = new Set(["web", "mobile", "mcp", "provider", "server"]);
@@ -65,7 +71,6 @@ interface MessageRow {
   readonly created_at: string;
   readonly updated_at: string;
   readonly payload_json: string;
-  readonly turn_item_id: string | null;
 }
 
 interface RunRow {
@@ -99,7 +104,7 @@ const attachmentStubs = (raw: unknown): Array<Attachment> => {
   return stubs;
 };
 
-/** The redacted, bounded message an exported item carries. */
+/** The redacted, bounded message an exported item carries; its turn item id is resolved later. */
 const exportMessage = (row: MessageRow, position: number): HistoryMirrorItem | null => {
   const decoded = decodePayload(row.payload_json);
   if (decoded._tag === "None") return null;
@@ -112,7 +117,7 @@ const exportMessage = (row: MessageRow, position: number): HistoryMirrorItem | n
   );
   return {
     position,
-    itemId: TurnItemId.make(row.turn_item_id ?? row.message_id),
+    itemId: TurnItemId.make(row.message_id),
     messageId: MessageId.make(row.message_id),
     runId: row.run_id === null ? null : RunId.make(row.run_id),
     role: row.role,
@@ -173,6 +178,38 @@ export function makeSourceExport(sql: SqlClient.SqlClient) {
     json_extract(t.payload_json, '$.snoozedUntil') AS snoozed_until,
     t.created_at, t.updated_at`;
 
+  /**
+   * The turn item of each exported message, in one read per thread. Only message items carry
+   * `$.messageId`; migration 94 indexes exactly this expression, type list and json_valid term,
+   * so the read seeks each id instead of parsing every item of the thread once per message.
+   * When several items name one message, the lowest ordinal wins.
+   */
+  const turnItemIds = Effect.fn("HistoryMirrorSourceExport.turnItemIds")(function* (
+    threadId: string,
+    messageIds: ReadonlyArray<string>,
+  ) {
+    const found = new Map<string, { readonly ordinal: number; readonly turnItemId: string }>();
+    if (messageIds.length === 0) return found;
+    // No ORDER BY: sorting by ordinal would steer SQLite to walk every item of the thread in
+    // ordinal order instead of seeking the message index.
+    const rows = yield* sql<{ message_id: string; turn_item_id: string; ordinal: number }>`
+      SELECT json_extract(payload_json, '$.messageId') AS message_id, turn_item_id, ordinal
+      FROM orchestration_v2_projection_turn_items
+      WHERE thread_id = ${threadId} AND type IN ('user_message', 'assistant_message')
+        AND json_valid(payload_json)
+        AND json_extract(payload_json, '$.messageId') IN (SELECT value FROM json_each(${encodeIds(messageIds)}))`;
+    for (const item of rows) {
+      const current = found.get(item.message_id);
+      if (
+        current === undefined ||
+        item.ordinal < current.ordinal ||
+        (item.ordinal === current.ordinal && item.turn_item_id < current.turnItemId)
+      )
+        found.set(item.message_id, { ordinal: item.ordinal, turnItemId: item.turn_item_id });
+    }
+    return found;
+  });
+
   const exportThread = Effect.fn("HistoryMirrorSourceExport.exportThread")(function* (
     row: ThreadRow,
   ) {
@@ -181,10 +218,7 @@ export function makeSourceExport(sql: SqlClient.SqlClient) {
       WHERE thread_id = ${row.thread_id} AND role IN ('user', 'assistant')`;
     const total = counted?.total ?? 0;
     const messageColumns = sql`m.message_id, m.run_id, m.role, m.created_at, m.updated_at,
-      m.payload_json,
-      (SELECT ti.turn_item_id FROM orchestration_v2_projection_turn_items ti
-        WHERE ti.thread_id = m.thread_id
-          AND json_extract(ti.payload_json, '$.messageId') = m.message_id LIMIT 1) AS turn_item_id`;
+      m.payload_json`;
     const items: Array<HistoryMirrorItem> = [];
     let budget = HISTORY_MIRROR_LIMITS.threadTextBytes;
     let truncatedOlder = false;
@@ -230,6 +264,15 @@ export function makeSourceExport(sql: SqlClient.SqlClient) {
       }
       offset += rows.length;
     }
+    // Only the messages that made the budget need their turn item ids.
+    const itemIds = yield* turnItemIds(
+      row.thread_id,
+      items.map((item) => item.messageId),
+    );
+    const resolved = items.map((item) => {
+      const itemId = itemIds.get(item.messageId)?.turnItemId;
+      return itemId === undefined ? item : { ...item, itemId: TurnItemId.make(itemId) };
+    });
     const runs = yield* sql<RunRow>`SELECT run_id, ordinal, status, requested_at, completed_at,
         json_extract(payload_json, '$.providerInstanceId') AS provider_instance_id,
         json_extract(payload_json, '$.modelSelection.model') AS model,
@@ -275,7 +318,7 @@ export function makeSourceExport(sql: SqlClient.SqlClient) {
       runCount: runTotal?.runCount ?? 0,
       itemCount: total,
       runs: exportedRuns,
-      items: items.toSorted((left, right) => left.position - right.position),
+      items: resolved.toSorted((left, right) => left.position - right.position),
       truncatedOlder,
     };
     return thread;
@@ -313,7 +356,16 @@ export function makeSourceExport(sql: SqlClient.SqlClient) {
     const threads: Array<HistoryMirrorThread> = [];
     let bytes = 0;
     let truncatedByBudget = false;
+    const startedMs = yield* Clock.currentTimeMillis;
     for (const row of rows.slice(0, targeted ? rows.length : input.limit)) {
+      // A page always admits its first thread, so a slow thread never stalls paging.
+      if (
+        threads.length > 0 &&
+        (yield* Clock.currentTimeMillis) - startedMs >= SYNC_PAGE_BUDGET_MS
+      ) {
+        truncatedByBudget = true;
+        break;
+      }
       const thread = yield* exportThread(row);
       const size = Buffer.byteLength(encodeThread(thread), "utf8");
       if (threads.length > 0 && bytes + size > SYNC_PAGE_BUDGET_BYTES) {
@@ -324,6 +376,8 @@ export function makeSourceExport(sql: SqlClient.SqlClient) {
       threads.push(thread);
     }
     const last = threads.at(-1);
+    // A targeted page cut short by a budget simply omits the rest; the mirror asks again for the
+    // ids it did not get, so `hasMore` keeps its meaning for keyset pages only.
     const hasMore = !targeted && (rows.length > input.limit || truncatedByBudget);
     const nextCursor: HistoryMirrorCursor | null =
       last === undefined ? start : { updatedAt: last.updatedAt, threadId: last.threadId };

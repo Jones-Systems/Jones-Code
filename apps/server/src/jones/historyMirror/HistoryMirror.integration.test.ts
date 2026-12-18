@@ -16,7 +16,9 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import {
+  HISTORY_MIRROR_INVENTORY_ROUTE,
   HISTORY_MIRROR_SYNC_ROUTE,
+  type HistoryMirrorInventoryEntry,
   THREAD_HISTORY_MIRROR_VERSION,
 } from "@t3tools/contracts/jones/historyMirror";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -50,6 +52,7 @@ import { routeLayer } from "./http.ts";
 import { isMirrorReadTool, routeRead } from "./mcp.ts";
 import { replicaPath } from "./replica.ts";
 import * as Signals from "./signals.ts";
+import { inventoryDigest } from "./sourceExport.ts";
 import { mirrorKeyName, SOURCE_EPOCH_NAME } from "./tickets.ts";
 
 const START = Date.parse("2026-03-01T00:00:00.000Z");
@@ -480,6 +483,11 @@ const syncHits = (network: Network) =>
     (hit) => hit.origin === "https://laptop.invalid" && hit.path === HISTORY_MIRROR_SYNC_ROUTE,
   ).length;
 
+const inventoryHits = (network: Network) =>
+  network.hits.filter(
+    (hit) => hit.origin === "https://laptop.invalid" && hit.path === HISTORY_MIRROR_INVENTORY_ROUTE,
+  ).length;
+
 describe("thread history mirror across synthetic environments", () => {
   it.effect(
     "is off until granted, honours exclusions, then syncs snapshots, deltas and rollbacks",
@@ -555,6 +563,113 @@ describe("thread history mirror across synthetic environments", () => {
       expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
       expect(threadIds(yield* listLocal(mirror, laptop))).toEqual([]);
     }),
+  );
+
+  it.effect(
+    "regression: a snapshot longer than one burst continues before it reconciles or turns fresh",
+    () =>
+      Effect.gen(function* () {
+        const { network, laptop, mirror, mirrorSession, subscribe } = yield* world();
+        yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+        // More than 20 pages of 50, older than the seeded threads so they page first.
+        const BULK = 1_020;
+        yield* sourceSql(
+          laptop,
+          (
+            sql,
+          ) => sql`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ${BULK - 1})
+            INSERT INTO orchestration_v2_projection_threads
+              (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+               created_at, updated_at, archived_at, deleted_at, payload_json)
+            SELECT printf('t-bulk-%04d', i), ${P1}, printf('Bulk %d', i), 'codex', 'full-access',
+              'default', ${iso(START)}, ${iso(START)}, NULL, NULL,
+              ${json({ createdBy: "user", creationSource: "web", modelSelection: { model: "synthetic" } })}
+            FROM n`,
+        );
+        yield* subscribe();
+
+        // One burst: 20 pages, then it stops without an inventory and without calling it fresh.
+        expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("syncing");
+        expect(syncHits(network)).toBe(20);
+        expect(inventoryHits(network)).toBe(0);
+        const partial = yield* subscription(mirror, laptop);
+        expect(partial).toMatchObject({
+          syncState: "syncing",
+          lastSyncedAt: null,
+          leaseExpiresAt: null,
+          lastError: null,
+          threadCount: 1_000,
+        });
+        // A partial first copy is not served as the source's history.
+        expect((yield* Effect.flip(listLocal(mirror, laptop))).code).toBe("orchestration_error");
+
+        // The next burst finishes the round, reconciles once and only then turns fresh.
+        expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+        expect(inventoryHits(network)).toBe(1);
+        // The snapshot left nothing for the inventory to refetch.
+        expect(syncHits(network)).toBe(21);
+        const done = yield* subscription(mirror, laptop);
+        expect(done?.syncState).toBe("fresh");
+        expect(done?.lastSyncedAt).not.toBeNull();
+        expect(done?.threadCount).toBe(BULK + 3);
+      }),
+  );
+
+  it.effect(
+    "regression: reconcile asks again for threads a budget cut from a targeted page, then stops",
+    () =>
+      Effect.gen(function* () {
+        const { network, laptop, mirror, mirrorSession, subscribe } = yield* world();
+        yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+        yield* subscribe();
+        expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+
+        // Older than any delta window, so only the next inventory finds them. Three of these
+        // exceed the source's 8 MiB page budget, so a targeted page returns two at a time.
+        const big = ["t-big-0", "t-big-1", "t-big-2", "t-big-3"];
+        for (const id of big)
+          yield* insertThread(laptop, {
+            id,
+            projectId: P1,
+            title: `${id} ${"b".repeat(3 * 1024 * 1024)}`,
+            at: START,
+          });
+        // The inventory also lists a ghost the source never exports, as when a thread is deleted
+        // between the inventory and the targeted pages.
+        const targeted: Array<ReadonlyArray<string>> = [];
+        const serve = network.handlers.get(laptop.origin)!;
+        network.handlers.set(laptop.origin, async (request, clock) => {
+          const path = new URL(request.url).pathname;
+          if (path === HISTORY_MIRROR_SYNC_ROUTE) {
+            const body = (await request.clone().json()) as {
+              readonly threadIds?: ReadonlyArray<string>;
+            };
+            if (body.threadIds !== undefined) targeted.push(body.threadIds);
+          }
+          const response = await serve(request, clock);
+          if (path !== HISTORY_MIRROR_INVENTORY_ROUTE || !response.ok) return response;
+          const page = (await response.json()) as {
+            readonly entries: ReadonlyArray<HistoryMirrorInventoryEntry>;
+          };
+          const entries = [
+            ...page.entries,
+            { threadId: ThreadId.make("t-ghost"), updatedAt: iso(START) },
+          ].toSorted((left, right) => (left.threadId < right.threadId ? -1 : 1));
+          return Response.json({ ...page, entries, digest: inventoryDigest(entries) });
+        });
+
+        yield* TestClock.adjust("25 hours");
+        expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+        // Each retry asks only for what is still missing; an empty answer ends the batch.
+        expect(targeted).toEqual([
+          [...big, "t-ghost"],
+          ["t-big-2", "t-big-3", "t-ghost"],
+          ["t-ghost"],
+        ]);
+        const listed = threadIds(yield* listLocal(mirror, laptop));
+        for (const id of big) expect(listed).toContain(id);
+        expect(listed).not.toContain("t-ghost");
+      }),
   );
 
   it.effect("never stores webhook tokens, side chats or system messages", () =>
