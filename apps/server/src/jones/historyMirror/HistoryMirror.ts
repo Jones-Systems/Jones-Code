@@ -43,6 +43,7 @@ import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as Config from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
+import { backgroundRead } from "../serverParallelism/readClassification.ts";
 import { makeHistoryMirrorControl, type SubscriptionRow } from "./controlStore.ts";
 import { postPeer, type PeerPostOutcome } from "./peerHttp.ts";
 import {
@@ -212,6 +213,7 @@ export const make = Effect.gen(function* () {
   /** Whether the subscription is still on, read between pages so a disable stops a long round. */
   const stillEnabled = (source: EnvironmentId) =>
     control.getSubscription(source).pipe(
+      backgroundRead,
       Effect.map((current) => current !== null && current.enabled === 1),
       Effect.orElseSucceed(() => false),
     );
@@ -374,11 +376,11 @@ export const make = Effect.gen(function* () {
 
   const syncOnce: HistoryMirror["Service"]["syncOnce"] = Effect.fn("HistoryMirror.syncOnce")(
     function* (source) {
-      const initial = yield* control.getSubscription(source);
+      const initial = yield* control.getSubscription(source).pipe(backgroundRead);
       if (initial === null || initial.enabled !== 1) return "disabled" as const;
       // Opening first: a corrupt replica is rebuilt here and its cursor reset before it is read.
       yield* withReplica(source, () => undefined, { create: true }).pipe(Effect.ignore);
-      const row = (yield* control.getSubscription(source)) ?? initial;
+      const row = (yield* control.getSubscription(source).pipe(backgroundRead)) ?? initial;
       const startedAt = yield* nowIso;
       yield* control.patchSubscription(source, { lastAttemptAt: startedAt });
       if (links === undefined || http === undefined)
@@ -512,7 +514,7 @@ export const make = Effect.gen(function* () {
         state = { ...state, lastInventoryAt: yield* nowIso };
       }
 
-      const subscription = (yield* control.getSubscription(source)) ?? row;
+      const subscription = (yield* control.getSubscription(source).pipe(backgroundRead)) ?? row;
       const eviction = yield* withReplica(source, (replica) =>
         replica.evict(subscription.max_bytes),
       );
@@ -562,7 +564,7 @@ export const make = Effect.gen(function* () {
   ) {
     const remote = new Map<string, string>();
     let after: string | null = null;
-    const row = (yield* control.getSubscription(source))!;
+    const row = (yield* control.getSubscription(source).pipe(backgroundRead))!;
     while (true) {
       const outcome: PeerPostOutcome<HistoryMirrorInventoryResponse> = yield* post(
         HISTORY_MIRROR_INVENTORY_ROUTE,
@@ -697,7 +699,7 @@ export const make = Effect.gen(function* () {
     "HistoryMirror.refreshTicket",
   )(
     function* (source) {
-      const route = yield* control.getRoute(source);
+      const route = yield* control.getRoute(source).pipe(backgroundRead);
       if (route === null || route.enabled !== 1 || links === undefined || http === undefined)
         return false;
       const stored = yield* links.get(source).pipe(Effect.orElseSucceed(Option.none));
@@ -914,7 +916,10 @@ export const make = Effect.gen(function* () {
     const failures = new Map<string, number>();
     while (true) {
       const nowMs = yield* Clock.currentTimeMillis;
-      const rows = yield* control.listSubscriptions().pipe(Effect.orElseSucceed(() => []));
+      const rows = yield* control.listSubscriptions().pipe(
+        backgroundRead,
+        Effect.orElseSucceed(() => []),
+      );
       for (const row of rows) {
         const source = row.source_environment_id as EnvironmentId;
         if (row.enabled !== 1) continue;
@@ -978,9 +983,10 @@ export const make = Effect.gen(function* () {
             Effect.flatMap((signal) =>
               signal._tag === "reachable"
                 ? Effect.gen(function* () {
-                    const row = yield* control
-                      .getSubscription(signal.environmentId)
-                      .pipe(Effect.orElseSucceed(() => null));
+                    const row = yield* control.getSubscription(signal.environmentId).pipe(
+                      backgroundRead,
+                      Effect.orElseSucceed(() => null),
+                    );
                     // A reconnect: only a source the worker is backing off from needs waking.
                     if (
                       row?.enabled === 1 &&
@@ -1013,7 +1019,10 @@ export const make = Effect.gen(function* () {
 
   const ticketWorker = Effect.forever(
     Effect.gen(function* () {
-      const routes = yield* control.listRoutes().pipe(Effect.orElseSucceed(() => []));
+      const routes = yield* control.listRoutes().pipe(
+        backgroundRead,
+        Effect.orElseSucceed(() => []),
+      );
       for (const route of routes)
         if (route.enabled === 1)
           yield* refreshTicketIfStale(route.source_environment_id as EnvironmentId);

@@ -2388,3 +2388,107 @@ it.effect("worker loss fails the whole writer transaction and never recreates it
     { writerWorker: true },
   ),
 );
+
+it.effect.each([false, true])(
+  "quarantines a pooled slot on unproved retirement, isolates slot 0, and recovers on late exit (rejectTermination=%s)",
+  (rejectTermination) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-reader-quarantine-" });
+      const scope = yield* Scope.make();
+      const prepare = vi.spyOn(NodeSqlite.DatabaseSync.prototype, "prepare");
+      let database: NodeSqlite.DatabaseSync | undefined;
+      let retired: NodeWorkerThreads.Worker | undefined;
+      let releaseTermination = () => {};
+      yield* Effect.gen(function* () {
+        const context = yield* Layer.build(
+          SqliteClient.layer({
+            filename: path.join(directory, "state.sqlite"),
+            readerPool: readerPoolOptions(2),
+            readerFailureMode: "fail",
+            readerStartupTimeout: "100 millis",
+            // Real time: long enough for slot 0 to start while slot 1 is still retiring.
+            readerRetirementTimeout: "3 seconds",
+          }),
+        ).pipe(Effect.provideService(Scope.Scope, scope));
+        const sql = Context.get(context, SqlClient.SqlClient);
+        yield* sql`PRAGMA journal_mode = WAL`;
+        yield* sql`CREATE TABLE entries(name TEXT NOT NULL)`;
+        yield* sql`INSERT INTO entries VALUES ('first')`;
+        const writerContext = prepare.mock.contexts.at(-1);
+        if (writerContext instanceof NodeSqlite.DatabaseSync) database = writerContext;
+        prepare.mockRestore();
+        const background = countEntries(sql).pipe(
+          SqliteClient.readOnly,
+          withReadPriority("background"),
+        );
+        const before = startedWorkers.length;
+        silentWorkers.on = true;
+        silentWorkers.rejectTermination = rejectTermination;
+        silentWorkers.terminationGate = new Promise<void>((resolve) => {
+          releaseTermination = resolve;
+        });
+        // Slot 1 starts a worker that never opens; its startup times out and termination hangs.
+        const stuck = yield* Effect.forkChild(background.pipe(Effect.flip), {
+          startImmediately: true,
+        });
+        for (let turn = 0; turn < 100 && startedWorkers.length === before; turn++)
+          yield* eventLoopTurn;
+        retired = startedWorkers.at(-1)!;
+        assert.equal(startedWorkers.length, before + 1);
+        silentWorkers.on = false;
+        yield* TestClock.adjust("100 millis");
+        assert.equal(workerTerminals.get(retired)!.terminationRequests, 1);
+        // Slot 0 cold-starts on its own management lane while slot 1 is still retiring.
+        assert.equal(yield* countEntries(sql).pipe(SqliteClient.readOnly), 1);
+        assert.isUndefined(stuck.pollUnsafe(), "slot 0 must not wait for slot 1's retirement");
+        assert.equal(startedWorkers.length, before + 2);
+        assert.include(String((yield* Fiber.join(stuck)).reason.cause), "reader-unavailable");
+        // Quarantined: background reads fail at once and start nothing.
+        const quarantined = yield* background.pipe(Effect.flip);
+        assert.include(String(quarantined.reason.cause), "reader-unavailable");
+        assert.equal(startedWorkers.length, before + 2);
+        assert.equal(yield* countEntries(sql).pipe(SqliteClient.readOnly), 1);
+
+        releaseTermination();
+        yield* Effect.promise(() => workerExits.get(retired!)!);
+        yield* eventLoopTurn;
+        if (rejectTermination) {
+          // An exit after rejected termination is not proof: the slot stays quarantined.
+          yield* TestClock.adjust("1 minute");
+          const still = yield* background.pipe(Effect.flip);
+          assert.include(String(still.reason.cause), "reader-unavailable");
+          assert.equal(startedWorkers.length, before + 2);
+          const closed = yield* Effect.exit(Scope.close(scope, Exit.void));
+          assert.isTrue(Exit.isFailure(closed));
+          if (Exit.isFailure(closed))
+            assert.include(
+              Cause.pretty(closed.cause),
+              "SQLite writer retained because reader termination is unproved",
+            );
+          return;
+        }
+        // Late proof returns the slot after its cooldown.
+        const cooling = yield* background.pipe(Effect.flip);
+        assert.include(String(cooling.reason.cause), "reader-unavailable");
+        yield* TestClock.adjust("2 seconds");
+        assert.equal(yield* background, 1);
+        assert.equal(startedWorkers.length, before + 3);
+        assert.isTrue(Exit.isSuccess(yield* Effect.exit(Scope.close(scope, Exit.void))));
+      }).pipe(
+        Effect.ensuring(
+          Effect.gen(function* () {
+            silentWorkers.on = false;
+            silentWorkers.rejectTermination = false;
+            silentWorkers.terminationGate = undefined;
+            releaseTermination();
+            yield* Effect.exit(Scope.close(scope, Exit.void));
+            // Test-owned recovery only: release the writer a rejected termination retained.
+            if (database?.isOpen) database.close();
+            prepare.mockRestore();
+          }),
+        ),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);

@@ -21,6 +21,7 @@ import {
   type HistoryMirrorInventoryEntry,
   THREAD_HISTORY_MIRROR_VERSION,
 } from "@t3tools/contracts/jones/historyMirror";
+import { SqliteReaderAdmissionError } from "@t3tools/shared/jones/sqliteReaders/admissionFailure";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -31,6 +32,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import { SqlError, classifySqliteError } from "effect/sql/SqlError";
 import * as TestClock from "effect/testing/TestClock";
 import { FetchHttpClient, HttpRouter, HttpServer } from "effect/http";
 import { describe, expect } from "vite-plus/test";
@@ -76,6 +78,8 @@ interface Network {
   >;
   readonly offline: Set<string>;
   readonly hits: Array<{ readonly origin: string; readonly path: string }>;
+  /** Authentication failures a node answers with, by origin, instead of reading its sessions. */
+  readonly authFailures: Map<string, Auth.ServerAuthInternalError>;
   clock: Context.Context<never>;
 }
 
@@ -83,6 +87,7 @@ const makeNetwork = (): Network => ({
   handlers: new Map(),
   offline: new Set(),
   hits: [],
+  authFailures: new Map(),
   clock: Context.empty(),
 });
 
@@ -147,6 +152,8 @@ const makeNode = Effect.fn("test.makeNode")(function* (name: string, network: Ne
     }),
     Layer.mock(Auth.EnvironmentAuth)({
       authenticateMcpClient: (request) => {
+        const failure = network.authFailures.get(origin);
+        if (failure !== undefined) return Effect.fail(failure);
         const token = (request.headers.authorization ?? "").replace(/^Bearer /, "");
         const sessionId = sessions.get(token);
         return sessionId === undefined
@@ -852,6 +859,37 @@ describe("thread history mirror across synthetic environments", () => {
     }),
   );
 
+  it.effect("keeps the replica when the source is busy authenticating, then syncs again", () =>
+    Effect.gen(function* () {
+      const { network, laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      yield* subscribe();
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      // Session validation could not get a reader: the source answers 503, never 401/403.
+      network.authFailures.set(
+        laptop.origin,
+        new Auth.ServerAuthSessionCredentialValidationError({
+          cause: new SqlError({
+            reason: classifySqliteError(
+              new SqliteReaderAdmissionError({ reason: "queue-timeout" }),
+              {
+                message: "SQLite reader admission failed",
+                operation: "acquire",
+              },
+            ),
+          }),
+        }),
+      );
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("error");
+      expect((yield* subscription(mirror, laptop))?.syncState).toBe("error");
+      expect(NodeFS.existsSync(replicaPath(mirror.stateDir, laptop.id))).toBe(true);
+      expect(threadIds(yield* listLocal(mirror, laptop))).toContain("t-alpha");
+      expect(mirror.secrets.has(mirrorKeyName(laptop.id))).toBe(true);
+      network.authFailures.delete(laptop.origin);
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+    }),
+  );
+
   it.effect("serves an authorized third peer through a source-signed ticket only", () =>
     Effect.gen(function* () {
       const { network, laptop, mirror, mini, peerD, mirrorSession, miniSession, subscribe } =
@@ -951,6 +989,12 @@ describe("thread history mirror across synthetic environments", () => {
       yield* subscribe();
       const worker = yield* Effect.forkChild(mirror.mirror.run);
       yield* eventually(() => syncHits(network) >= 1);
+      // The source yields between exported threads, so let the first round finish before the
+      // clock moves: the debounce below must start before it is adjusted.
+      for (let turn = 0; turn < 2000; turn++) {
+        if ((yield* subscription(mirror, laptop))?.lastSyncedAt) break;
+        yield* settle;
+      }
       // The wake queued when the subscription was enabled runs once after its 2 s debounce.
       yield* TestClock.adjust("3 seconds");
       yield* eventually(() => syncHits(network) >= 2);
