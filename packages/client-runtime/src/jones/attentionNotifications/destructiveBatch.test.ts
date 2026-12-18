@@ -1,4 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
+import { mFallback, type M } from "gt-i18n";
 
 import {
   approveButtonLabel,
@@ -127,6 +128,52 @@ describe("destructive batch presentation", () => {
     expect(originPillLabel({ kind: "manual", device: "MacBook" })).toBe("Manual · MacBook");
     expect(originPillLabel({ kind: "mobile", device: "iPhone" })).toBe("Mobile · iPhone");
     expect(originPillLabel({ kind: "manual", device: " " })).toBe("Manual");
+  });
+
+  it("does not repeat a kind the server's label already names", () => {
+    // A typed request with no lineage is labelled just "Manual" by the server.
+    expect(originPillLabel({ kind: "manual", device: "Manual" })).toBe("Manual");
+    expect(originPillLabel({ kind: "manual", device: " manual " })).toBe("Manual");
+    expect(originPillLabel({ kind: "mobile", device: "Mobile" })).toBe("Mobile");
+    expect(originPillLabel({ kind: "voice", device: "Voice" })).toBe("Voice");
+    // Labels that start with the kind keep their device, with the separator normalized.
+    expect(originPillLabel({ kind: "manual", device: "Manual · MacBook" })).toBe(
+      "Manual · MacBook",
+    );
+    expect(originPillLabel({ kind: "voice", device: "Voice · MacBook" })).toBe("Voice · MacBook");
+    expect(originPillLabel({ kind: "mobile", device: "mobile·iPhone" })).toBe("Mobile · iPhone");
+    // A label that names the kind as a word of its own stays as written.
+    expect(originPillLabel({ kind: "mobile", device: "Mobile Dispatcher" })).toBe(
+      "Mobile Dispatcher",
+    );
+    expect(originPillLabel({ kind: "voice", device: "MacBook · Voice" })).toBe("MacBook · Voice");
+    // A word that only begins like the kind is still a device.
+    expect(originPillLabel({ kind: "manual", device: "Manually run" })).toBe(
+      "Manual · Manually run",
+    );
+  });
+
+  it("localizes the kind word and still recognizes the server's English one", () => {
+    const words: Record<string, string> = { Manual: "Manuell", Voice: "Sprache", Mobile: "Mobil" };
+    const german: M = (encodedMsg, options) => {
+      const english = mFallback(encodedMsg, options);
+      return (
+        typeof english === "string" ? (words[english] ?? english) : english
+      ) as typeof english;
+    };
+    expect(originPillLabel({ kind: "manual", device: "Manual" }, german)).toBe("Manuell");
+    expect(originPillLabel({ kind: "manual", device: "Manual · MacBook" }, german)).toBe(
+      "Manuell · MacBook",
+    );
+    expect(originPillLabel({ kind: "manual", device: "MacBook" }, german)).toBe(
+      "Manuell · MacBook",
+    );
+  });
+
+  it("names an origin the card has no word for only by the server's label", () => {
+    expect(originPillLabel({ kind: "other", device: "Scheduled" })).toBe("Scheduled");
+    expect(originPillLabel({ kind: "other", device: " Agent " })).toBe("Agent");
+    expect(originPillLabel({ kind: "other", device: "" })).toBe("");
   });
 
   it("shows the transcript toggle only for a voice request with an excerpt", () => {

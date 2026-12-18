@@ -91,6 +91,7 @@ function Tombstone({
 function AttentionCard({
   entry,
   surface,
+  fill,
   onOpenThread,
   onTogglePopout,
   onHide,
@@ -99,6 +100,8 @@ function AttentionCard({
 }: {
   entry: AttentionEntry;
   surface: "dock" | "popout";
+  /** The card fills a window of its own, so a long hold scrolls within that window's height. */
+  fill: boolean;
   onOpenThread: (entry: AttentionEntry) => void;
   onTogglePopout: ((entry: AttentionEntry) => void) | undefined;
   onHide: (entry: AttentionEntry) => void;
@@ -119,12 +122,18 @@ function AttentionCard({
   );
   if (entry.kind === "destructive") {
     return (
-      <div data-slot="attention-card" data-kind="destructive" {...scopeProps}>
+      <div
+        data-slot="attention-card"
+        data-kind="destructive"
+        className={fill ? "flex min-h-0 flex-col" : undefined}
+        {...scopeProps}
+      >
         <DestructiveGuardHoldCard
           // A new revision of the hold starts the checklist over, so no stale ticks carry across.
           key={entry.hold?.revision ?? 0}
           batch={entry.batch}
           header={header}
+          fill={fill}
           disabled={destructive === undefined || destructive.isResolving?.(entry) === true}
           onApprove={(decision, files) => destructive?.onApprove(entry, decision, files)}
           onDenyAll={(note, files) => destructive?.onDenyAll(entry, note, files)}
@@ -208,15 +217,24 @@ export function AttentionNotificationDock({
   }
 
   if (current === null && tombstones.length === 0) return null;
+  const floating = layout !== "fill";
+  // A destructive hold is a checklist to read item by item, so its dock is a little wider; both
+  // widths still give way to the main workspace's insets on a narrow window.
+  const wide = current?.kind === "destructive";
   return (
     <div
       data-slot="attention-dock"
       data-surface={surface}
+      data-width={floating ? (wide ? "wide" : "default") : undefined}
       className={cn(
         "flex min-w-0 flex-col gap-2",
-        layout === "fill"
-          ? "h-full w-full p-2"
-          : "pointer-events-none fixed right-[calc(1rem+var(--jones-main-right-inset,0px))] z-50 w-[min(28rem,calc(100vw-var(--jones-main-left-inset,0px)-var(--jones-main-right-inset,0px)-2rem))] [&>*]:pointer-events-auto [&>*]:[-webkit-app-region:no-drag]",
+        floating
+          ? "pointer-events-none fixed right-[calc(1rem+var(--jones-main-right-inset,0px))] z-50 [&>*]:pointer-events-auto [&>*]:[-webkit-app-region:no-drag]"
+          : "h-full w-full p-2",
+        floating &&
+          (wide
+            ? "w-[min(32rem,calc(100vw-var(--jones-main-left-inset,0px)-var(--jones-main-right-inset,0px)-2rem))]"
+            : "w-[min(28rem,calc(100vw-var(--jones-main-left-inset,0px)-var(--jones-main-right-inset,0px)-2rem))]"),
         layout === "floating" && "bottom-4",
         layout === "floating-top" && "top-12",
       )}
@@ -240,6 +258,7 @@ export function AttentionNotificationDock({
           key={current.key}
           entry={current}
           surface={surface}
+          fill={!floating}
           onOpenThread={onOpenThread}
           onTogglePopout={onTogglePopout}
           onHide={onHide}

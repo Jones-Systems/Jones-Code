@@ -34,19 +34,14 @@ import { cn } from "../../lib/utils";
 const QUIET_TINT_CLASS =
   "[--chat-composer-attached-outline:color-mix(in_srgb,var(--error)_30%,transparent)] [--chat-composer-attached-tint:transparent]";
 
+/**
+ * A small badge under an item's description. Badges wrap onto their own line, and their text
+ * wraps inside them, so a long size summary never takes width from the item's title.
+ */
+const BADGE_CLASS = "max-w-full rounded-md px-1.5 py-px text-2xs/4 wrap-break-word";
+
 function sizeLabel(bytes: number | null): string | null {
   return bytes === null ? null : `~${formatDestructiveBytes(bytes)}`;
-}
-
-/** The item's whole expected size; the footer totals what is still selected. */
-function ItemSize({ item }: { item: DestructiveBatchItem }) {
-  const label = sizeLabel(item.sizeBytes) ?? item.sizeSummary ?? null;
-  if (label === null) return null;
-  return (
-    <span data-slot="destructive-item-size" className="text-xs text-muted-foreground tabular-nums">
-      {label}
-    </span>
-  );
 }
 
 function DestructiveItemRow({
@@ -70,111 +65,178 @@ function DestructiveItemRow({
 }) {
   const gt = useGT();
   const labelId = useId();
+  const detailsId = useId();
   const state = itemCheckState(item, selection);
+  const skipped = state === "unchecked";
   const hasDetails = itemHasDetails(item);
   const selectedMembers = selection.get(item.id);
   const liveBytes = itemSelectedBytes(item, selection);
+  // The item's whole expected size; the footer totals what is still selected.
+  const size = sizeLabel(item.sizeBytes) ?? item.sizeSummary ?? null;
+  const hasMeta = size !== null || Boolean(item.riskLabel) || skipped || hasDetails;
   return (
-    <li data-slot="destructive-item" data-state={state} className="flex min-w-0 flex-col gap-1">
-      <div className="flex min-w-0 items-start gap-2">
-        <span
-          aria-hidden
-          className="mt-px w-4 shrink-0 text-end text-xs text-muted-foreground tabular-nums"
-        >
-          {index + 1}.
-        </span>
+    <li
+      data-slot="destructive-item"
+      data-state={state}
+      className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-2.5 border-b border-border/60 px-2.5 py-2 last:border-b-0"
+    >
+      {/* The h-5 slot matches the title's line box, so the checkbox stays on its first line. */}
+      <span className="flex h-5 items-center">
         <Checkbox
           aria-labelledby={labelId}
           checked={state === "checked"}
           indeterminate={state === "indeterminate"}
           disabled={disabled}
           onCheckedChange={onToggleItem}
-          className="mt-0.5"
         />
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <span id={labelId} className="min-w-0 text-sm wrap-anywhere">
-              {item.label}
-            </span>
+      </span>
+      <div data-slot="destructive-item-body" className="flex min-w-0 flex-col gap-1">
+        <p
+          data-slot="destructive-item-title"
+          className={cn(
+            "text-sm/5 font-medium wrap-break-word",
+            skipped ? "text-muted-foreground" : "text-foreground",
+          )}
+        >
+          <span
+            aria-hidden
+            className="me-1.5 text-xs font-normal text-muted-foreground tabular-nums"
+          >
+            {index + 1}.
+          </span>
+          <span id={labelId}>{item.label}</span>
+        </p>
+        {item.description ? (
+          <p
+            data-slot="destructive-item-description"
+            className="text-xs/4.5 text-muted-foreground wrap-break-word"
+          >
+            {item.description}
+          </p>
+        ) : null}
+        {hasMeta ? (
+          <div
+            data-slot="destructive-item-meta"
+            className="flex min-w-0 flex-wrap items-center gap-1.5 pt-0.5"
+          >
+            {size === null ? null : (
+              <span
+                data-slot="destructive-item-size"
+                className={cn(BADGE_CLASS, "bg-muted text-muted-foreground tabular-nums")}
+              >
+                {size}
+              </span>
+            )}
             {item.riskLabel ? (
               <span
                 data-slot="destructive-item-risk"
-                className="rounded-full border border-border/70 px-1.5 text-2xs text-muted-foreground"
+                className={cn(
+                  BADGE_CLASS,
+                  "border border-error/24 bg-error/8 font-medium text-error-foreground",
+                )}
               >
                 {item.riskLabel}
               </span>
             ) : null}
-          </span>
-          {item.description ? (
-            <span
-              data-slot="destructive-item-description"
-              className="text-xs text-muted-foreground wrap-anywhere"
-            >
-              {item.description}
-            </span>
-          ) : null}
-        </span>
-        <span className="flex shrink-0 flex-col items-end gap-0.5">
-          <ItemSize item={item} />
-          {hasDetails ? (
-            <button
-              type="button"
-              data-slot="destructive-item-expand"
-              aria-expanded={expanded}
-              aria-label={
-                expanded
-                  ? gt`Hide details for ${{ label: item.label }}`
-                  : gt`Show details for ${{ label: item.label }}`
-              }
-              className="rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
-              onClick={onToggleExpanded}
-            >
-              {expanded ? (
-                <ChevronUpIcon aria-hidden className="size-3.5" />
-              ) : (
-                <ChevronDownIcon aria-hidden className="size-3.5" />
-              )}
-            </button>
-          ) : null}
-        </span>
+            {skipped ? (
+              <span
+                data-slot="destructive-item-skipped"
+                className={cn(
+                  BADGE_CLASS,
+                  "border border-dashed border-border text-muted-foreground",
+                )}
+              >
+                <T>Skipped</T>
+              </span>
+            ) : null}
+            {hasDetails ? (
+              <button
+                type="button"
+                data-slot="destructive-item-expand"
+                aria-expanded={expanded}
+                aria-controls={expanded ? detailsId : undefined}
+                aria-label={
+                  expanded
+                    ? gt`Hide details for ${{ label: item.label }}`
+                    : gt`Show details for ${{ label: item.label }}`
+                }
+                className="ms-auto flex shrink-0 items-center gap-0.5 rounded-md px-1 text-2xs/5 font-medium text-muted-foreground outline-none hover:bg-muted/60 hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+                onClick={onToggleExpanded}
+              >
+                <T>Details</T>
+                <ChevronDownIcon
+                  aria-hidden
+                  className={cn(
+                    "size-3.5 transition-transform duration-150 motion-reduce:transition-none",
+                    expanded && "rotate-180",
+                  )}
+                />
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
       {hasDetails && expanded ? (
         <div
+          id={detailsId}
           data-slot="destructive-item-details"
-          className="ms-[calc(1rem+--spacing(2)+1rem+--spacing(2))] flex min-w-0 flex-col gap-1.5 pb-1 text-xs text-muted-foreground"
+          className="col-start-2 mt-2 flex min-w-0 flex-col gap-2 border-s-2 border-border/70 ps-3 text-xs/4.5 text-muted-foreground"
         >
-          {item.expandedExplanation ? <p>{item.expandedExplanation}</p> : null}
+          {item.expandedExplanation ? (
+            <p className="whitespace-pre-line text-foreground/80 wrap-break-word">
+              {item.expandedExplanation}
+            </p>
+          ) : null}
           {item.bullets && item.bullets.length > 0 ? (
-            <ul className="list-disc space-y-0.5 ps-4">
+            <ul className="list-disc space-y-0.5 ps-4 wrap-break-word marker:text-muted-foreground/70">
               {item.bullets.map((bullet) => (
                 <li key={bullet}>{bullet}</li>
               ))}
             </ul>
           ) : null}
           {item.members && item.members.length > 0 ? (
-            <ul className="flex flex-col gap-1" data-slot="destructive-members">
+            <ul
+              data-slot="destructive-members"
+              className="flex flex-col divide-y divide-border/50 rounded-lg border border-border/60"
+            >
               {item.members.map((member) => {
                 const checked = selectedMembers instanceof Set && selectedMembers.has(member.id);
                 const memberLabelId = `${labelId}-${member.id}`;
+                const memberMetaId = `${memberLabelId}-meta`;
                 return (
-                  <li key={member.id} className="flex min-w-0 items-center gap-2">
-                    <Checkbox
-                      aria-labelledby={memberLabelId}
-                      checked={checked}
-                      disabled={disabled}
-                      onCheckedChange={() => onToggleMember(member.id)}
-                    />
-                    <span
-                      id={memberLabelId}
-                      className="min-w-0 flex-1 text-foreground/80 wrap-anywhere"
-                    >
-                      {member.label}
+                  <li
+                    key={member.id}
+                    data-slot="destructive-member"
+                    data-state={checked ? "checked" : "unchecked"}
+                    className="flex min-w-0 items-start gap-2 px-2 py-1.5"
+                  >
+                    <span className="flex h-4.5 items-center">
+                      <Checkbox
+                        aria-labelledby={memberLabelId}
+                        aria-describedby={member.meta ? memberMetaId : undefined}
+                        checked={checked}
+                        disabled={disabled}
+                        onCheckedChange={() => onToggleMember(member.id)}
+                      />
+                    </span>
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span
+                        id={memberLabelId}
+                        className={cn(
+                          "wrap-break-word",
+                          checked ? "text-foreground/85" : "text-muted-foreground",
+                        )}
+                      >
+                        {member.label}
+                      </span>
                       {member.meta ? (
-                        <span className="text-muted-foreground"> · {member.meta}</span>
+                        <span id={memberMetaId} className="text-2xs/4 wrap-break-word">
+                          {member.meta}
+                        </span>
                       ) : null}
                     </span>
                     {member.sizeBytes === null ? null : (
-                      <span className="tabular-nums">{sizeLabel(member.sizeBytes)}</span>
+                      <span className="shrink-0 tabular-nums">{sizeLabel(member.sizeBytes)}</span>
                     )}
                   </li>
                 );
@@ -195,12 +257,13 @@ function DestructiveItemRow({
 /**
  * A hold on a destructive batch: a numbered checklist the user can approve in part, with the
  * running count and size of the selection. Approving hands back exactly what was ticked, plus any
- * note. It renders from `DestructiveBatchView`, not the wire contract.
+ * note. It renders from `DestructiveBatchView`, not the wire contract. Only the checklist scrolls.
  */
 export function DestructiveGuardHoldCard({
   batch,
   header,
   disabled = false,
+  fill = false,
   onApprove,
   onDenyAll,
   onAttachFiles,
@@ -210,6 +273,12 @@ export function DestructiveGuardHoldCard({
   /** The identity header row, drawn above the hold's own sub-bar. */
   header?: ReactNode;
   disabled?: boolean;
+  /**
+   * The card fills a height-bound column, such as a pop-out window: it grows to its content and
+   * the checklist gives way once the window runs out of room. Otherwise the checklist takes a
+   * share of the viewport.
+   */
+  fill?: boolean;
   onApprove: (decision: DestructiveDecision, files: ReadonlyArray<File>) => void;
   onDenyAll: (note: string | null, files: ReadonlyArray<File>) => void;
   /** Called with files the user adds; when absent the paperclip is hidden. */
@@ -229,6 +298,7 @@ export function DestructiveGuardHoldCard({
   const nextAttachmentId = useRef(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const files = attachments.map((attachment) => attachment.file);
+  const origin = originPillLabel(batch.origin, m);
   const summary = summarizeDestructiveSelection(batch.items, selection);
   const size = sizeLabel(summary.selectedBytes);
   const sizeText = size === null ? null : `${size}${summary.sizeIsPartial ? "+" : ""}`;
@@ -253,12 +323,12 @@ export function DestructiveGuardHoldCard({
       detached
       variant="error"
       data-slot="destructive-hold-card"
-      className={cn(QUIET_TINT_CLASS, "flex flex-col", className)}
+      className={cn(QUIET_TINT_CLASS, "flex flex-col", fill && "min-h-0", className)}
     >
       {header}
       <div
         data-slot="destructive-subbar"
-        className="flex min-w-0 flex-wrap items-center gap-2 px-3 pt-1 pb-2"
+        className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-3 pt-1 pb-2"
       >
         <span
           data-slot="destructive-label"
@@ -267,18 +337,20 @@ export function DestructiveGuardHoldCard({
           <TriangleAlertIcon aria-hidden className="size-3" />
           <T>DESTRUCTIVE</T>
         </span>
-        <span
-          data-slot="destructive-origin"
-          className="rounded-full border border-border/70 px-2 py-0.5 text-2xs text-muted-foreground"
-        >
-          {originPillLabel(batch.origin, m)}
-        </span>
+        {origin.length > 0 ? (
+          <span
+            data-slot="destructive-origin"
+            className="max-w-full truncate rounded-full border border-border/70 px-2 py-0.5 text-2xs text-muted-foreground"
+          >
+            {origin}
+          </span>
+        ) : null}
         {hasTranscriptExcerpt(batch.origin) ? (
           <button
             type="button"
             data-slot="destructive-transcript-toggle"
             aria-expanded={transcriptOpen}
-            className="flex items-center gap-0.5 text-2xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+            className="flex items-center gap-0.5 rounded-sm text-2xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
             onClick={() => setTranscriptOpen((open) => !open)}
           >
             <T>Transcript snippet</T>
@@ -292,7 +364,7 @@ export function DestructiveGuardHoldCard({
         {transcriptOpen && hasTranscriptExcerpt(batch.origin) ? (
           <p
             data-slot="destructive-transcript"
-            className="basis-full text-xs text-muted-foreground italic"
+            className="basis-full text-xs text-muted-foreground italic wrap-break-word"
           >
             “{batch.origin.transcriptExcerpt}”
           </p>
@@ -301,7 +373,10 @@ export function DestructiveGuardHoldCard({
       <ol
         data-slot="destructive-items"
         aria-label={gt`Items to remove`}
-        className="flex max-h-64 min-w-0 flex-col gap-2 overflow-y-auto overscroll-contain px-3 pb-2"
+        className={cn(
+          "mx-3 flex min-w-0 flex-col overflow-y-auto overscroll-contain rounded-xl border border-border/70 bg-background/50 dark:bg-background/25",
+          fill ? "min-h-16" : "max-h-[clamp(8rem,calc(100dvh-20rem),28rem)]",
+        )}
       >
         {batch.items.map((item, index) => (
           <DestructiveItemRow
@@ -323,7 +398,7 @@ export function DestructiveGuardHoldCard({
           />
         ))}
       </ol>
-      <div className="flex min-w-0 flex-col gap-2 px-3 pb-3">
+      <div data-slot="destructive-footer" className="flex min-w-0 flex-col gap-2 px-3 pt-2.5 pb-3">
         <div className="relative min-w-0">
           <textarea
             id={noteId}
@@ -401,28 +476,32 @@ export function DestructiveGuardHoldCard({
           >
             {summaryText}
           </p>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            data-slot="destructive-deny"
-            disabled={disabled}
-            onClick={() =>
-              onDenyAll(buildDestructiveDecision(batch.items, selection, note).note, files)
-            }
-          >
-            <T>Deny all</T>
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="destructive-outline"
-            data-slot="destructive-approve"
-            disabled={disabled || summary.selectedCount === 0}
-            onClick={() => onApprove(buildDestructiveDecision(batch.items, selection, note), files)}
-          >
-            {approveButtonLabel(summary, note, m)}
-          </Button>
+          <div className="ms-auto flex shrink-0 items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              data-slot="destructive-deny"
+              disabled={disabled}
+              onClick={() =>
+                onDenyAll(buildDestructiveDecision(batch.items, selection, note).note, files)
+              }
+            >
+              <T>Deny all</T>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="destructive-outline"
+              data-slot="destructive-approve"
+              disabled={disabled || summary.selectedCount === 0}
+              onClick={() =>
+                onApprove(buildDestructiveDecision(batch.items, selection, note), files)
+              }
+            >
+              {approveButtonLabel(summary, note, m)}
+            </Button>
+          </div>
         </div>
       </div>
     </ComposerBanner.Root>
