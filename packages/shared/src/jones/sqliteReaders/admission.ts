@@ -37,6 +37,10 @@ export interface ReaderSlot {
   readonly retire: (reason: string) => Effect.Effect<void>;
   /** False keeps the slot quarantined: a failed termination is not an exit. */
   readonly settled: Effect.Effect<boolean>;
+  /** Late termination proof for a quarantined slot; returns an unsubscribe. */
+  readonly onRecovered?: (listener: () => void) => () => void;
+  /** Synchronous proof probe: closes the gap between `settled` and quarantine publication. */
+  readonly isRetirementProved?: () => boolean;
 }
 
 export interface ReaderLease {
@@ -163,6 +167,12 @@ export const makeReaderPool = Effect.fnUntraced(function* (
   let checkpointSince = now();
   let closed = false;
   const runSync = Effect.runSyncWith(yield* Effect.context<never>());
+  /** Diagnostics and notifications outside a fiber must never change admission. */
+  const runSafely = (effect: Effect.Effect<void>) => {
+    try {
+      runSync(effect);
+    } catch {}
+  };
   // One record per closed-gate episode: the history that shows how often and how long reads wait.
   type GateEpisode = {
     readonly start: number;
@@ -200,6 +210,10 @@ export const makeReaderPool = Effect.fnUntraced(function* (
   const heldByCheckpoint = (priority: SqliteReadPriority) =>
     !checkpoint.isOpen() && !(priority === "interactive" && pressureLane());
   const depth = () => queues.interactive.length + queues.background.length;
+  // A quarantined slot keeps its occupancy, so it is never elected; it cannot serve until proof.
+  const slotUnavailable = (slot: ReaderSlot, slotId: number) =>
+    lifecycle[slotId]!.phase === "quarantined" ||
+    (!occupied[slotId] && slot.available?.() === false);
   const notePeak = () => {
     if (episode === undefined) return;
     for (const priority of ["interactive", "background"] as const) {
@@ -403,17 +417,43 @@ export const makeReaderPool = Effect.fnUntraced(function* (
     for (const priority of ["interactive", "background"] as const) {
       const eligible = priority === "interactive" ? slots : slots.slice(1);
       const offset = priority === "interactive" ? 0 : 1;
-      if (
-        !eligible.every((slot, index) => !occupied[index + offset] && slot.available?.() === false)
-      )
-        continue;
+      if (!eligible.every((slot, index) => slotUnavailable(slot, index + offset))) continue;
       for (const waiter of queues[priority].splice(0)) {
         waiter.done = true;
         NodeTimers.clearTimeout(waiter.timer);
+        observe({
+          phase: "queue",
+          priority,
+          slotId: -1,
+          generation: 0,
+          durationMs: now() - waiter.start,
+          outcome: "unavailable",
+          queueDepth: depth(),
+        });
         waiter.resume(admissionError("reader-unavailable"));
       }
     }
   };
+  // Late termination proof returns a quarantined slot to service exactly once.
+  const recoverSlot = (slotId: number) => {
+    if (closed || lifecycle[slotId]!.phase !== "quarantined") return;
+    const quarantinedMs = Math.round(now() - lifecycle[slotId]!.since);
+    occupied[slotId] = false;
+    mark(slotId, "idle");
+    runSafely(
+      Effect.logInfo("SQLite reader slot recovered after late retirement proof", {
+        slotId,
+        generation: slots[slotId]!.generation(),
+        quarantinedMs,
+      }),
+    );
+    // A checkpoint notification failure must not strand recovered capacity.
+    runSafely(checkpoint.readerReleased());
+    dispatch();
+  };
+  const unsubscribeRecovery = slots.map(
+    (slot, slotId) => slot.onRecovered?.(() => recoverSlot(slotId)) ?? (() => {}),
+  );
   const unsubscribe = checkpoint.subscribe(() => {
     const time = now();
     if (checkpointState !== checkpoint.state()) {
@@ -441,6 +481,11 @@ export const makeReaderPool = Effect.fnUntraced(function* (
     Effect.sync(() => {
       closed = true;
       unsubscribe();
+      for (const unsubscribeSlot of unsubscribeRecovery) {
+        try {
+          unsubscribeSlot();
+        } catch {}
+      }
       for (const queue of Object.values(queues)) {
         for (const waiter of queue.splice(0)) {
           waiter.done = true;
@@ -564,6 +609,23 @@ export const makeReaderPool = Effect.fnUntraced(function* (
                   });
                   if (safe) occupied[slotId] = false;
                   mark(slotId, safe ? "idle" : "quarantined");
+                  if (!safe) {
+                    runSafely(
+                      Effect.logWarning(
+                        "SQLite reader slot quarantined after unproved retirement",
+                        {
+                          slotId,
+                          generation: slots[slotId]!.generation(),
+                          timedOut,
+                        },
+                      ),
+                    );
+                    // Proof may have landed between `settled` and the quarantine above.
+                    if (slots[slotId]!.isRetirementProved?.() === true) {
+                      recoverSlot(slotId);
+                      return;
+                    }
+                  }
                   // A lane read started at the final frame; the checkpoint's own retry cadence
                   // covers it, so its release must not force an extra checkpoint attempt.
                   if (!viaPressureLane) yield* checkpoint.readerReleased();
