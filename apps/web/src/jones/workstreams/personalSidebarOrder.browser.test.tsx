@@ -28,6 +28,7 @@ import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
 import { usePersonalWorkstreams } from "~/state/workstreamsPersonal";
 import { writeLocalStorageValue } from "~/hooks/useLocalStorage";
+import { THREAD_STATUS_FILTER_SESSION_KEY } from "../threadStatusFilter/useThreadStatusFilter";
 import { personalNamedGroupsHiddenKey } from "./personalSidebarOrder";
 import { personalSharedStatusFilterKey, personalStatusFilterKey } from "./personalStatusFilter";
 import {
@@ -83,7 +84,7 @@ vi.mock(
     return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
   },
 );
-vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
+vi.mock(import("~/jones/hostStatus/requestLatencyState"), async (original) => ({
   ...(await original()),
   trackRpcRequestSent: () => {},
 }));
@@ -284,10 +285,12 @@ async function withSidebar(
   vi.mocked(usePersonalWorkstreams).mockImplementation(function useFixtureWorkstreams() {
     return { controller, state: useAtomValue(workstreamState) };
   });
+  sessionStorage.removeItem(THREAD_STATUS_FILTER_SESSION_KEY);
   using _restore = {
     [Symbol.dispose]() {
       showHeader.value = false;
       vi.mocked(usePersonalWorkstreams).mockReset();
+      sessionStorage.removeItem(THREAD_STATUS_FILTER_SESSION_KEY);
       for (const key of [
         "jones:workstreams:collapsed:alpha",
         "jones:workstreams:collapsed:beta",
@@ -380,6 +383,21 @@ it("lays out Unassigned before named Workstreams and traverses that order both w
   });
 });
 
+it("collapses and reopens just the named Workstream from its left color bar", async () => {
+  await withSidebar(async ({ rows }) => {
+    const initial = rows();
+    const rail = page.getByRole("button", {
+      name: "Toggle alpha from the color bar",
+      exact: true,
+    });
+    await rail.click();
+    await vi.waitFor(() => expect(rows()).toEqual(initial.filter((id) => !id.startsWith("a"))));
+    await expect.element(rail).toHaveAttribute("aria-expanded", "false");
+    await rail.click();
+    await vi.waitFor(() => expect(rows()).toEqual(initial));
+  });
+});
+
 it("places drafts beneath the Workstreams header and visits them before Unassigned", async () => {
   await withSidebar(async ({ router, rows, visit, step }) => {
     const draftId = DraftId.make("workstreams-draft");
@@ -415,6 +433,98 @@ it("places drafts beneath the Workstreams header and visits them before Unassign
       .element(page.getByRole("button", { name: "Show all Workstreams", exact: true }))
       .toBeVisible();
     await expect.element(draft).toBeVisible();
+  });
+});
+
+it("keeps sidebar drafts visible across every status filter without showing an empty state", async () => {
+  await withSidebar(async ({ router, rows }) => {
+    const promptDraftId = DraftId.make("status-filter-prompt-draft");
+    const retainedDraftId = DraftId.make("status-filter-retained-draft");
+    const store = useComposerDraftStore.getState();
+    using _drafts = {
+      [Symbol.dispose]() {
+        store.clearDraftThread(promptDraftId);
+        store.clearDraftThread(retainedDraftId);
+      },
+    };
+    await act(() => {
+      store.setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), promptDraftId, {
+        threadId: ThreadId.make("status-filter-prompt-thread"),
+        createdAt: "2026-11-17T12:00:00.000Z",
+      });
+      store.setPrompt(promptDraftId, "Draft stays visible under status filters");
+      store.setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), retainedDraftId, {
+        threadId: ThreadId.make("status-filter-retained-thread"),
+        createdAt: "2026-11-17T12:01:00.000Z",
+      });
+      store.retainDraftThread(retainedDraftId);
+    });
+
+    const pill = page.getByRole("button", {
+      name: /Double-click within \d+ ms to hide working threads/,
+    });
+    const draftRows = page.getByTestId("sidebar-draft-row");
+    const clickPillAt = async (timeStamp: number) =>
+      act(() => {
+        const event = new MouseEvent("click", { bubbles: true, detail: 1 });
+        Object.defineProperty(event, "timeStamp", { value: timeStamp });
+        pill.element().dispatchEvent(event);
+      });
+
+    await expect.element(draftRows.nth(0)).toBeVisible();
+    await expect.element(draftRows.nth(1)).toBeVisible();
+
+    // Single-click cycles: working -> needs input -> done -> all.
+    await clickPillAt(1000);
+    await expect.element(pill).toHaveAccessibleName(/Showing working\./);
+    await expect.element(draftRows.nth(0)).toBeVisible();
+    await expect.element(draftRows.nth(1)).toBeVisible();
+
+    await clickPillAt(2000);
+    await expect.element(pill).toHaveAccessibleName(/Showing needs input\./);
+    await vi.waitFor(() => expect(rows()).toEqual([]));
+    await expect.element(draftRows.nth(0)).toBeVisible();
+    await expect.element(draftRows.nth(1)).toBeVisible();
+    await expect.element(page.getByText("No threads yet")).not.toBeInTheDocument();
+
+    await clickPillAt(3000);
+    await expect.element(pill).toHaveAccessibleName(/Showing done\./);
+    await expect.element(draftRows.nth(0)).toBeVisible();
+    await expect.element(draftRows.nth(1)).toBeVisible();
+    await expect.element(page.getByText("No threads yet")).not.toBeInTheDocument();
+
+    // Double-click switches to Hide working; triple-click switches to pinned.
+    await clickPillAt(4000);
+    await clickPillAt(4100);
+    await expect.element(pill).toHaveAccessibleName(/Showing Hide working\./);
+    await vi.waitFor(() => expect(rows()).toEqual([]));
+    await expect.element(draftRows.nth(0)).toBeVisible();
+    await expect.element(draftRows.nth(1)).toBeVisible();
+    await expect.element(page.getByText("No threads yet")).not.toBeInTheDocument();
+
+    await clickPillAt(4200);
+    await expect.element(pill).toHaveAccessibleName(/Showing pinned\./);
+    await expect.element(draftRows.nth(0)).toBeVisible();
+    await expect.element(draftRows.nth(1)).toBeVisible();
+    await expect.element(page.getByText("No threads yet")).not.toBeInTheDocument();
+
+    // Return to Hide working and confirm clicking a draft row still navigates to it.
+    await clickPillAt(5000);
+    await clickPillAt(5100);
+    await expect.element(pill).toHaveAccessibleName(/Showing Hide working\./);
+    await userEvent.click(draftRows.nth(1));
+    await vi.waitFor(() =>
+      expect(router.history.location.pathname).toBe(`/draft/${promptDraftId}`),
+    );
+    await expect.element(draftRows.nth(1)).toHaveAttribute("aria-current", "page");
+
+    // Thread search hides drafts while searching, then restores them under Hide working.
+    const searchInput = page.getByRole("combobox", { name: "Search threads" });
+    await searchInput.fill("missing query");
+    await expect.element(draftRows.first()).not.toBeInTheDocument();
+    await searchInput.fill("");
+    await expect.element(draftRows.nth(0)).toBeVisible();
+    await expect.element(draftRows.nth(1)).toBeVisible();
   });
 });
 

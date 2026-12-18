@@ -14,6 +14,7 @@ import {
 const mocks = vi.hoisted(() => ({
   checkHttpOrigin: Symbol("check-http-origin"),
   connectionStateAtom: vi.fn(),
+  preparedConnectionValueAtom: vi.fn(),
   createAssetUrl: vi.fn(),
   createUploadUrl: Symbol("create-upload-url"),
   executeAtomQuery: vi.fn(),
@@ -79,6 +80,7 @@ vi.mock("../state/attachments", async () => {
 });
 
 vi.mock("../state/session", () => ({
+  environmentSession: { preparedConnectionValueAtom: mocks.preparedConnectionValueAtom },
   readEnvironmentScope: mocks.readEnvironmentScope,
   readPreparedConnection: mocks.readPreparedConnection,
 }));
@@ -113,6 +115,7 @@ class TestXmlHttpRequest {
   progressListener: ProgressListener | null = null;
 
   readonly upload = {
+    onerror: null as (() => void) | null,
     addEventListener: (_event: string, listener: ProgressListener) => {
       this.progressListener = listener;
     },
@@ -150,6 +153,11 @@ class TestXmlHttpRequest {
     this.listeners.get("load")?.();
   }
 
+  refuse(): void {
+    this.upload.onerror?.();
+    this.fail();
+  }
+
   fail(): void {
     this.listeners.get("error")?.();
   }
@@ -185,6 +193,10 @@ function makeFile(id: string): ComposerFileAttachment {
   };
 }
 
+const preparedConnections = Atom.family((_environmentId: EnvironmentId) =>
+  Atom.make({ httpBaseUrl: "https://environment.test/" }),
+);
+
 const connectionStates = Atom.family((_environmentId: EnvironmentId) =>
   Atom.make(AsyncResult.success({ phase: "connected" })),
 );
@@ -199,6 +211,10 @@ function setConnected(environmentId: EnvironmentId, connected: boolean) {
 describe("attachmentUploadQueue", () => {
   beforeEach(() => {
     mocks.connectionStateAtom.mockImplementation(connectionStates);
+    mocks.preparedConnectionValueAtom.mockImplementation(preparedConnections);
+    appAtomRegistry.set(preparedConnections(firstEnvironment), {
+      httpBaseUrl: "https://environment.test/",
+    });
     setConnected(firstEnvironment, true);
     setConnected(secondEnvironment, true);
     TestXmlHttpRequest.requests = [];
@@ -209,7 +225,9 @@ describe("attachmentUploadQueue", () => {
     mocks.runAtomCommand.mockReset();
     mocks.readEnvironmentScope.mockReset().mockReturnValue(true);
     mocks.readPreparedConnection.mockReset();
-    mocks.readPreparedConnection.mockReturnValue({ httpBaseUrl: "https://environment.test/" });
+    mocks.readPreparedConnection.mockImplementation((id: EnvironmentId) =>
+      appAtomRegistry.get(preparedConnections(id)),
+    );
     mocks.runAtomCommand.mockImplementation(
       async (
         _registry: unknown,
@@ -519,6 +537,86 @@ describe("attachmentUploadQueue", () => {
     await Promise.resolve();
     TestXmlHttpRequest.requests[4]!.complete();
     await awaitAttachmentUploads([images[3]!.id]);
+  });
+
+  it("retries a fast upload refusal only once on the same mint and cancels the wait on removal", async () => {
+    vi.useFakeTimers();
+    try {
+      const image = makeImage("fast-refusal");
+      startAttachmentUpload({ environmentId: firstEnvironment, image });
+      await Promise.resolve();
+      const requests = TestXmlHttpRequest.requests;
+      requests[0]!.refuse();
+      await vi.advanceTimersByTimeAsync(349);
+      expect(requests).toHaveLength(1);
+      expect(readAttachmentUpload(image.id)?.status).toBe("uploading");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(requests).toHaveLength(2);
+      expect(requests[1]!.url).toBe(requests[0]!.url);
+      expect(mocks.runAtomCommand).toHaveBeenCalledTimes(1);
+      requests[1]!.refuse();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(requests).toHaveLength(2);
+      expect(readAttachmentUpload(image.id)?.status).toBe("failed");
+      expect(mocks.runAtomCommand).toHaveBeenCalledWith(
+        expect.anything(),
+        mocks.checkHttpOrigin,
+        firstEnvironment,
+        expect.anything(),
+      );
+
+      retryAttachmentUpload({ environmentId: firstEnvironment, image });
+      await vi.advanceTimersByTimeAsync(0);
+      requests[2]!.refuse();
+      await vi.advanceTimersByTimeAsync(100);
+      releaseAttachmentUpload(image.id);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(requests).toHaveLength(3);
+      expect(readAttachmentUpload(image.id)).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("finishes a fast refusal retry without probing or re-minting", async () => {
+    vi.useFakeTimers();
+    try {
+      const image = makeImage("transient");
+      startAttachmentUpload({ environmentId: firstEnvironment, image });
+      await Promise.resolve();
+      TestXmlHttpRequest.requests[0]!.refuse();
+      await vi.advanceTimersByTimeAsync(350);
+      TestXmlHttpRequest.requests[1]!.complete();
+      await awaitAttachmentUploads([image.id]);
+      expect(readAttachmentUpload(image.id)?.status).toBe("ready");
+      expect(mocks.runAtomCommand).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("retries a held failure after an HTTP origin change while the socket stays connected", async () => {
+    const image = makeImage("origin-change");
+    startAttachmentUpload({ environmentId: firstEnvironment, image });
+    await Promise.resolve();
+    const requests = TestXmlHttpRequest.requests;
+    requests[0]!.progress(1, 3);
+    requests[0]!.refuse();
+    await awaitAttachmentUploads([image.id]);
+    expect(readAttachmentUpload(image.id)?.status).toBe("failed");
+    appAtomRegistry.set(preparedConnections(firstEnvironment), {
+      httpBaseUrl: "https://environment.test/",
+    });
+    await Promise.resolve();
+    expect(requests).toHaveLength(1);
+    appAtomRegistry.set(preparedConnections(firstEnvironment), {
+      httpBaseUrl: "https://healthy.test/",
+    });
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests[1]!.url).toContain("https://healthy.test/");
+    requests[1]!.complete();
+    await awaitAttachmentUploads([image.id]);
+    expect(readAttachmentUpload(image.id)?.status).toBe("ready");
   });
 
   it("checks the HTTP origin on transport error and auto-retries after route failover, not on HTTP status rejection", async () => {

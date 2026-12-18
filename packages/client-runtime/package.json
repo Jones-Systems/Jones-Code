@@ -23,7 +23,10 @@
       "types": "./src/jones/worktreePublish/http.ts",
       "import": "./src/jones/worktreePublish/http.ts"
     },
+    "./mobile-terminal-input": "./src/mobileTerminalInput.ts",
+    "./mobile-thread-title": "./src/mobileThreadTitle.ts",
     "./read-aloud": "./src/readAloud.ts",
+    "./welcome-motion": "./src/welcomeMotion.ts",
     "./navigation-entries": {
       "types": "./src/navigationEntries.ts",
       "default": "./src/navigationEntries.ts"
@@ -952,10 +955,6 @@
       "types": "./src/voiceReview/fixtures.ts",
       "default": "./src/voiceReview/fixtures.ts"
     },
-    "./conversations": {
-      "types": "./src/conversations/index.ts",
-      "default": "./src/conversations/index.ts"
-    },
     "./voice-review": {
       "types": "./src/voice-review.ts",
       "default": "./src/voice-review.ts"
@@ -975,6 +974,14 @@
     "./jones/repo-freshness": {
       "types": "./src/jones/repoFreshness.ts",
       "default": "./src/jones/repoFreshness.ts"
+    },
+    "./jones/thread-checklist": {
+      "types": "./src/jones/threadChecklist.ts",
+      "default": "./src/jones/threadChecklist.ts"
+    },
+    "./jones/message-origins": {
+      "types": "./src/jones/messageOrigins.ts",
+      "default": "./src/jones/messageOrigins.ts"
     },
     "./jones/remoteAdmission/adapter": {
       "types": "./src/jones/remoteAdmission/adapter.ts",

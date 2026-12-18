@@ -55,6 +55,8 @@ import {
 } from "./threadDetailsPanelStyles";
 import { Menu, MenuPopup } from "../ui/menu";
 import { RepoFreshnessControl } from "../../jones/repoFreshness/RepoFreshnessControl";
+import { StartSideChat } from "../../jones/linkedThreads/StartSideChat";
+import { ThreadDetailsChecklistControl } from "../../jones/threadChecklist/ThreadDetailsChecklistControl";
 
 interface ThreadDetailsPanelProps extends Pick<
   ComponentProps<typeof ThreadDetailsCard>,
@@ -95,6 +97,8 @@ interface ThreadDetailsPanelProps extends Pick<
   onComposerFocusRequest: () => void;
   onOpenChanges?: () => void;
   onRunProjectScript: (script: ProjectScript) => void;
+  startSideChat?: ComponentProps<typeof StartSideChat> | null;
+  onOpenChecklist?: (() => void) | undefined;
   onAddProjectScript: ComponentProps<typeof ProjectScriptsControl>["onAddScript"];
   onUpdateProjectScript: ComponentProps<typeof ProjectScriptsControl>["onUpdateScript"];
   onDeleteProjectScript: (scriptId: string) => Promise<ProjectScriptActionResult>;
@@ -173,7 +177,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
         // Popups the card opens bubble here through React; they, fields, links, and selected text
         // keep their own menus.
         const target = event.target;
-        const selection = window.getSelection();
+        const selection = event.currentTarget.ownerDocument.getSelection();
         if (
           !(target instanceof Element) ||
           !event.currentTarget.contains(target) ||
@@ -245,6 +249,18 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                 onAddScript={props.onAddProjectScript}
                 onUpdateScript={props.onUpdateProjectScript}
                 onDeleteScript={props.onDeleteProjectScript}
+              />
+            ) : null,
+          startSideChat:
+            visible.startSideChat && props.startSideChat ? (
+              <StartSideChat key={props.threadId} {...props.startSideChat} />
+            ) : null,
+          checklist:
+            visible.checklist && props.isServerThread && props.onOpenChecklist ? (
+              <ThreadDetailsChecklistControl
+                key={props.threadId}
+                threadRef={activeThreadRef}
+                onOpen={props.onOpenChecklist}
               />
             ) : null,
           branch:

@@ -128,11 +128,6 @@ import {
 } from "./relay.ts";
 
 import { makeJonesHttpGroups } from "./jones/environmentHttpGroups.ts";
-export {
-  EnvironmentConversationLibraryErrorSchema,
-  EnvironmentConversationLibraryErrorCode,
-  type EnvironmentConversationLibraryError,
-} from "./jones/environmentHttpGroups.ts";
 
 const OptionalBearerHeaders = Schema.Struct({
   authorization: Schema.optionalKey(Schema.String),
@@ -825,13 +820,15 @@ export const EnvironmentOrchestrationThreadHistoryQuery = Schema.Struct({
   cursor: TrimmedNonEmptyString,
   threadMoveEvents: Schema.optionalKey(Schema.String),
   throughEntryId: Schema.optional(TrimmedNonEmptyString),
+  /** "1" targets the first entry in the thread. */
+  throughStart: Schema.optionalKey(Schema.Literal("1")),
   view: Schema.optional(Schema.Literals(["conversation", "activity", "work"])),
   /** "1" defers completed work items behind Worked-for anchors. */
   deferWork: Schema.optionalKey(Schema.String),
   /** "1" (with deferWork="1") also defers folded completed turn replies, older settled subagent items, and checkpoints. */
   deferTurns: Schema.optionalKey(Schema.String),
   /**
-   * With `throughEntryId`: the client can hold a page that does not reach `cursor`, so a
+   * With a target: the client can hold a page that does not reach `cursor`, so a
    * target far back comes as the page around it, marked `detached`.
    */
   detach: Schema.optionalKey(Schema.String),
@@ -996,7 +993,6 @@ const {
   EnvironmentWorkQueueMetadataHttpApi: WorkQueueMetadataHttpApi,
   EnvironmentSettlementOriginsHttpApi: SettlementOriginsHttpApi,
   EnvironmentSettlementRestoreHttpApi: SettlementRestoreHttpApi,
-  EnvironmentConversationLibraryHttpApi: ConversationLibraryHttpApi,
   EnvironmentWorkstreamAppearanceHttpApi,
 } = makeJonesHttpGroups({
   OptionalBearerHeaders,
@@ -1481,8 +1477,6 @@ export class ProviderQueueHttpApi extends HttpApiGroup.make("providerQueue")
     }).middleware(EnvironmentAuthenticatedAuth),
   ) {}
 
-export class EnvironmentConversationLibraryHttpApi extends ConversationLibraryHttpApi {}
-
 export class EnvironmentWorkQueueMetadataHttpApi extends WorkQueueMetadataHttpApi {}
 export class EnvironmentSettlementOriginsHttpApi extends SettlementOriginsHttpApi {}
 class EnvironmentSettlementRestoreHttpApi extends SettlementRestoreHttpApi {}
@@ -1542,7 +1536,6 @@ export class EnvironmentHttpApi extends HttpApi.make("environment")
   .add(EnvironmentProjectsHttpApi)
   .add(EnvironmentVoiceHttpApi)
   .add(EnvironmentConnectHttpApi)
-  .add(EnvironmentConversationLibraryHttpApi)
   .add(EnvironmentJonesUpdatesHttpApi)
   .add(EnvironmentFleetUpdatesHttpApi)
   .add(EnvironmentRemoteAdmissionHttpApi)

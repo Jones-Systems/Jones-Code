@@ -25,7 +25,7 @@ export function ComposerWorkstreamStyleRow() {
     <SettingsRow
       title={label}
       devicePreference
-      description={gt`Show the main-thread Workstream control next to Attach as a pill or plain inline button.`}
+      description={gt`Show the Workstream control next to Attach as a pill or plain inline button.`}
       resetAction={
         style !== DEFAULT_COMPOSER_WORKSTREAM_STYLE ? (
           <SettingResetButton

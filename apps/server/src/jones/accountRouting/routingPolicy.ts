@@ -202,6 +202,10 @@ type RoutingDecision =
 export interface RoutingPolicyEvaluation {
   readonly decision: RoutingDecision;
   readonly candidates: ReadonlyArray<RoutingCandidate>;
+  readonly billingDrops: ReadonlyMap<
+    ProviderInstanceId,
+    "billingSafetyUnverified" | "paidUsageEnabled"
+  >;
   readonly launchCandidates: ReadonlyArray<RoutingCandidate>;
   readonly preferredAccounts: ReadonlyArray<AccountKey>;
   readonly ruleId: string | null;
@@ -259,17 +263,28 @@ export function evaluateRoutingPolicy(input: {
       billing?.status === "on" ? [candidate.accountIdentityDigest] : [],
     ),
   );
+  const billingDrops = new Map<
+    ProviderInstanceId,
+    "billingSafetyUnverified" | "paidUsageEnabled"
+  >();
   const candidates = deduplicateCandidatesByAccount(
     observed.flatMap(({ candidate, billing }) => {
       const key = candidate.accountIdentityDigest;
       if (key && excluded.has(key)) return [];
       if (!traits.requiresPaidSafety) return [candidate];
-      return key !== undefined &&
-        !paidAccounts.has(key) &&
-        billing !== undefined &&
-        isPaidSafetyOff(paidSafetyStatus(billing, hasActiveBillingAttestation(policy, key, now)))
-        ? [candidate]
-        : [];
+      if (paidAccounts.has(key)) {
+        billingDrops.set(candidate.instanceId, "paidUsageEnabled");
+        return [];
+      }
+      if (
+        key === undefined ||
+        billing === undefined ||
+        !isPaidSafetyOff(paidSafetyStatus(billing, hasActiveBillingAttestation(policy, key, now)))
+      ) {
+        billingDrops.set(candidate.instanceId, "billingSafetyUnverified");
+        return [];
+      }
+      return [candidate];
     }),
     input.preferredInstanceId,
   ).map((candidate) => {
@@ -291,7 +306,7 @@ export function evaluateRoutingPolicy(input: {
     };
   });
   const rule = policy && activeRoutingRule(policy, now);
-  const base = { candidates, ruleId: rule?.id ?? null };
+  const base = { candidates, billingDrops, ruleId: rule?.id ?? null };
   const newLatches: Array<PhaseLatchCandidate> = [];
   let completedPhase = false;
 

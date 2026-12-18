@@ -1,3 +1,4 @@
+import { migrationReview } from "./migrationLimit";
 import { randomUUID } from "../../lib/utils";
 import type { DesktopUpdateState, EnvironmentId } from "@t3tools/contracts";
 import type {
@@ -5,9 +6,11 @@ import type {
   JonesInstallPlanState,
   JonesInstallPlanSelection,
 } from "@t3tools/contracts/jones/installPlan";
-import type {
-  InstallPlanDeviceObservation,
-  StatusPollHealth,
+import {
+  evaluateDeviceJoinability,
+  type InstallPlanDeviceObservation,
+  type JoinBlockedHistory,
+  type StatusPollHealth,
 } from "@t3tools/client-runtime/jones/install-plan";
 
 export interface InstallStatusDevice extends InstallPlanDeviceObservation {
@@ -22,7 +25,11 @@ export interface InstallStatusDevice extends InstallPlanDeviceObservation {
 export interface InstallStatusSnapshot {
   readonly updatedAt: number;
   readonly previewId: string;
-  readonly previewTargetSource: string | null;
+  readonly previewLaptop: {
+    readonly autoInstall?: boolean;
+    readonly extendedMigration?: boolean;
+    readonly migrationSeconds?: number;
+  };
   readonly native: JonesInstallPlanState | null;
   readonly desktop: DesktopUpdateState | null;
   readonly devices: readonly InstallStatusDevice[];
@@ -40,6 +47,7 @@ export interface InstallStatusSnapshot {
   readonly focusEnvironmentId: EnvironmentId | null;
   /** Automatic status refresh results by environment, written by the status poller. */
   readonly pollHealth: Readonly<Partial<Record<EnvironmentId, StatusPollHealth>>>;
+  readonly joinCheckHistory: Readonly<Partial<Record<EnvironmentId, JoinBlockedHistory>>>;
   /** Devices where auto-install paused and requires manual review for the current staged build. */
   readonly autoInstallHolds: Readonly<
     Partial<
@@ -105,10 +113,33 @@ export function statusTurn(observation: InstallStatusDevice["observation"]) {
   return observation.unsupportedAt ?? observation.heardAt ?? Number.NEGATIVE_INFINITY;
 }
 
-function mergeDeviceStatus(previous: InstallStatusDevice | undefined, next: InstallStatusDevice) {
-  if (previous === undefined) return next;
+function mergeDeviceStatus(
+  previous: InstallStatusDevice | undefined,
+  next: InstallStatusDevice,
+): InstallStatusDevice {
+  if (previous === undefined || previous === next) return next;
   const before = statusTurn(previous.observation);
   const after = statusTurn(next.observation);
+  // The update stream and enrollment reads have independent clocks.
+  const olderEnrollment =
+    previous.observation.freshness === "fresh" &&
+    previous.lastObservedAt !== undefined &&
+    next.lastObservedAt !== undefined &&
+    Date.parse(next.lastObservedAt) < Date.parse(previous.lastObservedAt);
+  const placeholder =
+    next.fleetStatus === undefined &&
+    next.fleetStatusState === "pending" &&
+    previous.fleetStatus !== undefined;
+  if (next.observation.freshness === "fresh" && (olderEnrollment || placeholder)) {
+    const { fleetStatus: _status, fleetStatusState: _state, lastObservedAt: _at, ...rest } = next;
+    const { fleetStatus, fleetStatusState, lastObservedAt } = previous;
+    next = {
+      ...rest,
+      ...(fleetStatus === undefined ? {} : { fleetStatus }),
+      ...(fleetStatusState === undefined ? {} : { fleetStatusState }),
+      ...(lastObservedAt === undefined ? {} : { lastObservedAt }),
+    };
+  }
   if (
     after < before &&
     (previous.directStatus ||
@@ -123,11 +154,56 @@ function mergeDeviceStatus(previous: InstallStatusDevice | undefined, next: Inst
   return next;
 }
 
+function updateJoinCheckHistory(
+  devices: readonly InstallStatusDevice[],
+  previous: InstallStatusSnapshot["joinCheckHistory"],
+  now: string,
+) {
+  const history: Partial<Record<EnvironmentId, JoinBlockedHistory>> = {};
+  for (const device of devices) {
+    const id = device.environmentId;
+    const existing = previous[id];
+    const evaluation = evaluateDeviceJoinability(device);
+    if (evaluation.selectable) {
+      if (existing !== undefined)
+        history[id] = existing.clearedAt === undefined ? { ...existing, clearedAt: now } : existing;
+    } else if (existing?.code !== evaluation.code || existing.clearedAt !== undefined) {
+      const { code, category, reason } = evaluation;
+      history[id] = { code, category, reason, firstSeenAt: now, lastSeenAt: now };
+    } else {
+      history[id] = existing.lastSeenAt === now ? existing : { ...existing, lastSeenAt: now };
+    }
+  }
+  return history;
+}
+
+// A reissued artifact can have the same source. A stale click must not authorize it.
+function previewIdentity(snapshot: InstallStatusSnapshot) {
+  const { native, desktop } = snapshot;
+  const build = desktop?.jones?.provenance;
+  return JSON.stringify([
+    native?.laptop.environmentId,
+    native?.current?.planId,
+    native?.view.laptopAutoInstall,
+    native?.view.autoInstall,
+    native && migrationReview(native, build)?.key,
+    build?.buildStartedAt,
+    build?.artifactId,
+    build?.sourceSha,
+    build?.sourceTree,
+    build?.version ??
+      desktop?.downloadedVersion ??
+      desktop?.availableVersion ??
+      desktop?.currentVersion,
+    desktop?.jones?.stagedHandle,
+  ]);
+}
+
 export function createInstallStatusStore() {
   let snapshot: InstallStatusSnapshot = {
     updatedAt: Date.now(),
     previewId: randomUUID(),
-    previewTargetSource: null,
+    previewLaptop: {},
     native: null,
     desktop: null,
     devices: [],
@@ -143,6 +219,7 @@ export function createInstallStatusStore() {
     error: null,
     focusEnvironmentId: null,
     pollHealth: {},
+    joinCheckHistory: {},
     autoInstallHolds: {},
   };
   const listeners = new Set<() => void>();
@@ -170,7 +247,7 @@ export function createInstallStatusStore() {
           historyPlan: null,
           historyDocumentRevision: undefined,
           previewSelection: [],
-          previewTargetSource: null,
+          previewLaptop: {},
           error: null,
           autoInstallHolds: {},
         });
@@ -212,10 +289,17 @@ export function createInstallStatusStore() {
             detail.planId === planId &&
             detail.revision >= (previous?.revision ?? 0)));
       const historyPlan = acceptsDetail ? (detail ?? null) : previous;
-      snapshot = {
+      const now = Date.now();
+      const mergedDevices = devices?.map((device) =>
+        mergeDeviceStatus(
+          snapshot.devices.find((item) => item.environmentId === device.environmentId),
+          device,
+        ),
+      );
+      const next = {
         ...snapshot,
         ...rest,
-        updatedAt: Date.now(),
+        updatedAt: now,
         native,
         historyPlan,
         historyDocumentRevision:
@@ -225,17 +309,21 @@ export function createInstallStatusStore() {
               ? native?.documentRevision
               : snapshot.historyDocumentRevision,
         ...(!stale && !olderLaptop && nativeRefusal !== undefined ? { nativeRefusal } : {}),
-        ...(devices === undefined
+        ...(mergedDevices === undefined
           ? {}
           : {
-              devices: devices.map((device) =>
-                mergeDeviceStatus(
-                  snapshot.devices.find((item) => item.environmentId === device.environmentId),
-                  device,
-                ),
+              devices: mergedDevices,
+              joinCheckHistory: updateJoinCheckHistory(
+                mergedDevices,
+                snapshot.joinCheckHistory,
+                new Date(now).toISOString(),
               ),
             }),
       };
+      snapshot =
+        previewIdentity(snapshot) !== previewIdentity(next) || (snapshot.open && !next.open)
+          ? { ...next, previewId: randomUUID(), previewSelection: [], previewLaptop: {} }
+          : next;
       for (const listener of listeners) listener();
       return !stale;
     },

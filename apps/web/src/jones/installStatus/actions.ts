@@ -1090,7 +1090,7 @@ export type PanelActionTarget = PlanTarget & {
   readonly operationId?: string | null;
   readonly laptopEnvironmentId?: EnvironmentId;
   readonly stagedHandle?: string;
-  readonly preview?: { readonly sourceSha: string; readonly sourceTree: string };
+  readonly preview?: JonesInstallPlan["target"];
 };
 
 async function checkPanel(
@@ -1189,20 +1189,30 @@ async function checkPanel(
     });
   };
   const snapshot = await services.observe(environmentId);
-  const direct = async () => {
-    if (services.readStatus === undefined) return snapshot;
+  const direct = async (base: InstallStatusDevice): Promise<InstallStatusDevice> => {
+    if (services.readStatus === undefined) return base;
     const state = await services.readStatus(environmentId);
     if (state?.environmentId !== environmentId)
       throw new Error("Could not read current status for this device.");
     return {
-      ...snapshot,
-      directStatus: true as const,
-      observation: { state, freshness: "fresh" as const, heardAt: services.now() },
+      ...base,
+      directStatus: true,
+      observation: { state, freshness: "fresh", heardAt: services.now() },
     };
   };
-  let observed;
+  let observed: InstallStatusDevice;
   try {
-    observed = await direct();
+    observed = await direct(snapshot);
+    if (
+      observed.observation.freshness === "fresh" &&
+      snapshot.observation.freshness !== "fresh" &&
+      observed.fleetStatus === undefined
+    ) {
+      const refreshedFleet = await services.observe(environmentId, {
+        observation: observed.observation,
+      });
+      observed = { ...refreshedFleet, directStatus: true, observation: observed.observation };
+    }
   } catch {
     update(snapshot);
     feedback(
@@ -1232,7 +1242,7 @@ async function checkPanel(
           ...(target?.operationId === undefined ? {} : { operationId: target.operationId }),
         });
   if (checked !== null && services.readStatus !== undefined && stillShowing()) {
-    await direct()
+    await direct(observed)
       .then(update)
       .catch(() => {});
   }
@@ -1268,7 +1278,9 @@ async function checkPanel(
       (observed.observation.freshness !== "fresh"
         ? `Could not refresh ${observed.label}. Check its connection and try again.`
         : latestOperation === undefined
-          ? `Refreshed ${observed.label}.`
+          ? observed.fleetStatusState === "failed"
+            ? `Refreshed ${observed.label}'s version, but couldn't read its update enrollment status.`
+            : `Refreshed ${observed.label}.`
           : installUnconfirmed
             ? `Checked ${observed.label}. Its install outcome is still unconfirmed.`
             : `Checked ${observed.label}. Its update outcome is still pending.`),
@@ -1289,6 +1301,7 @@ export async function performPanelAction(
   const { services, store } = binding;
   if (environmentId === "laptop") {
     if (action === "abandon-stage") return abandonLaptopStage(binding, target, overrides);
+    const preview = target.preview === undefined ? undefined : store.get();
     const desktop = await services.bridge.getUpdateState();
     const desktopTarget = targetForDesktop(desktop);
     const { result, plan } =
@@ -1303,14 +1316,17 @@ export async function performPanelAction(
       (target.laptopEnvironmentId !== undefined &&
         result.state.laptop.environmentId !== target.laptopEnvironmentId) ||
       (target.preview !== undefined
-        ? result.state.current !== null
+        ? result.state.current !== null || preview?.previewId !== target.planId
         : plan === null || plan.revision !== target.expectedRevision) ||
       (target.operationId !== undefined &&
         (plan?.laptop.operations.at(-1)?.operationId ?? null) !== target.operationId) ||
       (action !== "check-build" &&
         (desktopTarget === undefined ||
           desktopTarget.sourceSha !== intended.sourceSha ||
-          desktopTarget.sourceTree !== intended.sourceTree)) ||
+          desktopTarget.sourceTree !== intended.sourceTree ||
+          (target.preview !== undefined &&
+            (desktopTarget.version !== intended.version ||
+              desktopTarget.laptopArtifactId !== intended.laptopArtifactId)))) ||
       (action === "install" && desktop.jones?.stagedHandle !== target.stagedHandle)
     )
       throw new Error(
@@ -1320,6 +1336,7 @@ export async function performPanelAction(
       planId: target.preview === undefined ? target.planId : null,
       environmentId: result.state.laptop.environmentId,
       expectedRevision: plan?.revision,
+      ...(preview === undefined ? {} : { preview }),
       binding,
     };
     if (action === "download") {

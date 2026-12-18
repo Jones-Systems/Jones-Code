@@ -413,9 +413,9 @@ const scenario = (
       {
         serverConfigLayer: Layer.succeed(ServerConfig, config),
         runEffectWorker: true,
-        ...(pooledIdle ? { idleTimeoutMs: 1_000 } : {}),
-        ...(idleArchived
+        ...(pooledIdle
           ? {
+              idleTimeoutMs: 1_000,
               wrapProjectionStore: (store) => ({
                 ...store,
                 getThreadRecords: (id, fields, filter) =>
@@ -424,7 +424,8 @@ const scenario = (
                       id === ThreadId.make(name) &&
                       filter?.includeLatestRun &&
                       filter.runStatuses?.length === 0
-                        ? // Keep the completed child's idle check in flight while the switch is accepted.
+                        ? // Keep the pool alive until the sibling runs. A replacement can reuse its
+                          // session ID. For archives, hold the read through switch acceptance.
                           Effect.promise(() => {
                             archiveRead.resolve();
                             return releaseArchiveRead.promise;
@@ -652,6 +653,9 @@ const scenario = (
           ({ id }) => id === state.runs[0]?.providerThreadId,
         );
         expect(writer?.providerSessionId).toBe(sourceWriter?.providerSessionId);
+        expect(writer?.runtimeIdentity?.runtimeGeneration).toBe(
+          sourceWriter?.runtimeIdentity?.runtimeGeneration,
+        );
         expect(yield* sessions.isLive(writer!.providerSessionId!)).toBe(true);
         expect(state.runs[0]?.status).toBe("running");
       });
@@ -690,6 +694,7 @@ const scenario = (
         yield* assertSiblingRunning;
         if (idleArchived)
           yield* Effect.promise(() => archiveRead.promise).pipe(Effect.timeout("10 seconds"));
+        else releaseArchiveRead.resolve();
         if (!holdStart) yield* awaitIdleClose;
       }
       if (outcome === "rollback-pending") {
@@ -722,7 +727,7 @@ const scenario = (
         ).toEqual(["provider-turn.start"]);
         expect(order).not.toContain("source detached");
         expect(sourceUnsubscribes).toBe(0);
-        releaseArchiveRead.resolve();
+        if (idleArchived) releaseArchiveRead.resolve();
         yield* awaitIdleClose;
         expect(sourceUnsubscribes).toBe(idleArchived ? 0 : 1);
         yield* assertSiblingRunning;

@@ -9,7 +9,12 @@ import type {
   HostPressureSevereSince,
   HostResourcesSnapshot,
 } from "@t3tools/contracts";
-import { CALM_HOST_PRESSURE, HOST_PRESSURE_KINDS, ThreadId } from "@t3tools/contracts";
+import {
+  CALM_HOST_PRESSURE,
+  HOST_PRESSURE_KINDS,
+  hostPressureRanking,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as AgentScope from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { windowsPowerShellPath } from "@t3tools/shared/windowsSystem";
@@ -30,6 +35,9 @@ import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as Config from "../config.ts";
+import * as PressureReading from "../jones/launchAdmission/PressureReading.ts";
+import * as CgroupMemory from "../jones/resourceTelemetry/CgroupMemory.ts";
+import { macAgentUsage } from "./Model.ts";
 import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
 
 export class HostResources extends Context.Service<
@@ -283,6 +291,7 @@ export function nextPressureLevels(
 }
 
 const PRESSURE_INTERVAL = "5 seconds";
+const MAC_MEMORY_WARNING_BYTES = 8 * 1024 ** 3;
 // Sampling stops while nobody listens; after a longer gap a problem may have cleared and returned.
 const EPISODE_GAP_MS = 30_000;
 const MAX_UNREAD_PRESSURE_SAMPLES = 6;
@@ -616,10 +625,14 @@ const make = Effect.fn("makeHostResources")(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const agentScope = yield* AgentScope.AgentScope;
   const nativeTelemetry = yield* NativeTelemetryClient.NativeTelemetryClient;
+  const pressureReading = yield* Effect.serviceOption(PressureReading.PressureReading);
   const config = yield* Config.ServerConfig;
   const scope = yield* Scope.Scope;
   const levels = yield* Ref.make(CALM);
   const severeSince = yield* Ref.make<HostPressureSevereSince>({});
+  const macWarning = yield* Ref.make<{ since: number; lastSeen: number; critical: boolean } | null>(
+    null,
+  );
   const lastSampledAt = yield* Ref.make<number | null>(null);
   const unreadSamples = yield* Ref.make({ memory: 0, cpu: 0, io: 0, disk: 0 });
   const lastHostCpu = yield* Ref.make<CpuReading | null>(null);
@@ -956,6 +969,7 @@ const make = Effect.fn("makeHostResources")(function* () {
     const memoryAvailable = /^MemAvailable:\s+(\d+)\s+kB$/m.exec(meminfo)?.[1];
     const memoryTotal = /^MemTotal:\s+(\d+)\s+kB$/m.exec(meminfo)?.[1];
     // The running sidecar reads it: under pressure a newly spawned `sysctl` may never start.
+    const pressureAt = platform === "darwin" ? yield* Clock.currentTimeMillis : null;
     const darwinMemoryLevel =
       platform === "darwin"
         ? yield* nativeTelemetry.memoryPressureLevel.pipe(Effect.orElseSucceed(() => null))
@@ -996,6 +1010,14 @@ const make = Effect.fn("makeHostResources")(function* () {
       cpuIdle = cpuIdleBetween(earlier, hostCpu);
     }
     yield* Ref.set(lastHostCpu, hostCpu);
+    if (pressureAt !== null && pressureReading._tag === "Some") {
+      pressureReading.value.record({
+        sampledAtMs: pressureAt,
+        cpuIdle,
+        coreCount: hostCpu?.count ?? null,
+        darwinMemoryLevel,
+      });
+    }
     const disk = yield* diskSpace;
     const sample: PressureSample = {
       memorySome: psiAverage(memoryPsi, "some", "avg10"),
@@ -1069,16 +1091,33 @@ const make = Effect.fn("makeHostResources")(function* () {
       previousCpu === null || now - previousCpu.at > CPU_SAMPLE_MAX_AGE_MS
         ? null
         : (now - previousCpu.at) * 1000;
-    // The more pressured resource names the culprits; `hostPressureRanking` mirrors this.
-    const rankBy =
-      next.memory === "none" && next.cpu === "none"
-        ? null
-        : RANK[next.cpu] > RANK[next.memory]
-          ? "cpu"
-          : "memory";
+    const macMemory = platform === "darwin" && next.memory !== "none";
+    const footprints =
+      macMemory && nativeTelemetry.processFootprints
+        ? yield* nativeTelemetry.processFootprints.pipe(Effect.orElseSucceed(() => []))
+        : [];
+    const appBytes = footprints.reduce((total, row) => total + (row.footprintBytes ?? 0), 0);
+    const overLimit = appBytes > MAC_MEMORY_WARNING_BYTES;
+    const roots = agentScope.processes?.roots;
+    const macAgents = overLimit && roots?.size ? macAgentUsage(roots, footprints) : [];
+    // One normal poll can be a blip. Two clear the dismissal even inside the episode gap.
+    if (platform === "darwin" && previous.memory === "none" && next.memory === "none") {
+      yield* Ref.set(macWarning, null);
+    }
+    const critical = next.memory === "severe";
+    const warning = overLimit
+      ? yield* Ref.updateAndGet(macWarning, (last) => ({
+          since:
+            !last || now - last.lastSeen > EPISODE_GAP_MS || (critical && !last.critical)
+              ? now
+              : last.since,
+          lastSeen: now,
+          critical,
+        }))
+      : null;
     const agentUsage =
-      rankBy === null || agents === undefined
-        ? []
+      agents === undefined || (next.memory === "none" && next.cpu === "none")
+        ? macAgents
         : yield* Effect.forEach(agents.scopes, (scope) =>
             readFile(`/sys/fs/cgroup${scope.path}/memory.current`).pipe(
               Effect.map((text): HostPressureAgent => {
@@ -1100,11 +1139,27 @@ const make = Effect.fn("makeHostResources")(function* () {
               }),
             ),
           );
-    return {
+    const pressure = {
       ...next,
+      ...(macMemory
+        ? {
+            macOSMemory: warning
+              ? {
+                  since: warning.since,
+                  agentBytes:
+                    macAgents.length === 0
+                      ? null
+                      : roundCoarsely(macAgents.reduce((sum, agent) => sum + agent.memoryBytes, 0)),
+                }
+              : null,
+          }
+        : {}),
       diskFreeBytes: next.disk === "none" || disk === null ? null : roundCoarsely(disk.free),
-      heaviestAgents: rankBy === null ? [] : heaviestAgents(agentUsage, rankBy),
       severeSince: since,
+    };
+    return {
+      ...pressure,
+      heaviestAgents: heaviestAgents(agentUsage, hostPressureRanking(pressure)),
     } satisfies HostPressure;
   });
 
@@ -1158,24 +1213,13 @@ const make = Effect.fn("makeHostResources")(function* () {
     const agents = cgroup ? yield* agentScope.controlGroups : undefined;
     const agentsOutsideServer =
       agents !== undefined && !`${CGROUP_ROOT}${agents.slice}/`.startsWith(`${cgroup}/`);
-    const memoryMax =
-      cgroup && !agentsOutsideServer
-        ? cgroupNumber(yield* readFile(`${cgroup}/memory.max`), /^(\d+)$/m)
-        : null;
-    const memoryCurrent =
-      memoryMax === null
-        ? null
-        : cgroupNumber(yield* readFile(`${cgroup}/memory.current`), /^(\d+)$/m);
-    // Without usage, a capped total would read as a near-empty cgroup; keep host values instead.
-    if (memoryMax !== null && memoryCurrent !== null) {
-      totalMemoryBytes = Math.min(totalMemoryBytes, memoryMax);
-      // inactive_file is page cache the kernel reclaims before hitting memory.max.
-      const stat = yield* readFile(`${cgroup}/memory.stat`);
-      const reclaimable = cgroupNumber(stat, /^inactive_file (\d+)$/m) ?? 0;
-      availableMemoryBytes = Math.min(
-        availableMemoryBytes,
-        memoryMax - (memoryCurrent - reclaimable),
-      );
+    // Jones hook: the server's cgroup and its capped ancestors (CgroupMemory.ts).
+    if (cgroup && !agentsOutsideServer) {
+      ({ totalMemoryBytes, availableMemoryBytes } = yield* CgroupMemory.boundByCgroupMemory(
+        readFile,
+        cgroup,
+        { totalMemoryBytes, availableMemoryBytes },
+      ));
     }
     const { disk, disks } = yield* sampleDisks;
     return {

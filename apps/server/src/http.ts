@@ -84,6 +84,7 @@ import {
 import { matchesConditionalHeaders, matchesIfNoneMatch, weakFileEtag } from "./httpConditional.ts";
 import { allowLongUpload } from "./httpResponseErrorGuard.ts";
 import { browserApiCorsMethodGroup } from "./jones/httpCors.ts";
+import { resolveUiVariationStaticOverride } from "./jones/uiVariations/staticOverride.ts";
 import { requestUrl } from "./requestUrl.ts";
 
 const OTLP_TRACES_PROXY_PATH = "/api/observability/v1/traces";
@@ -936,8 +937,15 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
       });
     }
 
+    const variationOverride = yield* resolveUiVariationStaticOverride(request, url.value);
+    if (variationOverride.response !== undefined) return variationOverride.response;
+
     const staticDir =
-      config.staticDir ?? (config.devUrl ? yield* ServerConfig.resolveStaticDir() : undefined);
+      variationOverride.staticDir ??
+      config.staticDir ??
+      (config.devUrl ? yield* ServerConfig.resolveStaticDir() : undefined);
+    const activeImmutableBuildAssets =
+      variationOverride.staticDir !== undefined ? new Set<string>() : immutableBuildAssets;
     if (!staticDir && config.devUrl) {
       // `vp run dev --share --built` prints the pairing URL before its first
       // web build lands in apps/web/dist. Reload until it does.
@@ -1002,7 +1010,7 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
     const immutable =
       !isHtml &&
       /^assets\/.+-[\w-]{8}\.[^/]+$/.test(relativePath) &&
-      immutableBuildAssets.has(relativePath);
+      activeImmutableBuildAssets.has(relativePath);
     const cacheControl = immutable ? "public, max-age=31536000, immutable" : "no-cache";
     const validators = (info: FileSystem.File.Info) => {
       // Deployments can preserve HTML size and mtime while changing its bundle URLs.

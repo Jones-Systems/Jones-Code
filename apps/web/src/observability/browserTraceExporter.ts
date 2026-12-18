@@ -144,7 +144,13 @@ export const makeBrowserTraceExporter = Effect.fnUntraced(function* (options: {
         .execute(
           HttpClientRequest.bodyText(HttpClientRequest.post(options.url), body, "application/json"),
         )
-        .pipe(Effect.ignore);
+        .pipe(
+          Effect.tapError((error) =>
+            error.response ? Effect.ignore(error.response.arrayBuffer) : Effect.void,
+          ),
+          Effect.flatMap((response) => response.arrayBuffer),
+          Effect.ignore,
+        );
     }
   });
   const otlp = yield* OtlpTracer.make({

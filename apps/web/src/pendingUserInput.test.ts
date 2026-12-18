@@ -1,4 +1,5 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
+import type { ThreadPendingUserInput } from "@t3tools/client-runtime/state/thread-requests";
 import { describe, expect, it } from "vite-plus/test";
 import { formatInlineContextReference } from "./lib/composerContextReferences";
 import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
@@ -10,6 +11,7 @@ import {
   projectPendingUserInputAnswer,
   withdrawDisplacedCustomAnswerFromPrompt,
 } from "./pendingUserInput";
+import { derivePendingUserInputs } from "./session-logic";
 
 describe("projectPendingUserInputAnswer", () => {
   const record = threadContextRecord(
@@ -235,4 +237,38 @@ it("tracks all-question readiness with message notes and attachment blockers", (
   expect(ready.isComplete).toBe(true);
   expect(ready.answeredByIndex).toEqual([true, true]);
   expect(ready.firstUnansweredIndex).toBe(-1);
+});
+
+describe("derivePendingUserInputs", () => {
+  const input = (
+    id: string,
+    createdAt: string,
+    responseCapability: ThreadPendingUserInput["responseCapability"],
+  ): ThreadPendingUserInput => ({
+    requestId: RuntimeRequestId.make(id),
+    createdAt,
+    responseCapability,
+    dismissible: responseCapability === "message",
+    questions: [
+      {
+        id: "next",
+        header: "Next",
+        question: "What next?",
+        options: [],
+        multiSelect: false,
+      },
+    ],
+  });
+
+  it("keeps a newer checkout recovery request ahead of an older open card", () => {
+    const olderCard = input("older-card", "2026-12-17T10:00:00.000Z", "message");
+    const recovery = input("checkout-recovery:run", "2026-12-17T10:05:00.000Z", "message");
+    const live = input("live", "2026-12-17T10:04:00.000Z", "live");
+    const newerCard = input("newer-card", "2026-12-17T10:06:00.000Z", "message");
+    expect(
+      derivePendingUserInputs([newerCard, olderCard, live, recovery]).map(
+        ({ requestId }) => requestId,
+      ),
+    ).toEqual(["checkout-recovery:run", "live", "older-card", "newer-card"]);
+  });
 });

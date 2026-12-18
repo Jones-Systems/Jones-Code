@@ -7,6 +7,7 @@ import type {
   RunAttemptId,
   RunId,
 } from "@t3tools/contracts";
+import type * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -78,9 +79,14 @@ export function makeProviderEventProducer(
   };
 }
 
-export const revalidateProviderEventOrigin = Effect.fn(
-  "ProviderEventOrigin.revalidateProviderEventOrigin",
-)(function* (
+// Each stream boundary rechecks the origin. Trace a rejected event before callers filter it out.
+const traceOriginFailure = Effect.catchCause((cause: Cause.Cause<ProviderEventOriginStaleError>) =>
+  Effect.failCause(cause).pipe(
+    Effect.withSpan("ProviderEventOrigin.revalidateProviderEventOrigin"),
+  ),
+);
+
+export const revalidateProviderEventOrigin = Effect.fnUntraced(function* (
   event: ProviderAdapterV2Event,
   runtime: {
     readonly driver: ProviderDriverKind;
@@ -131,7 +137,7 @@ export const revalidateProviderEventOrigin = Effect.fn(
     return yield* new ProviderEventOriginStaleError({});
   }
   yield* producer.revalidateCurrent;
-});
+}, traceOriginFailure);
 
 // oxlint-disable-next-line effecttsgo/extends-native-error -- Jones boundary error with an established instanceof contract that its tests assert; migrating it is outside this upstream sync.
 export class ProviderEventOriginConflictError extends Error {

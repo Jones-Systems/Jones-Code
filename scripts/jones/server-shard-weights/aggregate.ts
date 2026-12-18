@@ -210,6 +210,8 @@ function parseHeader(value: Record<string, unknown>): CaptureHeader {
   if (manifest.length === 0 || manifest.length > MAX_WEIGHT_ENTRIES) {
     reject("malformed", "manifest size out of range");
   }
+  // A deliberate parallel run never writes a serial capture; it declares `executionMode: "parallel"`
+  // in its cache evidence instead (see aggregate-cli.ts). A parallel capture here is a CI defect.
   if (header.fileParallelism !== false) reject("parallel-execution", "files did not run serially");
   const result: CaptureHeader = {
     type: "header",

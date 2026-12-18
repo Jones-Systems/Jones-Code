@@ -249,6 +249,7 @@ export const ThreadBoardAppearanceSchema = Schema.Struct({
   headerIconFit: Schema.optionalKey(Schema.Literals(["padded", "tight", "flush"])),
   headerIconAlign: Schema.optionalKey(Schema.Literals(["center", "top"])),
   headerTitleLines: Schema.optionalKey(Schema.Literals(["1", "2", "2-uniform"])),
+  clickRailToCollapse: Schema.optionalKey(Schema.Boolean),
   filterSpacing: Schema.optionalKey(Schema.Literals(["adaptive", "fixed"])),
   background: Schema.optionalKey(ThreadBoardColor),
   unassignedBackground: Schema.optionalKey(ThreadBoardColor),

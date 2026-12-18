@@ -527,6 +527,10 @@ it.effect(
           [192, "UnreleasedWorkspaceClaims"],
           [193, "LinkedSendOrigins"],
           [194, "LinkedSendRejections"],
+          [195, "WorkstreamAlwaysShow"],
+          [196, "ThreadChecklists"],
+          [197, "IngressProvenanceThreadIndex"],
+          [198, "RemoteDelegationTaskIndex"],
         ],
       );
       assert.deepStrictEqual(
@@ -803,6 +807,10 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [192, "UnreleasedWorkspaceClaims"],
       [193, "LinkedSendOrigins"],
       [194, "LinkedSendRejections"],
+      [195, "WorkstreamAlwaysShow"],
+      [196, "ThreadChecklists"],
+      [197, "IngressProvenanceThreadIndex"],
+      [198, "RemoteDelegationTaskIndex"],
     ]);
     const proofs = yield* sql<{
       native_command_id: string;

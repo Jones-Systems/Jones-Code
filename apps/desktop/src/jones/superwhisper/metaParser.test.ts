@@ -8,7 +8,7 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
-import { inspectRecordingFolder, readRegularFileSafe } from "./metaParser.ts";
+import { inspectRecordingFolder, readRecordingFiles, readRegularFileSafe } from "./metaParser.ts";
 import { readSuperwhisperModeHints } from "./rootResolver.ts";
 
 const withFolder = (run: (folder: string) => Promise<void>) =>
@@ -34,9 +34,14 @@ describe("Superwhisper recording metadata", () => {
       const meta = NodePath.join(folder, "meta.json");
       const target = NodePath.join(folder, "external.json");
       const max = 1_048_576;
+      assert.isTrue((await inspect(folder)).bothMissing);
       assert.deepEqual(await readRegularFileSafe(meta, max), { kind: "missing" });
       await NodeFSP.writeFile(target, JSON.stringify({ rawResult: "private", modeName: "Voice" }));
       await NodeFSP.symlink(target, meta);
+      const symlinked = await inspect(folder);
+      assert.isFalse(symlinked.bothMissing);
+      assert.isFalse(symlinked.hasRecordingFiles);
+      assert.isTrue(symlinked.hasInvalidRecordingFile);
       assert.deepEqual(await readRegularFileSafe(meta, max), { kind: "invalid" });
       assert.deepEqual(await readRegularFileSafe(folder, max), { kind: "invalid" });
       await NodeFSP.writeFile(target, Buffer.alloc(max + 1));
@@ -56,6 +61,7 @@ describe("Superwhisper recording metadata", () => {
       await NodeFSP.writeFile(file, partial);
       const incomplete = await inspect(folder, "raw");
       assert.equal(incomplete.kind, "transient");
+      assert.isTrue(incomplete.hasRecordingFiles);
       assert.equal(
         incomplete.metaSha256,
         NodeCrypto.createHash("sha256").update(partial).digest("hex"),
@@ -77,6 +83,16 @@ describe("Superwhisper recording metadata", () => {
         NodeCrypto.createHash("sha256").update(finalBytes).digest("hex"),
       );
       assert.isNull(complete.wavStats);
+    }),
+  );
+
+  it.effect("does not report recording files when metadata lstat fails transiently", () =>
+    withFolder(async (folder) => {
+      const files = await readRecordingFiles(NodePath.join(folder, "a".repeat(300)));
+      assert.equal(files.kind, "transient");
+      assert.isFalse(files.hasRecordingFiles);
+      assert.isFalse(files.hasInvalidRecordingFile);
+      assert.isFalse(files.bothMissing);
     }),
   );
 
@@ -123,7 +139,7 @@ describe("Superwhisper recording metadata", () => {
           modeName: " VOICE ",
           modelName: " Speech ",
           datetime: " 2026-01-01 ",
-          duration: 1.25,
+          duration: 81_400,
           processingTime: 0.5,
         }),
       );
@@ -139,7 +155,7 @@ describe("Superwhisper recording metadata", () => {
           modeName: "VOICE",
           modelName: "Speech",
           datetime: "2026-01-01",
-          duration: 1.25,
+          duration: 81_400,
           processingTime: 0.5,
         });
       }
@@ -195,5 +211,46 @@ describe("Superwhisper recording metadata", () => {
         assert.equal(result.completion?.text ?? null, text);
       }
     }),
+  );
+
+  it.effect(
+    "completes finished empty recordings while keeping in-progress empty flushes open",
+    () =>
+      withFolder(async (folder) => {
+        const meta = NodePath.join(folder, "meta.json");
+        await NodeFSP.writeFile(
+          meta,
+          JSON.stringify({
+            modeName: "Custom",
+            languageModelName: "Sonnet 5.5",
+            duration: 0,
+            processingTime: 0,
+            rawResult: "",
+            result: "",
+          }),
+        );
+        const inProgress = await inspect(folder, "auto");
+        if (inProgress.kind !== "ready") throw new Error("Expected readable flush metadata");
+        assert.isNull(inProgress.completion);
+
+        await NodeFSP.writeFile(
+          meta,
+          JSON.stringify({
+            modeName: "Custom",
+            languageModelName: "Sonnet 5.5",
+            duration: 17_538,
+            processingTime: 20_466,
+            rawResult: "",
+            result: "",
+          }),
+        );
+        const finished = await inspect(folder, "auto");
+        if (finished.kind !== "ready") throw new Error("Expected readable finished metadata");
+        assert.deepEqual(finished.completion, {
+          text: "",
+          rawText: "",
+          usedLlmResult: false,
+        });
+      }),
   );
 });

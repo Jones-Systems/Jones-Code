@@ -1,11 +1,11 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   RecentlySettledTraySnapshot,
   SETTLEMENT_TRAY_CAPABILITY,
   SETTLEMENT_TRAY_MAX_ITEMS,
   type SettlementAttempt,
   SettlementJournalEntry,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/settlementJournal";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

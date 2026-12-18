@@ -17,6 +17,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, fakeTimers, render } from "../../../test/render";
 import { FastBolt } from "../../components/chat/EffortGlyph";
+import { TooltipProvider } from "../../components/ui/tooltip";
 import { DispatcherSidebarCard } from "./DispatcherSidebarCard";
 import type { DispatcherHost } from "./model";
 import {
@@ -591,4 +592,34 @@ it("migrates a legacy order, explains an unregistered host, and links to connect
   await expect
     .element(screen.getByRole("button", { name: /Dispatcher MacBook Pro/ }))
     .toBeEnabled();
+});
+
+it("shows active and standby backing thread names on hover and in the failover menu", async () => {
+  using _fixture = useFixture();
+  const laptopBound: DispatcherSlotState = {
+    ...bound,
+    binding: { ...bound.binding, threadTitle: "Dispatcher-12/15" },
+  };
+  const miniBound: DispatcherSlotState = {
+    ...bound,
+    binding: { ...bound.binding, threadId: nextThread, threadTitle: "Dispatcher-12/10" },
+  };
+  vi.mocked(useDispatcherHosts).mockReturnValue({
+    hosts: [host(laptopBound, laptop), host(miniBound, mini)],
+    isReady: true,
+  });
+  await using screen = await render(
+    <TooltipProvider delay={0}>
+      {card({ environmentId: mini, threadId: nextThread })}
+    </TooltipProvider>,
+  );
+  const body = screen.getByRole("button", { name: /Dispatcher MacBook Pro/ });
+  // Highlighting stays active even when viewing a standby host's hidden backing thread.
+  await expect.element(body).toHaveAttribute("aria-current", "page");
+  await userEvent.hover(body);
+  await expect.element(page.getByText("Backing thread: Dispatcher-12/15")).toBeVisible();
+  await expect.element(page.getByText("Standby (Mac mini (2)): Dispatcher-12/10")).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Dispatcher hosts" }));
+  await expect.element(page.getByText("Dispatcher-12/15", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("Dispatcher-12/10", { exact: true })).toBeVisible();
 });

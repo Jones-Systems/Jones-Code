@@ -40,7 +40,8 @@ import * as Terminals from "../../terminal/Manager.ts";
 import * as Git from "../../vcs/GitVcsDriver.ts";
 import * as TaskFolders from "../../workspace/TaskFolders.ts";
 import * as Removal from "../cleanup/DeletionWorktreeRemoval.ts";
-import { fixture, projectId, threadId } from "./ManagedConsumer.testkit.ts";
+import { projectId, threadId } from "./ManagedConsumer.testkit.ts";
+import { fixture } from "./CheckoutObservationBatch.testkit.ts";
 
 const recordLineage = Effect.fnUntraced(function* (f: Effect.Success<typeof fixture>) {
   yield* f.seed;

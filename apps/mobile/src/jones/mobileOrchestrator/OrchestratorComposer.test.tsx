@@ -566,7 +566,8 @@ vi.mock("../../features/layout/workspace/WorkspaceTabsContext", () => ({
 }));
 vi.mock("../../features/voice-input/ComposerDictationControl", () => ({
   ComposerDictationError: () => null,
-  ComposerDictationStartAction: () => <button aria-label="Dictate" />,
+  ComposerDictationButton: () => <button aria-label="Dictate" />,
+  ComposerDictationLevelPill: () => null,
 }));
 vi.mock("../../features/voice-input/useVoiceInputController", () => ({
   useVoiceInputController: () => ({ state: { phase: "idle" } }),

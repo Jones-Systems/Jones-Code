@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
+import { decodeWorktreePorcelain } from "../jones/git/worktreePorcelain.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { explicitBareRepositoryEnv, unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
 
@@ -12,8 +13,6 @@ export const parseGitfileTarget = (contents: string): string | undefined => {
   const target = contents.slice(prefix.length).replace(/[\r\n]+$/u, "");
   return target === "" ? undefined : target;
 };
-
-const splitNul = (stdout: string) => stdout.split("\0").filter((entry) => entry !== "");
 
 /**
  * Whether a folder only holds a repository's metadata and worktrees: its `.git` file points at
@@ -63,35 +62,31 @@ export const makeIsWorktreeContainer = Effect.gen(function* () {
           timeoutBehavior: "timedOutResult",
         })
         .pipe(
-          Effect.map((result) => (result.code === 0 && !result.timedOut ? result.stdout : null)),
+          Effect.map((result) => (result.code === 0 && !result.timedOut ? result : null)),
           Effect.orElseSucceed(() => null),
         );
 
     // Initializing Git in a bare container clears core.bare, so it is refused while still bare.
     const isBare = yield* git(["rev-parse", "--is-bare-repository"]);
-    if (isBare === null) return false;
-    if (isBare.trim() !== "true") {
+    if (isBare === null || isBare.stdoutTruncated) return false;
+    if (isBare.stdout.trim() !== "true") {
       const hasCommit = yield* git(["rev-parse", "--quiet", "--verify", "HEAD^{commit}"]);
-      if (hasCommit === null) return false;
+      if (hasCommit === null || hasCommit.stdoutTruncated) return false;
       const hasIndex = yield* fileSystem
         .exists(path.join(gitDir.value, "index"))
         .pipe(Effect.orElseSucceed(() => true));
       if (hasIndex) return false;
     }
 
-    // Pre-2.36 Git rejects worktree list -z; normalize its line output to NUL records.
-    const worktrees =
-      (yield* git(["worktree", "list", "--porcelain", "-z"])) ??
-      (yield* git(["worktree", "list", "--porcelain"]))?.replaceAll("\n", "\0") ??
-      null;
+    const args = ["worktree", "list", "--porcelain"];
+    const nulResult = yield* git([...args, "-z"]);
+    const result = nulResult ?? (yield* git(args));
+    if (result === null || result.stdoutTruncated) return false;
+    const worktrees = decodeWorktreePorcelain(result.stdout, nulResult === null ? "line" : "nul");
     if (worktrees === null) return false;
     // The first entry is the main worktree, which Git reports as the metadata directory here.
-    const linkedWorktreePaths = splitNul(worktrees)
-      .filter((field) => field.startsWith("worktree "))
-      .slice(1)
-      .map((field) => field.slice("worktree ".length));
-    for (const worktreePath of linkedWorktreePaths) {
-      const worktree = yield* realPath(worktreePath);
+    for (const entry of worktrees.slice(1)) {
+      const worktree = yield* realPath(entry.path);
       if (worktree._tag === "Some" && isInside(root.value, worktree.value)) return true;
     }
     return false;

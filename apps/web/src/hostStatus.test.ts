@@ -22,6 +22,7 @@ import {
 const harness = vi.hoisted(() => ({
   prepared: new Map<string, PreparedConnection>(),
   selected: [] as string[],
+  stallRun: false,
 }));
 
 vi.mock("./connection/runtime", async () => {
@@ -37,6 +38,9 @@ vi.mock("./connection/runtime", async () => {
     run: <A, E, R>(environmentId: EnvironmentId, effect: EffectTypes.Effect<A, E, R>) =>
       Effect.gen(function* () {
         harness.selected.push(environmentId);
+        if (harness.stallRun) {
+          return yield* Effect.never;
+        }
         const prepared = yield* SubscriptionRef.make(
           Option.fromNullishOr(harness.prepared.get(environmentId)),
         );
@@ -174,6 +178,84 @@ describe("host status metrics", () => {
     expect(metrics.detail).toContain("CPU 23% of total cores");
     expect(metrics.detail).toContain("RAM 4 GB available of 16 GB");
     expect(hostStatusMetrics({ ...available, logicalCpuCount: 128 }).cpu).toBe("23%");
+  });
+  it("switches the pill to overloaded demand above 100% and shows demand and Linux CPU wait in the tooltip", () => {
+    const calm = hostStatusMetrics({
+      ...available,
+      id: "mini",
+      cpuUsagePercent: 28,
+      cpuDemandPercent: 22.4,
+      logicalCpuCount: 12,
+      availableMemoryBytes: 16 * gib,
+      swapIoBytesPerSecond: 0.1 * 1024 ** 2,
+    });
+    expect(calm).toMatchObject({ cpu: "28%", cpuHealth: "healthy", health: "healthy" });
+    expect(calm.tooltipLines[0]).toBe("CPU 28% busy · 22% demand (12 cores)");
+    expect(calm.tooltipLines.some((line) => line.startsWith("CPU wait"))).toBe(false);
+
+    // Demand rounding to 100% does not switch the pill or render +0% over.
+    const boundary = hostStatusMetrics({
+      ...available,
+      cpuUsagePercent: 60,
+      cpuDemandPercent: 100.4,
+      logicalCpuCount: 16,
+      availableMemoryBytes: 16 * gib,
+    });
+    expect(boundary).toMatchObject({ cpu: "60%", cpuHealth: "warning", health: "warning" });
+    expect(boundary.tooltipLines[0]).toBe("CPU 60% busy · 100% demand (16 cores)");
+
+    // Demand rounding to 101%+ flips the pill to demand% and raises health to critical.
+    const overloadedLinux = hostStatusMetrics({
+      ...available,
+      id: "vps",
+      cpuUsagePercent: 100,
+      cpuDemandPercent: 140.2,
+      cpuWaitPercent: 44,
+      logicalCpuCount: 16,
+      availableMemoryBytes: 16 * gib,
+    });
+    expect(overloadedLinux).toMatchObject({
+      cpu: "140%",
+      cpuHealth: "critical",
+      ramHealth: "healthy",
+      health: "critical",
+    });
+    expect(overloadedLinux.tooltipLines.slice(0, 2)).toEqual([
+      "CPU 100% busy · 140% demand (+40% over 16 cores)",
+      "CPU wait 4.4s / 10s (44%)",
+    ]);
+
+    const overloadedMac = hostStatusMetrics({
+      ...available,
+      id: "mini",
+      cpuUsagePercent: 72,
+      cpuDemandPercent: 140,
+      logicalCpuCount: 12,
+      availableMemoryBytes: 16 * gib,
+      swapIoBytesPerSecond: 0,
+    });
+    expect(overloadedMac).toMatchObject({
+      cpu: "140%",
+      cpuHealth: "critical",
+      ramHealth: "healthy",
+      health: "critical",
+    });
+    expect(overloadedMac.tooltipLines[0]).toBe("CPU 72% busy · 140% demand (+40% over 12 cores)");
+    expect(overloadedMac.tooltipLines.some((line) => line.startsWith("CPU wait"))).toBe(false);
+
+    const singleCore = hostStatusMetrics({
+      ...available,
+      cpuUsagePercent: 50,
+      cpuDemandPercent: 100.6,
+      cpuWaitPercent: 0,
+      logicalCpuCount: 1,
+      availableMemoryBytes: 16 * gib,
+    });
+    expect(singleCore.cpu).toBe("101%");
+    expect(singleCore.tooltipLines.slice(0, 2)).toEqual([
+      "CPU 50% busy · 101% demand (+1% over 1 core)",
+      "CPU wait 0.0s / 10s (0%)",
+    ]);
   });
   it.each([
     [0, "healthy"],
@@ -395,8 +477,8 @@ describe("host status metrics", () => {
       hostStatusMetrics({ ...available, totalStorageBytes: 500 * gib }).tooltipLines,
     ).toContain("Storage unavailable");
   });
-  it("hides values at the thirty-second source freshness boundary", () => {
-    vi.advanceTimersByTime(29_999);
+  it("hides values at the ninety-second client freshness boundary", () => {
+    vi.advanceTimersByTime(89_999);
     expect(hostStatusMetrics(available).cpu).toBe("23%");
     vi.advanceTimersByTime(1);
     expect(hostStatusMetrics(available)).toMatchObject({
@@ -466,7 +548,7 @@ describe("visible host-status polling", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(receive).not.toHaveBeenCalled();
   });
-  it("retains all fresh hosts after refresh failures, expires them at source age, and recovers", async () => {
+  it("retries failures with bounded backoff, reports source unavailability on expiry, and recovers", async () => {
     const hosts = (["vps", "test", "mini", "home"] as const).map((id) => ({ ...available, id }));
     const fullSnapshot: HostStatusSnapshot = { hosts };
     const cache: HostStatusCache = { snapshot: null, settledAt: -Infinity };
@@ -475,8 +557,9 @@ describe("visible host-status polling", () => {
     const request = vi
       .fn()
       .mockResolvedValueOnce(fullSnapshot)
-      .mockRejectedValueOnce(new Error("offline"))
-      .mockRejectedValueOnce(new Error("still offline"))
+      .mockRejectedValueOnce(new Error("offline-1"))
+      .mockRejectedValueOnce(new Error("offline-2"))
+      .mockRejectedValueOnce(new Error("offline-3"))
       .mockImplementation(
         () =>
           new Promise<HostStatusSnapshot>((done) => {
@@ -488,18 +571,34 @@ describe("visible host-status polling", () => {
     expect(receive).toHaveBeenLastCalledWith(fullSnapshot);
     expect(cache.snapshot).toEqual(fullSnapshot);
     expect(request).toHaveBeenCalledTimes(2);
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(receive).toHaveBeenLastCalledWith(fullSnapshot);
+    // First failure retries in 2s.
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(request).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
     expect(request).toHaveBeenCalledTimes(3);
+    // Second failure retries in 4s.
+    await vi.advanceTimersByTimeAsync(3_999);
+    expect(request).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(request).toHaveBeenCalledTimes(4);
+    // Third failure backs off to 10s, while keeping fresh readings visible until 90s.
     await vi.advanceTimersByTimeAsync(9_999);
+    expect(request).toHaveBeenCalledTimes(4);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(request).toHaveBeenCalledTimes(5);
+    await vi.advanceTimersByTimeAsync(63_999);
     expect(receive).toHaveBeenLastCalledWith(fullSnapshot);
     await vi.advanceTimersByTimeAsync(1);
     const expired = {
-      hosts: hosts.map(({ id }) => ({ id, status: "unavailable", reason: "stale" })),
+      hosts: hosts.map(({ id }) => ({
+        id,
+        status: "unavailable",
+        reason: "upstream_unavailable",
+        diagnostic: "upstream_failure",
+      })),
     };
     expect(receive).toHaveBeenLastCalledWith(expired);
     expect(cache.snapshot).toEqual(expired);
-    expect(request).toHaveBeenCalledTimes(4);
     const recovered = {
       hosts: hosts.map((host) => ({
         ...host,
@@ -509,6 +608,39 @@ describe("visible host-status polling", () => {
     resolve(recovered);
     await vi.advanceTimersByTimeAsync(0);
     expect(receive).toHaveBeenLastCalledWith(recovered);
+    expect(cache.consecutiveFailures).toBe(0);
+    expect(cache.lastRefreshFailed).toBe(false);
+    // Recovery restores the normal 10s steady-state poll interval.
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(request).toHaveBeenCalledTimes(5);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(request).toHaveBeenCalledTimes(6);
+    stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it("refreshes immediately on focus or online after a failure without adding polls while fresh", async () => {
+    const visibility = new Visibility();
+    const wakeEvents = new EventTarget();
+    const receive = vi.fn();
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(snapshot)
+      .mockRejectedValueOnce(new Error("transient"))
+      .mockResolvedValue(snapshot);
+    const stop = observeHostStatus(visibility, receive, request, undefined, { wakeEvents });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(request).toHaveBeenCalledTimes(1);
+    // Focus/online while fresh and within the 10s cadence does not trigger redundant requests.
+    wakeEvents.dispatchEvent(new Event("focus"));
+    wakeEvents.dispatchEvent(new Event("online"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(request).toHaveBeenCalledTimes(1);
+    // After a failure, focus or online recovers immediately instead of waiting for backoff.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(request).toHaveBeenCalledTimes(2);
+    wakeEvents.dispatchEvent(new Event("online"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(request).toHaveBeenCalledTimes(3);
     stop();
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -546,7 +678,7 @@ describe("source timestamp expiry", () => {
           }),
       );
     const stop = observeHostStatus(new Visibility(), receive, request);
-    await vi.advanceTimersByTimeAsync(29_999);
+    await vi.advanceTimersByTimeAsync(89_999);
     expect(receive).toHaveBeenLastCalledWith(snapshot);
     await vi.advanceTimersByTimeAsync(1);
     expect(receive).toHaveBeenLastCalledWith({
@@ -565,7 +697,7 @@ describe("source timestamp expiry", () => {
     const receive = vi.fn();
     const older = {
       ...available,
-      sampledAt: new Date(vi.getMockedSystemTime()!.getTime() - 25_000).toISOString(),
+      sampledAt: new Date(vi.getMockedSystemTime()!.getTime() - 85_000).toISOString(),
     };
     const mini = { ...available, id: "mini" as const };
     const stop = observeHostStatus(
@@ -713,6 +845,36 @@ describe("typed selected-environment gateway request", () => {
       expect(request.credentials).toBe(token ? "same-origin" : "include");
     },
   );
+  it("hedges a hung gateway HTTP request after two seconds and aborts the stalled attempt", async () => {
+    prepare("https://selected-vps.example", "synthetic-remote-token");
+    let firstSignal: AbortSignal | null | undefined;
+    const fetcher = vi.fn<typeof fetch>((_input, init) => {
+      if (fetcher.mock.calls.length === 1) {
+        firstSignal = init?.signal;
+        return new Promise<Response>(() => {});
+      }
+      return Promise.resolve(Response.json(snapshot));
+    });
+    vi.stubGlobal("fetch", fetcher);
+    expect(await fetchHostStatus(selectedEnvironment, new AbortController().signal)).toEqual(
+      snapshot,
+    );
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(firstSignal?.aborted).toBe(true);
+  });
+  it("enforces an end-to-end deadline when registry execution stalls before HTTP", async () => {
+    vi.useFakeTimers();
+    harness.stallRun = true;
+    try {
+      const pending = fetchHostStatus(selectedEnvironment, new AbortController().signal);
+      const rejection = expect(pending).rejects.toThrow("Host status request timed out.");
+      await vi.advanceTimersByTimeAsync(12_000);
+      await rejection;
+    } finally {
+      harness.stallRun = false;
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("retained host-status cache", () => {
@@ -726,7 +888,7 @@ describe("retained host-status cache", () => {
     expect(request).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(9_000);
     expect(request).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(20_000);
+    await vi.advanceTimersByTimeAsync(80_000);
     expect(cache.snapshot?.hosts[0]).toEqual({ id: "vps", status: "unavailable", reason: "stale" });
     stop();
     expect(vi.getTimerCount()).toBe(0);
@@ -770,7 +932,12 @@ describe("retained host-status cache", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     resolve(snapshot);
     await vi.advanceTimersByTimeAsync(0);
-    expect(cache).toEqual({ snapshot, settledAt: vi.getMockedSystemTime()!.getTime() });
+    expect(cache).toEqual({
+      snapshot,
+      settledAt: vi.getMockedSystemTime()!.getTime(),
+      consecutiveFailures: 0,
+      lastRefreshFailed: false,
+    });
     visibility.set("visible");
     await vi.advanceTimersByTimeAsync(9_999);
     expect(request).toHaveBeenCalledTimes(1);
@@ -799,7 +966,7 @@ describe("retained host-status cache", () => {
     visibility.set("hidden");
     const stop = observeHostStatus(visibility, receive, request, cache);
     expect(receive).toHaveBeenLastCalledWith(futureSnapshot);
-    await vi.advanceTimersByTimeAsync(34_999);
+    await vi.advanceTimersByTimeAsync(94_999);
     expect(receive).toHaveBeenLastCalledWith(futureSnapshot);
     await vi.advanceTimersByTimeAsync(1);
     expect(receive).toHaveBeenLastCalledWith({
@@ -810,7 +977,7 @@ describe("retained host-status cache", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it.each(["invalid", "2026-09-29T12:00:05.001Z", "2026-09-29T11:59:30.000Z"])(
+  it.each(["invalid", "2026-09-29T12:00:05.001Z", "2026-09-29T11:58:30.000Z"])(
     "rejects a retained invalid, excessively future, or expired source timestamp: %s",
     (sampledAt) => {
       const cache: HostStatusCache = {

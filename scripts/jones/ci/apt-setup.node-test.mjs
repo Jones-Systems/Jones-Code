@@ -677,21 +677,24 @@ NodeTest.test(
       const block = workflow.split(`\n  ${job}:\n`)[1].split(/\n  [\w-]+:\n/)[0];
       NodeAssert.equal(block.match(/node scripts\/jones\/ci\/apt-setup.mjs/g)?.length, 1);
       NodeAssert.doesNotMatch(block, /apt-get/);
-      const expected =
-        job === "build"
-          ? "libsecret-1-dev pkg-config"
-          : "--no-install-recommends build-essential libsecret-1-dev pkg-config";
+      const expected = {
+        build: "libsecret-1-dev pkg-config",
+        test: "--no-install-recommends build-essential",
+        test_desktop: "--no-install-recommends build-essential libsecret-1-dev pkg-config",
+      }[job];
       NodeAssert.ok(block.includes(`node scripts/jones/ci/apt-setup.mjs ${expected}\n`));
       NodeAssert.match(block, /JONES_CI_APT_ROUTE: \$\{\{ inputs.apt_route \}\}/);
       if (job !== "build") NodeAssert.match(block, /command -v cc/);
+      if (job === "test")
+        NodeAssert.match(
+          block,
+          /if \[\[ "\$JONES_CI_APT_ROUTE" == candidate \]\] \|\|\s+! \(command -v cc && command -v c\+\+ && command -v make\)/,
+        );
     }
     NodeAssert.match(
       workflow,
       /apt_route:\n[\s\S]*?type: choice\n\s+options:\n\s+- auto\n\s+- candidate\n\s+default: auto/,
     );
-    NodeAssert.match(
-      workflow,
-      /node --test --test-concurrency=1 scripts\/jones\/ci\/\*\.node-test\.\*/,
-    );
+    NodeAssert.match(workflow, /node --test scripts\/jones\/ci\/\*\.node-test\.\*/);
   },
 );

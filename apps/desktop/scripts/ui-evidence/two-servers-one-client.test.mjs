@@ -13,6 +13,8 @@ import {
   inspectEncryptedCatalog,
   finalizeEvidence,
   recordRestartStep,
+  openEnvironmentsSettings,
+  closeSettingsModal,
 } from "./scenarios/two-servers-one-client.mjs";
 
 const fixture = { projectId: "p", threadId: "t", controlThreadId: "c", liveThreadId: "live" };
@@ -41,11 +43,17 @@ function finalizationFixture({
   const page = new NodeEvents.EventEmitter();
   const trace = new EndpointTrace("t", { drainTimeoutMs: 10 });
   trace.attach(page);
-  if (pending)
-    page.emit("request", {
+  if (pending) {
+    const request = {
       url: () => "http://127.0.0.1:43773/api",
+      method: () => "GET",
+      headers: () => ({}),
       allHeaders: () => new Promise(() => {}),
-    });
+    };
+    page.emit("request", request);
+    // A finished request has sent headers; never reading them must fail the drain.
+    page.emit("requestfinished", request);
+  }
   const writes = [],
     events = [];
   let stops = 0,
@@ -171,20 +179,18 @@ NodeTest.test(
   "observations completed during drain are secret-scanned before cleanup wipes matchers",
   async () => {
     const f = finalizationFixture();
-    let resolve;
-    f.page.emit("request", {
-      url: () => "http://private-secret/api",
-      method: () => "GET",
-      allHeaders: () =>
-        new Promise((done) => {
-          resolve = done;
-        }),
-    });
+    // Draining may change the summary after the first scan; the second scan must see it.
+    let drained = false;
     const flush = f.trace.flush.bind(f.trace);
-    f.trace.flush = () => {
-      resolve({});
-      return flush();
+    const summary = f.trace.summary.bind(f.trace);
+    f.trace.flush = async () => {
+      await flush();
+      drained = true;
     };
+    f.trace.summary = () => ({
+      ...summary(),
+      ...(drained ? { lateObservation: "http://private-secret/api" } : {}),
+    });
     NodeAssert.equal((await f.run()).message, "secret-in-evidence-or-write-failed");
     NodeAssert.equal(f.stops(), 1);
     NodeAssert.equal(f.writes.length, 1);
@@ -449,3 +455,125 @@ NodeTest.test("row-count evidence includes only integer counts for each lifecycl
     NodeAssert.ok(Object.values(counts).every(Number.isSafeInteger));
   }
 });
+
+NodeTest.test(
+  "Environments settings navigation uses Environments nav, switches to List view, and closes Settings modal",
+  async () => {
+    for (const initialListState of [
+      { visible: true, pressed: "false", expectClick: true },
+      { visible: true, pressed: "true", expectClick: false },
+      { visible: false, pressed: null, expectClick: false },
+    ]) {
+      const events = [];
+      let modalOpen = false;
+      let onEnvironments = false;
+      let listPressed = initialListState.pressed;
+      const settingsDialog = {
+        isVisible: async () => modalOpen,
+        waitFor: async ({ state }) => {
+          events.push(`dialog:${state}`);
+          NodeAssert.equal(modalOpen, state === "visible");
+        },
+        locator: (selector) => {
+          NodeAssert.equal(
+            selector,
+            '[data-slot="toggle-group"][aria-label="Show environments as"]',
+          );
+          return {
+            getByRole: (role, options) => {
+              NodeAssert.equal(role, "button");
+              NodeAssert.deepEqual(options, { name: "List", exact: true });
+              return {
+                isVisible: async () => initialListState.visible,
+                getAttribute: async (name) => {
+                  NodeAssert.equal(name, "aria-pressed");
+                  return listPressed;
+                },
+                click: async () => {
+                  listPressed = "true";
+                  events.push("toggle:List");
+                },
+              };
+            },
+          };
+        },
+        getByRole: (role, options) => {
+          if (role === "navigation") {
+            NodeAssert.deepEqual(options, { name: "Settings sections", exact: true });
+            return {
+              getByRole: (buttonRole, buttonOptions) => {
+                NodeAssert.equal(buttonRole, "button");
+                NodeAssert.deepEqual(buttonOptions, { name: "Environments", exact: true });
+                return {
+                  click: async () => {
+                    onEnvironments = true;
+                    events.push("nav:Environments");
+                  },
+                };
+              },
+            };
+          }
+          if (role === "heading") {
+            NodeAssert.deepEqual(options, { name: "Environments", exact: true });
+            return {
+              waitFor: async ({ state }) => {
+                NodeAssert.equal(state, "visible");
+                NodeAssert.equal(onEnvironments, true);
+                events.push("heading:Environments");
+              },
+            };
+          }
+          if (role === "button" && options?.name === "Add environment") {
+            NodeAssert.deepEqual(options, { name: "Add environment", exact: true });
+            return {
+              waitFor: async () => {
+                events.push("ready:Add environment");
+              },
+            };
+          }
+          if (role === "button" && options?.name === "Close") {
+            NodeAssert.deepEqual(options, { name: "Close", exact: true });
+            return {
+              click: async () => {
+                modalOpen = false;
+                events.push("close:Settings");
+              },
+            };
+          }
+          throw new Error(`Unexpected settingsDialog role: ${role} ${JSON.stringify(options)}`);
+        },
+      };
+      const page = {
+        getByRole: (role, options) => {
+          if (role === "dialog") {
+            NodeAssert.deepEqual(options, { name: "Settings", exact: true });
+            return settingsDialog;
+          }
+          if (role === "button") {
+            NodeAssert.deepEqual(options, { name: "Settings", exact: true });
+            return {
+              click: async () => {
+                modalOpen = true;
+                events.push("open:Settings");
+              },
+            };
+          }
+          throw new Error(`Unexpected page role: ${role}`);
+        },
+      };
+      await openEnvironmentsSettings(page);
+      await closeSettingsModal(page);
+      await closeSettingsModal(page);
+      NodeAssert.deepEqual(events, [
+        "open:Settings",
+        "dialog:visible",
+        "nav:Environments",
+        "heading:Environments",
+        ...(initialListState.expectClick ? ["toggle:List"] : []),
+        "ready:Add environment",
+        "close:Settings",
+        "dialog:hidden",
+      ]);
+    }
+  },
+);

@@ -45,6 +45,51 @@ export type AggregateOutcome =
       overhead: ShardOverhead[];
     };
 
+type Json = Record<string, unknown>;
+const isRecord = (value: unknown): value is Json =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const SHA256 = /^[a-f0-9]{64}$/;
+
+/**
+ * A shard that reused verified main results says so in an `r2` object. Its per-file records, counts,
+ * producers and mandatory fresh audit must agree; a legacy receipt has no `r2` and is not judged here.
+ */
+export function coherentR2Evidence(receipt: Json): boolean {
+  const r2 = receipt.r2;
+  if (r2 === undefined) return true;
+  if (!isRecord(r2) || !isRecord(receipt.files)) return false;
+  const records = Object.values(receipt.files);
+  if (!records.every(isRecord)) return false;
+  const cached = records.filter((file) => file.execution === "cached");
+  const fresh = records.filter((file) => file.execution === "fresh");
+  if (cached.length + fresh.length !== records.length) return false;
+  if (r2.cached !== cached.length || r2.fresh !== fresh.length) return false;
+  if (receipt.cacheHits !== cached.length) return false;
+  const producedBy = (file: Json, producer: Json) =>
+    isRecord(file.producer) &&
+    file.producer.commit === producer.commit &&
+    String(file.producer.run) === String(producer.run) &&
+    String(file.producer.attempt) === String(producer.attempt);
+  if (!fresh.every((file) => producedBy(file, receipt))) return false;
+  const audit = receipt.audit;
+  if (r2.mode === "fallback") return cached.length === 0 && r2.producer === null && audit === null;
+  if (
+    r2.mode !== "r2" ||
+    !isRecord(r2.producer) ||
+    typeof r2.manifestSha256 !== "string" ||
+    !SHA256.test(r2.manifestSha256)
+  )
+    return false;
+  const producer = r2.producer;
+  if (!cached.every((file) => producedBy(file, producer))) return false;
+  if (audit === null) return cached.length === 0;
+  const audited =
+    isRecord(audit) && typeof audit.file === "string" ? receipt.files[audit.file] : null;
+  return (
+    isRecord(audit) && audit.matched === true && isRecord(audited) && audited.execution === "fresh"
+  );
+}
+
 /**
  * Decides whether this run's captures become the next runs' weights. A run whose
  * server tests did not all pass, or a rerun attempt that repeated only some
@@ -61,17 +106,22 @@ export function decideAggregate(inputs: AggregateInputs): AggregateOutcome {
   }
   const rejected = (reason: string) => ({ status: "rejected", exitCode: 1, reason }) as const;
   const cacheReceipts = inputs.cacheReceipts ?? new Map<number, string>();
+  let parallelShards = 0;
   for (const [shard, bytes] of cacheReceipts) {
     if (inputs.captures.has(shard)) return rejected(`conflicting evidence for shard ${shard}`);
     try {
       const receipt = JSON.parse(bytes);
+      // Only the hosted lane runner writes this evidence, and it says its files overlapped.
+      if (receipt.executionMode === "parallel") parallelShards += 1;
       if (
+        (receipt.executionMode !== undefined && receipt.executionMode !== "parallel") ||
         receipt.schema !== "jones.server-result-cache/v1" ||
         receipt.commit !== inputs.sha ||
         receipt.run !== inputs.runId ||
         receipt.attempt !== String(inputs.runAttempt) ||
         receipt.shard !== `${shard}/${inputs.shardCount}` ||
-        receipt.weightsDigest !== (inputs.selection.digest || null)
+        receipt.weightsDigest !== (inputs.selection.digest || null) ||
+        !coherentR2Evidence(receipt)
       )
         return rejected(`invalid cache receipt for shard ${shard}`);
     } catch {
@@ -90,11 +140,13 @@ export function decideAggregate(inputs: AggregateInputs): AggregateOutcome {
     return rejected(`missing-shard: ${shards} of ${inputs.shardCount} shards uploaded captures`);
   }
   if (cacheReceipts.size > 0) {
-    return {
-      status: "ineligible",
-      exitCode: 0,
-      reason: `${cacheReceipts.size} shards used per-file test tasks; no full-shard timing measurement`,
-    };
+    // Parallel lanes overlap files in time, so no serial weight can be read from them. Serial
+    // weights refresh from the nightly serial oracle; a parallel main run leaves them alone.
+    const reason =
+      parallelShards === cacheReceipts.size && inputs.captures.size === 0
+        ? `${parallelShards} shards ran parallel lanes; serial weights are not rewritten`
+        : `${cacheReceipts.size} shards used per-file test tasks; no full-shard timing measurement`;
+    return { status: "ineligible", exitCode: 0, reason };
   }
   let result: ReturnType<typeof aggregateServerShardCaptures>;
   try {

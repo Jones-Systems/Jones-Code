@@ -974,15 +974,18 @@ function ReviewRows({
           const key = bindingKey(entry.record);
           const isPrimary = selectedItem !== null && bindingKey(selectedItem.record) === key;
           const isMultiSelected = selectedKeys.has(key);
+          const isGone = records.isGone(entry);
+          const resolved = isGone ? (state.resolvedItems[key] ?? null) : null;
           return (
             <CompactRequest
               key={key}
               environmentId={environmentId}
-              item={entry}
+              item={resolved ?? entry}
               timestampFormat={timestampFormat}
               selected={isPrimary || isMultiSelected}
               multiSelected={isMultiSelected && selectedKeys.size > 1}
-              disabled={records.isGone(entry)}
+              disabled={isGone}
+              outcomeKnown={!isGone || resolved !== null}
               onSelect={(event) => onSelectRow(entry, records.rows, event)}
               onContextMenu={(event) =>
                 onRowContextMenu(entry, records.rows, records.isGone, event)
@@ -1075,6 +1078,7 @@ function CompactRequest({
   selected,
   multiSelected,
   disabled,
+  outcomeKnown,
   onSelect,
   onContextMenu,
 }: {
@@ -1084,12 +1088,16 @@ function CompactRequest({
   selected: boolean;
   multiSelected: boolean;
   disabled: boolean;
+  outcomeKnown: boolean;
   onSelect: (event: MouseEvent<HTMLButtonElement>) => void;
   onContextMenu: (event: MouseEvent<HTMLElement>) => void;
 }) {
   const view = admissionPresentation(item.record);
   const m = useMessages();
-  const outcome = disabled ? "Resolved · refresh for current state" : requestOutcomeLabel(item, m);
+  const outcome =
+    disabled && !outcomeKnown
+      ? "Resolved · refresh for current state"
+      : requestOutcomeLabel(item, m);
   return (
     <article
       data-selected={selected ? "true" : undefined}
@@ -1123,7 +1131,9 @@ function CompactRequest({
           </time>
         </span>
         <span className="mt-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-          <RequestStatusBadge tone={requestTone(item, disabled)}>{outcome}</RequestStatusBadge>
+          <RequestStatusBadge tone={requestTone(item, disabled && !outcomeKnown)}>
+            {outcome}
+          </RequestStatusBadge>
           <span className="min-w-0 truncate text-muted-foreground">{view.operation}</span>
           <RequestThreadStatus environmentId={environmentId} threadId={item.threadId} />
         </span>

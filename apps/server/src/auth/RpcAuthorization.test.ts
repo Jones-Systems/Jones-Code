@@ -4,6 +4,7 @@ import {
   AuthDiagnosticsReadScope,
   AuthFilesystemReadScope,
   AuthProvidersManageScope,
+  mcpClientScopes,
   AuthSettingsWriteScope,
   AuthAccessReadScope,
   AuthAccessWriteScope,
@@ -70,6 +71,12 @@ describe("RPC authorization scopes", () => {
 
   it("requires orchestration operate permission to acknowledge routed workstream arrivals", () => {
     expect(requiredScopeForRpcMethod("workstreamsPersonal.acknowledgeRouted")).toBe(
+      AuthOrchestrationOperateScope,
+    );
+  });
+
+  it("requires orchestration operate permission to toggle thread always-show", () => {
+    expect(requiredScopeForRpcMethod("workstreamsPersonal.setAlwaysShow")).toBe(
       AuthOrchestrationOperateScope,
     );
   });
@@ -534,6 +541,11 @@ describe("settings mutation authorization", () => {
       expect(handled).toBe(2);
       expect(
         yield* client[WS_METHODS.serverUpdateSettings]({
+          patch: { removeProjectMcpServer: { projectId: ProjectId.make("project"), name: "docs" } },
+        }).pipe(Effect.flip),
+      ).toMatchObject({ requiredPermission: AuthSettingsWriteScope });
+      expect(
+        yield* client[WS_METHODS.serverUpdateSettings]({
           patch: { defaultRuntimeMode: "full-access" },
           providerInstanceMutation,
         }).pipe(Effect.flip),
@@ -570,6 +582,13 @@ describe("settings mutation authorization", () => {
           yield* client[WS_METHODS.serverUpdateSettings]({
             patch: {},
             providerInstanceMutation,
+          }).pipe(Effect.flip),
+        ).toMatchObject({ requiredPermission: AuthProvidersManageScope });
+        expect(
+          yield* client[WS_METHODS.serverUpdateSettings]({
+            patch: {
+              removeProjectMcpServer: { projectId: ProjectId.make("project"), name: "docs" },
+            },
           }).pipe(Effect.flip),
         ).toMatchObject({ requiredPermission: AuthProvidersManageScope });
         expect(
@@ -1026,4 +1045,47 @@ it.effect("requires provider management to send /logout through chat", () =>
       "manager",
     ]);
   }).pipe(Effect.scoped),
+);
+
+it.effect("requires provider management authority for billing attestations", () =>
+  Effect.gen(function* () {
+    const method = WS_METHODS.serverUpdateAccountRoutingPolicy;
+    const group = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, typeof method> => tag !== method,
+      ),
+    );
+    const clientWithScopes = (scopes: Parameters<typeof RpcAuthorization.layer>[0]) =>
+      RpcTest.makeClient(group).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            group.toLayerHandler(method, ({ family }) =>
+              Effect.succeed({
+                family,
+                epoch: 0,
+                revision: 0,
+                policy: null,
+                latches: [],
+                activeRule: null,
+              }),
+            ),
+            RpcAuthorization.layer(scopes),
+          ),
+        ),
+      );
+    const agent = yield* clientWithScopes(mcpClientScopes("full-access"));
+    const owner = yield* clientWithScopes([AuthSettingsWriteScope, AuthProvidersManageScope]);
+    const base = { family: "claudeAgent", expectedRevision: 0 } as const;
+    yield* agent[method]({ ...base, action: { type: "off" } });
+    for (const action of [
+      { type: "attest", accountKey: "claude-account", expiresAt: "2026-06-12T00:00:00Z" },
+      { type: "revokeAttestation", accountKey: "claude-account" },
+    ] as const) {
+      const input = { ...base, action };
+      expect(yield* agent[method](input).pipe(Effect.flip)).toMatchObject({
+        requiredPermission: AuthProvidersManageScope,
+      });
+      yield* owner[method](input);
+    }
+  }),
 );

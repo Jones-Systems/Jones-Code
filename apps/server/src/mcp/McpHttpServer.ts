@@ -1,3 +1,7 @@
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as AgentSettings from "../jones/settings/AgentSettingsService.ts";
+import * as AgentSettingsHandlers from "../jones/mcp/settings/handlers.ts";
+import { AgentSettingsToolkit } from "../jones/mcp/settings/tools.ts";
 import * as AccountRoutingControl from "../jones/mcp/accountRoutingControl.ts";
 import * as DispatcherTools from "../jones/dispatcher/tools.ts";
 import { DispatcherSlotService } from "../jones/dispatcher/DispatcherSlotService.ts";
@@ -13,6 +17,8 @@ import * as GoalContinuityRuntime from "../jones/goals/continuity/RuntimeIntegra
 import * as ThreadMetadataReads from "../jones/orchestration/threadMetadataReads.ts";
 import * as ThreadSelfConfigurationService from "../jones/threadConfiguration/ThreadSelfConfiguration.ts";
 import * as ThreadSelfConfigurationTools from "../jones/threadConfiguration/tools.ts";
+import { ThreadChecklistService } from "../jones/threadChecklists/ThreadChecklistService.ts";
+import * as ThreadChecklistTools from "../jones/threadChecklists/mcpTools.ts";
 import * as AgentWorkstreams from "../jones/workstreams/personal/agentService.ts";
 import { WorkstreamToolkit } from "../jones/mcp/workstreams/tools.ts";
 import { handlers as workstreamHandlers } from "../jones/mcp/workstreams/handlers.ts";
@@ -82,6 +88,7 @@ import { ProviderUsageLimitsHandlersLive } from "../jones/mcp/providerUsageLimit
 import { ProviderUsageLimitsToolkit } from "../jones/mcp/providerUsageLimits/tools.ts";
 import { StorageCleanupReportHandlersLive } from "../jones/mcp/storageCleanup/handlers.ts";
 import { StorageCleanupReportToolkit } from "../jones/mcp/storageCleanup/tools.ts";
+import * as CheckoutRetirement from "../jones/mcp/storageCleanup/retirement.ts";
 import { FleetCheckpointHandlersLive } from "../jones/mcp/fleetCheckpoint/handlers.ts";
 import { FleetCheckpointToolkit } from "../jones/mcp/fleetCheckpoint/tools.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -1560,6 +1567,14 @@ const decodeThreadReadArguments = Schema.decodeUnknownEffect(
   { onExcessProperty: "error" },
 );
 
+const STRICT_TOOL_ARGUMENT_DECODERS: Readonly<
+  Record<string, (payload: unknown) => Effect.Effect<unknown, Schema.SchemaError>>
+> = {
+  t3_thread_read: decodeThreadReadArguments,
+  t3_thread_checklist_read: ThreadChecklistTools.decodeThreadChecklistReadArguments,
+  t3_thread_checklist_update: ThreadChecklistTools.decodeThreadChecklistUpdateArguments,
+};
+
 /** `McpServer.registerToolkit` advertises the full codec schema; agents get the compact one. */
 const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(function* <
   Tools extends Record<string, Tool.Any>,
@@ -1573,15 +1588,16 @@ const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(f
     ...server,
     addTool: Effect.fn("McpServer.addTool", { attributes: routineSpan })(function (options) {
       const tool = tools[options.tool.name];
+      const strictDecoder = STRICT_TOOL_ARGUMENT_DECODERS[options.tool.name];
       return server.addTool(
         tool === undefined
           ? options
           : {
               ...options,
               handle:
-                options.tool.name === "t3_thread_read"
+                strictDecoder !== undefined
                   ? (payload) =>
-                      decodeThreadReadArguments(payload).pipe(
+                      strictDecoder(payload).pipe(
                         Effect.mapError(
                           (cause) => new McpSchema.InvalidParams({ message: cause.message }),
                         ),
@@ -1591,7 +1607,7 @@ const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(f
               tool: new McpSchema.Tool({
                 ...options.tool,
                 inputSchema:
-                  options.tool.name === "t3_thread_read"
+                  strictDecoder !== undefined
                     ? { ...advertisedJsonSchema(tool), additionalProperties: false }
                     : advertisedJsonSchema(tool),
               }),
@@ -1762,7 +1778,7 @@ const layerIssuesToolkit = toolkitRegistration(IssuesToolkit, IssuesHandlers.lay
 const layerDeviceStandardToolkitRegistration = toolkitRegistration(
   DeviceStandardToolkit,
   DeviceHandlers.layerStandard,
-);
+).pipe(Layer.provide(ProcessRunner.layer));
 
 const layerDeviceScreenshotRegistration = imageToolRegistration(
   registerDeviceScreenshot(),
@@ -1841,6 +1857,14 @@ export const layerWorkstreamToolkit = toolkitRegistration(
   workstreamHandlers,
 ).pipe(Layer.provide(AgentWorkstreams.layer));
 
+const layerAgentSettingsToolkit = toolkitRegistration(
+  AgentSettingsToolkit,
+  AgentSettingsHandlers.layer,
+).pipe(
+  Layer.provide(AgentSettings.layer.pipe(Layer.provide(ProjectStore.layer))),
+  Layer.provide(ThreadCommandExecutor.layer),
+);
+
 /** The common tool registrations measured by the agent context budget. */
 export const layerTools = Layer.mergeAll(
   Layer.unwrap(
@@ -1858,12 +1882,14 @@ export const layerTools = Layer.mergeAll(
     }),
   ),
   layerWorkstreamToolkit,
+  layerAgentSettingsToolkit,
   toolkitRegistration(UserResponseRequestToolkit, userResponseRequestHandlers).pipe(
     Layer.provide(UserResponseRequest.layer),
   ),
   OrganizationMetadataRegistrationLive,
   ProviderUsageLimitsRegistrationLive,
   layerStorageCleanupReportToolkit,
+  toolkitRegistration(CheckoutRetirement.toolkit, CheckoutRetirement.handlers),
   layerHostStartAdmissionToolkit,
   SettlementRestoreRegistrationLive,
   toolkitRegistration(RemoteAdmissionCancel.toolkit, RemoteAdmissionCancel.handlers),
@@ -1935,6 +1961,18 @@ export const layerTools = Layer.mergeAll(
                 ),
               ),
             ),
+      ),
+    ),
+  ),
+  Layer.unwrap(
+    Effect.serviceOption(ThreadChecklistService).pipe(
+      Effect.map((service) =>
+        Option.isNone(service)
+          ? Layer.empty
+          : toolkitRegistration(
+              ThreadChecklistTools.ThreadChecklistToolkit,
+              ThreadChecklistTools.layer,
+            ).pipe(Layer.provide(Layer.succeed(ThreadChecklistService, service.value))),
       ),
     ),
   ),

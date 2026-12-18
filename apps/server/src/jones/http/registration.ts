@@ -8,7 +8,6 @@ import { settlementOriginsHttpApiLayer } from "../settlementOrigins/http.ts";
 import * as SettlementRestore from "../settlementRestore/SettlementRestore.ts";
 import { settlementRestoreHttpApiLayer } from "../settlementRestore/http.ts";
 import * as Layer from "effect/Layer";
-import { conversationLibraryHttpApiLayer } from "../../conversations/http.ts";
 import * as HostStatus from "../../hostStatus/HostStatus.ts";
 import { hostStatusHttpApiLayer as hostStatusHandlers } from "../../hostStatus/http.ts";
 import * as VoiceReview from "../../voiceReview/bridge.ts";
@@ -24,6 +23,7 @@ import * as WorkspaceSnapshot from "../workspaceInspection/snapshotHttp.ts";
 import * as WorkspaceInspection from "../workspaceInspection/WorkspaceInspection.ts";
 import * as WorktreePublishRegistration from "../worktreePublish/registration.ts";
 import * as HistoryMirrorHttp from "../historyMirror/http.ts";
+import * as UiVariationsHttp from "../uiVariations/http.ts";
 
 const workspaceSnapshotRouteLayer = WorkspaceSnapshot.routeLayer.pipe(
   Layer.provide(WorkspaceInspection.layer),
@@ -36,6 +36,7 @@ export const provideConversationAndVoiceReview = <A, E, R>(api: Layer.Layer<A, E
     Layer.provide(WorktreePublishRegistration.reconcileLayer),
     Layer.provide(workspaceSnapshotRouteLayer),
     Layer.provide(HistoryMirrorHttp.routeLayer),
+    Layer.provide(UiVariationsHttp.routeLayer),
     Layer.provide(PersonalWorkstreamsBearerHttp.layer.pipe(Layer.provide(AgentWorkstreams.layer))),
     Layer.provide(voiceReviewResponseHeadersLayer),
     Layer.provide(settlementOriginsHttpApiLayer.pipe(Layer.provide(SettlementOrigins.layer))),
@@ -48,7 +49,6 @@ export const provideConversationAndVoiceReview = <A, E, R>(api: Layer.Layer<A, E
     Layer.provide(
       workQueueMetadataHttpApiLayer.pipe(Layer.provide(WorkQueueMetadataService.layer)),
     ),
-    Layer.provide(conversationLibraryHttpApiLayer),
     Layer.provide(
       voiceReviewHttpApiLayer.pipe(
         Layer.provide(

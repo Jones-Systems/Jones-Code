@@ -5,6 +5,7 @@ import {
   containsSecretReference,
   authScopeRequiredResponse,
   AssetCreateUrlInput,
+  AccountRoutingUpdateInput,
   AuthAccessReadScope,
   AuthAccessWriteScope,
   ServerSettingsPatch,
@@ -50,6 +51,7 @@ export const RPC_REQUIRED_SCOPES = {
   "workstreamsPersonal.put": AuthOrchestrationOperateScope,
   "workstreamsPersonal.assign": AuthOrchestrationOperateScope,
   "workstreamsPersonal.acknowledgeRouted": AuthOrchestrationOperateScope,
+  "workstreamsPersonal.setAlwaysShow": AuthOrchestrationOperateScope,
   [ORCHESTRATION_V2_WS_METHODS.listLinkedThreads]: AuthOrchestrationReadScope,
   [ORCHESTRATION_V2_WS_METHODS.stopCurrentThreadRuntime]: AuthOrchestrationOperateScope,
   [ORCHESTRATION_V2_WS_METHODS.previewProviderConversationReselection]: AuthOrchestrationReadScope,
@@ -188,6 +190,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.pullRequestsLinkedThreads]: AuthOrchestrationReadScope,
   [WS_METHODS.pullRequestsDetail]: AuthOrchestrationReadScope,
   [WS_METHODS.issuesList]: AuthOrchestrationReadScope,
+  [WS_METHODS.issuesSummaries]: AuthOrchestrationReadScope,
   [WS_METHODS.issuesDetail]: AuthOrchestrationReadScope,
   [WS_METHODS.issuesComments]: AuthOrchestrationReadScope,
   [WS_METHODS.issuesTemplates]: AuthOrchestrationReadScope,
@@ -324,6 +327,7 @@ const requiredScopesForSettingsUpdate = (payload: unknown) => {
     : [...new Set([...scopes, AuthProvidersManageScope])];
 };
 
+const decodeRoutingUpdate = Schema.decodeUnknownSync(Schema.toType(AccountRoutingUpdateInput));
 const decodeProjectMutation = Schema.decodeUnknownSync(ProjectMutation);
 const decodeAssetCreateUrlInput = Schema.decodeUnknownSync(AssetCreateUrlInput);
 const decodeSecretRequestAnswer = Schema.decodeUnknownSync(SecretRequestAnswerInput);
@@ -373,6 +377,12 @@ const requiredScopesForRpcCall = (
     ];
   }
   if (method === WS_METHODS.serverUpdateSettings) return requiredScopesForSettingsUpdate(payload);
+  if (method === WS_METHODS.serverUpdateAccountRoutingPolicy) {
+    const { action } = decodeRoutingUpdate(payload);
+    return action.type === "attest" || action.type === "revokeAttestation"
+      ? [AuthSettingsWriteScope, AuthProvidersManageScope]
+      : [AuthSettingsWriteScope];
+  }
   // These send the credential they are given to a URL the caller names, as a saved setting would.
   if (
     (method === WS_METHODS.deviceSimlockIdentity ||

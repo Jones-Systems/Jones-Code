@@ -42,10 +42,9 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import type { MenuAction } from "@react-native-menu/menu";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";
 import { makeRawThreadShell, makeThreadShellFixture } from "../../test-fixtures";
-import { threadJumpTarget } from "../keyboard/threadKeyboardShortcuts";
 import {
   buildThreadListV2Items,
   buildThreadListV2ListItems,
@@ -593,6 +592,7 @@ describe("buildThreadListV2Items settled paging", () => {
         settledLimit,
         now: NOW,
         ...(selected ? { selectedThreadKey: `${environmentId}:${selected}` } : {}),
+        toggledGroupKeys: new Set(["settled:g"]),
       });
       return { layout, ids: layout.items.map((item) => item.thread.id) };
     };
@@ -601,11 +601,43 @@ describe("buildThreadListV2Items settled paging", () => {
     const first = page(3);
     expect(first.ids).toEqual(["g-new", "a", "b"]);
     expect(first.layout.hiddenSettledCount).toBe(40);
-    expect(first.layout.items[0]?.outline?.heading).toBe("Group  ·  1+");
+    expect(first.layout.groupHeadings?.[0]?.heading).toMatchObject({ count: 1, partial: true });
     // Show more adds threads in settled order; members gather under the one heading.
     expect(page(5).ids).toEqual(["g-new", "g-39", "g-38", "a", "b"]);
     // The open thread stays listed with its group when it is below the page.
     expect(page(3, "g-0").ids).toEqual(["g-new", "g-0", "a", "b"]);
+  });
+
+  it("lists every collapsed group member when Workstreams own grouping", () => {
+    const group = { id: "g", name: "Group" };
+    const modelSelection = makeRawThreadShell({}).modelSelection;
+    const settled = (id: string, minute: number, grouped = false) =>
+      makeThread({
+        id: ThreadId.make(id),
+        title: id,
+        modelSelection,
+        settledOverride: "settled",
+        settledAt: new Date(Date.UTC(2026, 4, 1, 0, minute)).toISOString(),
+        ...(grouped ? { group } : {}),
+      });
+    const threads = [settled("g-2", 9, true), settled("a", 8), settled("g-1", 7, true)];
+    const layout = (threadGroupsDisabled: boolean) =>
+      buildThreadListV2Items({
+        threads,
+        environmentId: null,
+        searchQuery: "",
+        settledLimit: 10,
+        now: NOW,
+        toggledGroupKeys: new Set(["settled:g"]),
+        threadGroupsDisabled,
+      });
+
+    // Upstream grouping gathers the members under one heading.
+    expect(layout(false).groupHeadings).not.toEqual([]);
+    const projected = layout(true);
+    expect(projected.items.map((item) => item.thread.id).toSorted()).toEqual(["a", "g-1", "g-2"]);
+    expect(projected.groupHeadings).toEqual([]);
+    expect(projected.items.some((item) => item.outline !== undefined)).toBe(false);
   });
 
   it("lists only loaded settled rows and counts the threads the shell left out", () => {
@@ -790,7 +822,8 @@ describe("buildThreadListV2ListItems", () => {
               : "settled-shelf",
       ),
     ).toEqual(["unsent", "queued-1", "queued-2", "active", "settled-shelf", "settled"]);
-    expect(threadJumpTarget(items, "thread.jump.1")).toMatchObject({
+    expect(items[0]).toMatchObject({
+      type: "v2-pending",
       pendingTask: { draftKey: "new-task:unsent" },
     });
     expect(
@@ -955,6 +988,34 @@ describe("pending mobile thread moves", () => {
     expect(layout(saved, null)).toEqual(["A", "C", "B"]);
     const later = { ...member("D", 4), createdAt: "2026-06-02T01:00:00.000Z" };
     expect(layout([...saved, later], null)).toEqual(["A", "C", "B", "D"]);
+  });
+
+  it("lists a thread created after a move to the top of Active above the moved thread", () => {
+    const modelSelection = makeRawThreadShell({}).modelSelection;
+    const thread = (id: string, createdAt: string) =>
+      makeThread({ id: ThreadId.make(id), title: id, modelSelection, createdAt });
+    const rows = [thread("A", "2026-06-01T09:00:00.000Z"), thread("B", "2026-06-01T10:00:00.000Z")];
+    const ordered = getThreadListV2OrderedSection({ threads: rows, section: "active", now: NOW });
+    const movedAt = "2026-06-01T11:00:00.000Z";
+    vi.useFakeTimers();
+    vi.setSystemTime(movedAt);
+    try {
+      const assignments = createThreadMovePlanner({
+        ordered,
+        allThreads: rows,
+        section: "active",
+        reorderableEnvironmentIds: new Set([environmentId]),
+      })(`${environmentId}:A`, "up")!;
+      const saved = rows.map((row) => {
+        const moved = assignments.find((a) => a.id === `${row.environmentId}:${row.id}`);
+        return moved ? { ...row, activeOrderKey: moved.orderKey, activeOrderAt: movedAt } : row;
+      });
+      expect(layout(saved, null)).toEqual(["A", "B"]);
+      const later = thread("C", "2026-06-01T11:05:00.000Z");
+      expect(layout([...saved, later], null)).toEqual(["C", "A", "B"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -1231,12 +1292,6 @@ describe("mobile Workstream projection", () => {
     expect(
       result.filter((item) => item.type === "v2-thread").map((item) => key(item.item.thread)),
     ).toEqual([key(otherEnvironment), key(first), key(second)]);
-    const shortcut = threadJumpTarget(result, "thread.jump.3");
-    expect(shortcut?.type === "v2-thread" ? shortcut.item.thread : null).toBe(second);
-    const otherShortcut = threadJumpTarget(result, "thread.jump.1");
-    expect(otherShortcut?.type === "v2-thread" ? otherShortcut.item.thread : null).toBe(
-      otherEnvironment,
-    );
     expect(
       result.find((item) => item.type === "v2-thread" && item.item.thread === first),
     ).toMatchObject({ secondaryWorkstreamLabel: "Related" });
@@ -1274,7 +1329,6 @@ describe("mobile Workstream projection", () => {
     expect(result).toHaveLength(2);
     expect(result[0]).toMatchObject({ type: "v2-workstream", count: 3, expanded: false });
     expect(result[1]).toMatchObject({ type: "v2-thread", item: { thread: first } });
-    expect(threadJumpTarget(result, "thread.jump.1")).toBe(result[1]);
   });
 
   it("keeps conflicting membership unassigned and preserves native shelves", () => {

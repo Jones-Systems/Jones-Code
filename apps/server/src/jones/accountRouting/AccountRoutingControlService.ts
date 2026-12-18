@@ -16,6 +16,7 @@ import {
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -126,7 +127,11 @@ const make = Effect.gen(function* () {
           }),
       ),
     );
-    const decision = evaluation.decision;
+    const winner = evaluation.decision;
+    const decision =
+      observed.deadlineReached && "instanceId" in winner && !winner.allowanceVerified
+        ? { reason: "noAllowance" as const, nextReset: null }
+        : winner;
     const exclusions = new Set(previewPolicy?.exclude);
     const considered = new Map(
       evaluation.launchCandidates.map((candidate) => [candidate.accountIdentityDigest, candidate]),
@@ -147,8 +152,12 @@ const make = Effect.gen(function* () {
       })();
       return { instanceId, accountKey: digest, reason };
     });
+    const candidateDrops = observed.candidateDrops.concat(
+      Array.from(evaluation.billingDrops, ([instanceId, reason]) => ({ instanceId, reason })),
+    );
     return {
       ...provenance,
+      ...(candidateDrops.length > 0 ? { candidateDrops } : {}),
       preferredAccounts: evaluation.preferredAccounts,
       candidates,
       ...("instanceId" in decision
@@ -253,7 +262,47 @@ const make = Effect.gen(function* () {
     let agentPins = previous?.agentPins ?? "honor";
     let exclude = previous?.exclude ?? [];
     let rules = previous?.rules ?? [];
-    if (action.type === "off") {
+    let billingSafetyAttestations = previous?.billingSafetyAttestations;
+    let issuedAt: number | undefined;
+    if (action.type === "attest" || action.type === "revokeAttestation") {
+      if (family !== "claudeAgent") return yield* invalid("Billing attestations require Claude.");
+      const remaining = (billingSafetyAttestations ?? []).filter(
+        ({ accountKey }) => accountKey !== action.accountKey,
+      );
+      billingSafetyAttestations = remaining;
+      if (action.type === "attest") {
+        if (!input.context)
+          return yield* invalid("Attestation requires a project and model to verify the account.");
+        const observed = yield* observeRoutingAccounts({
+          projectId: input.context.projectId,
+          modelSelection: { family, model: input.context.model },
+          runtimeMode: input.context.runtimeMode ?? "approval-required",
+        }).pipe(Effect.provide(probeContext), Effect.mapError(unavailable));
+        const now = yield* Clock.currentTimeMillis;
+        issuedAt = now;
+        const billing = observed.members.flatMap((candidate) =>
+          candidate.accountIdentityDigest === action.accountKey
+            ? [candidate.billingSafety?.(now)]
+            : [],
+        );
+        if (
+          billing.some((evidence) => evidence?.status === "on") ||
+          !billing.some((evidence) => evidence?.status === "unknown" && evidence.attestationAllowed)
+        )
+          return yield* invalid(
+            "Attestation requires a verified Claude account that explicitly reports usage unavailable.",
+          );
+        billingSafetyAttestations = [
+          ...remaining,
+          {
+            accountKey: action.accountKey,
+            paidSafety: "owner_attested_off",
+            issuedAt: DateTime.formatIso(DateTime.makeUnsafe(issuedAt)),
+            expiresAt: action.expiresAt,
+          },
+        ];
+      }
+    } else if (action.type === "off") {
       rules = rules.map((rule) => ({ ...rule, enabled: false }));
     } else {
       const resolve = yield* resolveAliases(input, previous);
@@ -313,12 +362,10 @@ const make = Effect.gen(function* () {
           agentPins,
           exclude,
           rules,
-          ...(previous?.billingSafetyAttestations === undefined
-            ? {}
-            : { billingSafetyAttestations: previous.billingSafetyAttestations }),
+          ...(billingSafetyAttestations === undefined ? {} : { billingSafetyAttestations }),
         },
         expectedRevision,
-        yield* Clock.currentTimeMillis,
+        issuedAt ?? (yield* Clock.currentTimeMillis),
       )
       .pipe(Effect.andThen(status(family)), sql.withTransaction, Effect.mapError(fromStore));
   });

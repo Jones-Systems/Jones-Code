@@ -52,7 +52,7 @@ const USAGE_OUTPUT = {
       ],
     },
   },
-};
+} as const;
 
 const USER_HOME = "/t3-test-user-home";
 
@@ -63,7 +63,7 @@ const token = JSON.stringify({
   refresh_token: "synthetic-refresh",
 });
 
-const probeWith = Effect.fn("probeWith")(function* (input: {
+const makeProbe = Effect.fn("makeProbe")(function* (input: {
   readonly script: string | ((tokenPath: string) => string);
   readonly version?: string | null;
   readonly signedIn?: boolean;
@@ -91,12 +91,29 @@ const probeWith = Effect.fn("probeWith")(function* (input: {
       version: input.version === undefined ? "1.5.22" : input.version,
     }),
   });
-  const limits = yield* usage.probe;
-  if (yield* fs.exists(path.join(profileDirectory, "usage-home"))) {
-    expect(yield* fs.readDirectory(path.join(profileDirectory, "usage-home"))).toEqual([]);
-  }
-  return limits;
+  const probe = usage.probe.pipe(
+    Effect.tap(() =>
+      Effect.gen(function* () {
+        if (yield* fs.exists(path.join(profileDirectory, "usage-home"))) {
+          expect(yield* fs.readDirectory(path.join(profileDirectory, "usage-home"))).toEqual([]);
+        }
+      }),
+    ),
+  );
+  return { ...usage, probe };
 });
+
+const probeWith = Effect.fn("probeWith")(function* (input: Parameters<typeof makeProbe>[0]) {
+  return yield* (yield* makeProbe(input)).probe;
+});
+
+function usageScript(groups: ReadonlyArray<unknown>) {
+  const payload = {
+    ...USAGE_OUTPUT,
+    command: { ...USAGE_OUTPUT.command, data: { groups } },
+  };
+  return `printf '%s' ${shellQuote(JSON.stringify(payload))}`;
+}
 
 // The fake agy is a POSIX shell script.
 describe("Antigravity usage limits", () => {
@@ -124,7 +141,7 @@ describe("Antigravity usage limits", () => {
           {
             id: "gemini-5h",
             kind: "session",
-            label: "Gemini Models · 5-hour",
+            label: "Session",
             usedPercent: 100,
             resetsAt: "2026-12-02T20:37:12.000Z",
             windowDurationMins: 300,
@@ -132,7 +149,7 @@ describe("Antigravity usage limits", () => {
           {
             id: "gemini-weekly",
             kind: "weekly",
-            label: "Gemini Models · Weekly",
+            label: "Weekly",
             usedPercent: expect.closeTo(56.72, 2),
             resetsAt: "2026-12-08T06:54:52.000Z",
             windowDurationMins: 10080,
@@ -140,7 +157,7 @@ describe("Antigravity usage limits", () => {
           {
             id: "3p-5h",
             kind: "session",
-            label: "Claude and GPT models · 5-hour",
+            label: "Claude and GPT session",
             usedPercent: 0,
             windowDurationMins: 300,
           },
@@ -151,13 +168,19 @@ describe("Antigravity usage limits", () => {
     it.effect("reads the CLI's own sign-in from the user's home without a profile token", () =>
       Effect.gen(function* () {
         if (yield* HostProcess.isWindows) return;
-        const limits = yield* probeWith({
+        const usage = yield* makeProbe({
           signedIn: false,
           script: [
             `[ "$HOME" = ${USER_HOME} ] || { echo 'Error: Please sign in to view account usage.' >&2; exit 1; }`,
+            `if [ "$1 $2" = "login --status" ]; then echo 'Signed in as person@x.com (Google OAuth).'; exit 0; fi`,
             `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
           ].join("\n"),
         });
+        const limits = yield* usage.probe;
+        // The CLI keeps this sign-in, so its verified status names the account.
+        expect(yield* usage.accountEmail).toBe("person@x.com");
+        yield* usage.clear;
+        expect(yield* usage.accountEmail).toBeUndefined();
         expect(limits.unavailable).toBeUndefined();
         expect(limits.windows).toHaveLength(3);
       }).pipe(Effect.scoped),
@@ -200,11 +223,88 @@ describe("Antigravity usage limits", () => {
           script: `printf '%s' ${shellQuote(JSON.stringify(payload))}`,
         });
         expect(limits.windows.map((window) => [window.id, window.label])).toEqual([
-          ["gemini-5h", "Gemini Models · 5-hour"],
-          ["gemini-weekly", "Gemini Models · Weekly"],
-          ["3p-5h", "Claude and GPT models · 5-hour"],
-          ["3p-weekly", "Claude and GPT models · Weekly"],
+          ["gemini-5h", "Session"],
+          ["gemini-weekly", "Weekly"],
+          ["3p-5h", "Claude and GPT session"],
+          ["3p-weekly", "Claude and GPT weekly"],
         ]);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("keeps usable buckets across malformed groups and buckets", () =>
+      Effect.gen(function* () {
+        if (yield* HostProcess.isWindows) return;
+        const [gemini, thirdParty] = USAGE_OUTPUT.command.data.groups;
+        const limits = yield* probeWith({
+          script: usageScript([
+            { buckets: "malformed" },
+            {
+              ...gemini,
+              buckets: [
+                { id: "malformed", remaining_fraction: 0.5, reset_time: 123 },
+                ...gemini.buckets,
+              ],
+            },
+            thirdParty,
+          ]),
+        });
+        expect(limits.unavailable).toBeUndefined();
+        expect(limits.windows.map((window) => window.id)).toEqual([
+          "gemini-5h",
+          "gemini-weekly",
+          "3p-5h",
+        ]);
+        expect(limits.credentialFingerprint).toMatch(/^antigravity:v1:[0-9a-f]{64}$/);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("ignores additive fields and preserves unknown quota windows", () =>
+      Effect.gen(function* () {
+        if (yield* HostProcess.isWindows) return;
+        const limits = yield* probeWith({
+          script: usageScript([
+            {
+              name: "Gemini Models",
+              models: ["future-model"],
+              buckets: [
+                {
+                  id: "gemini-custom",
+                  name: "New limit",
+                  window: "constructor",
+                  remaining_fraction: 0.75,
+                  future_metadata: { remaining_amount: 300 },
+                },
+              ],
+            },
+          ]),
+        });
+        expect(limits.unavailable).toBeUndefined();
+        expect(limits.windows).toEqual([
+          { id: "gemini-custom", kind: "other", label: "Gemini New limit", usedPercent: 25 },
+        ]);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("reports unavailable when only disabled or invalid buckets remain", () =>
+      Effect.gen(function* () {
+        if (yield* HostProcess.isWindows) return;
+        const limits = yield* probeWith({
+          script: usageScript([
+            {
+              buckets: [
+                { id: "disabled", disabled: true, remaining_fraction: 0.5 },
+                { id: "too-low", remaining_fraction: -0.01 },
+                { id: "too-high", remaining_fraction: 1.01 },
+                { id: "omitted" },
+              ],
+            },
+          ]),
+        });
+        expect(limits.windows).toEqual([]);
+        expect(limits.unavailable).toEqual({
+          reason: "probeFailed",
+          message: "Antigravity did not return usable quota information.",
+        });
       }).pipe(Effect.scoped),
     );
 

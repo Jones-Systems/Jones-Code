@@ -29,7 +29,10 @@ import {
 } from "../jones/updates/UpdateAdmissionFence.ts";
 import { makeFifoPermit, type FifoPermit } from "../jones/scheduledTasks/fifoPermit.ts";
 import { makeJonesTablePresence } from "../jones/persistence/JonesTablePresence.ts";
-import { assertScheduledTarget } from "../jones/workspaceRetirement/ScheduledTaskAdmission.ts";
+import {
+  assertScheduledTarget,
+  makeScheduledGate,
+} from "../jones/workspaceRetirement/ScheduledTaskAdmission.ts";
 import { RetirementError } from "../jones/workspaceRetirement/Receipts.ts";
 import {
   CommandId,
@@ -64,6 +67,7 @@ import {
   managedRuntimeModeDenial,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as Mac from "effect/crypto/Mac";
@@ -612,6 +616,7 @@ export const layer = Layer.effect(
     const readWebhookOrigin = yield* ScheduledTaskWebhookOrigin;
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
     const processRunner = yield* Effect.serviceOption(ProcessRunner.ProcessRunner);
+    const withScheduledGate = yield* makeScheduledGate;
     // A folder that is not a Git repository, Scratch included, cannot hold a worktree.
     // Checked at fire time too: rows saved before this fallback, or whose folder has
     // since stopped being a repository, still carry a worktree strategy. Selected tracked
@@ -808,7 +813,7 @@ export const layer = Layer.effect(
               const current = yield* findTask(task.id);
               if (current?.enabled) yield* assertScheduledTarget(sql, current);
             }
-            return yield* sql<{ task_id: string }>`
+            yield* sql<{ task_id: string }>`
         INSERT INTO scheduled_tasks (
           task_id,
           title,
@@ -922,6 +927,10 @@ export const layer = Layer.effect(
                   : taskError("Schedule task not found.", { taskId: task.id }),
               ),
             );
+            // The UPSERT can retain a thread bound by a concurrent first run,
+            // including on a previously disabled schedule.
+            if (task.enabled && task.threadId === null && task.threadMode !== "new_thread")
+              yield* assertScheduledTarget(sql, yield* loadTask(task.id));
           }),
         )
         .pipe(
@@ -1144,12 +1153,18 @@ export const layer = Layer.effect(
     // cleanup here; a later deletion finds the binding. An unconfirmed lookup keeps the binding.
     const bindThread = Effect.fn("ScheduledTaskService.bindThread")(
       function* (task: ScheduledTask, threadId: ThreadId) {
-        yield* sql`
+        yield* sql.withTransaction(
+          Effect.gen(function* () {
+            const bound = yield* sql`
           UPDATE scheduled_tasks SET thread_id = ${threadId}
           WHERE task_id = ${task.id} AND created_at = ${task.createdAt}
             AND project_id = ${task.projectId}
             AND thread_id IS NULL AND thread_mode != 'new_thread'
+          RETURNING task_id
         `;
+            if (bound.length) yield* assertScheduledTarget(sql, yield* loadTask(task.id));
+          }),
+        );
         const shell = yield* threadManagement.getThreadShell(threadId);
         if (shell === null || shell.deletedAt != null) yield* deleteForThread(threadId);
       },
@@ -1298,18 +1313,20 @@ export const layer = Layer.effect(
             : null;
       const cwd = worktreePath ?? root;
       if (cwd === undefined) return "Could not find the project folder for the gate script.";
-      const shell = (yield* HostProcess.isWindows)
-        ? { command: "cmd.exe", args: ["/d", "/s", "/c", script] }
-        : { command: "/bin/sh", args: ["-c", script] };
+      const shell = (yield* HostProcess.isWindows) ? "cmd.exe" : "/bin/sh";
       const runIn = (folder: string) =>
-        processRunner.value.run({
-          ...shell,
-          cwd: folder,
-          timeout: GATE_TIMEOUT,
-          timeoutBehavior: "timedOutResult",
-          maxOutputBytes: 4096,
-          outputMode: "truncate",
-        });
+        withScheduledGate(task.id, folder, (admittedCwd) =>
+          processRunner.value.run({
+            command: shell,
+            args: [script],
+            shell: true,
+            cwd: admittedCwd,
+            timeout: GATE_TIMEOUT,
+            timeoutBehavior: "timedOutResult",
+            maxOutputBytes: 4096,
+            outputMode: "truncate",
+          }),
+        );
       const result = yield* runIn(cwd).pipe(
         // Storage cleanup removes a thread's worktree but keeps its path; only the run recreates it.
         Effect.catchTags({
@@ -1415,7 +1432,8 @@ export const layer = Layer.effect(
           if (gate !== "passed") {
             yield* rescheduleMissedRun(
               active,
-              yield* localNow,
+              // A clock step back during the gate must not offer the skipped slot again.
+              DateTime.max(startedAt, yield* localNow),
               gate === "skipped"
                 ? { type: "skipped", message: "Gate script did not pass." }
                 : { type: "held", message: gate },
@@ -1728,6 +1746,7 @@ export const layer = Layer.effect(
         WHERE task_id = ${task.id}
           AND next_run_at IS ${task.nextRunAt}
           AND last_run_at IS ${task.lastRunAt}
+          AND updated_at = ${task.updatedAt}
         RETURNING task_id
       `.pipe(
         Effect.mapError((cause) =>
@@ -1793,8 +1812,12 @@ export const layer = Layer.effect(
         const decoded = yield* Effect.result(decodeRow(row));
         if (Result.isSuccess(decoded)) {
           const task = decoded.success;
-          const slot = task.enabled ? currentFixedTimeSlot(task.schedule, now) : null;
           const startedAt = task.lastRunAt === null ? Option.none() : DateTime.make(task.lastRunAt);
+          // A clock step back across the interrupted slot must not hide it from the receipt check.
+          const recoveryTime = Option.isSome(startedAt)
+            ? DateTime.max(DateTime.setZone(startedAt.value, now.zone), now)
+            : now;
+          const slot = task.enabled ? currentFixedTimeSlot(task.schedule, recoveryTime) : null;
           const scheduledNext =
             task.nextRunAt === null ? Option.none() : DateTime.make(task.nextRunAt);
           // A slot still on time that came after the interrupted run started was never sent.
@@ -1804,8 +1827,9 @@ export const layer = Layer.effect(
             DateTime.toEpochMillis(startedAt.value) < DateTime.toEpochMillis(slot)
               ? iso(slot)
               : nextRunAfterRun(task, now);
-          // A one-time run, or a still-due fixed-time slot inside its grace period, commits
-          // its dispatch with an accepted receipt; without one, run it again.
+          // A one-time run, a still-due fixed-time slot inside its grace period, or an interval
+          // run that was due when it started (not a Run now ahead of it) commits its dispatch
+          // with an accepted receipt; without one, run it again.
           const retryAt =
             next === null && task.enabled && task.schedule.type === "once"
               ? DateTime.make(task.schedule.runAt)
@@ -1815,7 +1839,14 @@ export const layer = Layer.effect(
                   Option.isSome(scheduledNext) &&
                   DateTime.toEpochMillis(scheduledNext.value) <= DateTime.toEpochMillis(slot)
                 ? Option.some(slot)
-                : Option.none();
+                : task.enabled &&
+                    task.schedule.type === "interval" &&
+                    Option.isSome(startedAt) &&
+                    Option.isSome(scheduledNext) &&
+                    DateTime.toEpochMillis(scheduledNext.value) <=
+                      DateTime.toEpochMillis(startedAt.value)
+                  ? scheduledNext
+                  : Option.none();
           // A timed occurrence's command is keyed by its due time; a manual run, or a run from
           // before that keying, by its start.
           const receiptIds = Option.isSome(startedAt)
@@ -1926,8 +1957,8 @@ export const layer = Layer.effect(
 
     const runDueTasks = Effect.fn("ScheduledTaskService.runDueTasks", { attributes: routineSpan })(
       function* () {
-        const now = yield* localNow;
-        const nowMs = DateTime.toEpochMillis(now);
+        const nowMs = yield* Clock.currentTimeMillis;
+        const now = DateTime.setZone(DateTime.makeUnsafe(nowMs), DateTime.zoneMakeLocal());
         yield* reapStaleRuns(now);
         if (yield* dueTasks.isIdle(nowMs)) return;
         const readVersion = yield* dueTasks.version;
@@ -3265,7 +3296,7 @@ export const layer = Layer.effect(
     const dispatchPending = Effect.fn("ScheduledTaskService.dispatchPendingWebhooks", {
       attributes: routineSpan,
     })(function* () {
-      const now = DateTime.toEpochMillis(yield* localNow);
+      const now = yield* Clock.currentTimeMillis;
       if (yield* pendingWebhooks.isIdle(now)) return;
       const readVersion = yield* pendingWebhooks.version;
       yield* sql.withTransaction(

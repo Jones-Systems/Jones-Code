@@ -149,7 +149,7 @@ type CheckOperation =
 type PendingBasis = "producer-not-completed" | "ci-not-completed" | "ci-not-observed";
 type SourceAssurance = "listed-main-only" | "ancestry-proved";
 type PendingStatus = "queued" | "in_progress" | "requested" | "waiting" | "pending" | "unknown";
-type FailedConclusion =
+type UnsuccessfulConclusion =
   | "failure"
   | "cancelled"
   | "timed_out"
@@ -166,9 +166,9 @@ interface CheckWitness {
 interface PendingWitness extends CheckWitness {
   readonly reportedStatus?: PendingStatus;
 }
-interface FailedWitness extends CheckWitness {
+interface TerminalWitness extends CheckWitness {
   readonly stage: "producer-list" | "producer-detail" | "ci-list";
-  readonly conclusion: FailedConclusion;
+  readonly conclusion: UnsuccessfulConclusion;
 }
 interface WitnessCount<Witness> {
   count: number;
@@ -211,7 +211,8 @@ interface CheckEvidence {
   readonly checkedAt: string;
   readonly mainObservedAt?: string;
   readonly pending: Record<PendingBasis, WitnessCount<PendingWitness>>;
-  readonly failedQualification: WitnessCount<FailedWitness>;
+  readonly failedQualification: WitnessCount<TerminalWitness>;
+  readonly cancelledQualification: WitnessCount<TerminalWitness>;
   readonly rejections: {
     installedSource: number;
     noncanonicalOrWrongTarget: number;
@@ -262,6 +263,7 @@ export interface JonesCheckClassification {
   };
   readonly pendingCount: number;
   readonly failedQualificationCount: number;
+  readonly cancelledQualificationCount?: number;
 }
 
 export function classifyJonesActionsCheck(
@@ -280,6 +282,9 @@ export function classifyJonesActionsCheck(
       0,
     ),
     failedQualificationCount: observation.failedQualification.count,
+    ...(observation.cancelledQualification.count > 0
+      ? { cancelledQualificationCount: observation.cancelledQualification.count }
+      : {}),
   };
 }
 
@@ -351,7 +356,7 @@ function pendingStatus(value: unknown): PendingStatus {
       return "unknown";
   }
 }
-function failedConclusion(value: unknown): FailedConclusion | undefined {
+function unsuccessfulConclusion(value: unknown): UnsuccessfulConclusion | undefined {
   switch (value) {
     case "failure":
     case "cancelled":
@@ -732,6 +737,7 @@ export class JonesActionsClient {
       "ci-not-observed": { count: 0 },
     };
     const failedQualification: CheckEvidence["failedQualification"] = { count: 0 };
+    const cancelledQualification: CheckEvidence["cancelledQualification"] = { count: 0 };
     const rejections: CheckEvidence["rejections"] = {
       installedSource: 0,
       noncanonicalOrWrongTarget: 0,
@@ -750,6 +756,7 @@ export class JonesActionsClient {
       scope,
       pending,
       failedQualification,
+      cancelledQualification,
       rejections,
       discovery,
       checkedAt: new Date(this.now()).toISOString(),
@@ -778,20 +785,22 @@ export class JonesActionsClient {
       includesBase(await readAncestry(base, head));
     const observeTerminal = (
       run: Record<string, unknown>,
-      stage: FailedWitness["stage"],
+      stage: TerminalWitness["stage"],
       sourceAssurance: SourceAssurance,
       unresolved = true,
     ) => {
       if (run.status !== "completed" || run.conclusion === "success") return;
-      const conclusion = failedConclusion(run.conclusion);
+      const conclusion = unsuccessfulConclusion(run.conclusion);
       if (conclusion === undefined) {
         if (unresolved) addLimit(discovery, "unknown-terminal-evidence");
-      } else
-        addWitness(failedQualification, {
-          ...checkWitness(run, sourceAssurance),
-          stage,
-          conclusion,
-        });
+        return;
+      }
+      // GitHub reports cancellation without proving why a run stopped.
+      addWitness(conclusion === "cancelled" ? cancelledQualification : failedQualification, {
+        ...checkWitness(run, sourceAssurance),
+        stage,
+        conclusion,
+      });
     };
     try {
       scope.installedSource = source(input.installedSource);

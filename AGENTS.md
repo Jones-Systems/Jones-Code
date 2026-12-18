@@ -25,13 +25,23 @@ Source changes do not update an installed application, adopt a runtime, publish
 a release, or authorize deployment. Report source and operational results
 separately.
 
+## Engineering craft here
+
+- Keep Jones logic and tests in Jones-owned modules to ease T3 imports. Use
+  small, recorded hooks in T3-owned files. Explain shared-file edits.
+- Preserve upstream tests. Record boundary changes and run
+  `node scripts/jones/check-boundary.ts --strict`. Use `jones_` for new Jones
+  tables, indexes and triggers. Preserve released names.
+- Clients and servers upgrade independently. Keep wire compatibility and
+  capability negotiation in `packages/contracts`. Preserve stored event decoding
+  and replay, legacy projection decoders, and `t3-*` compatibility names.
+- Test affected replay and hydration failures. Exercise changed renderer flows
+  in the Browser panel.
+
 ## Jones-owned changes
 
 Before adding or changing Jones-specific behavior, follow the
 [extraction rules](docs/operations/contributor-guidance.md#keep-jones-changes-separate-from-upstream).
-Keep Jones logic and tests in Jones-owned modules, with small recorded hooks
-into T3-owned files. This reduces recurring conflicts when importing T3 Code;
-it does not eliminate compatibility work. Explain necessary shared-file edits.
 Database changes follow the [Jones database boundary](docs/operations/contributor-guidance.md#jones-database-boundary):
 never change upstream schema, ledgers or rows; keep Jones metadata in sparse
 Jones-owned tables keyed by upstream IDs, without references to upstream tables.
@@ -42,9 +52,6 @@ Jones-owned tables keyed by upstream IDs, without references to upstream tables.
   its filesystem, provider credentials, processes, and state. A remote client
   must not substitute its own machine's resources. The desktop renderer follows
   this boundary even when the desktop app also hosts a server.
-- Clients and servers upgrade independently. Preserve wire compatibility and
-  capability negotiation in `packages/contracts`, and preserve decoding and
-  replay of persisted events.
 - For an affected behavior, check applicable clients, provider adapters, MCP
   and scheduled-task access, entry points, reverse states, and connection modes.
   Use the contribution checklist before calling the change complete.
@@ -62,6 +69,11 @@ Jones-owned tables keyed by upstream IDs, without references to upstream tables.
 - Never start a development server against live `~/.t3/userdata`, open that
   state read-write, or clean it up. Reading or copying private state requires
   exact authorization; its presence on this machine is not permission.
+- M Jones grants standing read-only permission to inspect `~/.t3/userdata/logs/`
+  and desktop app logs without asking per task. Redact secrets and tokens in
+  reports. Modifying, truncating, or deleting logs and accessing any other
+  private state under `~/.t3/userdata`, databases, or credentials still require
+  explicit authorization.
 - M Jones grants standing browser and computer-use permission for behavioral
   testing of owner-built local apps, including Jones Code and T3 Code. Do not
   ask again per task; follow [local app testing permission](docs/operations/contributor-guidance.md#local-app-testing-permission)
@@ -118,8 +130,14 @@ Release, deployment, sudo, branch/worktree deletion, and bypasses are excluded.
 Ordinary PR merges require the required `Check` job to pass on the current
 head; other checks are advisory and never hold a merge. `Check` rejects failed
 classifiers and unexplained skips; a job may skip only when its successful
-classifier explicitly selects it out. Main pushes and unknown or complete-stack
-changes retain full Linux qualification. Keep the macOS enrollment path gates.
+classifier explicitly selects it out. Unknown or complete-stack changes retain
+full Linux qualification. Main pushes do too, with one owner-approved exception:
+a canonical `push` to `main` whose exact tree already passed a same-repository
+PR `Check` replays that run instead of repeating the Linux suites, backed by the
+nightly uncached serial oracle. Moved trees, `workflow_dispatch` and any doubt
+keep full qualification. See
+[main tree replay](docs/operations/contributor-guidance.md#replaying-a-qualified-tree-on-main).
+Keep the macOS enrollment path gates.
 Native E2E and artifact workflows are advisory and use their declared nightly,
 label, manual or packaging-path triggers. Every retained test must run on a
 suitable trigger. See
@@ -136,6 +154,18 @@ still apply; the policy does not authorize bypasses or ruleset changes.
 
 Follow [test data](docs/operations/development.md#test-data) for synthetic
 fixtures and explicitly authorized, isolated snapshots.
+
+## UI variations for owner preview
+
+When M Jones asks to try Jones Code UI changes or compare UI variations in his
+running app, publish built `apps/web` outputs into `~/.t3/ui-variations/<slug>/`
+with `node scripts/jones/publish-ui-variation.ts` instead of asking him to paste
+folder paths or URLs into **View → Use Custom Frontend…**. Follow
+[publishing UI variations](docs/operations/development.md#publishing-ui-variations)
+for metadata conventions (`--id`, `--name`, `--description`, `--branch`,
+`--commit`, `--source-label`), reusing the same `--id` when pushing updates
+(which preserves `createdAt` ordering and lights the unseen-update dot), and
+removing the variation (`--remove <slug>`) after its PR merges or is abandoned.
 
 ## Requests panel on the installed laptop build
 

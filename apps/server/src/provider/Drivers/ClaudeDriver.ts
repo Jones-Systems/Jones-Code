@@ -159,12 +159,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     });
     // The vendor install script puts `claude` where the default binary path finds it.
     const canInstall = ["", "claude"].includes(config.binaryPath.trim());
+    const supportsRemoteRequestEvaluation =
+      classifyClaudeEvaluatorLaunchArgs(effectiveConfig).qualified;
     const stampIdentity = (provider: Parameters<typeof stampInstanceIdentity>[0]) => ({
       ...stampInstanceIdentity({
         ...provider,
-        supportsRemoteRequestEvaluation: classifyClaudeEvaluatorLaunchArgs(
-          effectiveConfig.launchArgs,
-        ).qualified,
+        supportsRemoteRequestEvaluation,
       }),
       setup: { canAuthenticate: true, canInstall },
     });
@@ -444,8 +444,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
               fileSystem,
               path,
             }).pipe(Effect.orElseSucceed(() => undefined));
-            if (!modes || (runtimeMode === "auto" ? modes.autoDisabled : modes.bypassDisabled))
-              return undefined;
+            if (!modes) return "probeError" as const;
+            if (runtimeMode === "auto" ? modes.autoDisabled : modes.bypassDisabled)
+              return "modeUnsupported" as const;
           }
           return yield* observeClaudeNativeAccount({
             cwd,

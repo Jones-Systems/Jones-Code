@@ -1,4 +1,5 @@
 import type {
+  AccountRoutingDropReason,
   ProviderDriverKind,
   RuntimeMode,
   ServerProvider,
@@ -22,7 +23,7 @@ export interface FamilyAdapter extends FamilyRoutingTraits {
     cwd: string,
     runtimeMode: RuntimeMode,
     snapshot: ServerProvider,
-  ) => Effect.Effect<AccountObservation | undefined>;
+  ) => Effect.Effect<AccountObservation | AccountRoutingDropReason | undefined>;
 }
 
 const familyAdapterToken = Symbol("jones.accountRouting.familyAdapterToken");

@@ -1,6 +1,8 @@
+import { isRetirementQuestion } from "../../../jones/workspaceRetirement/AgentProposal.ts";
 import { toMcpFailure } from "../../../jones/threadConfiguration/tools.ts";
 import * as JonesPinPlacement from "../../../jones/mcp/pinPlacement/pinPlacement.ts";
 import * as SelfSettlementCaller from "../../../jones/mcp/SelfSettlementCaller.ts";
+import { selectionWithBooleanOptionValues } from "../../../jones/mcp/booleanOptionValues.ts";
 import {
   LinkedQuestionAnswerCommand,
   questionAnswerCommandId,
@@ -361,7 +363,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     ),
     writesThread((input) =>
       Effect.gen(function* () {
-        const modelSelection = yield* required(input.modelSelection, "modelSelection");
+        const requested = yield* required(input.modelSelection, "modelSelection");
         const {
           threads,
           projection: { thread },
@@ -374,6 +376,10 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               "Use t3_thread_self_configure with the revision and execution precondition from reading t3_thread_configure to safely change your own thread.",
           });
         const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
+        const modelSelection = selectionWithBooleanOptionValues(
+          providers.find((provider) => provider.instanceId === requested.instanceId),
+          requested,
+        );
         yield* refuseAgentModePick({
           callerRuntimeMode: (yield* readCaller()).limits.runtimeMode,
           picked: modelSelection.options,
@@ -431,6 +437,11 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     writesThread((input) =>
       Effect.gen(function* () {
         const requestId = yield* required(input.requestId, "requestId");
+        if (isRetirementQuestion(requestId))
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "Only the owner can answer a checkout retirement question in the app.",
+          });
         const answers = yield* required(input.answers, "answers");
         const { threads, projection, caller, item } = yield* readQuestion(
           {

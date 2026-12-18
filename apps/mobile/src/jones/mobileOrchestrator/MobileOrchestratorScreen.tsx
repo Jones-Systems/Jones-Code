@@ -663,6 +663,7 @@ export function MobileOrchestratorScreen() {
               id,
               label: dispatcherHostLabel(id),
               readiness: host?.readiness ?? "not_connected",
+              threadTitle: host?.slot?.binding?.threadTitle,
             };
           })}
           onConnectHost={(id) => {

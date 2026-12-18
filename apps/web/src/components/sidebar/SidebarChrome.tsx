@@ -30,13 +30,13 @@ import {
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { SidebarFooter, SidebarTrigger } from "../ui/sidebar";
-import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
-import { SidebarHostPressureWarning } from "./SidebarHostPressureWarning";
+import { JonesSidebarProviderUpdatePill } from "../../jones/updates/JonesSidebarProviderUpdatePill";
 export { JonesSidebarUtilityMenu as SidebarUtilityMenu } from "../../jones/navigation/JonesSidebarUtilityMenu";
 import { SidebarUpdateArchitectureWarning } from "./SidebarUpdatePill";
 import { observeResize } from "~/lib/observeResize";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useGT } from "gt-react";
+import type { JarvisDispatcherTarget } from "@t3tools/contracts";
 
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   isElectron,
@@ -45,6 +45,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   onCycleStatusFilter,
   onHideWorkingThreads,
   onFilterPinnedThreads,
+  onOpenJarvisDispatcher,
 }: {
   isElectron: boolean;
   statusCounts?: ThreadStatusCounts;
@@ -52,6 +53,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   onCycleStatusFilter?: () => void;
   onHideWorkingThreads?: () => void;
   onFilterPinnedThreads?: () => void;
+  onOpenJarvisDispatcher?: (target: JarvisDispatcherTarget) => void;
 }) {
   const stageLabel = useEnvironmentStageLabel();
   const environmentIdentificationMode = useEnvironmentIdentificationMode();
@@ -102,7 +104,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
             onPinnedOnly={onFilterPinnedThreads}
           />
         ) : null}
-        <SidebarRunningAgentsPill />
+        <SidebarRunningAgentsPill onOpenDispatcher={onOpenJarvisDispatcher} />
         <SidebarWorkModePill />
         {pillLabel ? (
           <div className="flex h-7 shrink-0 items-center">
@@ -226,18 +228,23 @@ function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
   );
 }
 
-export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
+export const SidebarChromeFooter = memo(function SidebarChromeFooter({
+  isElectron = false,
+}: {
+  readonly isElectron?: boolean;
+}) {
   return (
-    <SidebarFooter>
+    <SidebarFooter className="@container">
       {/* Half the footer's gap: the icon buttons below already have space above their icons. */}
       <div className="-mb-1 flex flex-col gap-2 empty:hidden">
-        <SidebarHostPressureWarning />
-        <SidebarProviderUpdatePill />
+        <JonesSidebarProviderUpdatePill />
         <SidebarUpdateArchitectureWarning />
       </div>
       <InstallStatusSidebar />
       <SidebarEnvironmentFilters />
-      <JonesSidebarUtilityMenu />
+      <div className={cn(isElectron && "drag-region")}>
+        <JonesSidebarUtilityMenu />
+      </div>
     </SidebarFooter>
   );
 });

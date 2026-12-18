@@ -3,7 +3,12 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import type { ConnectionCatalogEntry, ConnectionRoute } from "../../connection/catalog.ts";
-import type { EnvironmentConnectionLease, RouteCheck } from "../../connection/driver.ts";
+import type {
+  ConnectionDriver,
+  EnvironmentConnectionLease,
+  RouteCheck,
+  RoutePreflight,
+} from "../../connection/driver.ts";
 import type { ConnectionAttemptError, PreparedConnection } from "../../connection/model.ts";
 import {
   connectionRouteId,
@@ -51,6 +56,26 @@ export const preflightBetterRoute = Effect.fnUntraced(
   Effect.timeoutOption("15 seconds"),
   Effect.map(Option.getOrElse(() => false)),
 );
+
+// A Relay has no direct descriptor URL. Preparing it checks the destination
+// without replacing the live socket or reusing a single-use socket ticket.
+export const preflightHttpAlternate = Effect.fnUntraced(function* (
+  driver: ConnectionDriver["Service"],
+  entry: ConnectionCatalogEntry,
+  route: ConnectionRoute,
+  cloudIdentity: Effect.Effect<Option.Option<CloudSessionIdentity>>,
+): Effect.fn.Return<RoutePreflight> {
+  const result = yield* driver.preflight(entry, route);
+  if (
+    result !== "unchecked" ||
+    route.target._tag !== "RelayConnectionTarget" ||
+    !driver.preflightForRecovery
+  )
+    return result;
+  const identity = yield* cloudIdentity;
+  if (Option.isNone(identity) || !(yield* driver.preflightForRecovery(entry, route))) return result;
+  return Option.getOrUndefined(yield* cloudIdentity) === identity.value ? "ready" : result;
+});
 
 export function makeBetterRouteRecovery(input: {
   readonly owner: BetterRouteEntryOwner;

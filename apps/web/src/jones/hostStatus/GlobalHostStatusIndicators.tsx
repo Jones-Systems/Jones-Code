@@ -6,6 +6,7 @@ import {
   HostStatusIndicators,
 } from "../../components/chat/HostStatusIndicators";
 import { fetchHostStatus, observeHostStatus } from "../../hostStatus";
+import { useOwnerWindow } from "../../lib/ownerWindow";
 import {
   useConnectedEnvironmentIds,
   useEnvironmentIds,
@@ -17,6 +18,7 @@ import { discoverGlobalHostStatusSource } from "./globalSource";
 let retainedEnvironmentId: EnvironmentId | null = null;
 
 export function GlobalHostStatusIndicators() {
+  const ownerWindow = useOwnerWindow();
   const environmentIds = useEnvironmentIds();
   const connectedEnvironmentIds = useConnectedEnvironmentIds();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -38,7 +40,7 @@ export function GlobalHostStatusIndicators() {
     let active = true;
     let stop = () => {};
     stop = observeHostStatus(
-      document,
+      ownerWindow.document,
       () => {},
       async (signal) => {
         const source = await discoverGlobalHostStatusSource(
@@ -54,18 +56,23 @@ export function GlobalHostStatusIndicators() {
         }
         return { hosts: [] };
       },
+      undefined,
+      { wakeEvents: ownerWindow },
     );
     return () => {
       active = false;
       stop();
     };
-  }, [environmentId, environmentIds, connectedEnvironmentIds, primaryEnvironmentId]);
+  }, [environmentId, environmentIds, connectedEnvironmentIds, primaryEnvironmentId, ownerWindow]);
 
   return environmentId === null ? (
     <span role="status" className="shrink-0 text-xs text-muted-foreground">
       Host status unavailable
     </span>
   ) : (
-    <HostStatusIndicators environmentId={environmentId} />
+    <HostStatusIndicators
+      environmentId={environmentId}
+      connected={connectedEnvironmentIds.includes(environmentId)}
+    />
   );
 }

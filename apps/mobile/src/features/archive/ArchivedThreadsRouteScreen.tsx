@@ -33,6 +33,11 @@ export function ArchivedThreadsRouteScreen() {
       ),
     [savedEnvironments],
   );
+  const activeSelectedEnvironmentId = environments.some(
+    (environment) => environment.environmentId === selectedEnvironmentId,
+  )
+    ? selectedEnvironmentId
+    : null;
   const environmentIds = useMemo(
     () => environments.map((environment) => environment.environmentId),
     [environments],
@@ -50,11 +55,11 @@ export function ArchivedThreadsRouteScreen() {
       buildArchivedThreadGroups({
         snapshots,
         environmentLabels,
-        environmentId: selectedEnvironmentId,
+        environmentId: activeSelectedEnvironmentId,
         searchQuery,
         sortOrder,
       }),
-    [environmentLabels, searchQuery, selectedEnvironmentId, snapshots, sortOrder],
+    [activeSelectedEnvironmentId, environmentLabels, searchQuery, snapshots, sortOrder],
   );
   const refreshChangedEnvironment = (thread: { readonly environmentId: EnvironmentId }) => {
     refreshArchivedThreadsForEnvironment(thread.environmentId);
@@ -81,7 +86,7 @@ export function ArchivedThreadsRouteScreen() {
       onSortOrderChange={setSortOrder}
       onUnarchiveThread={unarchiveThread}
       searchQuery={searchQuery}
-      selectedEnvironmentId={selectedEnvironmentId}
+      selectedEnvironmentId={activeSelectedEnvironmentId}
       sortOrder={sortOrder}
     />
   );

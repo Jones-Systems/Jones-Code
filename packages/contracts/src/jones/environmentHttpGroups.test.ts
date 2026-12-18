@@ -53,7 +53,6 @@ describe("Jones environment HTTP registration", () => {
       "projects",
       "voice",
       "connect",
-      "conversationLibrary",
       "jonesUpdates",
       "jonesFleetUpdates",
       "remoteAdmission",
@@ -75,7 +74,6 @@ describe("Jones environment HTTP registration", () => {
       ...Object.values(groups.workQueueMetadata.endpoints),
       ...Object.values(groups.settlementOrigins.endpoints),
       ...Object.values(groups.settlementRestore.endpoints),
-      ...Object.values(groups.conversationLibrary.endpoints),
       ...Object.values(groups.workstreams.endpoints),
       ...Object.values(groups.workstreamsPersonal.endpoints),
       ...Object.values(groups.jonesUpdates.endpoints),
@@ -106,7 +104,6 @@ describe("Jones environment HTTP registration", () => {
       ["snapshot", "GET", "/api/work-queue/metadata"],
       ["resolve", "POST", "/api/jones/settlement-origins"],
       ["inspect", "POST", "/api/jones/settlement-restores/inspect"],
-      ["conversationLibrary", "POST", "/api/conversation-library"],
       ["appearanceRead", "POST", "/api/workstreams/appearance/read"],
       ["appearanceSave", "POST", "/api/workstreams/appearance/write"],
       ["registrationContext", "GET", "/api/workstreams/registration-context"],
@@ -484,6 +481,7 @@ it("keeps install-plan details additive for legacy update decoders and missing c
       },
       pendingCount: 2,
       failedQualificationCount: 1,
+      cancelledQualificationCount: 3,
     },
   };
   expect(decodeBaseJonesUpdateState(additive)).toEqual(base);

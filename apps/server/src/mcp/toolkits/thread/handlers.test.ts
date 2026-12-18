@@ -9,6 +9,7 @@ import {
   MessageId,
   NodeId,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
@@ -20,6 +21,7 @@ import {
   type OrchestrationV2AppThread,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ServerCommand,
+  type ServerProvider,
   type ThreadConfigurationEvidence,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -171,6 +173,14 @@ it.effect("blocks foreign text edits and answers while preserving self controls 
       expect(denied.isFailure).toBe(true);
       expect(denied.result).toMatchObject({ code: "capability_denied" });
     }
+    expect(commands).toEqual([]);
+    const ownerOnly = yield* invoke("t3_pending_request", {
+      action: "respond",
+      threadId: callerId,
+      requestId: RuntimeRequestId.make("retirement:" + "a".repeat(64)),
+      answers: { q: ["Approve"] },
+    });
+    expect(ownerOnly.result).toMatchObject({ code: "capability_denied" });
     expect(commands).toEqual([]);
     const configuration = yield* invoke("t3_thread_configure", { threadId: peerId });
     expect(configuration.isFailure).toBe(false);
@@ -350,6 +360,7 @@ it.effect(
 
 const makeControlToolkit = (
   configuration?: ThreadSelfConfiguration.ThreadSelfConfiguration["Service"],
+  providers: ReadonlyArray<ServerProvider> = [],
 ) =>
   Effect.gen(function* () {
     const threadId = ThreadId.make("thread:controls");
@@ -398,7 +409,7 @@ const makeControlToolkit = (
     const dependencies = Layer.mergeAll(
       NodeCrypto.layer,
       Layer.mock(ThreadMetadataReads.ThreadMetadataReads)({}),
-      Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed(providers) }),
       Layer.mock(ThreadSearch.ThreadSearch)({}),
       Layer.mock(ScheduledTasks.ScheduledTaskService)({}),
       configuration === undefined
@@ -548,6 +559,50 @@ it.effect(
       });
       expect(env.commands).toHaveLength(2);
     }),
+);
+
+it.effect("configuring another thread saves true and false text as booleans", () =>
+  Effect.gen(function* () {
+    const instanceId = ProviderInstanceId.make("codex");
+    const env = yield* makeControlToolkit(undefined, [
+      {
+        instanceId,
+        driver: ProviderDriverKind.make("codex"),
+        enabled: true,
+        installed: true,
+        version: "test",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-12-15T00:00:00.000Z",
+        models: [
+          {
+            slug: "gpt-5",
+            name: "GPT-5",
+            isCustom: false,
+            capabilities: {
+              optionDescriptors: [{ id: "fastMode", label: "Fast", type: "boolean" }],
+            },
+          },
+        ],
+        slashCommands: [],
+        skills: [],
+      },
+    ]);
+    const peerId = ThreadId.make("thread:controls-peer");
+    const result = yield* env.invoke("t3_thread_configure", {
+      threadId: peerId,
+      modelSelection: { instanceId, model: "gpt-5", options: [{ id: "fastMode", value: "true" }] },
+    });
+    expect(result.isFailure).toBe(false);
+    expect(env.commands).toEqual([
+      {
+        type: "thread.model-selection.set",
+        commandId: expect.any(String),
+        threadId: peerId,
+        modelSelection: { instanceId, model: "gpt-5", options: [{ id: "fastMode", value: true }] },
+      },
+    ]);
+  }),
 );
 
 it.effect(

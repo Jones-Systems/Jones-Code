@@ -126,6 +126,8 @@ import * as PreviewAgentActivity from "../../preview/PreviewAgentActivity.ts";
 import * as ProviderEventIngestor from "../../orchestration-v2/ProviderEventIngestor.ts";
 import * as Stream from "effect/Stream";
 import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
+import * as ThreadViewers from "../../orchestration-v2/ThreadViewers.ts";
+import * as BackgroundCompactionService from "../../orchestration-v2/BackgroundCompactionService.ts";
 
 // Upstream's allocator draws ids from SecureRandom.
 const layerIdAllocator = IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom));
@@ -367,6 +369,8 @@ function startWithMissingWorktree(
   const layer = ProviderTurnStart.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
+        ThreadViewers.layer,
+        BackgroundCompactionService.layer,
         Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
           runForThread: () => Effect.succeed({ status: "no-script" }),
         }),
@@ -1829,6 +1833,8 @@ function makeLocalCommandHarness(
   const layer = ProviderTurnStart.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
+        ThreadViewers.layer,
+        BackgroundCompactionService.layer,
         Layer.mock(ProviderSwitchService.ProviderSwitchServiceV2)({
           plan:
             input.switchPlan ??
@@ -1977,6 +1983,8 @@ function makeLocalCommandHarness(
         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
           // No retained binding publication: the start proceeds with its captured target.
           reconcileThreadBindingPublication: () => Effect.succeed(null),
+          // Upstream runs the baseline while the session is held for the turn start.
+          holdForTurnStart: (_input, effect) => effect,
           ...absentOptional<ProviderSessionManager.ProviderSessionManagerV2["Service"]>(
             "awaitThreadRetirement",
             "hasRetiredWriter",
@@ -2375,6 +2383,42 @@ effectIt.effect.each(["attached", "unproved-adapter", "explicit-worktree"] as co
         expect(harness.open).not.toHaveBeenCalled();
         expect(harness.startTurn).not.toHaveBeenCalled();
       }
+    }),
+);
+
+effectIt.effect(
+  "conversation start surfaces its failure reason on the final retry instead of a generic start error",
+  () =>
+    Effect.gen(function* () {
+      const startError = new ConversationPolicy.ConversationWorkspaceError({
+        threadId: "thread-1",
+        reason: "storage",
+        cause: new Error("Conversation directory identity changed"),
+      });
+      const harness = makeLocalCommandHarness({
+        text: "Continue",
+        conversations: {
+          lookup: () => Effect.succeed(null),
+          startTurn: () => Effect.fail(startError),
+        },
+      });
+      const retriableFailure = yield* harness.startWithRetry.pipe(Effect.flip);
+      expect(retriableFailure.cause).toEqual(startError);
+      expect(harness.projection().runs.at(-1)?.status).toBe("starting");
+
+      yield* harness.start;
+      expect(harness.projection().runs.at(-1)?.status).toBe("failed");
+      expect(harness.projection().turnItems).toMatchObject([
+        {
+          type: "error",
+          status: "failed",
+          title: "Couldn't open conversation workspace",
+          failure: {
+            message: "Conversation directory identity changed",
+          },
+        },
+      ]);
+      expect(harness.open).not.toHaveBeenCalled();
     }),
 );
 
@@ -2913,6 +2957,7 @@ effectIt.effect("preserves a replacement committed before exhausted start settle
     const executionLayer = RunExecutionService.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
+          ThreadViewers.layer,
           McpAppModelContext.layerEmpty,
           PreviewAgentActivity.layer,
           Layer.mock(CheckpointService.CheckpointServiceV2)({ captureBaseline: () => Effect.void }),

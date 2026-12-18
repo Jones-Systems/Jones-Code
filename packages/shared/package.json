@@ -368,6 +368,10 @@
       "types": "./src/threadLinks.ts",
       "import": "./src/threadLinks.ts"
     },
+    "./workflowRunLinks": {
+      "types": "./src/workflowRunLinks.ts",
+      "import": "./src/workflowRunLinks.ts"
+    },
     "./composerContextReferences": {
       "types": "./src/composerContextReferences.ts",
       "import": "./src/composerContextReferences.ts"
@@ -491,6 +495,10 @@
     "./usageFormat": {
       "types": "./src/usageFormat.ts",
       "import": "./src/usageFormat.ts"
+    },
+    "./usageLimitLedger": {
+      "types": "./src/usageLimitLedger.ts",
+      "import": "./src/usageLimitLedger.ts"
     },
     "./usageLimits": {
       "types": "./src/usageLimits.ts",
@@ -752,10 +760,6 @@
       "types": "./src/jones/workMode.ts",
       "import": "./src/jones/workMode.ts"
     },
-    "./conversationLibrary": {
-      "types": "./src/conversationLibrary.ts",
-      "import": "./src/conversationLibrary.ts"
-    },
     "./jones/buildTime": {
       "types": "./src/jones/buildTime.ts",
       "import": "./src/jones/buildTime.ts"
@@ -871,7 +875,7 @@
   },
   "scripts": {
     "typecheck": "vp run tsrs:typecheck",
-    "test": "vp test run --config ../../vite.config.ts --dir .",
+    "test": "vp test run",
     "typecheck:native": "node ../../scripts/jones/tsrs/typecheck.ts --noEmit"
   },
   "dependencies": {

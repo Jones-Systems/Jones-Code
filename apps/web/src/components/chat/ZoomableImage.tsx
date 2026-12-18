@@ -1,4 +1,9 @@
-import { clampImageZoom, imageFit, type ImageView } from "~/jones/filePreview/imageView";
+import {
+  clampImageZoom,
+  imageFit,
+  shouldResetImageZoom,
+  type ImageView,
+} from "~/jones/filePreview/imageView";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { observeResize } from "~/lib/observeResize";
@@ -20,6 +25,7 @@ import {
 
 import { AttachmentImage } from "../media/AttachmentImage";
 import { useGT } from "gt-react";
+import { cancelDetachedImage } from "../media/cancelDetachedImage";
 
 const MIN_ZOOM = 0.6;
 const MAX_ZOOM = 8;
@@ -89,6 +95,7 @@ export function ZoomableImage({
 }) {
   const gt = useGT();
   const viewportRef = useRef<HTMLDivElement>(null);
+  const [mounted, setMounted] = useState(false);
   const [naturalSize, setNaturalSize] = useState({ width: 0, height: 0 });
   const viewerSize = useSyncExternalStore(subscribeViewerSize, getViewerSize);
   const [panelSize, setPanelSize] = useState({ width: 0, height: 0 });
@@ -100,9 +107,12 @@ export function ZoomableImage({
     zoomSize.panelSize !== panelSize ||
     zoomSize.layout !== layout
   ) {
-    setZoomSize({ viewerSize, panelSize, layout });
-    setZoom(1);
-    setPercentInput("100");
+    const nextZoomSize = { viewerSize, panelSize, layout };
+    setZoomSize(nextZoomSize);
+    if (shouldResetImageZoom(zoomSize, nextZoomSize)) {
+      setZoom(1);
+      setPercentInput("100");
+    }
   }
   const dragRef = useRef<{
     pointerId: number;
@@ -112,6 +122,8 @@ export function ZoomableImage({
     top: number;
   } | null>(null);
   const suppressClickRef = useRef(false);
+  // Safari reports a pinch as gesture events with a cumulative scale.
+  const gestureScaleRef = useRef(1);
   const [dragging, setDragging] = useState(false);
   // In short windows, move the image down to make room for the toolbar without shrinking it as much.
   const toolbarSpace = overlay && viewerSize.width < 768 ? 128 : 0;
@@ -214,6 +226,7 @@ export function ZoomableImage({
   const attachViewport = (viewport: HTMLDivElement | null) => {
     viewportRef.current = viewport;
     if (!viewport) return;
+    setMounted(true);
     // Trackpad pinch arrives as a ctrlKey wheel; plain wheels pan through native overflow scrolling.
     // React's onWheel is passive and cannot stop the browser's own page zoom.
     const wheel = (event: WheelEvent) => {
@@ -227,9 +240,20 @@ export function ZoomableImage({
         y: event.clientY,
       });
     };
+    const gesture = (event: Event) => {
+      event.preventDefault();
+      const scale = (event as Event & { scale?: number }).scale;
+      if (typeof scale !== "number" || !Number.isFinite(scale) || scale <= 0) return;
+      if (event.type === "gesturechange") changeZoom(zoom * (scale / gestureScaleRef.current));
+      gestureScaleRef.current = scale;
+    };
     viewport.addEventListener("wheel", wheel, { passive: false });
+    viewport.addEventListener("gesturestart", gesture, { passive: false });
+    viewport.addEventListener("gesturechange", gesture, { passive: false });
     return () => {
       viewport.removeEventListener("wheel", wheel);
+      viewport.removeEventListener("gesturestart", gesture);
+      viewport.removeEventListener("gesturechange", gesture);
       viewportRef.current = null;
     };
   };
@@ -385,9 +409,11 @@ export function ZoomableImage({
         >
           <div style={layout === "panel" ? { minHeight: "100%", display: "flex" } : undefined}>
             <AttachmentImage
+              ref={cancelDetachedImage}
               name={name}
               mimeType={mimeType}
-              src={src}
+              // A discarded render never attaches the ref that cancels the download.
+              src={mounted ? src : undefined}
               allowLargeFile={allowLargeFile}
               alt={name}
               draggable={false}

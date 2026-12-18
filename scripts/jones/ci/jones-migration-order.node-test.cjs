@@ -301,6 +301,6 @@ test("unconditional Lint admits Jones migration order after dependencies are rea
   assert.match(lint, /JONES_CHECKOUT_DEPTH: "0"/);
   assert.match(
     lint,
-    /run-install: true[\s\S]*?- name: Check Jones migration order\n        run: node scripts\/jones\/ci\/jones-migration-order\.cjs/,
+    /uses: \.\/\.github\/actions\/jones-setup-vp[\s\S]*?- name: Check Jones migration order\n        run: node scripts\/jones\/ci\/jones-migration-order\.cjs/,
   );
 });

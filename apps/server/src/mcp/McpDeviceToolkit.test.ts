@@ -22,6 +22,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccessTestkit from "./McpToolAccess.testkit.ts";
+import { agentDeviceQuickStart } from "./toolkits/device/handlers.ts";
 
 const environmentId = EnvironmentId.make("environment-device-test");
 const threadId = ThreadId.make("thread-device-test");
@@ -160,12 +161,45 @@ const layerTest = McpHttpServer.layerDeviceToolkit.pipe(
   Layer.provide(NodeServices.layer),
 );
 
+it("routes app interaction through typed tools and keeps the launcher for other actions", () => {
+  const command = "/fixture path/agent-device";
+  const quickStart = agentDeviceQuickStart(
+    {
+      hostId: "local",
+      id: DeviceId.make("iphone"),
+      platform: "ios",
+      name: "Test iPhone",
+      version: "27.0",
+      booted: true,
+      physical: false,
+    },
+    command,
+    undefined,
+    "darwin",
+  );
+  expect(quickStart).toMatch(
+    /Use device_open_app.*\nUse device_snapshot.*device_press.*device_fill.*device_scroll.*device_screenshot/,
+  );
+  expect(quickStart).toContain(`'${command}' open <bundle-or-package-id> <deep-link-url>`);
+  expect(quickStart).not.toMatch(/agent-device' (?:snapshot|press|fill|scroll|screenshot) /);
+});
+
 it.effect("registers the device tools and returns the screenshot as image content", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const server = yield* McpServer.McpServer;
       const names = server.tools.map(({ tool }) => tool.name).toSorted();
-      expect(names).toEqual(["device_close", "device_list", "device_open", "device_screenshot"]);
+      expect(names).toEqual([
+        "device_close",
+        "device_fill",
+        "device_list",
+        "device_open",
+        "device_open_app",
+        "device_press",
+        "device_screenshot",
+        "device_scroll",
+        "device_snapshot",
+      ]);
 
       const callWith = (capabilities: ReadonlyArray<McpInvocationContext.McpCapability>) =>
         Effect.provideService(McpInvocationContext.McpInvocationContext, invocation(capabilities));
@@ -179,7 +213,9 @@ it.effect("registers the device tools and returns the screenshot as image conten
         quickStart: string;
       };
       // Callers that pass the target flags, like test-t3-mobile's pair-client.sh, keep working.
-      expect(openedContent.agentDevice).toMatchObject({
+      expect(openedContent.agentDevice).toEqual({
+        command:
+          "/state/device/targets/thread-device/--platform_ios_--udid_SIM-UDID_--config_/host.json_--session_thread-device/agent-device",
         targetArgs: [
           "--platform",
           "ios",
@@ -192,14 +228,15 @@ it.effect("registers the device tools and returns the screenshot as image conten
         ],
         session: "thread-device",
       });
+      expect(opened.structuredContent).toEqual({
+        device,
+        agentDevice: openedContent.agentDevice,
+        quickStart: openedContent.quickStart,
+      });
       expect(openedContent.quickStart).toContain(
-        `${openedContent.agentDevice.command} snapshot -i`,
+        `${openedContent.agentDevice.command} open <bundle-or-package-id> <deep-link-url>`,
       );
-      // The launcher selects the device by agent-device's id for it, not T3's.
-      expect(openedContent.agentDevice.command).toBe(
-        "/state/device/targets/thread-device/--platform_ios_--udid_SIM-UDID_--config_/host.json_--session_thread-device/agent-device",
-      );
-
+      expect(openedContent.quickStart).toContain("device_screenshot to look at the screen");
       const shot = yield* server
         .callTool({ name: "device_screenshot", arguments: { deviceId: "UDID-1" } })
         .pipe(callWith(["device"]), Effect.provideService(McpSchema.McpServerClient, client));
@@ -245,6 +282,45 @@ it.effect("registers the device tools and returns the screenshot as image conten
       ]);
     }),
   ).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("denies typed input from another thread and hides it from outside clients", () =>
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const call = server
+      .callTool({
+        name: "device_fill",
+        arguments: { hostId: "local", deviceId: "UDID-1", ref: "@e1", text: "hello" },
+      })
+      .pipe(Effect.provideService(McpSchema.McpServerClient, client));
+    const scope = invocation(["device"]);
+    const foreign = yield* call.pipe(
+      Effect.provideService(McpInvocationContext.McpInvocationContext, {
+        ...scope,
+        thread: { ...scope.thread, threadId: ThreadId.make("other-thread") },
+      }),
+    );
+    expect(foreign.isError).toBe(true);
+    expect(foreign.content).toEqual([
+      { type: "text", text: "Device UDID-1 is not open in this thread. Call device_open first." },
+    ]);
+    const denied = yield* call.pipe(
+      Effect.provideService(McpInvocationContext.McpInvocationContext, invocation([])),
+    );
+    expect(denied.isError).toBe(true);
+    expect(denied.content[0]).toMatchObject({
+      text: expect.stringContaining("Agent device access is turned off"),
+    });
+    const outside = yield* call.pipe(
+      Effect.provideService(McpInvocationContext.McpInvocationContext, {
+        ...scope,
+        thread: undefined,
+        client: { sessionId: "outside", label: "External", access: "full-access" },
+      }),
+      Effect.flip,
+    );
+    expect(outside.message).toContain("Tool 'device_fill' not found");
+  }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("rejects unavailable agent access before booting or opening a device", () => {
@@ -539,7 +615,7 @@ describe("device targeting across hosts", () => {
           const result = yield* call("device_open", { platform: "android", hostId: "local" });
           const { quickStart } = result.structuredContent as { quickStart: string };
           expect(quickStart).toContain(
-            "  & 'C:\\Users\\O''Neil\\T3 Code\\agent-device.cmd' snapshot -i  #",
+            "  & 'C:\\Users\\O''Neil\\T3 Code\\agent-device.cmd' alert accept",
           );
         }),
       {
@@ -630,6 +706,22 @@ describe("device targeting across hosts", () => {
       }),
     ),
   );
+
+  it.effect("reports a screenshot failure when the PNG has no valid pixel dimensions", () => {
+    const invalidPng = png.slice();
+    new DataView(invalidPng.buffer).setUint32(16, 0);
+    return run(
+      [openSession],
+      ({ call }) =>
+        Effect.gen(function* () {
+          const result = yield* call("device_screenshot", {});
+          expect(result.isError).toBe(true);
+          expect(text(result)).toContain("invalid pixel dimensions");
+          expect(result.content.map((entry) => entry.type)).toEqual(["text"]);
+        }),
+      { screenshot: () => Effect.succeed({ device, png: invalidPng }) },
+    );
+  });
 
   it.effect("closes an open device on its host and treats an unopened one as closed", () =>
     run([session("mac-mini", "MAC-UDID", "ios")], ({ closed, call }) =>

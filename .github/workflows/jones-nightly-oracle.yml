@@ -1,0 +1,148 @@
+name: Jones nightly server oracle
+
+on:
+  schedule:
+    - cron: "41 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  oracle:
+    name: Serial server oracle ${{ matrix.shard }}
+    if: github.repository == 'Jones-Systems/Jones-Code'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - &checkout
+        name: Checkout anonymously
+        shell: bash
+        env:
+          GITHUB_REPOSITORY: Jones-Systems/Jones-Code
+          JONES_CHECKOUT_SHA: ${{ github.sha }}
+          JONES_CHECKOUT_DEPTH: "1"
+          JONES_CHECKOUT_CONE: "false"
+          JONES_CHECKOUT_SPARSE: |
+            /*
+            !/.repos/
+        run: |
+          set -euo pipefail
+          # Bootstrap is copied into checkout steps because repository source is not available yet.
+          # anonymous-checkout.node-test.mjs binds every copy to this exact script.
+          test "$GITHUB_REPOSITORY" = Jones-Systems/Jones-Code
+          [[ "$JONES_CHECKOUT_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 2
+          case "$JONES_CHECKOUT_DEPTH" in 0|1|2) ;; *) exit 2 ;; esac
+          case "$JONES_CHECKOUT_CONE" in true|false) ;; *) exit 2 ;; esac
+          test ! -L "$GITHUB_WORKSPACE"
+          test "$(pwd -P)" = "$GITHUB_WORKSPACE"
+          shopt -s nullglob dotglob
+          checkout_entries=("$GITHUB_WORKSPACE"/*)
+          test "${#checkout_entries[@]}" -eq 0
+          unset GIT_CONFIG_PARAMETERS GIT_CONFIG GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_COUNT=0
+          export GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never GIT_ASKPASS=/bin/false SSH_ASKPASS=/bin/false
+          git init .
+          git remote add origin https://github.com/Jones-Systems/Jones-Code.git
+          if test "$JONES_CHECKOUT_CONE" = true; then
+            git sparse-checkout init --cone
+            printf '%s\n' "$JONES_CHECKOUT_SPARSE" | git sparse-checkout set --cone --stdin
+          else
+            git sparse-checkout init --no-cone
+            printf '%s\n' "$JONES_CHECKOUT_SPARSE" | git sparse-checkout set --no-cone --stdin
+          fi
+          if test "$JONES_CHECKOUT_DEPTH" = 0; then
+            git -c protocol.version=2 -c credential.helper= -c core.askPass=/bin/false fetch --tags origin '+refs/heads/*:refs/remotes/origin/*' "$JONES_CHECKOUT_SHA"
+          else
+            git -c protocol.version=2 -c credential.helper= -c core.askPass=/bin/false fetch --no-tags --depth="$JONES_CHECKOUT_DEPTH" origin "$JONES_CHECKOUT_SHA"
+          fi
+          git checkout --detach "$JONES_CHECKOUT_SHA"
+          test "$(git rev-parse HEAD)" = "$JONES_CHECKOUT_SHA"
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
+        with:
+          node-version: 26.15.1
+          cache: false
+          run-install: true
+
+      - name: Install Chromium headless shell
+        run: node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium
+
+      - name: Run full shard fresh in shuffled file order
+        working-directory: apps/server
+        env:
+          VP_REMOTE_CACHE: "off"
+          NODE_DISABLE_COMPILE_CACHE: "1"
+          JONES_CHECKOUT_TEST_SCRATCH: ${{ runner.temp }}/jones-checkout-scratch
+          JONES_SERVER_SHARD_TIMINGS_PATH: ${{ runner.temp }}/server-timings.ndjson
+          ORACLE_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: |
+          set -euo pipefail
+          mkdir -m 0700 -- "$JONES_CHECKOUT_TEST_SCRATCH"
+          # Share a reproducible seed across the run. The weighted sequencer
+          # assigns files to shards before Vitest shuffles each shard.
+          seed=$(( (GITHUB_RUN_ID + GITHUB_RUN_ATTEMPT) % 2147483647 ))
+          echo "Vitest file shuffle seed: $seed"
+          ../../node_modules/.bin/vp test run --shard "$ORACLE_SHARD" \
+            --config=../../scripts/jones/ci/server-nightly-oracle.vitest.mjs \
+            --sequence.seed "$seed" \
+            --reporter=default --reporter=github-actions \
+            --reporter=../../scripts/jones/ci-test-progress-reporter.ts \
+            --reporter=json --outputFile.json="$RUNNER_TEMP/test-results.json"
+
+      - name: Upload serial capture and case results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: server-timings-a${{ github.run_attempt }}-s${{ matrix.shard }}-of-${{ strategy.job-total }}
+          path: |
+            ${{ runner.temp }}/server-timings.ndjson
+            ${{ runner.temp }}/server-case-events.ndjson
+            ${{ runner.temp }}/test-results.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  weights:
+    name: Combine oracle shard weights
+    needs: oracle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - *checkout
+
+      - name: Setup Node
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
+        with:
+          node-version: 26.15.1
+          cache: false
+          run-install: false
+
+      - name: Download this attempt's serial timings
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: server-timings-a${{ github.run_attempt }}-s*-of-8
+          path: ${{ runner.temp }}/server-timings
+
+      - name: Combine server shard timings
+        id: combine
+        env:
+          TEST_SERVER_RESULT: ${{ needs.oracle.result }}
+          SHARD_COUNT: "8"
+          WEIGHTS_MODE: checked-in
+          CAPTURES_DIR: ${{ runner.temp }}/server-timings
+          WEIGHTS_OUT: ${{ runner.temp }}/server-shard-weights.json
+        run: node scripts/jones/server-shard-weights/aggregate-cli.ts
+
+      - name: Upload oracle weights
+        if: steps.combine.outputs.eligible == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: server-shard-weights-a${{ github.run_attempt }}
+          path: ${{ runner.temp }}/server-shard-weights.json
+          if-no-files-found: error
+          retention-days: 30

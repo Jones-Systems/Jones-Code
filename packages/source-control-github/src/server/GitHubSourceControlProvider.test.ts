@@ -367,6 +367,7 @@ describe("GitHubSourceControlProvider change request lookups by head", () => {
 
   it.effect("filters an owner:branch selector by owner through REST", () => {
     const paths: string[] = [];
+    const reserves: Array<boolean | undefined> = [];
     const restNode = (number: number, mergedAt: string | null) => ({
       number,
       title: `PR ${number}`,
@@ -394,6 +395,7 @@ describe("GitHubSourceControlProvider change request lookups by head", () => {
         rest: (input) =>
           Effect.sync(() => {
             paths.push(input.path);
+            reserves.push(input.allowReserve);
             return restResponse([restNode(8, null), restNode(7, "2026-01-01T00:00:00Z")]);
           }),
       },
@@ -423,13 +425,18 @@ describe("GitHubSourceControlProvider change request lookups by head", () => {
         ["open", "closed"],
       );
       assert.include(paths[0], "repos/acme/web/pulls?head=me%3Amain");
-      yield* gh.listChangeRequests({
-        cwd: "/repo",
-        headSelector: "me:main",
-        state: "open",
-        repository: "me/web",
-      });
+      yield* gh
+        .listChangeRequests({
+          cwd: "/repo",
+          headSelector: "me:main",
+          state: "open",
+          repository: "me/web",
+        })
+        .pipe(Effect.provideService(SourceControlRateLimit.Interactive, true));
       assert.include(paths[2], "repos/me/web/pulls?head=me%3Amain");
+      // Background open lookups leave the quota reserve to the user's own actions.
+      // Jones: qualified-head discovery respects pauses even under an interactive request.
+      assert.deepStrictEqual(reserves, [false, false, false]);
       assert.lengthOf(graphqlCalls, 0);
     }).pipe(Effect.provide(layer));
   });
@@ -852,6 +859,85 @@ it("reports an update hint instead of unauthenticated when gh predates --json", 
     Option.getOrElse(auth.detail, () => ""),
     /2\.81\.0/,
   );
+});
+
+it("keeps a valid GitHub account across malformed rows and unknown fields", () => {
+  const auth = GitHubSourceControlProvider.discovery.parseAuth(
+    processResult(
+      JSON.stringify({
+        metadata: { version: 2 },
+        hosts: {
+          "broken.example.test": { accounts: [] },
+          "github.com": [
+            { state: "success", active: true, host: "github.com", login: 42 },
+            {
+              state: "success",
+              active: false,
+              host: "github.com",
+              login: "work",
+              tokenSource: "GH_TOKEN",
+              metadata: { futureField: true },
+            },
+          ],
+        },
+      }),
+      { exitCode: ChildProcessSpawner.ExitCode(1) },
+    ),
+  );
+
+  assert.strictEqual(auth.status, "authenticated");
+  assert.deepStrictEqual(auth.account, Option.some("work"));
+  assert.deepStrictEqual(auth.host, Option.some("github.com"));
+  assert.deepStrictEqual(auth.accounts, [
+    {
+      host: "github.com",
+      account: "work",
+      active: false,
+      authenticated: true,
+      environmentVariable: "GH_TOKEN",
+    },
+  ]);
+  const detail = Option.getOrElse(auth.detail, () => "");
+  assert.include(detail, "GH_TOKEN");
+  assert.include(detail, "incomplete");
+});
+
+it("keeps auth status unknown when damaged account rows leave no usable login", () => {
+  const auth = GitHubSourceControlProvider.discovery.parseAuth(
+    processResult(
+      JSON.stringify({
+        hosts: {
+          "github.com": [
+            { state: "success", active: "yes", host: "github.com", login: "work" },
+            { state: "error", active: false, host: "github.com", login: "stale", error: "expired" },
+          ],
+        },
+      }),
+      { exitCode: ChildProcessSpawner.ExitCode(1) },
+    ),
+  );
+
+  assert.strictEqual(auth.status, "unknown");
+  assert.deepStrictEqual(auth.accounts, [
+    { host: "github.com", account: "stale", active: false, authenticated: false, error: "expired" },
+  ]);
+  assert.include(
+    Option.getOrElse(auth.detail, () => ""),
+    "incomplete",
+  );
+});
+
+it("keeps a nonzero undecodable GitHub CLI result unknown with its diagnostic", () => {
+  const auth = GitHubSourceControlProvider.discovery.parseAuth(
+    processResult('{"hosts":', {
+      exitCode: ChildProcessSpawner.ExitCode(1),
+      stderr: "GitHub CLI could not read the configuration.",
+    }),
+  );
+
+  assert.strictEqual(auth.status, "unknown");
+  assert.deepStrictEqual(auth.detail, Option.some("GitHub CLI could not read the configuration."));
+  assert.isUndefined(auth.accounts);
 });
 
 it.effect.each(["pull"])(

@@ -40,6 +40,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import * as Worktree from "../../mcp/WorktreeMcpService.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
@@ -95,6 +96,10 @@ it.live.each([
     let background: "busy" | "unavailable" | "idle" =
       scenario === "handoff after background work" ? "busy" : "idle";
     const started = yield* Deferred.make<void>();
+    const noTerminal =
+      scenario === "failure after lease" || scenario === "handoff without terminal";
+    const terminalWait = yield* Deferred.make<void>();
+    let interrupted = false;
     const detached = yield* Deferred.make<void>();
     const failureReached = yield* Deferred.make<void>();
     const runtimeClosed = yield* Deferred.make<void>();
@@ -237,8 +242,10 @@ it.live.each([
                   providerTurnId: input.providerTurnId,
                   timeoutMs: 1,
                 })
-              : scenario === "failure after lease" || scenario === "handoff without terminal"
-                ? Effect.void
+              : noTerminal
+                ? Effect.sync(() => {
+                    interrupted = true;
+                  })
                 : active === undefined
                   ? Effect.void
                   : terminal(active, "interrupted"),
@@ -278,6 +285,15 @@ it.live.each([
       { name: "active-workspace-handoff" },
       Registry.layerFromAdapters([adapter]),
       {
+        wrapEventSink: (sink) => ({
+          ...sink,
+          stream: (input) => {
+            const stream = sink.stream(input);
+            return interrupted && input?.threadId === threadId
+              ? stream.pipe(Stream.onStart(Deferred.succeed(terminalWait, undefined)))
+              : stream;
+          },
+        }),
         beforeEffectExecution: Effect.fn("ActiveWorkspaceHandoff.beforeEffectExecution")(
           function* (effect) {
             if (
@@ -403,11 +419,16 @@ it.live.each([
       const waitFor = Effect.fn("ActiveWorkspaceHandoff.waitFor")(function* (
         predicate: (value: OrchestrationV2ThreadProjection) => boolean,
       ) {
-        const afterSequence = yield* sink.latestSequence();
-        const current = yield* orchestrator.getThreadProjection(threadId);
-        if (predicate(current)) return current;
-        return yield* sink.stream({ threadId, afterSequence }).pipe(
-          Stream.mapEffect(() => orchestrator.getThreadProjection(threadId)),
+        const read = orchestrator.getThreadSnapshot(threadId);
+        const current = yield* read;
+        if (predicate(current.projection)) return current.projection;
+        return yield* sink.stream({ threadId, afterSequence: current.snapshotSequence }).pipe(
+          Stream.scanEffect(
+            () => current,
+            (snapshot, { sequence }) =>
+              sequence <= snapshot.snapshotSequence ? Effect.succeed(snapshot) : read,
+          ),
+          Stream.map(({ projection }) => projection),
           Stream.filter(predicate),
           Stream.runHead,
           Effect.map(Option.getOrThrow),
@@ -689,6 +710,11 @@ it.live.each([
         );
         yield* Deferred.succeed(allowHandoffControl, undefined);
       }
+      if (noTerminal) {
+        // Let the real interrupt reach its terminal-event subscription before expiring its deadline.
+        yield* Deferred.await(terminalWait);
+        yield* TestClock.adjust("2 seconds");
+      }
       if (scenario === "failure after planning") {
         yield* Deferred.await(handoffControlStarted);
         yield* failStream();
@@ -736,6 +762,8 @@ it.live.each([
       assert.isFalse(
         complete.turnItems.some((item) => item.type === "error" && item.status === "failed"),
       );
-    }).pipe(Effect.provide(Layer.merge(layer, NodeServices.layer)));
+    }).pipe(Effect.provide(Layer.merge(layer, NodeServices.layer)), (test) =>
+      noTerminal ? Effect.provide(test, TestClock.layer()) : test,
+    );
   }).pipe(Effect.scoped),
 );

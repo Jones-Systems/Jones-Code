@@ -12,6 +12,27 @@ const a = "a".repeat(40);
 const b = "b".repeat(40);
 
 describe("device status summary", () => {
+  it.each([
+    ["no_device_status", "Checking status", "neutral"],
+    ["status_loading", "Checking status", "neutral"],
+    ["enrollment_pending", "Checking status", "neutral"],
+    ["following_enrollment_pending", "Checking status", "neutral"],
+    ["session_checking", "Checking access", "neutral"],
+    ["status_stale", "Status stale", "warning"],
+    ["enrollment_read_failed", "Can't verify", "warning"],
+    ["session_check_failed", "Can't verify", "warning"],
+    ["permission_denied", "Can't join", "neutral"],
+    ["missing_operations_capability", "Can't join", "neutral"],
+    [undefined, "Can't join", "neutral"],
+  ] as const)("shows the correct headline and tone for %s", (joinCode, headline, tone) => {
+    const joinReason = "Join explanation.";
+    expect(deviceStatusSummary({ joinReason, ...(joinCode ? { joinCode } : {}) })).toEqual({
+      headline,
+      tone,
+      detail: joinReason,
+    });
+  });
+
   it("reports a removed device already on the target as up to date, with no second status", () => {
     expect(
       deviceStatusSummary({

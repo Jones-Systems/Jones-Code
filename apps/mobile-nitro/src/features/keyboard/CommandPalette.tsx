@@ -11,11 +11,7 @@ import {
   type EnvironmentThreadSearchMatch,
   type ShownOrder,
 } from "@t3tools/client-runtime/state/thread-search";
-import {
-  type EnvironmentId,
-  type ScopedThreadRef,
-  THREAD_JUMP_KEYBINDING_COMMANDS,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import {
   foldSearchQuery,
   PALETTE_MESSAGE_LIMIT,
@@ -25,6 +21,7 @@ import {
   threadRecentUse,
 } from "@t3tools/shared/paletteSearch";
 import { searchMatchHintLabel } from "@t3tools/shared/paletteSearchCopy";
+import { POP_DIRECTIONAL_ISOLATE, textDirectionIsolate } from "@t3tools/shared/textDirection";
 import { T3UIKit } from "app-t3uikit";
 import { Atom } from "effect/reactivity";
 import { msg } from "gt-i18n";
@@ -60,6 +57,7 @@ import {
 } from "../../navigation/rootNavigation.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { beginNewChat, newChatDraftAtom, selectNewChatProject } from "../../state/newChat.ts";
+import { preferencesAtom, savePreferences } from "../../state/preferences.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { useThreadSearch } from "../../state/threadList.ts";
@@ -82,7 +80,7 @@ import {
   filterCommandPaletteItems,
   nextPaletteIndex,
 } from "./commandPaletteItems.ts";
-import { type HardwareKeyboardCommand, threadJumpIndex } from "./hardwareKeyboardCommands.ts";
+import type { HardwareKeyboardCommand } from "./hardwareKeyboardCommands.ts";
 
 export const PALETTE_HARDWARE_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> = [
   "commandPalette",
@@ -90,7 +88,6 @@ export const PALETTE_HARDWARE_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> =
   "paletteNext",
   "palettePrevious",
   "paletteSubmit",
-  ...THREAD_JUMP_KEYBINDING_COMMANDS,
 ];
 
 export const commandPaletteOpenAtom = Atom.make(false).pipe(
@@ -108,6 +105,7 @@ const ACTION_ICONS: Readonly<Record<string, string>> = {
   addProject: "folder.badge.plus",
   settings: "gearshape",
   appearance: "paintbrush",
+  toggleBoringSidebar: "folder",
   threadRows: "text.alignleft",
   environments: "desktopcomputer",
   scheduledTasks: "clock",
@@ -140,7 +138,6 @@ type PaletteListRow = {
   section: { readonly title: string };
   item: {
     readonly item: CommandPaletteResult;
-    readonly index: number;
     readonly selected: boolean;
     readonly detail: string | null;
   };
@@ -157,7 +154,7 @@ const PaletteHandlersContext = createContext<React.RefObject<PaletteHandlers> | 
 function PaletteRowView(props: PaletteListRow["item"]) {
   const theme = useTheme();
   const handlers = useContext(PaletteHandlersContext);
-  const { item, index, selected, detail } = props;
+  const { item, selected, detail } = props;
   const fg = theme.foreground;
   const muted = theme.muted;
 
@@ -168,7 +165,6 @@ function PaletteRowView(props: PaletteListRow["item"]) {
         layout={{
           flexDirection: "row",
           alignItems: "center",
-          gap: 12,
           minHeight: ROW_MIN_HEIGHT,
           paddingLeft: 12,
           paddingRight: 12,
@@ -224,11 +220,6 @@ function PaletteRowView(props: PaletteListRow["item"]) {
             </View>
           ) : null}
         </View>
-        {index < 9 ? (
-          <Text fontSize={14} color={muted} textAlign="end" layout={{ minWidth: 32 }}>
-            {`⌘${index + 1}`}
-          </Text>
-        ) : null}
       </Pressable>
     </View>
   );
@@ -289,6 +280,9 @@ function CommandPaletteContent() {
   const projects = useAtomValue(environmentProjects.projectsAtom);
   const threads = useAtomValue(environmentThreadShells.visibleThreadShellsAtom);
   const draft = useAtomValue(newChatDraftAtom);
+  const boringSidebarEnabled = useAtomValue(preferencesAtom, (prefs) =>
+    prefs.labsWarningAccepted ? prefs.boringSidebarEnabled : null,
+  );
 
   const selection = useAtomValue(selectionAtom);
   const inputRef = useRef<TextInputRef | null>(null);
@@ -472,6 +466,23 @@ function CommandPaletteContent() {
       });
     }
 
+    if (boringSidebarEnabled !== null) {
+      actions.push({
+        key: "toggleBoringSidebar",
+        kind: "action",
+        title: boringSidebarEnabled
+          ? m(msg("Turn off boring sidebar"))
+          : m(msg("Turn on boring sidebar")),
+        searchTerms: [
+          "toggle boring sidebar",
+          "group by project",
+          "project folders",
+          m(msg("Boring sidebar (group by project)")),
+        ],
+        run: () => void savePreferences({ boringSidebarEnabled: !boringSidebarEnabled }),
+      });
+    }
+
     if (canTriage && triageEnvironmentId !== null) {
       const label = labelByEnvironmentId.get(triageEnvironmentId);
       actions.push({
@@ -578,7 +589,11 @@ function CommandPaletteContent() {
         key: scopedKey(thread.environmentId, thread.id),
         kind: "thread",
         title: thread.title || m(msg("Untitled thread")),
-        detail: [project?.title, environment].filter(Boolean).join(" · "),
+        // First-strong isolates keep right-to-left names from reordering across the dot.
+        detail: [project?.title, environment]
+          .filter(Boolean)
+          .map((label) => `\u2068${label}\u2069`)
+          .join(" · "),
         searchTerms: [],
         threadSearch: threadSearchSubject(
           thread,
@@ -606,6 +621,7 @@ function CommandPaletteContent() {
   }, [
     activeThread,
     activeThreadRef,
+    boringSidebarEnabled,
     canMoveWorkspace,
     shareWithGuestAllowed,
     canTriage,
@@ -713,12 +729,6 @@ function CommandPaletteContent() {
           results.length,
         );
         appAtomRegistry.set(selectionAtom, results[nextIdx]?.key ?? null);
-        return;
-      }
-      const jump = threadJumpIndex(command);
-      if (jump >= 0) {
-        const picked = results[jump];
-        if (picked) closeWithAction(() => runResult(picked));
       }
     };
   });
@@ -732,7 +742,6 @@ function CommandPaletteContent() {
         item: (left, right) =>
           left.data.item.key === right.data.item.key &&
           left.data.item.title === right.data.item.title &&
-          left.data.index === right.data.index &&
           left.data.selected === right.data.selected &&
           left.data.detail === right.data.detail,
       },
@@ -771,14 +780,13 @@ function CommandPaletteContent() {
         const detail = match
           ? match.snippet
           : item.matchHint
-            ? `${searchMatchHintLabel(item.matchHint.field, m)}: ${item.matchHint.text}`
+            ? `${searchMatchHintLabel(item.matchHint.field, m)}: ${textDirectionIsolate(item.matchHint.text)}${item.matchHint.text}${POP_DIRECTIONAL_ISOLATE}`
             : (item.detail ?? null);
         rows.push({
           type: "item",
           key: item.key,
           data: {
             item,
-            index,
             selected: index === selectedIndex,
             detail,
           },

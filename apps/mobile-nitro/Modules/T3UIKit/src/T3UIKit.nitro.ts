@@ -27,6 +27,7 @@ export interface AttachmentPickerOptions {
   readonly maxImageEdge: number;
   /** MIME types an image may keep its own bytes in. */
   readonly imageMimeTypes: string[];
+  readonly shutterLabel: string;
 }
 
 /** A picked file, copied under the cache directory's `composer-attachments/`. */
@@ -99,10 +100,10 @@ export declare class T3UIKit extends HybridObject {
   dismiss(): void;
 
   /**
-   * Presents `content` (its rendered React root) as a page sheet. An empty title drops the bar,
-   * an empty placeholder the search field. `onConfirm` puts a checkmark in the bar (so it needs a
-   * title) that calls it and closes the sheet; close then cancels. A sheet over another stacks on
-   * iOS and replaces it on Android.
+   * Presents the rendered React root as a page sheet. An empty title hides the title and
+   * close button. iOS can still use the bar for search. An empty placeholder hides search.
+   * With a title, `onConfirm` adds a checkmark that calls it and closes the sheet. Close
+   * then cancels. A sheet over another stacks on iOS and replaces it on Android.
    */
   presentSheet(
     content: ViewController,
@@ -225,7 +226,7 @@ export declare class T3UIKit extends HybridObject {
   pickMedia(options: AttachmentPickerOptions): Promise<AttachmentPickResult>;
 
   /**
-   * The system camera for one photo, fitted like a photo pick. Resolves empty when cancelled;
+   * Takes one photo, fitted like a photo pick. Resolves empty when cancelled;
    * rejects when there is no camera or access is denied.
    */
   takePhoto(options: AttachmentPickerOptions): Promise<AttachmentPickResult>;
@@ -311,7 +312,7 @@ export declare class T3UIKit extends HybridObject {
   /**
    * Configures global hardware keyboard shortcuts (`commandPalette`, `newTask`, `focusSearch`,
    * `back`, `files`, `terminal`, `review`, `copyThreadReference`, `toggleSidebar`, `toggleInspector`, `cycleHost`,
-   * `paletteNext`, `palettePrevious`, `paletteDismiss`, `thread.jump.1`..`thread.jump.9`).
+   * `paletteNext`, `palettePrevious`, `paletteSubmit`, `paletteDismiss`).
    */
   setHardwareKeyboardCommands(
     enabledCommands: string[],
