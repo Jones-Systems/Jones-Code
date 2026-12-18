@@ -3,12 +3,16 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import {
+  cacheEpoch,
+  cacheEscapeAlarm,
   caseOutcomes,
   childEnvironment,
+  failedAudit,
   freshPlan,
   planShard,
   reconcileShard,
   shardEvidence,
+  serverEnvironmentDigest,
   verifyAudit,
 } from "./server-result-manifest.mjs";
 
@@ -16,9 +20,9 @@ const hostedConfig = NodeURL.fileURLToPath(
   new URL("./server-hosted-parallel.vitest.mjs", import.meta.url),
 );
 
-async function serverInputsFor(root, env) {
+async function serverInputsFor(root, env, environmentDigest) {
   const { serverInputs } = await import("./server-result-inputs.mjs");
-  return serverInputs(root, { options: { env } });
+  return serverInputs(root, { options: { env, environmentDigest } });
 }
 
 function report(plan, planned) {
@@ -61,10 +65,11 @@ export async function runHostedShard({
   config = hostedConfig,
   now = Date.now,
 }) {
-  const { hostedServer } = await import("./server-hosted-lanes.mjs");
+  const { hostedServer, serverLanes } = await import("./server-hosted-lanes.mjs");
   if (!hostedServer(env)) throw new Error("Expected a GitHub-hosted Ubuntu 24.04 PR");
   const server = NodePath.join(root, "apps/server");
   const started = now();
+  const epoch = cacheEpoch(env) ?? prepared?.cacheEpoch ?? null;
 
   let plan;
   if (!prepared || prepared.reason)
@@ -72,7 +77,12 @@ export async function runHostedShard({
   else {
     try {
       // Discovery can set NODE_ENV. Fingerprint the original test step snapshot.
-      const inputs = await inputsFor(root, childEnvironment(env));
+      const testEnv = childEnvironment(env);
+      const inputs = await inputsFor(
+        root,
+        testEnv,
+        serverEnvironmentDigest({ ...testEnv, JONES_SERVER_R2_CACHE_EPOCH: epoch }),
+      );
       const { node, platform, arch } = inputs.toolchain;
       plan = planShard({
         files: planned,
@@ -88,6 +98,21 @@ export async function runHostedShard({
   }
   reconcileShard(planned, plan);
   report(plan, planned);
+  const consumer = {
+    commit: env.GITHUB_SHA,
+    run: env.GITHUB_RUN_ID,
+    attempt: env.GITHUB_RUN_ATTEMPT,
+  };
+  const readReport = () =>
+    JSON.parse(NodeFS.readFileSync(NodePath.join(env.RUNNER_TEMP, "test-results.json"), "utf8"));
+  function emitEscape(audit, outcome) {
+    const lane = serverLanes(plan.freshFiles, server, env).find(({ files }) =>
+      files.includes(audit.file),
+    ).name;
+    console.log(
+      JSON.stringify(cacheEscapeAlarm({ plan, audit, outcome, consumer, shard, epoch, lane })),
+    );
+  }
 
   // Vitest sees no cache credential and no include marker: it runs exactly the fresh files.
   const result = spawn(
@@ -103,22 +128,24 @@ export async function runHostedShard({
     },
   );
   if (result.error) throw result.error;
-  if (result.status !== 0)
+  if (result.status !== 0) {
+    if (plan.audit && result.status === 1) {
+      let audit;
+      try {
+        audit = failedAudit(plan, readReport(), server);
+      } catch {
+        // An interrupted or malformed report cannot establish a cache escape.
+      }
+      if (audit) emitEscape(audit, { moduleStatus: "failed" });
+    }
     throw new Error("Server shard failed: " + (result.signal ?? result.status));
+  }
 
-  const vitestReport = JSON.parse(
-    NodeFS.readFileSync(NodePath.join(env.RUNNER_TEMP, "test-results.json"), "utf8"),
-  );
-  const outcomes = caseOutcomes(vitestReport, server);
+  const outcomes = caseOutcomes(readReport(), server);
   const audit = verifyAudit(plan, outcomes);
 
   // Server Timings accepts per-file evidence in lieu of serial weights. Fresh files carry this
   // run as producer; reused files carry the verified main producer and are never fresh evidence.
-  const consumer = {
-    commit: env.GITHUB_SHA,
-    run: env.GITHUB_RUN_ID,
-    attempt: env.GITHUB_RUN_ATTEMPT,
-  };
   const evidence = shardEvidence({
     plan,
     outcomes,
@@ -142,6 +169,7 @@ export async function runHostedShard({
         ".\n",
     );
   if (audit && !audit.matched) {
+    emitEscape(audit, outcomes.get(audit.file));
     const message = `Fresh audit disagreed with the cached result for ${audit.file} (${audit.differing.join(", ")}). The server result cache is not trusted for this shard.`;
     console.log(`::error title=Server result cache audit::${message}`);
     throw new Error(message);

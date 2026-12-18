@@ -6,6 +6,7 @@ import type {
   JonesOperationBeforeSend,
   JonesOperationCommand,
   JonesStopCommand,
+  JonesUpdateObservation,
 } from "@t3tools/client-runtime/jones/updates";
 import type { JonesExecutorHost } from "@t3tools/client-runtime/jones/updates/executor";
 import type { FleetHostRequest } from "@t3tools/client-runtime/jones/fleet-updates";
@@ -53,7 +54,13 @@ export interface InstallPlanServices {
   > &
     Partial<Pick<DesktopBridge, "checkForUpdate">>;
   readonly devices: () => readonly InstallStatusDevice[];
-  readonly observe: (environmentId: EnvironmentId) => Promise<InstallStatusDevice>;
+  readonly observe: (
+    environmentId: EnvironmentId,
+    options?: {
+      readonly observation?: JonesUpdateObservation;
+      readonly signal?: AbortSignal;
+    },
+  ) => Promise<InstallStatusDevice>;
   /** Current read scope for receipt reads and late reporting over the authenticated transport. */
   readonly canReadReceipts?: (environmentId: EnvironmentId) => boolean;
   readonly readStatus?: (environmentId: EnvironmentId) => Promise<JonesUpdateState | null>;
@@ -323,7 +330,7 @@ export function bindInstallPlanServices(source: InstallPlanServices, store = ins
   const latest = new Map<EnvironmentId, PlanHostObservation>();
   const services: InstallPlanServices = {
     ...source,
-    async observe(environmentId) {
+    async observe(environmentId, options) {
       const started = ++sequence;
       const remember = (device?: InstallStatusDevice) => {
         const previous = latest.get(environmentId);
@@ -335,7 +342,10 @@ export function bindInstallPlanServices(source: InstallPlanServices, store = ins
           });
       };
       try {
-        const device = await source.observe(environmentId);
+        const device =
+          options === undefined
+            ? await source.observe(environmentId)
+            : await source.observe(environmentId, options);
         remember(device);
         return device;
       } catch (error) {

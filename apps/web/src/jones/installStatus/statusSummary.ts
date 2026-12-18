@@ -1,4 +1,8 @@
-import type { InstallPlanDeviceState } from "@t3tools/client-runtime/jones/install-plan";
+import type {
+  InstallPlanDeviceState,
+  JoinBlockerCategory,
+  JoinBlockerCode,
+} from "@t3tools/client-runtime/jones/install-plan";
 import { msg, part, plural } from "gt-react";
 import { m, type MessageResolver } from "../../i18n/messages";
 import { resolveJonesSourceCurrency } from "../fleetUpdates/sourceCurrency";
@@ -78,6 +82,8 @@ export interface DeviceStatusInput {
   readonly recoveryHeld?: boolean;
   /** Why this device cannot join the plan, when it cannot. */
   readonly joinReason?: string;
+  readonly joinCode?: JoinBlockerCode;
+  readonly joinCategory?: JoinBlockerCategory;
   readonly currency?: BuildCurrency;
   readonly code?: string;
   readonly laptopVerified?: boolean;
@@ -85,6 +91,9 @@ export interface DeviceStatusInput {
 }
 
 const SILENT = new Set(["unreachable", "restart-silent"]);
+
+/** A queued device's detail under "Waiting on Laptop"; overview rows omit it beside that badge. */
+export const WAITING_ON_LAPTOP_DETAIL = msg("Starts after Laptop updates");
 
 function capitalize(text: string) {
   return text.length === 0 ? text : text[0]!.toUpperCase() + text.slice(1);
@@ -133,8 +142,25 @@ function deviceSummary(input: DeviceStatusInput, resolve: MessageResolver): Stat
       detail: (input.attention.text ?? "").replace(/^Can't reach · /, ""),
     };
   if (phase === undefined) {
-    if (input.joinReason !== undefined)
-      return { tone: "neutral", headline: resolve(msg("Can't join")), detail: input.joinReason };
+    const detail = input.joinReason;
+    if (detail !== undefined) {
+      switch (input.joinCode) {
+        case "no_device_status":
+        case "status_loading":
+        case "enrollment_pending":
+        case "following_enrollment_pending":
+          return { tone: "neutral", headline: resolve(msg("Checking status")), detail };
+        case "session_checking":
+          return { tone: "neutral", headline: resolve(msg("Checking access")), detail };
+        case "status_stale":
+          return { tone: "warning", headline: resolve(msg("Status stale")), detail };
+        case "enrollment_read_failed":
+        case "session_check_failed":
+          return { tone: "warning", headline: resolve(msg("Can't verify")), detail };
+        default:
+          return { tone: "neutral", headline: resolve(msg("Can't join")), detail };
+      }
+    }
     if (input.currency === "current")
       return {
         tone: "success",
@@ -262,7 +288,7 @@ function deviceSummary(input: DeviceStatusInput, resolve: MessageResolver): Stat
         : {
             tone: "warning",
             headline: resolve(msg("Waiting on Laptop")),
-            detail: resolve(msg("Starts after Laptop updates")),
+            detail: resolve(WAITING_ON_LAPTOP_DETAIL),
           };
     case "directive":
     case "reserved":

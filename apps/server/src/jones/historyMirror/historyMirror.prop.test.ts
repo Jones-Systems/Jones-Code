@@ -29,6 +29,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
 
 import { runMigrations } from "../../persistence/Migrations.ts";
 import { listFromReplica, type MirrorContext } from "./reads.ts";
@@ -374,6 +375,171 @@ it.layer(SourceDb)("history mirror source export properties", (it) => {
             expect(seen.has(thread.id)).toBe(true);
       }),
     checks(120),
+  );
+
+  it.effect(
+    "regression: an export resolves turn item ids in one indexed read per thread and keeps its budget",
+    () =>
+      Effect.gen(function* () {
+        yield* resetSource;
+        const sql = yield* SqlClient.SqlClient;
+        const exporter = makeSourceExport(sql);
+        const pad = (index: number) => String(index).padStart(4, "0");
+        const insertMessage = (threadId: string, index: number, text: string) =>
+          sql`INSERT INTO orchestration_v2_projection_messages
+            (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+            VALUES (${`${threadId}-m${pad(index)}`}, ${threadId}, 'run-1',
+              ${index % 2 === 0 ? "user" : "assistant"}, 0, ${iso(START + index * 1000)},
+              ${iso(START + index * 1000)}, ${json({ text, attachments: [] })})`;
+        const insertItem = (input: {
+          readonly threadId: string;
+          readonly id: string;
+          readonly ordinal: number;
+          readonly type: string;
+          readonly payload: Record<string, unknown>;
+        }) =>
+          sql`INSERT INTO orchestration_v2_projection_turn_items
+            (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
+            VALUES (${input.id}, ${input.threadId}, 'run-1', ${input.ordinal}, ${input.type},
+              'completed', ${iso(START)}, ${json(input.payload)})`;
+        const recorded = (threadId: string) =>
+          Effect.gen(function* () {
+            const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+            const record: Statement.Transformer = (statement) =>
+              Effect.sync(() => {
+                statements.push(statement.compile());
+                return statement;
+              });
+            const page = yield* exporter
+              .page({
+                excludedProjectIds: [],
+                cursor: null,
+                since: null,
+                threadIds: [threadId],
+                limit: 1,
+              })
+              .pipe(Effect.provideService(Statement.CurrentTransformer, record));
+            const turnItemReads = statements.filter(([text]) =>
+              text.includes("orchestration_v2_projection_turn_items"),
+            );
+            return { thread: page.threads[0]!, turnItemReads };
+          });
+
+        // Many messages (over two 200-row scan pages) among many tool items. Before the fix every
+        // message row ran a correlated subquery that parsed every item of the thread.
+        const many = "th-many";
+        yield* insertThread({
+          id: many,
+          projectId: "p1",
+          title: "Busy thread",
+          updatedAt: iso(START),
+          deletedAt: null,
+          sideChat: false,
+        });
+        const MESSAGES = 450;
+        const expectedItemIds = new Map<string, string>();
+        for (let index = 0; index < MESSAGES; index++) {
+          const messageId = `${many}-m${pad(index)}`;
+          yield* insertMessage(many, index, `message ${index}`);
+          yield* insertItem({
+            threadId: many,
+            id: `${many}-tool-${pad(index)}`,
+            ordinal: index * 4 + 2,
+            type: "command_execution",
+            payload: { command: `echo ${"x".repeat(200)}`, exitCode: 0 },
+          });
+          // Every seventh message has no turn item and falls back to its message id.
+          if (index % 7 === 3) {
+            expectedItemIds.set(messageId, messageId);
+            continue;
+          }
+          yield* insertItem({
+            threadId: many,
+            id: `${many}-ti-${pad(index)}`,
+            ordinal: index * 4 + 1,
+            type: index % 2 === 0 ? "user_message" : "assistant_message",
+            payload: { messageId, text: `message ${index}` },
+          });
+          expectedItemIds.set(messageId, `${many}-ti-${pad(index)}`);
+        }
+        // Two items name one message: the lowest ordinal wins, wherever it was inserted.
+        yield* insertItem({
+          threadId: many,
+          id: `${many}-ti-later-0011`,
+          ordinal: 10_000,
+          type: "assistant_message",
+          payload: { messageId: `${many}-m${pad(11)}` },
+        });
+        yield* insertItem({
+          threadId: many,
+          id: `${many}-ti-earlier-0020`,
+          ordinal: 0,
+          type: "user_message",
+          payload: { messageId: `${many}-m${pad(20)}` },
+        });
+        expectedItemIds.set(`${many}-m${pad(20)}`, `${many}-ti-earlier-0020`);
+        // Another thread's item for the same message id never leaks in.
+        yield* insertItem({
+          threadId: "th-elsewhere",
+          id: "th-elsewhere-ti",
+          ordinal: -1,
+          type: "user_message",
+          payload: { messageId: `${many}-m${pad(4)}` },
+        });
+
+        const busy = yield* recorded(many);
+        expect(busy.turnItemReads).toHaveLength(1);
+        const [lookup, params] = busy.turnItemReads[0]!;
+        const plan = (yield* sql.unsafe<{ readonly detail: string }>(
+          `EXPLAIN QUERY PLAN ${lookup}`,
+          params,
+        )).map((row) => row.detail);
+        expect(
+          plan.some((detail) =>
+            detail.includes("orchestration_v2_projection_turn_items_message_ordinal_idx"),
+          ),
+          plan.join(" | "),
+        ).toBe(true);
+        expect(busy.thread.itemCount).toBe(MESSAGES);
+        expect(busy.thread.truncatedOlder).toBe(false);
+        expect(busy.thread.items.map((item) => item.position)).toEqual(
+          Array.from({ length: MESSAGES }, (_, index) => index),
+        );
+        for (const item of busy.thread.items)
+          expect(item.itemId, item.messageId).toBe(expectedItemIds.get(item.messageId));
+
+        // Over the 256 KiB thread budget: the first user message plus the newest that fit.
+        const long = "th-long";
+        yield* insertThread({
+          id: long,
+          projectId: "p1",
+          title: "Long thread",
+          updatedAt: iso(START),
+          deletedAt: null,
+          sideChat: false,
+        });
+        for (let index = 0; index < 10; index++) {
+          yield* insertMessage(long, index, `${index}`.repeat(60 * 1024));
+          yield* insertItem({
+            threadId: long,
+            id: `${long}-ti-${pad(index)}`,
+            ordinal: index,
+            type: index % 2 === 0 ? "user_message" : "assistant_message",
+            payload: { messageId: `${long}-m${pad(index)}` },
+          });
+        }
+        const bounded = yield* recorded(long);
+        expect(bounded.turnItemReads).toHaveLength(1);
+        expect(bounded.thread.truncatedOlder).toBe(true);
+        expect(bounded.thread.items.map((item) => item.position)).toEqual([0, 7, 8, 9]);
+        expect(bounded.thread.items.map((item) => item.itemId)).toEqual(
+          [0, 7, 8, 9].map((index) => `${long}-ti-${pad(index)}`),
+        );
+        // Only the exported messages are looked up.
+        expect(
+          (JSON.parse(String(bounded.turnItemReads[0]![1].at(-1))) as Array<string>).toSorted(),
+        ).toEqual([0, 7, 8, 9].map((index) => `${long}-m${pad(index)}`));
+      }),
   );
 
   // Model-based convergence: interleave writes and single-page mirror bursts, then settle.

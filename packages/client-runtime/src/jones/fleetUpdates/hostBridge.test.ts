@@ -6,9 +6,14 @@ import { normalizeDpopHtu } from "@t3tools/shared/dpopCommon";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import { RelayConnectionTarget, type PreparedConnection } from "../../connection/model.ts";
-import type { ConnectionCatalogEntry } from "../../connection/catalog.ts";
+import {
+  BearerConnectionTarget,
+  RelayConnectionTarget,
+  type PreparedConnection,
+} from "../../connection/model.ts";
+import { BearerConnectionProfile, type ConnectionCatalogEntry } from "../../connection/catalog.ts";
 import { ConnectionResolver } from "../../connection/resolver.ts";
+import { connectionRouteId, routeHttpBaseUrl } from "../../connection/routes.ts";
 import { RemoteEnvironmentAuthorization } from "../../authorization/service.ts";
 import {
   ManagedRelayDpopSigner,
@@ -46,7 +51,33 @@ const directive = {
 };
 const directiveActions = ["planDirective", "fenceDirective", "releaseDirective"] as const;
 
-function relayTransport(fetchFn: typeof fetch, events: string[] = []) {
+function directRoute(connectionId: string, httpBaseUrl: string) {
+  const direct = new BearerConnectionTarget({
+    connectionId,
+    environmentId: target.environmentId,
+    label: target.label,
+  });
+  const profile = new BearerConnectionProfile({
+    connectionId,
+    environmentId: target.environmentId,
+    label: target.label,
+    httpBaseUrl,
+    wsBaseUrl: httpBaseUrl.replace(/^http/, "ws"),
+    ...(connectionId.startsWith("learned:") ? { learned: true as const } : {}),
+  });
+  return { target: direct, profile: Option.some(profile) };
+}
+
+const slow = directRoute("slow", "https://slow.example.test");
+const paired = directRoute("paired", "https://paired.example.test");
+const unsafe = directRoute("learned:host:http://192.168.1.2@paired", "http://192.168.1.2");
+const multiRoute = { ...entry, ...slow, alternateRoutes: [unsafe, paired, entry] };
+
+function relayTransport(
+  fetchFn: typeof fetch,
+  events: string[] = [],
+  descriptorId = target.environmentId,
+) {
   const authorization = {
     _tag: "Dpop" as const,
     accessToken: "synthetic-relay-token",
@@ -61,7 +92,7 @@ function relayTransport(fetchFn: typeof fetch, events: string[] = []) {
     target,
   };
   const descriptor: ExecutionEnvironmentDescriptor = {
-    environmentId: target.environmentId,
+    environmentId: descriptorId,
     label: target.label,
     platform: { os: "linux", arch: "x64" },
     serverVersion: "0.0.45-preview.20261010.1.1",
@@ -103,15 +134,30 @@ function relayTransport(fetchFn: typeof fetch, events: string[] = []) {
         return JSON.stringify({ method: input.method, htu: normalizeDpopHtu(input.url) });
       }),
   });
+  const preparations: string[] = [];
   const resolver = ConnectionResolver.of({
     prepare: () => Effect.die("Fleet requests must not prepare ordinary orchestration"),
-    prepareForUpdate: () =>
+    prepareForUpdate: (candidate) =>
       Effect.sync(() => {
         events.push("prepare");
+        preparations.push(connectionRouteId(candidate.target));
+        const httpBaseUrl = routeHttpBaseUrl(candidate);
+        if (httpBaseUrl !== null)
+          return {
+            prepared: {
+              ...prepared,
+              target: candidate.target,
+              httpBaseUrl,
+              httpAuthorization: { _tag: "Bearer" as const, token: "synthetic-direct-token" },
+            },
+            descriptor,
+          };
         return { prepared, descriptor };
       }),
   });
   return {
+    prepared,
+    preparations,
     authorizations,
     proofs,
     layer: Layer.mergeAll(
@@ -133,6 +179,156 @@ const invalidCredential = () =>
     },
     { status: 401 },
   );
+
+it.effect("uses the live authenticated status route without probing saved addresses", () =>
+  Effect.gen(function* () {
+    const events: string[] = [];
+    const { prepared, preparations, layer } = relayTransport(async (url, init) => {
+      events.push(`${init?.method ?? "GET"} ${url}`);
+      return Response.json(status);
+    }, events);
+    const result = yield* requestFleetHost(multiRoute, { action: "status" }, { prepared }).pipe(
+      Effect.provide(layer),
+    );
+    expect(result).toEqual(status);
+    expect(preparations).toEqual([]);
+    expect(events).toEqual([
+      "authorize",
+      "proof",
+      "GET https://fleet.example.test/api/jones-fleet-updates",
+    ]);
+  }),
+);
+
+it.effect("falls through failed live and prepared GETs without borrowing a token over HTTP", () =>
+  Effect.gen(function* () {
+    const calls: string[] = [];
+    const { prepared, preparations, layer } = relayTransport(async (url) => {
+      calls.push(String(url));
+      if (new URL(String(url)).hostname !== "paired.example.test") throw new TypeError("offline");
+      return Response.json(status);
+    });
+    const operationId = directive.directiveId;
+    const result = yield* requestFleetHost(
+      multiRoute,
+      { action: "status", operationId },
+      { prepared },
+    ).pipe(Effect.provide(layer));
+    expect(result).toEqual(status);
+    expect(preparations).toEqual(["slow", "paired"]);
+    expect(calls).toEqual(
+      ["fleet", "slow", "paired"].map(
+        (host) => `https://${host}.example.test/api/jones-fleet-updates?operationId=${operationId}`,
+      ),
+    );
+  }),
+);
+
+it.effect("rejects a filtered live route even when it is the only saved route", () =>
+  Effect.gen(function* () {
+    const calls: string[] = [];
+    const { prepared, preparations, layer } = relayTransport(async (url) => {
+      calls.push(String(url));
+      return Response.json(status);
+    });
+    const result = yield* requestFleetHost(
+      { ...entry, ...unsafe },
+      { action: "status" },
+      {
+        prepared: {
+          ...prepared,
+          target: unsafe.target,
+          httpBaseUrl: "http://192.168.1.2",
+          httpAuthorization: { _tag: "Bearer", token: "synthetic-direct-token" },
+        },
+      },
+    ).pipe(Effect.provide(layer), Effect.result);
+    expect(result._tag).toBe("Failure");
+    expect(preparations).toEqual([]);
+    expect(calls).toEqual([]);
+  }),
+);
+
+it.effect("ignores another environment's live connection and checks the status binding", () =>
+  Effect.gen(function* () {
+    const other = EnvironmentId.make("other-host");
+    const calls: string[] = [];
+    const { prepared, preparations, layer } = relayTransport(async (url) => {
+      calls.push(String(url));
+      return Response.json({ ...status, environmentId: other });
+    });
+    const result = yield* requestFleetHost(
+      multiRoute,
+      { action: "status" },
+      {
+        prepared: { ...prepared, environmentId: other },
+      },
+    ).pipe(Effect.provide(layer), Effect.result);
+    expect(result).toMatchObject({ _tag: "Failure", failure: { _tag: "JonesUpdateBindingError" } });
+    expect(preparations).toEqual(["slow"]);
+    expect(calls).toEqual(["https://slow.example.test/api/jones-fleet-updates"]);
+  }),
+);
+
+it.effect.each([401, 403, 404])("does not switch routes after HTTP %i", (code) =>
+  Effect.gen(function* () {
+    const { prepared, preparations, layer } = relayTransport(async () =>
+      code === 401 ? invalidCredential() : new Response(null, { status: code }),
+    );
+    const result = yield* requestFleetHost(multiRoute, { action: "status" }, { prepared }).pipe(
+      Effect.provide(layer),
+      Effect.result,
+    );
+    expect(result._tag).toBe("Failure");
+    expect(preparations).toEqual([]);
+  }),
+);
+
+it.effect("prepares the live route first and never replays a directive after a lost reply", () =>
+  Effect.gen(function* () {
+    const events: string[] = [];
+    const { prepared, preparations, layer } = relayTransport(async () => {
+      events.push("fetch");
+      throw new TypeError("reply lost");
+    }, events);
+    const result = yield* requestFleetHost(
+      multiRoute,
+      {
+        action: "planDirective",
+        input: directive,
+        beforeSend: () => {
+          events.push("guard");
+          return true;
+        },
+      },
+      { prepared },
+    ).pipe(Effect.provide(layer), Effect.result);
+    expect(result._tag).toBe("Failure");
+    expect(preparations).toEqual(["relay"]);
+    expect(events).toEqual(["prepare", "authorize", "proof", "guard", "fetch"]);
+  }),
+);
+
+it.effect("blocks a mutation when fresh preparation reports a different environment", () =>
+  Effect.gen(function* () {
+    const events: string[] = [];
+    const { prepared, layer } = relayTransport(
+      async () => {
+        events.push("fetch");
+        return Response.json(status);
+      },
+      events,
+      EnvironmentId.make("replacement-host"),
+    );
+    const result = yield* requestFleetHost(
+      multiRoute,
+      { action: "planDirective", input: directive },
+      { prepared },
+    ).pipe(Effect.provide(layer), Effect.result);
+    expect(result).toMatchObject({ _tag: "Failure", failure: { _tag: "JonesUpdateBindingError" } });
+    expect(events).toEqual(["prepare"]);
+  }),
+);
 
 it.effect("authenticates relay status reads and each exact directive endpoint", () =>
   Effect.gen(function* () {

@@ -7,7 +7,10 @@ Completed and Abandoned groups appear under **Closed Workstreams**. The closed g
 In the shared web and desktop sidebar, drafts appear directly beneath the
 **Workstreams** header, followed by **Unassigned** and the named groups. Hiding
 named groups keeps drafts and Unassigned visible. Thread navigation shortcuts
-follow the displayed order.
+for previous and next thread follow the displayed order. The left color bar also
+toggles a named Workstream when the bar is visible and its toggle is enabled in
+**Settings → Jones Code → Appearance**. In the same page, **Thread environment
+badges** controls the icon, name, and fill for each environment.
 
 | Journey                                           | Surface                                                               | Coverage                                                              |
 | ------------------------------------------------- | --------------------------------------------------------------------- | --------------------------------------------------------------------- |

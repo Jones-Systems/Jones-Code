@@ -243,3 +243,43 @@ it("exposes full-range 0.5-increment status pill sliders, P1/P2 pinned style, an
     else localStorage.setItem(THREAD_BOARD_APPEARANCE_KEY, previous);
   }
 });
+
+it("toggles the Workstream from its color bar and persists the opt-out", async () => {
+  const previous = localStorage.getItem(THREAD_BOARD_APPEARANCE_KEY);
+  localStorage.removeItem(THREAD_BOARD_APPEARANCE_KEY);
+  try {
+    await using initial = await render(<Fixture />);
+    const card = initial.getByText("Assess CI performance", { exact: true });
+    const rail = initial.getByRole("button", {
+      name: "Toggle CI & Test Efficiency from the color bar",
+    });
+    await expect.element(card).toBeVisible();
+    await rail.click();
+    await expect.element(card).not.toBeInTheDocument();
+    await expect.element(rail).toHaveAttribute("aria-expanded", "false");
+    await rail.click();
+    await expect.element(card).toBeVisible();
+    await initial
+      .getByRole("button", { name: "Click the Workstream color bar to collapse or expand" })
+      .click();
+    await expect.element(rail).not.toBeInTheDocument();
+
+    await initial.unmount();
+    await using reopened = await render(<Fixture />);
+    await expect
+      .element(
+        reopened.getByRole("button", {
+          name: "Click the Workstream color bar to collapse or expand",
+        }),
+      )
+      .toHaveAttribute("aria-pressed", "false");
+    await expect
+      .element(
+        reopened.getByRole("button", { name: "Toggle CI & Test Efficiency from the color bar" }),
+      )
+      .not.toBeInTheDocument();
+  } finally {
+    if (previous === null) localStorage.removeItem(THREAD_BOARD_APPEARANCE_KEY);
+    else localStorage.setItem(THREAD_BOARD_APPEARANCE_KEY, previous);
+  }
+});

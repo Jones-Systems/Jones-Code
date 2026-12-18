@@ -36,6 +36,14 @@
       "to": "apps/web/src/jones/dispatcher/DispatcherSidebarCard.tsx"
     },
     {
+      "from": "apps/web/src/components/Sidebar.tsx",
+      "to": "apps/web/src/jones/dispatcher/model.ts"
+    },
+    {
+      "from": "apps/web/src/components/Sidebar.tsx",
+      "to": "apps/web/src/jones/dispatcher/useDispatcherHosts.ts"
+    },
+    {
       "from": "apps/server/src/server.ts",
       "to": "apps/server/src/jones/dispatcher/DispatcherSlotService.ts"
     },

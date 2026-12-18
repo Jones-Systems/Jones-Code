@@ -4,6 +4,51 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "attachment-upload-recovery",
+      "tests": [
+        "packages/client-runtime/src/rpc/http.test.ts",
+        "packages/client-runtime/src/jones/connection/betterRouteRecovery.test.ts",
+        "apps/web/src/observability/browserTraceExporter.test.ts",
+        "apps/web/src/lib/attachmentUploadQueue.test.ts",
+        "apps/web/src/jones/pendingSends/send.test.ts",
+        "packages/client-runtime/src/connection/supervisor.test.ts",
+        "apps/desktop/src/window/DesktopWindow.test.ts",
+        "apps/desktop/src/jones/networkDiagnostics.test.ts",
+        "apps/desktop/src/window/RemoteRequestHeaders.test.ts",
+        "apps/web/src/components/ChatView.logic.test.ts"
+      ],
+      "scope": "Release unread client responses, recover held uploads on HTTP route changes, allow checked Relay fallback, surface upload failures and trace sanitized main-window network errors."
+    },
+    {
+      "id": "claude-typed-launch-options",
+      "tests": [
+        "apps/server/src/jones/provider/claudeLaunchOptions.test.ts",
+        "packages/contracts/src/settings.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+        "apps/server/src/provider/Drivers/ClaudeSkills.test.ts",
+        "apps/server/src/provider/Drivers/ClaudeDriver.test.ts",
+        "apps/server/src/jones/accountRouting/claudeEvidence.test.ts",
+        "apps/server/src/policy/ManagedPolicy.test.ts",
+        "apps/server/src/ServerSettingsPersistence.test.ts",
+        "apps/server/src/textGeneration/jones/claudeEvaluatorLaunch.test.ts",
+        "apps/server/src/textGeneration/ClaudeTextGeneration.test.ts"
+      ],
+      "scope": "Optional typed Claude launch settings use one server resolver for legacy precedence, directory groups, prompts, Chrome, and settings files. Shared schema and settings-test edits retain the existing provider decode seam. The Claude adapter, skill scan, probe, driver, evaluator execution, and managed-policy hooks keep their existing SDK, filesystem and policy ownership. The launch lock also owns typed options and retains their stored values for policy removal. Remote qualification strips typed task options and refuses settings files that could change account identity."
+    },
+    {
+      "id": "typed-device-mcp",
+      "tests": [
+        "apps/server/src/device/AgentDeviceInteraction.test.ts",
+        "apps/server/src/device/DeviceService.test.ts",
+        "apps/server/src/mcp/McpDeviceToolkit.test.ts",
+        "apps/server/src/mcp/McpHttpServer.test.ts",
+        "apps/server/src/mcp/toolkits/device/handlers.test.ts",
+        "apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts",
+        "apps/server/src/provider/AgentContextBudget.test.ts"
+      ],
+      "scope": "Typed app launch, accessibility snapshot, press, fill and scroll through thread-bound agent-device launchers. The shared MCP registration supplies ProcessRunner, and the existing device toolkit owns the additive wire schemas and session lookup."
+    },
+    {
       "id": "thread-checklists",
       "tests": [
         "packages/contracts/src/jones/threadChecklist.test.ts",
@@ -89,10 +134,9 @@
       "id": "remove-thread-jump-shortcuts",
       "tests": [
         "apps/web/src/jones/navigation/threadJumpPolicy.test.ts",
-        "apps/web/src/jones/navigation/threadJumpPolicy.browser.test.tsx",
-        "apps/mobile/src/jones/navigation/threadJumpPolicy.test.ts"
+        "apps/web/src/jones/navigation/threadJumpPolicy.browser.test.tsx"
       ],
-      "scope": "Removes the Command+1..9 thread-jump feature and Command-hold hotkey hint badges on sidebar thread and draft rows, stops terminal/composer from yielding thread.jump.* chords to the sidebar, hides thread.jump.* from Settings -> Keybindings and Settings Search, and disables hardware-keyboard thread-jump registration on mobile and mobile-nitro thread lists while keeping contracts, keybindings.json decoding, adjacent thread traversal, and numbered pickers (Command Palette, SSH host suggestions) intact."
+      "scope": "Removes the Command+1..9 thread-jump feature and Command-hold hotkey hint badges on sidebar thread and draft rows, stops terminal/composer from yielding thread.jump.* chords to the sidebar, hides thread.jump.* from Settings -> Keybindings and Settings Search, and removes numbered thread commands from native keyboard registration and both mobile palettes. Legacy binding IDs still decode and can select projects or SSH hosts inside their web and desktop pickers. Adjacent thread traversal and model shortcuts are preserved."
     },
     {
       "id": "account-routing-claude-antigravity",
@@ -550,7 +594,7 @@
         "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
         "apps/server/src/jones/orchestration-sync-597f909c/ClaudeAdapterV2.test.ts"
       ],
-      "scope": "SOURCE candidate only: explicit opt-in isolated development qualification using production runServer, validated lifecycle configuration, real migrated registries, native reader/compute workers, shipped Codex or Claude adapter, setup/terminal/MCP/settlement services. Each selected adapter requires its own qualified native launcher/account invocation. The driver asserts conversation cwd and exact source content/unchanged Git inventory, same-key handoff replay across restart with one setup/continuation, a real pre-write setup interruption held across restart, terminal-first attachment, empty disposal/nonempty obligation, durable settlement/script/checkpoint ordering, disabled proposal, actual unforced retirement and receipt-HEAD recreation. Default invocation emits typed unavailable and starts nothing. Node 26.12.1/pnpm 12.14.0, exported source trees/tool hashes, external host/account/CPU-memory bindings, private root and storage admission are required. Whole-run/diagnostic/scratch bounds and exact owned-process/listener closure gate cleanup; bounded evidence is saved outside scratch first. Live proof is unexecuted by source delivery and no other adapter, installed runtime, platform or account acceptance is inferred. Shared ClaudeHome, ClaudeDriver and ClaudeAdapterV2 edits repair the existing provider HOME seam in place: duplicating SDK selection, cache/continuation identity and native metadata lookup behind a Jones-only adapter would split the account boundary. Integration-test exceptions stay in their existing service harnesses. Effective provider HOME controls default paths, configured tilde expansion, fork worker selection, custom policy, transcript/task/history and account metadata without mutating server environment; explicit config precedence and wire schemas remain intact. Opt-in nativeBinding v1 supports only the existing Mini fleet default or jace HOME/config tuples and qualified launcher/release/native executable chain, with fresh normal-controller account/preparation references and consent. Default leaves CLAUDE_CONFIG_DIR absent and homePath empty. Synthetic binding fixtures cover tuple, freshness, account and chain rejection without native reads or execution. Native history/cache custody is external; cleanup excludes native HOME/profile/launcher. Server, setup and terminal-first HOME remain private; explicit provider terminals can inherit provider environment. Operator account attestation is distinct from observed public file identity and native authentication remains unavailable until separately qualified."
+      "scope": "SOURCE candidate only: explicit opt-in isolated development qualification using production runServer, validated lifecycle configuration, real migrated registries, native reader/compute workers, shipped Codex or Claude adapter, setup/terminal/MCP/settlement services. Each selected adapter requires its own qualified native launcher/account invocation. The driver asserts conversation cwd and exact source content/unchanged Git inventory, same-key handoff replay across restart with one setup/continuation, a real pre-write setup interruption held across restart, terminal-first attachment, empty disposal/nonempty obligation, durable settlement/script/checkpoint ordering, disabled proposal, actual unforced retirement and receipt-HEAD recreation. Default invocation emits typed unavailable and starts nothing. Node 26.15.1/pnpm 12.14.0, exported source trees/tool hashes, external host/account/CPU-memory bindings, private root and storage admission are required. Whole-run/diagnostic/scratch bounds and exact owned-process/listener closure gate cleanup; bounded evidence is saved outside scratch first. Live proof is unexecuted by source delivery and no other adapter, installed runtime, platform or account acceptance is inferred. Shared ClaudeHome, ClaudeDriver and ClaudeAdapterV2 edits repair the existing provider HOME seam in place: duplicating SDK selection, cache/continuation identity and native metadata lookup behind a Jones-only adapter would split the account boundary. Integration-test exceptions stay in their existing service harnesses. Effective provider HOME controls default paths, configured tilde expansion, fork worker selection, custom policy, transcript/task/history and account metadata without mutating server environment; explicit config precedence and wire schemas remain intact. Opt-in nativeBinding v1 supports only the existing Mini fleet default or jace HOME/config tuples and qualified launcher/release/native executable chain, with fresh normal-controller account/preparation references and consent. Default leaves CLAUDE_CONFIG_DIR absent and homePath empty. Synthetic binding fixtures cover tuple, freshness, account and chain rejection without native reads or execution. Native history/cache custody is external; cleanup excludes native HOME/profile/launcher. Server, setup and terminal-first HOME remain private; explicit provider terminals can inherit provider environment. Operator account attestation is distinct from observed public file identity and native authentication remains unavailable until separately qualified."
     },
     {
       "id": "direct-producer-completion",
@@ -847,6 +891,20 @@
         "scripts/jones/ci/server-result-workflow.node-test.mjs"
       ],
       "scope": "Per-file server test results travel through the deployed Jones task cache Worker as one manifest per canonical main run, without Worker changes. The wire test drives the client against the Worker's vendored CBOR and multipart parsers, read-only. Input digests cover runtime imports and package exports, bounded fixtures, merged setup, test environment and toolchain. The shared managed-service setup clears launcher variables without importing runtime filesystem probes. Unresolved inputs and unbounded directory scans require fresh execution. The real tree is sized against the 4 MiB value limit. A pull request shard resolves the marker artifact through the Actions API, verifies the manifest bytes and producer metadata, reuses only matching files and always audits one fresh. Every cache failure, including 429, 5xx, Cloudflare 1027, timeout and redirect, runs the whole shard in one Vitest invocation with the cache credentials and include marker removed. The workflow tests isolate read credentials from discovery and execution, require eight serial main shards for publication, keep OIDC on the publisher job only and verify rollback."
+    },
+    {
+      "id": "main-tree-replay",
+      "tests": [
+        "scripts/jones/ci/main-tree-replay.node-test.cjs",
+        "scripts/jones/ci/server-hosted-main.node-test.mjs",
+        "scripts/jones/ci/test-receipt.node-test.cjs"
+      ],
+      "scope": "A canonical main push runs the existing eight server shards through the hosted lanes pull requests use, and its receipts name their execution mode, an immutable fresh timestamp and per-file timings. The version 1 receipt still decodes. Server Timings leaves serial weights alone for parallel evidence. A main push replays the Linux suites only when its exact tree, its two parents, the unchanged workflow and CI scripts, a same-repository merged pull request, and an unexpired marker written by that pull request's passing Check job all agree; any doubt, API error, fork, moved tree, manual run or JONES_MAIN_TREE_REPLAY=off keeps full qualification. A manual run only reports what a push would do. Check accepts a skipped full suite on a push only when the classifier declared the replay."
+    },
+    {
+      "id": "ci-node-modules-image",
+      "tests": ["scripts/jones/ci/squashfs-node-modules.node-test.mjs"],
+      "scope": "Linux CI jobs that run a full workspace install on GitHub-hosted ubuntu-24.04 try a read-only SquashFS image of every pnpm node_modules directory before the pnpm store cache and vp install. The image is published from main only, by one queued workflow that proves the mount on its own kernel first; pull requests restore main's cache and never save one. The exact cache key covers the schema, runner OS, architecture and image, Node.js and pnpm versions, the Electron download state, the helper itself, every tracked package manifest, the lockfile, workspace file, pnpmfile and patches, and the contents of file: directory dependencies that pnpm copies into node_modules. Mounting uses only the kernel squashfs and overlay drivers and mount, runs only on an ephemeral GitHub-hosted Linux runner through one guarded sudo call, refuses a workspace that already has an install, and unmounts what it mounted before any failure reports false so the job installs the original way. JONES_CI_SQUASHFS_NM=off disables publishing and use. The nightly oracle keeps its fresh install. Tests cover the guard, key inputs, manifest validation, mount rollback, retention, the workflow contract and a real sqfstar image."
     },
     {
       "id": "jones-update-qualification-gates",
@@ -1167,9 +1225,10 @@
       "tests": [
         "apps/desktop/src/jones/jarvis/DesktopJarvisStatusService.test.ts",
         "apps/web/src/jones/runningAgents/model.test.ts",
-        "apps/web/src/jones/runningAgents/RunningAgentsPill.browser.test.tsx"
+        "apps/web/src/jones/runningAgents/RunningAgentsPill.browser.test.tsx",
+        "packages/contracts/src/jones/jarvisStatus.test.ts"
       ],
-      "scope": "The sidebar header counts agents running across every saved machine from each machine's live thread shells: top-level conversations as agents; provider-native subagents, delegate_task children, tasks delegated from another machine and workflow steps as subagents. Each agent is one thread on the machine running it, so cross-machine delegation is counted once. Queued runs and agents stopped on an owner approval or question are listed separately and excluded from the total. Machines whose thread list is not live are reported as not connected (or connection disabled) instead of zero, and an enabled unknown machine prefixes the total with a leading tilde (~). On desktop, a local read-only Jarvis control-socket monitor streams live ready/recording status onto the pill (vivid green ready pill, configurable solid-red or mic-morph recording style, and configurable default contrast/backing in Appearance) so Focus Mode keeps Jarvis capture state visible when the OS menu bar is hidden. Hover and keyboard focus show a per-machine breakdown and Jarvis status. Per-machine counts are separate atoms that keep identity until a count changes, so streaming runs do not re-render the pill."
+      "scope": "The sidebar header counts agents running across every saved machine from each machine's live thread shells: top-level conversations as agents; provider-native subagents, delegate_task children, tasks delegated from another machine and workflow steps as subagents. Each agent is one thread on the machine running it, so cross-machine delegation is counted once. Queued runs and agents waiting for owner input are listed separately. Disconnected or disabled machines remain visible in the per-machine breakdown, and an enabled unknown machine prefixes a known total with a tilde. Desktop reads local Jarvis capture and delivery status and exposes state-specific right-click controls over the local control socket. An interactive card opens on hover or focus and shows Jarvis status and dismissible delivery alerts. Status requests opt in to the delivery's recorded Dispatcher target and fall back to plain status for an older supervisor that refuses the field, rechecking after a minute. Dispatcher-stage alerts offer Open Dispatcher beside Dismiss, which navigates the main window to that exact thread through the sidebar's thread navigation without dismissing, retrying or resending; a missing target on a dispatched alert or a target on an environment the app does not know leaves the action disabled with an inline reason, and the current Dispatcher is never substituted. Amber and red indicators appear on the pill outside recording. The default, ready and recording appearances keep capture state visible in Focus Mode. Per-machine count atoms retain identity until a count changes."
     },
     {
       "id": "thread-status-filter",
@@ -1249,22 +1308,6 @@
         "packages/shared/src/jones/jonesActionsStage.test.ts",
         "apps/desktop/src/jones/updates/jonesMacStagingLifecycle.test.ts",
         "apps/desktop/src/jones/updates/jonesMacStaging.test.ts"
-      ]
-    },
-    {
-      "id": "conversation-library",
-      "tests": [
-        "apps/server/src/conversations/Service.test.ts",
-        "packages/client-runtime/src/conversations/model.test.ts",
-        "apps/server/src/conversations/Store.test.ts",
-        "apps/server/src/conversations/http.test.ts",
-        "apps/web/src/components/conversations/ConversationLibraryPage.logic.test.ts",
-        "apps/web/src/components/conversations/ConversationLibraryPage.test.tsx",
-        "apps/web/src/components/sidebar/mainAppLocation.test.ts",
-        "packages/client-runtime/src/conversations/http.test.ts",
-        "packages/client-runtime/src/conversations/import.test.ts",
-        "packages/contracts/src/conversationLibrary.test.ts",
-        "packages/shared/src/conversationLibrary.test.ts"
       ]
     },
     {
@@ -1610,7 +1653,7 @@
         "apps/server/src/orchestration-v2/ProjectionControlReads.test.ts",
         "apps/server/src/resourceTelemetry/ResourceTelemetry.test.ts"
       ],
-      "scope": "Coherent application candidate census and captured manager attachment observation with before/after revision validation. Native and external coverage remain explicitly unknown; observation does not create or stop a runtime."
+      "scope": "Coherent application candidate census and captured manager attachment observation with before/after revision validation. Separate bounded samples count resident sessions, sessions with busy turns and idle sessions with recorded pins. Native and external coverage remain explicitly unknown; observation does not create or stop a runtime."
     },
     {
       "id": "native-bootstrap-acceptance",
@@ -1981,6 +2024,11 @@
         "apps/server/src/jones/orchestration-sync-597f909c/CodexAdapterV2.test.ts"
       ],
       "scope": "Codex capacity errors continue the same logical turn with twelve five-second promptless retries, including exact model-capacity messages, completion-only failures and acknowledged native goal followups; native retry ownership, settings, cancellation and unknown starts remain bounded. The original turn/start RPC remains owned by its exact producer after caller timeout or cancellation. A ten-minute acknowledgement ceiling keeps slow live starts attached to their original attempt and queued siblings; Stop ends only the caller wait and preserves the unknown native outcome. A Jones ledger reconciles late starts with the exact acknowledgement and native terminal or an exact current -32602 when there is no pending inline history. A synchronous exact rejection can release the live hold under the same no-pending condition. The acknowledgement records compaction context in dispatch order. The failed attempt stays in the audit history. Shared adapter hooks retain producer scope and admission ownership; integration tests stay in the upstream replay harness to prove real RPC correlation and new/resumed sibling admission."
+    },
+    {
+      "id": "relay-ticket-renewal",
+      "tests": ["packages/client-runtime/src/authorization/layer.test.ts"],
+      "scope": "Relay WebSocket ticket failures preserve cached and newly issued DPoP tokens for the next transport attempt. Only a renewable credential rejection permits token replacement. A confirmed descriptor mismatch still refreshes the endpoint. The shared authorization harness exercises the real token store interface, virtual clock, bootstrap and ticket requests together."
     },
     {
       "id": "connection-diagnostics",
@@ -2755,7 +2803,7 @@
         "apps/server/src/jones/peerTransport/LinkedRequestContextTransport.test.ts",
         "apps/server/src/jones/peerTransport/PeerMcpTransport.prop.test.ts"
       ],
-      "scope": "Jones-owned peer MCP transport preserves the imported client interface through a thin construction hook. Covers no mutation replay after 404, generation-safe session eviction, redirect refusal, JSON-RPC/SSE validation, structured results and typed failures. Jones tests are colocated with the extracted transport. A cancellable deadline covers headers and complete body consumption without replaying uncertain calls. Authenticated linked origin is separate from local caller authority and preserves bounded literal identifiers; forwarding negotiates receiver incoming-message policy before sends. Receiver authentication and central dispatch remain small shared hooks. Concurrent cold callers share bounded service-scoped initialization while retaining independent cancellation. Link secret identity fences initialization, dispatch, publication and both successful and failed outcome reports; obsolete links cannot overwrite or evict successors. Descriptor reads coalesce only while in flight. New Jones tests use the existing link, SQL, authentication and actual MCP HTTP/session harnesses to cover relinking, lifecycle cleanup and independent per-call limits/origins. The existing PeerLinks test-support exception is retained; no mutation replay or schema change. Screened forwarding enriches optional sender context through a Jones helper and fits the additive header within an aggregate UTF-8 budget. Existing strict origin bytes, initialization and no-replay behavior remain covered, including a real paired OAuth link. Seeded property tests cover envelope decoding totality, SSE framing, failure classification, honest delivery disposition and the context header budget."
+      "scope": "Jones-owned peer MCP transport preserves the imported client interface through a thin construction hook. Covers no mutation replay after 404, generation-safe session eviction, redirect refusal, JSON-RPC/SSE validation, structured results and typed failures. Jones tests are colocated with the extracted transport. A cancellable deadline covers headers and complete body consumption without replaying uncertain calls. Authenticated linked origin is separate from local caller authority and preserves bounded literal identifiers; forwarding negotiates receiver incoming-message policy before sends. Receiver authentication and central dispatch remain small shared hooks. Concurrent cold callers share bounded service-scoped initialization while retaining independent cancellation. Link secret identity fences initialization, dispatch, publication and both successful and failed outcome reports; obsolete links cannot overwrite or evict successors. Descriptor reads coalesce only while in flight. PeerStatus shares listing probes, reuses only recent successful listing status and prefers a verified route with bounded fallback. PeerLinks retains live identity checks, uses a reader for current generation and delegates generation-fenced outcome checkpoints and mirror wakes. New Jones tests use the existing link, SQL, authentication and actual MCP HTTP/session harnesses to cover relinking, lifecycle cleanup and independent per-call limits/origins. The existing PeerLinks test-support exception is retained; no mutation replay or schema change. Screened forwarding enriches optional sender context through a Jones helper and fits the additive header within an aggregate UTF-8 budget. Existing strict origin bytes, initialization and no-replay behavior remain covered, including a real paired OAuth link. Seeded property tests cover envelope decoding totality, SSE framing, failure classification, honest delivery disposition and the context header budget."
     },
     {
       "id": "peer-two-tier-decode",
@@ -3135,6 +3183,17 @@
         "apps/server/src/jones/nativeCreation/NativeBootstrapDispatch.test.ts"
       ],
       "scope": "Generated worktrees for one project share a folder named after the project and a digest of its resolved root, so projects whose folders share a name stay apart. The Git driver, native bootstrap and conversation-layout recovery use the same name, and native bootstrap also adds a branch digest so branches differing only by slash and dash stay apart. Worktrees created under the earlier bare-name folders keep their recorded paths and stay managed. Jones tests cover folder naming and live temporary Git repositories."
+    },
+    {
+      "id": "cli-output-decoders",
+      "tests": [
+        "apps/server/src/textGeneration/ClaudeTextGeneration.test.ts",
+        "apps/server/src/jones/git/worktreePorcelain.test.ts",
+        "apps/server/src/project/worktreeContainer.test.ts",
+        "apps/server/src/vcs/GitVcsDriverCore.test.ts",
+        "apps/server/src/vcs/GitVcsDriver.test.ts"
+      ],
+      "scope": "Claude text generation validates terminal result frames for its image stream. The shared Git driver and project worktree container use a Jones-owned decoder for NUL-delimited and C-quoted line records. Tests cover the CLI adapter behavior, quoted paths and incomplete records."
     },
     {
       "id": "full-clone-guard",
@@ -4368,6 +4427,7 @@
         "apps/web/src/jones/workstreams/workstreamNameIconList.test.ts",
         "apps/web/src/jones/composer/NewThreadWorkstreamPicker.browser.test.tsx",
         "apps/web/src/jones/composer/newThreadWorkstream.test.ts",
+        "apps/web/src/composerDraftStore.test.ts",
         "apps/web/src/jones/workstreams/personalSnooze.test.ts",
         "apps/desktop/src/jones/workstreams/personalStartup.test.ts",
         "apps/mobile/src/features/workstreams/personalPresentation.test.ts",
@@ -4404,7 +4464,7 @@
         "apps/server/src/cli/deferredImports.test.ts",
         "apps/mobile/src/features/workstreams/listProjection.test.ts"
       ],
-      "scope": "Personal Workstream placement uses all loaded eligible shells as ordering bounds and validates adjacency in the rendered lane with assigned pins appended. The client checks affected lane membership, eligibility and keys before each write. Multi-row rewrites require the server's expected-position capability, which compares under the thread lock after accepted-command replay. A stalled write fences its environments until the reply and ends the placement after a ten-second progress gap. The synthetic dev fixture seeds metadata through the normal commands and verifies saved keys and memberships. Environment-local personal assignments, guarded closure, closed membership history, explicit reopen with lifecycle revision, whole-record replicated definitions, terminal tombstones, staged import, ordinary permissions, native presentation, bearer HTTP list and precondition assignment for external queue clients, and explicit unavailable legacy HTTP routes; retained migrations and historical pruning remain independently covered. Sidebar navigation follows visible Workstream and Unassigned groups before the separate pinned shelf, including collapsed-group route anchors. Thread drop placement plans prospective membership before assignment and preserves other groups. Shared Sidebar edits integrate ordering and placement; Jones presentation owns lifted drag feedback, exact insertion slots, segmented lifecycle options and confirmed deletion. Native compact headers retain status counts, failure summaries and persisted collapse controls; deterministic muted rails preserve workstream identity. Workstream drops resolve against header halves; Unassigned follows upstream active-reorder capability and Working-shelf restrictions. Each Workstream has a per-client default of 5, 10 or 15 visible active threads plus Show all/Show fewer; traversal and route anchors match visible rows. Menu and double-click rename share the inline title editor. Member rows reuse the composer thread-reference drop bridge. Workstream headers reuse native drag and drop to insert a single inline Workstream context link into web and desktop drafts without pulling in member thread links or contexts; clicking a Workstream link opens and centers the sidebar on that Workstream's title. Header copies also work with read-only Workstreams and never change assignments or ordering. Workstream status counters set per-client overrides of the global status filter, including status exclusion; navigation consumes the same filtered candidates. Header controls share a full-width grid without a left grip, and visible-thread expansion uses the Divider footer. Thread-drop feedback marks the whole named or Unassigned section, including collapsed groups, and clears through the existing drag cleanup paths. The centered 12×12px options target retains measured title and counter fitting. Clickable header and filter controls use pointer cursors; read-only counters and gaps use the default cursor, while draggable titles retain grab. Collapsed thread-drop targets use a faint 3.25% tint plus an inset ring; expanded targets use only the ring and a measured card-height insertion gap that moves siblings and preserves the chosen slot while hovered, including pinned arrivals. A transparent Workstreams row above the named groups expands or collapses every group, hides or shows all of them without writing any group's own collapsed state (so showing restores each group exactly, and hidden rows leave traversal), and carries the same status pill as a group header over the summed unfiltered counts of named groups. Status choices are revisioned records: a group's own choice and the shared Workstreams choice resolve by recency, a group's clear follows the global filter even while the shared choice is active, a shared clear sends every named group to the global filter without reviving older choices, and bare legacy values read as revision 0. Named member lists indent a literal 8 CSS px; Unassigned has no disclosure chevron. Shared web/desktop title context menus request single-thread actions from Sidebar, including when bulk selection or status filters change the visible rows. Find and inline rename use the conversation header. Assignment uses the current Workstream catalog and permissions independently of row visibility and drag eligibility. Scoped sidebar appearance adds typography and spacing slots and an invariant numeric footer for the full non-settled roster, including snoozed, pinned and working members. Attention pills retain existing effective-snooze semantics. Visible shown/total wording belongs only to the options menu. Workstream snooze uses optional replicated deadlines and the existing thread wake signal in the shared shell. The sidebar hides sleeping groups, preserves early wakes as Unassigned, and restores grouping at the deadline. The composer selects and retains the group on its draft and assigns after first-message acceptance. Persisted main-thread composers support assignment and clearing beside Attach, with a device-local Pill or Plain appearance setting. Workstream header drags use one capture path for the draft footer and inline assignment zones and insert a reference elsewhere in the chat column. Shared composer and sidebar files host the narrow UI and send hooks, and shared shell projection exposes the existing wake timestamp. Command Palette root search ranks matching open and snoozed personal Workstreams ahead of equal-class actions, threads, projects and settings; selecting one closes any blocking app modal, opens and reveals the main sidebar copy (ignoring Focus Mode gutter duplicates), and centers it."
+      "scope": "Personal Workstream placement uses all loaded eligible shells as ordering bounds and validates adjacency in the rendered lane with assigned pins appended. The client checks affected lane membership, eligibility and keys before each write. Multi-row rewrites require the server's expected-position capability, which compares under the thread lock after accepted-command replay. A stalled write fences its environments until the reply and ends the placement after a ten-second progress gap. The synthetic dev fixture seeds metadata through the normal commands and verifies saved keys and memberships. Environment-local personal assignments, guarded closure, closed membership history, explicit reopen with lifecycle revision, whole-record replicated definitions, terminal tombstones, staged import, ordinary permissions, native presentation, bearer HTTP list and precondition assignment for external queue clients, and explicit unavailable legacy HTTP routes; retained migrations and historical pruning remain independently covered. Sidebar navigation follows visible Workstream and Unassigned groups before the separate pinned shelf, including collapsed-group route anchors. Thread drop placement plans prospective membership before assignment and preserves other groups. Shared Sidebar edits integrate ordering and placement; Jones presentation owns lifted drag feedback, exact insertion slots, segmented lifecycle options and confirmed deletion. Native compact headers retain status counts, failure summaries and persisted collapse controls; deterministic muted rails preserve workstream identity. Workstream drops resolve against header halves; Unassigned follows upstream active-reorder capability and Working-shelf restrictions. Each Workstream has a per-client default of 5, 10 or 15 visible active threads plus Show all/Show fewer; traversal and route anchors match visible rows. Menu and double-click rename share the inline title editor. Member rows reuse the composer thread-reference drop bridge. Workstream headers reuse native drag and drop to insert a single inline Workstream context link into web and desktop drafts without pulling in member thread links or contexts; clicking a Workstream link opens and centers the sidebar on that Workstream's title. Header copies also work with read-only Workstreams and never change assignments or ordering. Workstream status counters set per-client overrides of the global status filter, including status exclusion; navigation consumes the same filtered candidates. Header controls share a full-width grid without a left grip, and visible-thread expansion uses the Divider footer. Thread-drop feedback marks the whole named or Unassigned section, including collapsed groups, and clears through the existing drag cleanup paths. The centered 12×12px options target retains measured title and counter fitting. Clickable header and filter controls use pointer cursors; read-only counters and gaps use the default cursor, while draggable titles retain grab. Collapsed thread-drop targets use a faint 3.25% tint plus an inset ring; expanded targets use only the ring and a measured card-height insertion gap that moves siblings and preserves the chosen slot while hovered, including pinned arrivals. A transparent Workstreams row above the named groups expands or collapses every group, hides or shows all of them without writing any group's own collapsed state (so showing restores each group exactly, and hidden rows leave traversal), and carries the same status pill as a group header over the summed unfiltered counts of named groups. Status choices are revisioned records: a group's own choice and the shared Workstreams choice resolve by recency, a group's clear follows the global filter even while the shared choice is active, a shared clear sends every named group to the global filter without reviving older choices, and bare legacy values read as revision 0. Named member lists indent a literal 8 CSS px; Unassigned has no disclosure chevron. Shared web/desktop title context menus request single-thread actions from Sidebar, including when bulk selection or status filters change the visible rows. Find and inline rename use the conversation header. Assignment uses the current Workstream catalog and permissions independently of row visibility and drag eligibility. Scoped sidebar appearance adds typography and spacing slots and an invariant numeric footer for the full non-settled roster, including snoozed, pinned and working members. Attention pills retain existing effective-snooze semantics. Visible shown/total wording belongs only to the options menu. Workstream snooze uses optional replicated deadlines and the existing thread wake signal in the shared shell. The sidebar hides sleeping groups, preserves early wakes as Unassigned, and restores grouping at the deadline. Draft and main-thread composers share the inline Workstream picker and capability-gated Always show toggle beside Attach, with a device-local Pill or Plain appearance setting. Draft sessions retain both choices and apply them after first-message acceptance for single-model and multi-model sends. Workstream header drags share the inline assignment zone and insert a reference elsewhere in the chat column. Shared composer and sidebar files host the narrow UI and send hooks, and shared shell projection exposes the existing wake timestamp. Command Palette root search ranks matching open and snoozed personal Workstreams ahead of equal-class actions, threads, projects and settings; selecting one closes any blocking app modal, opens and reveals the main sidebar copy (ignoring Focus Mode gutter duplicates), and centers it."
     },
     {
       "id": "active-workspace-handoff",
@@ -4572,9 +4632,10 @@
         "apps/web/src/jones/sidebarAppearance/sidebarAppearanceCards.browser.test.tsx",
         "apps/web/src/jones/sidebarAppearance/ThreadTitleBrightnessSettings.browser.test.tsx",
         "apps/web/src/jones/sidebarAppearance/ThreadBoardAppearanceSettings.browser.test.tsx",
+        "apps/web/src/jones/devicePresentation/SidebarDevice.browser.test.tsx",
         "apps/web/src/jones/sidebarAppearance/sidebarAppearanceWorkstreams.browser.test.tsx"
       ],
-      "scope": "Device-local sidebar appearance preferences with Selected/Original presets and a Jones Code Appearance settings page. Board-only controls adjust card and section outlines, tint, backgrounds, typography, sizing, and adaptive or fixed filter spacing. Shared sidebar hooks mount the host and launcher and expose semantic card slots. Lifted cards copy allowlisted attributes and variables. The renderer uses existing sidebar context, Workstream color persistence, and theme tokens."
+      "scope": "Device-local sidebar appearance preferences with Selected/Original presets and a Jones Code Appearance settings page. Board-only controls adjust card and section outlines, tint, backgrounds, typography, sizing, and adaptive or fixed filter spacing. Shared sidebar hooks mount the host and launcher and expose semantic card slots. Lifted cards copy allowlisted attributes and variables. The renderer uses existing sidebar context, Workstream color persistence, and theme tokens. Color bars can collapse and expand Workstreams. Thread badges can override display and fill independently by environment ID."
     },
     {
       "id": "subagent-thread-links",
@@ -4802,6 +4863,11 @@
       "tests": ["apps/server/scripts/jones/sqliteHealth.test.ts"]
     },
     {
+      "id": "live-event-admission",
+      "scope": "One projected event can advance an empty default buffer up to 9 MiB. Multiple items still share 8 MiB, explicit limits stay hard and unacknowledged events remain fully charged.",
+      "tests": ["apps/server/src/jones/orchestration/shellFanout.test.ts"]
+    },
+    {
       "id": "performance-diagnostics",
       "scope": "Bounded V2 workload, characterization and diagnostic coverage.",
       "tests": [
@@ -4885,7 +4951,7 @@
     },
     {
       "id": "launch-admission-shadow",
-      "scope": "Dark launch-admission shadow module that nothing calls at runtime: a bounded ring of validated 1 Hz host telemetry samples, a pure and total verdict evaluator that fails closed on missing, malformed, stale or future-dated evidence, forbids tests and heavy builds on the laptop, and reads CPU, memory-pressure, swap and available-RAM ceilings from tables that must stay monotone, and a comparison row that pairs a shadow verdict with a manual baseline reading. Conformance vectors cover every band edge, the staleness cutoff and each malformed reading; seeded property tests cover monotonicity, fail-closed totality, ring capacity against a reference model and policy validation.",
+      "scope": "Shadow-only launch admission. Existing Mac laptop admission reads compare remaining worker batch capacity with the proposed CPU, pressure and swap ceilings. The launch-admission.laptop-shadow server log uses the latest host pressure sample and the broker's trailing swap average, at most once per five seconds. Missing or ambiguous evidence stays unknown. These observations measure available starts at read time, not live sessions or actual refusals. The broker never consumes the result.",
       "tests": ["apps/server/src/jones/launchAdmission/launchAdmission.test.ts"]
     },
     {
@@ -4954,6 +5020,7 @@
       "scope": "Provisional owner UI choices from the upstream sync: Cmd+Enter send-and-advance follows the visible Jones Workstream order without wrapping; Navigation entries cover the Jones sidebar destinations and Restore device defaults resets the Jones board appearance; Settings → Tools manages MCP servers with the Labs MCP gateway off. A packaged Jones desktop installs SSH remotes through the host-managed runtime.",
       "tests": [
         "apps/web/src/jones/navigation/navigationEntries.test.ts",
+        "apps/web/src/components/sidebar/mainAppLocation.test.ts",
         "apps/web/src/jones/settings/mcpToolsAvailability.test.ts",
         "apps/web/src/jones/workstreams/sendAndAdvance.test.ts",
         "apps/web/src/jones/sidebarAppearance/boardAppearanceRestore.browser.test.tsx",
@@ -5196,6 +5263,25 @@
         "apps/server/src/resourceTelemetry/HostResources.test.ts"
       ],
       "scope": "Linux HostResources memory bounds the server cgroup by its own memory.max and every capped ancestor below the cgroup root (or the container root cgroup), taking the tightest total and headroom so an uncapped service under a capped slice reports the slice limit its memory PSI already reflects. Reclaimable page cache excludes shmem/tmpfs, file_dirty and file_writeback. Agents in a slice outside the server cgroup keep host memory."
+    },
+    {
+      "id": "boolean-option-values",
+      "tests": [
+        "apps/server/src/jones/platformCompatibility/mcp/OrchestratorMcpService.test.ts",
+        "apps/server/src/jones/accountRouting/selectAutoAccount.test.ts",
+        "apps/server/src/mcp/toolkits/thread/handlers.test.ts",
+        "apps/server/src/peer/RemoteDelegation.test.ts"
+      ],
+      "scope": "MCP and ACP callers whose tool calls send a boolean model option such as fastMode or ultracode as the text \"true\" or \"false\" have it read as the boolean where the model's descriptor declares a boolean. validateModelOptions applies it for local delegate_task, t3_thread_launch and create_threads, and on the destination of a remote delegate_task; the scheduled-task model edit, the account router's candidate admission and t3_thread_configure apply it too. Any other text, such as \"maybe\", \"1\" or \"True\", is still refused, and select options keep their text. The source of a remote task forwards options unchanged, because the destination's catalog decides them. No wire schema, tool description, persisted event or stored selection decoding changes."
+    },
+    {
+      "id": "pending-input-priority",
+      "tests": [
+        "packages/client-runtime/src/state/threadRequests.test.ts",
+        "apps/web/src/pendingUserInput.test.ts",
+        "apps/mobile/src/jones/questionAnswer/requestSelection.test.ts"
+      ],
+      "scope": "Pending user-input requests are ordered by urgency before chronology on every client: checkout recovery (a requestId starting checkout-recovery: or a checkout-recovery question) first because it blocks the thread from starting, then live requests that pause a running turn, then message requests such as t3_request_user_response cards, then requests that can no longer resume; ties stay oldest first. packages/client-runtime/src/jones/pendingUserInputPriority.ts owns the rule. threadRequests.ts sorts derivePendingThreadRequests userInputs through it and re-exports it, so mobile-nitro and the web monitor, which show userInputs[0], follow it. The accepted-shared web session-logic derivePendingUserInputs uses the same sort instead of raw createdAt order. Mobile request selection jumps to a newly arrived request that outranks the open one and otherwise keeps manual paging. The server shell summary is unchanged: it already prefers the newest pending input request. No wire, schema or persisted event change."
     }
   ]
 }

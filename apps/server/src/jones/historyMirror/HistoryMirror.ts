@@ -43,6 +43,7 @@ import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as Config from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
+import { backgroundRead } from "../serverParallelism/readClassification.ts";
 import { makeHistoryMirrorControl, type SubscriptionRow } from "./controlStore.ts";
 import { postPeer, type PeerPostOutcome } from "./peerHttp.ts";
 import {
@@ -66,6 +67,8 @@ export type MirrorOperation =
 /** Offline backoff between attempts, in seconds. */
 const OFFLINE_BACKOFF_SECONDS = [15, 30, 60, 120, 240, 300] as const;
 const MAX_PAGES_PER_BURST = 20;
+/** Threads per targeted refetch; the sync request allows at most 50. */
+const TARGETED_BATCH = 50;
 const INVENTORY_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const WAKE_DEBOUNCE = Duration.seconds(2);
 const MAX_IDLE = Duration.seconds(60);
@@ -114,6 +117,8 @@ export class ReplicaFailure extends Data.TaggedError("HistoryMirrorReplicaFailur
 
 export type SyncOutcome =
   | "fresh"
+  /** The round has more pages; the next burst continues it before it is reconciled. */
+  | "syncing"
   | "disabled"
   | "offline_source"
   | "revoked"
@@ -204,6 +209,14 @@ export const make = Effect.gen(function* () {
     control
       .patchSubscription(source, { cursorJson: null, sourceEpoch: null, syncState: "idle" })
       .pipe(Effect.ignore);
+
+  /** Whether the subscription is still on, read between pages so a disable stops a long round. */
+  const stillEnabled = (source: EnvironmentId) =>
+    control.getSubscription(source).pipe(
+      backgroundRead,
+      Effect.map((current) => current !== null && current.enabled === 1),
+      Effect.orElseSucceed(() => false),
+    );
 
   /** Runs `use` against the source's replica; a corrupt file is replaced and its cursor reset. */
   const withReplica = <A>(
@@ -363,11 +376,11 @@ export const make = Effect.gen(function* () {
 
   const syncOnce: HistoryMirror["Service"]["syncOnce"] = Effect.fn("HistoryMirror.syncOnce")(
     function* (source) {
-      const initial = yield* control.getSubscription(source);
+      const initial = yield* control.getSubscription(source).pipe(backgroundRead);
       if (initial === null || initial.enabled !== 1) return "disabled" as const;
       // Opening first: a corrupt replica is rebuilt here and its cursor reset before it is read.
       yield* withReplica(source, () => undefined, { create: true }).pipe(Effect.ignore);
-      const row = (yield* control.getSubscription(source)) ?? initial;
+      const row = (yield* control.getSubscription(source).pipe(backgroundRead)) ?? initial;
       const startedAt = yield* nowIso;
       yield* control.patchSubscription(source, { lastAttemptAt: startedAt });
       if (links === undefined || http === undefined)
@@ -410,7 +423,7 @@ export const make = Effect.gen(function* () {
       let epoch = row.source_epoch;
       let grantRevision = row.grant_revision;
       let retentionDays: number = HISTORY_MIRROR_LIMITS.defaultRetentionDays;
-      let needInventory = false;
+      let complete = false;
 
       const applySync = (page: HistoryMirrorSyncResponse) =>
         withReplica(source, (replica) => replica.applyPage(page, startedAt), { create: true });
@@ -442,16 +455,18 @@ export const make = Effect.gen(function* () {
           (row.cursor_json !== null && page.grantRevision !== grantRevision)
         ) {
           // A restored source or a changed grant: rescan everything, then reconcile deletions.
-          needInventory = true;
+          // A null `lastInventoryAt` keeps that reconcile owed until the rescan completes, even
+          // across bursts.
           epoch = page.sourceEpoch;
           grantRevision = page.grantRevision;
           if (state.mode !== "snapshot" || state.cursor !== null) {
-            state = { ...INITIAL_CURSOR, lastInventoryAt: state.lastInventoryAt };
+            state = INITIAL_CURSOR;
             // Apply the exclusion and policy change from this page, then restart.
             yield* applySync({ ...page, threads: [], deletedThreadIds: [] });
             pages--;
             continue;
           }
+          state = { ...state, lastInventoryAt: null };
         }
         epoch = page.sourceEpoch;
         grantRevision = page.grantRevision;
@@ -475,13 +490,22 @@ export const make = Effect.gen(function* () {
           sourceEpoch: epoch,
           grantRevision,
         });
-        if (!page.hasMore) break;
+        complete = !page.hasMore;
+        if (complete) break;
         yield* Effect.yieldNow;
+        if (!(yield* stillEnabled(source))) return "disabled" as const;
+      }
+
+      if (!complete) {
+        // The round has more pages. Reconciling or calling the replica fresh now would treat a
+        // partial copy as whole (and an inventory would refetch the rest in one unbounded pass),
+        // so the cursor is saved and the next burst carries on.
+        yield* control.patchSubscription(source, { lastError: null, syncState: "syncing" });
+        return "syncing" as const;
       }
 
       const nowMs = yield* Clock.currentTimeMillis;
       if (
-        needInventory ||
         state.lastInventoryAt === null ||
         nowMs - Date.parse(state.lastInventoryAt) >= INVENTORY_INTERVAL_MS
       ) {
@@ -490,7 +514,7 @@ export const make = Effect.gen(function* () {
         state = { ...state, lastInventoryAt: yield* nowIso };
       }
 
-      const subscription = (yield* control.getSubscription(source)) ?? row;
+      const subscription = (yield* control.getSubscription(source).pipe(backgroundRead)) ?? row;
       const eviction = yield* withReplica(source, (replica) =>
         replica.evict(subscription.max_bytes),
       );
@@ -540,7 +564,7 @@ export const make = Effect.gen(function* () {
   ) {
     const remote = new Map<string, string>();
     let after: string | null = null;
-    const row = (yield* control.getSubscription(source))!;
+    const row = (yield* control.getSubscription(source).pipe(backgroundRead))!;
     while (true) {
       const outcome: PeerPostOutcome<HistoryMirrorInventoryResponse> = yield* post(
         HISTORY_MIRROR_INVENTORY_ROUTE,
@@ -567,28 +591,42 @@ export const make = Effect.gen(function* () {
       local.get(threadId) === updatedAt ? [] : [threadId],
     );
     yield* withReplica(source, (replica) => replica.deleteThreads(gone));
-    for (let index = 0; index < differ.length; index += 50) {
-      const outcome = yield* post(
-        HISTORY_MIRROR_SYNC_ROUTE,
-        {
-          mirrorEnvironmentId: self,
-          mode: "delta",
-          cursor: null,
-          since: null,
-          threadIds: differ.slice(index, index + 50),
-        },
-        HistoryMirrorSyncResponse,
-      );
-      if (outcome._tag === "unreachable") return yield* offline(source, row, outcome.message);
-      if (outcome._tag === "refused") return yield* refused(source, outcome);
-      const startedAt = yield* nowIso;
-      yield* withReplica(source, (replica) => replica.applyPage(outcome.value, startedAt));
+    for (let index = 0; index < differ.length; index += TARGETED_BATCH) {
+      if (index > 0 && !(yield* stillEnabled(source))) return "disabled" as const;
+      let batch = differ.slice(index, index + TARGETED_BATCH);
+      // A source stops a targeted page at its byte or time budget and omits the rest, but
+      // always admits one exportable thread. Ask again for what is missing while each answer
+      // makes progress; an empty answer means the rest was deleted or excluded meanwhile.
+      while (batch.length > 0) {
+        const outcome = yield* post(
+          HISTORY_MIRROR_SYNC_ROUTE,
+          {
+            mirrorEnvironmentId: self,
+            mode: "delta",
+            cursor: null,
+            since: null,
+            threadIds: batch,
+          },
+          HistoryMirrorSyncResponse,
+        );
+        if (outcome._tag === "unreachable") return yield* offline(source, row, outcome.message);
+        if (outcome._tag === "refused") return yield* refused(source, outcome);
+        const startedAt = yield* nowIso;
+        yield* withReplica(source, (replica) => replica.applyPage(outcome.value, startedAt));
+        const returned = new Set<string>(outcome.value.threads.map((thread) => thread.threadId));
+        const missing = batch.filter((threadId) => !returned.has(threadId));
+        if (missing.length === batch.length) break;
+        batch = missing;
+        yield* Effect.yieldNow;
+      }
     }
     return "ok" as const;
   });
 
   const syncNow: HistoryMirror["Service"]["syncNow"] = (source) =>
     syncOnce(source).pipe(
+      // A burst that left the round unfinished hands the rest to the worker.
+      Effect.tap((outcome) => (outcome === "syncing" ? wake(source) : Effect.void)),
       Effect.andThen(control.getSubscription(source)),
       Effect.mapError(unavailable),
       Effect.flatMap((row) =>
@@ -661,7 +699,7 @@ export const make = Effect.gen(function* () {
     "HistoryMirror.refreshTicket",
   )(
     function* (source) {
-      const route = yield* control.getRoute(source);
+      const route = yield* control.getRoute(source).pipe(backgroundRead);
       if (route === null || route.enabled !== 1 || links === undefined || http === undefined)
         return false;
       const stored = yield* links.get(source).pipe(Effect.orElseSucceed(Option.none));
@@ -878,7 +916,10 @@ export const make = Effect.gen(function* () {
     const failures = new Map<string, number>();
     while (true) {
       const nowMs = yield* Clock.currentTimeMillis;
-      const rows = yield* control.listSubscriptions().pipe(Effect.orElseSucceed(() => []));
+      const rows = yield* control.listSubscriptions().pipe(
+        backgroundRead,
+        Effect.orElseSucceed(() => []),
+      );
       for (const row of rows) {
         const source = row.source_environment_id as EnvironmentId;
         if (row.enabled !== 1) continue;
@@ -895,6 +936,10 @@ export const make = Effect.gen(function* () {
           const backoff =
             OFFLINE_BACKOFF_SECONDS[Math.min(count - 1, OFFLINE_BACKOFF_SECONDS.length - 1)]!;
           due.set(source, after + backoff * 1000);
+        } else if (outcome === "syncing") {
+          // An unfinished round continues on the next pass, after the other sources' turns.
+          failures.delete(source);
+          due.set(source, after);
         } else {
           failures.delete(source);
           due.set(source, after + (yield* jittered(row.poll_interval_seconds)));
@@ -938,9 +983,10 @@ export const make = Effect.gen(function* () {
             Effect.flatMap((signal) =>
               signal._tag === "reachable"
                 ? Effect.gen(function* () {
-                    const row = yield* control
-                      .getSubscription(signal.environmentId)
-                      .pipe(Effect.orElseSucceed(() => null));
+                    const row = yield* control.getSubscription(signal.environmentId).pipe(
+                      backgroundRead,
+                      Effect.orElseSucceed(() => null),
+                    );
                     // A reconnect: only a source the worker is backing off from needs waking.
                     if (
                       row?.enabled === 1 &&
@@ -973,7 +1019,10 @@ export const make = Effect.gen(function* () {
 
   const ticketWorker = Effect.forever(
     Effect.gen(function* () {
-      const routes = yield* control.listRoutes().pipe(Effect.orElseSucceed(() => []));
+      const routes = yield* control.listRoutes().pipe(
+        backgroundRead,
+        Effect.orElseSucceed(() => []),
+      );
       for (const route of routes)
         if (route.enabled === 1)
           yield* refreshTicketIfStale(route.source_environment_id as EnvironmentId);

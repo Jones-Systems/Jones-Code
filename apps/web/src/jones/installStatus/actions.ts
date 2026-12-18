@@ -1189,20 +1189,30 @@ async function checkPanel(
     });
   };
   const snapshot = await services.observe(environmentId);
-  const direct = async () => {
-    if (services.readStatus === undefined) return snapshot;
+  const direct = async (base: InstallStatusDevice): Promise<InstallStatusDevice> => {
+    if (services.readStatus === undefined) return base;
     const state = await services.readStatus(environmentId);
     if (state?.environmentId !== environmentId)
       throw new Error("Could not read current status for this device.");
     return {
-      ...snapshot,
-      directStatus: true as const,
-      observation: { state, freshness: "fresh" as const, heardAt: services.now() },
+      ...base,
+      directStatus: true,
+      observation: { state, freshness: "fresh", heardAt: services.now() },
     };
   };
-  let observed;
+  let observed: InstallStatusDevice;
   try {
-    observed = await direct();
+    observed = await direct(snapshot);
+    if (
+      observed.observation.freshness === "fresh" &&
+      snapshot.observation.freshness !== "fresh" &&
+      observed.fleetStatus === undefined
+    ) {
+      const refreshedFleet = await services.observe(environmentId, {
+        observation: observed.observation,
+      });
+      observed = { ...refreshedFleet, directStatus: true, observation: observed.observation };
+    }
   } catch {
     update(snapshot);
     feedback(
@@ -1232,7 +1242,7 @@ async function checkPanel(
           ...(target?.operationId === undefined ? {} : { operationId: target.operationId }),
         });
   if (checked !== null && services.readStatus !== undefined && stillShowing()) {
-    await direct()
+    await direct(observed)
       .then(update)
       .catch(() => {});
   }
@@ -1268,7 +1278,9 @@ async function checkPanel(
       (observed.observation.freshness !== "fresh"
         ? `Could not refresh ${observed.label}. Check its connection and try again.`
         : latestOperation === undefined
-          ? `Refreshed ${observed.label}.`
+          ? observed.fleetStatusState === "failed"
+            ? `Refreshed ${observed.label}'s version, but couldn't read its update enrollment status.`
+            : `Refreshed ${observed.label}.`
           : installUnconfirmed
             ? `Checked ${observed.label}. Its install outcome is still unconfirmed.`
             : `Checked ${observed.label}. Its update outcome is still pending.`),

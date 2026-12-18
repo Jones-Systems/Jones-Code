@@ -219,6 +219,35 @@ const binding = (
   bindingJson: M.canonical(body),
 });
 
+it.effect("a run batch shares one validated parent only within its snapshot", () =>
+  Effect.gen(function* () {
+    const { sql, record } = yield* setup;
+    yield* sql.withTransaction(record);
+    const nextId = RunId.make("legacy:next");
+    const next = { ...run, id: nextId, ordinal: 2 };
+    const payload = yield* encodePublicRunJson(next);
+    yield* sql`INSERT INTO orchestration_v2_projection_runs VALUES (${nextId},${threadId},2,${payload})`;
+    let parentChecks = 0;
+    const store = Storage.make(sql, (table) =>
+      Effect.sync(() => {
+        if (table === "jones_legacy_bootstrap_threads") parentChecks++;
+        return true;
+      }),
+    );
+    const first = yield* store.readThreadWithRuns(threadId, [nextId, runId]);
+    assert.deepStrictEqual(
+      first?.runs.map((row) => row?.run.id),
+      [nextId, runId],
+    );
+    assert.equal(first?.runs[1]?.run.workspaceRunSetupScript, true);
+    assert.equal(parentChecks, 1);
+    yield* sql`DELETE FROM jones_legacy_bootstrap_threads WHERE thread_id = ${threadId}`;
+    const missingClaim = yield* store.readThreadWithRuns(threadId, [runId]).pipe(Effect.exit);
+    assert.isTrue(Exit.isFailure(missingClaim));
+    assert.equal(parentChecks, 2);
+  }).pipe(Effect.provide(memory)),
+);
+
 it.effect(
   "writes only sparse Jones metadata and reopens it without copying upstream payloads",
   () =>

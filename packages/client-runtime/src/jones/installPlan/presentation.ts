@@ -56,10 +56,20 @@ const copy: Record<InstallPlanDeviceState, string> = {
   fenced: "Waiting for a new download reservation",
 };
 
+export type InstallSessionAccess =
+  | "granted"
+  | "checking"
+  | "check_failed"
+  | "signed_out"
+  | "scope_missing";
+export type FleetStatusReadState = "pending" | "ready" | "failed";
+
 export interface InstallPlanDeviceObservation {
   readonly observation: JonesUpdateObservation;
   readonly fleetStatus?: FleetHostStatus | null;
   readonly canOperate: boolean;
+  readonly sessionAccess?: InstallSessionAccess;
+  readonly fleetStatusState?: FleetStatusReadState;
 }
 
 /** Ledger states whose own text must stay visible over host step progress. */

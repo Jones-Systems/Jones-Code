@@ -1,0 +1,24 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "claude-typed-launch-options",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/provider/claudeLaunchOptions.ts",
+    "apps/server/src/jones/provider/claudeLaunchOptions.test.ts"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts",
+      "to": "apps/server/src/jones/provider/claudeLaunchOptions.ts"
+    },
+    {
+      "from": "apps/server/src/provider/ClaudeProvider.ts",
+      "to": "apps/server/src/jones/provider/claudeLaunchOptions.ts"
+    },
+    {
+      "from": "apps/server/src/provider/Drivers/ClaudeSkills.ts",
+      "to": "apps/server/src/jones/provider/claudeLaunchOptions.ts"
+    }
+  ]
+}

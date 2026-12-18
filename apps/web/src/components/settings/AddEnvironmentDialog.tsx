@@ -346,6 +346,7 @@ export function AddEnvironmentDialog({
       const command = resolveShortcutCommand(event, keybindings, {
         platform: navigator.platform,
         context: { modelPickerOpen: false },
+        allowNumberedPickerShortcuts: true,
       });
       const index = threadJumpIndexFromCommand(command ?? "");
       const target = index === null ? undefined : filteredDiscoveredSshHosts[index];

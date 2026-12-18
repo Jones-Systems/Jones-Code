@@ -4,7 +4,7 @@ import {
   AccountRoutingPreviewInput,
   AccountRoutingReadInput,
   AccountRoutingStatus,
-  AccountRoutingUpdateInput,
+  AccountRoutingAgentUpdateInput,
 } from "@t3tools/contracts";
 import { Tool, Toolkit } from "effect/ai";
 import * as Effect from "effect/Effect";
@@ -38,7 +38,7 @@ export const toolkit = Toolkit.make(
     ...settings,
     description:
       "Update a local routing policy using expectedRevision. Aliases match case-sensitive instance IDs or labels. Supply context to verify unbound accounts.",
-    parameters: AccountRoutingUpdateInput,
+    parameters: AccountRoutingAgentUpdateInput,
     success: AccountRoutingStatus,
   }).annotate(Tool.Destructive, true),
 );

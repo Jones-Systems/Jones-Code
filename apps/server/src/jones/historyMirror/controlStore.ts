@@ -7,6 +7,7 @@ import type {
   SetHistoryMirrorSubscriptionInput,
 } from "@t3tools/contracts/jones/historyMirror";
 import { HISTORY_MIRROR_LIMITS } from "@t3tools/contracts/jones/historyMirror";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -144,7 +145,7 @@ export function makeHistoryMirrorControl(sql: SqlClient.SqlClient) {
         ON g.session_id = s.session_id
       WHERE ${activePeer(now)} ORDER BY s.issued_at, s.session_id`;
     return rows.map(toGrant);
-  });
+  }, NodeSqliteClient.readOnly);
 
   /** The grant of a live peer session; null when the session ended or never was a peer. */
   const activeGrant = Effect.fn("HistoryMirrorControl.activeGrant")(function* (
@@ -157,7 +158,7 @@ export function makeHistoryMirrorControl(sql: SqlClient.SqlClient) {
         ON g.session_id = s.session_id
       WHERE s.session_id = ${sessionId} AND ${activePeer(now)}`;
     return row === undefined ? null : toActive(row);
-  });
+  }, NodeSqliteClient.readOnly);
 
   const setGrant = Effect.fn("HistoryMirrorControl.setGrant")(
     function* (input: SetHistoryMirrorGrantInput) {
@@ -189,20 +190,80 @@ export function makeHistoryMirrorControl(sql: SqlClient.SqlClient) {
     (effect) => sql.withTransaction(effect),
   );
 
-  /** Binds the environment a mirror session says it is, once; a different claim is refused. */
+  type BindRow = {
+    readonly allow_mirror_sync: number | null;
+    readonly revision: number | null;
+    readonly mirror_environment_id: string | null;
+    readonly key_id: string | null;
+  };
+  type KnownBinding = Pick<
+    ActiveGrant,
+    "allowMirrorSync" | "revision" | "mirrorEnvironmentId" | "keyId"
+  >;
+  /**
+   * Binds the environment and key a mirror session claims, once; a different claim is refused.
+   * An already-bound grant costs no writer work; only the first bind writes, and only while the
+   * grant still allows sync (at `knownGrant.revision` when given).
+   */
   const bindMirror = Effect.fn("HistoryMirrorControl.bindMirror")(function* (
     sessionId: AuthSessionId,
     mirrorEnvironmentId: EnvironmentId,
     keyId: string,
+    knownGrant?: KnownBinding,
   ) {
-    yield* sql`UPDATE jones_peer_link_history_mirror_grants
-      SET mirror_environment_id = COALESCE(mirror_environment_id, ${mirrorEnvironmentId}),
-        key_id = COALESCE(key_id, ${keyId})
-      WHERE session_id = ${sessionId}`;
-    const [row] = yield* sql<{ mirror_environment_id: string | null }>`
-      SELECT mirror_environment_id FROM jones_peer_link_history_mirror_grants
-      WHERE session_id = ${sessionId}`;
-    return row?.mirror_environment_id === mirrorEnvironmentId;
+    const known: KnownBinding | null =
+      knownGrant ??
+      (yield* sql<BindRow>`SELECT allow_mirror_sync, revision, mirror_environment_id, key_id
+        FROM jones_peer_link_history_mirror_grants WHERE session_id = ${sessionId}`.pipe(
+        Effect.map(([row]) =>
+          row === undefined
+            ? null
+            : {
+                allowMirrorSync: row.allow_mirror_sync === 1,
+                revision: row.revision ?? 0,
+                mirrorEnvironmentId:
+                  row.mirror_environment_id === null
+                    ? null
+                    : EnvironmentId.make(row.mirror_environment_id),
+                keyId: row.key_id,
+              },
+        ),
+        NodeSqliteClient.readOnly,
+      ));
+    if (known === null || !known.allowMirrorSync) return false;
+    if (known.mirrorEnvironmentId !== null && known.mirrorEnvironmentId !== mirrorEnvironmentId)
+      return false;
+    if (known.keyId !== null && known.keyId !== keyId) return false;
+    if (known.mirrorEnvironmentId !== null && known.keyId !== null) return true;
+    return yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const revision =
+          knownGrant === undefined ? sql`` : sql`AND revision = ${knownGrant.revision}`;
+        const updated = yield* sql<Pick<BindRow, "mirror_environment_id" | "key_id">>`
+          UPDATE jones_peer_link_history_mirror_grants
+          SET mirror_environment_id = COALESCE(mirror_environment_id, ${mirrorEnvironmentId}),
+            key_id = COALESCE(key_id, ${keyId})
+          WHERE session_id = ${sessionId} AND allow_mirror_sync = 1 ${revision}
+            AND (mirror_environment_id IS NULL OR mirror_environment_id = ${mirrorEnvironmentId})
+            AND (key_id IS NULL OR key_id = ${keyId})
+            AND (mirror_environment_id IS NULL OR key_id IS NULL)
+          RETURNING mirror_environment_id, key_id`;
+        const [bound] = updated;
+        if (bound !== undefined)
+          return bound.mirror_environment_id === mirrorEnvironmentId && bound.key_id === keyId;
+        // Nothing updated: another request bound it first, or the grant changed. Re-read here.
+        const [row] = yield* sql<BindRow>`
+          SELECT allow_mirror_sync, revision, mirror_environment_id, key_id
+          FROM jones_peer_link_history_mirror_grants WHERE session_id = ${sessionId}`;
+        return (
+          row !== undefined &&
+          row.allow_mirror_sync === 1 &&
+          (knownGrant === undefined || (row.revision ?? 0) === knownGrant.revision) &&
+          row.mirror_environment_id === mirrorEnvironmentId &&
+          row.key_id === keyId
+        );
+      }),
+    );
   });
 
   /** The live, sync-enabled grant of the mirror that claims `mirrorEnvironmentId`. */
@@ -218,7 +279,7 @@ export function makeHistoryMirrorControl(sql: SqlClient.SqlClient) {
         AND ${activePeer(now)}
       ORDER BY s.issued_at DESC LIMIT 1`;
     return rows[0] === undefined ? null : toActive(rows[0]);
-  });
+  }, NodeSqliteClient.readOnly);
 
   /** Unrevoked, unexpired readers allowed to read this source's mirrors offline. */
   const readerPolicies = Effect.fn("HistoryMirrorControl.readerPolicies")(function* () {
@@ -238,13 +299,13 @@ export function makeHistoryMirrorControl(sql: SqlClient.SqlClient) {
         expiresAt: row.expires_at,
       };
     });
-  });
+  }, NodeSqliteClient.readOnly);
 
   const listSubscriptions = Effect.fn("HistoryMirrorControl.listSubscriptions")(function* () {
     if (!(yield* tableExists(SUBSCRIPTIONS))) return [] as Array<SubscriptionRow>;
     return yield* sql<SubscriptionRow>`SELECT * FROM jones_history_mirror_subscriptions
       ORDER BY source_environment_id`;
-  });
+  }, NodeSqliteClient.readOnly);
 
   const getSubscription = Effect.fn("HistoryMirrorControl.getSubscription")(function* (
     source: EnvironmentId,
@@ -253,8 +314,9 @@ export function makeHistoryMirrorControl(sql: SqlClient.SqlClient) {
     const [row] = yield* sql<SubscriptionRow>`SELECT * FROM jones_history_mirror_subscriptions
       WHERE source_environment_id = ${source}`;
     return row ?? null;
-  });
+  }, NodeSqliteClient.readOnly);
 
+  // The transaction keeps the read-back on the writer that made the change.
   const setSubscription = Effect.fn("HistoryMirrorControl.setSubscription")(function* (
     input: SetHistoryMirrorSubscriptionInput,
   ) {
@@ -271,7 +333,7 @@ export function makeHistoryMirrorControl(sql: SqlClient.SqlClient) {
           jones_history_mirror_subscriptions.poll_interval_seconds),
         updated_at = excluded.updated_at`;
     return (yield* getSubscription(input.sourceEnvironmentId))!;
-  });
+  }, sql.withTransaction);
 
   const patchSubscription = Effect.fn("HistoryMirrorControl.patchSubscription")(function* (
     source: EnvironmentId,
@@ -303,14 +365,14 @@ export function makeHistoryMirrorControl(sql: SqlClient.SqlClient) {
     if (!(yield* tableExists(ROUTES))) return [] as Array<RouteRow>;
     return yield* sql<RouteRow>`SELECT * FROM jones_history_mirror_routes
       ORDER BY source_environment_id`;
-  });
+  }, NodeSqliteClient.readOnly);
 
   const getRoute = Effect.fn("HistoryMirrorControl.getRoute")(function* (source: EnvironmentId) {
     if (!(yield* tableExists(ROUTES))) return null;
     const [row] = yield* sql<RouteRow>`SELECT * FROM jones_history_mirror_routes
       WHERE source_environment_id = ${source}`;
     return row ?? null;
-  });
+  }, NodeSqliteClient.readOnly);
 
   const setRoute = Effect.fn("HistoryMirrorControl.setRoute")(function* (
     source: EnvironmentId,
@@ -329,7 +391,7 @@ export function makeHistoryMirrorControl(sql: SqlClient.SqlClient) {
         mirror_environment_id = excluded.mirror_environment_id,
         enabled = excluded.enabled, updated_at = excluded.updated_at`;
     return yield* getRoute(source);
-  });
+  }, sql.withTransaction);
 
   return {
     listGrants,

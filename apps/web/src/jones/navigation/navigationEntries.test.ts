@@ -13,8 +13,11 @@ describe("Jones navigation entries", () => {
     for (const entry of JONES_SIDEBAR_NAVIGATION_ENTRIES) {
       expect(HIDEABLE_NAVIGATION_ENTRIES).toContain(entry);
     }
-    // The Jones sidebar has no Issues link, so the settings menu must not offer a no-op toggle.
+    // The Jones sidebar has no Issues or retired Conversation Library links, so settings must not offer no-op toggles.
     expect(JONES_SIDEBAR_NAVIGATION_ENTRIES).not.toContain("issues");
+    expect(JONES_SIDEBAR_NAVIGATION_ENTRIES).not.toContain("conversations");
+    // Legacy stored hidden-entries lists with "conversations" remain decodable.
+    expect(HIDEABLE_NAVIGATION_ENTRIES).toContain("conversations");
   });
 
   it("maps each hideable sidebar route to its entry and never maps Settings", () => {
@@ -22,7 +25,7 @@ describe("Jones navigation entries", () => {
     expect(navigationEntryForPath("/usage")).toBe("usage");
     expect(navigationEntryForPath("/work-queue")).toBe("workQueue");
     expect(navigationEntryForPath("/requests")).toBe("requests");
-    expect(navigationEntryForPath("/conversations")).toBe("conversations");
+    expect(navigationEntryForPath("/conversations")).toBeNull();
     expect(navigationEntryForPath("/settings")).toBeNull();
   });
 

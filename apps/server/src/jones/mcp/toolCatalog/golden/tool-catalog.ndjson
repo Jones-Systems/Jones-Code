@@ -1,4 +1,4 @@
-{"schema":"jones.mcp-tool-catalog/v1","tools":187}
+{"schema":"jones.mcp-tool-catalog/v1","tools":192}
 {"enabledWhen":"hiddenWithoutForge","inputSchemaSha256":"71b41ffc63931cf60ee97030cb3e2937dd1a2a741e3bd11db4e8404b30d76c57","name":"ci_logs"}
 {"enabledWhen":"hiddenWithoutForge","inputSchemaSha256":"1bc58d5f904e4e8574e3d3b94f6aafbc1dde05cc9e79f4dc28d9f0cec5997761","name":"ci_rerun"}
 {"enabledWhen":"always","inputSchemaSha256":"7795e9d1c416ca5efe56e9cc77e3c482fc8de55fbb6e70686663759c6a4d8715","name":"comment_on_issue"}
@@ -8,9 +8,14 @@
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"aa89d8a5a39474c1657f0f9423a8dabfb2306d334e6c47e2f76f7b977ca8c93e","name":"delegate_task"}
 {"enabledWhen":"always","inputSchemaSha256":"c3d8f9cf223dfa10f02eaadd49db7816bf9750ac726a20271a34a643dee8ab54","name":"delete_scheduled_task"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"309bf725bb4992213aac03ee55ca82b350f16b7754fe76ae91021801e5cefb0d","name":"device_close"}
+{"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"6fc6b570893b52ebe2bdc4a19a59949490c4720fa13b11c35ac63362b0cdf900","name":"device_fill"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"56526253ee38f876f560e7663a6f8ae0629362a6324a4369d7d3d0c8c5684202","name":"device_list"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"799729da78168dc12c92017d35d852185561f22dd0ac1ed2ac15f3d54a4eaaa5","name":"device_open"}
+{"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"c2924a629fcbbf571864878d55985c010fd3462c95abe0945dd18632ff58032f","name":"device_open_app"}
+{"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"8d7086e32085532ea22399206d073da8e6cc284dbfb7baef47659264c35fb33a","name":"device_press"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"59db2df3985347a6b1aa3f7e3ed647a56b8d2067b97210fdf725f052fa4123ef","name":"device_screenshot"}
+{"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"05055a020412202b06a79a5dd17a9c36626588e8db42286f5953efa4eb58e373","name":"device_scroll"}
+{"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"59db2df3985347a6b1aa3f7e3ed647a56b8d2067b97210fdf725f052fa4123ef","name":"device_snapshot"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"a2dd336efc62d24246ec3642b621e11e887059482790018db90dbabb03469084","name":"fleet_checkpoint_cancel_pending"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"a2dd336efc62d24246ec3642b621e11e887059482790018db90dbabb03469084","name":"fleet_checkpoint_get"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"a2dd336efc62d24246ec3642b621e11e887059482790018db90dbabb03469084","name":"fleet_checkpoint_place"}
@@ -119,8 +124,8 @@
 {"enabledWhen":"always","inputSchemaSha256":"6c14946b6730bbe323764f7f4f225727144b5d4e72a80e8df99b9a94dc6dcfed","name":"t3_theme_set"}
 {"enabledWhen":"always","inputSchemaSha256":"29512124d2f45f944ab6ccd1c797e6b286f244c2d751034bc34d70407dd5e021","name":"t3_thread_always_show"}
 {"enabledWhen":"always","inputSchemaSha256":"c25c4440e798209348f3722bbe8ceb79b787b56fecd2dec318ed68b6c931c17a","name":"t3_thread_apply_service_tier"}
-{"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"d634fba76a9028cc17786063992b96a53fd0d7d7fd4514b3c959b917e89ff080","name":"t3_thread_checklist_read"}
-{"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"4176368287e40feb622d9b071a4418a2951441f20b798281c558fa34c43e9f5d","name":"t3_thread_checklist_update"}
+{"enabledWhen":"always","inputSchemaSha256":"ccdb28b9c872e9eea2d27e1c9148d1a7d56075f0cc5828c42c3a8d5a5133a39f","name":"t3_thread_checklist_read"}
+{"enabledWhen":"always","inputSchemaSha256":"a14c675ef3c2c66bc984cf10802b93d7df0262562d31861fb9ff9ac5164578bb","name":"t3_thread_checklist_update"}
 {"enabledWhen":"always","inputSchemaSha256":"0ea09588685075ee32d65ef110e5e5b6f9ab9599bc097a62d604d9e0604a7ef1","name":"t3_thread_configure"}
 {"enabledWhen":"always","inputSchemaSha256":"d4e81a2be6ade99de6147b40665a737a13361a57ba02069924ff6d3e226e76ec","name":"t3_thread_continuity"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"75c110784f632cd7c243a195281df038f5aca27d4700d1a58c5bfe6369af1cb2","name":"t3_thread_dependency_release"}

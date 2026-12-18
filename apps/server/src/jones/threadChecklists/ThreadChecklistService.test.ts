@@ -2,9 +2,12 @@ import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   EnvironmentId,
+  IsoDateTime,
   ProviderInstanceId,
+  summarizeThreadChecklist,
   THREAD_CHECKLIST_RPC_METHODS,
   ThreadId,
+  type ThreadChecklist,
   type ThreadChecklistEvent,
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -13,6 +16,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -21,6 +25,13 @@ import { McpInvocationContext } from "../../mcp/McpInvocationContext.ts";
 import { ThreadManagementService } from "../../orchestration-v2/ThreadManagementService.ts";
 import { runMigrations as runUpstreamMigrations } from "../../persistence/Migrations.ts";
 import { runMigrations as runJonesMigrations } from "../persistence/JonesMigrations.ts";
+import {
+  decodeChecklistSetPayload,
+  renderChecklistText,
+  resolveChecklistItemRefs,
+  validateChecklistAddInput,
+  validateChecklistClearInput,
+} from "./cli.ts";
 import * as ThreadChecklistTools from "./mcpTools.ts";
 import * as ThreadChecklistService from "./ThreadChecklistService.ts";
 import { threadChecklistRpcHandlers } from "./ws.ts";
@@ -181,9 +192,9 @@ describe("ThreadChecklistService", () => {
         ],
       });
 
+      // Default preserveExistingState is true even when omitted.
       const refreshed = yield* service.upsert({
         threadId,
-        preserveExistingState: true,
         items: [
           { id: "step-1", text: "Build production image", section: "Prep" },
           { text: "Smoke test staging" },
@@ -204,6 +215,19 @@ describe("ThreadChecklistService", () => {
 
       assert.strictEqual(refreshed.items[2]!.status, "open");
       assert.strictEqual(refreshed.items[2]!.section, "Ship");
+
+      // Two-pass ID reservation prevents text matching from colliding with a later explicit ID.
+      const reorderedDraft = yield* service.upsert({
+        threadId,
+        items: [
+          { text: "Build production image" },
+          { id: "step-1", text: "Build production image + verify" },
+        ],
+      });
+      assert.strictEqual(reorderedDraft.items.length, 2);
+      assert.notStrictEqual(reorderedDraft.items[0]!.id, "step-1");
+      assert.strictEqual(reorderedDraft.items[1]!.id, "step-1");
+      assert.strictEqual(reorderedDraft.items[1]!.status, "done");
     }).pipe(Effect.provide(makeSqliteHarness())),
   );
 
@@ -235,7 +259,7 @@ describe("ThreadChecklistService", () => {
 
       const collectedFiber = yield* service
         .subscribe(threadId)
-        .pipe(Stream.take(4), Stream.runCollect, Effect.forkChild);
+        .pipe(Stream.take(5), Stream.runCollect, Effect.forkChild);
 
       // Let the subscriber attach and emit its initial null snapshot.
       yield* Effect.yieldNow;
@@ -251,15 +275,18 @@ describe("ThreadChecklistService", () => {
         status: "done",
       });
       yield* service.clear(threadId);
+      yield* service.addItem({ threadId, text: "Recreated after clear" });
 
       const events: ReadonlyArray<ThreadChecklistEvent> = yield* Fiber.join(collectedFiber);
-      assert.strictEqual(events.length, 4);
+      assert.strictEqual(events.length, 5);
       assert.isNull(events[0]!.checklist);
       assert.strictEqual(events[1]!.checklist?.revision, 1);
       assert.strictEqual(events[1]!.checklist?.items[0]!.status, "open");
       assert.strictEqual(events[2]!.checklist?.revision, 2);
       assert.strictEqual(events[2]!.checklist?.items[0]!.status, "done");
       assert.isNull(events[3]!.checklist);
+      assert.strictEqual(events[4]!.checklist?.revision, 1);
+      assert.strictEqual(events[4]!.checklist?.items[0]!.text, "Recreated after clear");
     }).pipe(Effect.provide(makeSqliteHarness())),
   );
 
@@ -443,7 +470,308 @@ describe("ThreadChecklistService", () => {
         );
         assert.isTrue(cleared.cleared);
         assert.isNull(cleared.checklist);
+
+        // Missing item error includes the offending ID and available IDs.
+        yield* call("t3_thread_checklist_update", {
+          action: "set",
+          items: [{ id: "keep-me", text: "Existing item", checked: true }],
+        });
+        const missingItem = yield* call("t3_thread_checklist_update", {
+          action: "update_items",
+          updates: [{ itemId: "nope-1", checked: false }],
+        });
+        assert.isTrue(missingItem.isError);
+        const missingText = missingItem.content.find((entry) => entry.type === "text")?.text ?? "";
+        assert.include(missingText, "nope-1");
+        assert.include(missingText, "keep-me");
+
+        // Conflicting status + checked is rejected.
+        const conflict = yield* call("t3_thread_checklist_update", {
+          action: "update_items",
+          updates: [{ itemId: "keep-me", status: "waiting", checked: true }],
+        });
+        assert.isTrue(conflict.isError);
+        assert.include(
+          conflict.content.find((entry) => entry.type === "text")?.text ?? "",
+          "not both",
+        );
+
+        // Explicit unknown threadId on read fails with thread_not_found.
+        const missingThreadRead = yield* call("t3_thread_checklist_read", {
+          threadId: ThreadId.make("thread-does-not-exist"),
+        });
+        assert.isTrue(missingThreadRead.isError);
+        assert.include(
+          missingThreadRead.content.find((entry) => entry.type === "text")?.text ?? "",
+          "thread_not_found",
+        );
+
+        // Unknown excess properties on tool input are rejected with InvalidParams.
+        const excessExit = yield* Effect.exit(
+          call("t3_thread_checklist_update", {
+            action: "set",
+            items: [{ itemId: "bad-key", text: "Should reject unknown field" }],
+          }),
+        );
+        assert.isTrue(Exit.isFailure(excessExit));
       }).pipe(Effect.provide(mcpHarness));
     },
+  );
+
+  it.effect(
+    "enforces writesThreads access checks and outside-client rules on checklist MCP tools",
+    () => {
+      const restrictedCallerId = ThreadId.make("thread-caller-restricted");
+      const fullAccessTargetId = ThreadId.make("thread-target-full");
+      const sqliteLayer = NodeSqliteClient.layer({ filename: ":memory:" });
+      const migrated = Layer.effectDiscard(
+        Effect.gen(function* () {
+          yield* runUpstreamMigrations();
+          yield* runJonesMigrations();
+          yield* seedThread(restrictedCallerId);
+          yield* seedThread(fullAccessTargetId);
+        }),
+      ).pipe(Layer.provideMerge(sqliteLayer));
+      const threadManagement = Layer.succeed(ThreadManagementService, {
+        getThreadShell: (id: ThreadId) =>
+          Effect.succeed({
+            id,
+            runtimeMode: id === restrictedCallerId ? "approval-required" : "full-access",
+            interactionMode: id === restrictedCallerId ? "plan" : "default",
+            deletedAt: null,
+            archivedAt: null,
+            activeRunId: "run-1",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            pendingBackgroundTasks: [],
+          }),
+      } as unknown as ThreadManagementService["Service"]);
+      const mcpHarness = McpHttpServer.toolkitRegistration(
+        ThreadChecklistTools.ThreadChecklistToolkit,
+        ThreadChecklistTools.layer,
+      ).pipe(
+        Layer.provide(ThreadChecklistService.layer.pipe(Layer.provide(NodeCrypto.layer))),
+        Layer.provide(migrated),
+        Layer.provide(threadManagement),
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+      );
+      const client = McpSchema.McpServerClient.of({
+        clientId: 1,
+        protocolVersion: "2025-06-18",
+        clientCapabilities: {},
+        clientInfo: { name: "t3-cli-test", version: "0.0.0" },
+        initializePayload: {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          clientInfo: { name: "t3-cli-test", version: "0.0.0" },
+        },
+        getClient: Effect.die("unused"),
+      });
+
+      return Effect.gen(function* () {
+        const server = yield* McpServer.McpServer;
+        const callWith = (
+          invocation: typeof McpInvocationContext.Service,
+          name: string,
+          args: Record<string, unknown>,
+        ) =>
+          server
+            .callTool({ name, arguments: args })
+            .pipe(
+              Effect.provideService(McpInvocationContext, invocation),
+              Effect.provideService(McpSchema.McpServerClient, client),
+            );
+
+        // Restricted thread caller cannot write a broader-mode target thread's checklist.
+        const restrictedInvocation = {
+          environmentId: EnvironmentId.make("env-1"),
+          thread: {
+            threadId: restrictedCallerId,
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            providerSessionId: "session-restricted",
+          },
+          client: undefined,
+          requestNamespace: "test-mcp",
+          capabilities: new Set(["orchestration"] as const),
+          issuedAt: 1,
+        };
+        const deniedCrossThread = yield* callWith(
+          restrictedInvocation,
+          "t3_thread_checklist_update",
+          {
+            threadId: fullAccessTargetId,
+            action: "add_items",
+            items: [{ text: "Unauthorized write" }],
+          },
+        );
+        assert.isTrue(deniedCrossThread.isError);
+
+        // Outside full-access client (CLI) can read and write when threadId is provided.
+        const cliFullAccess = {
+          environmentId: EnvironmentId.make("env-1"),
+          thread: undefined,
+          client: {
+            sessionId: "session-cli-full",
+            label: "t3 checklist cli",
+            access: "full-access" as const,
+          },
+          requestNamespace: "cli-test",
+          capabilities: new Set(["orchestration"] as const),
+          issuedAt: 1,
+        };
+        const cliMissingThread = yield* callWith(cliFullAccess, "t3_thread_checklist_update", {
+          action: "add_items",
+          items: [{ text: "Missing thread" }],
+        });
+        assert.isTrue(cliMissingThread.isError);
+        assert.include(
+          cliMissingThread.content.find((entry) => entry.type === "text")?.text ?? "",
+          "invalid_request",
+        );
+
+        const cliAdded = yield* callWith(cliFullAccess, "t3_thread_checklist_update", {
+          threadId: fullAccessTargetId,
+          action: "add_items",
+          items: [{ id: "cli-1", text: "From CLI" }],
+        });
+        assert.isNotTrue(cliAdded.isError, JSON.stringify(cliAdded.content));
+
+        const cliRead = yield* callWith(cliFullAccess, "t3_thread_checklist_read", {
+          threadId: fullAccessTargetId,
+        });
+        assert.isNotTrue(cliRead.isError, JSON.stringify(cliRead.content));
+
+        // Outside read-only client is refused on update with capability_denied.
+        const cliReadOnly = {
+          environmentId: EnvironmentId.make("env-1"),
+          thread: undefined,
+          client: {
+            sessionId: "session-cli-ro",
+            label: "t3 checklist ro",
+            access: "read-only" as const,
+          },
+          requestNamespace: "cli-ro",
+          capabilities: new Set(["orchestration"] as const),
+          issuedAt: 1,
+        };
+        const deniedReadOnly = yield* callWith(cliReadOnly, "t3_thread_checklist_update", {
+          threadId: fullAccessTargetId,
+          action: "clear",
+        });
+        assert.isTrue(deniedReadOnly.isError);
+        assert.include(
+          deniedReadOnly.content.find((entry) => entry.type === "text")?.text ?? "",
+          "capability_denied",
+        );
+      }).pipe(Effect.provide(mcpHarness));
+    },
+  );
+});
+
+describe("ThreadChecklist CLI helpers", () => {
+  const now = IsoDateTime.make("2026-12-15T10:00:00.000Z");
+  const sampleChecklist: ThreadChecklist = {
+    threadId: ThreadId.make("thread-cli-1"),
+    title: "Migration rollout",
+    revision: 3,
+    createdAt: now,
+    updatedAt: now,
+    items: [
+      {
+        id: "db",
+        text: "Apply SQLite migration",
+        status: "done",
+        section: "Server",
+        note: null,
+        position: 0,
+        createdAt: now,
+        updatedAt: now,
+        completedAt: now,
+      },
+      {
+        id: "ui",
+        text: "Check side panel",
+        status: "waiting",
+        section: "Web",
+        note: "Awaiting screenshot",
+        position: 1,
+        createdAt: now,
+        updatedAt: now,
+        completedAt: null,
+      },
+      {
+        id: "rpc",
+        text: "Wire RPC handlers",
+        status: "open",
+        section: "Server",
+        note: null,
+        position: 2,
+        createdAt: now,
+        updatedAt: now,
+        completedAt: null,
+      },
+    ],
+  };
+
+  it("renders human-readable output grouped by section and empty state cleanly", () => {
+    const emptyText = renderChecklistText({
+      threadId: ThreadId.make("thread-empty"),
+      checklist: null,
+      summary: summarizeThreadChecklist(null),
+    });
+    assert.strictEqual(emptyText, "No checklist on thread thread-empty.");
+
+    const rendered = renderChecklistText({
+      threadId: sampleChecklist.threadId,
+      checklist: sampleChecklist,
+      summary: summarizeThreadChecklist(sampleChecklist),
+    });
+    assert.include(rendered, "Migration rollout   1/3 done · 1 waiting");
+    assert.include(rendered, "Server");
+    assert.include(rendered, "1. [x] Apply SQLite migration (db)");
+    assert.include(rendered, "2. [ ] Wire RPC handlers (rpc)");
+    assert.include(rendered, "Web");
+    assert.include(rendered, "3. [~] Check side panel (ui)   waiting: Awaiting screenshot");
+  });
+
+  it.effect("resolves item references by exact ID or 1-based display number", () =>
+    Effect.gen(function* () {
+      const resolved = yield* resolveChecklistItemRefs(sampleChecklist, ["ui", "2", "db"]);
+      assert.deepStrictEqual(resolved, ["ui", "rpc", "db"]);
+
+      const unknownExit = yield* Effect.exit(
+        resolveChecklistItemRefs(sampleChecklist, ["missing"]),
+      );
+      assert.isTrue(Exit.isFailure(unknownExit));
+    }),
+  );
+
+  it.effect("decodes set JSON payloads and validates add/clear usage constraints", () =>
+    Effect.gen(function* () {
+      const fromArray = yield* decodeChecklistSetPayload(
+        JSON.stringify([{ id: "a", text: "One", checked: true }]),
+      );
+      assert.isUndefined(fromArray.title);
+      assert.strictEqual(fromArray.items.length, 1);
+
+      const fromObject = yield* decodeChecklistSetPayload(
+        JSON.stringify({ title: "Ship", items: [{ text: "Two" }] }),
+      );
+      assert.strictEqual(fromObject.title, "Ship");
+      assert.strictEqual(fromObject.items.length, 1);
+
+      const badPayload = yield* Effect.exit(
+        decodeChecklistSetPayload(JSON.stringify([{ itemId: "wrong-key", text: "Nope" }])),
+      );
+      assert.isTrue(Exit.isFailure(badPayload));
+
+      const multiIdExit = yield* Effect.exit(
+        validateChecklistAddInput({ texts: ["One", "Two"], id: Option.some("dup") }),
+      );
+      assert.isTrue(Exit.isFailure(multiIdExit));
+
+      const clearNoYes = yield* Effect.exit(validateChecklistClearInput({ yes: false }));
+      assert.isTrue(Exit.isFailure(clearNoYes));
+      yield* validateChecklistClearInput({ yes: true });
+    }),
   );
 });

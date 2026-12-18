@@ -23,7 +23,7 @@ export async function authorizeJonesCacheWrite(
   if (!scopeMatchesPolicy(scope, policy)) throw denied();
   // `pull_requests: 0` makes the vendored check accept only `push` runs of the scope's branch.
   // The audience must equal the clean endpoint exactly: no credential-bearing audience is honored.
-  const identity = await authorize(request, scope, keys);
+  const identity = await authorize(request, scope, keys, policy.visibility);
   if (
     identity.event_name !== "push" ||
     identity.workflow_ref === undefined ||

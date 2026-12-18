@@ -41,6 +41,12 @@ on:
 permissions:
   contents: read
 
+# The Linux jobs install through .github/actions/jones-setup-vp, which mounts a SquashFS image of
+# node_modules published from main when one matches. Set the repository variable
+# JONES_CI_SQUASHFS_NM to off to install every job the original way.
+env:
+  JONES_CI_SQUASHFS_NM: ${{ vars.JONES_CI_SQUASHFS_NM }}
+
 # A newer pull request or manual run cancels the one it supersedes; manual runs
 # with different shard inputs still run side by side. Main pushes share one
 # group without cancelling: the running push finishes, since it records shard
@@ -67,9 +73,11 @@ jobs:
       build: ${{ steps.detect.outputs.build }}
       test_packages: ${{ steps.detect.outputs.test_packages }}
       test_web: ${{ steps.detect.outputs.test_web }}
+      test_web_install_rehearsal: ${{ steps.detect.outputs.test_web_install_rehearsal }}
       test_server: ${{ steps.detect.outputs.test_server }}
       server_cache_pilot: ${{ steps.detect.outputs.server_cache_pilot }}
       server_cache_eligible: ${{ steps.detect.outputs.server_cache_eligible }}
+      main_tree_replay: ${{ steps.detect.outputs.main_tree_replay }}
       test_desktop: ${{ steps.detect.outputs.test_desktop }}
       test_mobile: ${{ steps.detect.outputs.test_mobile }}
       test_client_runtime: ${{ steps.detect.outputs.test_client_runtime }}
@@ -125,10 +133,13 @@ jobs:
           git checkout --detach "$JONES_CHECKOUT_SHA"
           test "$(git rev-parse HEAD)" = "$JONES_CHECKOUT_SHA"
 
+      # A canonical main push may replay the exact tree a same-repository pull request already
+      # qualified. Set the repository variable JONES_MAIN_TREE_REPLAY to off for full qualification.
       - name: Select Linux jobs
         id: detect
         env:
           GH_TOKEN: ${{ github.token }}
+          JONES_MAIN_TREE_REPLAY: ${{ vars.JONES_MAIN_TREE_REPLAY }}
         run: node scripts/jones/ci/linux-changes.cjs
 
       - name: Select the Typecheck cache writer
@@ -148,13 +159,12 @@ jobs:
       # newest usable main weights, then the checked-in map. Manual pins still
       # require their source. Choosing here rather than in a separate job lets
       # the server shards start as soon as this job finishes.
-      - name: Setup Vite+
+      - name: Setup Node.js
         if: steps.detect.outputs.test_server != 'false'
-        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 26.13.1
-          cache: false
-          run-install: false
+          node-version: 26.15.1
+          package-manager-cache: false
 
       - name: Select server shard weights
         id: weights
@@ -176,7 +186,7 @@ jobs:
 
   # Lint, typecheck, and the desktop build each get a runner so they run side by
   # side instead of one after another. The `Check` job at the end of this file
-  # passes only when every other job does.
+  # passes only when all required jobs do.
   lint:
     name: Lint
     runs-on: ubuntu-24.04
@@ -274,11 +284,7 @@ jobs:
           key: pnpm-lockfile-verified-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json') }}
 
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
-        with:
-          node-version: 26.13.1
-          cache: true
-          run-install: true
+        uses: ./.github/actions/jones-setup-vp
 
       # The development host refuses a locked version younger than its pnpm
       # minimumReleaseAge unless pnpm-workspace.yaml excludes that exact version.
@@ -296,17 +302,6 @@ jobs:
 
       - name: Check Jones migration ledger
         run: node scripts/jones/ci/jones-migration-ledger.cjs
-
-      # electron's install.js (run by ensure:electron) reads this cache before it
-      # downloads from GitHub. The key changes only with the Electron version.
-      - name: Cache Electron download
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ~/.cache/electron
-          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('node_modules/.pnpm/electron@*/node_modules/electron/package.json') }}
-
-      - name: Ensure Electron runtime is installed
-        run: vp run --filter @t3tools/desktop ensure:electron
 
       # Files/dependencies are repo-wide; export checks cover clean workspaces only.
       - name: Check unused code
@@ -397,26 +392,7 @@ jobs:
 
       - &typecheck_setup_vp
         name: Setup Vite+
-        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
-        with:
-          node-version: 26.13.1
-          cache: true
-          run-install: true
-
-      # electron's install.js (run by ensure:electron) reads this cache before it
-      # downloads from GitHub. The key changes only with the Electron version.
-      - &typecheck_cache_electron
-        name: Cache Electron download
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ~/.cache/electron
-          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('node_modules/.pnpm/electron@*/node_modules/electron/package.json') }}
-
-      - &typecheck_ensure_electron
-        name: Ensure Electron runtime is installed
-        env:
-          VP_REMOTE_CACHE: "off"
-        run: vp run --filter @t3tools/desktop ensure:electron
+        uses: ./.github/actions/jones-setup-vp
 
       - name: Typecheck
         id: typecheck
@@ -455,8 +431,6 @@ jobs:
       - *typecheck_checkout
       - *pnpm_lockfile_verification
       - *typecheck_setup_vp
-      - *typecheck_cache_electron
-      - *typecheck_ensure_electron
 
       - name: Typecheck
         id: typecheck
@@ -521,11 +495,16 @@ jobs:
       - *pnpm_lockfile_verification
 
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
+        uses: ./.github/actions/jones-setup-vp
+
+      # electron's install.js (run by ensure:electron) reads this cache before it
+      # downloads from GitHub. The key changes only with the Electron version.
+      - &cache_electron
+        name: Cache Electron download
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
-          node-version: 26.13.1
-          cache: true
-          run-install: true
+          path: ~/.cache/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('node_modules/.pnpm/electron@*/node_modules/electron/package.json') }}
 
       - name: Ensure Electron runtime is installed
         run: vp run --filter @t3tools/desktop ensure:electron
@@ -597,35 +576,22 @@ jobs:
           git checkout --detach "$JONES_CHECKOUT_SHA"
           test "$(git rev-parse HEAD)" = "$JONES_CHECKOUT_SHA"
 
-      # ACP process-tree live tests compile a small pthread fixture with `cc`
-      # and soft-skip when it is missing. Install build-essential so that path
-      # always runs in CI instead of silently no-oping.
-      - name: Install native test build dependencies
+      # Process placement and ACP tests compile C fixtures. Hosted Ubuntu
+      # ships the toolchain; retain the installer fallback and explicit APT probe.
+      - name: Verify native test compiler
         env:
           JONES_CI_APT_ROUTE: ${{ inputs.apt_route }}
         run: |
-          node scripts/jones/ci/apt-setup.mjs --no-install-recommends build-essential libsecret-1-dev pkg-config
+          if [[ "$JONES_CI_APT_ROUTE" == candidate ]] ||
+            ! (command -v cc && command -v c++ && command -v make); then
+            node scripts/jones/ci/apt-setup.mjs --no-install-recommends build-essential
+          fi
           command -v cc
 
       - *pnpm_lockfile_verification
 
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
-        with:
-          node-version: 26.13.1
-          cache: true
-          run-install: true
-
-      # electron's install.js (run by ensure:electron) reads this cache before it
-      # downloads from GitHub. The key changes only with the Electron version.
-      - name: Cache Electron download
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ~/.cache/electron
-          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('node_modules/.pnpm/electron@*/node_modules/electron/package.json') }}
-
-      - name: Ensure Electron runtime is installed
-        run: vp run --filter @t3tools/desktop ensure:electron
+        uses: ./.github/actions/jones-setup-vp
 
       - name: Test preview artifact validation
         run: python3 -B .github/scripts/stage-preview-bundle.test.py
@@ -642,14 +608,14 @@ jobs:
           fi
 
       - name: Test CI contracts and Chromium setup
-        run: node --test --test-concurrency=1 scripts/jones/ci/*.node-test.*
+        run: node --test scripts/jones/ci/*.node-test.*
 
       # Install-free twins of the vitest suites that share their testkits, plus
       # the .github/scripts tests no other step names. standalone-tests.json
       # records every standalone test and the step that runs it.
       - name: Test standalone Node suites
         run: |
-          node --test --test-concurrency=1 \
+          node --test \
             apps/server/src/jones/workspaceRetirement/*.node-test.mjs \
             apps/server/src/jones/workspaceRecreation/*.node-test.mjs \
             apps/server/src/jones/conversationWorkspace/*.node-test.mjs \
@@ -731,19 +697,9 @@ jobs:
       - *pnpm_lockfile_verification
 
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
-        with:
-          node-version: 26.13.1
-          cache: true
-          run-install: true
+        uses: ./.github/actions/jones-setup-vp
 
-      # electron's install.js (run by ensure:electron) reads this cache before it
-      # downloads from GitHub. The key changes only with the Electron version.
-      - name: Cache Electron download
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ~/.cache/electron
-          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('node_modules/.pnpm/electron@*/node_modules/electron/package.json') }}
+      - *cache_electron
 
       - name: Ensure Electron runtime is installed
         run: vp run --filter @t3tools/desktop ensure:electron
@@ -831,11 +787,7 @@ jobs:
       - *pnpm_lockfile_verification
 
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
-        with:
-          node-version: 26.13.1
-          cache: true
-          run-install: true
+        uses: ./.github/actions/jones-setup-vp
 
       - name: Test
         id: tests
@@ -900,11 +852,7 @@ jobs:
       - *pnpm_lockfile_verification
 
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
-        with:
-          node-version: 26.13.1
-          cache: true
-          run-install: true
+        uses: ./.github/actions/jones-setup-vp
 
       - name: Test
         id: tests
@@ -929,7 +877,8 @@ jobs:
     env:
       TEST_COMMAND: vp run --filter @t3tools/web test --shard ${{ matrix.shard }}/${{ strategy.job-total }} --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/test-results.json"
     steps:
-      - name: Checkout
+      - &web_checkout
+        name: Checkout
         shell: bash
         env:
           GITHUB_REPOSITORY: Jones-Systems/Jones-Code
@@ -974,32 +923,59 @@ jobs:
 
       - *pnpm_lockfile_verification
 
-      - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
-        with:
-          node-version: 26.13.1
-          cache: true
-          run-install: true
+      - &web_setup_vp
+        name: Setup Vite+
+        uses: ./.github/actions/jones-setup-vp
 
       # The browser project runs React tests in headless Chromium. Same cache key as
       # test_server, so matching Playwright versions can reuse the cached browser.
-      - name: Resolve Playwright version
+      - &web_playwright_version
+        name: Resolve Playwright version
         id: playwright_version
         run: echo "version=$(node scripts/jones/ci/chromium-setup.mjs apps/web version)" >> "$GITHUB_OUTPUT"
 
-      - name: Cache Chromium
+      - &web_chromium_cache
+        name: Cache Chromium
         id: chromium_cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-shell-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright_version.outputs.version }}
 
-      - name: Install Chromium for web browser tests
+      - &web_install_chromium
+        name: Install Chromium for web browser tests
         if: steps.chromium_cache.outputs.cache-hit != 'true'
         run: node apps/web/node_modules/playwright/cli.js install --only-shell chromium
 
-      - name: Verify Chromium and repair missing system dependencies
+      - &web_verify_chromium
+        name: Verify Chromium and repair missing system dependencies
         run: node scripts/jones/ci/chromium-setup.mjs apps/web
+
+      - name: Test
+        id: tests
+        run: ${{ env.TEST_COMMAND }}
+
+      - *test_receipt
+      - *test_receipt_upload
+      - *test_receipt_cleanup
+
+  # The same rehearsal runs inside the web matrix whenever that matrix is selected.
+  test_web_install_rehearsal:
+    needs: linux_changes
+    if: ${{ !cancelled() && needs.linux_changes.outputs.test_web_install_rehearsal != 'false' }}
+    name: Test Web Install Rehearsal
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      TEST_COMMAND: vp run --filter @t3tools/web test "$GITHUB_WORKSPACE/apps/web/src/jones/installStatus/InstallStatusPanel.rehearsal.browser.test.tsx" --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/test-results.json"
+    steps:
+      - *web_checkout
+      - *pnpm_lockfile_verification
+      - *web_setup_vp
+      - *web_playwright_version
+      - *web_chromium_cache
+      - *web_install_chromium
+      - *web_verify_chromium
 
       - name: Test
         id: tests
@@ -1028,6 +1004,10 @@ jobs:
         shard: ${{ fromJSON(needs.linux_changes.outputs.server_shards || '[1]') }}
     env:
       JONES_RESULT_CACHE_SHARDS: ${{ strategy.job-total }}
+      # Canonical main runs the hosted lanes pull requests use. The repository variable
+      # JONES_SERVER_MAIN_PARALLEL=off restores the serial shard, and the legacy archive seed, which
+      # reads a serial capture, keeps it on main while that path is enabled.
+      JONES_SERVER_MAIN_SERIAL: ${{ vars.JONES_SERVER_MAIN_PARALLEL == 'off' || (vars.JONES_SERVER_RESULT_CACHE == 'on' && !(vars.JONES_TASK_CACHE_URL != '' && vars.JONES_SERVER_R2_CACHE != 'off')) }}
       TEST_COMMAND: vp run --filter t3 test --shard ${{ matrix.shard }}/${{ strategy.job-total }} --reporter=default --reporter=github-actions --reporter=../../scripts/jones/ci-test-progress-reporter.ts --reporter=json --outputFile.json="$RUNNER_TEMP/test-results.json"
     steps:
       - &server_checkout
@@ -1078,11 +1058,7 @@ jobs:
 
       - &server_setup_vp
         name: Setup Vite+
-        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
-        with:
-          node-version: 26.13.1
-          cache: true
-          run-install: true
+        uses: ./.github/actions/jones-setup-vp
 
       # No Electron setup here: `t3` (apps/server) has no Electron dependency
       # and none of its tests touch the runtime. Desktop tests run separately.
@@ -1273,6 +1249,8 @@ jobs:
         env:
           JONES_TASK_CACHE_URL: ${{ vars.JONES_TASK_CACHE_URL }}
           JONES_SERVER_R2_CACHE: ${{ vars.JONES_SERVER_R2_CACHE }}
+          # Bumping the epoch invalidates every cached result, on both sides of the cache.
+          JONES_SERVER_R2_CACHE_EPOCH: ${{ vars.JONES_SERVER_R2_CACHE_EPOCH || '' }}
           T3_TASK_CACHE_READ_TOKEN: ${{ secrets.T3_TASK_CACHE_READ_TOKEN }}
           GH_TOKEN: ${{ github.token }}
         run: node scripts/jones/ci/server-result-manifest.mjs fetch
@@ -1298,6 +1276,8 @@ jobs:
           # which skip without it. Those cases reject scratch under /tmp.
           JONES_CHECKOUT_TEST_SCRATCH: ${{ runner.temp }}/jones-checkout-scratch
           JONES_SERVER_MANIFEST_READY: ${{ steps.server_manifest.outcome == 'success' }}
+          # Main's receipts fingerprint the epoch; the scrubbed Vitest environment never sees it.
+          JONES_SERVER_R2_CACHE_EPOCH: ${{ vars.JONES_SERVER_R2_CACHE_EPOCH || '' }}
         run: |
           # pipefail keeps the test command's exit status through the filter.
           set -o pipefail
@@ -1315,7 +1295,10 @@ jobs:
               env -u JONES_SERVER_SHARD_TIMINGS_PATH VITE_CACHE_PATH="$JONES_RESULT_CACHE_PATH" VP_REMOTE_CACHE=off \
                 node scripts/jones/ci/server-result-cache.mjs run-rollout
             elif [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_OS" == Linux && "${ImageOS:-}" == ubuntu24 &&
-                    "$GITHUB_EVENT_NAME" == pull_request && "$JONES_SERVER_FRESH_CONTROL" != true ]]; then
+                    "$JONES_SERVER_FRESH_CONTROL" != true &&
+                    ( "$GITHUB_EVENT_NAME" == pull_request ||
+                      ( "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main &&
+                        "$GITHUB_REPOSITORY" == Jones-Systems/Jones-Code && "$JONES_SERVER_MAIN_SERIAL" != true ) ) ]]; then
               echo "TEST_COMMAND=node scripts/jones/ci/server-hosted-run.mjs --shard ${{ matrix.shard }}/${{ strategy.job-total }}" >> "$GITHUB_ENV"
               local manifest=""
               if [[ "$JONES_SERVER_MANIFEST_READY" == true ]]; then
@@ -1450,6 +1433,7 @@ jobs:
         id: publish
         env:
           JONES_TASK_CACHE_URL: ${{ vars.JONES_TASK_CACHE_URL }}
+          JONES_SERVER_R2_CACHE_EPOCH: ${{ vars.JONES_SERVER_R2_CACHE_EPOCH || '' }}
           JONES_SERVER_RECEIPTS_DIR: ${{ runner.temp }}/server-receipts
         run: node scripts/jones/ci/server-result-manifest.mjs publish --expected-shards 8
 
@@ -1663,12 +1647,11 @@ jobs:
           git checkout --detach "$JONES_CHECKOUT_SHA"
           test "$(git rev-parse HEAD)" = "$JONES_CHECKOUT_SHA"
 
-      - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 26.13.1
-          cache: false
-          run-install: false
+          node-version: 26.15.1
+          package-manager-cache: false
 
       # The combine step decides whether every shard arrived, so a failed
       # download leaves that judgement to it.
@@ -1892,8 +1875,8 @@ jobs:
 
           # The modules the native enrollment qualification names, plus the
           # dependency manifests and root test configuration that decide how
-          # they run on the pinned Node. Their other imports reach most of the
-          # server; the Linux leg runs on every change and covers those.
+          # they run on the pinned Node. The Linux leg also follows the server
+          # test selection for transitive dependencies.
           detect enrollment "native enrollment sources or runtime configuration" \
             '^apps/server/src/jones/workstreams/enrollment/|^apps/server/src/environment/[Nn]ativeStoreAuthority|^packages/shared/src/nodeSqliteClient|^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|vite\.config\.ts)$|^\.github/workflows/ci\.yml$'
 
@@ -1961,7 +1944,7 @@ jobs:
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
-          node-version: 26.13.1
+          node-version: 26.15.1
           cache: false
           run-install: |
             args:
@@ -1974,8 +1957,7 @@ jobs:
         run: node scripts/mobile-native-static-check.ts
 
   # The Linux and macOS legs run the same steps (shared through a YAML anchor)
-  # and differ only in runner and expected platform. Only the macOS leg is
-  # gated, because it needs the scarce runner.
+  # and differ in runner, expected platform, and selection gates.
   native_enrollment_qualification:
     name: Native Enrollment (ubuntu-24.04, Node ${{ matrix.node }})
     strategy:
@@ -1984,8 +1966,12 @@ jobs:
         include:
           - node: "24.22.1"
             sqlite: "3.53.4"
-          - node: "26.8.2"
-            sqlite: "3.53.4"
+          - node: "26.15.1"
+            sqlite: "3.54.1"
+    needs: [native_changes, linux_changes]
+    # Server changes can reach enrollment through imports outside its source
+    # paths. Full Linux qualification also selects the server.
+    if: ${{ !cancelled() && (needs.native_changes.outputs.enrollment != 'false' || needs.linux_changes.outputs.test_server != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -2038,7 +2024,7 @@ jobs:
       - name: Install dependencies on the supported development runtime
         uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
-          node-version: 26.13.1
+          node-version: 26.15.1
           cache: ${{ runner.os != 'macOS' }}
           run-install: true
 
@@ -2092,8 +2078,8 @@ jobs:
         include:
           - node: "24.22.1"
             sqlite: "3.53.4"
-          - node: "26.8.2"
-            sqlite: "3.53.4"
+          - node: "26.15.1"
+            sqlite: "3.54.1"
     needs: native_changes
     # Skip only on an explicit "no", as for the mobile lint.
     if: ${{ !cancelled() && needs.native_changes.outputs.enrollment != 'false' }}
@@ -2119,7 +2105,7 @@ jobs:
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
-          node-version: 26.13.1
+          node-version: 26.15.1
           cache: false
           run-install: true
 
@@ -2284,7 +2270,7 @@ jobs:
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
-          node-version: 26.13.1
+          node-version: 26.15.1
           cache: true
           run-install: |
             args:
@@ -2297,7 +2283,7 @@ jobs:
   # docs/operations/contributor-guidance.md (no branch protection or ruleset
   # enforces it today). It fails when any other job fails, is cancelled, or is
   # skipped without a reason, so splitting or resharding jobs needs no policy
-  # change. Add every new job to `needs`. `always()` rather than
+  # change. Add every new required job to `needs`. `always()` rather than
   # `!cancelled()`: a skipped job reports success, so a cancelled run must
   # still produce a failing check.
   check:
@@ -2312,12 +2298,12 @@ jobs:
         build,
         test,
         test_web,
+        test_web_install_rehearsal,
         test_desktop,
         test_mobile,
         test_client_runtime,
         test_server,
         transfer-report,
-        server_timings,
         rust,
         native_changes,
         mobile_native_static_analysis,
@@ -2371,7 +2357,33 @@ jobs:
           git checkout --detach "$JONES_CHECKOUT_SHA"
           test "$(git rev-parse HEAD)" = "$JONES_CHECKOUT_SHA"
 
-      - name: Require every job to pass
+      - name: Require selected jobs to pass
         env:
           RESULTS: ${{ toJSON(needs) }}
         run: node scripts/jones/ci/check-results.cjs
+
+      # Only a passing same-repository pull request run gets here. GitHub drops the tested merge
+      # commit after the merge, so this marker records the tree Check qualified. A main push
+      # replays it only when its own tree, parents, workflow and Check history all agree.
+      # Advisory: a failure here never fails Check, and main then runs full qualification.
+      - name: Record the qualified pull request tree
+        id: tested_tree
+        if: >-
+          ${{ github.event_name == 'pull_request' && github.repository == 'Jones-Systems/Jones-Code' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              github.event.pull_request.base.ref == github.event.repository.default_branch &&
+              vars.JONES_MAIN_TREE_REPLAY != 'off' }}
+        continue-on-error: true
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: node scripts/jones/ci/main-tree-replay.cjs marker
+
+      - name: Upload the qualified pull request tree
+        if: ${{ steps.tested_tree.outputs.marker_name != '' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ steps.tested_tree.outputs.marker_name }}
+          path: ${{ steps.tested_tree.outputs.marker_path }}
+          if-no-files-found: error
+          retention-days: 2

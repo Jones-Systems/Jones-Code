@@ -3,6 +3,7 @@
 // included, so `store` and `telemetry` ignore it and authorize through OIDC or a developer alone.
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import type { ProtocolBindings } from "../src/protocolTypes.ts";
 import { developerIdentity } from "../src/developerAuth.ts";
 import { readTokenHeader } from "./identity.ts";
 
@@ -14,12 +15,29 @@ const digestPattern = /^[a-f0-9]{64}$/;
 
 export const hasReadToken = (request: Request) => request.headers.has(readTokenHeader);
 
-const sha256Hex = (value: string) =>
-  Effect.promise(() => crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))).pipe(
-    Effect.map((digest) =>
-      Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join(""),
-    ),
-  );
+export async function sha256Hex(value: string) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export async function hasActiveScopeReader(
+  request: Request,
+  database: ProtocolBindings["INDEX"],
+  scopeId: string,
+) {
+  const token = request.headers.get(readTokenHeader);
+  if (token === null || token.length < 32 || token.length > 1024) return false;
+  const digest = await sha256Hex(token);
+  const { results } = await database
+    .prepare(
+      `SELECT id FROM jones_scope_reader_tokens
+       WHERE scope_id = ? AND token_sha256 = ? AND revoked_at IS NULL
+         AND (expires_at IS NULL OR expires_at > unixepoch())`,
+    )
+    .bind(scopeId, digest)
+    .all<{ id: number }>();
+  return results.length === 1;
+}
 
 /**
  * The reader named by the read-token header: `undefined` when the header is absent, `null`
@@ -35,7 +53,7 @@ export const readTokenIdentity = Effect.fn("TaskCache.readTokenIdentity")(functi
   if (!encodedReaderKeys || token.length < 32 || token.length > 1024) return null;
   const keys = yield* decodeKeys(encodedReaderKeys).pipe(Effect.option);
   if (keys._tag === "None") return null;
-  const actual = yield* sha256Hex(token);
+  const actual = yield* Effect.promise(() => sha256Hex(token));
   let matched: string | null = null;
   for (const [name, expected] of Object.entries(keys.value)) {
     if (!namePattern.test(name) || !digestPattern.test(expected)) continue;

@@ -18,7 +18,7 @@ import * as Schema from "effect/Schema";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { createModelCapabilities } from "@t3tools/shared/model";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { parseCliArgs } from "@t3tools/shared/cliArgs";
+import { resolveClaudeLaunchOptions } from "../jones/provider/claudeLaunchOptions.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as LaunchedChild from "../process/launchedChild.ts";
 import * as SpawnWorker from "../process/SpawnWorker.ts";
@@ -55,7 +55,6 @@ import {
   makeClaudeEnvironment,
 } from "./Drivers/ClaudeHome.ts";
 import {
-  claudeLaunchArgParseOptions,
   customClaudeApiEndpointHost,
   discoverClaudeSkills,
   readClaudeSettingsEnv,
@@ -527,7 +526,7 @@ const CLAUDE_LAUNCH_ARG_AUTH_ENV = [
 ] as const;
 
 /**
- * The API key, token, and endpoint of an inline, absolute, or `~/` --settings launch argument,
+ * The API key, token, and endpoint of inline launch settings or an absolute or `~/` settings file,
  * which chat applies. Nothing else is taken: hooks, helpers, and PATH-like env could run code or
  * change what the probe launches. A project-relative file is not machine-wide.
  */
@@ -535,11 +534,11 @@ const readClaudeLaunchArgAuthEnv = Effect.fn("readClaudeLaunchArgAuthEnv")(funct
   claudeSettings: ClaudeSettings,
 ): Effect.fn.Return<Record<string, string>, never, FileSystem.FileSystem | Path.Path> {
   const path = yield* Path.Path;
-  const value =
-    parseCliArgs(claudeSettings.launchArgs, claudeLaunchArgParseOptions).flags.settings?.trim() ??
-    "";
+  const override = resolveClaudeLaunchOptions(claudeSettings).settingsOverride;
+  if (override === undefined) return {};
+  const { kind, value } = override;
   const machineWide =
-    value.startsWith("{") ||
+    kind === "inline" ||
     (value.length > 0 && path.isAbsolute(expandHomePath(value, yield* HostProcess.HomeDirectory)));
   if (!machineWide) return {};
   const settings = yield* readClaudeLaunchArgSettings({

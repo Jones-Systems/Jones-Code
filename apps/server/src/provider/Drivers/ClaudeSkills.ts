@@ -5,7 +5,7 @@ import * as Path from "effect/Path";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { tokenizeCliArgs } from "@t3tools/shared/cliArgs";
+import { resolveClaudeLaunchOptions } from "../../jones/provider/claudeLaunchOptions.ts";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { parse as parseYamlDocument } from "yaml";
@@ -862,53 +862,10 @@ export function customClaudeApiEndpointHost(baseUrl: string | undefined): string
     : undefined;
 }
 
-// Claude's --add-dir is repeatable and variadic; parseCliArgs keeps only one value.
-export function claudeLaunchArgDirectories(launchArgs?: string): ReadonlyArray<string> {
-  const directories: string[] = [];
-  let collecting = false;
-  for (const token of tokenizeCliArgs(launchArgs)) {
-    if (token === "--") break;
-    if (token === "--add-dir") {
-      collecting = true;
-    } else if (token.startsWith("--add-dir=")) {
-      directories.push(token.slice("--add-dir=".length));
-      collecting = false;
-    } else if (token.startsWith("-")) {
-      collecting = false;
-    } else if (collecting) {
-      directories.push(token);
-    }
-  }
-  return directories;
-}
-
-// The Claude CLI takes the next token as this flag's value even when it starts with `--`.
-export const claudeLaunchArgParseOptions = { valueFlags: ["append-system-prompt"] };
-
-// Claude's --plugin-dir is repeatable; parseCliArgs keeps only the last one.
-export function claudeLaunchArgPluginDirectories(launchArgs?: string): ReadonlyArray<string> {
-  const tokens = tokenizeCliArgs(launchArgs);
-  const directories: string[] = [];
-  for (let index = 0; index < tokens.length && tokens[index] !== "--"; index++) {
-    const token = tokens[index]!;
-    if (!token.startsWith("--") || token.includes("=")) {
-      if (token.startsWith("--plugin-dir=")) directories.push(token.slice("--plugin-dir=".length));
-      continue;
-    }
-    const next = tokens[index + 1];
-    const takesNext =
-      next !== undefined &&
-      (!next.startsWith("--") || claudeLaunchArgParseOptions.valueFlags.includes(token.slice(2)));
-    if (!takesNext) continue;
-    if (token === "--plugin-dir") directories.push(next);
-    index++;
-  }
-  return directories;
-}
-
 /** First name wins: managed skills, then user skills, then project skills. */
 export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* (
-  config: Pick<ClaudeSettings, "homePath"> & Partial<Pick<ClaudeSettings, "launchArgs">>,
+  config: Pick<ClaudeSettings, "homePath"> &
+    Partial<Pick<ClaudeSettings, "launchArgs" | "launchOptions">>,
   cwd?: string,
   environment?: NodeJS.ProcessEnv,
 ): Effect.fn.Return<ReadonlyArray<ServerProviderSkill>, never, FileSystem.FileSystem | Path.Path> {
@@ -937,8 +894,9 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
   const inlinePluginDirectories =
     (yield* readClaudeSettingsEnv(config, cwd, env)).CLAUDE_CODE_PLUGIN_DIRS ??
     env.CLAUDE_CODE_PLUGIN_DIRS;
+  const launch = resolveClaudeLaunchOptions(config);
   const inlinePlugins = yield* discoverInlinePluginSkillRoots(
-    claudeLaunchArgPluginDirectories(config.launchArgs),
+    launch.pluginDirectories,
     inlinePluginDirectories,
     cwd,
     enabledPlugins,
@@ -951,7 +909,7 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
       : []),
     { directory: path.join(configDirPath, "skills"), scope: "user" },
     ...(cwd ? [{ directory: path.join(cwd, ".claude", "skills"), scope: "project" as const }] : []),
-    ...claudeLaunchArgDirectories(config.launchArgs)
+    ...launch.additionalDirectories
       .filter((directory) => directory && (cwd || path.isAbsolute(directory)))
       .map((directory) => ({
         directory: path.join(path.resolve(cwd ?? ".", directory), ".claude", "skills"),

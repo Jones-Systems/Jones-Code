@@ -23,10 +23,10 @@ one tool, sorted by name:
 
 ## Provenance
 
-Generated on 2026-12-15 by the write mode of `ToolCatalog.golden.test.ts`
-from `34409d2be825279c9606fa2e6fdbbf969c060862` on
-`origin/t3/restore-on-write-defaults`, based on `886d58bb55`.
-The catalog now contains 187 tools. The sole addition is `t3_thread_always_show`.
+Generated on 2026-12-16 EST by the write mode of `ToolCatalog.golden.test.ts`
+on `feat/typed-device-mcp-actions`, based on `045b355240`.
+The catalog contains 192 tools. This update adds five typed device interactions
+with the same thread-only visibility as the existing device tools.
 
 The catalog comes from the registrations of `McpHttpServer.layer`, which the
 test mirrors: `layerTools`, the workstream fleet peer tools, delegated launch

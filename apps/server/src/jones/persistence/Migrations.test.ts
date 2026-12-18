@@ -530,6 +530,7 @@ it.effect(
           [195, "WorkstreamAlwaysShow"],
           [196, "ThreadChecklists"],
           [197, "IngressProvenanceThreadIndex"],
+          [198, "RemoteDelegationTaskIndex"],
         ],
       );
       assert.deepStrictEqual(
@@ -809,6 +810,7 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [195, "WorkstreamAlwaysShow"],
       [196, "ThreadChecklists"],
       [197, "IngressProvenanceThreadIndex"],
+      [198, "RemoteDelegationTaskIndex"],
     ]);
     const proofs = yield* sql<{
       native_command_id: string;

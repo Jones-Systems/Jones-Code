@@ -52,7 +52,7 @@ const USAGE_OUTPUT = {
       ],
     },
   },
-};
+} as const;
 
 const USER_HOME = "/t3-test-user-home";
 
@@ -106,6 +106,14 @@ const makeProbe = Effect.fn("makeProbe")(function* (input: {
 const probeWith = Effect.fn("probeWith")(function* (input: Parameters<typeof makeProbe>[0]) {
   return yield* (yield* makeProbe(input)).probe;
 });
+
+function usageScript(groups: ReadonlyArray<unknown>) {
+  const payload = {
+    ...USAGE_OUTPUT,
+    command: { ...USAGE_OUTPUT.command, data: { groups } },
+  };
+  return `printf '%s' ${shellQuote(JSON.stringify(payload))}`;
+}
 
 // The fake agy is a POSIX shell script.
 describe("Antigravity usage limits", () => {
@@ -220,6 +228,83 @@ describe("Antigravity usage limits", () => {
           ["3p-5h", "Claude and GPT session"],
           ["3p-weekly", "Claude and GPT weekly"],
         ]);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("keeps usable buckets across malformed groups and buckets", () =>
+      Effect.gen(function* () {
+        if (yield* HostProcess.isWindows) return;
+        const [gemini, thirdParty] = USAGE_OUTPUT.command.data.groups;
+        const limits = yield* probeWith({
+          script: usageScript([
+            { buckets: "malformed" },
+            {
+              ...gemini,
+              buckets: [
+                { id: "malformed", remaining_fraction: 0.5, reset_time: 123 },
+                ...gemini.buckets,
+              ],
+            },
+            thirdParty,
+          ]),
+        });
+        expect(limits.unavailable).toBeUndefined();
+        expect(limits.windows.map((window) => window.id)).toEqual([
+          "gemini-5h",
+          "gemini-weekly",
+          "3p-5h",
+        ]);
+        expect(limits.credentialFingerprint).toMatch(/^antigravity:v1:[0-9a-f]{64}$/);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("ignores additive fields and preserves unknown quota windows", () =>
+      Effect.gen(function* () {
+        if (yield* HostProcess.isWindows) return;
+        const limits = yield* probeWith({
+          script: usageScript([
+            {
+              name: "Gemini Models",
+              models: ["future-model"],
+              buckets: [
+                {
+                  id: "gemini-custom",
+                  name: "New limit",
+                  window: "constructor",
+                  remaining_fraction: 0.75,
+                  future_metadata: { remaining_amount: 300 },
+                },
+              ],
+            },
+          ]),
+        });
+        expect(limits.unavailable).toBeUndefined();
+        expect(limits.windows).toEqual([
+          { id: "gemini-custom", kind: "other", label: "Gemini New limit", usedPercent: 25 },
+        ]);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("reports unavailable when only disabled or invalid buckets remain", () =>
+      Effect.gen(function* () {
+        if (yield* HostProcess.isWindows) return;
+        const limits = yield* probeWith({
+          script: usageScript([
+            {
+              buckets: [
+                { id: "disabled", disabled: true, remaining_fraction: 0.5 },
+                { id: "too-low", remaining_fraction: -0.01 },
+                { id: "too-high", remaining_fraction: 1.01 },
+                { id: "omitted" },
+              ],
+            },
+          ]),
+        });
+        expect(limits.windows).toEqual([]);
+        expect(limits.unavailable).toEqual({
+          reason: "probeFailed",
+          message: "Antigravity did not return usable quota information.",
+        });
       }).pipe(Effect.scoped),
     );
 

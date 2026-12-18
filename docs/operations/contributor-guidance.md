@@ -561,8 +561,10 @@ The required merge check is **`Check`**, the final required job of the `CI` work
 workflow and fails on failed or cancelled jobs, failed change detection, and
 unexplained skips. A skip is intentional only when a successful classifier
 explicitly selects that job out. Linux selection preserves full runs for main
-pushes, unknown or unreadable changes, and complete-stack qualification; the
-macOS enrollment and native-source gates remain independent. The macOS
+pushes (except an exact-tree replay, below), unknown or unreadable changes, and
+complete-stack qualification; the macOS enrollment and native-source gates remain
+independent. On a push or manual run `Check` also rejects a skipped full Linux
+suite unless the classifier declared a replay, which only a push can do. The macOS
 `Jones Darwin Server Tests` job is one of them: it fails when a Darwin-only
 retirement or zsh case skips instead of passing. No branch
 protection or ruleset enforces it today; this contract does.
@@ -578,6 +580,7 @@ Every other check is advisory:
 - `Server Cache (main R2 publisher)` (after all fresh main server shards pass,
   stores one per-file result manifest in the Jones task cache and leaves a marker
   artifact; it never fails main);
+- `Server Timings` (aggregates timing captures for future shard weights);
 - `Native enrollment candidate`;
 - `Linux CLI artifacts`;
 - `Mac Desktop Artifact`, including the opt-in #873 original-worker reproduction job;
@@ -619,8 +622,18 @@ producer's report digest. Each shard with hits reruns one fresh as an audit.
 The transfer-budget and service-control tests always run fresh. Shards using
 the cache path do not contribute timings.
 
-Main pushes always run the full fresh command and supply the shard weights.
-Main never downloads test results. When the sample is absent for the current
+Main pushes always run the full fresh command and never download test results.
+Canonical main runs the existing eight shards through the hosted parallel lanes
+pull requests use (four pure, three isolated and two stateful workers), so it no
+longer supplies serial shard weights: Server Timings records parallel evidence
+and leaves the weights alone, and the nightly uncached serial oracle refreshes
+them. Set `JONES_SERVER_MAIN_PARALLEL=off` to run the serial shard, which does
+supply weights; main also stays serial while the legacy archive seed below is the
+active cache path. Test receipts are `jones.ci-test-receipt/v2`: they add the
+execution mode, an immutable `freshProducedAt` and per-file elapsed times, and
+version 1 receipts still decode. The publisher takes one execution mode across all
+eight shards and refuses a receipt that is missing its timing evidence or dated
+in the future. When the sample is absent for the current
 toolchain and runner image, the first Linux shard can spend up to two extra
 minutes replaying 16 to 22 short files as individual tasks. It skips the
 save if any case differs from the fresh run or the raw cache exceeds 4 MiB.
@@ -643,7 +656,7 @@ or unknown and there is no usable archive, the shard runs fresh.
 
 #### Server results shared through the Jones task cache (R2)
 
-After all eight serial shards of a canonical `ci.yml` push to `main` pass,
+After all eight shards of a canonical `ci.yml` push to `main` pass,
 the advisory `Server Cache (main R2 publisher)` job checks that the receipts
 agree on the commit, run, attempt and test environment. It stores one compact
 manifest in the `jones-task-cache` Worker. Each reusable file has an input
@@ -661,9 +674,16 @@ A Cloudflare outage makes the publisher warn and skip the marker without
 failing main.
 
 A trusted same-repository pull request shard (not a fork or Dependabot, with
-`T3_TASK_CACHE_READ_TOKEN` present) asks the Actions API for the newest
-successful canonical main `ci.yml` push that is an ancestor of the pull request
-base and has such a marker. It makes one `/fetch`, requires the bytes to hash
+`T3_TASK_CACHE_READ_TOKEN` present) uses the first parent of the checked-out
+PR merge commit as its base when the second parent matches the event's PR head.
+Otherwise it uses the event's base SHA. It checks up to ten completed canonical
+main `ci.yml` pushes with a conclusion of `success` or `failure` for an unexpired
+immutable marker and chooses the closest related commit. For a failed workflow,
+it uses the newest marker attempt on which `Test Server 1` through `Test Server 8` and
+`Server Cache (main R2 publisher)` completed successfully. An unsuccessful or
+incomplete extra or duplicate server shard disqualifies that attempt. A successful
+workflow needs only the marker and skips job lookups. An ancestor wins a tie,
+and descendants may be at most 20 commits ahead. It makes one `/fetch`, requires the bytes to hash
 to the marker's SHA-256, and requires the manifest's repository, commit, run,
 attempt, Node, platform and architecture to match. Files whose current input
 digest equals the manifest's are reused. The shard then runs every other file,
@@ -677,7 +697,7 @@ timeout, redirect, malformed CBOR, SHA-256 or metadata mismatch, no marker)
 is logged as a structured fallback reason and runs the whole shard fresh.
 The shard's `server-result-cache.json` records each file as fresh or cached with
 its producer, and the Vitest JSON stays fresh evidence only. These shards do
-not contribute timings; fresh serial main shards still produce the weights.
+not contribute timings; only the serial shard or nightly oracle produces weights.
 
 To disable Phase 2 R2 reuse and publication, set `JONES_SERVER_R2_CACHE` to
 `off` under **Settings → Secrets and variables → Actions → Variables**. If
@@ -691,6 +711,76 @@ They do not restore or save the pnpm package-store archive. In recent CI runs,
 restoring and unpacking the full archive took longer than a fresh install.
 The Linux server cache above reuses test results. macOS native qualification
 and measurements execute on the selected runner and runtime.
+
+#### Replaying a qualified tree on main
+
+M Jones approved one exception to full Linux qualification on `main`. A canonical
+`push` to `refs/heads/main` selects out the Linux build, test and release-smoke
+suites when its exact tree already passed `Check` in a same-repository pull
+request run. The nightly uncached serial oracle backs the exception. Typecheck
+keeps running on main because it writes the shared task cache, as do Lint, Test
+and the native jobs. All of these must hold, or main runs full qualification:
+
+- the trigger is a push to main, never `workflow_dispatch`, a fork or a pull request;
+- the main commit has exactly two parents, and one merged pull request of this
+  repository's own branch names it as its merge commit at the head it merged;
+- the commit's tree is the tested merge tree the pull request's `Check` recorded
+  in a marker artifact (`jones-tested-tree-v1-<tree>-<base12>-<scope>-a<attempt>`,
+  written only by a passing same-repository run, kept two days, used within 24
+  hours), and the first parent is the base that run tested;
+- that attempt's `Check` job passed on the merged head;
+- `ci.yml` is unchanged by the merge, and so are `.github/` and the CI control
+  scripts that select, shard or measure tests;
+- a pull request run that selected only part of the Linux suites replays only
+  when its base commit passed `Check` on main.
+
+`linux_changes` reports the decision as `main_tree_replay` and logs the pull
+request, run and tree. `Check` accepts a skipped full suite on a push only when
+that output is `true`; any other event, or an unclear value, fails. A
+`workflow_dispatch` runs the same decision as a dry run and selects nothing out.
+A replayed push writes no server manifest or weights, so later pull requests use
+the closest earlier marker. Set the repository variable `JONES_MAIN_TREE_REPLAY`
+to `off` to restore full qualification on every main push.
+
+#### Node modules image
+
+The nine Linux jobs that run a full workspace install (Lint, Typecheck, Build,
+Test, Test Desktop, Test Mobile, Test Client Runtime, Test Web and Test Server)
+set up dependencies through
+[`jones-setup-vp`](../../.github/actions/jones-setup-vp/action.yml). On a
+GitHub-hosted Linux runner it restores one SquashFS image of every pnpm
+`node_modules` directory by exact cache key and mounts each directory at its
+repository path with OverlayFS, upper and work directories in `RUNNER_TEMP`.
+The job then skips the pnpm store restore and `vp install`. Only the kernel
+`squashfs` and `overlay` drivers and `mount` are used, and the helper's single
+guarded `sudo` call refuses to run on anything but a GitHub-hosted Linux runner.
+
+[`jones-node-modules-image.yml`](../../.github/workflows/jones-node-modules-image.yml)
+is the only writer. It runs for a push to `main` that touches an install input, daily
+to keep the entry from being evicted, and on demand. It installs as a job
+without an image does, mounts the new image to prove it works on that
+kernel, saves it, and keeps the newest two on `main`. Pull requests read `main`'s
+entries through ordinary cache scoping and never save one, so a pull request that
+changes the lockfile or a manifest misses and installs the original way until
+its change lands.
+
+The key in [`squashfs-node-modules.mjs`](../../scripts/jones/ci/squashfs-node-modules.mjs)
+names the runner OS, architecture and image, Node.js, pnpm and Electron download
+state, and hashes the helper, the lockfile, workspace file, pnpmfile, patches and
+every tracked `package.json`. It also hashes the contents of `file:` directory
+dependencies (`apps/mobile/modules/*`): pnpm copies them into `node_modules`, and
+the lockfile names only their path. A new input that changes installed contents
+belongs in `computeKey` and the builder's push `paths`.
+
+Everything else falls back to the original install: a miss, a manifest that does
+not match the job, a workspace that already has an install, a failed mount or a
+failed check of the mounted tree. The helper unmounts what it mounted first.
+Set the repository variable `JONES_CI_SQUASHFS_NM` to `off` to stop both
+publishing and use. The nightly oracle, macOS jobs and filtered installs keep
+their own installs. The image holds no Electron binary; `ensure:electron` writes
+into the overlay. Jobs register no post step, because the hosted VM is discarded.
+Each image is about 1.3 GiB. They live in `main`'s scope, outside the PR cache
+capacity cleanup.
 
 ### Standing delivery and merge contract
 

@@ -6,6 +6,7 @@ import {
   type DevicePlatform,
   type DeviceServiceState,
   type DeviceSummary,
+  type DeviceToolTargetInput,
   DeviceToolUnavailableError,
   LOCAL_DEVICE_HOST_ID,
   type ThreadId,
@@ -16,18 +17,13 @@ import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2Pe
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as AgentDeviceInteraction from "../../../device/AgentDeviceInteraction.ts";
 import * as DeviceService from "../../../device/DeviceService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { threadWorkspaceRoot } from "../../../project/threadWorkspaceRoot.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { DeviceScreenshotToolkit, DeviceStandardToolkit, DeviceToolkit } from "./tools.ts";
-
-function agentDeviceTargetArgs(device: DeviceSummary): ReadonlyArray<string> {
-  return device.platform === "ios"
-    ? ["--platform", "ios", "--udid", device.id]
-    : ["--platform", "android", "--serial", device.id];
-}
 
 const plainWord = /^[a-zA-Z0-9_./:-]+$/;
 
@@ -40,11 +36,9 @@ const commandWord = (value: string, platform: NodeJS.Platform) =>
     ? "& '" + value.replaceAll("'", "''") + "'"
     : shellWord(value);
 
-/** `targetArgs` are the flags the command still needs; a bound launcher needs none. */
-function agentDeviceQuickStart(
+export function agentDeviceQuickStart(
   device: DeviceSummary,
-  targetArgs = agentDeviceTargetArgs(device),
-  command = "agent-device",
+  command: string,
   host:
     | { readonly kind: "eas" }
     | { readonly kind: "simlock"; readonly installDirectory?: string }
@@ -52,8 +46,6 @@ function agentDeviceQuickStart(
   platform: NodeJS.Platform,
 ): string {
   const executable = commandWord(command, platform);
-  const target = targetArgs.map(shellWord).join(" ");
-  const run = (args: string) => [executable, args, target].filter(Boolean).join(" ");
   const platformNotes =
     host?.kind === "simlock"
       ? [
@@ -73,34 +65,17 @@ function agentDeviceQuickStart(
           : "The Android snapshot helper installs itself on first use.";
   return [
     `The user is watching ${device.name} (${device.version}) in the Device panel.`,
-    target === ""
-      ? `Drive it with ${executable}. It is bound to this device and session, so it needs no --platform, --udid, --serial, --config or --session flags. Use this exact path; login shells may reset PATH.`
-      : `Drive it with ${executable}. Use this exact path; login shells may reset PATH. Always pass ${target}.`,
-    // Screenshots and input need the session agent-device's open starts, and an iOS snapshot also
-    // needs its app. device_open does not run open itself: on iOS that can start a minutes-long
-    // XCTest runner build.
-    "Every app launch, deep link, tap, text entry, alert, setting, screenshot and recording on this device goes through it. Run open <bundle-or-package-id> (apps lists them) before snapshots, CLI screenshots or input; it starts the session they need. Use device_screenshot just to look.",
-    `  ${run("open <bundle-or-package-id> --relaunch")}  # restarts the app; Expo dev clients connect to their Metro, --metro-port <port> picks it`,
-    `  ${run("open <bundle-or-package-id> <deep-link-url>")}`,
-    `  ${run("snapshot -i")}  # accessibility tree with @eN refs`,
-    // Refs are quoted because PowerShell reads a bare @e3 as a splat and passes no argument.
-    `  ${run('press "@e3" --settle')}`,
-    `  ${run('fill "@e5" "text" --settle')}`,
-    `  ${run("alert accept")}`,
-    `  ${run("settings appearance dark")}  # also text-size, permission grant <name>`,
-    device.platform === "ios" && !device.physical
-      ? `  ${run("screenshot /tmp/shot.png --pixel-density <native-density> --scale 1 --json")}  # use the simulator's pixels per point (for example, 2 or 3) and check the reported dimensions`
-      : `  ${run("screenshot /tmp/shot.png")}  # or call device_screenshot to look`,
-    `  ${run("record start --scope device /tmp/run.mp4")}  # then record stop`,
-    `  ${run("install <app> <path-to-.app-or-.apk>")}`,
-    `Prefer snapshot refs over coordinates. Run ${executable} help <command> for flags and ${executable} help workflow for guides.`,
-    "Do not use simctl, idb, adb or ssh for those actions. They stay fine for builds, installs, code sync, Metro, port forwards, logs, test runners and what this command cannot do; come back to it for every UI action and screenshot so the user can watch.",
-    "Each device_open returns its own command; opening another device does not retarget this one.",
-    ...(target === ""
-      ? [
-          "The command is removed when the device closes or T3 Code restarts. If it is missing, call device_open again.",
-        ]
-      : []),
+    "Use device_open_app with the bundle or package ID before snapshots, screenshots, or input. Pass relaunch: true to restart the app.",
+    "Use device_snapshot for accessibility refs, device_press to tap a ref, device_fill to replace text at a ref, device_scroll to scroll, and device_screenshot to look at the screen. Call device_snapshot after an unconfirmed action before sending more input.",
+    `Use ${executable} only for actions the typed tools do not cover. This exact path is bound to the device and session and needs no --platform, --udid, --serial, --config or --session flags.`,
+    `  ${executable} open <bundle-or-package-id> <deep-link-url>`,
+    `  ${executable} alert accept`,
+    `  ${executable} settings appearance dark`,
+    `  ${executable} record start --scope device /tmp/run.mp4  # then record stop`,
+    `  ${executable} install <app> <path-to-.app-or-.apk>`,
+    `Run ${executable} help <command> for flags and ${executable} help workflow for guides.`,
+    "Use the typed tools and the bound command for device interaction so the user can watch. simctl, idb, adb and ssh are available for builds, installs, code sync, Metro, port forwards, logs, test runners and operations the device tools cannot do.",
+    "Each device_open returns its own command. The command is removed when the device closes or T3 Code restarts. If it is missing, call device_open again.",
     platformNotes,
   ].join("\n");
 }
@@ -292,6 +267,45 @@ const settleClaims = Effect.fn("handlers.settleClaims")(function* (opened: {
 
 const toolError = (error: DeviceError | DeviceToolUnavailableError) => error;
 
+const resolveOpenSession = Effect.fn("handlers.resolveOpenSession")(function* (
+  input: DeviceToolTargetInput,
+) {
+  const scope = yield* requireDeviceAccess;
+  const devices = yield* DeviceService.DeviceService;
+  const threadId = scope.thread.threadId;
+  const hostId =
+    input.hostId === undefined
+      ? undefined
+      : yield* resolveHostId((yield* devices.state).hosts, input.hostId);
+  const target =
+    input.deviceId === undefined
+      ? (yield* devices.sessionsForThread(threadId)).findLast(
+          (session) => hostId === undefined || session.hostId === hostId,
+        )
+      : Option.getOrUndefined(
+          yield* devices
+            .locateSession({ threadId, deviceId: input.deviceId, hostId })
+            .pipe(mapLocateErrors),
+        );
+  if (!target) {
+    return yield* new DeviceToolUnavailableError({
+      reason:
+        input.deviceId === undefined
+          ? "No device is open in this thread. Call device_open first."
+          : `Device ${input.deviceId} is not open in this thread. Call device_open first.`,
+    });
+  }
+  return target;
+});
+
+const mutateDevice = (
+  input: DeviceToolTargetInput,
+  action: Parameters<typeof AgentDeviceInteraction.mutate>[1],
+) =>
+  resolveOpenSession(input).pipe(
+    Effect.flatMap((session) => AgentDeviceInteraction.mutate(session, action)),
+  );
+
 const handlers = {
   device_list: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
@@ -378,12 +392,7 @@ const handlers = {
       const holders = yield* settleClaims(opened);
       const agent = yield* devices.agentTarget(opened);
       const hostKind = after.hosts.find((host) => host.id === device.hostId)?.kind;
-      const targetArgs = [
-        ...(agent.agentDeviceId === null
-          ? []
-          : agentDeviceTargetArgs({ ...device, id: agent.agentDeviceId })),
-        ...agent.args,
-      ];
+      const targetArgs = AgentDeviceInteraction.boundAgentDeviceArgs(device, agent);
       const launcher = yield* devices.agentLauncher({ ...opened, targetArgs });
       if (Option.isNone(launcher)) {
         return yield* new DeviceToolUnavailableError({
@@ -405,7 +414,6 @@ const handlers = {
             : []),
           agentDeviceQuickStart(
             device,
-            [],
             command,
             hostKind === "simlock"
               ? {
@@ -421,33 +429,25 @@ const handlers = {
       };
     }).pipe(Effect.mapError(toolError)),
   ),
+  device_open_app: McpToolAccess.actsAsCaller((input) =>
+    mutateDevice(input, { kind: "open", appId: input.appId, relaunch: input.relaunch }),
+  ),
+  device_snapshot: McpToolAccess.readsAsCaller((input) =>
+    resolveOpenSession(input).pipe(Effect.flatMap(AgentDeviceInteraction.snapshot)),
+  ),
+  device_press: McpToolAccess.actsAsCaller((input) =>
+    mutateDevice(input, { kind: "press", ref: input.ref }),
+  ),
+  device_fill: McpToolAccess.actsAsCaller((input) =>
+    mutateDevice(input, { kind: "fill", ref: input.ref, text: input.text }),
+  ),
+  device_scroll: McpToolAccess.actsAsCaller((input) =>
+    mutateDevice(input, { kind: "scroll", direction: input.direction }),
+  ),
   device_screenshot: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
-      const scope = yield* requireDeviceAccess;
+      const target = yield* resolveOpenSession(input);
       const devices = yield* DeviceService.DeviceService;
-      const threadId = scope.thread.threadId;
-      const hostId =
-        input.hostId === undefined
-          ? undefined
-          : yield* resolveHostId((yield* devices.state).hosts, input.hostId);
-      const target =
-        input.deviceId === undefined
-          ? (yield* devices.sessionsForThread(threadId)).findLast(
-              (session) => hostId === undefined || session.hostId === hostId,
-            )
-          : Option.getOrUndefined(
-              yield* devices
-                .locateSession({ threadId, deviceId: input.deviceId, hostId })
-                .pipe(mapLocateErrors),
-            );
-      if (!target) {
-        return yield* new DeviceToolUnavailableError({
-          reason:
-            input.deviceId === undefined
-              ? "No device is open in this thread. Call device_open first."
-              : `Device ${input.deviceId} is not open in this thread. Call device_open first.`,
-        });
-      }
       const shot = yield* devices.screenshot(target);
       const dimensions = readImageDimensions(shot.png);
       if (dimensions === null) {
@@ -481,7 +481,7 @@ const handlers = {
               .locateSession({ threadId: scope.thread.threadId, deviceId, hostId: inputHostId })
               .pipe(mapLocateErrors);
       const hostId = Option.isSome(open) ? open.value.hostId : inputHostId;
-      yield* devices.close({
+      yield* AgentDeviceInteraction.close({
         threadId: scope.thread.threadId,
         ...(hostId === undefined ? {} : { hostId }),
         ...(deviceId === undefined ? {} : { deviceId }),

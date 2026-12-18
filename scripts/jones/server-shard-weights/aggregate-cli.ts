@@ -106,11 +106,15 @@ export function decideAggregate(inputs: AggregateInputs): AggregateOutcome {
   }
   const rejected = (reason: string) => ({ status: "rejected", exitCode: 1, reason }) as const;
   const cacheReceipts = inputs.cacheReceipts ?? new Map<number, string>();
+  let parallelShards = 0;
   for (const [shard, bytes] of cacheReceipts) {
     if (inputs.captures.has(shard)) return rejected(`conflicting evidence for shard ${shard}`);
     try {
       const receipt = JSON.parse(bytes);
+      // Only the hosted lane runner writes this evidence, and it says its files overlapped.
+      if (receipt.executionMode === "parallel") parallelShards += 1;
       if (
+        (receipt.executionMode !== undefined && receipt.executionMode !== "parallel") ||
         receipt.schema !== "jones.server-result-cache/v1" ||
         receipt.commit !== inputs.sha ||
         receipt.run !== inputs.runId ||
@@ -136,11 +140,13 @@ export function decideAggregate(inputs: AggregateInputs): AggregateOutcome {
     return rejected(`missing-shard: ${shards} of ${inputs.shardCount} shards uploaded captures`);
   }
   if (cacheReceipts.size > 0) {
-    return {
-      status: "ineligible",
-      exitCode: 0,
-      reason: `${cacheReceipts.size} shards used per-file test tasks; no full-shard timing measurement`,
-    };
+    // Parallel lanes overlap files in time, so no serial weight can be read from them. Serial
+    // weights refresh from the nightly serial oracle; a parallel main run leaves them alone.
+    const reason =
+      parallelShards === cacheReceipts.size && inputs.captures.size === 0
+        ? `${parallelShards} shards ran parallel lanes; serial weights are not rewritten`
+        : `${cacheReceipts.size} shards used per-file test tasks; no full-shard timing measurement`;
+    return { status: "ineligible", exitCode: 0, reason };
   }
   let result: ReturnType<typeof aggregateServerShardCaptures>;
   try {

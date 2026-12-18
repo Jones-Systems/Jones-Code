@@ -1,0 +1,8 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "server-r2-result-cache",
+  "jonesOwnedPaths": [".github/workflows/jones-nightly-oracle.yml"],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": []
+}

@@ -1,4 +1,5 @@
 import {
+  type OrchestrationV2AppThread,
   type RunId,
   type ThreadId,
   type OrchestrationV2LegacyBootstrapPolicy,
@@ -250,23 +251,33 @@ export const withRetainedRecords = (
   publicStore: Projections.ProjectionStoreV2["Service"],
   storage: Store,
 ) => {
+  const fallbackThread = (value: OrchestrationV2AppThread) =>
+    publicStore.legacyRecords === undefined
+      ? decodeRecordedThread(value)
+      : publicStore.legacyRecords.thread(value);
   const thread = Effect.fn("LegacyDecision.readThread")(function* (threadId: ThreadId) {
     const publicThread = yield* publicStore.getThread(threadId);
-    const retained = yield* storage.readThread(threadId);
-    return (
-      retained?.thread ??
-      (publicStore.legacyRecords === undefined
-        ? yield* decodeRecordedThread(publicThread)
-        : yield* publicStore.legacyRecords.thread(publicThread))
-    );
+    return (yield* storage.readThread(threadId))?.thread ?? (yield* fallbackThread(publicThread));
   });
-  const run = Effect.fn("LegacyDecision.readRun")(function* (value: RecordedRun) {
-    return (
-      (yield* storage.readRun(value.id))?.run ??
-      (publicStore.legacyRecords === undefined
-        ? yield* decodeRecordedRun(value)
-        : yield* publicStore.legacyRecords.run(value))
+  const retainedRecords = Effect.fn("LegacyDecision.retainedRecords")(function* (
+    publicThread: OrchestrationV2AppThread,
+    publicRuns: ReadonlyArray<RecordedRun>,
+  ) {
+    const retained = yield* storage.readThreadWithRuns(
+      publicThread.id,
+      publicRuns.map((run) => run.id),
     );
+    const runs: RecordedRun[] = [];
+    for (const [index, value] of publicRuns.entries()) {
+      const run = retained?.runs[index]?.run;
+      runs.push(
+        run ??
+          (publicStore.legacyRecords === undefined
+            ? yield* decodeRecordedRun(value)
+            : yield* publicStore.legacyRecords.run(value)),
+      );
+    }
+    return { thread: retained?.thread ?? (yield* fallbackThread(publicThread)), runs };
   });
   const mapError = (threadId: ThreadId) =>
     Effect.mapError((cause: unknown) =>
@@ -285,17 +296,16 @@ export const withRetainedRecords = (
     Projections.ProjectionStoreV2Error | LegacyStorageError | Schema.SchemaError
   > {
     const records = yield* publicStore.getThreadRecords(threadId, fields, filter);
-    const retainedThread = yield* thread(threadId);
+    const retained = yield* retainedRecords(
+      records.thread,
+      "runs" in records ? yield* decodeRecordedRuns(records.runs) : [],
+    );
     // Preserve the generic selected-field shape without adding fields the caller did not request.
-    const runs =
-      "runs" in records
-        ? yield* Effect.forEach(yield* decodeRecordedRuns(records.runs), run)
-        : undefined;
     // Every added private value above was decoded/composed; this assertion only relates the selected keys to K.
     return {
       ...records,
-      thread: retainedThread,
-      ...(runs === undefined ? {} : { runs }),
+      thread: retained.thread,
+      ...("runs" in records ? { runs: retained.runs } : {}),
     } as Pick<RecordedThreadProjection, "thread" | K>;
   }, storage.readSnapshot);
   return {
@@ -318,8 +328,7 @@ export const withRetainedRecords = (
         const projection = yield* publicStore.getThreadProjection(threadId);
         return {
           ...projection,
-          thread: yield* thread(threadId),
-          runs: yield* Effect.forEach(projection.runs, run),
+          ...(yield* retainedRecords(projection.thread, projection.runs)),
         };
       },
       (effect, threadId) => storage.readSnapshot(effect).pipe(mapError(threadId)),

@@ -27,6 +27,7 @@ export interface FailoverHostRow {
   readonly id: EnvironmentId;
   readonly label: string;
   readonly readiness: DispatcherHostReadiness;
+  readonly threadTitle?: string | undefined;
 }
 
 export function DispatcherFailoverHosts(props: {
@@ -39,7 +40,7 @@ export function DispatcherFailoverHosts(props: {
   const messages = useMessages();
   return (
     <ScreenScrollView className="flex-1 px-4">
-      {props.hosts.map(({ id, label, readiness }, index) => (
+      {props.hosts.map(({ id, label, readiness, threadTitle }, index) => (
         <View
           key={id}
           className="min-h-[44px] flex-row items-center justify-between gap-3 border-b border-divider py-1"
@@ -49,6 +50,11 @@ export function DispatcherFailoverHosts(props: {
             <Text className="text-sm text-foreground-muted">
               {messages(readinessText[readiness])}
             </Text>
+            {threadTitle ? (
+              <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                {threadTitle}
+              </Text>
+            ) : null}
             {readiness === "not_connected" && (
               <Button
                 label={gt`Connect ${{ environment: label }}`}

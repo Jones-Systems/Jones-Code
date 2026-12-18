@@ -145,7 +145,7 @@ import type {
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- the SDK takes a Node ChildProcess for the CLI.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeUtil from "node:util";
-import { parseCliArgs } from "@t3tools/shared/cliArgs";
+import { resolveClaudeLaunchOptions } from "../../jones/provider/claudeLaunchOptions.ts";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import {
   claudeMcpToolName,
@@ -265,9 +265,6 @@ import {
   type ClaudeSkillTarget,
 } from "../../provider/Drivers/ClaudeSkillDispatch.ts";
 import {
-  claudeLaunchArgDirectories,
-  claudeLaunchArgParseOptions,
-  claudeLaunchArgPluginDirectories,
   customClaudeApiEndpointHost,
   discoverClaudeSkills,
   readClaudeSettingsEnv,
@@ -3040,10 +3037,11 @@ export function makeClaudeQueryOptions(input: {
   readonly claudeInChrome?: boolean;
 }): ClaudeAgentSdkQueryOptions {
   const compiledSelection = compileClaudeModelSelection(input.modelSelection, input.modelCatalog);
+  const launch = resolveClaudeLaunchOptions(input.settings);
   const {
-    // claudeLaunchArgDirectories reads every --add-dir into additionalDirectories.
+    // Repeated --add-dir values arrive in launch.additionalDirectories.
     "add-dir": _launchArgAddDir,
-    // claudeLaunchArgPluginDirectories reads every --plugin-dir into plugins.
+    // Repeated --plugin-dir values arrive in launch.pluginDirectories.
     "plugin-dir": launchArgPluginDir,
     "permission-mode": launchArgPermissionMode,
     "dangerously-skip-permissions": launchArgSkipPermissions,
@@ -3052,9 +3050,7 @@ export function makeClaudeQueryOptions(input: {
     // The SDK replaces this flag with options.settings, so it arrives read as sdkSettings.
     settings: _launchArgSettings,
     ...extraArgs
-  } = input.settings === undefined
-    ? {}
-    : parseCliArgs(input.settings.launchArgs, claudeLaunchArgParseOptions).flags;
+  } = launch.flags;
   // Claude Code overwrites its CLI append text with the SDK's initialize
   // appendSystemPrompt, so launch-argument text has to travel in that value.
   // The CLI puts file text before inline text and trims one trailing newline.
@@ -3068,8 +3064,7 @@ export function makeClaudeQueryOptions(input: {
   if (requestThinkingSummaries && extraArgs["thinking-display"] === undefined) {
     extraArgs["thinking-display"] = "summarized";
   }
-  const pluginDirectories =
-    input.settings === undefined ? [] : claudeLaunchArgPluginDirectories(input.settings.launchArgs);
+  const { pluginDirectories } = launch;
   // A bare --plugin-dir still reaches Claude, which reports the missing path.
   if (launchArgPluginDir === null) extraArgs["plugin-dir"] = null;
   const threadIdentity: ClaudeAgentSdkThreadIdentity = input.resume
@@ -3240,7 +3235,7 @@ export function makeClaudeQueryOptions(input: {
     ...(input.cwd === null ? [] : [input.cwd]),
     ...(input.workspace?.extraRoots ?? []),
     ...(input.attachmentsDir === undefined ? [] : [input.attachmentsDir]),
-    ...claudeLaunchArgDirectories(input.settings?.launchArgs),
+    ...launch.additionalDirectories,
   ];
   const withDirectories =
     additionalDirectories.length === 0 ? options : { ...options, additionalDirectories };
@@ -3260,7 +3255,7 @@ const readClaudeAppendSystemPromptFile = Effect.fnUntraced(function* (input: {
   readonly path: Path.Path;
 }) {
   if (input.settings === undefined) return undefined;
-  const flags = parseCliArgs(input.settings.launchArgs, claudeLaunchArgParseOptions).flags;
+  const flags = resolveClaudeLaunchOptions(input.settings).flags;
   // parseCliArgs gives null for a flag with no following value. An explicit
   // `--append-system-prompt ""` is a value the CLI accepts, so it stays.
   if (flags["append-system-prompt"] === null) {
@@ -3304,22 +3299,27 @@ export const readClaudeLaunchArgSettings = Effect.fn("ClaudeAdapterV2.readLaunch
     readonly fileSystem: FileSystem.FileSystem;
     readonly path: Path.Path;
   }) {
-    if (input.settings === undefined) return undefined;
-    const value = parseCliArgs(input.settings.launchArgs, claudeLaunchArgParseOptions).flags
-      .settings;
-    if (value === undefined) return undefined;
-    const trimmed = value?.trim() ?? "";
-    if (trimmed.length === 0) return yield* new ClaudeSettingsLaunchArgError({});
+    const { settingsOverride: override, overriddenLegacyFlags } = resolveClaudeLaunchOptions(
+      input.settings,
+    );
+    if (overriddenLegacyFlags.length > 0) {
+      yield* Effect.logWarning("Claude launchOptions override overlapping launchArgs flags", {
+        flags: overriddenLegacyFlags,
+      });
+    }
+    if (override === undefined) return undefined;
+    const { kind, value } = override;
+    if (value.length === 0) return yield* new ClaudeSettingsLaunchArgError({});
     // The CLI also wants a closing brace, but then malformed JSON, secrets included, would
     // become the file path in the error message.
-    if (trimmed.startsWith("{")) {
-      return (yield* decodeClaudeLaunchArgSettings(trimmed).pipe(
+    if (kind === "inline") {
+      return (yield* decodeClaudeLaunchArgSettings(value).pipe(
         Effect.mapError((cause) => new ClaudeSettingsLaunchArgError({ cause })),
       )) as ClaudeSdkSettings;
     }
     const filePath = input.path.resolve(
       input.cwd ?? ".",
-      expandHomePath(trimmed, yield* HostProcess.HomeDirectory),
+      expandHomePath(value, yield* HostProcess.HomeDirectory),
     );
     return (yield* input.fileSystem.readFileString(filePath).pipe(
       Effect.flatMap(decodeClaudeLaunchArgSettings),
@@ -7241,10 +7241,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
       };
       if (!browserToolsAvailable || instanceEnv("CLAUDE_CODE_ENABLE_CFC") !== undefined)
         return false;
-      const launchArgs = parseCliArgs(
-        adapterOptions.settings.launchArgs,
-        claudeLaunchArgParseOptions,
-      ).flags;
+      const launchArgs = resolveClaudeLaunchOptions(adapterOptions.settings).flags;
       if (launchArgs.chrome !== undefined || launchArgs["no-chrome"] !== undefined) return false;
       const host = { platform: hostPlatform, home: hostHome, environment: hostEnvironment };
       if (!(yield* hasClaudeInChromeExtension(host))) return false;

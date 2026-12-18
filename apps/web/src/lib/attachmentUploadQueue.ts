@@ -40,6 +40,7 @@ import { attachmentEnvironment } from "../state/attachments";
 import { readEnvironmentScope, readPreparedConnection } from "../state/session";
 import type { AttachmentUploadState, ReadyAttachmentUpload } from "./attachmentUploadState";
 import { m } from "../i18n/messages";
+import { transferWithRefusalRetry, watchUploadOrigin } from "../jones/attachmentUploadRecovery";
 
 const MAX_UPLOADS_PER_ENVIRONMENT = 3;
 const UPLOAD_STALL_TIMEOUT_MS = 5 * 60_000;
@@ -150,14 +151,21 @@ function uploadBytes(input: {
   readonly signal: AbortSignal;
   readonly onProgress: (progress: number) => void;
   readonly onTransportFailure: () => void;
-}): Promise<void> {
+  readonly canRetry: boolean;
+}): Promise<void | "refused"> {
   const xhr = new XMLHttpRequest();
-  return new Promise<void>((resolve, reject) => {
+  return new Promise<void | "refused">((resolve, reject) => {
     xhr.open("POST", input.url, true);
     xhr.timeout = UPLOAD_STALL_TIMEOUT_MS;
     xhr.setRequestHeader("Content-Type", input.mimeType);
     const startedAt = performance.now();
+    let sentBytes = false;
+    let refused = false;
+    xhr.upload.onerror = () => {
+      refused = !sentBytes && performance.now() - startedAt < 100;
+    };
     xhr.upload.addEventListener("progress", (event) => {
+      if (event.loaded > 0) sentBytes = true;
       // `timeout` counts from the start of the request. Moving it forward with each progress
       // event lets a large file take as long as it needs and still ends one that stops moving.
       xhr.timeout = Math.ceil(performance.now() - startedAt) + UPLOAD_STALL_TIMEOUT_MS;
@@ -173,6 +181,7 @@ function uploadBytes(input: {
       }
     });
     xhr.addEventListener("error", () => {
+      if (input.canRetry && refused) return resolve("refused");
       input.onTransportFailure();
       reject(new Error(m(msg("Upload failed"))));
     });
@@ -289,30 +298,33 @@ const uploadJob = Effect.fn("WebAttachmentUploads.upload")(function* (job: Uploa
       return connection ? resolveAssetUrl(connection.httpBaseUrl, relativeUrl) : null;
     },
     transport: (url) =>
-      Effect.tryPromise({
-        try: (signal) =>
-          uploadBytes({
-            url,
-            file,
-            mimeType,
-            signal,
-            onTransportFailure: () => {
-              transportFailed = true;
-            },
-            onProgress: (progress) => {
-              const step = Math.floor(progress * 20);
-              if (step === lastStep || signal.aborted) return;
-              lastStep = step;
-              setUploadState(job.image.id, {
-                status: "uploading",
-                environmentId: job.environmentId,
-                progress,
-                ...(job.previous ? { previous: job.previous } : {}),
-              });
-            },
-          }),
-        catch: attachmentUploadError,
-      }),
+      transferWithRefusalRetry((canRetry) =>
+        Effect.tryPromise({
+          try: (signal) =>
+            uploadBytes({
+              canRetry,
+              url,
+              file,
+              mimeType,
+              signal,
+              onTransportFailure: () => {
+                transportFailed = true;
+              },
+              onProgress: (progress) => {
+                const step = Math.floor(progress * 20);
+                if (step === lastStep || signal.aborted) return;
+                lastStep = step;
+                setUploadState(job.image.id, {
+                  status: "uploading",
+                  environmentId: job.environmentId,
+                  progress,
+                  ...(job.previous ? { previous: job.previous } : {}),
+                });
+              },
+            }),
+          catch: attachmentUploadError,
+        }),
+      ),
   });
   if (result.status === "uploaded") {
     setUploadState(job.image.id, {
@@ -446,12 +458,7 @@ export function startAttachmentUpload(input: {
       (state) => state.phase === "connected",
     );
   const ownsImage = () => heldUploads.get(input.image.id)?.job === job;
-  let wasConnected = isConnected();
-  const stopWatchingConnection = appAtomRegistry.subscribe(connectionAtom, () => {
-    const connected = isConnected();
-    const reconnected = connected && !wasConnected;
-    wasConnected = connected;
-    if (!reconnected) return;
+  const retryAfterRecovery = () => {
     // HTTP failures can follow reconnection; await the attempt and retry only if this job still owns the file.
     Effect.runFork(
       awaitHeldUpload(input.image.id).pipe(
@@ -468,11 +475,22 @@ export function startAttachmentUpload(input: {
         ),
       ),
     );
+  };
+  let wasConnected = isConnected();
+  const stopConnection = appAtomRegistry.subscribe(connectionAtom, () => {
+    const connected = isConnected();
+    const reconnected = connected && !wasConnected;
+    wasConnected = connected;
+    if (reconnected) retryAfterRecovery();
   });
+  const stopOrigin = watchUploadOrigin(job.environmentId, retryAfterRecovery);
   heldUploads.set(input.image.id, {
     job,
     release: uploads.hold(job),
-    stopWatchingConnection,
+    stopWatchingConnection: () => {
+      stopConnection();
+      stopOrigin();
+    },
   });
   // A finished upload lets go of its image; a failed one stays held for its retry.
   uploads.current(jobKey(job))?.addObserver((exit) => {

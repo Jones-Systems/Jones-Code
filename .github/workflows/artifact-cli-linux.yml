@@ -27,8 +27,8 @@ permissions:
   actions: read
 
 concurrency:
-  group: artifact-cli-linux-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: artifact-cli-linux-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   build:
@@ -136,7 +136,7 @@ jobs:
       - name: Build CLI single-executable
         env:
           # Keep this aligned with engines.node in the root package.json.
-          VP_NODE_VERSION: "26.13.1"
+          VP_NODE_VERSION: "26.15.1"
         run: node apps/server/scripts/cli.ts build-exe --verbose
 
       - name: Build and stage resource monitor

@@ -1567,6 +1567,14 @@ const decodeThreadReadArguments = Schema.decodeUnknownEffect(
   { onExcessProperty: "error" },
 );
 
+const STRICT_TOOL_ARGUMENT_DECODERS: Readonly<
+  Record<string, (payload: unknown) => Effect.Effect<unknown, Schema.SchemaError>>
+> = {
+  t3_thread_read: decodeThreadReadArguments,
+  t3_thread_checklist_read: ThreadChecklistTools.decodeThreadChecklistReadArguments,
+  t3_thread_checklist_update: ThreadChecklistTools.decodeThreadChecklistUpdateArguments,
+};
+
 /** `McpServer.registerToolkit` advertises the full codec schema; agents get the compact one. */
 const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(function* <
   Tools extends Record<string, Tool.Any>,
@@ -1580,15 +1588,16 @@ const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(f
     ...server,
     addTool: Effect.fn("McpServer.addTool", { attributes: routineSpan })(function (options) {
       const tool = tools[options.tool.name];
+      const strictDecoder = STRICT_TOOL_ARGUMENT_DECODERS[options.tool.name];
       return server.addTool(
         tool === undefined
           ? options
           : {
               ...options,
               handle:
-                options.tool.name === "t3_thread_read"
+                strictDecoder !== undefined
                   ? (payload) =>
-                      decodeThreadReadArguments(payload).pipe(
+                      strictDecoder(payload).pipe(
                         Effect.mapError(
                           (cause) => new McpSchema.InvalidParams({ message: cause.message }),
                         ),
@@ -1598,7 +1607,7 @@ const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(f
               tool: new McpSchema.Tool({
                 ...options.tool,
                 inputSchema:
-                  options.tool.name === "t3_thread_read"
+                  strictDecoder !== undefined
                     ? { ...advertisedJsonSchema(tool), additionalProperties: false }
                     : advertisedJsonSchema(tool),
               }),
@@ -1769,7 +1778,7 @@ const layerIssuesToolkit = toolkitRegistration(IssuesToolkit, IssuesHandlers.lay
 const layerDeviceStandardToolkitRegistration = toolkitRegistration(
   DeviceStandardToolkit,
   DeviceHandlers.layerStandard,
-);
+).pipe(Layer.provide(ProcessRunner.layer));
 
 const layerDeviceScreenshotRegistration = imageToolRegistration(
   registerDeviceScreenshot(),

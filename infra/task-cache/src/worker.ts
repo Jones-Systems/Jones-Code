@@ -96,6 +96,7 @@ export const layer = Worker.make(
     return {
       fetch: Effect.gen(function* () {
         const request = yield* Cloudflare.Workers.Request;
+        // Native clients dispatch only through the legacy Jones Code prefix.
         if (new URL(request.url).pathname.startsWith(NativeClients.routePrefix)) {
           const native = yield* NativeClients.NativeClients.pipe(Effect.provide(nativeRuntime));
           return HttpServerResponse.fromWeb(yield* native.handle(request));

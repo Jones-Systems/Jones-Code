@@ -68,6 +68,7 @@ const drain = Effect.forEach(Array.from({ length: 60 }), () => Effect.yieldNow, 
 const makeHarness = Effect.fn("ConnectRecoveryTest.makeHarness")(function* (options?: {
   readonly probe?: RpcSession.RpcSession["probe"];
   readonly http?: HttpClient.HttpClient;
+  readonly initialEntry?: ConnectionCatalogEntry;
 }) {
   const identity = yield* Ref.make<Option.Option<CloudSessionIdentity>>(
     Option.some({ accountId: "account-a" }),
@@ -78,7 +79,8 @@ const makeHarness = Effect.fn("ConnectRecoveryTest.makeHarness")(function* (opti
   const preflightStarted = yield* Deferred.make<void>();
   const consuming = yield* Deferred.make<void>();
   const consumeGate = yield* Deferred.make<void>();
-  let authoritative: ConnectionCatalogEntry | undefined = entry;
+  const initialEntry = options?.initialEntry ?? (options?.probe ? preferredOnly : entry);
+  let authoritative: ConnectionCatalogEntry | undefined = initialEntry;
   let restored = false;
   let holdConsumption = false;
   let ownerCalls = 0;
@@ -94,7 +96,10 @@ const makeHarness = Effect.fn("ConnectRecoveryTest.makeHarness")(function* (opti
     Effect.provideService(ConnectionResolver.ConnectionResolver, {
       prepare: (catalog) =>
         Effect.gen(function* () {
-          if (catalog.target._tag !== "SshConnectionTarget") {
+          if (
+            catalog.target._tag !== "SshConnectionTarget" &&
+            catalog.target !== options?.initialEntry?.target
+          ) {
             if (!restored) return yield* unavailable();
             yield* Deferred.succeed(preflightStarted, undefined);
             yield* nextPreparation.pipe(
@@ -155,8 +160,7 @@ const makeHarness = Effect.fn("ConnectRecoveryTest.makeHarness")(function* (opti
     ),
   );
   const start = (scope?: Scope.Scope) => {
-    const catalog = options?.probe ? preferredOnly : entry;
-    const make = EnvironmentSupervisor.make(catalog, {
+    const make = EnvironmentSupervisor.make(initialEntry, {
       initiallyDesired: true,
       betterRouteEntryOwner: {
         withCurrentEntry: (use) =>
@@ -249,6 +253,73 @@ const unchanged = (
 };
 
 describe("Connect preferred route recovery through the production driver and supervisor", () => {
+  it.effect.each(["ready", "failed", "signed out", "account changed", "origin recovered"] as const)(
+    "switches a silent direct HTTP origin only to a verified Relay (%s)",
+    (scenario) =>
+      Effect.gen(function* () {
+        const direct = { environmentId, label: preferred.label, connectionId: "bearer:direct" };
+        let checks = 0;
+        let silent = false;
+        const h = yield* makeHarness({
+          initialEntry: {
+            target: new BearerConnectionTarget(direct),
+            profile: Option.some(
+              new BearerConnectionProfile({
+                ...direct,
+                httpBaseUrl: "https://recovery.example.test/",
+                wsBaseUrl: "wss://recovery.example.test/",
+              }),
+            ),
+            alternateRoutes: [{ target: preferred, profile: Option.none() }],
+            enabled: true,
+          },
+          http: HttpClient.make((request) =>
+            Effect.sync(() => {
+              const answered = !silent || (++checks === 2 && scenario === "origin recovered");
+              return HttpClientResponse.fromWeb(
+                request,
+                answered
+                  ? Response.json({
+                      environmentId,
+                      label: preferred.label,
+                      platform: { os: "linux", arch: "x64" },
+                      serverVersion: "0.0.0-test",
+                      orchestrationProtocolVersion: ORCHESTRATION_PROTOCOL_VERSION,
+                      capabilities: { repositoryIdentity: true },
+                    })
+                  : new Response(null, { status: 503 }),
+              );
+            }),
+          ),
+        });
+        const supervisor = yield* h.start();
+        yield* connected(supervisor);
+        expect(h.sockets[0]?.target._tag).toBe("BearerConnectionTarget");
+        silent = true;
+        h.restore({
+          preparation:
+            scenario === "failed"
+              ? Effect.fail(unavailable())
+              : scenario === "account changed"
+                ? Ref.set(h.identity, Option.some({ accountId: "account-b" }))
+                : Effect.void,
+        });
+        if (scenario === "signed out") yield* Ref.set(h.identity, Option.none());
+        yield* supervisor.checkHttpOrigin!;
+        yield* drain;
+        expect(yield* Deferred.isDone(h.preflightStarted)).toBe(scenario !== "signed out");
+        if (scenario === "ready") {
+          yield* connected(supervisor, 2);
+          expect(h.sockets[1]?.target).toBe(preferred);
+          expect(h.released).toEqual([h.sockets[0]]);
+        } else {
+          expect(h.sockets).toHaveLength(1);
+          expect(h.released).toHaveLength(0);
+          expect(checks).toBe(scenario === "origin recovered" ? 2 : 1);
+        }
+      }),
+  );
+
   it.effect("prepares restored unchecked Connect exactly once without opening a socket", () =>
     Effect.gen(function* () {
       const h = yield* makeHarness();

@@ -1,0 +1,16 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "typed-device-mcp",
+  "jonesOwnedPaths": [
+    "apps/server/src/device/AgentDeviceInteraction.ts",
+    "apps/server/src/device/AgentDeviceInteraction.test.ts"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/mcp/toolkits/device/handlers.ts",
+      "to": "apps/server/src/device/AgentDeviceInteraction.ts"
+    }
+  ]
+}

@@ -48,7 +48,12 @@ export function jonesCheckOutcome(state: JonesUpdateState | null) {
   const kind = failed ? "failure" : classification!.kind;
   const checkedAt = failed ? lastCheck.at : classification!.checkedAt;
   const timestamp = Date.parse(checkedAt);
-  const message = failed ? failedCheckText(lastCheck.reason) : checkText[kind];
+  const outcome = failed ? failedCheckText(lastCheck.reason) : checkText[kind];
+  const cancelled = classification?.cancelledQualificationCount ?? 0;
+  const message =
+    kind === "no-eligible-package-in-window" && cancelled > 0
+      ? `${outcome} ${cancelled} qualification ${cancelled === 1 ? "check was" : "checks were"} cancelled.`
+      : outcome;
   return {
     kind,
     text: Number.isFinite(timestamp)

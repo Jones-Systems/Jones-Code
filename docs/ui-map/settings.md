@@ -74,10 +74,9 @@ No separate reviewed geometry baseline is asserted by this map.
   [NoActiveThreadState](../../apps/web/src/components/NoActiveThreadState.tsx),
   [Pull requests](../../apps/web/src/routes/_chat.pull-requests.tsx),
   [Usage](../../apps/web/src/components/usage/UsagePage.tsx),
-  [Conversations](../../apps/web/src/components/conversations/ConversationLibraryPage.tsx),
   [Work queue](../../apps/web/src/jones/workQueue/UnifiedQueuePage.tsx) and
   [Design requests](../../apps/web/src/jones/designRequests/DesignRequestsPage.tsx).
-  These consumers are untested; the last five are outside this partial map.
+  These consumers are untested; the last four are outside this partial map.
   Shared UI primitives have broader consumers not inventoried here.
 
 ## Entry paths and journeys

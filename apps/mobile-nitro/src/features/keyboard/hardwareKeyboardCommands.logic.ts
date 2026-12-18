@@ -1,10 +1,4 @@
-import {
-  THREAD_JUMP_KEYBINDING_COMMANDS,
-  type ThreadJumpKeybindingCommand,
-} from "@t3tools/contracts";
-
 export type HardwareKeyboardCommand =
-  | ThreadJumpKeybindingCommand
   | "commandPalette"
   | "paletteNext"
   | "palettePrevious"
@@ -76,10 +70,6 @@ export function dispatchHardwareKeyboardCommand(command: HardwareKeyboardCommand
     if (handler(command) !== false) return true;
   }
   return false;
-}
-
-export function threadJumpIndex(command: HardwareKeyboardCommand): number {
-  return THREAD_JUMP_KEYBINDING_COMMANDS.findIndex((candidate) => candidate === command);
 }
 
 export function nextEnvironmentId<T extends { readonly environmentId: string }>(

@@ -5,7 +5,10 @@ import { SettingsSection } from "../../components/settings/settingsLayout";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { namedClipboardTarget, useCopyToClipboard } from "../../hooks/useCopyToClipboard";
-import { PersonalSidebarGroupHeader } from "../workstreams/PersonalSidebarGroupHeader";
+import {
+  PersonalSidebarGroupHeader,
+  WorkstreamRailToggle,
+} from "../workstreams/PersonalSidebarGroupHeader";
 import { PersonalStatusPill } from "../workstreams/PersonalStatusPill";
 import type { PersonalStatusFilter } from "../workstreams/personalStatusFilter";
 import { ThreadStatusFilterPill } from "../threadStatusFilter/ThreadStatusFilterPill";
@@ -483,8 +486,19 @@ function ThreadBoardPreview({
             statusFilter={filter}
             onStatusFilterChange={setFilter}
           />
-          {showStatus("done") ? card("Assess CI performance", "Jones Code · Done") : null}
-          {showStatus("failed") ? card("Run build verification", "Jones Code · Failed") : null}
+          {board.clickRailToCollapse !== false && sidebar.workstreamAccentLine !== "hidden" ? (
+            <WorkstreamRailToggle
+              name="CI & Test Efficiency"
+              collapsed={collapsed}
+              onToggle={() => setCollapsed((value) => !value)}
+            />
+          ) : null}
+          {!collapsed && showStatus("done")
+            ? card("Assess CI performance", "Jones Code · Done")
+            : null}
+          {!collapsed && showStatus("failed")
+            ? card("Run build verification", "Jones Code · Failed")
+            : null}
         </section>
         <section data-jones-board-section="unassigned" className="rounded-lg">
           <div
@@ -620,6 +634,19 @@ export function ThreadBoardAppearanceSettings() {
                   ) : null}
                   {title === "Workstream headers and filters" ? (
                     <>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        aria-pressed={appearance.clickRailToCollapse !== false}
+                        onClick={() =>
+                          set(
+                            "clickRailToCollapse",
+                            appearance.clickRailToCollapse === false ? undefined : false,
+                          )
+                        }
+                      >
+                        <T>Click the Workstream color bar to collapse or expand</T>
+                      </Button>
                       <ChoiceControl
                         label={gt`Workstream icon fit`}
                         value={appearance.headerIconFit}

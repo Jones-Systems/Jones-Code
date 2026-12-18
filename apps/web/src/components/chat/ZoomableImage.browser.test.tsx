@@ -366,4 +366,44 @@ describe("image zoom interactions", () => {
     await click(container.querySelector('[aria-label="Fit image"]')!);
     expect(input().value).toBe("100");
   });
+
+  it("keeps pinch zoom applied before the first panel measurement and resets on later resizes", async () => {
+    await using _fixture = await setupTest();
+    await act(() =>
+      root.rerender(
+        <div style={{ width: 500, height: 600, display: "flex", flexDirection: "column" }}>
+          <PreviewImageContent
+            src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1600' height='900'%3E%3C/svg%3E"
+            name="Pinch before resize"
+          />
+        </div>,
+      ),
+    );
+    Object.defineProperties(image(), {
+      naturalWidth: { value: 1600 },
+      naturalHeight: { value: 900 },
+    });
+    await dispatch(image(), new Event("load"));
+
+    for (let step = 0; step < 2; step++) {
+      const pinch = new WheelEvent("wheel", {
+        deltaY: -25,
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      await dispatch(image(), pinch);
+      expect(pinch.defaultPrevented).toBe(true);
+    }
+
+    // Initial panel measurement completes fit without discarding the user's pinch zoom.
+    await act(() => resize([{ contentRect: { width: 468, height: 528 } }]));
+    expect(input().value).toBe(String(Math.round(Math.E ** 0.5 * 100)));
+    expect(Number.parseFloat(image().style.width)).toBeCloseTo(468 * Math.E ** 0.5, 0);
+
+    // Subsequent panel resizes still refit back to 100%.
+    await act(() => resize([{ contentRect: { width: 308, height: 528 } }]));
+    expect(input().value).toBe("100");
+    expect(Number.parseFloat(image().style.width)).toBeCloseTo(308, 0);
+  });
 });

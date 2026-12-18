@@ -1,11 +1,13 @@
 // Server test results shared through the Jones task cache Worker: main stores one manifest of
 // per-file input digests; a pull request shard verifies it against an immutable marker artifact
 // and reuses only files whose own input digest matches. Any cache failure runs the shard fresh.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import { caseResults } from "./server-result-cases.mjs";
+import { decodeTestReceipt, serverShardCommand } from "./test-receipt.cjs";
 
 // Server-relative tests that always run fresh. The pilot driver keeps the same list.
 export const alwaysFresh = [
@@ -21,6 +23,7 @@ export const workerUserAgent = "vite-task/1.9.0";
 export const valueLimit = 4 * 1024 * 1024;
 const responseLimit = 20 * 1024 * 1024;
 const maxEntries = 16;
+const maxAhead = 20;
 const canonicalPaths = [".github/workflows/ci.yml", ".github/workflows/ci.yml@refs/heads/main"];
 const sha256Pattern = /^[a-f0-9]{64}$/;
 const commitPattern = /^[a-f0-9]{40}$/;
@@ -481,10 +484,51 @@ async function runArtifacts(api, repository, run, options) {
   return artifacts;
 }
 
-/**
- * The newest successful canonical `ci.yml` push to main that is an ancestor of the pull
- * request base and left a marker artifact. The marker name carries the manifest's SHA-256.
- */
+const publisherJob = "Server Cache (main R2 publisher)";
+
+async function hasSuccessfulServerJobs(api, repository, run, attempt, options) {
+  const missing = new Set([
+    publisherJob,
+    ...Array.from({ length: 8 }, (_, i) => `Test Server ${i + 1}`),
+  ]);
+  for (let page = 1; page <= 5; page += 1) {
+    const listing = await githubJson(
+      api,
+      `/repos/${repository}/actions/runs/${run}/attempts/${attempt}/jobs?per_page=100&page=${page}`,
+      options,
+    );
+    if (!Array.isArray(listing?.jobs)) return false;
+    for (const job of listing.jobs) {
+      const name = job?.name;
+      if (typeof name !== "string" || (name !== publisherJob && !name.startsWith("Test Server ")))
+        continue;
+      if (job.status !== "completed" || job.conclusion !== "success") return false;
+      missing.delete(name);
+    }
+    if (listing.jobs.length < 100 || listing.total_count === page * 100) return missing.size === 0;
+  }
+  // An uninspected page could contain another server job that did not pass.
+  return false;
+}
+
+// A branch can advance while the PR checkout waits for a runner. Use GitHub's
+// reachability and commit counts instead of positions in a paginated history.
+async function producerDistance(api, repository, baseSha, commit, options) {
+  if (commit === baseSha) return 0;
+  const comparison = await githubJson(
+    api,
+    `/repos/${repository}/compare/${baseSha}...${commit}?per_page=1`,
+    options,
+  );
+  const { status, ahead_by: ahead, behind_by: behind } = comparison ?? {};
+  if (!Number.isSafeInteger(ahead) || ahead < 0 || !Number.isSafeInteger(behind) || behind < 0)
+    throw new CacheFallback("github-malformed", "compare");
+  if (status === "behind" && ahead === 0 && behind > 0) return -behind;
+  if (status === "ahead" && behind === 0 && ahead > 0 && ahead <= maxAhead) return ahead;
+  return null;
+}
+
+/** The closest canonical main push with an immutable marker and successful server results. */
 export async function resolveProducer({
   api,
   repository,
@@ -493,52 +537,67 @@ export async function resolveProducer({
   fetchImpl,
   timeoutMs,
   lookback = 20,
-  candidates = 5,
+  candidates = 10,
 }) {
   const options = { token, fetchImpl, timeoutMs };
   const runs = await githubJson(
     api,
-    `/repos/${repository}/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=${lookback}`,
+    `/repos/${repository}/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=${lookback}`,
     options,
   );
   if (!Array.isArray(runs?.workflow_runs)) throw new CacheFallback("github-malformed", "runs");
-  const history = await githubJson(
-    api,
-    `/repos/${repository}/commits?sha=${baseSha}&per_page=100`,
-    options,
-  );
-  if (!Array.isArray(history)) throw new CacheFallback("github-malformed", "commits");
-  const ancestors = new Set(history.map((commit) => commit?.sha));
+  let closest;
+  let closestDistance = Infinity;
   let examined = 0;
   for (const run of runs.workflow_runs) {
     if (
       run?.head_branch !== "main" ||
       run.event !== "push" ||
-      run.conclusion !== "success" ||
+      run.status !== "completed" ||
+      (run.conclusion !== "success" && run.conclusion !== "failure") ||
       !canonicalPaths.includes(run.path) ||
       run.repository?.full_name !== repository ||
       !commitPattern.test(run.head_sha ?? "") ||
-      !Number.isSafeInteger(run.id) ||
-      !ancestors.has(run.head_sha)
+      !Number.isSafeInteger(run.id)
     )
       continue;
     if (examined >= candidates) break;
     examined += 1;
     const markers = (await runArtifacts(api, repository, run.id, options))
       .filter((artifact) => artifact?.expired === false)
-      .map((artifact) => ({ artifact, marker: parseMarkerName(artifact.name) }))
-      .filter(({ marker }) => marker?.commit12 === run.head_sha.slice(0, 12))
-      .sort((a, b) => Number(b.marker.attempt) - Number(a.marker.attempt));
-    const newest = markers[0]?.marker;
-    if (newest)
-      return {
-        repository,
-        commit: run.head_sha,
-        run: String(run.id),
-        attempt: newest.attempt,
-        manifestSha256: newest.sha256,
-      };
+      .map((artifact) => parseMarkerName(artifact.name))
+      .filter((marker) => marker?.commit12 === run.head_sha.slice(0, 12))
+      .sort((a, b) => Number(b.attempt) - Number(a.attempt));
+    let verified;
+    const checkedAttempts = new Set();
+    for (const marker of markers) {
+      if (checkedAttempts.has(marker.attempt)) continue;
+      checkedAttempts.add(marker.attempt);
+      if (
+        run.conclusion === "success" ||
+        (await hasSuccessfulServerJobs(api, repository, run.id, marker.attempt, options))
+      ) {
+        verified = marker;
+        break;
+      }
+    }
+    if (!verified) continue;
+    const distance = await producerDistance(api, repository, baseSha, run.head_sha, options);
+    if (distance === null) continue;
+    const closer = Math.abs(distance) < Math.abs(closestDistance);
+    const ancestorTie = distance < 0 && distance === -closestDistance;
+    if (!closer && !ancestorTie) continue;
+    closest = {
+      repository,
+      commit: run.head_sha,
+      run: String(run.id),
+      attempt: verified.attempt,
+      manifestSha256: verified.sha256,
+    };
+    closestDistance = distance;
+    if (distance === 0) break;
   }
+  if (closest) return closest;
   throw new CacheFallback("no-canonical-producer", examined + " candidates");
 }
 
@@ -546,6 +605,7 @@ export async function resolveProducer({
 // paths and credentials must never enter the environment fingerprint.
 export function serverEnvironmentDigest(env) {
   const scratch = env.JONES_CHECKOUT_TEST_SCRATCH;
+  const epoch = cacheEpoch(env);
   const mode =
     scratch &&
     env.RUNNER_TEMP &&
@@ -563,13 +623,41 @@ export function serverEnvironmentDigest(env) {
       env.TZ,
       env.LANG,
       env.LC_ALL,
+      env.ImageVersion,
       mode,
+      ...(epoch ? [epoch] : []),
     ]),
   );
 }
 
-/** Whether this shard may read the cache, from the runner environment alone. */
-export function cacheEnvironment(env, { allowLoopbackHttp = false } = {}) {
+export function cacheEpoch(env) {
+  return env.JONES_SERVER_R2_CACHE_EPOCH || null;
+}
+
+function checkoutBaseSha(pull, cwd) {
+  if (!commitPattern.test(pull.head?.sha ?? "")) return pull.base.sha;
+  try {
+    // Read the commit object so the recorded parents are visible even at depth one.
+    const commit = NodeChildProcess.execFileSync(
+      "git",
+      ["--no-replace-objects", "cat-file", "commit", "HEAD"],
+      {
+        cwd,
+        encoding: "utf8",
+        env: { ...childEnvironment(process.env), GIT_NO_LAZY_FETCH: "1" },
+        stdio: ["ignore", "pipe", "ignore"],
+      },
+    );
+    const parents = [...commit.split("\n\n", 1)[0].matchAll(/^parent ([a-f0-9]{40})$/gm)];
+    if (parents.length === 2 && parents[1][1] === pull.head.sha) return parents[0][1];
+  } catch {
+    // An unavailable Git checkout leaves the event base as the fallback.
+  }
+  return pull.base.sha;
+}
+
+/** Whether this shard may read the cache, and the base it should compare against. */
+export function cacheEnvironment(env, { allowLoopbackHttp = false, cwd } = {}) {
   const no = (reason) => ({ enabled: false, reason });
   if (env.JONES_SERVER_R2_CACHE === "off") return no("disabled");
   if (!env.JONES_TASK_CACHE_URL) return no("missing-endpoint");
@@ -602,7 +690,7 @@ export function cacheEnvironment(env, { allowLoopbackHttp = false } = {}) {
     githubToken,
     api: trimSlash(api),
     repository: env.GITHUB_REPOSITORY,
-    baseSha: pull.base.sha,
+    baseSha: checkoutBaseSha(pull, cwd),
   };
 }
 
@@ -652,7 +740,12 @@ export async function prepareManifest({ env, runtime, fetchImpl, allowLoopbackHt
       timeoutMs,
     });
     parseManifest(bytes, producer, runtime);
-    return { producer, value: bytes.toString("base64") };
+    const epoch = cacheEpoch(env);
+    return {
+      producer,
+      value: bytes.toString("base64"),
+      ...(epoch ? { cacheEpoch: epoch } : {}),
+    };
   } catch (error) {
     return { reason: error instanceof CacheFallback ? error.reason : "prepare-error" };
   }
@@ -747,6 +840,34 @@ export function verifyAudit(plan, outcomes) {
   return { file: plan.audit, matched: differing.length === 0, differing };
 }
 
+// A failing file (including an afterAll leak) cannot produce passing cache evidence.
+// It can still prove a disagreement with the cached pass.
+export function failedAudit(plan, report, serverRoot) {
+  const module = report?.testResults?.find(
+    (result) =>
+      typeof result.name === "string" &&
+      NodePath.relative(serverRoot, moduleName(result.name, serverRoot)) === plan.audit,
+  );
+  return module?.status === "failed" ? { file: plan.audit, differing: ["moduleStatus"] } : null;
+}
+
+export function cacheEscapeAlarm({ plan, audit, outcome, consumer, shard, epoch, lane }) {
+  const { file, differing } = audit;
+  const cached = plan.manifest.files[file];
+  return {
+    event: "jones_ci_cache_escape_alarm",
+    severity: "P0",
+    file,
+    inputDigest: cached.inputDigest,
+    cachedProducer: { ...plan.producer, outcome: cached },
+    freshRun: { ...consumer, shard, outcome, differing },
+    executionMode: { cache: plan.mode, lane, isolate: lane !== "pure" },
+    cacheEpoch: epoch,
+    remediation:
+      "Bump JONES_SERVER_R2_CACHE_EPOCH in CI, rerun the shard fresh, and investigate the disagreement before reusing results.",
+  };
+}
+
 /** `server-result-cache.json`: how each file of the shard was satisfied, for Server Timings. */
 export function shardEvidence({
   plan,
@@ -776,6 +897,9 @@ export function shardEvidence({
     schema: "jones.server-result-cache/v1",
     ...consumer,
     shard,
+    // Only the hosted lane runner writes this evidence. Its files overlap in time, so Server
+    // Timings takes no serial weights from it.
+    executionMode: "parallel",
     weightsDigest: weightsDigest || null,
     elapsedMs,
     cacheHits: plan.cachedFiles.length,
@@ -796,10 +920,19 @@ export function shardEvidence({
   };
 }
 
-function readReceipts(directory, { attempt, repository, commit, run }, expectedShards) {
+// Receipts are stamped by the runner that produced them; allow for a little clock skew.
+const receiptClockSkewMs = 5 * 60_000;
+
+function readReceipts(
+  directory,
+  { attempt, repository, commit, run },
+  expectedShards,
+  now = Date.now(),
+) {
   if (!Number.isSafeInteger(expectedShards) || expectedShards < 1)
     throw new Error("Expected --expected-shards with a positive shard count");
   let environmentDigest;
+  let executionMode;
   const shards = new Map();
   const names = NodeFS.readdirSync(directory).filter((name) =>
     new RegExp(`^test-cases-test_server-a${attempt}-s\\d+$`).test(name),
@@ -809,13 +942,16 @@ function readReceipts(directory, { attempt, repository, commit, run }, expectedS
       NodeFS.readFileSync(NodePath.join(directory, name, "test-receipt.json"), "utf8"),
     );
     const reportBytes = NodeFS.readFileSync(NodePath.join(directory, name, "test-results.json"));
-    // Only the serial test command and its reporting options are valid evidence.
-    const shard =
-      /^vp run --filter t3 test --shard ([1-9]\d*)\/([1-9]\d*)(?: --reporter=[\w./-]+)+(?: --outputFile\.json="\$RUNNER_TEMP\/test-results\.json")?$/.exec(
-        receipt.command ?? "",
-      );
+    // Only the serial test command or the hosted lane runner, each with its own shard, is valid evidence.
+    const shard = serverShardCommand(receipt.command);
+    let decoded = null;
+    try {
+      decoded = decodeTestReceipt(receipt);
+    } catch {
+      // An undecodable receipt is rejected with the others below.
+    }
     if (
-      receipt.schema !== "jones.ci-test-receipt/v1" ||
+      !decoded ||
       receipt.job !== "test_server" ||
       receipt.outcome !== "success" ||
       receipt.repository !== repository ||
@@ -827,20 +963,31 @@ function readReceipts(directory, { attempt, repository, commit, run }, expectedS
       receipt.ref !== "refs/heads/main" ||
       receipt.reportSha256 !== sha256(reportBytes) ||
       !shard ||
-      Number(shard[2]) !== expectedShards ||
-      Number(shard[1]) > expectedShards ||
+      // Parallel files are valid evidence only when the receipt itself records that mode.
+      (shard.mode === "parallel" && decoded.version !== 2) ||
+      shard.count !== expectedShards ||
+      shard.index > expectedShards ||
       !sha256Pattern.test(receipt.serverEnvironmentDigest ?? "") ||
-      (environmentDigest && environmentDigest !== receipt.serverEnvironmentDigest)
+      (environmentDigest && environmentDigest !== receipt.serverEnvironmentDigest) ||
+      (executionMode && executionMode !== shard.mode)
     )
       throw new Error("Receipt does not belong to this fresh main run: " + name);
+    const report = JSON.parse(reportBytes);
+    if (
+      decoded.version === 2 &&
+      (Date.parse(decoded.freshProducedAt) > now + receiptClockSkewMs ||
+        decoded.fileTimings === null ||
+        Object.keys(decoded.fileTimings).length !== report?.testResults?.length)
+    )
+      throw new Error("Receipt timing evidence is incomplete or from the future: " + name);
     environmentDigest = receipt.serverEnvironmentDigest;
-    const index = Number(shard[1]);
-    if (shards.has(index)) throw new Error("Duplicate shard receipt " + index);
-    shards.set(index, JSON.parse(reportBytes));
+    executionMode = shard.mode;
+    if (shards.has(shard.index)) throw new Error("Duplicate shard receipt " + shard.index);
+    shards.set(shard.index, report);
   }
   if (shards.size !== expectedShards)
     throw new Error(`Expected ${expectedShards} fresh shard receipts, found ${shards.size}`);
-  return { shards, environmentDigest };
+  return { shards, environmentDigest, executionMode };
 }
 
 /** Build the manifest for one fresh main run from its downloaded shard receipts. */
@@ -851,6 +998,7 @@ export function buildRunManifest({
   inputsFor,
   runtime,
   expectedShards,
+  now = Date.now(),
 }) {
   const producer = {
     repository: env.GITHUB_REPOSITORY,
@@ -858,7 +1006,12 @@ export function buildRunManifest({
     run: env.GITHUB_RUN_ID,
     attempt: env.GITHUB_RUN_ATTEMPT,
   };
-  const { shards, environmentDigest } = readReceipts(directory, producer, expectedShards);
+  const { shards, environmentDigest, executionMode } = readReceipts(
+    directory,
+    producer,
+    expectedShards,
+    now,
+  );
   const inputs = inputsFor(environmentDigest);
   const outcomes = new Map();
   for (const report of shards.values()) {
@@ -876,7 +1029,14 @@ export function buildRunManifest({
     else entries.set(file, { ...outcome, inputDigest: input.inputDigest });
   }
   const manifest = buildManifest({ producer, runtime, shardCount: expectedShards, entries });
-  return { ...manifest, producer, files: outcomes.size, entries: entries.size, excluded };
+  return {
+    ...manifest,
+    producer,
+    files: outcomes.size,
+    entries: entries.size,
+    excluded,
+    executionMode,
+  };
 }
 
 /** Publish this canonical main run's manifest. Cache outages warn; integrity problems throw. */
