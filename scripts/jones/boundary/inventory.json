@@ -5265,19 +5265,7 @@
     },
     {
       "from": "apps/server/src/peer/RemoteDelegation.test.ts",
-      "to": "apps/server/src/jones/remoteDelegation/IntentStore.ts"
-    },
-    {
-      "from": "apps/server/src/peer/RemoteDelegation.test.ts",
-      "to": "apps/server/src/jones/remoteAdmission/RemoteAdmission.ts"
-    },
-    {
-      "from": "apps/server/src/peer/RemoteDelegation.test.ts",
-      "to": "apps/server/src/jones/remoteAdmissionIntegration/RemoteAdmissionIntake.ts"
-    },
-    {
-      "from": "apps/server/src/peer/RemoteDelegation.test.ts",
-      "to": "apps/server/src/jones/remoteAdmissionIntegration/cancelTool.ts"
+      "to": "apps/server/src/jones/remoteDelegation/RemoteDelegationHarness.testkit.ts"
     },
     {
       "from": "apps/server/src/peer/RemoteDelegation.ts",
