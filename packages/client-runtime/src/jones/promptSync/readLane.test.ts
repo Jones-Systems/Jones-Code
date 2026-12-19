@@ -122,6 +122,45 @@ describe("ReadLane", () => {
     expect((await fourth).value).toBe("trailing");
   });
 
+  it("keeps the read limit when another refresh races the queued refresh for a slot", async () => {
+    const { source, lane: read } = lane();
+    const first = read.read();
+    void read.refresh();
+    await settle();
+    const queued = read.refresh();
+    source.calls[0]!.resolve("first");
+    await first;
+    // Let the slot check run, then refresh before its separate promise callback could start.
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+    const competing = read.refresh();
+    await settle();
+    expect(read.getSnapshot().reading).toBe(MAX_READS_IN_FLIGHT);
+    expect(source.calls).toHaveLength(3);
+    source.calls[2]!.resolve("queued");
+    expect((await queued).value).toBe("queued");
+    await settle();
+    source.calls[3]!.resolve("last");
+    expect((await competing).value).toBe("last");
+  });
+
+  it.each(["dispose", "evict"])("drops a queued refresh on %s", async (action) => {
+    const { source, lane: read, clock } = lane({ idleTtlMs: 100 });
+    const stop = read.subscribe(() => undefined);
+    void read.refresh();
+    await settle();
+    const queued = read.refresh();
+    if (action === "dispose") read.dispose();
+    else {
+      stop();
+      await clock.advance(100);
+    }
+    source.calls[0]!.resolve("late");
+    await settle();
+    expect(source.calls).toHaveLength(2);
+    expect(read.getSnapshot()).toMatchObject({ observation: null, reading: 0 });
+    await expect(queued).rejects.toThrow("cancelled");
+  });
+
   it("reads on its cadence and never starts a second read from a tick", async () => {
     const { source, lane: read, clock } = lane();
     const stop = read.subscribe(() => undefined);
