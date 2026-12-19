@@ -352,6 +352,13 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
   // The picker shows each model's catalog default effort; dispatch reads the same
   // catalog so a turn without an explicit effort sends the effort that was shown.
   const models = snapshot.getSnapshot.pipe(Effect.map((value) => value.models));
+  let handoffEnabled = enabled;
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      handoffEnabled = false;
+    }),
+  );
+  const isHandoffEnabled = () => handoffEnabled && input.isRegistered?.() === true;
   const orchestrationAdapter = yield* makeLazyProviderAdapter({
     instanceId,
     driver: DRIVER,
@@ -366,6 +373,23 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
         onUsageLimits: (update) => snapshot.applyUsageLimits(update),
         models,
         resolveRuntime: runtime.resolve,
+        managedHandoffAccess: {
+          http: handoffHttp,
+          fetch: handoffFetch,
+          isEnabled: isHandoffEnabled,
+          withProfileAccess: runtime.auth.withVerifiedHandoffAccess,
+          profileIsCurrent: Effect.fn("CodexManagedProvider.handoffProfileIsCurrent")(
+            function* (key) {
+              if (
+                !isHandoffEnabled() ||
+                (yield* runtime.auth.controller.isChangingCredentials ?? Effect.succeed(false))
+              )
+                return false;
+              return (yield* runtime.auth.currentHandoffProfileKey) === key;
+            },
+            Effect.orElseSucceed(() => false),
+          ),
+        },
       }),
   });
   const nativeGeneration = yield* makeCodexTextGeneration(

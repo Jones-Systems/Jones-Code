@@ -107,7 +107,7 @@ export const DELETED_THREAD_TITLE = "Deleted thread";
 // Every thread_id table that holds conversation text. The thread row stays as the tombstone, and
 // the metadata that storage cleanup and usage history still read (checkpoints, provider sessions,
 // provider turns, run attempts, context transfers) stays with it.
-const DELETED_THREAD_CONTENT_TABLES = [
+export const DELETED_THREAD_CONTENT_TABLES = [
   "orchestration_v2_turn_item_positions",
   "orchestration_v2_projection_turn_items",
   "orchestration_v2_projection_messages",
@@ -630,7 +630,7 @@ export const layer: Layer.Layer<
           FROM heads
           JOIN orchestration_events AS event ON event.sequence = heads.sequence
           ORDER BY heads.n
-        `.pipe(NodeSqliteClient.readOnly);
+        `.pipe(NodeSqliteClient.readOnly, classifyRead);
         for (const row of heads) {
           if (row.prompt_sequence !== null) referenced.add(row.prompt_sequence);
         }
@@ -1242,26 +1242,39 @@ export const layer: Layer.Layer<
       );
     });
 
-    const purgeDeletedThread: ProjectionMaintenanceV2Shape["purgeDeletedThread"] = (threadId) =>
-      purgeThreads(threadId, Effect.void).pipe(
-        Effect.withSpan("ProjectionMaintenance.purgeDeletedThread"),
-        Effect.mapError(
-          (cause) => new ProjectionMaintenanceError({ operation: "purge deleted thread", cause }),
-        ),
+    const purgeDeletedThread: ProjectionMaintenanceV2Shape["purgeDeletedThread"] = Effect.fn(
+      "ProjectionMaintenance.purgeDeletedThread",
+    )(function* (threadId) {
+      const threads = yield* purgeableThreads(threadId);
+      if (threads.length === 0) return 0;
+      yield* requireHistoryMaintenanceSafety(DELETED_THREAD_PURGE_TABLES).pipe(
+        Effect.provideService(SqlClient.SqlClient, sql),
+        NodeSqliteClient.readOnly,
       );
       return yield* purgeThreads(threads, Effect.void);
     }, mapHistoryMaintenanceError("purge deleted thread"));
 
     // A pass prunes through the mark the previous pass left once that mark is a day old, so
     // at least RETAINED_EVENT_HISTORY of events always remains. Receipts stay for idempotency.
-    const pruneEventStore = Effect.fn("ProjectionMaintenance.pruneEventStore")(
-      function* (
-        betweenPages: Effect.Effect<void> = Effect.void,
-        options?: { readonly offline?: boolean },
-      ) {
-        const offline = options?.offline === true;
-        const now = yield* DateTime.now;
-        const metadata = yield* sql<MetadataRow>`
+    const pruneEventStore = Effect.fn("ProjectionMaintenance.pruneEventStore")(function* (
+      betweenPagesHook?: Effect.Effect<void>,
+      options?: { readonly offline?: boolean },
+    ) {
+      // Offline compaction (upstream) uses bulk statements in place of paged ones.
+      const offline = options?.offline === true;
+      // DatabaseStorage's automatic pass supplies its duty-cycle hook; the offline/manual
+      // DatabaseMaintenance caller supplies none or runs offline. Keep its reads interactive.
+      const classifyRead =
+        betweenPagesHook === undefined || offline ? interactiveRead : backgroundRead;
+      const betweenPages = betweenPagesHook ?? Effect.void;
+      // Preflight before advancing the watermark or pruning any legacy receipts or events.
+      yield* requireHistoryMaintenanceSafety(HISTORY_SWEEP_TABLES).pipe(
+        Effect.provideService(SqlClient.SqlClient, sql),
+        NodeSqliteClient.readOnly,
+        classifyRead,
+      );
+      const now = yield* DateTime.now;
+      const metadata = yield* sql<MetadataRow>`
           SELECT projection_name, last_sequence, updated_at
           FROM orchestration_v2_projection_metadata
           WHERE projection_name IN (
@@ -1281,41 +1294,39 @@ export const layer: Layer.Layer<
         `.pipe(NodeSqliteClient.readOnly, classifyRead);
       const head = bounds[0]?.sequence ?? 0;
 
-        let deletedEventCount = 0;
-        const markIsDue =
-          mark !== undefined &&
-          DateTime.toEpochMillis(now) - Date.parse(mark.updated_at) >=
-            Duration.toMillis(RETAINED_EVENT_HISTORY);
-        if (mark !== undefined && markIsDue) {
-          const throughSequence = Math.max(Math.min(mark.last_sequence, projected), prunedThrough);
-          if (throughSequence > prunedThrough) {
-            // Publish the boundary first so resuming clients take a snapshot, never a partial replay.
-            yield* writeMetadata(EVENT_LOG_PRUNED_THROUGH, throughSequence, now);
-          }
-          deletedEventCount += offline
-            ? yield* pruneEventsOffline(throughSequence, head)
-            : yield* pruneEvents(throughSequence, head, betweenPages);
+      let deletedEventCount = 0;
+      const markIsDue =
+        mark !== undefined &&
+        DateTime.toEpochMillis(now) - Date.parse(mark.updated_at) >=
+          Duration.toMillis(RETAINED_EVENT_HISTORY);
+      if (mark !== undefined && markIsDue) {
+        const throughSequence = Math.max(Math.min(mark.last_sequence, projected), prunedThrough);
+        if (throughSequence > prunedThrough) {
+          // Publish the boundary first so resuming clients take a snapshot, never a partial replay.
+          yield* writeMetadata(EVENT_LOG_PRUNED_THROUGH, throughSequence, now);
         }
-        deletedEventCount += yield* pruneEvents(throughSequence, head, betweenPages, classifyRead);
+        deletedEventCount += offline
+          ? yield* pruneEventsOffline(throughSequence, head)
+          : yield* pruneEvents(throughSequence, head, betweenPages, classifyRead);
       }
       if (mark === undefined || markIsDue) yield* writeMetadata(EVENT_LOG_PRUNE_MARK, head, now);
 
-        // Catches threads deleted before purging existed, and any purge a crash interrupted.
-        // It runs first so the legacy prune below takes the v1 events of threads it marks.
-        const purgedRowCount = offline
-          ? yield* purgeThreadsOffline()
-          : yield* purgeThreads(undefined, betweenPages);
+      // Catches threads deleted before purging existed, and any purge a crash interrupted.
+      // It runs first so the legacy prune below takes the v1 events of threads it marks.
+      const purgedRowCount = offline
+        ? yield* purgeThreadsOffline()
+        : yield* purgeThreads(yield* purgeableThreads(undefined).pipe(classifyRead), betweenPages);
 
-        const receiptRowId = bounds[0]?.receipt_row_id ?? 0;
-        const legacyReceiptsThrough = read(LEGACY_RECEIPTS_THROUGH)?.last_sequence;
-        const throughReceiptRowId = Math.min(receiptRowId, legacyReceiptsThrough ?? receiptRowId);
-        const legacy = offline
-          ? yield* pruneImportedLegacyHistoryOffline(head, throughReceiptRowId)
-          : yield* pruneImportedLegacyHistory(head, throughReceiptRowId, betweenPages);
-        deletedEventCount += legacy.deletedEventCount;
-        if (legacy.legacyReceiptsThrough !== legacyReceiptsThrough) {
-          yield* writeMetadata(LEGACY_RECEIPTS_THROUGH, legacy.legacyReceiptsThrough, now);
-        }
+      const receiptRowId = bounds[0]?.receipt_row_id ?? 0;
+      const legacyReceiptsThrough = read(LEGACY_RECEIPTS_THROUGH)?.last_sequence;
+      const throughReceiptRowId = Math.min(receiptRowId, legacyReceiptsThrough ?? receiptRowId);
+      const legacy = offline
+        ? yield* pruneImportedLegacyHistoryOffline(head, throughReceiptRowId)
+        : yield* pruneImportedLegacyHistory(head, throughReceiptRowId, betweenPages, classifyRead);
+      deletedEventCount += legacy.deletedEventCount;
+      if (legacy.legacyReceiptsThrough !== legacyReceiptsThrough) {
+        yield* writeMetadata(LEGACY_RECEIPTS_THROUGH, legacy.legacyReceiptsThrough, now);
+      }
 
       const freelistRows = yield* sql<{ readonly freelist_count: number }>`PRAGMA freelist_count`;
       const pageSizeRows = yield* sql<{ readonly page_size: number }>`PRAGMA page_size`;

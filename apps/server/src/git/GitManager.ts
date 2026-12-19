@@ -3814,22 +3814,16 @@ export const make = Effect.gen(function* () {
   ) {
     const epoch = prLookupEpoch(cwd);
     const memoized = getMemoized?.();
-    const useMemoized =
-      memoized !== undefined &&
-      (remembered === undefined || remembered.readAtMs <= memoized.readAtMs);
-    const readAtMs = useMemoized ? memoized.readAtMs : now;
-    const value = useMemoized ? memoized.value : yield* read;
-    const latest = prLookupGitStateByKey.get(entryKey);
-    if (prLookupEpoch(cwd) !== epoch || (latest !== undefined && latest.readAtMs > readAtMs)) {
-      return value;
-    }
-    prLookupGitStateByKey.delete(entryKey);
-    if (prLookupGitStateByKey.size >= PR_LOOKUP_CACHE_CAPACITY) {
-      const oldestKey = prLookupGitStateByKey.keys().next().value;
-      if (oldestKey !== undefined) prLookupGitStateByKey.delete(oldestKey);
-    }
-    prLookupGitStateByKey.set(entryKey, { readAtMs, value });
-    return value;
+    const readState =
+      fresh || memoized === undefined
+        ? read
+        : Effect.flatMap(Clock.currentTimeMillis, (now) =>
+            prLookupEpoch(cwd) === epoch &&
+            now - memoized.readAtMs < Duration.toMillis(LOCAL_STATUS_GIT_READS_HANDOFF_TTL)
+              ? Effect.succeed(memoized.value)
+              : read,
+          );
+    return yield* prLookupGitState.remember(cwd, key, fresh, readState);
   }, withBackgroundPermit);
   const settledPrLookupByBranchKey = new Map<
     string,

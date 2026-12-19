@@ -1041,6 +1041,10 @@ export interface ProjectionStoreV2Shape {
     },
     ProjectionStoreV2Error
   >;
+  /** Keep the checked snapshot current through a synchronous dispatch, without waiting for its result. */
+  readonly fenceHandoffDispatch?: <A, E>(
+    dispatch: Effect.Effect<A, E>,
+  ) => Effect.Effect<A, E | import("effect/sql/SqlError").SqlError>;
   /** Handoff candidates with command tails only. Full outputs stay in the timeline. */
   readonly getTurnStartHistory: (
     threadId: ThreadId,
@@ -13582,6 +13586,7 @@ export const layer = Layer.effect(
                 const fetchedRows = yield* selectShellThreadRows(undefined, {
                   location: "active",
                   threadIds: candidateIds,
+                  awarenessOnly: true,
                 });
                 threadRows =
                   childIds.size === 0
@@ -13593,50 +13598,29 @@ export const layer = Layer.effect(
               } else {
                 threadRows = yield* selectShellThreadRows(
                   threadId,
-                  threadId === undefined ? { location: "active", listedOnly: true } : {},
+                  threadId === undefined
+                    ? { location: "active", listedOnly: true, awarenessOnly: true }
+                    : { awarenessOnly: true },
                 );
               }
-              const candidateIds = candidates.map((row) => ThreadId.make(row.thread_id));
-              const childIds = new Set(
-                candidates.flatMap((row) => (row.is_child === 1 ? [row.thread_id] : [])),
-              );
-              const fetchedRows = yield* selectShellThreadRows(undefined, {
-                location: "active",
-                threadIds: candidateIds,
-                awarenessOnly: true,
-              });
-              threadRows =
-                childIds.size === 0
-                  ? fetchedRows
-                  : [
-                      ...fetchedRows.filter((row) => !childIds.has(row.thread_id)),
-                      ...fetchedRows.filter((row) => childIds.has(row.thread_id)),
-                    ];
-            } else {
-              threadRows = yield* selectShellThreadRows(
-                threadId,
-                threadId === undefined
-                  ? { location: "active", listedOnly: true, awarenessOnly: true }
-                  : { awarenessOnly: true },
-              );
-            }
-            const ids = threadRows.map((row) => ThreadId.make(row.thread_id));
-            const providerThreadRows =
-              ids.length === 0 ? [] : yield* selectShellProviderThreadRows(ids);
-            const pendingTurnItemRows =
-              ids.length === 0
-                ? []
-                : yield* selectShellPendingTurnItemRows(
-                    ids,
-                    threadRows.flatMap((row) =>
-                      row.active_run_id !== null && row.active_run_status === "running"
-                        ? [row.active_run_id]
-                        : [],
-                    ),
-                  );
-            return { threadRows, providerThreadRows, pendingTurnItemRows };
-          }),
-        );
+              const ids = threadRows.map((row) => ThreadId.make(row.thread_id));
+              const providerThreadRows =
+                ids.length === 0 ? [] : yield* selectShellProviderThreadRows(ids);
+              const pendingTurnItemRows =
+                ids.length === 0
+                  ? []
+                  : yield* selectShellPendingTurnItemRows(
+                      ids,
+                      threadRows.flatMap((row) =>
+                        row.active_run_id !== null && row.active_run_status === "running"
+                          ? [row.active_run_id]
+                          : [],
+                      ),
+                    );
+              const dependencyRows = yield* resultDependencies.dependencies(threadId);
+              return { threadRows, providerThreadRows, pendingTurnItemRows, dependencyRows };
+            }),
+          );
         const { providerThreadsByThreadId, pendingTurnItemsByThreadId } =
           yield* pendingBackgroundDataByThreadId({ providerThreadRows, pendingTurnItemRows });
         const dependenciesByThreadId = dependencyRosterByThread(dependencyRows);
@@ -14044,6 +14028,160 @@ export const layer = Layer.effect(
         Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
       );
 
+    const getOperatingCountsCandidates: NonNullable<
+      ProjectionStoreV2Shape["getOperatingCountsCandidates"]
+    > = (input) =>
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const rows = yield* sql<{
+              readonly payload_json: string;
+              readonly activity_run_status: ProjectionOperatingCountsCandidate["activityRunStatus"];
+              readonly pending_request_payload_json: string | null;
+              readonly has_actionable_proposed_plan: number;
+              readonly latest_run_completed_at: string | null;
+            }>`
+          SELECT t.payload_json,
+            (SELECT r.status FROM orchestration_v2_projection_runs r
+              WHERE r.thread_id = t.thread_id AND r.status IN ('preparing', 'starting', 'running', 'waiting')
+              ORDER BY r.ordinal DESC, r.run_id DESC LIMIT 1) AS activity_run_status,
+            (SELECT request.payload_json FROM orchestration_v2_projection_runtime_requests request
+              WHERE request.thread_id = t.thread_id AND request.status = 'pending'
+              ORDER BY request.created_at DESC, request.runtime_request_id DESC LIMIT 1) AS pending_request_payload_json,
+            EXISTS (SELECT 1 FROM orchestration_v2_projection_plans plan
+              WHERE plan.thread_id = t.thread_id AND plan.kind = 'proposed_plan' AND plan.status = 'active') AS has_actionable_proposed_plan,
+            (SELECT r.completed_at FROM orchestration_v2_projection_runs r
+              WHERE r.thread_id = t.thread_id
+                AND CASE WHEN r.status = 'queued'
+                  THEN json_extract(r.payload_json, '$.queueHeld') IS NOT 1 ELSE 1 END
+              ORDER BY r.ordinal DESC, r.run_id DESC LIMIT 1) AS latest_run_completed_at
+          FROM orchestration_v2_projection_threads t
+          WHERE t.deleted_at IS NULL AND json_extract(t.payload_json, '$.archivedAt') IS NULL
+            ${input?.projectId === undefined ? sql`` : sql`AND t.project_id = ${input.projectId}`}
+          ORDER BY t.thread_id ASC
+        `;
+            const threads = yield* Effect.forEach(rows, (row) =>
+              Effect.gen(function* () {
+                const thread = yield* decodeThreadPayload(row.payload_json);
+                const request =
+                  row.pending_request_payload_json === null
+                    ? null
+                    : yield* decodeRuntimeRequestPayload(row.pending_request_payload_json);
+                return {
+                  id: thread.id,
+                  projectId: thread.projectId,
+                  activeProviderThreadId: thread.activeProviderThreadId,
+                  archivedAt: thread.archivedAt,
+                  deletedAt: thread.deletedAt,
+                  interactionMode: thread.interactionMode,
+                  activityRunStatus: row.activity_run_status,
+                  pendingRuntimeRequest: request === null ? null : { kind: request.kind },
+                  hasActionableProposedPlan: row.has_actionable_proposed_plan === 1,
+                  latestRunCompletedAt:
+                    row.latest_run_completed_at === null
+                      ? null
+                      : DateTime.makeUnsafe(row.latest_run_completed_at),
+                } satisfies ProjectionOperatingCountsCandidate;
+              }),
+            );
+            const sequences = yield* sql<{ readonly snapshot_sequence: number | null }>`
+          SELECT MAX(sequence) AS snapshot_sequence FROM orchestration_events
+          WHERE application_event_version = 2 AND aggregate_kind = 'thread'
+        `;
+            return { threads, snapshotSequence: sequences[0]?.snapshot_sequence ?? 0 };
+          }),
+        )
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProjectionStoreReadError({
+                threadId: ThreadId.make("thread:operating-counts"),
+                cause,
+              }),
+          ),
+        );
+
+    const getTimelinePages: ProjectionStoreV2Shape["getTimelinePages"] = (threadId, selections) =>
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            // A tail page reads backward from the end, so judge the windowed reader's
+            // eligibility on that range: a zero-size tail is a zero-size backward page.
+            const ranges = selections.map((options) =>
+              options.tail === true && options.beforePosition === undefined
+                ? { ...options, beforePosition: Number.POSITIVE_INFINITY }
+                : options,
+            );
+            const [first] = ranges;
+            if (first === undefined) return [];
+            // With crossed bounds or a zero-size backward page the two flags use different cursors.
+            const { afterPosition = -1, beforePosition } = first;
+            const local =
+              selections.length === 1 &&
+              first.attachmentId === undefined &&
+              Number.isSafeInteger(first.limit) &&
+              first.limit >= 0 &&
+              Number.isSafeInteger(afterPosition) &&
+              afterPosition >= -1 &&
+              (beforePosition === undefined ||
+                (first.limit > 0 &&
+                  beforePosition > afterPosition &&
+                  (beforePosition === Number.POSITIVE_INFINITY ||
+                    Number.isSafeInteger(beforePosition))))
+                ? yield* openLocalTimeline(threadId)
+                : null;
+            // A batch uses one uncached index at the same SQL snapshot as its payloads and cursor.
+            const index =
+              local !== null
+                ? null
+                : selections.length === 1 && first.tail !== true
+                  ? yield* readSnapshotTimelineIndex(threadId, false)
+                  : yield* readTimelineIndex(threadId, new Set());
+            const thread = local?.records.thread ?? index!.records.thread;
+            const hasTail = selections.some((options) => options.tail === true);
+            if (hasTail && thread.deletedAt !== null) {
+              return yield* new ProjectionStoreThreadNotFoundError({ threadId });
+            }
+            const pages = yield* Effect.forEach(ranges, (range) =>
+              local === null
+                ? selectTimelinePage(index!, range)
+                : readLocalTimelinePage(local, range),
+            );
+            const revisions = hasTail
+              ? yield* sql<{ sequence: number | null }>`
+                  SELECT MAX(sequence) AS sequence FROM orchestration_events
+                  WHERE application_event_version = 2`
+              : [];
+            const inProgress =
+              hasTail &&
+              (yield* sql`
+                  SELECT 1 FROM orchestration_v2_projection_runs
+                  WHERE thread_id = ${threadId}
+                    AND status IN ('preparing', 'starting', 'running', 'waiting')
+                  LIMIT 1`).length > 0;
+            const byIdentity = yield* readTimelinePagePayloads(pages.map(({ page }) => page));
+            return yield* Effect.forEach(pages, ({ page, ...result }, selectionIndex) =>
+              hydrateTimelinePage(threadId, page, byIdentity).pipe(
+                Effect.map((items) => ({
+                  ...result,
+                  items,
+                  ...(selections[selectionIndex]?.tail === true
+                    ? {
+                        hasMore: result.hasEarlier,
+                        snapshotSequence: revisions[0]?.sequence ?? 0,
+                        inProgress,
+                      }
+                    : {}),
+                })),
+              ),
+            );
+          }),
+        )
+        .pipe(Effect.mapError(controlReadError(threadId)));
+
+    const getTimelinePage: ProjectionStoreV2Shape["getTimelinePage"] = (threadId, options) =>
+      getTimelinePages(threadId, [options]).pipe(Effect.map((pages) => pages[0]!));
+
     const getCheckpointScopeCwds: ProjectionStoreV2Shape["getCheckpointScopeCwds"] = () =>
       sql<{ readonly thread_id: ThreadId; readonly cwd: string }>`
         SELECT thread_id, json_extract(payload_json, '$.cwd') AS cwd
@@ -14096,6 +14234,7 @@ export const layer = Layer.effect(
       getOpenRemoteDelegatedTasks: getOpenRemoteDelegatedTasks.pipe(NodeSqliteClient.readOnly),
       getThreadProjection: readOnReader(getThreadProjection),
       getTurnStartContext: readOnReader(getTurnStartContext),
+      fenceHandoffDispatch: (dispatch) => sql.withTransaction(dispatch),
       getHandoffItems: readOnReader(getHandoffItems),
       sumTurnStartHistory: readOnReader(sumTurnStartHistory),
       getTurnStartHistory: readOnReader(getTurnStartHistory),

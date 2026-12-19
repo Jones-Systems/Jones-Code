@@ -16,7 +16,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import {
   hasUnknownRuntimeBinding,
   ProviderRuntimeBindingError,
-  type ProviderAdapterV2SessionRuntime,
+  type ProviderAdapterSessionRuntime,
 } from "@t3tools/provider-core/server/ProviderAdapter";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import type * as CodexClient from "effect-codex-app-server/client";
@@ -41,8 +41,9 @@ import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 
 import * as ServerConfig from "../../../config.ts";
-import * as Codex from "../../../orchestration-v2/Adapters/CodexAdapterV2.ts";
-import * as CodexTestkit from "../../../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
+import * as Codex from "../../../orchestration-v2/Adapters/CodexAdapter.ts";
+import * as CodexAdapterSupport from "../../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as CodexTestkit from "../../../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
 import * as CommandReceiptStore from "../../../orchestration-v2/CommandReceiptStore.ts";
 import * as EffectOutbox from "../../../orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../../../orchestration-v2/EffectWorker.ts";
@@ -51,7 +52,7 @@ import * as EventStore from "../../../orchestration-v2/EventStore.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "../../../orchestration-v2/ProviderSessionManager.ts";
-import * as Harness from "../../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as Harness from "../../../../testkit/ProviderReplayHarness.ts";
 import * as Sqlite from "../../../persistence/Sqlite.ts";
 import { buildCodexInitializeParams } from "../../../provider/CodexProvider.ts";
 import { withRuntimeUseClaim } from "../../cleanup/RuntimeUseClaim.ts";
@@ -64,6 +65,8 @@ import {
 } from "../../workspaceLifecycle/ActiveEffectClaim.ts";
 import { makeCodexProducerRetirement } from "./CodexRetirement.ts";
 import { CODEX_STARTUP_BUDGET_MS, makeCodexStartup } from "./CodexStartup.ts";
+import { sampleUsageFor } from "./CodexSampleUsage.testkit.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 
 const database = Sqlite.layerMemory;
 const testLayer = EffectOutbox.layer.pipe(Layer.provideMerge(database));
@@ -493,6 +496,7 @@ it.effect.each(["ensure", "fork", "fork-rejected"] as const)(
       const registry = ProviderAdapterRegistry.layerFromAdaptersEffect(
         Effect.gen(function* () {
           const allocator = yield* IdAllocator.IdAllocatorV2;
+          const sampleUsage = yield* sampleUsageFor(config);
           return yield* Effect.forEach(
             [
               {
@@ -535,7 +539,7 @@ it.effect.each(["ensure", "fork", "fork-rejected"] as const)(
                           ),
                       })),
                     ),
-                } satisfies Codex.CodexAppServerClientFactoryShape,
+                } satisfies CodexAdapterSupport.CodexAppServerClientFactoryShape,
               },
               {
                 instanceId: healthyInstance,
@@ -546,7 +550,7 @@ it.effect.each(["ensure", "fork", "fork-rejected"] as const)(
               },
             ],
             ({ instanceId, clientFactory }) =>
-              Codex.makeCodexAdapterV2({
+              Codex.makeCodexAdapter({
                 digest,
                 instanceId,
                 clientFactory,
@@ -555,11 +559,14 @@ it.effect.each(["ensure", "fork", "fork-rejected"] as const)(
                 fileSystem: fs,
                 idAllocator: allocator,
                 serverConfig: config,
+                sampleUsage,
               }),
           );
         }),
       ).pipe(
         Layer.provide(IdAllocator.layer),
+        // The adapter reads remembered MCP tool approvals from settings.
+        Layer.provide(ServerSettings.layerTest()),
         Layer.provide(ControlAdmission.layer),
         Layer.provide(NodeServices.layer),
         Layer.provide(NodeCrypto.layer),
@@ -618,7 +625,7 @@ it.effect.each(["ensure", "fork", "fork-rejected"] as const)(
           const original = (yield* orchestrator.getThreadProjection(threadId)).thread;
           const admissionChanged = (cause: unknown) =>
             new ProviderRuntimeBindingError({
-              driver: Codex.CODEX_DRIVER_KIND,
+              driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
               detail: "Synthetic startup admission changed.",
               cause,
             });
@@ -1084,7 +1091,7 @@ it.effect.each(["local-recovery", "unknown-steer", "cancelled-cache-handoff"] as
           admission = yield* ControlAdmission.ControlAdmission;
           const allocator = yield* IdAllocator.IdAllocatorV2;
           const settings = yield* decodeCodexSettingsEffect({ homePath: home });
-          const adapter = yield* Codex.makeCodexAdapterV2({
+          const adapter = yield* Codex.makeCodexAdapter({
             instanceId,
             settings,
             environment: { CODEX_HOME: home },
@@ -1092,6 +1099,7 @@ it.effect.each(["local-recovery", "unknown-steer", "cancelled-cache-handoff"] as
             fileSystem: fs,
             idAllocator: allocator,
             serverConfig: config,
+            sampleUsage: yield* sampleUsageFor(config),
             clientFactory: {
               open: (input) =>
                 factory.open(input).pipe(
@@ -1119,9 +1127,7 @@ it.effect.each(["local-recovery", "unknown-steer", "cancelled-cache-handoff"] as
                         "CodexStartupTest.pauseCompletedPublication",
                       )(function* (
                         value: Parameters<
-                          NonNullable<
-                            ProviderAdapterV2SessionRuntime["reconcileBindingPublication"]
-                          >
+                          NonNullable<ProviderAdapterSessionRuntime["reconcileBindingPublication"]>
                         >[0],
                       ) {
                         const completed = yield* runtime.reconcileBindingPublication!(value);
@@ -1140,6 +1146,8 @@ it.effect.each(["local-recovery", "unknown-steer", "cancelled-cache-handoff"] as
           ];
         }),
       ).pipe(
+        // The adapter reads remembered MCP tool approvals from settings.
+        Layer.provide(ServerSettings.layerTest()),
         Layer.provide(IdAllocator.layer),
         Layer.provide(ControlAdmission.layer),
         Layer.provide(NodeServices.layer),
@@ -1240,7 +1248,7 @@ it.effect.each(["local-recovery", "unknown-steer", "cancelled-cache-handoff"] as
           const claimed = Option.getOrThrow(
             yield* outbox.claimNext({
               workerId: "publication-cancelled-worker",
-              excludeTitleGeneration: true,
+              lane: "turns",
             }),
           );
           assert.equal(claimed.request.type, "provider-turn.start");

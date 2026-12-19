@@ -100,6 +100,7 @@ const makeHarness = Effect.fn("providerInstallation.test.makeHarness")(function*
       Effect.gen(function* () {
         const changes = yield* PubSub.unbounded<void>();
         return ProviderInstanceRegistry.ProviderInstanceRegistry.of({
+          getCatalogSource: (id) => (id === configured.instanceId ? configured : undefined),
           getInstance: (id) =>
             Effect.succeed(id === configured.instanceId ? configured : undefined),
           listInstances: Effect.succeed([configured]),

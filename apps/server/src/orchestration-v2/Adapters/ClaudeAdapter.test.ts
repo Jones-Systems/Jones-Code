@@ -650,7 +650,7 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
   });
 
   it("uses typed Claude launch options over conflicting flags in the SDK query", () => {
-    const options = ClaudeAdapterV2.makeClaudeQueryOptions({
+    const options = ClaudeAdapter.makeClaudeQueryOptions({
       modelSelection: CLAUDE_TEST_MODEL_SELECTION,
       nativeThreadId: "native-typed-launch-options",
       resume: false,

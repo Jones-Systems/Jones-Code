@@ -22,9 +22,77 @@ import { EventSinkStreamError } from "./EventSink.ts";
 import { LiveStreamBufferError } from "./LiveStreamBudget.ts";
 import type * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
-import { delegatedCompletionText, isUndeliveredMailboxSteer } from "./NotificationMailbox.ts";
+import { delegatedCompletionText, isSettledMailboxSteer } from "./NotificationMailbox.ts";
+import {
+  wakeSteerRedeliveryId,
+  wakeSteerSettlementId,
+  wakeSteerUnconfirmedId,
+} from "../jones/orchestration/DelegatedWakeDelivery.ts";
 
 const CONTINUATION_MESSAGE_TEXT = "Background task completed.";
+
+export function isAcceptedQueuedCancellation(
+  receipt: Option.Option<CommandReceiptV2>,
+  threadId: ThreadId,
+  commandId: CommandId,
+  eventSequence: number,
+): boolean {
+  return (
+    Option.isSome(receipt) &&
+    receipt.value.commandId === commandId &&
+    (receipt.value.commandType === "queued-run.cancel" ||
+      receipt.value.commandType === "thread.stop" ||
+      receipt.value.commandType === "run.interrupt") &&
+    receipt.value.status === "accepted" &&
+    receipt.value.threadId === threadId &&
+    receipt.value.resultSequence >= eventSequence
+  );
+}
+
+const isSinkStreamError = Schema.is(EventSinkStreamError);
+const isBufferOverflow = Schema.is(LiveStreamBufferError);
+
+export const readContinuationTerminal = Effect.fn(
+  "ProviderContinuationService.readContinuationTerminal",
+)(function* (
+  streamEvents: ThreadManagementService.ThreadManagementService["Service"]["streamStoredEventsFrom"],
+  created: OrchestrationV2Run,
+  creationSequence: number,
+) {
+  let afterSequence = creationSequence;
+  let continuouslyQueued = created.status === "queued" && created.startedAt === null;
+  const ended = yield* Effect.suspend(() =>
+    streamEvents({ threadId: created.threadId, afterSequence, eventType: "run.updated" }).pipe(
+      Stream.dropWhile(({ event, sequence }) => {
+        afterSequence = sequence;
+        if (
+          event.type !== "run.updated" ||
+          event.threadId !== created.threadId ||
+          event.payload.id !== created.id
+        )
+          return true;
+        if (ThreadManagementService.isTerminalRunStatus(event.payload.status)) return false;
+        continuouslyQueued &&=
+          event.payload.status === "queued" &&
+          event.payload.startedAt === null &&
+          event.payload.activeAttemptId === created.activeAttemptId &&
+          event.payload.userMessageId === created.userMessageId;
+        return true;
+      }),
+      Stream.runHead,
+    ),
+  ).pipe(
+    // oxlint-disable-next-line t3code/no-unbounded-retry -- legacy Jones retry is bounded by its caller's lifetime
+    Effect.retry({
+      schedule: Schedule.spaced("100 millis"),
+      while: (error) =>
+        error._tag === "OrchestratorDomainEventStreamError" &&
+        isSinkStreamError(error.cause) &&
+        isBufferOverflow(error.cause.cause),
+    }),
+  );
+  return { ended, continuouslyQueued };
+});
 
 function currentDelegatedCompletionDelivery(
   projection: Pick<OrchestrationV2ThreadProjection, "messages" | "runs" | "providerTurns">,
@@ -222,10 +290,38 @@ export const layer = Layer.effectDiscard(
           if ((yield* Ref.get(delayedRetryKeys)).has(retryKey)) {
             return;
           }
-          const commandId = yield* ids.allocate.command({
-            fixtureName: "delegated-completion",
-            commandName: "dispatch",
-          });
+          const recovery = request.delegatedCompletion.steerRecovery;
+          if (recovery !== undefined && recovery.type !== "redeliver") {
+            yield* threads.dispatch({
+              type: "notification.delivery.record",
+              commandId:
+                recovery.type === "accepted"
+                  ? wakeSteerSettlementId(recovery.effectId)
+                  : wakeSteerUnconfirmedId(
+                      request.delegatedCompletion.parentRunId,
+                      delivery.generation,
+                      recovery.stopped,
+                    ),
+              threadId: request.threadId,
+              messageId: delivery.messageId,
+              ...(recovery.type === "accepted"
+                ? { steerEffectId: recovery.effectId }
+                : { unconfirmed: true as const }),
+            });
+            yield* clearRetryAttempt(retryKey);
+            return;
+          }
+          const commandId =
+            recovery?.type === "redeliver"
+              ? wakeSteerRedeliveryId(recovery.effectId)
+              : yield* ids.allocate.command({
+                  fixtureName: "delegated-completion",
+                  commandName: "dispatch",
+                });
+          const restoreSource =
+            recovery?.type === "redeliver"
+              ? projection.messages.find((message) => message.id === delivery.messageId)?.runId
+              : undefined;
           yield* threads
             .dispatch({
               type: "message.dispatch",

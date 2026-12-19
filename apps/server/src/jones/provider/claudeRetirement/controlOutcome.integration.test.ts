@@ -24,21 +24,21 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../../../config.ts";
-import * as Claude from "../../../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import * as Claude from "../../../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import {
   ClaudeOrchestratorReplayHarness,
   makeClaudeRestartReplayHarness,
-} from "../../../orchestration-v2/Adapters/ClaudeAdapterV2.testkit.ts";
+} from "../../../orchestration-v2/Adapters/ClaudeAdapter.testkit.ts";
 import * as EffectOutbox from "../../../orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../../../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProviderSessionManager from "../../../orchestration-v2/ProviderSessionManager.ts";
-import * as Harness from "../../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as Harness from "../../../../testkit/ProviderReplayHarness.ts";
 import {
   CLAUDE_MODEL_SELECTION,
   MULTI_TURN_FIRST_PROMPT,
-} from "../../../orchestration-v2/testkit/fixtures/shared.ts";
+} from "../../../../testkit/fixtures/shared.ts";
 
 // Upstream's allocator draws ids from SecureRandom.
 const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
@@ -62,7 +62,7 @@ it.effect.each(["rejected", "silent"] as const)(
       );
       const recorded = yield* readProviderReplayTranscript(
         new URL(
-          "../../../orchestration-v2/testkit/fixtures/multi_turn/claude_transcript.ndjson",
+          "../../../../testkit/fixtures/multi_turn/claude_transcript.ndjson",
           import.meta.url,
         ),
       );
@@ -213,7 +213,7 @@ it.effect.each(["rejected", "silent"] as const)(
             },
           },
         ]);
-        yield* outbox.notifyAvailable(2);
+        yield* outbox.notifyAvailable(["control"], 2);
         yield* Deferred.await(cancelled);
         assert.isTrue(yield* Effect.promise(() => gate.waitForReached("late-root-result")));
         const captured = Option.getOrThrow(yield* outbox.get(stopId));

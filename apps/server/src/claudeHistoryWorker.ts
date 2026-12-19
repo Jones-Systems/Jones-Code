@@ -2,6 +2,7 @@ import {
   forkSession,
   getSessionMessages,
   getSubagentMessages,
+  type ForkSessionOptions,
 } from "@anthropic-ai/claude-agent-sdk";
 import * as Schema from "effect/Schema";
 

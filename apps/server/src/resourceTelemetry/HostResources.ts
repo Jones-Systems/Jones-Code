@@ -691,6 +691,7 @@ const make = Effect.fn("makeHostResources")(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const agentScope = yield* AgentScope.AgentScope;
   const nativeTelemetry = yield* NativeTelemetryClient.NativeTelemetryClient;
+  const pressureReading = yield* Effect.serviceOption(PressureReading.PressureReading);
   const probes = yield* HostSystemProbes;
   const config = yield* Config.ServerConfig;
   const scope = yield* Scope.Scope;
@@ -1319,24 +1320,14 @@ const make = Effect.fn("makeHostResources")(function* () {
     const agents = cgroup ? yield* agentScope.controlGroups : undefined;
     const agentsOutsideServer =
       agents !== undefined && !`${yield* cgroupRoot}${agents.slice}/`.startsWith(`${cgroup}/`);
-    const memoryMax =
-      cgroup && !agentsOutsideServer
-        ? cgroupNumber(yield* readFile(`${cgroup}/memory.max`), /^(\d+)$/m)
-        : null;
-    const memoryCurrent =
-      memoryMax === null
-        ? null
-        : cgroupNumber(yield* readFile(`${cgroup}/memory.current`), /^(\d+)$/m);
-    // Without usage, a capped total would read as a near-empty cgroup; keep host values instead.
-    if (memoryMax !== null && memoryCurrent !== null) {
-      totalMemoryBytes = Math.min(totalMemoryBytes, memoryMax);
-      // inactive_file is page cache the kernel reclaims before hitting memory.max.
-      const stat = yield* readFile(`${cgroup}/memory.stat`);
-      const reclaimable = cgroupNumber(stat, /^inactive_file (\d+)$/m) ?? 0;
-      availableMemoryBytes = Math.min(
-        availableMemoryBytes,
-        memoryMax - (memoryCurrent - reclaimable),
-      );
+    // Jones hook: the server's cgroup and its capped ancestors (CgroupMemory.ts).
+    if (cgroup && !agentsOutsideServer) {
+      ({ totalMemoryBytes, availableMemoryBytes } = yield* CgroupMemory.boundByCgroupMemory(
+        readFile,
+        cgroup,
+        { totalMemoryBytes, availableMemoryBytes },
+        yield* cgroupRoot,
+      ));
     }
     const { disk, disks } = yield* sampleDisks;
     return {

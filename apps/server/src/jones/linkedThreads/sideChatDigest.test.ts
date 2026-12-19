@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { Provider, Story, Thread } from "../../orchestration-v2/story/Story.ts";
+import { Provider, Story, Thread } from "../../../testkit/story/Story.ts";
 
 describe("Side chat with recent messages", () => {
   const story = Story.make({ name: "side-chat-digest", threadGroupsEnabled: true });

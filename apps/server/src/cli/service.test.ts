@@ -16,11 +16,29 @@ import * as Layer from "effect/Layer";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as TestConsole from "effect/testing/TestConsole";
 import { Command } from "effect/cli";
+import { HttpClient } from "effect/http";
+import { afterEach, vi } from "vite-plus/test";
 
 import packageJson from "../../package.json" with { type: "json" };
 import * as BootService from "../cloud/bootService.ts";
 import { resolveHostCliCommand } from "./invocation.ts";
 import { serviceCommand } from "./service.ts";
+
+const jonesConfigurationTestLayer = Layer.mergeAll(
+  NodeServices.layer,
+  Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make(() => Effect.die("no HTTP expected")),
+  ),
+  Layer.succeed(
+    ProcessRunner.ProcessRunner,
+    ProcessRunner.ProcessRunner.of({
+      run: () => Effect.die("no process expected"),
+    }),
+  ),
+);
+
+afterEach(() => vi.restoreAllMocks());
 
 const status = {
   supported: true,

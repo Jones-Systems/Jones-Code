@@ -33,7 +33,7 @@ import {
 import { failEnvironmentAuthInvalid } from "../auth/http.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
-import type { ProviderAdapterV2SessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -108,7 +108,7 @@ function fixture(
           objective: "private objective",
         };
       }),
-  } as unknown as ProviderAdapterV2SessionRuntime;
+  } as unknown as ProviderAdapterSessionRuntime;
   const provider = Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
     get: () => Effect.succeedSome(runtime),
   });

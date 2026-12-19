@@ -21,7 +21,6 @@ import type * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
-import { parseCliArgs } from "@t3tools/shared/cliArgs";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import * as Cache from "effect/Cache";
@@ -39,13 +38,14 @@ import type * as Stream from "effect/Stream";
 
 import type * as ServerConfig from "../../config.ts";
 import type * as PortScanner from "../../preview/PortScanner.ts";
-import { claudeLaunchArgParseOptions } from "../../provider/Drivers/ClaudeSkills.ts";
 import type * as ProviderInstallationGate from "../../provider/ProviderInstallationGate.ts";
+import type { readClaudeQueryUsage } from "../../provider/ClaudeProvider.ts";
+import { resolveClaudeLaunchOptions } from "../../jones/provider/claudeLaunchOptions.ts";
 
 export const CLAUDE_PROVIDER = ProviderDriverKind.make("claudeAgent");
 /** The query exited before the turn attached, so the prompt was never offered. */
-export const CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL =
-  "Claude provider query ended before the turn could start.";
+// Jones: the start-refusal module owns this detail so its classifiers match the adapter.
+export { CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL } from "@t3tools/provider-core/server/jones/startRefusal";
 export const CLAUDE_DEFAULT_INSTANCE_ID = defaultInstanceIdForDriver(CLAUDE_PROVIDER);
 
 export const ClaudeProviderCapabilities = {
@@ -182,12 +182,22 @@ export interface ClaudeAgentSdkQueryOpenInput {
   readonly options: ClaudeAgentSdkQueryOptions;
   readonly threadId: ThreadId;
   readonly providerSessionId: OrchestrationV2ProviderSession["id"];
+  /** Jones: an Auto account selection proves the running CLI's account before any turn. */
+  readonly verifyAutoAccount?: (
+    account: Awaited<ReturnType<ClaudeQuery["initializationResult"]>>["account"] | undefined,
+  ) => Effect.Effect<boolean>;
   /** Reports the step the CLI is on before the turn can start, such as `mcp`; `undefined` ends it. */
   readonly onStartupPhase?: (phase: string | undefined) => Effect.Effect<void>;
 }
 
 export interface ClaudeAgentSdkQuerySession {
   readonly messages: Stream.Stream<SDKMessage, ClaudeAgentSdkQueryRunnerError>;
+  /** Refreshes account evidence on an idle query. Stdio reinitialization can reset pending hooks. */
+  readonly reinitializeAccount?: Effect.Effect<
+    Awaited<ReturnType<ClaudeQuery["reinitialize"]>>["account"] | undefined
+  >;
+  /** Read-only allowance evidence from this query's own CLI. */
+  readonly readUsage?: ReturnType<typeof readClaudeQueryUsage>;
   readonly offer: (
     message: SDKUserMessage,
     onQueued?: () => void,
@@ -241,6 +251,8 @@ export interface ClaudeAgentSdkQuerySession {
   >;
   readonly interrupt: Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
   readonly close: Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
+  /** Owned process exit (or a proved failure before spawn), independent of SDK close and stream drain. */
+  readonly termination: Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
   /** Completes once the CLI process has exited, after its last transcript write. */
   readonly exited?: Effect.Effect<void>;
   /** User MCP servers left out after Claude never finished registering them. */
@@ -252,6 +264,9 @@ export class ClaudeAgentSdkQueryRunnerError extends Schema.TaggedError<ClaudeAge
   {
     method: Schema.String,
     cause: Schema.Defect(),
+    // Jones: whether the failed query's CLI ran, and a fork source the CLI never applied.
+    nativeOutcome: Schema.optional(Schema.Literals(["not_spawned", "retired", "unknown"])),
+    unappliedSourceNativeId: Schema.optional(Schema.String),
   },
 ) {
   override get message(): string {
@@ -408,22 +423,28 @@ export const readClaudeLaunchArgSettings = Effect.fn("ClaudeAdapter.readLaunchAr
     readonly fileSystem: FileSystem.FileSystem;
     readonly path: Path.Path;
   }) {
-    if (input.settings === undefined) return undefined;
-    const value = parseCliArgs(input.settings.launchArgs, claudeLaunchArgParseOptions).flags
-      .settings;
-    if (value === undefined) return undefined;
-    const trimmed = value?.trim() ?? "";
-    if (trimmed.length === 0) return yield* new ClaudeSettingsLaunchArgError({});
+    // Jones: structured launch options override the matching launchArgs flags.
+    const { settingsOverride: override, overriddenLegacyFlags } = resolveClaudeLaunchOptions(
+      input.settings,
+    );
+    if (overriddenLegacyFlags.length > 0) {
+      yield* Effect.logWarning("Claude launchOptions override overlapping launchArgs flags", {
+        flags: overriddenLegacyFlags,
+      });
+    }
+    if (override === undefined) return undefined;
+    const { kind, value } = override;
+    if (value.length === 0) return yield* new ClaudeSettingsLaunchArgError({});
     // The CLI also wants a closing brace, but then malformed JSON, secrets included, would
     // become the file path in the error message.
-    if (trimmed.startsWith("{")) {
-      return (yield* decodeClaudeLaunchArgSettings(trimmed).pipe(
+    if (kind === "inline") {
+      return (yield* decodeClaudeLaunchArgSettings(value).pipe(
         Effect.mapError((cause) => new ClaudeSettingsLaunchArgError({ cause })),
       )) as ClaudeSdkSettings;
     }
     const filePath = input.path.resolve(
       input.cwd ?? ".",
-      expandHomePath(trimmed, yield* HostProcess.HomeDirectory),
+      expandHomePath(value, yield* HostProcess.HomeDirectory),
     );
     return (yield* input.fileSystem.readFileString(filePath).pipe(
       Effect.flatMap(decodeClaudeLaunchArgSettings),

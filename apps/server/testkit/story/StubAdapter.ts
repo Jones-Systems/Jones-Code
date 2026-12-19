@@ -19,6 +19,7 @@ import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
+import { CodexInlineHistoryStart } from "../../src/jones/provider/codex/HistoryDeliveryOutcome.ts";
 import { CodexProviderCapabilities } from "../../src/orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import type { Calls } from "./Calls.ts";
 
@@ -118,7 +119,7 @@ export const make = (input: {
       const publishBinding = (
         providerThread: OrchestrationV2ProviderThread,
         modelSelection: ModelSelection,
-      ): Effect.Effect<OrchestrationV2ProviderThread, ProviderAdapter.ProviderAdapterV2Error> => {
+      ): Effect.Effect<OrchestrationV2ProviderThread, ProviderAdapter.ProviderAdapterError> => {
         const threadId = providerThread.appThreadId;
         if (lifecycle === undefined || runtimeGeneration === undefined || threadId === null)
           return Effect.succeed(providerThread);
@@ -224,13 +225,79 @@ export const make = (input: {
           ? { prepareCompaction: () => Effect.die("unexpected prepareCompaction") }
           : {}),
         events: Stream.fromQueue(events),
-        ensureThread: Effect.fn("Story.StubAdapter.ensureThread")(function* ({ threadId }) {
+        // Jones: a transfer retires the captured writer instead of unloading it. Codex releases
+        // both with the same native unsubscribe, so a story observes it as `unloadThread`.
+        ...(runtimeGeneration === undefined
+          ? {}
+          : {
+              retireThreadForTransfer: Effect.fn("Story.StubAdapter.retireThreadForTransfer")(
+                function* ({
+                  providerThread,
+                  allowProducerRetirement,
+                }: {
+                  readonly providerThread: OrchestrationV2ProviderThread;
+                  readonly allowProducerRetirement: boolean;
+                }) {
+                  const binding = ProviderAdapter.runtimeBinding(providerThread, runtimeGeneration);
+                  if (
+                    binding === undefined ||
+                    providerThread.runtimeIdentity?.runtimeGeneration !== runtimeGeneration
+                  )
+                    return yield* new ProviderAdapter.ProviderRuntimeBindingError({
+                      driver,
+                      detail: "The story writer binding changed.",
+                    });
+                  yield* calls.suspend("unloadThread", {
+                    ...threadOf(providerThread),
+                    archive: undefined,
+                  });
+                  if (
+                    allowProducerRetirement &&
+                    !capabilities.sessions.supportsMultipleProviderThreadsPerSession
+                  ) {
+                    yield* Queue.offer(events, {
+                      type: "provider_session.updated",
+                      driver,
+                      providerSession: {
+                        id: session.providerSessionId,
+                        driver,
+                        providerInstanceId: instanceId,
+                        status: "stopped",
+                        cwd: session.runtimePolicy.cwd ?? "/story",
+                        model: session.modelSelection.model,
+                        capabilities,
+                        createdAt: now,
+                        updatedAt: yield* DateTime.now,
+                        lastError: null,
+                      },
+                    });
+                    yield* Queue.end(events);
+                    return { binding, evidence: "producer_exited" as const };
+                  }
+                  return { binding, evidence: "thread_closed" as const };
+                },
+              ),
+            }),
+        ensureThread: Effect.fn("Story.StubAdapter.ensureThread")(function* ({
+          threadId,
+          existingProviderThread,
+          modelSelection,
+        }) {
           if (input.config.scriptEnsureThread) {
             yield* calls.suspend("ensureThread", { ...base, threadId });
           }
-          return newProviderThread(threadId, now, null);
+          const minted = newProviderThread(threadId, now, null);
+          return yield* publishBinding(
+            existingProviderThread === undefined
+              ? minted
+              : { ...minted, id: existingProviderThread.id },
+            modelSelection,
+          );
         }),
-        resumeThread: Effect.fn("Story.StubAdapter.resumeThread")(function* ({ providerThread }) {
+        resumeThread: Effect.fn("Story.StubAdapter.resumeThread")(function* ({
+          providerThread,
+          modelSelection,
+        }) {
           if (input.config.scriptResumeThread) {
             yield* calls.suspend("resumeThread", {
               ...threadOf(providerThread),

@@ -194,8 +194,13 @@ export const readsHistory = <P, A, E, R>(handle: (params: P) => Effect.Effect<A,
 export const readsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
   declare((params: P) => requireThreadCaller.pipe(Effect.flatMap(() => handle(params))), undefined);
 
-export const actsAsCaller = <P, A, E, R>(
-  handle: (params: P, activeRunId: RunId | null) => Effect.Effect<A, E, R>,
+/** The domain checks immutable receipts before invoking this fresh liveness guard. */
+export const actsAsCallerWithReceipt = <P, A, E, R>(
+  handle: (
+    params: P,
+    beforeWrite: Effect.Effect<void, OrchestratorMcpFailure>,
+    activeRunId: RunId | null,
+  ) => Effect.Effect<A, E, R>,
 ) =>
   declare(
     (params: P) =>
@@ -217,20 +222,20 @@ export const actsAsCaller = <P, A, E, R>(
             });
           yield* assertLiveCaller({ ...caller, caller: fresh });
         });
-        return yield* handle(params, beforeWrite);
+        return yield* handle(params, beforeWrite, caller.caller?.activeRunId ?? null);
       }),
     undefined,
   );
 
 export const actsAsCaller = <P, A, E, R>(
-  handle: (params: P) => Effect.Effect<A, E, R>,
+  handle: (params: P, activeRunId: RunId | null) => Effect.Effect<A, E, R>,
   options?: { readonly allowUnattachedConversation?: true | ((params: P) => boolean) },
 ) => {
   const allow = options?.allowUnattachedConversation;
   return declare(
     (params: P) =>
       requireThreadCaller.pipe(
-        Effect.andThen(writingCaller),
+        Effect.andThen(allow === true || allow?.(params) ? writingCallerBase : writingCaller),
         Effect.flatMap(({ caller }) => handle(params, caller?.activeRunId ?? null)),
       ),
     undefined,

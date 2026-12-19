@@ -16,8 +16,10 @@ import {
   type GitCommandError,
   type TaskFolderError,
   MessageId,
-  type ProjectId,
+  type Project,
+  ProjectId,
   type RunId,
+  ThreadId,
   WorktreeMcpFailure,
   type WorktreeMcpContinuationStatus,
   type WorktreeMcpHandoffInput,
@@ -57,6 +59,7 @@ export class WorktreeMcpService extends Context.Service<
       scope: McpInvocationScope,
       input: WorktreeMcpHandoffInput,
       activeRunId: RunId | null,
+      beforeWrite?: Effect.Effect<void, WorktreeMcpFailure>,
     ) => Effect.Effect<WorktreeMcpHandoffResult, WorktreeMcpFailure>;
     readonly attachForTurn: (
       threadId: ThreadId,
@@ -220,6 +223,7 @@ export const make = Effect.gen(function* () {
   const performHandoff = Effect.fn("WorktreeMcpService.performHandoff")(function* (
     scope: McpThreadInvocationScope,
     input: WorktreeMcpHandoffInput,
+    beforeWrite: Effect.Effect<void, WorktreeMcpFailure>,
     resumeRunId: RunId | null,
   ) {
     const alreadyInWorktree = (worktreePath: string) =>
@@ -534,7 +538,23 @@ export const make = Effect.gen(function* () {
           ),
         );
 
-        const bound = yield* recheckAndBind;
+        const duty = yield* WorkspaceDuty.hooks;
+        const releaseDuty = yield* duty
+          .hold(worktreePath, "handoff", scope.thread.threadId)
+          .pipe(asOperationFailed("Workspace handoff duty refused"));
+        // The binding carries the continuation; provenance records the bound checkout.
+        const bound = yield* recheckAndBind.pipe(
+          Effect.tap(() =>
+            captureProvenance({
+              threadId: scope.thread.threadId,
+              reason: "handoff",
+              createdBy: "agent",
+              baseRef: baseRefName,
+              baseIsCurrentHead: true,
+            }),
+          ),
+          Effect.ensuring(releaseDuty.pipe(Effect.orDie)),
+        );
         const continuationRun = bound.storedEvents.find(
           ({ event }) =>
             event.type === "run.created" &&
@@ -661,7 +681,7 @@ export const make = Effect.gen(function* () {
     if (previous?.phase === "done")
       return previous.result ?? (yield* failure("operation_failed", "Handoff result is missing."));
     const taskPlan = yield* taskFolders
-      .plan({ projectId: project.id })
+      .plan({ projectId: project.id, uncapped: true })
       .pipe(asOperationFailed("Unable to read the project's repositories"));
     if (taskPlan !== null)
       return yield* failure(
@@ -986,7 +1006,7 @@ export const make = Effect.gen(function* () {
   });
 
   const handoff: WorktreeMcpService["Service"]["handoff"] = Effect.fn("WorktreeMcpService.handoff")(
-    function* (callerScope, input, activeRunId) {
+    function* (callerScope, input, activeRunId, beforeWrite = Effect.void) {
       yield* requireCapability(callerScope);
       const scope = yield* requireThreadScope(callerScope);
       // Acquire and register cleanup atomically so cancellation cannot strand the guard until restart.
@@ -1001,7 +1021,11 @@ export const make = Effect.gen(function* () {
             );
           }
           handoffThreadsInFlight.add(scope.thread.threadId);
-          return restore(performHandoff(scope, input, activeRunId)).pipe(
+          return restore(
+            Option.isSome(conversationPolicy)
+              ? durableHandoff(scope.thread.threadId, input, beforeWrite)
+              : performHandoff(scope, input, beforeWrite, activeRunId),
+          ).pipe(
             Effect.ensuring(
               Effect.sync(() => handoffThreadsInFlight.delete(scope.thread.threadId)),
             ),

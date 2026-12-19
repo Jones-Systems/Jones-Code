@@ -13,9 +13,9 @@ import {
   runtimeBinding,
   unobservedRuntimeIdentity,
   type CapturedRuntimeBindingPublication,
-  type ProviderAdapterV2Event,
-  type ProviderAdapterV2Error,
-  type ProviderAdapterV2SessionRuntime,
+  type ProviderAdapterEvent,
+  type ProviderAdapterError,
+  type ProviderAdapterSessionRuntime,
   type RuntimeBindingPublicationInput,
 } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Origin from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
@@ -52,15 +52,15 @@ const sameObserved = (left: ObservedRuntimeIdentity | undefined, right: Observed
   left !== undefined && equivalentObserved(left, right);
 
 export function makeProviderRecoveryPublication(ports: {
-  readonly driver: ProviderAdapterV2SessionRuntime["driver"];
+  readonly driver: ProviderAdapterSessionRuntime["driver"];
   readonly instanceId: ProviderInstanceId;
   readonly providerSessionId: ProviderSessionId;
   readonly reservations: Map<string, PublicationReservation>;
-  readonly allocate: (threadId: ThreadId) => Effect.Effect<EventId, ProviderAdapterV2Error>;
+  readonly allocate: (threadId: ThreadId) => Effect.Effect<EventId, ProviderAdapterError>;
   readonly readThread: (
     threadId: ThreadId,
     id: string,
-  ) => Effect.Effect<OrchestrationV2ProviderThread | undefined, ProviderAdapterV2Error>;
+  ) => Effect.Effect<OrchestrationV2ProviderThread | undefined, ProviderAdapterError>;
   readonly events: Pick<Store.EventStoreV2Shape, "read">;
   readonly sink: Pick<Sink.EventSinkV2Shape, "write">;
   readonly ingestor: Pick<Ingestor.ProviderEventIngestorV2Shape, "ingestNormalized">;
@@ -73,11 +73,11 @@ export function makeProviderRecoveryPublication(ports: {
       readonly binding: ProviderRuntimeBinding;
       readonly input: RuntimeBindingPublicationInput;
     },
-  ) => Effect.Effect<void, ProviderAdapterV2Error>;
+  ) => Effect.Effect<void, ProviderAdapterError>;
   readonly bindGuard: (
     binding: ProviderRuntimeBinding,
     input: RuntimeBindingPublicationInput,
-  ) => Effect.Effect<void, ProviderAdapterV2Error>;
+  ) => Effect.Effect<void, ProviderAdapterError>;
 }) {
   const retained = new Map<
     string,
@@ -156,7 +156,7 @@ export function makeProviderRecoveryPublication(ports: {
         occurredAt: yield* DateTime.now,
         payload: boundaryThread,
       };
-      const observedEvent: ProviderAdapterV2Event = {
+      const observedEvent: ProviderAdapterEvent = {
         type: "runtime_identity.observed",
         driver: ports.driver,
         binding,

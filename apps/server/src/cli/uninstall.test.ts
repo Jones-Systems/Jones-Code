@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -70,6 +71,7 @@ it.layer(layerTest)("t3 uninstall command", (it) => {
         baseDir,
         logsDir: path.join(baseDir, "userdata", "logs"),
         cliVersion: packageJson.version,
+        identity: BootService.UPSTREAM_BOOT_SERVICE_IDENTITY,
       }).pipe(
         Layer.provide(
           Layer.mergeAll(
@@ -124,6 +126,7 @@ it.layer(layerTest)("t3 uninstall command", (it) => {
           baseDir,
           logsDir: path.join(baseDir, "userdata", "logs"),
           cliVersion: packageJson.version,
+          identity: BootService.UPSTREAM_BOOT_SERVICE_IDENTITY,
         }).pipe(
           Layer.provide(
             Layer.mergeAll(

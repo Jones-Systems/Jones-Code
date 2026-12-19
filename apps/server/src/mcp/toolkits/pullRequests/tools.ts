@@ -750,7 +750,8 @@ export const MergePullRequestResult = Schema.Struct({
 export type MergePullRequestResult = typeof MergePullRequestResult.Type;
 
 const ReadPullRequestTool = Tool.make("pull_request_read", {
-  description: "PR state and check counts.",
+  description:
+    "Read a PR's state and check counts. `include` adds detail. Outside a thread, pass `threadId` or `repository` and `number` (with `host` if needed).",
   parameters: Schema.Struct({
     ...ThreadPullRequestInput.fields,
     threadId: PullRequestTargetInput.fields.threadId,

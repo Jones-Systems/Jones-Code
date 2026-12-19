@@ -44,6 +44,7 @@ import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import * as TurnItemPositionStore from "../orchestration-v2/TurnItemPositionStore.ts";
 import { CLAUDE_MODEL_SELECTION, CODEX_MODEL_SELECTION } from "../../testkit/fixtures/shared.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
+import type { ApplicationRecordedEvent } from "../persistence/OrchestrationEventStore.ts";
 import * as ProviderSessionRuntime from "../persistence/ProviderSessionRuntime.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -251,7 +252,8 @@ const makeImporter = Effect.fn(function* (
   const sql = yield* SqlClient.SqlClient;
   const events = yield* EventStore.EventStoreV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
-  const published: Array<ApplicationStoredEvent> = [];
+  // Jones: committed batches carry recorded events, as publishCommitted receives them.
+  const published: Array<ApplicationRecordedEvent> = [];
   const layerDatabase = Layer.succeed(SqlClient.SqlClient, sql);
   const layerNode = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
   const layerWorkspacePaths = WorkspacePaths.layer.pipe(Layer.provide(NodeServices.layer));

@@ -41,7 +41,7 @@ import { ThreadLaunchService } from "../../../orchestration-v2/ThreadLaunchServi
 import { ThreadManagementService } from "../../../orchestration-v2/ThreadManagementService.ts";
 import { ThreadSearch } from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ThreadViewers from "../../../orchestration-v2/ThreadViewers.ts";
-import * as HandoffTestkit from "../../../peer/handoff/ThreadHandoff.testkit.ts";
+import * as HandoffTestkit from "../handoffUnused.testkit.ts";
 import { PeerForwarding } from "../../../peer/PeerForwarding.ts";
 import { PeerLinkRequests } from "../../../peer/PeerLinkRequests.ts";
 import { PeerLinks } from "../../../peer/PeerLinks.ts";
@@ -58,6 +58,8 @@ import { ProviderInstanceRegistry } from "../../../provider/ProviderInstanceRegi
 import { ProviderRegistry } from "../../../provider/ProviderRegistry.ts";
 import { PullRequestReviewGuideService } from "../../../pullRequest/PullRequestReviewGuideService.ts";
 import { PullRequestService } from "../../../pullRequest/PullRequestService.ts";
+import { HomeWidgetService } from "../../../homeWidgets.ts";
+import { PullRequestSyncReactor } from "../../../orchestration-v2/PullRequestSyncReactor.ts";
 import { HostResources } from "../../../resourceTelemetry/HostResources.ts";
 import { ScheduledTaskService } from "../../../scheduledTasks/ScheduledTaskService.ts";
 import { SecretRequests } from "../../../secrets/SecretRequests.ts";
@@ -158,7 +160,9 @@ const toolHandlerServices = Layer.mergeAll(
   Layer.mock(ProviderRegistry)({}),
   Layer.mock(UsageLimitSources)({}),
   Layer.mock(PullRequestReviewGuideService)({}),
-  Layer.mock(PullRequestService)({}),
+  Layer.mock(PullRequestService)({ pollsChecks: () => false }),
+  Layer.mock(PullRequestSyncReactor)({}),
+  Layer.mock(HomeWidgetService)({}),
   Layer.mock(GitManager)({}),
   Layer.mock(RemoteDelegation)({}),
   Layer.mock(ScheduledTaskService)({}),

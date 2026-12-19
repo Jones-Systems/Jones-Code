@@ -1,3 +1,8 @@
+import {
+  availableHubPlatform,
+  checkXcodeSetup,
+  unavailablePlatformReason,
+} from "../jones/device/xcodeReadiness.ts";
 import { ensureDeviceDirectory } from "./DeviceDirectory.ts";
 import { pruneLocalDeviceTools } from "./deviceToolMaintenance.ts";
 import { deviceToolInstallMessage } from "@t3tools/contracts";

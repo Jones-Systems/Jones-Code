@@ -37,6 +37,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
 import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
+import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
@@ -289,7 +290,16 @@ const withHarness = <A, E>(
               ),
         }),
       ),
-    ).pipe(Layer.provide(layerCore));
+    ).pipe(
+      // Jones narrows the replay core; thread management is built over it, as the runtime does.
+      Layer.provide(
+        Threads.layer.pipe(
+          Layer.provide(layerCore),
+          Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDb))),
+          Layer.provide(layerSettings),
+        ),
+      ),
+    );
     const layerProjects = RuntimeLayer.layerProjectService.pipe(
       Layer.provideMerge(ProjectEnrichmentService.layer),
       Layer.provideMerge(

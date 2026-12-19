@@ -42,6 +42,7 @@ it.effect("checks bundle ownership before looking up the upload", () =>
     Effect.provide(
       Layer.merge(HandoffImport.layer, PendingUploadOwners.layer).pipe(
         Layer.provide(HandoffGit.layer.pipe(Layer.provide(VcsProcess.layer))),
+        Layer.provide(AssetSigner.layer.pipe(Layer.provide(ServerSecretStore.layer))),
         Layer.provide(ServerSettings.layerTest()),
         Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-handoff-import-" })),
         Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),

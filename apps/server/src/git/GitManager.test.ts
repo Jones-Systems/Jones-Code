@@ -727,6 +727,7 @@ function makeManager(input?: {
   serverSettings?: Parameters<typeof ServerSettings.layerTest>[0];
   setupScriptRunner?: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"];
   defaultBranchRead?: Deferred.Deferred<void>;
+  gitConfigReads?: string[];
   gitCommands?: string[];
   gitSpawnGate?: {
     readonly matches: (args: ReadonlyArray<string>) => boolean;
@@ -783,22 +784,36 @@ function makeManager(input?: {
       ).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)))
     : Layer.empty;
   const defaultBranchRead = input?.defaultBranchRead;
-  const gitVcsDriver = defaultBranchRead
-    ? Layer.effect(
-        GitVcsDriver.GitVcsDriver,
-        GitVcsDriver.make.pipe(
-          Effect.map((service) =>
-            GitVcsDriver.GitVcsDriver.of({
-              ...service,
-              resolveDefaultBranchName: (cwd, remote) =>
-                service
-                  .resolveDefaultBranchName(cwd, remote)
-                  .pipe(Effect.tap(Deferred.succeed(defaultBranchRead, undefined))),
-            }),
+  const gitConfigReads = input?.gitConfigReads;
+  const gitVcsDriver =
+    defaultBranchRead || gitConfigReads
+      ? Layer.effect(
+          GitVcsDriver.GitVcsDriver,
+          GitVcsDriver.make.pipe(
+            Effect.map((service) =>
+              GitVcsDriver.GitVcsDriver.of({
+                ...service,
+                ...(defaultBranchRead
+                  ? {
+                      resolveDefaultBranchName: (cwd, remote) =>
+                        service
+                          .resolveDefaultBranchName(cwd, remote)
+                          .pipe(Effect.tap(Deferred.succeed(defaultBranchRead, undefined))),
+                    }
+                  : {}),
+                ...(gitConfigReads
+                  ? {
+                      readConfigValue: (cwd, key) =>
+                        Effect.sync(() => gitConfigReads.push(key)).pipe(
+                          Effect.andThen(service.readConfigValue(cwd, key)),
+                        ),
+                    }
+                  : {}),
+              }),
+            ),
           ),
-        ),
-      )
-    : GitVcsDriver.layer;
+        )
+      : GitVcsDriver.layer;
   const layerVcsDriver = (watchesGitSpawns ? Layer.fresh(gitVcsDriver) : gitVcsDriver).pipe(
     Layer.provide(layerGitDriverSpawner),
     Layer.provideMerge(VcsProcess.layer),
@@ -1011,13 +1026,13 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       const { manager } = yield* makeManager({ gitCommands, gitConfigReads });
 
       yield* manager.remoteStatus({ cwd: repoDir }, { refreshUpstream: false });
-      expect(gitCommands).toContain("config --get-all remote.origin.url");
+      expect(gitCommands).toContain("config -z --get-all remote.origin.url");
       gitCommands.length = 0;
       gitConfigReads.length = 0;
       yield* manager.remoteStatus({ cwd: repoDir }, { refreshUpstream: false });
 
       expect(gitConfigReads).not.toContain("branch.feature/status-identity-cache.remote");
-      expect(gitCommands).not.toContain("config --get-all remote.origin.url");
+      expect(gitCommands).not.toContain("config -z --get-all remote.origin.url");
     }),
   );
 
@@ -1056,19 +1071,20 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         manager.branchPullRequest({ cwd: repoDir, branch }),
       );
 
-      expect(remote?.pr ?? null).toBeNull();
-      const hostingConfigReads = (commands: ReadonlyArray<string>) =>
-        commands.filter((args) => args.startsWith("config -z --get-regexp ")).length;
-      expect(hostingConfigReads(gitCommands)).toBe(1);
-      expect(count("config --get branch.feature/turn-end.remote")).toBe(0);
-      expect(count("config -z --get-all remote.origin.url")).toBe(0);
+      const cold = yield* lookupAll;
+      expect(cold.map((pullRequest) => pullRequest?.number ?? null)).toEqual([230, null]);
+      expect(gitCommands.length).toBeGreaterThan(0);
 
       gitCommands.length = 0;
-      yield* manager.branchPullRequest(
-        { cwd: repoDir, branch: "feature/turn-end" },
-        { freshGitState: true },
-      );
-      expect(count("config -z --get-all remote.origin.url")).toBe(1);
+      const warm = yield* lookupAll;
+      expect(warm).toEqual(cold);
+      expect(gitCommands).toEqual([]);
+      expect(listed(providerCalls)).toHaveLength(2);
+      yield* TestClock.adjust("61 seconds");
+      gitConfigReads.length = 0;
+      expect(yield* lookupAll).toEqual(cold);
+      expect(gitConfigReads).toEqual([]);
+      expect(listed(providerCalls)).toHaveLength(3);
     }),
   );
 
@@ -1080,8 +1096,11 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         yield* initRepo(repoDir);
         const remoteDir = yield* createBareRemote();
         yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
-        yield* runGit(repoDir, ["checkout", "-b", "feature/moving-upstream"]);
-        yield* runGit(repoDir, ["push", "-u", "origin", "feature/moving-upstream"]);
+        // A pull request checkout follows its upstream head; any other branch whose upstream is
+        // named differently treats that upstream as its base.
+        const branch = "t3code/pr-235/moving-upstream";
+        yield* runGit(repoDir, ["checkout", "-b", branch]);
+        yield* runGit(repoDir, ["push", "-u", "origin", "HEAD:refs/heads/feature/moving-upstream"]);
         yield* runGit(repoDir, ["push", "origin", "HEAD:refs/heads/feature/other-head"]);
         const pullRequest = (number: number, headRefName: string): FakeChangeRequest[] => [
           {
@@ -1104,13 +1123,13 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         });
         const lookup = manager.branchPullRequest({
           cwd: repoDir,
-          branch: "feature/moving-upstream",
+          branch,
         });
         expect((yield* lookup)?.number).toBe(235);
 
         yield* runGit(repoDir, ["branch", "--set-upstream-to=origin/feature/other-head"]);
         const reread = yield* manager.branchPullRequest(
-          { cwd: repoDir, branch: "feature/moving-upstream" },
+          { cwd: repoDir, branch },
           { freshGitState: true },
         );
         expect(reread?.number).toBe(236);
@@ -1580,6 +1599,229 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       expect(yield* lookup).toBeNull();
       expect(listed(providerCalls)).toHaveLength(2);
     }),
+  );
+
+  it.effect("branch PR lookup shares the status cache for the same repository identity", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-");
+      yield* initRepo(repoDir);
+      const remoteDir = yield* createBareRemote();
+      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+      yield* runGit(repoDir, ["checkout", "-b", "feature/shared-pr-cache"]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "feature/shared-pr-cache"]);
+      const { manager, providerCalls } = yield* makeManager({
+        providerScenario: {
+          prListSequence: [
+            [
+              {
+                number: 220,
+                title: "Shared cache PR",
+                url: "https://github.com/pingdotgg/codething-mvp/pull/220",
+                baseRefName: "main",
+                headRefName: "feature/shared-pr-cache",
+                headSha: "a".repeat(40),
+                state: "merged",
+                updatedAt: "2026-04-07T15:00:00Z",
+              },
+            ],
+            [
+              {
+                number: 221,
+                title: "New PR on the same branch",
+                url: "https://github.com/pingdotgg/codething-mvp/pull/221",
+                baseRefName: "main",
+                headRefName: "feature/shared-pr-cache",
+                headSha: "b".repeat(40),
+                state: "open",
+                updatedAt: "2026-04-08T15:00:00Z",
+              },
+            ],
+          ],
+        },
+      });
+
+      const status = yield* manager.status({ cwd: repoDir });
+      const pullRequest = yield* manager.branchPullRequest({
+        cwd: repoDir,
+        branch: "feature/shared-pr-cache",
+      });
+
+      expect(status.pr?.state).toBe("merged");
+      expect(pullRequest?.state).toBe("merged");
+      expect(pullRequest?.headSha).toBe("a".repeat(40));
+      expect(listed(providerCalls)).toHaveLength(1);
+      const refreshed = yield* manager.branchPullRequest(
+        { cwd: repoDir, branch: "feature/shared-pr-cache" },
+        { refresh: true },
+      );
+      expect(refreshed).toMatchObject({
+        number: 221,
+        state: "open",
+        headSha: "b".repeat(40),
+        repositoryKey: "github.com/pingdotgg/codething-mvp",
+      });
+      expect(listed(providerCalls)).toHaveLength(2);
+    }),
+  );
+
+  it.effect(
+    "discovery can defer the default terminal confirmation without forcing a host refresh",
+    () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("t3code-git-manager-");
+        yield* initRepo(repoDir);
+        const remoteDir = yield* createBareRemote();
+        yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+        const branch = "feature/terminal-confirmation";
+        yield* runGit(repoDir, ["checkout", "-b", branch]);
+        yield* runGit(repoDir, ["push", "-u", "origin", branch]);
+        const gitCommands: string[] = [];
+        const { manager, providerCalls } = yield* makeManager({
+          gitCommands,
+          providerScenario: {
+            prListByHeadSelector: {
+              [branch]: [
+                {
+                  number: 303,
+                  title: branch,
+                  url: "https://github.com/pingdotgg/codething-mvp/pull/303",
+                  baseRefName: "main",
+                  headRefName: branch,
+                  state: "merged",
+                  updatedAt: "2026-04-07T15:00:00Z",
+                },
+              ],
+            },
+          },
+        });
+        const input = { cwd: repoDir, branch };
+        expect((yield* manager.branchPullRequest(input, { confirmTerminal: false }))?.state).toBe(
+          "merged",
+        );
+        gitCommands.length = 0;
+        expect((yield* manager.branchPullRequest(input, { confirmTerminal: false }))?.state).toBe(
+          "merged",
+        );
+        expect(gitCommands).toEqual([]);
+        expect((yield* manager.branchPullRequest(input))?.state).toBe("merged");
+        expect(gitCommands.some((command) => command.startsWith("for-each-ref"))).toBe(true);
+        expect(listed(providerCalls)).toHaveLength(1);
+      }),
+  );
+
+  it.effect("branch PR lookup rechecks open PRs every minute and settled answers less often", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-");
+      yield* initRepo(repoDir);
+      const remoteDir = yield* createBareRemote();
+      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+      for (const branch of ["feature/open-pr", "feature/merged-pr", "feature/no-pr"]) {
+        yield* runGit(repoDir, ["checkout", "-b", branch, "main"]);
+        yield* runGit(repoDir, ["push", "-u", "origin", branch]);
+      }
+      const pullRequest = (
+        number: number,
+        headRefName: string,
+        state: ChangeRequest["state"],
+      ): FakeChangeRequest => ({
+        number,
+        title: headRefName,
+        url: `https://github.com/pingdotgg/codething-mvp/pull/${number}`,
+        baseRefName: "main",
+        headRefName,
+        state,
+        updatedAt: "2026-04-07T15:00:00Z",
+      });
+      const { manager, providerCalls } = yield* makeManager({
+        providerScenario: {
+          prListByHeadSelector: {
+            "feature/open-pr": [pullRequest(301, "feature/open-pr", "open")],
+            "feature/merged-pr": [pullRequest(302, "feature/merged-pr", "merged")],
+          },
+        },
+      });
+      const lookupAll = Effect.forEach(
+        ["feature/open-pr", "feature/merged-pr", "feature/no-pr"],
+        (branch) => manager.branchPullRequest({ cwd: repoDir, branch }),
+      );
+      const prListCalls = () => listed(providerCalls);
+
+      yield* lookupAll;
+      expect(prListCalls()).toHaveLength(3);
+
+      yield* TestClock.adjust("61 seconds");
+      yield* lookupAll;
+      expect(prListCalls()).toHaveLength(4);
+      expect(prListCalls().at(-1)?.headSelector).toBe("feature/open-pr");
+
+      yield* TestClock.adjust("238 seconds");
+      yield* lookupAll;
+      expect(prListCalls()).toHaveLength(5);
+      expect(prListCalls().at(-1)?.headSelector).toBe("feature/open-pr");
+
+      yield* TestClock.adjust("2 seconds");
+      yield* lookupAll;
+      expect(prListCalls()).toHaveLength(7);
+      expect(
+        prListCalls()
+          .slice(-2)
+          .map((call) => call.headSelector),
+      ).not.toContain("feature/open-pr");
+    }),
+  );
+
+  it.effect("branch PR lookup announces a pull request when it reads it merged", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("t3code-git-manager-");
+        yield* initRepo(repoDir);
+        const remoteDir = yield* createBareRemote();
+        yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+        for (const branch of ["feature/merges-later", "feature/already-merged"]) {
+          yield* runGit(repoDir, ["checkout", "-b", branch, "main"]);
+          yield* runGit(repoDir, ["push", "-u", "origin", branch]);
+        }
+        const pullRequest = (
+          number: number,
+          headRefName: string,
+          state: ChangeRequest["state"],
+        ): FakeChangeRequest[] => [
+          {
+            number,
+            title: headRefName,
+            url: `https://github.com/pingdotgg/codething-mvp/pull/${number}`,
+            baseRefName: "main",
+            headRefName,
+            state,
+            updatedAt: "2026-04-07T15:00:00Z",
+          },
+        ];
+        const { manager } = yield* makeManager({
+          providerScenario: {
+            prListSequenceByHeadSelector: {
+              "feature/merges-later": [
+                pullRequest(401, "feature/merges-later", "open"),
+                pullRequest(401, "feature/merges-later", "merged"),
+              ],
+              "feature/already-merged": [pullRequest(402, "feature/already-merged", "merged")],
+            },
+          },
+        });
+        const changes = yield* manager.subscribePullRequestStateChanges;
+        const lookup = (branch: string) => manager.branchPullRequest({ cwd: repoDir, branch });
+
+        yield* lookup("feature/merges-later");
+        yield* lookup("feature/already-merged");
+        yield* TestClock.adjust("61 seconds");
+        expect((yield* lookup("feature/merges-later"))?.state).toBe("merged");
+
+        const announced = yield* Stream.runCollect(Stream.take(changes, 2));
+        expect(announced).toEqual([
+          { host: "github.com", repository: "pingdotgg/codething-mvp", number: 402 },
+          { host: "github.com", repository: "pingdotgg/codething-mvp", number: 401 },
+        ]);
+      }),
+    ),
   );
 
   it.effect("rejects the old PR if origin changes while waiting for a branch lookup permit", () =>

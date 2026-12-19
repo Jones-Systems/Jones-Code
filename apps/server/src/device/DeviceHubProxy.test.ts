@@ -26,6 +26,7 @@ import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceHost from "./DeviceHost.ts";
 import * as DeviceHubProxy from "./DeviceHubProxy.ts";
+import * as DeviceDirectGrants from "../jones/device/DeviceDirectGrants.ts";
 import * as DeviceService from "./DeviceService.ts";
 
 const pngChunk = (type: string, length: number) => [
@@ -130,11 +131,6 @@ const makeProxyFixture = Effect.fn("makeProxyFixture")(function* (options?: {
   const auth = yield* EnvironmentAuth.EnvironmentAuth;
   const sessions = yield* SessionStore.SessionStore;
   let finalized = 0;
-  let revoked = false;
-  let generation = "generation";
-  const tokenScopes = [...scopes];
-  const forwardedHeaders: Array<Readonly<Record<string, string>>> = [];
-  const endpoint = () => ({ target: "mac-mini", gatewayPort: 1234, owner: "owner", generation });
   const requests: string[] = [];
   const screenshots: Array<{ readonly hostId: DeviceHostId; readonly deviceId: DeviceId }> = [];
   const headers: Array<Readonly<Record<string, string>>> = [];
@@ -143,7 +139,6 @@ const makeProxyFixture = Effect.fn("makeProxyFixture")(function* (options?: {
     Effect.sync(() => {
       requests.push(request.url);
       headers.push(request.headers);
-      forwardedHeaders.push(request.headers);
       signal.addEventListener("abort", () => {
         finalized++;
       });
@@ -181,6 +176,8 @@ const makeProxyFixture = Effect.fn("makeProxyFixture")(function* (options?: {
     Effect.sync(() =>
       HttpRouter.toWebHandler(
         DeviceHubProxy.layer.pipe(
+          // Jones: the proxy also issues direct-media grants.
+          Layer.provideMerge(DeviceDirectGrants.layer),
           Layer.provideMerge(Layer.succeed(Clock.Clock, clock)),
           Layer.provideMerge(Layer.succeed(EnvironmentAuth.EnvironmentAuth, auth)),
           Layer.provideMerge(Layer.succeed(SessionStore.SessionStore, sessions)),
@@ -189,7 +186,6 @@ const makeProxyFixture = Effect.fn("makeProxyFixture")(function* (options?: {
         ),
         { disableLogger: true },
       ),
-      Layer.provideMerge(Layer.succeed(HttpClient.HttpClient, client)),
     ),
     ({ dispose }) => Effect.promise(dispose),
   );

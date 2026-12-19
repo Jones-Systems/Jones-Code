@@ -1373,7 +1373,7 @@ const make = Effect.gen(function* () {
           ...identityOf(target),
           ...(yield* readSections(
             ref,
-            thread.worktreePath ?? project.workspaceRoot,
+            cwd,
             sections,
             includeResolved,
             cursor,

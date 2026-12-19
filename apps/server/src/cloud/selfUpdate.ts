@@ -64,7 +64,25 @@ import {
   compareExactServiceVersions,
   decodeServiceUnit,
   isExactServiceVersion,
+  SERVICE_LAUNCHER_PROTOCOL,
 } from "./serviceProtocol.ts";
+import * as Duration from "effect/Duration";
+import {
+  PinnedRuntimePreflightBlockedError,
+  pinnedRuntimeCommand,
+  PinnedRuntimeInstallError,
+} from "./pinnedRuntime.ts";
+
+export type QualifiedStageVerifier = (input: {
+  readonly stagedHandle: string;
+  readonly activeVersion: string;
+  readonly signal: AbortSignal;
+}) => Promise<StagedQualifiedRuntime>;
+
+const decodePreflightJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
+
+// A staged runtime's cold start can take over a minute on a loaded, swapping host.
+const PREFLIGHT_TIMEOUT = Duration.minutes(3);
 
 export function resolveServerSelfUpdateCapability(input: {
   readonly desktopManaged: boolean;
@@ -473,6 +491,170 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
       return { targetVersion, method: "boot-service" as const, updateId };
     }).pipe(Effect.onError(() => (stageOnly ? Effect.void : Ref.set(installing, false))));
   });
+
+  const requireQualifiedLauncher = () => {
+    if (
+      capability !== "boot-service" ||
+      launcher.qualifiedUpdates !== true ||
+      launcher.currentVersion === undefined
+    ) {
+      throw new Error(
+        "bootstrap-required: This host needs a qualified Jones runtime and launcher before installing Actions artifacts.",
+      );
+    }
+    return launcher.currentVersion;
+  };
+  const validateQualifiedCandidate = Effect.fn("ServerSelfUpdate.validateQualifiedCandidate")(
+    function* (
+      entryPath: string,
+      databasePath: string,
+      version: string,
+      requiredQualifiedRecoveryProtocol?: 1,
+    ) {
+      const result = yield* runner
+        .run({
+          command: entryPath,
+          args: [
+            "__service-preflight",
+            "--database-path",
+            databasePath,
+            "--launcher-protocol",
+            String(SERVICE_LAUNCHER_PROTOCOL),
+          ],
+          timeout: PREFLIGHT_TIMEOUT,
+        })
+        .pipe(
+          Effect.mapError((cause) =>
+            failWith(
+              "startup-gate-unavailable: Could not preflight the qualified candidate.",
+              cause,
+            ),
+          ),
+        );
+      if (result.timedOut || result.stdoutTruncated || result.stdoutInvalidUtf8)
+        return yield* failWith(
+          "startup-gate-unavailable: The candidate preflight response was incomplete.",
+        );
+      const reason = qualifiedServicePreflightFailure({
+        code: result.code,
+        stdout: result.stdout,
+        version,
+        ...(requiredQualifiedRecoveryProtocol === undefined
+          ? {}
+          : { requiredQualifiedRecoveryProtocol }),
+      });
+      if (reason !== undefined) return yield* failWith(reason);
+      const parsed = yield* decodePreflightJson(result.stdout.trim()).pipe(
+        Effect.mapError((cause) =>
+          failWith(
+            "startup-gate-unavailable: The candidate returned an invalid service preflight.",
+            cause,
+          ),
+        ),
+      );
+      const decoded = decodeServicePreflightResult(parsed);
+      return decoded?.status === "ready" ? decoded.migrationPlan : undefined;
+    },
+  );
+  const installQualified: NonNullable<ServerSelfUpdate["Service"]["installQualified"]> = (
+    input,
+    onHandoffAccepted = () => Effect.void,
+    onPrepared = () => Effect.void,
+    reportStep = () => Effect.void,
+    onPreparationRefused = () => Effect.void,
+  ) =>
+    runQualifiedInstallPhases({
+      onPreparationRefused,
+      prepare: Effect.gen(function* () {
+        yield* reportStep("verifying");
+        const staged = yield* timedQualifiedStep(
+          "verifying",
+          input.operationId,
+          Effect.tryPromise({
+            try: (signal) =>
+              input.verifyStaged({
+                stagedHandle: input.stagedHandle,
+                activeVersion: requireQualifiedLauncher(),
+                signal,
+              }),
+            catch: (cause) =>
+              failWith(
+                cause instanceof Error ? cause.message : "The staged update binding is invalid.",
+                cause,
+              ),
+          }),
+        );
+        if (
+          staged.protocol === RECOVERED_QUALIFIED_STAGE_PROTOCOL &&
+          launcher.qualifiedRecovery !== true
+        )
+          return yield* failWith(
+            "bootstrap-required: The launcher cannot activate historical enrollment receipts. Refresh it on this host first.",
+          );
+        if (staged.privateStage === true && launcher.qualifiedPrivateStaging !== true)
+          return yield* failWith(
+            "bootstrap-required: The launcher cannot activate private stages. Refresh it on this host first.",
+          );
+        const actualDatabase = yield* fs
+          .realPath(serverConfig.dbPath)
+          .pipe(
+            Effect.mapError((cause) => failWith("Could not bind the running database.", cause)),
+          );
+        if (staged.binding.dbPath !== actualDatabase)
+          return yield* failWith("The staged update belongs to a different running database.");
+        yield* reportStep("preflight");
+        yield* timedQualifiedStep(
+          "preflight",
+          input.operationId,
+          Effect.tryPromise({
+            try: () => stagedRuntimeDirectory(staged),
+            catch: (cause) => failWith("Could not resolve the verified staged runtime.", cause),
+          }).pipe(
+            Effect.flatMap((directory) =>
+              validateQualifiedCandidate(
+                path.join(directory, "t3"),
+                staged.binding.dbPath,
+                staged.receipt.version,
+                staged.protocol === RECOVERED_QUALIFIED_STAGE_PROTOCOL
+                  ? QUALIFIED_RECOVERY_PROTOCOL
+                  : undefined,
+              ),
+            ),
+          ),
+        );
+        yield* reportStep("capturing");
+        yield* timedQualifiedStep("capturing", input.operationId, onPrepared(staged));
+        return staged;
+      }),
+      handoff: Effect.fn("ServerSelfUpdate.handoffQualified")(function* (
+        staged: StagedQualifiedRuntime,
+      ) {
+        yield* reportStep("handoff");
+        const updateId = yield* timedQualifiedStep(
+          "handoff",
+          input.operationId,
+          launcher
+            .requestUpdate({
+              targetVersion: staged.receipt.version,
+              dbPath: staged.binding.dbPath,
+              stagedHandle: staged.stagedHandle,
+              ...(staged.protocol === RECOVERED_QUALIFIED_STAGE_PROTOCOL
+                ? { qualifiedRecoveryProtocol: QUALIFIED_RECOVERY_PROTOCOL }
+                : {}),
+              ...(input.operationId === undefined ? {} : { operationId: input.operationId }),
+            })
+            .pipe(
+              Effect.mapError((cause) => failWith(cause.message, cause)),
+              Effect.tap(() => onHandoffAccepted()),
+            ),
+        );
+        return {
+          targetVersion: staged.receipt.version,
+          method: "boot-service" as const,
+          updateId,
+        };
+      }),
+    });
 
   const channel = cliReleaseChannelOf(packageJson.version);
   if (

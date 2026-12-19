@@ -1,5 +1,5 @@
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import type { ProviderAdapterV2Error } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterError } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 
@@ -40,7 +40,7 @@ export const makeClaudeNativeSessionProof = Effect.fn("ClaudeNativeSessionProof.
 ) {
   const permit = yield* Semaphore.make(1);
   let confirmed = false;
-  let failure: NativeSessionIdentityRejected | ProviderAdapterV2Error | undefined;
+  let failure: NativeSessionIdentityRejected | ProviderAdapterError | undefined;
   const confirm = Effect.fn("ClaudeNativeSessionProof.confirm")(
     (observed: string | null, runtimeGeneration: string, init = false) =>
       permit.withPermits(1)(

@@ -545,9 +545,8 @@ describe("Regressions: Run Execution", () => {
         Story.emit(Provider.noWait(Provider.turnRunning(t1, 125))),
         Story.emit(Provider.commandItem(t1, { id: "cmd:tests", command: "vp test" })),
         Story.emit(Provider.streamFailed(t1, { cause: "provider process exited" })),
-        // The dead process cannot take the interrupt either.
-        Story.call(Provider.interruptTurn, { threadId: t1 }),
-        Story.fail(Provider.interruptTurn, Provider.interruptError("provider already exited")),
+        // Jones: the dead process is no longer the turn's control target, so no interrupt
+        // reaches it; an unanswered interrupt call would fail the story.
         Story.runs(t1, ["failed"]),
         Story.projection(t1, (p) => {
           assert.isTrue(
@@ -570,12 +569,14 @@ describe("Regressions: Run Execution", () => {
       Story.emit(Provider.turnRunning(t1, 100)),
       Story.emit(Provider.noWait(Provider.turnRunning(t1, 125))),
       Story.emit(Provider.streamEnded(t1)),
-      Story.call(Provider.interruptTurn, { threadId: t1 }),
-      Story.succeed(Provider.interruptTurn),
+      // Jones: the ended session is no longer the turn's control target, so no interrupt
+      // reaches it; an unanswered interrupt call would fail the story.
       Story.runs(t1, ["failed"]),
       Story.projection(t1, (p) => {
         assert.equal(p.providerTurns[0]?.tokenUsage?.usedTokens, 125);
-        assert.equal(p.providerTurns[0]?.status, "interrupted");
+        // Jones: without a confirmed interrupt the turn keeps its stored status, as when a dead
+        // process cannot take the interrupt.
+        assert.equal(p.providerTurns[0]?.status, "running");
         assert.isTrue(
           p.providerThreads.every((providerThread) => providerThread.status === "idle"),
         );

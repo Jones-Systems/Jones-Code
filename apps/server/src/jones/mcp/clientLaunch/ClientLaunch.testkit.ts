@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as ThreadMetadataReads from "../../orchestration/threadMetadataReads.ts";
 import * as WorktreeSetupTracker from "../../../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
@@ -26,19 +27,19 @@ import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.t
 import * as ProviderRegistryMock from "../../../provider/testUtils/providerRegistryMock.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as TextGeneration from "../../../textGeneration/TextGeneration.ts";
-import { CodexProviderCapabilitiesV2 } from "../../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandReceiptStore from "../../../orchestration-v2/CommandReceiptStore.ts";
 import * as EffectOutbox from "../../../orchestration-v2/EffectOutbox.ts";
 import * as EventStore from "../../../orchestration-v2/EventStore.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import type { ProviderAdapterV2Shape } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterShape } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
-import { layerNoTaskFolders } from "../../../orchestration-v2/ProviderTurnStartService.testkit.ts";
+import { layerNoTaskFolderPlans } from "../noTaskFolderPlans.testkit.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadTitleRegeneration from "../../../orchestration-v2/ThreadTitleRegenerationService.ts";
-import * as ProviderReplayHarness from "../../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../../../testkit/ProviderReplayHarness.ts";
 
 // Upstream's allocator draws ids from SecureRandom.
 const layerIdAllocator = IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom));
@@ -72,10 +73,10 @@ const otherProject = {
 export const clientLaunchTestAdapter = {
   instanceId: modelSelection.instanceId,
   driver: ProviderDriverKind.make("codex"),
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("provider execution is disabled in launch tests"),
-} as ProviderAdapterV2Shape;
+} as ProviderAdapterShape;
 
 interface ClientLaunchHarnessOptions {
   readonly hasCommit?: GitWorkflow.GitWorkflowService["Service"]["hasCommit"];
@@ -83,7 +84,7 @@ interface ClientLaunchHarnessOptions {
   readonly isGitRepository?: CheckpointStore.CheckpointStore["Service"]["isGitRepository"];
   readonly projectRecord?: import("@t3tools/contracts").Project;
   readonly readProject?: ProjectService.ProjectService["Service"]["getById"];
-  readonly adapters?: ReadonlyArray<ProviderAdapterV2Shape>;
+  readonly adapters?: ReadonlyArray<ProviderAdapterShape>;
   readonly serverConfigLayer?: Layer.Layer<ServerConfig.ServerConfig>;
   readonly afterCreate?: (threadId: ThreadId) => Effect.Effect<void>;
   readonly managedFolders?: Layer.Layer<ManagedProjectFolders.ManagedProjectFolders>;
@@ -113,6 +114,8 @@ export function makeClientLaunchHarness(options: ClientLaunchHarnessOptions = {}
     {
       databaseLayer: database,
       runEffectWorker: false,
+      // The harness exposes its own settings service, which shadows `serverSettings` below.
+      ...(options.serverSettings === undefined ? {} : { settings: options.serverSettings }),
       ...(options.serverConfigLayer === undefined
         ? {}
         : { serverConfigLayer: options.serverConfigLayer }),
@@ -168,7 +171,7 @@ export function makeClientLaunchHarness(options: ClientLaunchHarnessOptions = {}
     options.generateTitle ?? (() => Effect.succeed({ title: "Generated title" })),
   );
   const externalServices = Layer.mergeAll(
-    layerNoTaskFolders,
+    layerNoTaskFolderPlans,
     WorktreeSetupTracker.layer,
     NodeServices.layer,
     options.gitDriver === undefined
@@ -255,11 +258,12 @@ export function makeClientLaunchHarness(options: ClientLaunchHarnessOptions = {}
     Layer.provide(
       Layer.mergeAll(
         externalServices,
-        threadManagement,
         receipts,
         layerIdAllocator,
         outbox,
         orchestrator,
+        // After the replay harness, whose own thread management is a replay stub.
+        threadManagement,
         EventStore.layer.pipe(Layer.provide(database)),
       ),
     ),

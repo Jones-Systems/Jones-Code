@@ -26,7 +26,7 @@ import * as Stream from "effect/Stream";
 
 import * as GitWorkflow from "../../../git/GitWorkflowService.ts";
 import * as OrchestratorMcpService from "../../../mcp/OrchestratorMcpService.ts";
-import { CodexProviderCapabilitiesV2 } from "../../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandReceiptStore from "../../../orchestration-v2/CommandReceiptStore.ts";
 import * as EffectOutbox from "../../../orchestration-v2/EffectOutbox.ts";
 import * as EventStore from "../../../orchestration-v2/EventStore.ts";
@@ -34,7 +34,7 @@ import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
-import * as ProviderReplayHarness from "../../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../../../testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
@@ -286,10 +286,10 @@ const claudeDriver = ProviderDriverKind.make("claudeAgent");
 const adapter = {
   instanceId: parentSelection.instanceId,
   driver: ProviderDriverKind.make("codex"),
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("provider execution is disabled in delegated workspace tests"),
-} as ProviderAdapter.ProviderAdapterV2["Service"];
+} as ProviderAdapter.ProviderAdapter["Service"];
 
 const claudeProvider: ServerProvider = {
   instanceId: claudeInstanceId,
@@ -350,16 +350,7 @@ function makeHarness(
     { ...adapter, instanceId: claudeInstanceId, driver: claudeDriver },
   ]);
   const receivingListWorktrees = vi.fn(listWorktreePaths);
-  const orchestrator = ProviderReplayHarness.layerWithRegistry(
-    { name: "delegated-task-workspace" },
-    registry,
-    { databaseLayer: database, runEffectWorker: false },
-  ).pipe(
-    Layer.provide(
-      Layer.mock(GitVcsDriver.GitVcsDriver)({ listWorktreePaths: receivingListWorktrees }),
-    ),
-  );
-  const serverSettings = ServerSettings.layerTest({
+  const settingsOverrides = {
     providerInstances: { [claudeInstanceId]: { driver: claudeDriver, config: {} } },
     ...(options.claudeDisabledIn === undefined
       ? {}
@@ -370,7 +361,18 @@ function makeHarness(
             },
           },
         }),
-  });
+  } satisfies Parameters<typeof ServerSettings.layerTest>[0];
+  // The harness exposes its own settings service, which shadows `serverSettings` below.
+  const orchestrator = ProviderReplayHarness.layerWithRegistry(
+    { name: "delegated-task-workspace" },
+    registry,
+    { databaseLayer: database, runEffectWorker: false, settings: settingsOverrides },
+  ).pipe(
+    Layer.provide(
+      Layer.mock(GitVcsDriver.GitVcsDriver)({ listWorktreePaths: receivingListWorktrees }),
+    ),
+  );
+  const serverSettings = ServerSettings.layerTest(settingsOverrides);
   const projectStore = ProjectStore.layer.pipe(Layer.provide(database));
   const receipts = CommandReceiptStore.layer.pipe(Layer.provide(database));
   const events = EventStore.layer.pipe(Layer.provide(database));

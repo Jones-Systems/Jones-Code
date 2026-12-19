@@ -85,8 +85,8 @@ import * as ScheduledTasks from "../../scheduledTasks/ScheduledTaskService.ts";
 import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
 import * as SecretRequests from "../../secrets/SecretRequests.ts";
 import * as TextGeneration from "../../textGeneration/TextGeneration.ts";
-import { ClaudeProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { ClaudeProviderCapabilities } from "../../orchestration-v2/Adapters/ClaudeAdapter.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
@@ -106,7 +106,7 @@ import * as ThreadLaunch from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadTitleRegeneration from "../../orchestration-v2/ThreadTitleRegenerationService.ts";
-import * as ProviderReplayHarness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as AcpRegistryRuntimeCoordinator from "@t3tools/provider-acp-registry/server/AcpRegistryRuntimeCoordinator";
 import * as AcpRegistrySessions from "../../provider/AcpRegistrySessions.ts";
@@ -158,10 +158,10 @@ const otherProject = {
 const adapter = {
   instanceId: modelSelection.instanceId,
   driver: ProviderDriverKind.make("codex"),
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("provider execution is disabled in launch tests"),
-} as ProviderAdapter.ProviderAdapterV2["Service"];
+} as ProviderAdapter.ProviderAdapter["Service"];
 
 const claudeModelSelection = {
   instanceId: ProviderInstanceId.make("claudeAgent"),
@@ -170,10 +170,10 @@ const claudeModelSelection = {
 const _claudeAdapter = {
   instanceId: claudeModelSelection.instanceId,
   driver: ProviderDriverKind.make("claudeAgent"),
-  getCapabilities: () => Effect.succeed(ClaudeProviderCapabilitiesV2),
+  getCapabilities: () => Effect.succeed(ClaudeProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("provider execution is disabled in launch tests"),
-} as ProviderAdapter.ProviderAdapterV2["Service"];
+} as ProviderAdapter.ProviderAdapter["Service"];
 
 // The plain close overload: launch fixtures never issue legacy terminal control.
 type CloseTerminal = (
@@ -185,7 +185,7 @@ interface HarnessOptions {
     Parameters<typeof ProviderReplayHarness.layerWithRegistry>[2]
   >["databaseLayer"];
   readonly closeTerminal?: CloseTerminal;
-  readonly adapters?: ReadonlyArray<ProviderAdapter.ProviderAdapterV2["Service"]>;
+  readonly adapters?: ReadonlyArray<ProviderAdapter.ProviderAdapter["Service"]>;
   readonly managedFolders?: Layer.Layer<ManagedProjectFolders.ManagedProjectFolders>;
   /** Defaults to a project that tracks no repository, so worktrees are single checkouts. */
   readonly taskFolders?: Layer.Layer<TaskFolders.TaskFolders>;
@@ -220,11 +220,13 @@ function makeHarness(options: HarnessOptions = {}) {
   );
   const layerServerSettings = ServerSettings.layerTest(options.serverSettings);
   const layerReceipts = CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase));
+  // The replay runtime also exposes its own settings and receipts; the test's are provided first
+  // so they are the ones thread management reads.
   const layerThreadManagement = ThreadManagement.layer.pipe(
-    Layer.provide(layerOrchestrator),
     Layer.provide(layerServerSettings),
     Layer.provide(layerReceipts),
     Layer.provide(layerDatabase),
+    Layer.provide(layerOrchestrator),
   );
   const layerOutbox = EffectOutbox.layer.pipe(Layer.provide(layerDatabase));
   const createWorktree = vi.fn(
@@ -368,12 +370,13 @@ function makeHarness(options: HarnessOptions = {}) {
       }),
     ),
     Layer.provide(
+      // The replay runtime also exposes its stub thread management and settings, so it
+      // merges first and the launch's own services merged after it take precedence.
       Layer.mergeAll(
         layerOrchestrator,
         layerExternalServices,
         layerLaunchThreads,
         layerReceipts,
-        layerOrchestrator,
         layerDatabase,
         layerOutbox,
         EventStore.layer.pipe(Layer.provide(layerDatabase)),
@@ -2195,6 +2198,7 @@ it.effect("replays an accepted send after the project disables the instance", ()
   );
   return Effect.gen(function* () {
     const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const threads = yield* ThreadManagement.ThreadManagementService;
     const settings = yield* ServerSettings.ServerSettingsService;
     const created = yield* launches.launch(
       launchInput({
@@ -2214,7 +2218,7 @@ it.effect("replays an accepted send after the project disables the instance", ()
       createdBy: "user" as const,
       creationSource: "web" as const,
     };
-    const first = yield* ThreadMessageIntake.sendToThread(sendInput);
+    const first = yield* threads.sendToThread(sendInput);
 
     yield* settings.updateSettings({
       projectSettingsOverrides: {
@@ -2222,14 +2226,16 @@ it.effect("replays an accepted send after the project disables the instance", ()
       },
     });
 
-    const retry = yield* ThreadMessageIntake.sendToThread(sendInput);
+    const retry = yield* threads.sendToThread(sendInput);
     assert.equal(retry.message.id, first.message.id);
 
-    const fresh = yield* ThreadMessageIntake.sendToThread({
-      ...sendInput,
-      commandId: CommandId.make("command:send:fresh-after-disable"),
-      messageId: MessageId.make("message:send:fresh-after-disable"),
-    }).pipe(Effect.flip);
+    const fresh = yield* threads
+      .sendToThread({
+        ...sendInput,
+        commandId: CommandId.make("command:send:fresh-after-disable"),
+        messageId: MessageId.make("message:send:fresh-after-disable"),
+      })
+      .pipe(Effect.flip);
     if (fresh._tag !== "ThreadManagementProviderInstanceDisabledError") {
       assert.fail(`expected ThreadManagementProviderInstanceDisabledError, got ${fresh._tag}`);
     }

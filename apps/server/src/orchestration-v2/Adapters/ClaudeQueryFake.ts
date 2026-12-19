@@ -686,7 +686,7 @@ export const makeFakeClaudeQueryRunner = Effect.fn("ClaudeQueryFake.make")(funct
 
   // Jones: a failed stream is the CLI process ending, so it confirms the process exit that
   // Jones retirement awaits through `termination`.
-  const failSlot = (error: ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError, processIndex?: number) =>
+  const failSlot = (error: ClaudeAdapter.ClaudeAgentSdkQueryRunnerError, processIndex?: number) =>
     Effect.suspend(() => {
       const slot = resolveProcess(processIndex);
       return Deferred.succeed(slot.exited, undefined).pipe(
@@ -857,7 +857,7 @@ export const makeFakeClaudeQueryRunner = Effect.fn("ClaudeQueryFake.make")(funct
           // the real runner reports a known spawn refusal, so it does not fence the session.
           Effect.mapError((error) =>
             error.nativeOutcome === undefined
-              ? new ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError({
+              ? new ClaudeAdapter.ClaudeAgentSdkQueryRunnerError({
                   method: error.method,
                   cause: error.cause,
                   nativeOutcome: "not_spawned",

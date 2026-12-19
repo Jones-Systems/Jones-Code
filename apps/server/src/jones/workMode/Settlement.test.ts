@@ -175,6 +175,7 @@ const makeHarness = Effect.fn("makeWorkModeSettlementHarness")(function* (option
       resolve: () => Effect.succeed(null),
     }),
     Layer.mock(PullRequestService.PullRequestService)({
+      pollsChecks: () => false,
       subscribeMerges: PubSub.subscribe(merges).pipe(Effect.map(Stream.fromSubscription)),
     }),
     Layer.succeed(

@@ -488,10 +488,20 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           expect(result.thread.pinned).toBe(true);
           expect(result.thread.blockedOnThreadWait).toBe(true);
           const encoded = yield* encodeThreadRead(result);
+          // The thread publishes the shell's own roster, and a pending subagent holds completion.
           expect(encoded.thread.pendingBackgroundTasks).toEqual([
-            { taskId: "task-subagent", runId: earlierRunId, kind: "subagent", childThreadId },
+            {
+              taskId: "task-subagent",
+              runId: earlierRunId,
+              kind: "subagent",
+              parentTaskId: "task-parent",
+              providerInstanceId: parentInstanceId,
+              childThreadId,
+            },
             { taskId: "legacy", kind: "command" },
           ]);
+          expect(result.thread.backgroundHoldsCompletion).toBe(true);
+          expect(result.thread.pendingBackgroundTasksTruncated).toBe(false);
           // Every page read must not repeat each linked PR, and an open PR shows whether it is watched.
           // A thread with many open PRs previews a few, watched first, then newest.
           const listed = result.thread.pullRequests ?? [];
@@ -1011,6 +1021,95 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           expect(underHugeTitle.items[0]?.text?.length).toBeGreaterThan(1_000);
         }).pipe(Effect.provide(layer));
       }),
+  );
+
+  it.effect("readThread prefers waiting activity status over a newer cancelled queued run", () =>
+    Effect.gen(function* () {
+      const shell = makeShell({ threadId: parentThreadId, title: "Parent waiting" });
+      const projection = makeProjection(shell, {
+        runs: [
+          makeRun({ id: activeRunId, ordinal: 1, status: "waiting" }),
+          makeRun({ id: cancelledRunId, ordinal: 2, status: "cancelled" }),
+        ],
+      });
+      const layer = layerService({
+        getTimelinePage: () =>
+          Effect.succeed({ items: [], totalItems: 0, hasMore: false, hasEarlier: false }),
+        getThreadRecords: (threadId) =>
+          threadId === parentThreadId
+            ? Effect.succeed(projection)
+            : Effect.die(`unexpected thread ${threadId}`),
+        getThreadShell: (threadId) =>
+          Effect.succeed(
+            threadId === parentThreadId
+              ? {
+                  ...shell,
+                  status: "cancelled",
+                  latestRunId: cancelledRunId,
+                  activeRunId: null,
+                  activityRunStatus: "waiting",
+                }
+              : null,
+          ),
+        getRunCount: () => Effect.succeed(projection.runs.length),
+        getProjectThreadRecords: (input) =>
+          input.threadId === parentThreadId
+            ? Effect.succeed(projection)
+            : Effect.die(`unexpected thread ${input.threadId}`),
+      });
+
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const result = yield* service.readThread(makeScope(), { threadId: parentThreadId });
+        expect(result.thread.status).toBe("waiting");
+        expect(result.thread.activeRunId).toBe(activeRunId);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("readThread prefers activity-run status over a newer cancelled queued run", () =>
+    Effect.gen(function* () {
+      const shell = makeShell({ threadId: parentThreadId, title: "Parent" });
+      const projection = makeProjection(shell, {
+        runs: [
+          makeRun({ id: activeRunId, ordinal: 1, status: "running" }),
+          makeRun({ id: cancelledRunId, ordinal: 2, status: "cancelled" }),
+        ],
+      });
+      const layer = layerService({
+        getTimelinePage: () =>
+          Effect.succeed({ items: [], totalItems: 0, hasMore: false, hasEarlier: false }),
+        getThreadRecords: (threadId) =>
+          threadId === parentThreadId
+            ? Effect.succeed(projection)
+            : Effect.die(`unexpected thread ${threadId}`),
+        getThreadShell: (threadId) =>
+          Effect.succeed(
+            threadId === parentThreadId
+              ? {
+                  ...shell,
+                  status: "cancelled",
+                  latestRunId: cancelledRunId,
+                  activeRunId: activeRunId,
+                  activityRunStatus: "running",
+                }
+              : null,
+          ),
+        getRunCount: () => Effect.succeed(projection.runs.length),
+        getProjectThreadRecords: (input) =>
+          input.threadId === parentThreadId
+            ? Effect.succeed(projection)
+            : Effect.die(`unexpected thread ${input.threadId}`),
+      });
+
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const result = yield* service.readThread(makeScope(), { threadId: parentThreadId });
+        expect(result.thread.status).toBe("running");
+        expect(result.thread.latestRunId).toBe(cancelledRunId);
+        expect(result.thread.activeRunId).toBe(activeRunId);
+      }).pipe(Effect.provide(layer));
+    }),
   );
 
   it.effect("readThread and sendToThread reach threads in other projects", () =>

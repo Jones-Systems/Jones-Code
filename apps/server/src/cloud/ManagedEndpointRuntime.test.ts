@@ -449,7 +449,9 @@ describe("CloudManagedEndpointRuntime", () => {
         yield* TestClock.adjust(unhealthyCycle);
 
         expect(fixture.killed).toContain(800);
-        expect(fixture.spawned).toHaveLength(2);
+        // The relay client resolves on disk before the replacement spawns.
+        expect(yield* Queue.take(fixture.started)).toBe(0);
+        expect(yield* Queue.take(fixture.started)).toBe(1);
         expect(Option.getOrNull(yield* Stream.runHead(runtime.recoveryRequests))).toEqual(
           tunnelConfig,
         );
@@ -468,7 +470,9 @@ describe("CloudManagedEndpointRuntime", () => {
       expect(fixture.killed).toEqual([]);
       yield* TestClock.adjust(Duration.seconds(35));
       expect(fixture.killed).toContain(800);
-      expect(fixture.spawned).toHaveLength(2);
+      // The relay client resolves on disk before the replacement spawns.
+      expect(yield* Queue.take(fixture.started)).toBe(0);
+      expect(yield* Queue.take(fixture.started)).toBe(1);
     }),
   );
 

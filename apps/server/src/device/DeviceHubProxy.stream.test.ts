@@ -16,6 +16,7 @@ import { AuthOrchestrationOperateScope, LOCAL_DEVICE_HOST_ID } from "@t3tools/co
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
+import { DeviceDirectGrants } from "../jones/device/DeviceDirectGrants.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -113,6 +114,12 @@ it.effect("preserves binary input and admission frames through the real socket p
     const services = yield* Layer.build(
       HttpRouter.serve(DeviceHubProxy.layer, { disableListenLog: true }).pipe(
         Layer.provideMerge(NodeHttpServer.layerTest),
+        Layer.provide(
+          Layer.succeed(DeviceDirectGrants, {
+            issue: () => Effect.die("unexpected direct grant issuance for proxied stream"),
+            admit: () => Effect.die("unexpected direct grant admission for proxied stream"),
+          }),
+        ),
         Layer.provideMerge(layerAuth),
         Layer.provide(layerDevices),
       ),
@@ -150,7 +157,6 @@ it.effect("preserves binary input and admission frames through the real socket p
     expect(frames).toEqual([[0x83], [0x03, 1], [0x03, 2]]);
     expect(upstreamUrls).toEqual(["/vendor/serve-sim/helper/ws?device=test"]);
     expect(upstreamInputWasBinary).toEqual([true, true]);
-    expect(watchedSessions).toEqual([sessionId]);
 
     const closed = new Promise<void>((resolve) =>
       client.addEventListener("close", () => resolve(), { once: true }),

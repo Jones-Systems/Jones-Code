@@ -39,7 +39,7 @@ import * as ServerSettings from "../../serverSettings.ts";
 import * as GitWorkflow from "../../git/GitWorkflowService.ts";
 import { withTurnStartReservation, withWorkspaceLease } from "../../workspace/workspaceLease.ts";
 import { ProviderWorkspaceMissingError } from "../../provider/Errors.ts";
-import { resolveCodexRollbackTurnCount } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { resolveCodexRollbackTurnCount } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
 import * as CheckpointService from "../../orchestration-v2/CheckpointService.ts";
 import * as CheckpointRollbackService from "../../orchestration-v2/CheckpointRollbackService.ts";
 import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
@@ -52,7 +52,7 @@ import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderSessionManager from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as RuntimePolicy from "../../orchestration-v2/RuntimePolicy.ts";
-import { layerNoTaskFolders } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
+import { layerNoTaskFolders } from "../orchestration/ProviderTurnStart.testkit.ts";
 
 // Upstream's allocator draws ids from SecureRandom.
 const layerIdAllocator = IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom));
@@ -117,6 +117,9 @@ it.effect.each(["waiting"])(
           }),
           layerIdAllocator,
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            // Restore safety reads every thread's scope and live-session folders at once; none exist here.
+            getCheckpointScopeCwds: () => Effect.succeed(new Map()),
+            getLiveSessionCwds: () => Effect.succeed(new Map()),
             getThread,
             getCheckpointRollbackContext,
             getShellSnapshot: () =>
@@ -312,6 +315,9 @@ it.effect.each([
           }),
           layerIdAllocator,
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            // Restore safety reads every thread's scope and live-session folders at once; none exist here.
+            getCheckpointScopeCwds: () => Effect.succeed(new Map()),
+            getLiveSessionCwds: () => Effect.succeed(new Map()),
             getThread: () => Effect.succeed(projection.thread),
             getCheckpointRollbackContext: () => Effect.succeed(projection),
             getShellSnapshot: () =>
@@ -553,6 +559,9 @@ it.effect.each([{ restoreFiles: true, status: "ready" }])(
             }),
             layerIdAllocator,
             Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              // Restore safety reads every thread's scope and live-session folders at once; none exist here.
+              getCheckpointScopeCwds: () => Effect.succeed(new Map()),
+              getLiveSessionCwds: () => Effect.succeed(new Map()),
               getThread: () => Effect.succeed(projection.thread),
               getCheckpointRollbackContext: () => Effect.succeed(projection),
               getShellSnapshot: () =>
@@ -935,7 +944,7 @@ const seedRollbackHistory = Effect.fnUntraced(function* (
               ),
               Effect.andThen(afterOpen),
               Effect.as({
-                rollbackThread: (input: ProviderAdapter.ProviderAdapterV2RollbackThreadInput) =>
+                rollbackThread: (input: ProviderAdapter.ProviderAdapterRollbackThreadInput) =>
                   Effect.gen(function* () {
                     rollbackCounts.push(yield* resolveCodexRollbackTurnCount(input));
                     return { providerThread: input.providerThread };

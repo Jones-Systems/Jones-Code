@@ -15,7 +15,7 @@ import * as Schema from "effect/Schema";
 import { makeProviderGoalState } from "./ProviderGoalState.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
-import type { ProviderAdapterV2SessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
 
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
@@ -58,7 +58,7 @@ describe("existing V2 provider goal observation", () => {
                 };
               }),
           }),
-    } as unknown as ProviderAdapterV2SessionRuntime;
+    } as unknown as ProviderAdapterSessionRuntime;
     const projections = Layer.mock(ProjectionStore.ProjectionStoreV2)({
       getThreadShell: () => Effect.succeed(condition === "missing" ? null : ({} as never)),
       getThreadRecords: () =>

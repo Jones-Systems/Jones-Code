@@ -1,3 +1,80 @@
+import type { RoutingLaunchSelection } from "@t3tools/contracts";
+import {
+  AccountRoutingControlService,
+  supportedAgentRoutingFamily,
+} from "../jones/accountRouting/AccountRoutingControlService.ts";
+import { DispatcherSlotService } from "../jones/dispatcher/DispatcherSlotService.ts";
+import { DISPATCHER_SLOT_VERSION } from "@t3tools/contracts";
+import { THREAD_ATTACHMENT_FORWARDING_VERSION } from "@t3tools/contracts";
+import * as AttachmentForwarding from "../jones/mcp/ThreadAttachmentForwarding.ts";
+import {
+  WORKSPACE_FETCH_VERSION,
+  WORKSPACE_INSPECTION_VERSION,
+} from "@t3tools/contracts/jones/workspaceInspection";
+import { WORKTREE_PUBLISH_VERSION } from "@t3tools/contracts/jones/worktreePublish";
+import { DELEGATED_LAUNCH_LOOKUP_VERSION } from "../jones/remoteDelegation/LaunchLookup.ts";
+import { readTaskSendReceipt } from "../jones/remoteDelegation/SendProof.ts";
+import { delegatedPeerOrigin } from "../jones/remoteDelegation/LaunchFences.ts";
+import { DELEGATED_TASK_STOP_VERSION } from "../jones/remoteDelegation/StopIngress.ts";
+import { DELEGATED_LAUNCH_CANCELLATION_VERSION } from "../jones/remoteDelegation/LaunchCancellation.ts";
+import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
+import * as LinkedThreads from "../jones/linkedThreads/LinkedThreads.ts";
+import { makeSideChatRenderReader } from "../jones/linkedThreads/sideChatRender.ts";
+import { remoteAdmissionFeatures } from "../jones/mcp/remoteAdmissionFeatures.ts";
+import * as DelegatedTaskWorkspace from "../jones/mcp/delegatedTaskWorkspace/DelegatedTaskWorkspace.ts";
+import { refuseUnsolicitedSupervision } from "../jones/mcp/delegatedTaskSupervision/DelegatedTaskSupervision.ts";
+import { callerKeyNamespace, callerKeyScope } from "../jones/mcp/callerKeyNamespace.ts";
+import { resolveDelegateCommandId } from "../jones/mcp/delegateTaskKey.ts";
+import { withBooleanOptionValues } from "../jones/mcp/booleanOptionValues.ts";
+import {
+  acceptedReplay,
+  batchThreadId,
+  recordedCreation,
+  recordedDelegation,
+  recordedMessage,
+} from "../jones/mcp/acceptedReplay.ts";
+import { readTaskNativeSession } from "../jones/taskContinuation/provenance.ts";
+import { deriveLocalTaskLiveness, deriveRemoteTaskLiveness } from "../jones/taskRoster/liveness.ts";
+import { readParentTaskRoster } from "../jones/taskRoster/readRoster.ts";
+import * as SelfSettlementCaller from "../jones/mcp/SelfSettlementCaller.ts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as SendIngress from "../jones/remoteDelegation/SendIngress.ts";
+import * as HostStartAdmissionBroker from "../jones/hostAdmission/HostStartAdmissionBroker.ts";
+import { unavailable } from "./threadAccess.ts";
+import { firstLineTitle } from "./firstLineTitle.ts";
+import * as SqlClient from "effect/sql/SqlClient";
+import { makeDependencyStore } from "../jones/threadResultDependencies/DependencyStore.ts";
+import { makeJonesTablePresence } from "../jones/persistence/JonesTablePresence.ts";
+import {
+  makeCancellationStore,
+  type RequestCancellations,
+} from "../jones/mcp/userResponseRequest/CancellationStore.ts";
+import { projectThreadTimelineAttachments } from "../jones/mcp/threadTimelineAttachments.ts";
+import {
+  DependencyCommit,
+  type OpenRequest,
+} from "../jones/threadResultDependencies/DependencyCommit.ts";
+import { threadSendIdentity } from "../jones/threadResultDependencies/RemoteRequestProtocol.ts";
+import {
+  IncomingLinkedMessage,
+  formatLinkedMessageOrigin,
+} from "../jones/peerTransport/LinkedMessageOrigin.ts";
+import { composeAgentMessage } from "../jones/mcp/agentMessageHeader.ts";
+import {
+  blockingQuestions,
+  observedQuestionCount,
+  observedWaitReason,
+} from "../jones/remoteDelegation/BlockingQuestions.ts";
+// Remote observations attribute results after the original run, unlike local restart chains.
+import { latestTerminalResultRun as latestRemoteTaskResultRun } from "../jones/remoteDelegation/ChildProgress.ts";
+import * as ObservationSupport from "../jones/remoteDelegation/ObservationSupport.ts";
+import type { RemoteTaskObservation } from "@t3tools/contracts";
+import * as Result from "effect/Result";
+import { THREAD_CONTENT_EVIDENCE_CAPABILITY } from "@t3tools/contracts";
+import {
+  prepareThreadContentEvidence,
+  admitThreadEvidencePage,
+} from "../jones/mcp/threadContentEvidence.ts";
 import { graphemeSegmenter } from "../utils/graphemePrefix.ts";
 
 import {
@@ -84,8 +161,17 @@ import {
   scheduledTaskOverdueMs,
 } from "@t3tools/contracts";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
-import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
-import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import {
+  getProviderOptionCurrentValue,
+  modelSelectionsEqual,
+  withLegacyUltracodeEffort,
+} from "@t3tools/shared/model";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/jones/threadAttention";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import {
+  withAccountLaunchBinding,
+  type AutoLaunchWorkspace,
+} from "../jones/accountRouting/accountBinding.ts";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveModelFavoriteSlug } from "@t3tools/shared/serverSettings";
@@ -213,6 +299,8 @@ const THREAD_PULL_REQUEST_PREVIEW_LIMIT = 5;
 // Claude Code saves MCP results over ~25k tokens to a file instead of showing them. Bytes, not
 // chars: CJK text runs near one token per char, which a char budget lets through at 30k tokens.
 const THREAD_RESULT_MAX_BYTES = 30_000;
+// Leave room for the item's text and evidence even when the page budget reaches its floor.
+const THREAD_READ_ITEM_ATTACHMENT_MAX_BYTES = THREAD_RESULT_MAX_BYTES / 4;
 
 function promptTitle(prompt: string): string {
   const line = firstLineTitle(prompt) ?? "";
@@ -382,6 +470,8 @@ function scheduledTaskSummary(
     projectId: task.projectId,
     boundThreadId: task.threadId,
     freshSession: scheduledTaskThreadMode(task) === "fresh_session",
+    threadMode: scheduledTaskThreadMode(task),
+    modelSelection: task.modelSelection,
     // A fresh-session or new-thread task always queues; the stored mode returns with `continue`.
     sendMode: scheduledTaskEffectiveSendMode(task),
     schedule: task.schedule,
@@ -391,6 +481,10 @@ function scheduledTaskSummary(
         ? "running"
         : task.lastRunStatus,
     ...(task.lastRunQueued ? { lastRunQueued: true } : {}),
+    lastRunAt: task.lastRunAt,
+    lastRunError: task.lastRunError,
+    runCount: task.runCount,
+    ...(overdueMs === undefined ? {} : { overdueMs }),
     ...(task.webhook?.url == null || !mayRun || task.blockedByPolicy !== undefined
       ? {}
       : { webhookUrl: task.webhook.url }),
@@ -1372,7 +1466,7 @@ function withoutWebhookSigningSecret(toolInput: unknown): unknown {
 
 const COMMAND_PREFIX = "$ ";
 
-function turnItemText(item: OrchestrationV2TurnItem): string | null {
+function turnItemText(item: OrchestrationV2TurnItem, savedHtml?: string): string | null {
   switch (item.type) {
     case "notification":
       return [item.summary, item.detail].filter((part) => part !== undefined).join("\n");
@@ -1517,7 +1611,7 @@ function timelineItem(input: {
   readonly cancellations: RequestCancellations | undefined;
 }): OrchestratorMcpThreadTimelineItem {
   const { item } = input.row;
-  const itemText = turnItemText(item);
+  const itemText = turnItemText(item, input.savedHtml);
   const text = itemText === null ? null : withoutWebhookUrlToken(itemText);
   const offset = textPageStart(text, input.textOffset ?? 0);
   const end = textPageEnd(text, offset, input.maxChars);
@@ -1534,6 +1628,10 @@ function timelineItem(input: {
       : input.messagesByThreadId
           .get(input.row.sourceThreadId)
           ?.find((candidate) => candidate.id === messageId);
+  const cancellation =
+    input.row.item.type === "user_input_request" && input.row.item.status === "cancelled"
+      ? input.cancellations?.get(input.row.item.requestId)
+      : undefined;
   const activity = input.row.item;
   const description =
     offset === 0 && activity.type === "command_execution" && activity.description !== undefined
@@ -1674,9 +1772,22 @@ function threadListRowsWithinBudget(
 }
 
 const make = Effect.gen(function* () {
+  const digest = yield* Digest.Digest;
+  const dependencySql = yield* Effect.serviceOption(SqlClient.SqlClient);
+  const sql = Option.getOrUndefined(dependencySql);
+  const tablePresence = sql === undefined ? undefined : makeJonesTablePresence(sql);
+  const resultDependencies =
+    sql !== undefined && tablePresence !== undefined
+      ? makeDependencyStore(sql, tablePresence)
+      : undefined;
+  const requestCancellations =
+    sql !== undefined && tablePresence !== undefined
+      ? makeCancellationStore(sql, tablePresence)
+      : undefined;
   const observe = yield* HistoryReads.HistoryReads;
   const random = yield* SecureRandom.SecureRandom;
-  const digest = yield* Digest.Digest;
+  const linkedThreads = yield* Effect.serviceOption(LinkedThreads.LinkedThreads);
+  const readSideChatRender = yield* makeSideChatRenderReader;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const sendIngress = yield* SendIngress.make(threadManagement);
   const attachmentForwarding = Option.getOrUndefined(
@@ -3842,106 +3953,6 @@ const make = Effect.gen(function* () {
         parentThreadId: scope.thread.threadId,
         clientRequestId: scope.registryIssued ? input.clientRequestId : undefined,
       });
-      const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
-      const target = yield* resolveTargetRechecking({
-        parent,
-        target: input.target,
-        providers,
-        cwd: yield* parentWorkspaceCwd(parent),
-        skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
-        skipAgentModeRefusal: isRetryOfAcceptedDelegation,
-      });
-      const runtimeMode = yield* resolveRuntimeMode(
-        parent.thread.runtimeMode,
-        input.runtimeMode,
-        target,
-      );
-      const interactionMode = yield* resolveInteractionMode(
-        parent.thread.interactionMode,
-        input.interactionMode,
-      );
-      let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
-      const childRepositories = Effect.fn("OrchestratorMcpService.childRepositories")(function* () {
-        const repositories = yield* threadLaunch
-          .childWorktreeRepositories({
-            projectId: parent.thread.projectId,
-            parentWorktreePath: parent.thread.worktreePath,
-          })
-          .pipe(
-            Effect.mapError((error) =>
-              failure(
-                "invalid_request",
-                `${error.detail} Use isolation "shared" to work in the parent's folder.`,
-              ),
-            ),
-          );
-        if (repositories === undefined) return {};
-        // At the project root these are every repository, picked because the agent cannot name
-        // them; a parent's task folder holds ones someone chose.
-        return parent.thread.worktreePath === null
-          ? { repositories, discoveredOptional: true }
-          : { repositories };
-      });
-      if (
-        input.isolation === "worktree" &&
-        !isRetryOfAcceptedDelegation &&
-        (yield* threadLaunch.isNonGitProject(parent.thread.projectId))
-      ) {
-        const repositories = yield* childRepositories();
-        // A plain project folder has no commit of its own: each repository starts from the
-        // parent's branch where it has it, and `HEAD` leaves it on its default branch.
-        workspaceStrategy = {
-          type: "worktree",
-          baseRef: parent.thread.branch ?? "HEAD",
-          ...repositories,
-        };
-      } else if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation) {
-        const project = yield* requireProject(parent.thread.projectId);
-        const base = yield* gitDriver
-          .resolveCommit({
-            cwd: parent.thread.worktreePath ?? project.workspaceRoot,
-            revision: "HEAD",
-          })
-          .pipe(
-            Effect.mapError(() =>
-              failure("invalid_request", "Unable to resolve the parent checkout commit."),
-            ),
-          );
-        // Launch preparation creates the worktree from the project root, so a
-        // parent checkout in another repository (such as a Git folder inside
-        // Scratch) would hand it a commit it cannot find.
-        if (parent.thread.worktreePath !== null) {
-          yield* gitDriver
-            .resolveCommit({ cwd: project.workspaceRoot, revision: base.commitSha })
-            .pipe(
-              Effect.mapError(() =>
-                failure(
-                  "invalid_request",
-                  `Isolation "worktree" creates the child checkout in project "${project.title}" (${project.workspaceRoot}), which does not contain the parent checkout's commit. Use isolation "shared" to work in the parent's checkout.`,
-                ),
-              ),
-            );
-        }
-        // Other repositories in the project can only match a branch name, so name the
-        // parent's branch when it still points at the parent's commit.
-        const branch = parent.thread.branch;
-        const branchAtBase =
-          branch !== null &&
-          (yield* gitDriver
-            .resolveCommit({ cwd: project.workspaceRoot, revision: `refs/heads/${branch}` })
-            .pipe(
-              Effect.map((resolved) => resolved.commitSha === base.commitSha),
-              Effect.orElseSucceed(() => false),
-            ));
-        workspaceStrategy = {
-          type: "worktree",
-          baseRef: branchAtBase ? branch : base.commitSha,
-          startFromOrigin: false,
-          // Past its cap the launch's default selection takes no nested repository. A parent in a
-          // worktree keeps the launch default: its saved selection may name untracked folders.
-          ...(parent.thread.worktreePath === null ? yield* childRepositories() : {}),
-        };
-      }
       const parentNodeId = parentRun.rootNodeId;
       const prepareDispatch = Effect.fn("OrchestratorMcpService.prepareDelegateDispatch")(
         function* () {
@@ -4073,26 +4084,36 @@ const make = Effect.gen(function* () {
                       ),
                     )
                 : null;
-            if (recorded === null && (yield* threadLaunch.isNonGitProject(project.id))) {
-              const repositories = yield* threadLaunch
-                .childWorktreeRepositories({
-                  projectId: parent.thread.projectId,
-                  parentWorktreePath: parent.thread.worktreePath,
-                })
-                .pipe(
-                  Effect.mapError((error) =>
-                    failure(
-                      "invalid_request",
-                      `${error.detail} Use isolation "shared" to work in the parent's folder.`,
+            const childRepositories = Effect.fn("OrchestratorMcpService.childRepositories")(
+              function* () {
+                const repositories = yield* threadLaunch
+                  .childWorktreeRepositories({
+                    projectId: parent.thread.projectId,
+                    parentWorktreePath: parent.thread.worktreePath,
+                  })
+                  .pipe(
+                    Effect.mapError((error) =>
+                      failure(
+                        "invalid_request",
+                        `${error.detail} Use isolation "shared" to work in the parent's folder.`,
+                      ),
                     ),
-                  ),
-                );
+                  );
+                if (repositories === undefined) return {};
+                // At the project root these are every repository, picked because the agent cannot
+                // name them; a parent's task folder holds ones someone chose.
+                return parent.thread.worktreePath === null
+                  ? { repositories, discoveredOptional: true }
+                  : { repositories };
+              },
+            );
+            if (recorded === null && (yield* threadLaunch.isNonGitProject(project.id))) {
               // A plain project folder has no commit of its own: each repository starts from the
               // parent's branch where it has it, and `HEAD` leaves it on its default branch.
               workspaceStrategy = {
                 type: "worktree",
                 baseRef: parent.thread.branch ?? "HEAD",
-                ...(repositories === undefined ? {} : { repositories }),
+                ...(yield* childRepositories()),
               };
             } else {
               const base =
@@ -4140,6 +4161,10 @@ const make = Effect.gen(function* () {
                 type: "worktree",
                 baseRef: branchAtBase ? branch : base.commitSha,
                 startFromOrigin: false,
+                // Past its cap the launch's default selection takes no nested repository. A parent
+                // in a worktree keeps the launch default: its saved selection may name untracked
+                // folders.
+                ...(parent.thread.worktreePath === null ? yield* childRepositories() : {}),
               };
             }
           }
@@ -4910,7 +4935,7 @@ const make = Effect.gen(function* () {
             statuses !== null &&
             [...statuses].every((status) => LIVE_LISTED_THREAD_STATUSES.has(status)),
         })
-        .pipe(Effect.mapError(listFailure));
+        .pipe(NodeSqliteClient.readOnly, Effect.mapError(listFailure));
       const nowMs = yield* Clock.currentTimeMillis;
       const titleContains = input.titleContains?.normalize("NFC").toLocaleLowerCase();
       const candidates = projectThreads
@@ -4964,7 +4989,32 @@ const make = Effect.gen(function* () {
         counted = page;
       }
       const currentThreadId = parent?.thread.id ?? null;
-      const rows = page.map((shell) => listItemFromShell(scope, shell, nowMs));
+      const rows = yield* Effect.forEach(
+        page,
+        (shell) =>
+          Effect.gen(function* () {
+            const item = {
+              ...listItemFromShell(scope, shell, nowMs),
+              ...(resultDependencies === undefined
+                ? {}
+                : {
+                    waitingOn: (yield* resultDependencies
+                      .dependencies(shell.id)
+                      .pipe(NodeSqliteClient.readOnly, Effect.mapError(unavailable)))
+                      .filter((item) => ["sending", "awaiting", "resolved"].includes(item.state))
+                      .slice(0, THREAD_LIST_ROSTER_LIMIT),
+                  }),
+            };
+            if (
+              !Object.hasOwn(threadManagement, "observeThreadActivity") ||
+              threadManagement.observeThreadActivity === undefined
+            )
+              return item;
+            const activityObservation = yield* threadManagement.observeThreadActivity(shell.id);
+            return { ...item, activityObservation };
+          }),
+        { concurrency: 1 },
+      );
       const kept = threadListRowsWithinBudget({ projectId, currentThreadId, total }, rows);
       // A page cut short for size resumes at the first thread left out.
       const leftOut = page.at(kept);
@@ -5086,8 +5136,8 @@ const make = Effect.gen(function* () {
           maxChars,
           newestFirst,
           budgetBytes: Math.max(
-            THREAD_READ_RESULT_MAX_BYTES / 2,
-            THREAD_READ_RESULT_MAX_BYTES -
+            THREAD_RESULT_MAX_BYTES / 2,
+            THREAD_RESULT_MAX_BYTES -
               jsonBytes({
                 thread,
                 recentRuns,
@@ -5161,7 +5211,7 @@ const make = Effect.gen(function* () {
           nextPosition: items.at(-1)?.position ?? null,
           hasMore: timeline.hasMore || (!newestFirst && items.length < timeline.items.length),
           earlierPosition: timeline.hasEarlier || start > 0 ? (items[0]?.position ?? null) : null,
-        }) > THREAD_READ_RESULT_MAX_BYTES
+        }) > THREAD_RESULT_MAX_BYTES
       ) {
         return yield* failure(
           "invalid_request",

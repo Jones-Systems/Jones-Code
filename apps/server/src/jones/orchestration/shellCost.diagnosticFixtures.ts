@@ -22,7 +22,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { workModeCandidate, workModeTiming } from "../workMode/Policy.ts";
 import { measure, queryEvidence, type Measurement } from "./shellCost.testFixtures.ts";
@@ -308,7 +308,7 @@ const seed = Effect.fn("shellCost.seedM1")(function* (dimensions: Dimensions) {
           status: "error",
           cwd: "/synthetic-m1-unused",
           model: modelSelection.model,
-          capabilities: CodexProviderCapabilitiesV2,
+          capabilities: CodexProviderCapabilities,
           createdAt: updatedAt,
           updatedAt,
           lastError: `synthetic M1 session failure:${thread}`,

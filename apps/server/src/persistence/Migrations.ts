@@ -778,7 +778,11 @@ const executeMigrations = Effect.fn("executeMigrations")(function* (
         );
       }
       if (index === 0 && prefetch) yield* prefetch;
-      executedMigrations.push(...(yield* run({ loader: makeMigrationLoader(id) })));
+      const migration = run({ loader: makeMigrationLoader(id) });
+      const ran = yield* timing
+        ? timing.measure("upstream", id, migration, (rows) => rows.some(([ranId]) => ranId === id))
+        : migration;
+      executedMigrations.push(...ran);
     }
   }).pipe(
     Effect.scoped,

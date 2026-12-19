@@ -1,5 +1,4 @@
 import { makeServiceOnboarding } from "../jones/cli/serviceOnboarding.ts";
-import * as Option from "effect/Option";
 import * as NodeUtil from "node:util";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -57,7 +56,7 @@ export const layer = (config: ServerConfig.ServerConfig["Service"]) =>
       Option.match(existing, {
         onSome: (service) => Layer.succeed(BootService.BootService, service),
         onNone: () =>
-          BootService.layer({
+          jonesBootServiceLayer({
             baseDir: config.baseDir,
             logsDir: config.logsDir,
             cliVersion: packageJson.version,
@@ -487,7 +486,8 @@ const serviceProtectCommand = Command.make("protect", {
           if (uid === undefined || remote === undefined || unitPath === "") {
             return yield* Console.log(unsupported);
           }
-          const userUnitDir = (yield* Path.Path).dirname(unitPath);
+          const userUnitDir = path.dirname(unitPath);
+          const unitFile = path.basename(unitPath);
           const restart = yield* resolveHostCliHint("service restart", flags.baseDir);
 
           if (flags.undo) {

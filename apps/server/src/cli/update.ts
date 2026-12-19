@@ -117,8 +117,9 @@ export const resolveNewestVersion = Effect.fn("cli.update.resolve_newest")(funct
   // background checks, then restart at page one at full size to avoid skipping releases.
   const recentCount = channel === "nightly" ? 5 : 20;
   for (let page = channel === "preview" ? 1 : 0; page <= RELEASE_INDEX_MAX_PAGES; page += 1) {
-    const url = page === 0 ? cliReleaseIndexPageUrl(1, recentCount) : cliReleaseIndexPageUrl(page);
-    const request = HttpClientRequest.get(url).pipe(
+    const releaseIndexUrl =
+      page === 0 ? cliReleaseIndexPageUrl(1, recentCount) : cliReleaseIndexPageUrl(page);
+    const request = HttpClientRequest.get(releaseIndexUrl).pipe(
       HttpClientRequest.setHeader("Accept", "application/vnd.github+json"),
     );
     const authenticatedRequest =

@@ -379,7 +379,7 @@ export const make = Effect.gen(function* () {
        * The shell echoes typed input after its prompt or indent; a line ending with one of these
        * there is the wrapper. Output that only ends like a script line (`}`, `end`) is not.
        */
-      readonly echoedWrapperLines: ReadonlyArray<string>;
+      readonly echoedWrapperLines: () => ReadonlyArray<string>;
       readonly onOutputLine: ((line: string) => Effect.Effect<void>) | undefined;
     }) {
       const startedAtMs = yield* Clock.currentTimeMillis;
@@ -421,7 +421,7 @@ export const make = Effect.gen(function* () {
           if (
             cleaned.length === 0 ||
             cleaned.includes(input.sentinel) ||
-            input.echoedWrapperLines.some(
+            input.echoedWrapperLines().some(
               (echoed) =>
                 cleaned.endsWith(echoed) && /(?:^|\s)$/.test(cleaned.slice(0, -echoed.length)),
             ) ||

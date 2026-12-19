@@ -34,7 +34,13 @@ import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
+import {
+  chromium,
+  type Browser,
+  type BrowserContext,
+  type CDPSession,
+  type Page,
+} from "playwright-core";
 import { beforeEach, expect, vi } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
@@ -67,6 +73,7 @@ const fakeContextsLayer = Layer.succeed(ServerBrowser.ServerBrowserContextsProvi
       if (realContextOverride) return realContextOverride;
       contextRequests.push({ profileId, isolated: isolationKey !== undefined });
       if (contextFailure) throw contextFailure;
+      await contextGate?.promise;
       const context = makeContext(options.onContextClose);
       const setupFailure = pageSetupFailure;
       if (setupFailure) {
@@ -78,7 +85,13 @@ const fakeContextsLayer = Layer.succeed(ServerBrowser.ServerBrowserContextsProvi
       return context as unknown as BrowserContext;
     },
     async scratchPage() {
-      return encoderPageOverride ?? (makeEncoderPage() as unknown as Page);
+      const gate = scratchGate;
+      scratchEntered?.resolve();
+      await gate?.promise;
+      if (encoderPageOverride) return encoderPageOverride;
+      const encoder = makeEncoderPage();
+      encoders.push(encoder);
+      return encoder as unknown as Page;
     },
     async connectDesktopPage(endpoint: string) {
       const context = makeContext(undefined, desktopPageUrl);
@@ -118,7 +131,7 @@ const makeJpeg = (width: number, height: number) => {
 function makeSession(viewport: { width: number; height: number }) {
   const events = new NodeEvents.EventEmitter();
   return {
-    on: vi.fn((name: string, callback: (...args: unknown[]) => void) => events.on(name, callback)),
+    on: vi.fn((name: string, listener: (...args: unknown[]) => void) => events.on(name, listener)),
     off: (name: string, callback: (...args: unknown[]) => void) => events.off(name, callback),
     emit: (name: string, ...args: unknown[]) => events.emit(name, ...args),
     emitAsync: (name: string, ...args: unknown[]) =>
@@ -248,6 +261,8 @@ function makeContext(onClose?: (context: BrowserContext) => void, initialUrl = "
     unloadGate: null as PromiseWithResolvers<void> | null,
     pagehideBinding: null as (() => void) | null,
     pagehideWatched: Promise.withResolvers<void>(),
+    // Jones: reject once to model a desktop page that cannot install its unload listener.
+    watchPagehide: vi.fn(async (_binding: string) => {}),
     close: vi.fn(async (options?: { runBeforeUnload?: boolean }) => {
       if (closed) return;
       const finish = () => {
@@ -296,6 +311,7 @@ function makeContext(onClose?: (context: BrowserContext) => void, initialUrl = "
           /pagehide", \(\) => (\w+)\(/,
         )?.[1];
         if (method !== "Runtime.evaluate" || !binding) return send(method, input);
+        await page.watchPagehide(binding);
         page.pagehideBinding = () => session.emit("Runtime.bindingCalled", { name: binding });
         page.pagehideWatched.resolve();
         return { result: { type: "undefined" } };
@@ -407,12 +423,14 @@ let heldStill: (() => Promise<void>) | null = null;
 let pageCopy = "";
 let keyCopy = "";
 let contextFailure: Error | null = null;
+let contextGate: PromiseWithResolvers<void> | null = null;
 let pageSetupFailure: Error | null = null;
 let initialNavigation: (() => Promise<void>) | null = null;
 let desktopRendersNext = false;
+/** When set, a desktop that has not attached a tab waits for it the way the real channel does. */
+let desktopAttachesLate = false;
+let desktopAttachWaiting = Promise.withResolvers<void>();
 let desktopPageUrl = "about:blank";
-/** Replaces the answer to the desktop page's size reads. */
-let desktopSizeAnswer: (() => Promise<Record<string, unknown>>) | null = null;
 const desktopDetaches = new NodeEvents.EventEmitter();
 let desktopReleased = Promise.withResolvers<void>();
 const desktopTabs = new Set<string>();
@@ -431,6 +449,8 @@ const shownDesktopTabs = new (class extends Set<string> {
   }
 })();
 const releasedDesktopTabs: Array<string> = [];
+let desktopDetachSubscribed = Promise.withResolvers<void>();
+const desktopTurns = new NodeEvents.EventEmitter();
 const desktopConnections: Array<{
   endpoint: string;
   context: ReturnType<typeof makeContext>;
@@ -470,7 +490,30 @@ const dependencies = Layer.mergeAll(
   PreviewBrowser.layer.pipe(Layer.provide(FetchHttpClient.layer)),
   Layer.succeed(DesktopChannel.DesktopBrowserChannel, {
     available: true,
-    awaitAttached: (key) => Effect.sync(() => desktopRenders(key.tabId)),
+    awaitAttached: (key, timeout) =>
+      !desktopAttachesLate || desktopRenders(key.tabId)
+        ? Effect.sync(() => desktopRenders(key.tabId))
+        : Effect.raceFirst(
+            Stream.callback<string>((queue) =>
+              Effect.acquireRelease(
+                Effect.sync(() => {
+                  const onAttach = (attached: { tabId: string }) =>
+                    Queue.offerUnsafe(queue, attached.tabId);
+                  desktopDetaches.on("attach", onAttach);
+                  return onAttach;
+                }),
+                (onAttach) => Effect.sync(() => desktopDetaches.off("attach", onAttach)),
+              ),
+            ).pipe(
+              Stream.filter((tabId) => tabId === key.tabId),
+              Stream.runHead,
+              Effect.as(true),
+            ),
+            Effect.sync(() => desktopAttachWaiting.resolve()).pipe(
+              Effect.andThen(Effect.sleep(timeout)),
+              Effect.as(false),
+            ),
+          ),
     detached: Stream.callback<{ threadId: string; tabId: string }>((queue) =>
       Effect.acquireRelease(
         Effect.sync(() => {
@@ -607,6 +650,7 @@ beforeEach(() => {
   contextRequests.length = 0;
   heldStill = null;
   contextFailure = null;
+  contextGate = null;
   pageSetupFailure = null;
   initialNavigation = null;
   pageCopy = "";
@@ -614,11 +658,12 @@ beforeEach(() => {
   desktopTabs.clear();
   shownDesktopTabs.clear();
   desktopRendersNext = false;
+  desktopAttachesLate = false;
+  desktopAttachWaiting = Promise.withResolvers<void>();
   desktopPageUrl = "about:blank";
-  desktopSizeAnswer = null;
-  desktopDetachReady = Promise.withResolvers<void>();
-  desktopReleased = Promise.withResolvers<void>();
   releasedDesktopTabs.length = 0;
+  desktopReleased = Promise.withResolvers<void>();
+  desktopDetachSubscribed = Promise.withResolvers<void>();
   desktopConnections.length = 0;
 });
 
@@ -1049,6 +1094,188 @@ it.effect("a server started without the desktop browser channel marks its tabs h
       ),
     ),
   ),
+);
+
+it.effect("an agent's tab the reloaded desktop dropped goes back to the desktop", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker } = yield* ready;
+      const manager = yield* Manager.PreviewManager;
+      const threadId = scope.thread.threadId;
+      desktopRendersNext = true;
+      const opened = yield* broker.invoke<PreviewAutomationStatus>({
+        scope,
+        operation: "open",
+        input: { url: "https://example.com/?t=1", reuseExistingTab: false, open: false },
+      });
+      const tabId = PreviewTabId.make(opened.tabId!);
+      // The renderer reloads on another thread: its webview goes, and it only mounts this
+      // thread's tabs again once a preview event for the thread reaches it.
+      yield* Effect.promise(() => desktopDetachSubscribed.promise);
+      desktopAttachesLate = true;
+      desktopTabs.delete(tabId);
+      desktopDetaches.emit("detach", { threadId, tabId });
+      yield* Effect.promise(() => desktopReleased.promise);
+      // It is still reloading when the agent's call arrives, so it misses the first event.
+      yield* Effect.gen(function* () {
+        yield* Effect.promise(() => desktopAttachWaiting.promise);
+        const events = yield* manager.subscribeEvents;
+        const nextForThread = Effect.gen(function* () {
+          let event = yield* PubSub.take(events);
+          while (event.threadId !== threadId) event = yield* PubSub.take(events);
+        });
+        yield* nextForThread;
+        yield* nextForThread;
+        desktopTabs.add(tabId);
+        desktopDetaches.emit("attach", { threadId, tabId });
+      }).pipe(Effect.forkScoped);
+
+      const evaluating = yield* broker
+        .invoke({
+          scope,
+          tabId,
+          operation: "evaluate",
+          input: { expression: "navigator.userAgent" },
+        })
+        .pipe(Effect.forkScoped);
+      yield* Effect.raceFirst(
+        Fiber.join(evaluating),
+        Effect.promise(() => desktopAttachWaiting.promise).pipe(
+          Effect.andThen(TestClock.adjust("10 seconds")),
+          Effect.andThen(Fiber.join(evaluating)),
+        ),
+      );
+      const { sessions } = yield* manager.list({ threadId });
+
+      expect(sessions.find((session) => session.tabId === tabId)?.headless).toBeUndefined();
+      expect(desktopConnections).toHaveLength(2);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+// Playwright emulates a light color scheme on every page it attaches to.
+it.effect("a desktop tab left on the system appearance clears Playwright's light emulation", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { context } = yield* openDesktopViewer;
+
+      expect(context.page.emulateMedia).toHaveBeenCalledWith({ colorScheme: null });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("a desktop page that loaded before the server attached reports its loaded title", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker } = yield* ready;
+      const manager = yield* Manager.PreviewManager;
+      const events = yield* manager.subscribeEvents;
+      desktopRendersNext = true;
+      desktopPageUrl = "https://example.com/loaded";
+      const opened = yield* broker.invoke<PreviewAutomationStatus>({
+        scope,
+        operation: "open",
+        input: { url: desktopPageUrl, reuseExistingTab: false, show: false },
+      });
+      let event = yield* PubSub.take(events);
+      while (event.type !== "navigated" || event.tabId !== opened.tabId) {
+        event = yield* PubSub.take(events);
+      }
+
+      expect(event.snapshot.navStatus).toEqual({
+        _tag: "Success",
+        url: "https://example.com/loaded",
+        title: "test page",
+      });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect.each(["none", "during", "after-fragment", "same-url"])(
+  "Stop settles an initial navigation with its request event $0",
+  (requestTiming) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { browser, broker } = yield* ready;
+        const manager = yield* Manager.PreviewManager;
+        const events = yield* manager.subscribeEvents;
+        const started = Promise.withResolvers<void>();
+        const committed = Promise.withResolvers<void>();
+        initialNavigation = () => {
+          started.resolve();
+          return committed.promise;
+        };
+        yield* Effect.addFinalizer(() => Effect.sync(() => committed.resolve()));
+        const { tabId } = yield* manager.open({
+          threadId: scope.thread.threadId,
+          runtime: "server",
+          url:
+            requestTiming === "after-fragment"
+              ? "https://example.com/pending#section"
+              : "https://example.com/pending",
+        });
+        const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
+        yield* Effect.promise(() => started.promise);
+        const page = contexts.at(-1)!.page;
+        const request = {
+          url: () => "https://example.com/pending",
+          method: () => "GET",
+          isNavigationRequest: () => true,
+          frame: () => page,
+          failure: () => ({ errorText: "net::ERR_ABORTED" }),
+        };
+        const cdp = contexts.at(-1)!.sessions.at(-1)!;
+        const send = cdp.send.getMockImplementation()!;
+        cdp.send.mockImplementation(async (operation, input) => {
+          if (operation === "Page.stopLoading") {
+            committed.reject(new Error("net::ERR_ABORTED"));
+            if (requestTiming === "during") page.emit("request", request);
+          }
+          return send(operation, input);
+        });
+        yield* viewer.input({ type: "stopLoading" });
+        const stopped = yield* broker.invoke<PreviewAutomationStatus>({
+          scope,
+          tabId,
+          operation: "status",
+          input: {},
+        });
+        expect(stopped.loading).toBe(false);
+        let settled = yield* PubSub.take(events);
+        while (
+          settled.type !== "navigated" ||
+          settled.tabId !== tabId ||
+          settled.snapshot.navStatus._tag !== "Idle"
+        ) {
+          settled = yield* PubSub.take(events);
+        }
+        const corrected = requestTiming === "same-url";
+        using timeout = vi.spyOn(globalThis, "setTimeout");
+        if (corrected) {
+          page.goto.mockImplementationOnce(async () => {
+            page.emit("request", request);
+          });
+          yield* viewer.input({ type: "navigate", url: request.url() });
+        } else if (requestTiming !== "none") {
+          if (requestTiming === "after-fragment") page.emit("request", request);
+          page.emit("requestfailed", request);
+        }
+        const status = yield* broker.invoke<PreviewAutomationStatus>({
+          scope,
+          tabId,
+          operation: "status",
+          input: {},
+        });
+        expect(status.loading).toBe(corrected);
+        expect(timeout).not.toHaveBeenCalledWith(expect.any(Function), 5_000);
+        if (!corrected) {
+          const { sessions } = yield* manager.list({ threadId: scope.thread.threadId });
+          expect(sessions.find((session) => session.tabId === tabId)?.navStatus).toEqual({
+            _tag: "Idle",
+          });
+        }
+      }),
+    ).pipe(Effect.provide(layer)),
 );
 
 it.effect("viewer navigate Stop settles", () =>
@@ -5254,7 +5481,7 @@ it.live(
         });
         const page = desktopConnections[0]!.context.page;
         // The desktop relay cannot install its unload listener; logical removal still completes.
-        page.exposeFunction.mockRejectedValueOnce(new Error("Desktop page unavailable"));
+        page.watchPagehide.mockRejectedValueOnce(new Error("Desktop page unavailable"));
         yield* manager.close({ threadId: scope.thread.threadId, tabId });
         yield* Effect.promise(() => desktopReleased.promise);
         const missing = yield* broker
@@ -6013,7 +6240,7 @@ it.live(
             Effect.forkScoped,
           );
           yield* Effect.promise(() => submitted.promise);
-          desktopConnections[0]!.context.page.exposeFunction.mockRejectedValueOnce(
+          desktopConnections[0]!.context.page.watchPagehide.mockRejectedValueOnce(
             new Error("Desktop page unavailable"),
           );
           yield* manager.close({ threadId: scope.thread.threadId, tabId });
@@ -6194,9 +6421,7 @@ it.live.each(
           else {
             yield* Effect.promise(() => desktopDetachSubscribed.promise);
             if (retirement === "drop") {
-              owner.page.exposeFunction.mockRejectedValueOnce(
-                new Error("Desktop page unavailable"),
-              );
+              owner.page.watchPagehide.mockRejectedValueOnce(new Error("Desktop page unavailable"));
               yield* manager.close({ threadId: scope.thread.threadId, tabId });
               yield* Effect.promise(() => desktopReleased.promise);
             } else desktopDetaches.emit("detach", { threadId: scope.thread.threadId, tabId });

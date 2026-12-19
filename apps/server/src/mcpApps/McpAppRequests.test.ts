@@ -229,6 +229,8 @@ const seedAppThread = Effect.fn("seedAppThread")(function* (
       threadId,
       providerSessionId,
       modelSelection,
+      // Jones: managed sessions open only under an admission; this fixture admits directly.
+      revalidateStartAdmission: Effect.void,
       runtimePolicy: {
         cwd: process.cwd(),
         runtimeMode: "full-access",

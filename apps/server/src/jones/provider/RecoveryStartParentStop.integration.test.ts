@@ -44,7 +44,7 @@ import { vi } from "vite-plus/test";
 
 import * as ServerConfig from "../../config.ts";
 import * as Environment from "../../environment/ServerEnvironment.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as Outbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as Worker from "../../orchestration-v2/EffectWorker.ts";
@@ -54,7 +54,7 @@ import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as Projections from "../../orchestration-v2/ProjectionStore.ts";
 import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as Recovery from "../../orchestration-v2/ProviderRuntimeRecoveryService.ts";
-import * as Replay from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as Replay from "../../../testkit/ProviderReplayHarness.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
@@ -160,7 +160,7 @@ const replay = Layer.unwrap(
         {
           instanceId: providerInstanceId,
           driver,
-          getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+          getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
           planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
           openSession,
         },
@@ -621,7 +621,7 @@ const fixture = Effect.fnUntraced(function* (
     assert.equal(stopped.storedEvents.length > 0, stopHasEvent);
   });
   const parkStop = Effect.gen(function* () {
-    const parked = yield* outbox.claimNext({ workerId: stopWorkerId, urgentOnly: true });
+    const parked = yield* outbox.claimNext({ workerId: stopWorkerId, lane: "control" });
     assert.deepInclude(Option.getOrThrow(parked), { id: stopEffectId, status: "running" });
   });
   return {

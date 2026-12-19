@@ -1,22 +1,13 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
-import { EnvironmentId, OrchestratorMcpFailure, TrimmedNonEmptyString } from "@t3tools/contracts";
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
+import { EnvironmentId, OrchestratorMcpFailure } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
-
-import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
-import * as ServerConfig from "../config.ts";
-import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
-import * as PeerNameLookup from "../peer/PeerNameLookup.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import * as ServerSettings from "../serverSettings.ts";
 import * as WorkflowAgentLinks from "./WorkflowAgentLinks.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -83,48 +74,19 @@ interface Call {
 
 const TIMESTAMP = "2026-07-01T00:00:00.000Z";
 
-const peerLinksLayer = (disabledByOrg?: string) => {
-  const settings = ServerSettings.layerTest(
-    undefined,
-    disabledByOrg === undefined
-      ? undefined
-      : {
-          organization: TrimmedNonEmptyString.make(disabledByOrg),
-          lockedSettings: [],
-          limits: { linkedEnvironments: false },
-        },
-  );
-  const node = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
-  const config = ServerConfig.layerTest(process.cwd(), { prefix: "t3-workflow-agent-links-" });
-  const secrets = ServerSecretStore.layer.pipe(Layer.provide(config), Layer.provide(node));
-  const environment = ServerEnvironment.layer.pipe(
-    Layer.provide(secrets),
-    Layer.provide(settings),
-    Layer.provide(config),
-    Layer.provide(node),
-  );
-  return PeerLinks.layer.pipe(
-    Layer.provide(
-      Layer.succeed(PeerNameLookup.Resolver, {
-        lookup: () => Promise.resolve([]),
-        concurrent: 1,
-      }),
-    ),
-    Layer.provide(settings),
-    Layer.provide(SqlitePersistence.layerMemory),
-    Layer.provide(secrets),
-    Layer.provide(FetchHttpClient.layer),
-    Layer.provide(environment),
-    Layer.provide(node),
-    Layer.orDie,
-  );
-};
-
 const decodeAnswer = <S extends Schema.Decoder<unknown>>(schema: S, value: unknown) =>
   Schema.decodeUnknownEffect(schema)(value).pipe(Effect.orDie);
 
 /** The other environment, played by the test: each tool answers from a list, in order. */
-const peer = (answers: Record<string, ReadonlyArray<unknown>>, disabledByOrg?: string) => {
+const peer = (
+  answers: Record<string, ReadonlyArray<unknown>>,
+  options: {
+    readonly disabled?: string;
+    readonly prepared?: boolean;
+    readonly structuredOutput?: boolean;
+    readonly beforeAnswer?: (tool: string) => Effect.Effect<void>;
+  } = {},
+) => {
   const calls: Array<Call> = [];
   const negotiations: Array<string | undefined> = [];
   const left = new Map(Object.entries(answers).map(([tool, list]) => [tool, [...list]]));
@@ -156,11 +118,21 @@ const peer = (answers: Record<string, ReadonlyArray<unknown>>, disabledByOrg?: s
                 new OrchestratorMcpFailure({ code: "invalid_request", message: "Link changed" }),
               );
             const answer = left.get(input.tool)?.shift();
-            return isFailure(answer) ? Effect.fail(answer) : decodeAnswer(input.success, answer);
+            assert.isDefined(answer, `Unexpected call to ${input.tool}`);
+            return Effect.andThen(
+              options.beforeAnswer?.(input.tool) ?? Effect.void,
+              isFailure(answer) ? Effect.fail(answer) : decodeAnswer(input.success, answer),
+            );
           }),
       }),
     ),
-    peerLinksLayer(disabledByOrg),
+    Layer.mock(PeerLinks.PeerLinks)({
+      // Linked environments are always on unless a managed policy turns them off.
+      disabled: options.disabled,
+      enabled: Effect.succeed(options.disabled === undefined),
+      currentGeneration: () => Effect.sync(() => Option.some(generation)),
+    }),
+    Digest.layerWebCrypto,
   );
   return {
     calls,
@@ -266,6 +238,16 @@ const readPage = (overrides: {
       : overrides.nextPosition,
 });
 const run = (status: string) => readPage({ recentRuns: [threadRun("turn-1", status)] });
+/** Jones: a reply page that may say where the earlier items start, for the backward reply read. */
+const page = (
+  items: ReadonlyArray<ReturnType<typeof assistant>>,
+  earlierPosition?: number | null,
+  hasMore = false,
+) => ({
+  ...readPage({ items }),
+  ...(earlierPosition === undefined ? {} : { earlierPosition }),
+  hasMore,
+});
 const waited = { threadId: "thread-1", runId: "turn-1", status: "idle" };
 const timeout = new OrchestratorMcpFailure({
   code: "orchestration_error",
@@ -293,7 +275,6 @@ const stopTurn = Effect.flatMap(WorkflowAgentLinks.make, (links) =>
 const launchInProject = Effect.flatMap(WorkflowAgentLinks.make, (links) =>
   links.start({ ...input, project: "p-app" }, "env-b", "workflow:launch", here),
 );
-const launched = { threadId: "thread-1", runId: "turn-1" };
 const readTurn = (quiet?: Duration.Duration) =>
   Effect.flatMap(WorkflowAgentLinks.make, (links) =>
     links.result(sentTurn, "env-b", { workflowRunId: input.origin.runId, quiet }),
@@ -439,7 +420,7 @@ it.effect("registers a folder that is not a project there yet", () =>
 
 it.effect("does not start anything while a policy turns links off", () =>
   Effect.gen(function* () {
-    const there = peer({}, "Example Corp");
+    const there = peer({}, { disabled: "A managed policy turns off Linked environments." });
     const error = yield* Effect.provide(
       Effect.flatMap(WorkflowAgentLinks.make, (links) =>
         links.start(input, "env-b", "workflow:k", EnvironmentId.make("env-a")),
@@ -588,7 +569,7 @@ it.effect("holds an unconfirmed project registration even when the folder later 
       const there = peer({
         t3_project_list: [
           { projects: [], nextCursor: null },
-          { projects: [{ id: "p-new", workspaceRoot: "/work/app" }], nextCursor: null },
+          { projects: [project("p-new", "/work/app")], nextCursor: null },
         ],
         t3_project_create: [timeout],
       });
@@ -915,6 +896,7 @@ it.effect("a restarted turn there gives the result of the turn that continued it
         threadRun("turn-1", "interrupted", 1),
       ];
       const there = peer({
+        t3_thread_launch: [launched],
         t3_thread_wait: [
           { ...waited, runId: "turn-2", status: "completed", timedOut: false, output: { pr: 7 } },
         ],
@@ -923,12 +905,8 @@ it.effect("a restarted turn there gives the result of the turn that continued it
           readPage({ items: [assistant(3, "turn-2", "Done, pushed.")] }),
         ],
       });
-      const result = yield* Effect.provide(
-        Effect.flatMap(WorkflowAgentLinks.make, (links) =>
-          links.result({ threadId: "thread-1", turnId: "turn-1" }, "env-b"),
-        ),
-        there.layer,
-      );
+      // The step's own journal proves the pairing, so the turn is read through the launch that made it.
+      const result = yield* launchAndRead().pipe(Effect.provide(there.layer));
       assert.deepStrictEqual(result, {
         ending: "completed",
         detail: "",
@@ -981,16 +959,13 @@ it.effect("a turn that failed there reports the turn's error, not only its statu
       status: "failed",
     };
     const page = readPage({ recentRuns: [threadRun("turn-1", "failed")], items: [failure] });
+    // Jones: a result needs the pairing its launch recorded.
     const there = peer({
+      t3_thread_launch: [launched],
       t3_thread_wait: [{ ...waited, timedOut: false }],
       t3_thread_read: [page, page, page],
     });
-    const result = yield* Effect.provide(
-      Effect.flatMap(WorkflowAgentLinks.make, (links) =>
-        links.result({ threadId: "thread-1", turnId: "turn-1" }, "env-b"),
-      ),
-      there.layer,
-    );
+    const result = yield* launchAndRead().pipe(Effect.provide(there.layer));
     assert.equal(result.ending, "failed");
     assert.match(result.detail, /^failed: .*Codex exited with code 1: connection reset/);
 

@@ -45,14 +45,14 @@ export const ProviderAdapterRegistryV2Error = Schema.Union([
 ]);
 export type ProviderAdapterRegistryV2Error = typeof ProviderAdapterRegistryV2Error.Type;
 
-type RegisteredProviderAdapter = ProviderAdapter.ProviderAdapterV2["Service"] & {
+type RegisteredProviderAdapter = ProviderAdapter.ProviderAdapter["Service"] & {
   readonly credentialBinding?: ProviderAuthController["credentialBinding"];
 };
 
 export interface ProviderAdapterRegistryV2Shape {
   readonly get: (
     instanceId: ProviderInstanceId,
-  ) => Effect.Effect<ProviderAdapter.ProviderAdapter["Service"], ProviderAdapterRegistryV2Error>;
+  ) => Effect.Effect<RegisteredProviderAdapter, ProviderAdapterRegistryV2Error>;
   readonly list: () => Effect.Effect<ReadonlyArray<ProviderInstanceId>>;
   readonly getMetadata?: (instanceId: ProviderInstanceId) => Effect.Effect<
     {
@@ -155,7 +155,7 @@ export const layerFromProviderInstanceRegistry: Layer.Layer<
                   ),
                 );
               },
-            } satisfies ProviderAdapter.ProviderAdapter["Service"]);
+            } satisfies RegisteredProviderAdapter);
           }),
         );
       }),

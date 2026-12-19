@@ -260,6 +260,8 @@ export const ensureThreadError =
       cause,
     });
 
+// Jones: Jones falls back to a fresh session with portable history only when the adapter
+// proves the source was unavailable before any native fork, so a story states that explicitly.
 export const forkError =
   (cause: string, options: { readonly sourceUnavailable?: boolean } = {}) =>
   (call: ForkThreadCallView): ProviderAdapter.ProviderAdapterForkThreadError =>

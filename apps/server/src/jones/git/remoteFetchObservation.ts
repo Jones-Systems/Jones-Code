@@ -225,6 +225,10 @@ export function makeRemoteFetchBinding(input: {
                 cwd: physicalCwd,
                 env: {
                   ...remoteEnv,
+                  // An opted-in host keeps its non-interactive askpass helper.
+                  ...(context.T3CODE_GIT_PRESERVE_ASKPASS === "1"
+                    ? { GIT_ASKPASS: context.GIT_ASKPASS ?? "" }
+                    : {}),
                   LC_ALL: "C",
                   ...selectors,
                   ...overlay,

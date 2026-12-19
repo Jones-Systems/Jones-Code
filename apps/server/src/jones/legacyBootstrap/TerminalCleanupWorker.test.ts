@@ -446,7 +446,7 @@ describe("private legacy terminal cleanup worker", () => {
 const idlePublicWorker = Layer.mock(Daemon.OrchestrationEffectWorkerV2)({
   runOnce: () => Effect.succeed(false),
   nextClaimableAt: () => Effect.succeedNone,
-  awaitWork: Effect.never,
+  awaitWork: () => Effect.never,
 });
 
 it.effect(

@@ -75,6 +75,8 @@ const makeBootServiceLayer = (stateDir: string, calls: Array<string>) =>
         baseDir: stateDir,
         logsDir: stateDir,
         cliVersion: "0.0.0",
+        // Jones: the boot service takes its identity; this fixture writes upstream's unit.
+        identity: BootService.UPSTREAM_BOOT_SERVICE_IDENTITY,
       }).pipe(
         Layer.provide(
           Layer.mergeAll(

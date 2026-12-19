@@ -213,7 +213,8 @@ export function makeRollbackAdapter(options: {
             updatedAt: now,
             lastError: null,
           },
-          events: Stream.empty,
+          // Jones releases a session whose event stream ends, so a live fixture never closes it.
+          events: Stream.never,
           ensureThread: unused("ProviderAdapterSessionRuntime.ensureThread"),
           resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
           startTurn: unused("ProviderAdapterSessionRuntime.startTurn"),

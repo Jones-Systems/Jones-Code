@@ -256,6 +256,7 @@ it.effect(
             }),
         }),
         Layer.mock(PullRequestService.PullRequestService)({
+          pollsChecks: () => false,
           notifyLinkedThreadsChanged: Effect.sync(() => {
             linkedThreadNotifications += 1;
           }),

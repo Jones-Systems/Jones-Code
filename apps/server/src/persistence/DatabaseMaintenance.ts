@@ -424,6 +424,7 @@ const make = Effect.gen(function* () {
         }
         const rewrite = Effect.gen(function* () {
           const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+          yield* SettlementCompactionPreflight.requireSettlementProofsBeforeCompaction;
           yield* applyOfflinePragmas(sql);
           yield* onStep("prune-events");
           const summary = yield* maintenance.pruneEventStore(Effect.void, { offline: true });

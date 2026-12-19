@@ -61,6 +61,7 @@ import * as LayoutCommandApprovals from "../src/workspace/LayoutCommandApprovals
 import * as TaskFolders from "../src/workspace/TaskFolders.ts";
 import * as TaskFolderStore from "../src/workspace/TaskFolderStore.ts";
 import * as WorkspacePaths from "../src/workspace/WorkspacePaths.ts";
+import { layerThreadWorktreeRestore } from "../src/workspace/restoreMissingWorktree.ts";
 import * as ProviderReplayHarness from "./ProviderReplayHarness.ts";
 
 const defaultCodexAdapter: ProviderAdapter.ProviderAdapter["Service"] = {
@@ -98,7 +99,7 @@ export interface ScheduledTaskDepsOptions {
  * `SqlClient`, allowing `ScheduledTaskService.layer` to be started or restarted against the same
  * SQLite database with zero `Layer.mock`.
  */
-function makeScheduledTaskDepsLayer(options: ScheduledTaskDepsOptions = {}) {
+export function makeScheduledTaskDepsLayer(options: ScheduledTaskDepsOptions = {}) {
   const layerNode = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
   const layerConfig = ServerConfig.layerTest("/repo", {
     prefix: "t3-sched-test-",
@@ -242,6 +243,28 @@ function makeScheduledTaskDepsLayer(options: ScheduledTaskDepsOptions = {}) {
   );
   const layerOutbox = EffectOutbox.layer.pipe(Layer.provide(layerDatabase));
 
+  const layerTaskFolders = TaskFolders.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        layerConfig,
+        layerGit,
+        layerVcsDriverRegistry,
+        layerProjectService,
+        layerWorkspacePaths,
+        TaskFolderStore.layer,
+        LayoutCommandApprovals.layer,
+        ProjectStore.layer,
+        layerVcsProcess,
+      ).pipe(
+        Layer.provideMerge(layerGitWorkflow),
+        Layer.provideMerge(layerOrchestrator),
+        Layer.provideMerge(layerManagedPolicy),
+        Layer.provideMerge(layerDatabase),
+        Layer.provideMerge(layerNode),
+      ),
+    ),
+  );
+
   const layerBaseThreadManagement = Layer.fresh(
     ThreadManagementService.layerWithLegacyImporter,
   ).pipe(
@@ -252,6 +275,17 @@ function makeScheduledTaskDepsLayer(options: ScheduledTaskDepsOptions = {}) {
         layerServerSettings,
         LegacyV1ThreadImporter.layer.pipe(
           Layer.provide(Layer.mergeAll(layerOrchestrator, layerDatabase)),
+        ),
+        layerThreadWorktreeRestore.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              layerProjectService,
+              layerConfig,
+              layerGitWorkflow,
+              layerTaskFolders,
+              layerNode,
+            ).pipe(Layer.provideMerge(layerServerSettings)),
+          ),
         ),
       ),
     ),
@@ -281,29 +315,9 @@ function makeScheduledTaskDepsLayer(options: ScheduledTaskDepsOptions = {}) {
           Effect.map(Effect.service(SecretRequests.SecretRequests), options.decorateSecretRequests),
         ).pipe(Layer.provide(layerBaseSecretRequests));
 
-  const layerTaskFolders = TaskFolders.layer.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        layerConfig,
-        layerGit,
-        layerVcsDriverRegistry,
-        layerProjectService,
-        layerWorkspacePaths,
-        TaskFolderStore.layer,
-        LayoutCommandApprovals.layer,
-        ProjectStore.layer,
-        layerVcsProcess,
-      ).pipe(
-        Layer.provideMerge(layerGitWorkflow),
-        Layer.provideMerge(layerOrchestrator),
-        Layer.provideMerge(layerManagedPolicy),
-        Layer.provideMerge(layerDatabase),
-        Layer.provideMerge(layerNode),
-      ),
-    ),
-  );
-
-  const layerBaseThreadLaunch = ThreadLaunchService.layer.pipe(
+  // Jones: `layer` installs ordinary checkout custody (LaunchPreparation); this harness keeps
+  // the upstream fixture path, which issues none.
+  const layerBaseThreadLaunch = ThreadLaunchService.layerRawForTests.pipe(
     Layer.provide(
       Layer.mergeAll(
         layerConfig,

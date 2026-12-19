@@ -10,7 +10,13 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 
-import { CursorOrchestratorReplayHarness } from "../src/orchestration-v2/Adapters/CursorAdapter.testkit.ts";
+import {
+  CursorOrchestratorReplayHarness,
+  CursorReplayFrameMismatchError,
+  layer as cursorReplayLayer,
+  makeCursorAgentSdkReplayRunner,
+  type CursorAgentSdkReplayTranscript,
+} from "../src/orchestration-v2/Adapters/CursorAdapter.testkit.ts";
 import { messageRestartInput } from "../testkit/fixtures/message_steering/input.ts";
 import {
   findReplayFixture,

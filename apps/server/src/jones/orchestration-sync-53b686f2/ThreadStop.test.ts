@@ -56,7 +56,7 @@ import { limitRecoveryCommand } from "../../orchestration-v2/UsageLimitRecoveryW
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ServerSettings from "../../serverSettings.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
@@ -65,7 +65,7 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
-import * as ProviderReplayHarness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Duration from "effect/Duration";
@@ -79,10 +79,10 @@ const modelSelection = { instanceId, model: "gpt-5.1-codex" };
 const adapter = {
   instanceId,
   driver: ProviderDriverKind.make("codex"),
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("Runs here never reach a provider"),
-} as ProviderAdapter.ProviderAdapterV2["Service"];
+} as ProviderAdapter.ProviderAdapter["Service"];
 const layerDatabase = SqlitePersistence.layerMemory;
 const makeLayerTest = (provider = adapter) =>
   ThreadManagementService.layer.pipe(
@@ -436,7 +436,7 @@ it.effect.each(["witnessed exit", "loss of a legacy shell"] as const)(
         reason: "Fixture already projected the completed provider start.",
       });
       const workerId = "owned-shell-stop";
-      const claim = Option.getOrThrow(yield* outbox.claimNext({ workerId, urgentOnly: true }));
+      const claim = Option.getOrThrow(yield* outbox.claimNext({ workerId, lane: "control" }));
       assert.deepEqual(claim.request, {
         type: "provider-turn.interrupt-owned",
         providerThreadId: provider.id,
@@ -1073,7 +1073,7 @@ it.effect.each(["queued predecessor wake", "live predecessor turn"] as const)(
   "an accepted in-place SEND Stop preserves its %s",
   (scenario) => {
     const unused = () => Effect.die("This fixture only opens the synthetic session.");
-    const fixtureAdapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+    const fixtureAdapter: ProviderAdapter.ProviderAdapter["Service"] = {
       ...adapter,
       openSession: (input) =>
         Effect.gen(function* () {
@@ -1089,7 +1089,7 @@ it.effect.each(["queued predecessor wake", "live predecessor turn"] as const)(
               status: "ready",
               cwd: input.runtimePolicy.cwd ?? process.cwd(),
               model: modelSelection.model,
-              capabilities: CodexProviderCapabilitiesV2,
+              capabilities: CodexProviderCapabilities,
               createdAt: now,
               updatedAt: now,
               lastError: null,
@@ -2195,26 +2195,26 @@ it.effect.each([
       const otherInstanceId = ProviderInstanceId.make("codex-other");
       const eventQueues = new Map<
         ProviderSessionId,
-        Queue.Queue<ProviderAdapter.ProviderAdapterV2Event>
+        Queue.Queue<ProviderAdapter.ProviderAdapterEvent>
       >();
-      const started: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
-      const interrupted: Array<ProviderAdapter.ProviderAdapterV2InterruptInput> = [];
+      const started: Array<ProviderAdapter.ProviderAdapterTurnInput> = [];
+      const interrupted: Array<ProviderAdapter.ProviderAdapterInterruptInput> = [];
       let opened = 0;
       // Fresh context on a one-thread-per-session provider puts the follow-up on its own session.
       // The session itself reports shared threads so fresh-context cleanup leaves the stopped
       // run's session to Force stop, as pending background work would.
       const adapterCapabilities = freshContext
         ? {
-            ...CodexProviderCapabilitiesV2,
+            ...CodexProviderCapabilities,
             sessions: {
-              ...CodexProviderCapabilitiesV2.sessions,
+              ...CodexProviderCapabilities.sessions,
               supportsMultipleProviderThreadsPerSession: false,
             },
           }
-        : CodexProviderCapabilitiesV2;
+        : CodexProviderCapabilities;
       const liveAdapter = (
         instanceId: ProviderInstanceId,
-      ): ProviderAdapter.ProviderAdapterV2["Service"] => ({
+      ): ProviderAdapter.ProviderAdapter["Service"] => ({
         ...adapter,
         instanceId,
         getCapabilities: () => Effect.succeed(adapterCapabilities),
@@ -2222,7 +2222,7 @@ it.effect.each([
           Effect.gen(function* () {
             opened += 1;
             const now = yield* DateTime.now;
-            const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+            const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
             eventQueues.set(input.providerSessionId, events);
             return yield* ProviderReplayHarness.withReplayThreadPublication(input, {
               instanceId,
@@ -2235,7 +2235,7 @@ it.effect.each([
                 status: "ready",
                 cwd,
                 model: modelSelection.model,
-                capabilities: CodexProviderCapabilitiesV2,
+                capabilities: CodexProviderCapabilities,
                 createdAt: now,
                 updatedAt: now,
                 lastError: null,
@@ -2483,12 +2483,12 @@ it.effect("Stop reaches the provider while a steer on the same turn is still run
     const cwd = yield* checkpointWorkspace("thread-stop-behind-steer");
     const driver = adapter.driver;
     const steerStarted = yield* Deferred.make<void>();
-    const blockingSteerAdapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+    const blockingSteerAdapter: ProviderAdapter.ProviderAdapter["Service"] = {
       ...adapter,
       openSession: (input) =>
         Effect.gen(function* () {
           const now = yield* DateTime.now;
-          const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+          const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
           return yield* ProviderReplayHarness.withReplayThreadPublication(input, {
             instanceId,
             driver,
@@ -2500,7 +2500,7 @@ it.effect("Stop reaches the provider while a steer on the same turn is still run
               status: "ready",
               cwd,
               model: modelSelection.model,
-              capabilities: CodexProviderCapabilitiesV2,
+              capabilities: CodexProviderCapabilities,
               createdAt: now,
               updatedAt: now,
               lastError: null,

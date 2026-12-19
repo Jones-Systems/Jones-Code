@@ -38,13 +38,13 @@ import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { copyReplayDatabase } from "./replayDatabase.testkit.ts";
 import * as AuthSessions from "../../persistence/AuthSessions.ts";
 import * as SqlClient from "effect/sql/SqlClient";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import { queuedSteerBatchCandidates, validateQueuedSteerBatch } from "./QueuedSteerBatch.ts";
 import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
-import * as ProviderReplayHarness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 import * as ProviderTurnStartService from "../../orchestration-v2/ProviderTurnStartService.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as Recovery from "../../orchestration-v2/ProviderRuntimeRecoveryService.ts";
@@ -78,19 +78,19 @@ const makeQueuedProviderFixture = ({
 }) =>
   Effect.sync(() => {
     const instanceId = modelSelection.instanceId;
-    const eventsByThread = new Map<ThreadId, Queue.Queue<ProviderAdapter.ProviderAdapterV2Event>>();
-    const emitForThread = (threadId: ThreadId, event: ProviderAdapter.ProviderAdapterV2Event) =>
+    const eventsByThread = new Map<ThreadId, Queue.Queue<ProviderAdapter.ProviderAdapterEvent>>();
+    const emitForThread = (threadId: ThreadId, event: ProviderAdapter.ProviderAdapterEvent) =>
       Effect.suspend(() => {
         const events = eventsByThread.get(threadId);
         return events === undefined
           ? Effect.die(new Error(`No synthetic provider session for ${threadId}`))
           : Queue.offer(events, event);
       });
-    const started: ProviderAdapter.ProviderAdapterV2TurnInput[] = [];
-    const steered: ProviderAdapter.ProviderAdapterV2TurnMessage[] = [];
-    const interrupted: ProviderAdapter.ProviderAdapterV2InterruptInput[] = [];
-    const capabilities = CodexProviderCapabilitiesV2;
-    const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+    const started: ProviderAdapter.ProviderAdapterTurnInput[] = [];
+    const steered: ProviderAdapter.ProviderAdapterTurnMessage[] = [];
+    const interrupted: ProviderAdapter.ProviderAdapterInterruptInput[] = [];
+    const capabilities = CodexProviderCapabilities;
+    const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
       instanceId,
       driver,
       getCapabilities: () => Effect.succeed(capabilities),
@@ -107,7 +107,7 @@ const makeQueuedProviderFixture = ({
             return yield* Effect.die("Synthetic adapter requires the manager's actual lifecycle");
           const runtimeGeneration = yield* lifecycle.reserve(input.threadId);
           yield* lifecycle.admit({ runtimeGeneration, threadId: input.threadId });
-          const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+          const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
           const bindThread = (providerThread: OrchestrationV2ProviderThread) =>
             lifecycle.bind({
               providerThread,

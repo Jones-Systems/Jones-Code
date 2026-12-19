@@ -77,8 +77,8 @@ export const makeWithRelease = Effect.fn("ProviderAuthService.makeWithRelease")(
 ) {
   const registry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
-  const credentialChanges = yield* Semaphore.make(1);
-
+  // Jones: sign-out waits for the session manager to retire the instance's sessions.
+  const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
   const getController = Effect.fn("ProviderAuthService.getController")(function* (
     instanceId: ProviderInstanceId,
     operation: string,
@@ -144,6 +144,9 @@ export const makeWithRelease = Effect.fn("ProviderAuthService.makeWithRelease")(
                     providerSessionId: session.id,
                     reason: "manual_shutdown",
                     detail: "Provider sign-in changed.",
+                    ...(signingOut
+                      ? { credentialOwner: { instanceId, credentialBinding: binding } }
+                      : {}),
                   }).pipe(Effect.tap(() => Effect.sync(() => released.add(session.id))));
                 }),
               { discard: true },

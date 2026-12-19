@@ -71,6 +71,7 @@ import { workModeCandidate } from "../workMode/Policy.ts";
 import { HeldRuntimeOwner } from "../cleanup/CheckedRuntimeOwner.ts";
 import * as Incarnation from "../cleanup/sharedAdmission/DatabaseIncarnation.ts";
 import { prepareSyntheticOpen } from "../cleanup/sharedAdmission/DatabaseIncarnation.fixture.ts";
+import * as DeviceService from "../../device/DeviceService.ts";
 import {
   SyntheticPresentation,
   SyntheticPresentationError,
@@ -725,6 +726,7 @@ it.effect.each([
               recoverPlannedUpdateQueues: record("planned"),
             }),
             Layer.mock(Sessions.ProviderSessionManagerV2)({ shutdown: Effect.void }),
+            Layer.mock(DeviceService.DeviceService)({ stopLocalHelpers: Effect.void }),
             Layer.mock(Worker.OrchestrationEffectWorkerV2)({ runOnce: () => Effect.never }),
             Layer.mock(Relay.AgentAwarenessRelay)({ start: () => record("relay-registration") }),
             Layer.mock(Lifecycle.ServerLifecycleEvents)({

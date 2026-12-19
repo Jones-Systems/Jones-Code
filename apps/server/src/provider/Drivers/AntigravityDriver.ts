@@ -1261,6 +1261,14 @@ export const AntigravityDriver: ProviderDriver<
         });
       }),
     });
+    registerFamilyAdapter(orchestrationAdapter, {
+      driverKind: DRIVER,
+      allowUnknownInRules: true,
+      observe: (_cwd, _runtimeMode, snapshot) =>
+        observeAntigravityAccount(profileDirectory, snapshot).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+        ),
+    });
     const textGeneration = yield* makeLazyProviderTextGeneration({
       driver: DRIVER,
       load: Effect.promise(() => import("../../textGeneration/AntigravityTextGeneration.ts")).pipe(

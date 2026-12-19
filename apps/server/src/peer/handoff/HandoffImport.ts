@@ -88,25 +88,6 @@ const make = Effect.gen(function* () {
         message: "Only the caller that prepared a pending upload can import it.",
       });
     }
-    const claims = yield* validateAttachmentUploadToken(input.bundle.uploadToken).pipe(
-      Effect.provideService(AssetSigner, signer),
-    );
-    if (
-      claims?.attachmentId !== input.bundle.attachmentId ||
-      claims.type !== "file" ||
-      claims.mimeType !== "application/x-git-bundle"
-    ) {
-      return yield* new OrchestratorMcpFailure({
-        code: "invalid_request",
-        message: "The move needs the signed upload token for its checkout bundle.",
-      });
-    }
-    if (!/^[a-f0-9]{32}$/u.test(input.handoffId)) {
-      return yield* new OrchestratorMcpFailure({
-        code: "invalid_request",
-        message: "The checkout bundle has an invalid move ID.",
-      });
-    }
     const bundlePath = resolveAttachmentPathById({
       attachmentsDir: config.attachmentsDir,
       attachmentId,
@@ -183,6 +164,26 @@ const make = Effect.gen(function* () {
       input.bundle.attachmentId,
       input.uploadOwner,
     );
+    // Jones: a checkout bundle also carries its signed upload token and move ID.
+    const claims = yield* validateAttachmentUploadToken(input.bundle.uploadToken).pipe(
+      Effect.provideService(AssetSigner, signer),
+    );
+    if (
+      claims?.attachmentId !== input.bundle.attachmentId ||
+      claims.type !== "file" ||
+      claims.mimeType !== "application/x-git-bundle"
+    ) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: "The move needs the signed upload token for its checkout bundle.",
+      });
+    }
+    if (!/^[a-f0-9]{32}$/u.test(input.handoffId)) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: "The checkout bundle has an invalid move ID.",
+      });
+    }
     return yield* Effect.gen(function* () {
       const currentSettings = yield* settings.getSettings.pipe(
         Effect.mapError(

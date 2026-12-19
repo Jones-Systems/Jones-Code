@@ -621,6 +621,65 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       }),
   );
 
+  it.effect.skipIf(!symlinksSupported || HostProcess.Platform.defaultValue() === "win32")(
+    "links global rules from config and keeps the rest of the user config private",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+        const userHome = path.join(temporaryDirectory, "home");
+        const userGemini = path.join(userHome, ".gemini");
+        const userConfig = path.join(userGemini, "config");
+        const profileDirectory = path.join(temporaryDirectory, "profile");
+        const profileConfig = path.join(profileDirectory, "config");
+        const prepare = prepareAntigravityProfile({ profileDirectory, userHome });
+        const userRules = path.join(userConfig, "rules");
+        const profileRules = path.join(profileConfig, "rules");
+        const userGeminiRule = path.join(userConfig, "GEMINI.md");
+        const profileGeminiRule = path.join(profileConfig, "GEMINI.md");
+        const profileAgentsRule = path.join(profileConfig, "AGENTS.md");
+
+        yield* prepare;
+        expect(Result.isFailure(yield* Effect.result(fs.readLink(profileGeminiRule)))).toBe(true);
+        expect(Result.isFailure(yield* Effect.result(fs.readLink(profileRules)))).toBe(true);
+
+        yield* fs.makeDirectory(userRules, { recursive: true });
+        yield* fs.writeFileString(userGeminiRule, "global GEMINI rules");
+        yield* fs.writeFileString(path.join(userConfig, "AGENTS.md"), "global AGENTS rules");
+        const rule = "---\ntrigger: always_on\n---\nUse synthetic fixtures.";
+        yield* fs.writeFileString(path.join(userRules, "fixtures.md"), rule);
+        yield* fs.writeFileString(path.join(userConfig, "hooks.json"), "{}");
+        yield* fs.writeFileString(path.join(userConfig, "mcp_config.json"), "{}");
+        yield* fs.makeDirectory(path.join(userGemini, "antigravity-acp"));
+        yield* fs.writeFileString(
+          path.join(userGemini, "antigravity-acp", "acp_token.json"),
+          "synthetic-token-fixture",
+        );
+
+        const profile = yield* prepare;
+        expect(yield* fs.readLink(profileGeminiRule)).toBe(userGeminiRule);
+        expect(yield* fs.readLink(profileAgentsRule)).toBe(path.join(userConfig, "AGENTS.md"));
+        expect(yield* fs.readLink(profileRules)).toBe(userRules);
+        expect(yield* fs.readFileString(path.join(profileRules, "fixtures.md"))).toBe(rule);
+        expect(yield* fs.exists(path.join(profileConfig, "hooks.json"))).toBe(false);
+        // The user's MCP servers are linked like their rules; credentials and hooks stay private.
+        expect(yield* fs.readLink(path.join(profileConfig, "mcp_config.json"))).toBe(
+          path.join(userConfig, "mcp_config.json"),
+        );
+        expect(yield* fs.exists(profile.tokenPath)).toBe(false);
+
+        yield* fs.remove(userGeminiRule);
+        yield* fs.remove(userRules, { recursive: true });
+        yield* fs.remove(profileAgentsRule);
+        yield* fs.writeFileString(profileAgentsRule, "profile's own AGENTS rules");
+        yield* prepare;
+        expect(Result.isFailure(yield* Effect.result(fs.readLink(profileGeminiRule)))).toBe(true);
+        expect(Result.isFailure(yield* Effect.result(fs.readLink(profileRules)))).toBe(true);
+        expect(yield* fs.readFileString(profileAgentsRule)).toBe("profile's own AGENTS rules");
+      }),
+  );
+
   for (const platform of ["linux", "win32"] as const) {
     it.effect.skipIf(
       !symlinksSupported ||
@@ -682,6 +741,10 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
           path.join(userGemini, "config", "rules", "custom.md"),
           "global custom rule",
         );
+        // Jones: config/GEMINI.md is copied like the other global rule files.
+        const profileConfigGemini = path.join(profileDirectory, "config", "GEMINI.md");
+        const userConfigGemini = path.join(userGemini, "config", "GEMINI.md");
+        yield* fs.writeFileString(userConfigGemini, "global config gemini rule");
         yield* fs.writeFileString(userSkillsJson, '{"entries":[]}');
         const profileMcpConfig = path.join(profileDirectory, "config", "mcp_config.json");
         yield* fs.makeDirectory(path.dirname(profileMcpConfig), { recursive: true });
@@ -707,11 +770,18 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
           decodeJson(yield* fs.readFileString(path.join(profileDirectory, ".t3-rule-copies.json"))),
         ).not.toHaveProperty("config/skills.json");
 
+        expect(yield* fs.readFileString(profileConfigGemini)).toBe("global config gemini rule");
+
         yield* fs.writeFileString(path.join(userGemini, "AGENTS.md"), "edited agents rule");
         yield* fs.remove(path.join(userGemini, "GEMINI.md"));
+        yield* fs.writeFileString(profileConfigGemini, "profile's own config gemini rule");
+        yield* fs.writeFileString(userConfigGemini, "edited config gemini rule");
         yield* prepare;
         expect(yield* fs.readFileString(profileAgents)).toBe("edited agents rule");
         expect(yield* fs.exists(profileGemini)).toBe(false);
+        expect(yield* fs.readFileString(profileConfigGemini)).toBe(
+          "profile's own config gemini rule",
+        );
 
         yield* fs.writeFileString(profileGemini, "profile's own rule");
         yield* fs.writeFileString(path.join(userGemini, "GEMINI.md"), "global gemini rule");

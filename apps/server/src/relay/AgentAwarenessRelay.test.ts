@@ -6,7 +6,6 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   EnvironmentId,
   EventId,
@@ -24,10 +23,10 @@ import {
 } from "@t3tools/contracts";
 import { RelayAgentActivityState } from "@t3tools/contracts/relay";
 import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -45,6 +44,8 @@ import {
   RELAY_URL_SECRET,
 } from "../cloud/config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import type * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as AgentAwarenessRelay from "./AgentAwarenessRelay.ts";
 
 const relayDatabase = Layer.unwrap(
@@ -325,6 +326,46 @@ const makeTestRelay = Effect.fnUntraced(function* (
 });
 
 describe("AgentAwarenessRelay", () => {
+  it("ignores transcript and tool updates but retains activity and metadata changes", () => {
+    for (const type of [
+      "provider-session.detach-requested",
+      "message.updated",
+      "turn-item.updated",
+      "provider-turn.updated",
+      "thread.visited",
+      "thread.pinned",
+    ] as const) {
+      assert.isFalse(AgentAwarenessRelay.shouldPublishAgentAwarenessEvent({ type }));
+    }
+    for (const type of [
+      "run.created",
+      "run.updated",
+      "runtime-request.updated",
+      "subagent.updated",
+      "provider-thread.updated",
+      "thread.metadata-updated",
+      "thread.model-selection-updated",
+      "thread.provider-switched",
+      "thread.archived",
+      "thread.unarchived",
+      "thread.deleted",
+    ] as const) {
+      assert.isTrue(AgentAwarenessRelay.shouldPublishAgentAwarenessEvent({ type }));
+    }
+  });
+
+  it("does not publish imported thread creation as new agent activity", () => {
+    assert.isFalse(
+      AgentAwarenessRelay.shouldPublishAgentAwarenessEvent({
+        type: "thread.created",
+        payload: { historyOrigin: "v1_import" },
+      }),
+    );
+    assert.isTrue(
+      AgentAwarenessRelay.shouldPublishAgentAwarenessEvent({ type: "thread.created", payload: {} }),
+    );
+  });
+
   it.effect.each(["command", "user_input"] as const)(
     "publishes a second top-level %s wait that replaces the first",
     (kind) =>

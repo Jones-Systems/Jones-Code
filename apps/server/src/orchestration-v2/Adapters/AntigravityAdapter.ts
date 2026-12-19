@@ -76,6 +76,8 @@ import {
   type AcpAdapterRuntimeInput,
 } from "@t3tools/provider-acp/server/adapter";
 
+import { accountIdentityDigest } from "../../jones/accountRouting/accountBinding.ts";
+import { antigravityProfileIdentity } from "../../jones/accountRouting/antigravityEvidence.ts";
 import { AntigravityProviderCapabilities } from "../../provider/acp/AntigravityConfig.ts";
 
 const ANTIGRAVITY_IDLE_TIMEOUT_MS = 30 * 60_000;
@@ -172,6 +174,23 @@ export function makeAntigravityAcpAdapterFlavor(
   ];
   const makeRuntime = Effect.fn("AntigravityAdapter.makeRuntime")(
     function* (input: AcpAdapterRuntimeInput) {
+      const digest = input.runtimePolicy.autoAccountDigest;
+      if (digest !== undefined) {
+        const profile =
+          profileDirectory === undefined
+            ? undefined
+            : yield* antigravityProfileIdentity(profileDirectory).pipe(
+                Effect.provideService(FileSystem.FileSystem, options.fileSystem),
+              );
+        if (
+          profile === undefined ||
+          accountIdentityDigest(ANTIGRAVITY_PROVIDER, profile) !== digest
+        )
+          return yield* new EffectAcpErrors.AcpTransportError({
+            detail: "The selected Antigravity profile changed before startup.",
+            cause: undefined,
+          });
+      }
       const scope = yield* Scope.fork(yield* Effect.scope);
       const profileMcpLogFile =
         profileDirectory === undefined

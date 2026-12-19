@@ -144,7 +144,10 @@ const makeLaunchFixture = (options: LaunchFixtureOptions) => {
       ),
     ),
   ).pipe(Layer.provideMerge(base));
-  const layerLaunch = Layer.fresh(ThreadLaunch.layer).pipe(Layer.provideMerge(overrides));
+  // Jones: the plain layer installs ordinary checkout custody; upstream fixtures use the raw one.
+  const layerLaunch = Layer.fresh(ThreadLaunch.layerRawForTests).pipe(
+    Layer.provideMerge(overrides),
+  );
   return {
     setupCalls,
     layer: Layer.merge(layerLaunch, EffectOutbox.layer.pipe(Layer.provide(overrides))),

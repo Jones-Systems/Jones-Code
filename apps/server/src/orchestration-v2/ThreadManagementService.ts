@@ -244,6 +244,10 @@ export interface ThreadManagementSendResult {
 }
 
 export interface ThreadManagementWaitInput {
+  readonly observeBlockingQuestions?: boolean;
+  readonly delegatedResultForRunId?: RunId;
+  readonly delegatedResultForSend?: LinkedDelegatedSend;
+  readonly questionResumeToken?: string;
   readonly questionCursor?: string;
   readonly projectId: ProjectId;
   readonly threadId: ThreadId;
@@ -265,6 +269,10 @@ export interface ThreadManagementWaitInput {
 }
 
 export interface ThreadManagementWaitResult {
+  readonly blockingQuestions?: RemoteBlockingQuestions;
+  readonly resultForRunId?: RunId;
+  readonly acceptedSend?: LinkedDelegatedSendResult;
+  readonly observationChanged?: boolean;
   readonly pendingQuestionRequestIds?: ReadonlyArray<RuntimeRequestId>;
   readonly threadId: ThreadId;
   readonly run: OrchestrationV2Run | null;
@@ -540,6 +548,19 @@ export interface ThreadManagementServiceShape
   readonly getThreadRecords: Orchestrator.OrchestratorV2["Service"]["getThreadRecords"];
   readonly getWorkspaceMoveBlocker: Orchestrator.OrchestratorV2["Service"]["getWorkspaceMoveBlocker"];
   readonly hasUnsettledCheckpointCapture: Orchestrator.OrchestratorV2["Service"]["hasUnsettledCheckpointCapture"];
+  readonly getLegacyBootstrapRecords: (
+    threadId: ThreadId,
+    filter?: { readonly runIds?: ReadonlyArray<RunId> },
+  ) => Effect.Effect<
+    LegacyBootstrapRecords.LegacyBootstrapRecords,
+    Orchestrator.OrchestratorProjectionError
+  >;
+  readonly dispatchLegacyFailureDelete?: (
+    command: LegacyFailureDeleteCommand,
+  ) => Effect.Effect<Orchestrator.OrchestratorV2DispatchResult, Orchestrator.OrchestratorV2Error>;
+  readonly dispatchLegacyGuardRejectionDelete?: (
+    command: LegacyGuardRejectionDeleteCommand,
+  ) => Effect.Effect<Orchestrator.OrchestratorV2DispatchResult, Orchestrator.OrchestratorV2Error>;
   readonly hasUnreadSteer: Orchestrator.OrchestratorV2["Service"]["hasUnreadSteer"];
   readonly awaitActiveSteerDelivery: Orchestrator.OrchestratorV2["Service"]["awaitActiveSteerDelivery"];
   readonly getThreadProjection: (
@@ -1050,19 +1071,84 @@ const make = Effect.gen(function* () {
     }
   };
 
-  const dispatch: ThreadManagementServiceShape["dispatch"] = (command) => {
-    const result = ensureCommandTranscripts(command).pipe(
+  const dispatch: ThreadManagementServiceShape["dispatch"] = (command, preparation) => {
+    const dispatched = ensureCommandTranscripts(command).pipe(
       Effect.andThen(assertDispatchTargetEnabled(command)),
       Effect.andThen(orchestrator.dispatch(command, preparation)),
     );
-    if (!observe || command.type !== "thread.visit" || !command.opened) return result;
-    return result.pipe(
-      Effect.map((response) => {
-        if (!response.replayed) observe("open", command.threadId);
-        return response;
-      }),
+    if (observe && command.type === "thread.visit" && command.opened) {
+      return dispatched.pipe(
+        Effect.map((response) => {
+          if (!response.replayed) observe("open", command.threadId);
+          return response;
+        }),
+      );
+    }
+    if (command.type !== "message.dispatch") return dispatched;
+    return Effect.flatMap(SteerBatchFollowUps, (followUps) =>
+      command.scheduledTaskId !== undefined ||
+      followUps?.some((member) => member.scheduledTaskId !== undefined) === true
+        ? UpdateAdmissionFence.holdScheduledDispatch(updateAdmission, dispatched)
+        : dispatched,
     );
   };
+
+  const promoteQueuedBatch: NonNullable<ThreadManagementServiceShape["promoteQueuedBatch"]> =
+    Effect.fn("ThreadManagementService.promoteQueuedBatch")(function* (input) {
+      const projection = yield* orchestrator.getThreadRecords(
+        input.threadId,
+        [
+          "runs",
+          "messages",
+          "nodes",
+          "attempts",
+          "providerThreads",
+          "providerSessions",
+          "providerTurns",
+          "runtimeRequests",
+        ],
+        { runStatuses: ["queued", "running"], messageRoles: ["user"], omitSettledLeafNodes: true },
+      );
+      const candidates = queuedSteerBatchCandidates(projection, input.targetRunId).slice(
+        0,
+        input.queuedRunIds.length,
+      );
+      const reject = (cause: string) =>
+        new Orchestrator.OrchestratorDispatchError({
+          commandId: input.commandId,
+          commandType: "queued-message.promote-batch-to-steer",
+          cause,
+        });
+      if (
+        candidates.length !== input.queuedRunIds.length ||
+        candidates.some((candidate, index) => candidate.run.id !== input.queuedRunIds[index])
+      )
+        return yield* reject("Refresh the queue and select its leading messages in order.");
+      const plan = planQueuedSteerBatch(
+        candidates.map((candidate) => ({
+          message: candidate.message!,
+          eligible: candidate.eligible,
+        })),
+      );
+      if (plan.count === 0)
+        return yield* reject(`${plan.reason}: use the first row's individual Steer action.`);
+      const result = yield* dispatch({
+        type: "queued-message.promote-batch-to-steer",
+        commandId: input.commandId,
+        threadId: input.threadId,
+        targetRunId: input.targetRunId,
+        items: candidates.slice(0, plan.count).map((entry) => ({
+          queuedRunId: entry.run.id,
+          messageId: entry.message!.id,
+          messageUpdatedAt: DateTime.formatIso(entry.message!.updatedAt),
+        })),
+      });
+      return {
+        sequence: result.sequence,
+        promotedCount: plan.count,
+        remainingCount: plan.remainingCount,
+      };
+    });
 
   const getProjectThreadRecords: ThreadManagementServiceShape["getProjectThreadRecords"] = (
     input,
@@ -1173,9 +1259,8 @@ const make = Effect.gen(function* () {
     }
 
     // Turn start would fail on its own after the send reported success; a replay keeps its answer.
-    // A live steer, a receipt replay without a target turn and a compaction need no workspace.
+    // A live steer starts no turn, and a compaction needs no workspace.
     if (
-      !missingSteeringTarget &&
       dispatchMode.type !== "steer_active" &&
       !isCompactionCommandMessage({
         role: "user",
@@ -1183,16 +1268,22 @@ const make = Effect.gen(function* () {
         attachments: input.attachments,
       })
     ) {
-      yield* worktreeRestore
-        .restore(target.thread)
-        .pipe(
-          Effect.catch((cause) =>
-            hasReceipt(input.commandId).pipe(
-              Effect.flatMap((replay) =>
-                replay
-                  ? Effect.void
-                  : Effect.fail(
-                      new ThreadManagementWorktreeRestoreError({ threadId: input.threadId, cause }),
+      const restoration = hasReceipt(input.commandId).pipe(
+        Effect.flatMap((replay) =>
+          replay
+            ? Effect.void
+            : worktreeRestore.restore(target.thread).pipe(
+                Effect.catch((cause) =>
+                  hasReceipt(input.commandId).pipe(
+                    Effect.flatMap((replayed) =>
+                      replayed
+                        ? Effect.void
+                        : Effect.fail(
+                            new ThreadManagementWorktreeRestoreError({
+                              threadId: input.threadId,
+                              cause,
+                            }),
+                          ),
                     ),
                   ),
                 ),
@@ -1501,6 +1592,8 @@ const make = Effect.gen(function* () {
       };
     });
     const untilDelegatedWorkSettled = input.untilDelegatedWorkSettled === true;
+    const resultForRunId =
+      input.delegatedResultForRunId === selectedRun.id ? selectedRun.id : undefined;
     const delegatedWorkResult = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
       // A named run removed before it started has no work; another run's reply is not its answer.
       if (input.runId !== undefined && neverStarted(run)) return { resultRun: run, runs: [] };
@@ -1568,7 +1661,8 @@ const make = Effect.gen(function* () {
           pendingBackgroundTasks: thread.pendingBackgroundTasks?.filter((task) => kept(task.runId)),
         })),
       };
-      if (records.runtimeRequests.some((request) => request.status === "pending")) return undefined;
+      if (records.runtimeRequests.some((request) => request.status === "pending"))
+        return { resultRun: undefined, runs: records.runs };
       const progress = delegatedTaskProgress(records);
       if (
         progress.resultRun === undefined &&
@@ -1592,7 +1686,8 @@ const make = Effect.gen(function* () {
             )).includes(true);
       return { resultRun: pending ? undefined : resultRun, runs: records.runs };
     });
-    const blockingQuestions = Effect.fnUntraced(function* (
+    // Upstream's live question ids for `questionCursor`; Jones `blockingQuestions` observes remote questions.
+    const pendingQuestionIds = Effect.fnUntraced(function* (
       runs: ReadonlyArray<OrchestrationV2Run>,
     ) {
       const active = runs.filter(
@@ -1625,34 +1720,87 @@ const make = Effect.gen(function* () {
       runs: ReadonlyArray<OrchestrationV2Run>,
     ) {
       const current = yield* outcome(runs);
+      const selectResult = current.settled && untilDelegatedWorkSettled;
+      const observeBlockingQuestions = input.observeBlockingQuestions === true;
+      if (resultForRunId !== undefined) {
+        const { resultRun, questions, acceptedSend } = yield* orchestrator
+          .linkedDelegatedTaskState(input.threadId, resultForRunId, {
+            selectResult,
+            observeBlockingQuestions: true,
+            send: input.delegatedResultForSend,
+          })
+          .pipe(Effect.mapError(loadError));
+        return {
+          ...current,
+          settled: current.settled && (!untilDelegatedWorkSettled || resultRun !== undefined),
+          resultRun,
+          acceptedSend,
+          questions,
+          questionChanged:
+            observeBlockingQuestions &&
+            questions !== undefined &&
+            questionsChanged(questions, input.questionResumeToken),
+        };
+      }
       // Only the runs whose work holds this wait open can ask its caller a question.
       const delegated =
         current.settled && untilDelegatedWorkSettled
           ? yield* delegatedWorkResult(current.run)
           : undefined;
+      let questions: RemoteBlockingQuestions | undefined;
+      if (observeBlockingQuestions) {
+        const records = yield* getProjectThreadRecords(
+          input,
+          ["runtimeRequests", "nodes", "runs", "messages"],
+          { delegatedTaskMessagesOnly: true },
+        );
+        questions = blockingQuestions(records);
+      }
+      const questionChanged =
+        questions !== undefined && questionsChanged(questions, input.questionResumeToken);
       if (input.questionCursor !== undefined) {
-        const pendingQuestionRequestIds = yield* blockingQuestions(
+        const pendingQuestionRequestIds = yield* pendingQuestionIds(
           delegated?.runs ?? [current.run],
         );
         if (canonicalJsonDigest(pendingQuestionRequestIds) !== input.questionCursor) {
-          return { ...current, settled: true, resultRun: undefined, pendingQuestionRequestIds };
+          return {
+            ...current,
+            settled: true,
+            resultRun: undefined,
+            pendingQuestionRequestIds,
+            questions,
+            questionChanged,
+          };
         }
       }
-      if (!delegated) return { ...current, resultRun: undefined };
+      if (!delegated) return { ...current, resultRun: undefined, questions, questionChanged };
       return {
         ...current,
         settled: delegated.resultRun !== undefined,
         resultRun: delegated.resultRun,
+        questions,
+        questionChanged,
       };
     });
     const settledResult = (current: Effect.Success<ReturnType<typeof evaluate>>) => ({
       threadId: input.threadId,
       run: current.run,
-      timedOut: !current.settled,
+      timedOut: !current.settled && !current.questionChanged,
       ...("pendingQuestionRequestIds" in current
         ? { pendingQuestionRequestIds: current.pendingQuestionRequestIds }
         : {}),
-      ...(current.resultRun === undefined ? {} : { resultRun: current.resultRun }),
+      ...(current.questions === undefined
+        ? {}
+        : { blockingQuestions: current.questions, observationChanged: current.questionChanged }),
+      ...(current.resultRun === undefined
+        ? {}
+        : {
+            resultRun: current.resultRun,
+            ...(resultForRunId === undefined ? {} : { resultForRunId }),
+            ...("acceptedSend" in current && current.acceptedSend !== undefined
+              ? { acceptedSend: current.acceptedSend }
+              : {}),
+          }),
     });
     const dependencyChanges = yield* Effect.serviceOption(DependencyChanges.DependencyChanges);
     const dependencySubscription = Option.isSome(dependencyChanges)

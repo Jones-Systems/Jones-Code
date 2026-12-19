@@ -67,8 +67,8 @@ import * as Layer from "effect/Layer";
 import * as Continuations from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
-import * as Replay from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as Replay from "../../../testkit/ProviderReplayHarness.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderContinuationService from "../../orchestration-v2/ProviderContinuationService.ts";
@@ -131,13 +131,13 @@ it.effect(
       const adapter = {
         instanceId: Fixture.selection.instanceId,
         driver: Fixture.driver,
-        getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+        getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
         planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
         openSession: () =>
           Effect.sync(() => providerStarts.push("openSession")).pipe(
             Effect.andThen(Effect.die("Probe never starts a provider")),
           ),
-      } as ProviderAdapter.ProviderAdapterV2["Service"];
+      } as ProviderAdapter.ProviderAdapter["Service"];
       const runtime = Replay.layerWithRegistryAndServices(
         { name: "disposed-original-offer-probe" },
         Registry.layerFromAdapters([adapter]),

@@ -1,3 +1,4 @@
+import { AutoRoutingFamily, type AutoRoutingFamily as RoutingFamily } from "@t3tools/contracts";
 import { graphemeSegmenter } from "../utils/graphemePrefix.ts";
 
 import {
