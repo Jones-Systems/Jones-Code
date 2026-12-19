@@ -117,7 +117,7 @@ const mocks = vi.hoisted(() => ({
   hideThread: vi.fn(),
   failGesture: vi.fn<(tag: number) => void>(),
   linkedReader: false,
-  flushPendingInput: vi.fn(async () => {}),
+  flushPendingInput: vi.fn(async () => true),
   storeRequest: vi.fn<typeof import("./draftSubmission").storeOrchestratorRequest>(async () => {}),
   create: vi.fn(),
   prepare: vi.fn(),
@@ -3157,8 +3157,8 @@ describe("Dispatcher failure and selection", () => {
     let finishFlush = () => {};
     mocks.flushPendingInput.mockImplementationOnce(
       () =>
-        new Promise<void>((resolve) => {
-          finishFlush = resolve;
+        new Promise<boolean>((resolve) => {
+          finishFlush = () => resolve(true);
         }),
     );
     screen.click("Routing receipt");

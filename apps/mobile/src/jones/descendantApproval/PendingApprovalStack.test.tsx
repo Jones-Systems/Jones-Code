@@ -103,6 +103,11 @@ vi.mock("../../native/SelectableMarkdownText", () => ({
   SelectableMarkdownText: ({ markdown }: { markdown: string }) => <span>{markdown}</span>,
 }));
 vi.mock("../../native/useOpenPullRequest", () => ({ useOpenPullRequest: () => vi.fn() }));
+// Upstream's approval card reads the host auth scope; the real session store loads Expo.
+vi.mock("../../state/session", () => ({ useEnvironmentScope: () => false }));
+vi.mock("../../state/server", () => ({
+  serverEnvironment: { configValueAtom: () => null },
+}));
 vi.mock("../../features/files/FileMarkdownPreview", () => ({
   useMarkdownPreviewStyles: () => ({ nativeTextStyle: {} }),
 }));

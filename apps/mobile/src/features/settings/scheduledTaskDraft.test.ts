@@ -242,8 +242,8 @@ describe("scheduled-task form save and reopen", () => {
         type: "webhook",
         signature: currentSignature,
         maxDeliveryAgeMinutes: 45,
-        dedupe: {},
       });
+      expect(saved.schedule).not.toHaveProperty("dedupe");
       expect(saved.workspaceStrategy).toEqual({ type: "worktree", startFromOrigin });
       expect(saved.workspaceStrategy).not.toHaveProperty("baseRef");
       expect(draft.schedule.signature).toEqual(staleSignature);
