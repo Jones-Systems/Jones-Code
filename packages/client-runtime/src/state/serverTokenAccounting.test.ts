@@ -26,8 +26,10 @@ import {
   type PreparedConnection,
   type SupervisorConnectionState,
 } from "../connection/model.ts";
+import type { ConnectionCatalogEntry } from "../connection/catalog.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import * as EnvironmentServers from "./environmentServers.ts";
 import { EnvironmentCacheStore } from "../platform/persistence.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import type { RpcSession } from "../rpc/session.ts";
@@ -101,6 +103,10 @@ const makeHarness = Effect.fn("ServerTokenAccountingTest.makeHarness")(function*
     retryNow: Effect.void,
   });
   const environments = EnvironmentRegistry.EnvironmentRegistry.of({
+    // The environment stays registered, so its server lists are not cleared mid-test.
+    entries: yield* SubscriptionRef.make<ReadonlyMap<EnvironmentId, ConnectionCatalogEntry>>(
+      new Map([[target.environmentId, {} as ConnectionCatalogEntry]]),
+    ),
     run: (_environmentId, effect) =>
       Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
     followStream: (_environmentId, stream) =>
@@ -121,9 +127,13 @@ const makeHarness = Effect.fn("ServerTokenAccountingTest.makeHarness")(function*
     clear: () => Effect.void,
   });
   const runtime = Atom.runtime(
-    Layer.merge(
-      Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environments),
-      Layer.succeed(EnvironmentCacheStore, cache),
+    EnvironmentServers.layer().pipe(
+      Layer.provideMerge(
+        Layer.merge(
+          Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environments),
+          Layer.succeed(EnvironmentCacheStore, cache),
+        ),
+      ),
     ),
   );
   const atoms = createServerEnvironmentAtoms(runtime, {

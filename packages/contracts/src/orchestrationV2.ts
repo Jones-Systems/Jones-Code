@@ -954,21 +954,8 @@ export const OrchestrationV2RunBackgroundWorkCancelled = Schema.Struct({
 export type OrchestrationV2RunBackgroundWorkCancelled =
   typeof OrchestrationV2RunBackgroundWorkCancelled.Type;
 
-const WorktreeLaunchStrategy = Schema.Struct({
-  type: Schema.Literal("worktree"),
-  baseRef: GitRefName,
-  branch: Schema.optional(GitRefName),
-  startFromOrigin: Schema.optional(Schema.Boolean),
-  repositories: Schema.optional(
-    Schema.Array(Schema.Struct({ path: TrimmedNonEmptyString }))
-      .check(Schema.isMaxLength(PROJECT_TRACKED_FOLDERS_MAX))
-      .annotate({
-        description: "Tracked Git folders to give a worktree. Default: all, or none above 8.",
-      }),
-  ),
-  /** `repositories` were picked for an agent that could not name them: a discovered one that fails is skipped. */
-  discoveredOptional: Schema.optional(Schema.Boolean),
-});
+export const OrchestrationV2WorktreeBaseFreshness = Schema.Literals(["verified", "fetch-now"]);
+export type OrchestrationV2WorktreeBaseFreshness = typeof OrchestrationV2WorktreeBaseFreshness.Type;
 
 const nonWorktreeLaunchStrategies = [
   Schema.Struct({
@@ -1012,6 +999,8 @@ export const OrchestrationV2ThreadLaunchWorkspaceStrategy = Schema.Union([
     ...worktreeLaunchFields,
     // Capability-aware clients select this policy and preparation retains it for replay.
     baseFreshness: Schema.optional(OrchestrationV2WorktreeBaseFreshness),
+    /** `repositories` were picked for an agent that could not name them: a discovered one that fails is skipped. */
+    discoveredOptional: Schema.optional(Schema.Boolean),
   }),
 ]);
 // Upstream names for the launch-input variant below; Jones keeps `auto` and the
@@ -1020,6 +1009,7 @@ const ExistingWorkspaceLaunchStrategies = nonWorktreeLaunchStrategies;
 const WorktreeLaunchStrategy = Schema.Struct({
   ...worktreeLaunchFields,
   baseFreshness: Schema.optional(OrchestrationV2WorktreeBaseFreshness),
+  discoveredOptional: Schema.optional(Schema.Boolean),
 });
 export type OrchestrationV2ThreadLaunchWorkspaceStrategy =
   typeof OrchestrationV2ThreadLaunchWorkspaceStrategy.Type;
@@ -1049,7 +1039,7 @@ export const OrchestrationV2Run = Schema.Struct({
   status: OrchestrationV2RunStatus,
   queuePosition: Schema.optional(Schema.NullOr(PositiveInt)),
   queueHeld: Schema.optional(Schema.Boolean),
-  /** The sender asked for a separate turn; it holds back later auto sends only once it has waited a while. */
+  /** Explicit separate-turn delivery is independent of an automatic follow-up. */
   explicitQueue: Schema.optional(Schema.Literal(true)),
   /** Recorded queue admission; absent or false keeps separate-turn delivery. */
   queuedToolBoundaryEligible: Schema.optional(Schema.Boolean),

@@ -15,12 +15,9 @@ const moduleMockTests = [
   "src/jones/queue/commands.test.ts",
   "src/jones/settlementRestore/commands.test.ts",
   "src/jones/sync/commandIsolation.test.ts",
-  "src/rpc/backgroundActivity.test.ts",
-  "src/state/commandPermissions.test.ts",
   "src/state/projectCommands.test.ts",
   "src/state/pullRequests.test.ts",
   "src/state/serverTokenAccounting.test.ts",
-  "src/state/vcs.test.ts",
   "src/state/vcsAction.test.ts",
 ];
 
@@ -29,7 +26,6 @@ export default defineConfig({
   test: {
     ...localVitestWorkers(),
     environment: "node",
-    include: ["src/**/*.test.ts", "stories/**/*.story.ts", "benchmarks/**/*.test.ts"],
     setupFiles: [
       "../shared/src/testing/i18n.ts",
       "../shared/src/testing/longTempDir.ts",
@@ -41,7 +37,7 @@ export default defineConfig({
         extends: true,
         test: {
           name: "client-runtime",
-          include: ["src/**/*.test.ts"],
+          include: ["src/**/*.test.ts", "stories/**/*.story.ts", "benchmarks/**/*.test.ts"],
           exclude: moduleMockTests,
           isolate: false,
         },

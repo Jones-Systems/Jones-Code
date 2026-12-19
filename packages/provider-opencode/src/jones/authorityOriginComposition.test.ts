@@ -30,7 +30,7 @@ import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import { makeOpenCodeAdapterV2 } from "../server/adapter.ts";
+import { makeOpenCodeAdapter } from "../server/adapter.ts";
 import { OpenCodeDriver } from "../server/driver.ts";
 import * as Runtime from "../server/OpenCodeRuntime.ts";
 import * as Ledger from "../server/OpenCodeServerLedger.ts";
@@ -44,7 +44,7 @@ const threadId = ThreadId.make("opencode-composition-thread");
 const providerSessionId = ProviderSessionId.make("opencode-composition-session");
 const cwd = "/synthetic/opencode-composition";
 const selection = { instanceId, model: "opencode/synthetic" };
-const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
   runtimeMode: "full-access",
   interactionMode: "default",
   cwd,
@@ -374,6 +374,7 @@ describe("OpenCode session authority and captured origins", () => {
             } as unknown as V2Server.OpenCode2Connection),
           forget: Effect.void,
           closeIdle: Effect.void,
+          isRunning: Effect.succeed(false),
           connections: Stream.empty,
         }),
       );
@@ -461,7 +462,7 @@ describe("OpenCode session authority and captured origins", () => {
               };
             }),
           runOpenCodeCommand: unused,
-          createOpenCodeSdkClient: () => v1Client,
+          createOpenCodeSdkClient: () => Effect.succeed(v1Client),
           loadOpenCodeInventory: unused,
           loadOpenCodeSkills: unused,
         };
@@ -510,7 +511,7 @@ describe("OpenCode session authority and captured origins", () => {
         const host = yield* ProviderHost.ProviderHost;
         const adapter = yield* (
           version === "v1"
-            ? makeOpenCodeAdapterV2({
+            ? makeOpenCodeAdapter({
                 instanceId,
                 authority: qualified,
                 settings: OpenCodeDriver.defaultConfig(),
@@ -525,6 +526,7 @@ describe("OpenCode session authority and captured origins", () => {
                   },
                   forget: Effect.void,
                   closeIdle: Effect.void,
+                  isRunning: Effect.succeed(false),
                   connections: Stream.empty,
                 }),
               )

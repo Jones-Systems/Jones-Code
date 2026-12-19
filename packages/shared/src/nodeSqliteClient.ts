@@ -1043,6 +1043,452 @@ const makeReader = Effect.fnUntraced(function* (
 
 // A checkpoint copies WAL pages into the database and syncs it. On the writer's thread every
 // write would wait for that sync, so a second connection checkpoints beside the writes.
+const makeJonesReader = Effect.fnUntraced(function* (
+  options: SqliteClientConfig,
+  slotId = 0,
+  management?: Semaphore.Semaphore,
+  onUnprovedRetirement: (worker: NodeWorkerThreads.Worker) => void = () => {},
+  onProvedRetirement: (worker: NodeWorkerThreads.Worker) => void = () => {},
+  onUnavailable: () => void = () => {},
+) {
+  let current:
+    | {
+        readonly worker: NodeWorkerThreads.Worker;
+        readonly connection: Connection;
+        readonly started: Promise<WorkerStartup>;
+        readonly stop: (message: string) => void;
+        readonly settled: () => Promise<void> | undefined;
+        readonly ready: () => boolean;
+        readonly stopped: () => boolean;
+        readonly exited: () => boolean;
+      }
+    | undefined;
+  const clock = yield* Clock.Clock;
+  let unavailable = false;
+  let closed = false;
+  let retiring: Promise<void> | undefined;
+  let retryAt = 0n;
+  let retryDelayMs = 1000;
+  let nextRequestId = 0;
+  let generation = 0;
+  let retirementProved = true;
+  // Workers whose bounded termination failed; each stays owned until its termination completes.
+  const unprovedWorkers = new Set<NodeWorkerThreads.Worker>();
+  const recoveryListeners = new Set<() => void>();
+  const retirementTimeoutMs = Duration.toMillis(
+    Duration.fromInputUnsafe(options.readerRetirementTimeout ?? Duration.seconds(10)),
+  );
+  /** Resolves with bounded proof; late completion still returns a quarantined slot to service. */
+  const retireWorker = (worker: NodeWorkerThreads.Worker): Promise<boolean> => {
+    const retirement = beginReaderWorkerRetirement(worker, retirementTimeoutMs);
+    let settledAsUnproved = false;
+    let completedAsProved = false;
+    void retirement.completion.then((proved) => {
+      // A rejected termination is not an exit: the slot stays quarantined for this scope.
+      if (!proved) return;
+      completedAsProved = true;
+      const wasUnproved = unprovedWorkers.delete(worker);
+      if (wasUnproved) onProvedRetirement(worker);
+      if (!wasUnproved && !settledAsUnproved) return;
+      retirementProved = unprovedWorkers.size === 0;
+      // Permanent failures of an unpooled reader keep their own policy.
+      if (closed || !retirementProved || options.readerPool === undefined) return;
+      unavailable = false;
+      retryAt = clock.monotonicTimeNanosUnsafe() + BigInt(retryDelayMs) * 1000000n;
+      retryDelayMs = Math.min(retryDelayMs * 2, 30000);
+      for (const listener of recoveryListeners) {
+        try {
+          listener();
+        } catch {}
+      }
+    });
+    return retirement.bounded.then((proved) => {
+      if (proved || completedAsProved) {
+        retirementProved = unprovedWorkers.size === 0;
+        return true;
+      }
+      settledAsUnproved = true;
+      unprovedWorkers.add(worker);
+      retirementProved = false;
+      unavailable = true;
+      onUnprovedRetirement(worker);
+      return false;
+    });
+  };
+
+  const start = () => {
+    const startupSentAt = Number(clock.monotonicTimeNanosUnsafe()) / 1e6;
+    let offsetMs: number | undefined;
+    let uncertaintyMs: number | undefined;
+    const worker = new NodeWorkerThreads.Worker(workerSource, {
+      eval: true,
+      workerData: {
+        filename: options.filename,
+        readOnly: true,
+        requireWal: true,
+        allowExtension: false,
+        prepareCacheSize: 200,
+      },
+    });
+    generation++;
+    let exited = false;
+    const settledWaiters = new Set<() => void>();
+    const notifySettled = () => {
+      if (pending.size !== 0) return;
+      for (const resume of settledWaiters) resume();
+      settledWaiters.clear();
+    };
+    let announce: (startup: WorkerStartup) => void = () => {};
+    const started = new Promise<WorkerStartup>((resolve) => {
+      announce = resolve;
+    });
+    let ready = false;
+    let stoppedMessage: string | undefined;
+    const pending = new Map<
+      number,
+      {
+        readonly endsTransaction: boolean;
+        readonly received: Int32Array;
+        readonly rows: Array<unknown>;
+        readonly resume: (reply: WorkerReply) => void;
+      }
+    >();
+    const stop = (message: string) => {
+      if (stoppedMessage !== undefined) return;
+      stoppedMessage = message;
+      ready = false;
+      announce({ type: "unavailable", message });
+      for (const [id, request] of pending) {
+        // Replies are ignored from here on; release a worker parked on batch acknowledgment.
+        wakeCanceledRead(request.received);
+        request.resume(
+          request.endsTransaction
+            ? { id, rows: [] }
+            : { id, error: { operation: "execute", message } },
+        );
+      }
+      pending.clear();
+      notifySettled();
+    };
+    worker.on("message", (reply: WorkerReply | WorkerStartup) => {
+      if (stoppedMessage !== undefined) return;
+      if ("type" in reply) {
+        ready = reply.type === "ready";
+        if (reply.type === "ready" && reply.workerTimeMs !== undefined) {
+          const receivedAt = Number(clock.monotonicTimeNanosUnsafe()) / 1e6;
+          offsetMs = (startupSentAt + receivedAt) / 2 - reply.workerTimeMs;
+          uncertaintyMs = (receivedAt - startupSentAt) / 2;
+        }
+        announce(reply);
+        if (pending.size === 0) worker.unref();
+        return;
+      }
+      const request = pending.get(reply.id);
+      if (request === undefined) return;
+      if ("rows" in reply && reply.more) {
+        for (const row of reply.rows) request.rows.push(row);
+        Atomics.store(request.received, 0, 1);
+        Atomics.notify(request.received, 0);
+        return;
+      }
+      pending.delete(reply.id);
+      notifySettled();
+      if (pending.size === 0) worker.unref();
+      if ("rows" in reply && request.rows.length > 0) {
+        for (const row of reply.rows) request.rows.push(row);
+        request.resume({ ...reply, rows: request.rows });
+      } else request.resume(reply);
+    });
+    worker.on("error", (cause) => stop(`Database reader failed: ${cause.message}`));
+    worker.on("exit", (code) => {
+      exited = true;
+      stop(`Database reader exited with code ${code}`);
+      if (current?.worker === worker) {
+        current = undefined;
+        if (options.readerPool && !closed) {
+          retryAt = clock.monotonicTimeNanosUnsafe() + BigInt(retryDelayMs) * 1000000n;
+          retryDelayMs = Math.min(retryDelayMs * 2, 30000);
+        }
+      }
+    });
+
+    const request = (input: WorkerQuery) =>
+      Effect.withFiber<ReadonlyArray<any>, SqlError>((fiber) => {
+        const endsTransaction = endsReadTransaction(input.sql);
+        if (stoppedMessage !== undefined) {
+          return endsTransaction
+            ? Effect.succeed([])
+            : Effect.fail(
+                failed(new Error(stoppedMessage), workerFailureMessages.execute, "execute"),
+              );
+        }
+        const safeIntegers = Boolean(Context.get(fiber.context, Client.SafeIntegers));
+        const requestedAt = clock.monotonicTimeNanosUnsafe();
+        const priority = fiber.getRef(ReadPriority);
+        const observe = (
+          phase: "execute" | "reply",
+          durationMs: number,
+          outcome: "ok" | "failed",
+          uncertainty?: number,
+        ) => {
+          try {
+            options.readerPool?.observe?.({
+              phase,
+              priority,
+              slotId,
+              generation,
+              durationMs,
+              outcome,
+              queueDepth: 0,
+              ...(phase === "reply" ? { estimated: true } : {}),
+              ...(uncertainty === undefined ? {} : { uncertaintyMs: uncertainty }),
+            });
+          } catch {}
+        };
+        return Effect.uninterruptible(
+          Effect.callback<ReadonlyArray<any>, SqlError>((resume) => {
+            const id = nextRequestId++;
+            // The worker reads its cancellation flag from slot 1; these reads never set it.
+            const received = new Int32Array(
+              new SharedArrayBuffer(2 * Int32Array.BYTES_PER_ELEMENT),
+            );
+            pending.set(id, {
+              received,
+              rows: [],
+              endsTransaction,
+              resume: (reply) => {
+                const elapsed = Number(clock.monotonicTimeNanosUnsafe() - requestedAt) / 1e6;
+                const execution = reply.durationMs;
+                if (execution !== undefined) {
+                  observe("execute", execution, "rows" in reply ? "ok" : "failed");
+                  // Startup bounds the clock offset; transfer estimates retain that uncertainty.
+                  const transfer =
+                    reply.sentAtMs !== undefined && offsetMs !== undefined
+                      ? Number(clock.monotonicTimeNanosUnsafe()) / 1e6 - (reply.sentAtMs + offsetMs)
+                      : elapsed - execution;
+                  observe(
+                    "reply",
+                    Math.max(0, transfer),
+                    "rows" in reply ? "ok" : "failed",
+                    uncertaintyMs ?? elapsed,
+                  );
+                }
+                if ("rows" in reply) {
+                  resume(Effect.succeed(reply.rows));
+                  return;
+                }
+                const { operation, message, ...codes } = reply.error;
+                resume(
+                  Effect.fail(
+                    failed(
+                      Object.assign(new Error(message), codes),
+                      workerFailureMessages[operation],
+                      operation,
+                    ),
+                  ),
+                );
+              },
+            });
+            if (pending.size === 1) worker.ref();
+            try {
+              // Read transactions send their savepoint controls directly on the leased connection.
+              postWorkerRequest(worker, { ...input, id, safeIntegers, received, savepoints: [] });
+            } catch (cause) {
+              pending.delete(id);
+              notifySettled();
+              resume(Effect.fail(failed(cause, workerFailureMessages.execute, "execute")));
+            }
+          }),
+        );
+      });
+
+    const connection = identity<Connection>({
+      execute(sql, params, rowTransform) {
+        const effect = request({ sql, params, cached: true, values: false, raw: false });
+        return rowTransform ? Effect.map(effect, rowTransform) : effect;
+      },
+      executeRaw(sql, params) {
+        return request({ sql, params, cached: true, values: false, raw: true });
+      },
+      executeValues(sql, params) {
+        return request({ sql, params, cached: true, values: true, raw: false });
+      },
+      executeValuesUnprepared(sql, params) {
+        return request({ sql, params: params ?? [], cached: false, values: true, raw: false });
+      },
+      executeUnprepared(sql, params, rowTransform) {
+        // Read snapshots need deferred BEGIN; readonly connections reject IMMEDIATE and EXCLUSIVE.
+        const statement = /^\s*BEGIN\b/i.test(sql) ? "BEGIN" : sql;
+        const effect = request({
+          sql: statement,
+          params: params ?? [],
+          cached: false,
+          values: false,
+          raw: false,
+        });
+        return rowTransform ? Effect.map(effect, rowTransform) : effect;
+      },
+      executeStream(_sql, _params) {
+        return Stream.die(new UnsupportedNodeSqliteOperationError());
+      },
+    });
+    current = {
+      worker,
+      connection,
+      started,
+      stop,
+      ready: () => ready,
+      stopped: () => stoppedMessage !== undefined,
+      exited: () => exited,
+      // Already received replies need no asynchronous barrier. A live request still
+      // registers a waiter before its slot can be reused or retired.
+      settled: () =>
+        pending.size === 0
+          ? undefined
+          : new Promise<void>((resolve) => settledWaiters.add(resolve)),
+    };
+    return current;
+  };
+
+  yield* Effect.addFinalizer(() =>
+    Effect.promise(async () => {
+      closed = true;
+      const reader = current;
+      current = undefined;
+      reader?.stop("Database reader scope closed");
+      if (reader !== undefined) await retireWorker(reader.worker);
+      await retiring;
+      if (unprovedWorkers.size > 0) throw new Error("SQLite reader termination remains unproved");
+    }),
+  );
+
+  const startupTimeout = Duration.fromInputUnsafe(
+    options.readerStartupTimeout ?? Duration.seconds(10),
+  );
+
+  const turnOff = (reader: typeof current, reason: string, permanent = true) =>
+    Effect.suspend(() => {
+      if (reader !== undefined) {
+        if (current !== reader) return Effect.undefined;
+        current = undefined;
+        retirementProved = false;
+        // Retire before terminating: a queued ready/reply cannot revive this connection.
+        reader.stop(reason);
+        // Failed or timed-out cleanup quarantines the slot until termination completes.
+        const cleanup = retireWorker(reader.worker).then(() => {});
+        retiring = cleanup;
+        void cleanup.then(() => {
+          if (retiring === cleanup) retiring = undefined;
+        });
+      }
+      if (unavailable) return Effect.undefined;
+      unavailable = permanent;
+      if (permanent) onUnavailable();
+      if (!permanent) {
+        // Retry on later demand only, after cleanup and a capped exponential cooldown.
+        retryAt = clock.monotonicTimeNanosUnsafe() + BigInt(retryDelayMs) * 1000000n;
+        retryDelayMs = Math.min(retryDelayMs * 2, 30000);
+      }
+      return Effect.logWarning("SQLite reader worker unavailable", {
+        reason,
+        readerFailureMode: options.readerFailureMode ?? "fallback",
+      }).pipe(Effect.as(undefined));
+    });
+
+  const acquire = Effect.suspend((): Effect.Effect<Connection | undefined> => {
+    if (closed || unavailable || retiring !== undefined) return Effect.undefined;
+    if (clock.monotonicTimeNanosUnsafe() < retryAt) return Effect.undefined;
+    let reader: NonNullable<typeof current>;
+    try {
+      reader = current ?? start();
+    } catch (cause) {
+      return turnOff(undefined, String(cause), options.readerPool === undefined);
+    }
+    return Effect.flatMap(
+      Effect.withFiber((fiber) => {
+        const restore = Context.get(fiber.context, ReadOnly) ?? identity;
+        return restore(
+          Effect.timeoutOption(
+            Effect.promise(() => reader.started),
+            startupTimeout,
+          ),
+        );
+      }),
+      (startup): Effect.Effect<Connection | undefined> =>
+        // A late ready event must not hand out a worker retired by another acquire timeout.
+        closed || unavailable || current !== reader
+          ? Effect.undefined
+          : Option.isSome(startup) && startup.value.type === "ready"
+            ? Effect.sync(() => {
+                retryDelayMs = 1000;
+                return reader.connection;
+              })
+            : turnOff(
+                reader,
+                Option.isSome(startup) && startup.value.type === "unavailable"
+                  ? startup.value.message
+                  : `worker did not open the database within ${Duration.toMillis(startupTimeout)} ms`,
+                options.readerPool === undefined && Option.isSome(startup),
+              ),
+    );
+  });
+  const awaitRetirement = Effect.suspend(() => {
+    const pending = retiring;
+    return pending === undefined ? Effect.void : Effect.promise(() => pending);
+  });
+  const managed = <A>(effect: Effect.Effect<A>) =>
+    management === undefined ? effect : management.withPermits(1)(effect);
+  const interruptibleAcquire = acquire.pipe(
+    Effect.onInterrupt(() => turnOff(current, "SQLite reader startup interrupted", false)),
+  );
+  const coldAcquire = managed(
+    options.readerPool
+      ? interruptibleAcquire.pipe(Effect.ensuring(awaitRetirement))
+      : interruptibleAcquire,
+  );
+  const readyConnection = () =>
+    current?.ready() && !closed && !unavailable && retiring === undefined
+      ? current.connection
+      : undefined;
+  return {
+    readyConnection,
+    acquire: Effect.suspend(() => {
+      const connection = readyConnection();
+      return connection === undefined ? coldAcquire : Effect.succeed(connection);
+    }),
+    generation: () => generation,
+    available: () =>
+      !closed &&
+      !unavailable &&
+      retiring === undefined &&
+      clock.monotonicTimeNanosUnsafe() >= retryAt,
+    retire: (reason: string) =>
+      managed(turnOff(current, reason, false).pipe(Effect.andThen(awaitRetirement))),
+    settled: Effect.gen(function* () {
+      const reader = current;
+      const pending = reader?.settled();
+      if (pending !== undefined) yield* Effect.promise(() => pending);
+      if (reader !== undefined && reader.stopped() && !reader.exited()) {
+        yield* managed(
+          turnOff(reader, "SQLite reader stopped without exit proof", false).pipe(
+            Effect.andThen(awaitRetirement),
+          ),
+        );
+      }
+      yield* awaitRetirement;
+      return retirementProved;
+    }),
+    onRecovered: (listener: () => void) => {
+      recoveryListeners.add(listener);
+      return () => {
+        recoveryListeners.delete(listener);
+      };
+    },
+    isRetirementProved: () =>
+      retiring === undefined && unprovedWorkers.size === 0 && retirementProved,
+  };
+});
+
 const CHECKPOINT_FRAMES = 4_000;
 // Under synchronous=NORMAL, app crashes lose nothing (WAL stays in the OS page cache), while
 // power loss or a kernel panic can roll back commits since the last completed checkpoint without
@@ -1171,6 +1617,11 @@ const startCheckpointWorker = Effect.fnUntraced(function* (filename: string, wri
   };
 });
 
+// Jones's coordinated checkpoint worker keeps its own cadence: its admission and backpressure
+// accounting were qualified at 1000 frames with an idle catch-up, not upstream's 4000-frame,
+// 30 s maximum-age policy for uncoordinated writers.
+const JONES_CHECKPOINT_FRAMES = 1000;
+const CHECKPOINT_IDLE_MS = 100;
 const CHECKPOINT_BUSY_TIMEOUT_MS = 1000;
 const CHECKPOINT_BACKPRESSURE_FRAMES = 32_768;
 
@@ -1342,7 +1793,7 @@ const startJonesCheckpointWorker = Effect.fnUntraced(function* (
         eval: true,
         workerData: {
           filename,
-          frames: CHECKPOINT_FRAMES,
+          frames: JONES_CHECKPOINT_FRAMES,
           backpressureFrames: CHECKPOINT_BACKPRESSURE_FRAMES,
           busyTimeoutMs: CHECKPOINT_BUSY_TIMEOUT_MS,
           idleMs: CHECKPOINT_IDLE_MS,
@@ -1416,11 +1867,12 @@ const startJonesCheckpointWorker = Effect.fnUntraced(function* (
     generation++;
     readers.updateUnsafe({ generation, state: "uncertain" });
     try {
-      writer.exec(`PRAGMA wal_autocheckpoint = ${CHECKPOINT_FRAMES};`);
+      writer.exec(`PRAGMA wal_autocheckpoint = ${JONES_CHECKPOINT_FRAMES};`);
       const restored = readSafeSqliteInteger(
         writer.prepare("PRAGMA wal_autocheckpoint").get()?.wal_autocheckpoint,
       );
-      if (restored === CHECKPOINT_FRAMES) readers.updateUnsafe({ generation, state: "restored" });
+      if (restored === JONES_CHECKPOINT_FRAMES)
+        readers.updateUnsafe({ generation, state: "restored" });
     } catch {}
     wake();
     runFork(warn(reason));
@@ -1467,7 +1919,7 @@ const startJonesCheckpointWorker = Effect.fnUntraced(function* (
       checkAgain = true;
       return;
     }
-    if (!force && !gated() && log - checkpointed < CHECKPOINT_FRAMES) return;
+    if (!force && !gated() && log - checkpointed < JONES_CHECKPOINT_FRAMES) return;
     inFlight = ++nextId;
     try {
       send({
@@ -1614,7 +2066,7 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
   const [major = 0, minor = 0] = String(versionRow?.version).split(".").map(Number);
   // NOOP on older SQLite is PASSIVE: keep SQLite's own bounded fallback there.
   if (!transactionStateAvailable() || major < 3 || (major === 3 && minor < 51)) {
-    yield* query(`PRAGMA wal_autocheckpoint = ${CHECKPOINT_FRAMES}`);
+    yield* query(`PRAGMA wal_autocheckpoint = ${JONES_CHECKPOINT_FRAMES}`);
     return undefined;
   }
   const worker = yield* Effect.try({
@@ -1623,7 +2075,7 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
         eval: true,
         workerData: {
           filename,
-          frames: CHECKPOINT_FRAMES,
+          frames: JONES_CHECKPOINT_FRAMES,
           backpressureFrames: CHECKPOINT_BACKPRESSURE_FRAMES,
           busyTimeoutMs: CHECKPOINT_BUSY_TIMEOUT_MS,
           idleMs: CHECKPOINT_IDLE_MS,
@@ -1632,7 +2084,7 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
     catch: (cause) => failed(cause, "Failed to start checkpoint worker", "open"),
   }).pipe(Effect.orElseSucceed(() => undefined));
   if (worker === undefined) {
-    yield* query(`PRAGMA wal_autocheckpoint = ${CHECKPOINT_FRAMES}`);
+    yield* query(`PRAGMA wal_autocheckpoint = ${JONES_CHECKPOINT_FRAMES}`);
     return undefined;
   }
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
@@ -1691,11 +2143,11 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
         try: () => worker.terminate(),
         catch: (cause) => failed(cause, "Checkpoint retirement is unproved", "close"),
       }).pipe(
-        Effect.andThen(query(`PRAGMA wal_autocheckpoint = ${CHECKPOINT_FRAMES}`)),
+        Effect.andThen(query(`PRAGMA wal_autocheckpoint = ${JONES_CHECKPOINT_FRAMES}`)),
         Effect.andThen(query("PRAGMA wal_autocheckpoint")),
         Effect.tap((rows) =>
           Effect.sync(() => {
-            fallbackReady = Number(rows[0]?.wal_autocheckpoint) === CHECKPOINT_FRAMES;
+            fallbackReady = Number(rows[0]?.wal_autocheckpoint) === JONES_CHECKPOINT_FRAMES;
             if (!fallbackReady)
               fallbackFailure = failed(
                 new Error("Checkpoint fallback was not restored"),
@@ -1734,7 +2186,7 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
       return;
     }
     if (inFlight !== undefined) return;
-    if (!force && !uncertain && !pressure && log - checkpointed < CHECKPOINT_FRAMES) return;
+    if (!force && !uncertain && !pressure && log - checkpointed < JONES_CHECKPOINT_FRAMES) return;
     inFlight = ++nextId;
     send({ type: "check", id: inFlight, generation, journalSizeLimit: sizeLimit, force });
   };

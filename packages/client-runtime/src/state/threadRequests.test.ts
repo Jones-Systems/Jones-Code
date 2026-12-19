@@ -15,6 +15,7 @@ import {
 import { describe, expect, it, vi } from "vite-plus/test";
 import { Atom, AtomRegistry, AsyncResult } from "effect/reactivity";
 import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
 import {
   applyOrchestrationV2ProjectionEvent,
   getProjectionArrayReplacementIndex,
@@ -564,8 +565,9 @@ describe("question history through exact row replacements", () => {
 
     const whileOverlaid = step(updated(current, assistantItem(2, "Hello there")));
     expect(whileOverlaid[0]).toBe(answered[0]);
-    expect(whileOverlaid[3]).toBe(answered[3]);
-    expect(getProjectionArrayReplacementIndex(answered, whileOverlaid)).toBe(2);
+    expect(inheritedRow(whileOverlaid)).toBe(inheritedRow(answered));
+    // Jones lists the inherited row before the streamed one, so only that streamed row (3) changed.
+    expect(getProjectionArrayReplacementIndex(answered, whileOverlaid)).toBe(3);
 
     const changedAnswer = step({
       ...current,

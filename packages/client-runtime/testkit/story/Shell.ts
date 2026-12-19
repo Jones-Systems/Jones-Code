@@ -687,7 +687,17 @@ export const Shell = {
           ctx.currentSub = sub;
           if (options?.as !== undefined) ctx.namedSubs.set(options.as, sub);
           if (options?.match !== undefined) expect(sub.input).toMatchObject(options.match);
-          if (options?.exact !== undefined) expect(sub.input).toEqual(options.exact);
+          if (options?.exact !== undefined) {
+            // Jones: a socket subscribing before its config arrives also opts into thread
+            // refreshes; Jones suites assert that flag, upstream stories compare the rest.
+            const { acceptThreadRefresh: _jonesRefresh, ...input } = sub.input as Record<
+              string,
+              unknown
+            >;
+            expect("acceptThreadRefresh" in options.exact ? sub.input : input).toEqual(
+              options.exact,
+            );
+          }
           for (const forbidden of options?.without ?? []) {
             expect(sub.input).not.toHaveProperty(forbidden);
           }

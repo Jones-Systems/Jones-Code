@@ -76,10 +76,8 @@ it.effect("serves a writer's multipart upload to readers with its digest", () =>
   const bucket = memoryBucket();
   const bindings = {
     CLIENTS: bucket,
-    credentials: {
-      get: async (key: string) =>
-        key === "writer/julius" || key === "reader/ci-reader" ? tokenDigest : null,
-    },
+    developerKeys: JSON.stringify({ julius: tokenDigest }),
+    readerKeys: JSON.stringify({ "ci-reader": tokenDigest }),
     readLimit: { limit: async () => ({ success: true }) },
     storeLimit: { limit: async () => ({ success: true }) },
   } as unknown as NativeClients.Bindings["Service"];

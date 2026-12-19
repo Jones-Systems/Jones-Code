@@ -7,12 +7,8 @@ import packageJson from "./package.json" with { type: "json" };
 // that captures its first temporary file path in fresh forks.
 const isolatedTests = [
   "src/agentActivity/ApnsClient.test.ts",
-  "src/agentActivity/ApnsDeliveries.test.ts",
   "src/agentActivity/ApnsProviderTokens.test.ts",
   "src/clientConfig.test.ts",
-  "src/environments/EnvironmentCredentials.test.ts",
-  "src/http/Api.test.ts",
-  "src/t3chat/T3ChatAccounts.test.ts",
 ];
 
 const maxWorkers = 4;

@@ -101,6 +101,7 @@
         "jones/native-enrollment/sea-fixture.node-test.mjs",
         "jones/publish-ui-variation.ts",
       ],
+      "ignoreDependencies": ["agent-device"],
       // The `t3` npm package's files: copied into the package, never imported.
       // knip-check.test.ts writes a throwaway project to .knip-test-*, which a
       // knip run beside it in check:changed must not report.

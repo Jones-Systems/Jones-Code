@@ -2,8 +2,19 @@ import {
   type OrchestrationV2TurnItem,
   type UserInputAttachmentAnswerPayload,
 } from "@t3tools/contracts";
-import { questionAnswerEntries } from "@t3tools/shared/questionAnswers";
+import {
+  getQuestionAnswerText,
+  questionAnswerEntries,
+  type QuestionLabelSource,
+} from "@t3tools/shared/questionAnswers";
 import { mSource, msg, type M } from "gt-i18n";
+
+// Jones: option-list answer labels live with upstream's shared answer helpers.
+export {
+  getQuestionAnswerText,
+  type QuestionLabelSource,
+  type QuestionOptionLabelSource,
+} from "@t3tools/shared/questionAnswers";
 
 export function userInputRequestQuestions(item: OrchestrationV2TurnItem | undefined) {
   return item?.type === "user_input_request" ? item.questions : undefined;

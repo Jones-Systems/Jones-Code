@@ -547,6 +547,7 @@ interface PendingOpenCodeRequest {
 }
 
 export interface OpenCodeAdapterOptions {
+  readonly authority?: OpenCodeCreationPolicy.OpenCodeQualifiedAuthority;
   readonly instanceId: ProviderInstanceId;
   readonly settings: OpenCodeSettings;
   readonly environment: NodeJS.ProcessEnv;
@@ -1212,6 +1213,9 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             ...options.environment,
             ...ProviderAdapter.runtimePolicyEnvironment(input.runtimePolicy),
           },
+          ...(options.authority !== undefined
+            ? { creationHooks: options.authority.creationHooks }
+            : {}),
         });
         const broken = brokenVersionDetail({
           name: "OpenCode",
@@ -1225,6 +1229,15 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             detail: broken,
           });
         }
+        const adoption =
+          options.authority === undefined
+            ? undefined
+            : yield* OpenCodeCreationPolicy.adoptSession({
+                parent: connection.ownedProcess,
+                authority: options.authority,
+                providerInstanceId: options.instanceId,
+                session: input,
+              });
         const client = yield* runtime.createOpenCodeSdkClient({
           baseUrl: connection.url,
           directory: cwd,
@@ -1311,6 +1324,36 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           lastError: null,
         };
         const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent, Cause.Done>();
+        const eventProducer = ProviderEventOrigin.makeProviderEventProducer(
+          {
+            driver: OPENCODE_PROVIDER,
+            instanceId: options.instanceId,
+            providerSessionId: input.providerSessionId,
+            ...(adoption !== undefined
+              ? { runtimeGeneration: adoption.capture.runtimeGeneration }
+              : {}),
+          },
+          adoption?.isCurrent,
+        );
+        const bindAdoption = (providerThread: OrchestrationV2ProviderThread) =>
+          adoption === undefined
+            ? Effect.succeed(providerThread)
+            : OpenCodeCreationPolicy.bindSessionAdoption(adoption, input.runtimeLifecycle!, {
+                providerThread,
+                requested: ProviderAdapter.requestedRuntimeIdentity(
+                  input.modelSelection,
+                  OPENCODE_PROVIDER,
+                ),
+                observed: ProviderAdapter.unobservedRuntimeIdentity(),
+                producerOrigin: eventProducer.origin,
+              });
+        const requireAdoption =
+          adoption === undefined
+            ? Effect.void
+            : OpenCodeCreationPolicy.requireCurrent({
+                incarnation: adoption.capture.parent,
+                isCurrent: adoption.isCurrent,
+              }).pipe(Effect.asVoid);
         let nativeStreamFailure: OrchestrationV2ProviderFailure | null = null;
         const threads = new Map<string, OpenCodeThreadState>();
         const variantCache: OpenCodeRuntime.OpenCodeVariantCache = new Map();
@@ -1377,7 +1420,10 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
         const eventPermit = Semaphore.makeUnsafe(1);
 
         const emitProviderEvent = (event: ProviderAdapter.ProviderAdapterEvent) =>
-          Queue.offer(events, event).pipe(Effect.asVoid);
+          Queue.offer(
+            events,
+            ProviderEventOrigin.stampProviderEvent(event, { producer: eventProducer.origin }),
+          ).pipe(Effect.asVoid);
 
         const logProtocolEvent = makeOpenCodeProtocolLogger({
           nativeEventLogger: options.nativeEventLogger,
@@ -3813,7 +3859,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           },
           abortController: AbortController,
           messageText: string,
-          revalidateStartAdmission?: ProviderAdapter.ProviderAdapterV2TurnInput["revalidateStartAdmission"],
+          revalidateStartAdmission?: ProviderAdapter.ProviderAdapterTurnInput["revalidateStartAdmission"],
         ) {
           const sendIfLive =
             <A>(send: (signal: AbortSignal) => Promise<A>) =>
@@ -5464,7 +5510,18 @@ export const OpenCodeAdapterDriver: ProviderAdapterDriver<
     function* (input: ProviderAdapterDriverCreateInput<OpenCodeSettings>) {
       const hostEnvironment = yield* HostProcess.Environment;
       const providerEventLoggers = yield* ProviderEventLoggers.ProviderEventLoggers;
+      const authorityOption = yield* Effect.serviceOption(OpenCodeCreationPolicy.OpenCodeAuthority);
+      const authority = Option.isSome(authorityOption)
+        ? authorityOption.value.forInstance(input.instanceId)
+        : undefined;
+      if (Option.isSome(authorityOption) && authority === undefined) {
+        return yield* new OpenCodeRuntime.OpenCodeRuntimeError({
+          operation: "authority",
+          detail: "OpenCode instance authority is unavailable.",
+        });
+      }
       return yield* makeOpenCodeAdapter({
+        ...(authority !== undefined ? { authority } : {}),
         instanceId: input.instanceId,
         settings: { ...input.config, enabled: input.enabled },
         environment: yield* mergeProviderInstanceEnvironment(input.environment, hostEnvironment),
