@@ -17,6 +17,8 @@ vi.mock("electron", () => ({
   app: { userAgentFallback: "" },
   BrowserWindow: { fromWebContents: () => undefined },
   session: {
+    // Read for the Google sign-in User-Agent; clipboard handling never sends that request here.
+    defaultSession: { getUserAgent: () => "Mozilla/5.0 Electron" },
     fromPartition: () => ({
       getSpellCheckerLanguages: () => ["en-US"],
       availableSpellCheckerLanguages: ["en-US"],

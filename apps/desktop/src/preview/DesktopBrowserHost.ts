@@ -674,7 +674,10 @@ export const make = Effect.gen(function* () {
       // A press can wait for host composition while the document or the requesting session
       // changes. Its release still belongs to the delivered press, so only presses check the page.
       const press = params["type"] === "mousePressed" || params["type"] === "touchStart";
+      // Asked again at each dispatch: the connection can close or an annotation can start
+      // while the input waits its turn.
       const checkInput = () => {
+        assertCurrent();
         if (annotated(method)) throw new Error(ANNOTATING_MESSAGE);
         if (
           method.startsWith("Input.") &&
@@ -687,6 +690,7 @@ export const make = Effect.gen(function* () {
           );
         }
       };
+      const initializingFrameTree = method === "Page.getFrameTree" && received !== undefined;
       checkInput();
       if (sessionId === undefined) {
         const blocked = tab.leave?.state === "blocked" ? tab.leave : null;
@@ -758,11 +762,26 @@ export const make = Effect.gen(function* () {
           // Waits for focus emulation; insertText and other non-CDP input would not queue behind it.
           const forward = (current?: () => boolean) => {
             const change = tab.focusChange;
-            const stale = () => tab.relay !== relay || (current !== undefined && !current());
-            const sendUnlessStale = () =>
-              stale()
-                ? Promise.reject(new Error("The page this screenshot was for has moved on."))
-                : send(method, params, sessionId, received, owner);
+            const assertCurrent = () => {
+              if (
+                tab.relay !== relay ||
+                tabs.get(keyOf(tab.key)) !== tab ||
+                (owner !== undefined && detachedOwners.has(owner)) ||
+                (sessionId !== undefined && detachedOwners.has(sessionId))
+              ) {
+                throw new Error("The preview connection that sent this command closed.");
+              }
+            };
+            const sendUnlessStale = () => {
+              assertCurrent();
+              if (current !== undefined && !current())
+                return Promise.reject(new Error("The page this screenshot was for has moved on."));
+              if (stream) tab.screencastStartSent = true;
+              else if (sessionId === undefined && method === "Page.stopScreencast") {
+                tab.screencastStartSent = false;
+              }
+              return send(method, params, sessionId, assertCurrent, received, owner);
+            };
             const run = () =>
               current === undefined ? sendUnlessStale() : paintUntilAnswered(tab, sendUnlessStale);
             return change === null ? run() : change.then(run);
