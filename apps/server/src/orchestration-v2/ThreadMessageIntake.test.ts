@@ -59,7 +59,12 @@ function makeIntakeRuntime(captured: Array<OrchestrationV2ServerCommand>) {
   const baseRuntime = ProviderReplayHarness.layerWithRegistry(
     { name: "thread-message-intake" },
     ProviderAdapterRegistry.layerFromAdapters([]),
-    { databaseLayer: SqlitePersistence.layerMemory, runEffectWorker: false },
+    // Jones hook: upstream's harness serves the production thread management these reads use.
+    {
+      databaseLayer: SqlitePersistence.layerMemory,
+      runEffectWorker: false,
+      useProductionThreadManagement: true,
+    },
   );
   const decoratedThreads = Layer.effect(
     ThreadManagementService.ThreadManagementService,

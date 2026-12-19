@@ -256,7 +256,9 @@ const scenario = (
       }).pipe(Effect.map((settings) => ({ account, settings }))),
     );
     const clientFactory = yield* CodexAdapterSupport.CodexAppServerClientFactory.pipe(
-      Effect.provide(CodexAdapterSupport.layerAppServerClientFactory.pipe(Layer.provide(PortScanner.layerTest))),
+      Effect.provide(
+        CodexAdapterSupport.layerAppServerClientFactory.pipe(Layer.provide(PortScanner.layerTest)),
+      ),
     );
     const adapterDependencies = yield* Effect.context<
       | SecureRandom.SecureRandom
@@ -316,6 +318,8 @@ const scenario = (
         }),
       ),
       Layer.provide(Layer.succeed(HostProcess.HomeDirectory, homePath)),
+      // The adapter reads remembered MCP tool approvals from settings.
+      Layer.provide(Settings.layerTest()),
       Layer.provide(PortScanner.layerTest),
     );
     const firstAttempt = yield* Deferred.make<Outbox.OrchestrationEffectV2>();

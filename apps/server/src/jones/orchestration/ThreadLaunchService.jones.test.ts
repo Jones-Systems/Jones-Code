@@ -133,10 +133,12 @@ function makeHarness(options: HarnessOptions = {}) {
   );
   const receipts = CommandReceiptStore.layer.pipe(Layer.provide(database));
   const serverSettings = ServerSettings.layerTest(options.serverSettings);
+  // The replay runtime also exposes its own settings and receipts; the test's are provided first
+  // so they are the ones thread management reads.
   const threadManagement = ThreadManagement.layer.pipe(
-    Layer.provide(orchestrator),
-    Layer.provide(receipts),
     Layer.provide(serverSettings),
+    Layer.provide(receipts),
+    Layer.provide(orchestrator),
   );
   const outbox = EffectOutbox.layer.pipe(Layer.provide(database));
   const createWorktree = vi.fn(
@@ -247,13 +249,15 @@ function makeHarness(options: HarnessOptions = {}) {
   const launch = ThreadLaunch.layerProduction.pipe(
     Layer.provide(metadata),
     Layer.provide(
+      // The replay runtime also exposes its stub thread management; the real one merged
+      // after it is what the launch and these tests share.
       Layer.mergeAll(
+        orchestrator,
         externalServices,
         threadManagement,
         receipts,
         layerIdAllocatorWithRandom,
         outbox,
-        orchestrator,
         database,
         EventStore.layer.pipe(Layer.provide(database)),
       ),

@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 import { cliReleaseIndexPageUrl } from "@t3tools/shared/cliRelease";
 import { SERVICE_LAUNCHER_PROTOCOL } from "../cloud/serviceProtocol.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -104,6 +105,8 @@ const unusedProcessRunnerLayer = Layer.succeed(
     run: () => Effect.die("unexpected process run"),
   }),
 );
+
+afterEach(() => vi.restoreAllMocks());
 
 it.effect("authenticates each release page until the requested channel is found", () =>
   Effect.gen(function* () {
@@ -1166,6 +1169,8 @@ it.layer(NodeServices.layer)("t3 update with a background service", (it) => {
 });
 
 describe("t3 update release source", () => {
+  // Upstream checks a short recent page before walking full pages from page one.
+  const recentStablePage = cliReleaseIndexPageUrl(1, 20);
   it.effect("walks only the configured source pages to find a stable release", () =>
     Effect.gen(function* () {
       const requests: string[] = [];
@@ -1183,7 +1188,7 @@ describe("t3 update release source", () => {
         Effect.provideService(HttpClient.HttpClient, client),
       );
       assert.equal(version, "1.8.0");
-      assert.deepStrictEqual(requests, [cliReleaseIndexPageUrl(1), cliReleaseIndexPageUrl(2)]);
+      assert.deepStrictEqual(requests, [recentStablePage, cliReleaseIndexPageUrl(1)]);
     }),
   );
 
@@ -1211,7 +1216,9 @@ describe("t3 update release source", () => {
           Effect.provideService(HttpClient.HttpClient, client),
         );
         assert.equal(version, `2.0.0-${channel}.20261001.1`);
-        assert.deepStrictEqual(requests, [cliReleaseIndexPageUrl(1)]);
+        assert.deepStrictEqual(requests, [
+          channel === "nightly" ? cliReleaseIndexPageUrl(1, 5) : cliReleaseIndexPageUrl(1),
+        ]);
       }),
   );
 
@@ -1228,8 +1235,8 @@ describe("t3 update release source", () => {
           Effect.provideService(HttpClient.HttpClient, client),
           Effect.flip,
         );
-        assert.equal(error.reason, `Could not list t3 releases from ${cliReleaseIndexPageUrl(1)}.`);
-        assert.deepStrictEqual(requests, [cliReleaseIndexPageUrl(1)]);
+        assert.equal(error.reason, `Could not list t3 releases from ${recentStablePage}.`);
+        assert.deepStrictEqual(requests, [recentStablePage]);
       }),
   );
 
@@ -1247,11 +1254,8 @@ describe("t3 update release source", () => {
       );
       yield* TestClock.adjust(Duration.seconds(30));
       const error = yield* Fiber.join(lookup);
-      assert.equal(
-        error.reason,
-        `Timed out listing t3 releases from ${cliReleaseIndexPageUrl(1)}.`,
-      );
-      assert.deepStrictEqual(requests, [cliReleaseIndexPageUrl(1)]);
+      assert.equal(error.reason, `Timed out listing t3 releases from ${recentStablePage}.`);
+      assert.deepStrictEqual(requests, [recentStablePage]);
     }),
   );
 
@@ -1270,9 +1274,9 @@ describe("t3 update release source", () => {
         );
         assert.equal(
           error.reason,
-          `The t3 release index from ${cliReleaseIndexPageUrl(1)} had an unexpected shape.`,
+          `The t3 release index from ${recentStablePage} had an unexpected shape.`,
         );
-        assert.deepStrictEqual(requests, [cliReleaseIndexPageUrl(1)]);
+        assert.deepStrictEqual(requests, [recentStablePage]);
       }),
   );
 
@@ -1317,10 +1321,10 @@ describe("t3 update release source", () => {
           error.reason,
           `No published stable release was found in ${cliReleaseIndexPageUrl(1)}.`,
         );
-        assert.deepStrictEqual(
-          requests,
-          Array.from({ length: 10 }, (_, index) => cliReleaseIndexPageUrl(index + 1)),
-        );
+        assert.deepStrictEqual(requests, [
+          recentStablePage,
+          ...Array.from({ length: 10 }, (_, index) => cliReleaseIndexPageUrl(index + 1)),
+        ]);
       }),
   );
 });

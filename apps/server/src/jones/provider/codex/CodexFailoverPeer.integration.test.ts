@@ -37,6 +37,7 @@ import { makeReplayServerConfig } from "../../../orchestration-v2/Adapters/Codex
 import * as PortScanner from "../../../preview/PortScanner.ts";
 import * as ControlAdmission from "../../orchestration/ControlAdmission.ts";
 import * as ProcessAttribution from "../../resourceTelemetry/ProcessAttribution.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 
 const peerPath = NodeURL.fileURLToPath(
   new URL("../../../../../../scripts/jones/e2e/codex-failover/peer.mjs", import.meta.url),
@@ -90,7 +91,9 @@ describe("Codex synthetic peer real adapter fixture qualification", () => {
         };
         const clientFactory = yield* CodexAdapterSupport.CodexAppServerClientFactory.pipe(
           Effect.provide(
-            CodexAdapterSupport.layerAppServerClientFactory.pipe(Layer.provide(PortScanner.layerTest)),
+            CodexAdapterSupport.layerAppServerClientFactory.pipe(
+              Layer.provide(PortScanner.layerTest),
+            ),
           ),
         );
         const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -373,6 +376,7 @@ describe("Codex synthetic peer real adapter fixture qualification", () => {
             McpProviderSessions.layer,
             ControlAdmission.layer,
             ProcessAttribution.layer,
+            ServerSettings.layerTest(),
             // The adapter tracks its agent process with the same test port owner as its clients.
             PortScanner.layerTest,
           ),

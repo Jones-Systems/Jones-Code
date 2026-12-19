@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -3112,6 +3113,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({
             isNonGitProject: () => Effect.succeed(false),
+            childWorktreeRepositories: () => Effect.undefined,
           }),
           Layer.succeed(GitVcsDriver.GitVcsDriver, git),
         );
@@ -4067,12 +4069,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           })),
         );
         const layerDatabase = SqlitePersistence.layerMemory;
-        const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
-          { name: "mcp-create-retry", runtimePolicyOverride: { cwd } },
-          layerRegistry,
-          { databaseLayer: layerDatabase, runEffectWorker: false },
-        );
-        const layerSettings = ServerSettings.layerTest({
+        const settingsOverrides = {
           providerInstances: {
             [codexInstanceId]: { driver: "codex", enabled: true },
             [altInstanceId]: { driver: "codex", enabled: true },
@@ -4080,7 +4077,14 @@ describe("OrchestratorMcpService provider resolution", () => {
           projectSettingsOverrides: {
             [projectId]: { providerInstances: { [codexInstanceId]: { enabled: parentEnabled } } },
           },
-        });
+        } satisfies Parameters<typeof ServerSettings.layerTest>[0];
+        // The harness now exposes its own settings service, so it carries the project override too.
+        const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
+          { name: "mcp-create-retry", runtimePolicyOverride: { cwd } },
+          layerRegistry,
+          { databaseLayer: layerDatabase, runEffectWorker: false, settings: settingsOverrides },
+        );
+        const layerSettings = ServerSettings.layerTest(settingsOverrides);
         const layerThreads = ThreadManagementService.layer.pipe(
           Layer.provideMerge(layerOrchestrator),
           Layer.provide(
@@ -7551,8 +7555,9 @@ describe("OrchestratorMcpService thread stop", () => {
           const row = (
             listed.threads.find((thread) => thread.threadId === parentThreadId)!
               .pendingBackgroundTasks ?? []
+          )
             // Jones lists non-subagent background work too, so match only the subagent row.
-          ).find((entry) => entry.kind === "subagent" && entry.childThreadId === childThreadId);
+            .find((entry) => entry.kind === "subagent" && entry.childThreadId === childThreadId);
           assert.isDefined(row);
           assert.equal(row.runId, parentRun.id);
           const listedStatus = yield* service

@@ -348,8 +348,16 @@ export function makeWireBenchmarkServicesLayer(input: WireBenchmarkServicesInput
     Layer.succeed(
       ServerRuntimeStartup.ServerRuntimeStartup,
       ServerRuntimeStartup.ServerRuntimeStartup.of({
+        // Jones update-continuity members; the benchmark never updates.
+        markRunningProviderSessionsForContinuation: Effect.succeed([]),
+        markOptedInProviderSessionsForContinuation: Effect.succeed([]),
+        clearProviderSessionContinuationMarkers: Effect.fn(
+          "wireBench.ServerRuntimeStartup.clearProviderSessionContinuationMarkers",
+        )(() => Effect.void),
         awaitCommandReady: Effect.void,
-        markHttpListening: Effect.void,
+        markHttpListening: Effect.fn("wireBench.ServerRuntimeStartup.markHttpListening")(
+          () => Effect.void,
+        ),
         enqueueCommand: Effect.fn("wireBench.ServerRuntimeStartup.enqueueCommand")(
           (effect) => effect,
         ),
@@ -772,11 +780,19 @@ export function makeWireBenchmarkServicesLayer(input: WireBenchmarkServicesInput
           }),
         });
       }),
-    ).pipe(Layer.provide(ThreadManagementService.layerWithLegacyImporter)),
+    ).pipe(
+      Layer.provide(
+        // Jones: thread management restores missing worktrees through this service.
+        ThreadManagementService.layerWithLegacyImporter.pipe(
+          Layer.provide(layerThreadWorktreeRestore),
+        ),
+      ),
+    ),
   ).pipe(Layer.provideMerge(stageProjectsAndWorkspaces));
 
   return Layer.mergeAll(
-    ThreadLaunchService.layer,
+    // Jones: `layer` installs ordinary checkout custody; the benchmark keeps the fixture path.
+    ThreadLaunchService.layerRawForTests,
     layerThreadWorktreeRestore,
     // Jones: shell subscriptions read through ShellMaterialization.
     layerProjectionShellMaterialization,

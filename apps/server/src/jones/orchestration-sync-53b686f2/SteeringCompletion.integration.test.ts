@@ -1450,7 +1450,7 @@ it.effect.each(["refused", "unconfirmed"] as const)(
         const first = started[0]!;
         const { messageId } = yield* seedDelegatedWake(threadId, first);
         const claim = Option.getOrThrow(
-          yield* outbox.claimNext({ workerId: "wake-order-test", excludeTitleGeneration: true }),
+          yield* outbox.claimNext({ workerId: "wake-order-test", lane: "turns" }),
         );
         assert.equal(claim.commandId, CommandId.make("wake"));
 
@@ -1605,7 +1605,7 @@ it.effect.each([
           legacyReceipt ? `command:mailbox-unconfirmed:${first.runId}:1` : "wake-unconfirmed",
         );
         const claim = Option.getOrThrow(
-          yield* outbox.claimNext({ workerId: "wake-test", excludeTitleGeneration: true }),
+          yield* outbox.claimNext({ workerId: "wake-test", lane: "turns" }),
         );
         assert.equal(claim.commandId, CommandId.make("wake"));
         assert.equal(claim.request.type, "provider-turn.steer");

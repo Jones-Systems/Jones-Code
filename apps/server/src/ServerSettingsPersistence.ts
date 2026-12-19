@@ -72,7 +72,13 @@ function readMcpServerSnippet(entry: unknown): unknown {
     Predicate.isObject(values)
       ? Object.entries(values).map(([name, value]) => ({ name, value, sensitive: true }))
       : values;
-  const enabled = "enabled" in entry ? { enabled: entry.enabled } : {};
+  // Other agents' configs write `disabled`; an explicit `enabled` still wins.
+  const enabled =
+    "enabled" in entry
+      ? { enabled: entry.enabled }
+      : entry.disabled === true
+        ? { enabled: false }
+        : {};
   if (typeof entry.command === "string") {
     const { args, env } = entry;
     const transport = { type: "stdio", command: entry.command, args, env: variables(env) };

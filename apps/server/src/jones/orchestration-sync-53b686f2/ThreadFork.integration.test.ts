@@ -44,7 +44,7 @@ const CLAUDE_MODEL_SELECTION = {
   instanceId: ProviderInstanceId.make("claudeAgent"),
   model: "claude-sonnet-4-6",
 } as const;
-const CLAUDE_TRANSCRIPT_PATH = `${import.meta.dirname}/../../orchestration-v2/testkit/fixtures/thread_fork_native/claude_transcript.ndjson`;
+const CLAUDE_TRANSCRIPT_PATH = `${import.meta.dirname}/../../../testkit/fixtures/thread_fork_native/claude_transcript.ndjson`;
 
 const makeCheckpointWorkspace = Effect.promise(() =>
   createCheckpointWorkspace("thread-fork", { "README.md": "# thread fork\n" }),

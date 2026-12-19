@@ -737,6 +737,24 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
               ),
           ),
         ),
+      // Upstream holds a settle script while another open thread shares its worktree; these
+      // fixtures' current threads are the worktree's only occupants.
+      getShellSnapshot: (snapshotOptions) =>
+        options.projections
+          ? options.projections.getShellSnapshot(snapshotOptions)
+          : Effect.succeed({
+              snapshotSequence: 0,
+              threads: (options.currentThreads ?? []).filter(
+                (thread) =>
+                  thread.archivedAt === null &&
+                  thread.worktreePath === snapshotOptions?.worktreePath,
+              ),
+              archivedThreads: (options.currentThreads ?? []).filter(
+                (thread) =>
+                  thread.archivedAt !== null &&
+                  thread.worktreePath === snapshotOptions?.worktreePath,
+              ),
+            } as never),
       getThread: (threadId) => {
         if (options.projections) return options.projections.getThread(threadId);
         const thread = options.currentThreads?.find((candidate) => candidate.id === threadId);
@@ -775,6 +793,7 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
       invalidateStatus: (cwd) => Ref.update(invalidatedCwds, (cwds) => [...cwds, cwd]),
     }),
     Layer.mock(PullRequestService.PullRequestService)({
+      pollsChecks: () => false,
       summary: pullRequestSummary,
       subscribeMerges: PubSub.subscribe(mergedPullRequests).pipe(
         Effect.map((subscription) => Stream.fromSubscription(subscription)),

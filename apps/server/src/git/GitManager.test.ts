@@ -1096,8 +1096,11 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         yield* initRepo(repoDir);
         const remoteDir = yield* createBareRemote();
         yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
-        yield* runGit(repoDir, ["checkout", "-b", "feature/moving-upstream"]);
-        yield* runGit(repoDir, ["push", "-u", "origin", "feature/moving-upstream"]);
+        // A pull request checkout follows its upstream head; any other branch whose upstream is
+        // named differently treats that upstream as its base.
+        const branch = "t3code/pr-235/moving-upstream";
+        yield* runGit(repoDir, ["checkout", "-b", branch]);
+        yield* runGit(repoDir, ["push", "-u", "origin", "HEAD:refs/heads/feature/moving-upstream"]);
         yield* runGit(repoDir, ["push", "origin", "HEAD:refs/heads/feature/other-head"]);
         const pullRequest = (number: number, headRefName: string): FakeChangeRequest[] => [
           {
@@ -1120,13 +1123,13 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         });
         const lookup = manager.branchPullRequest({
           cwd: repoDir,
-          branch: "feature/moving-upstream",
+          branch,
         });
         expect((yield* lookup)?.number).toBe(235);
 
         yield* runGit(repoDir, ["branch", "--set-upstream-to=origin/feature/other-head"]);
         const reread = yield* manager.branchPullRequest(
-          { cwd: repoDir, branch: "feature/moving-upstream" },
+          { cwd: repoDir, branch },
           { freshGitState: true },
         );
         expect(reread?.number).toBe(236);

@@ -28,6 +28,7 @@ import * as Sink from "effect/Sink";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
 import * as ServerConfig from "../../config.ts";
+import * as CodexSampleUsage from "../../usage/CodexSampleUsage.ts";
 import * as Codex from "../../orchestration-v2/Adapters/CodexAdapter.ts";
 import * as Claude from "../../orchestration-v2/Adapters/ClaudeAdapter.ts";
 
@@ -66,6 +67,18 @@ export const makeAdapterRuntimeProbe = Effect.fn("C9.makeAdapterRuntimeProbe")(f
   };
   const observed: Array<{ method: string; cwd: string | null; mcp: boolean; resume: boolean }> = [];
   const nativeThreadId = "native-c9";
+  if (driver !== "codex") {
+    // Claude resumes only a conversation its home holds; the synthetic CLI
+    // saved this one on the first run.
+    const projectDir = paths.join(config.stateDir, "projects", "-workspace");
+    yield* fileSystem.makeDirectory(projectDir, { recursive: true }).pipe(Effect.orDie);
+    yield* fileSystem
+      .writeFileString(
+        paths.join(projectDir, `${nativeThreadId}.jsonl`),
+        `{"type":"user","message":{"role":"user","content":"hello"},"sessionId":"${nativeThreadId}"}\n`,
+      )
+      .pipe(Effect.orDie);
+  }
   const nativeThread = (cwd: string) => ({
     id: nativeThreadId,
     sessionId: nativeThreadId,
@@ -166,6 +179,9 @@ export const makeAdapterRuntimeProbe = Effect.fn("C9.makeAdapterRuntimeProbe")(f
           fileSystem,
           idAllocator,
           serverConfig: config,
+          sampleUsage: yield* CodexSampleUsage.CodexSampleUsage.pipe(
+            Effect.provide(CodexSampleUsage.layer),
+          ),
           clientFactory: { open: () => openCodex },
         })
       : yield* Claude.makeClaudeAdapter({

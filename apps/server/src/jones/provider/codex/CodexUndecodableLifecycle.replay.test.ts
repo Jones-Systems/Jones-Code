@@ -41,10 +41,7 @@ const runDriftedCompletion = (
   Effect.gen(function* () {
     const workspace = yield* checkpointWorkspace(fixtureName);
     const recorded = yield* readTranscript(
-      new URL(
-        "../../../orchestration-v2/testkit/fixtures/simple/codex_transcript.ndjson",
-        import.meta.url,
-      ),
+      new URL("../../../../testkit/fixtures/simple/codex_transcript.ndjson", import.meta.url),
     );
     const entries = recorded.entries.flatMap((original): ReadonlyArray<ProviderReplayEntry> => {
       const entry = reshapeEntry(original);

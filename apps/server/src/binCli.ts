@@ -101,9 +101,7 @@ const serviceLauncherCommand = Command.make("__service-launcher").pipe(
 
 // Jones host commands run with their own service layer.
 const loadJonesHostCommand = () =>
-  import("./jones/hostService/cli.ts").then((m) =>
-    m.jonesCommand.pipe(Command.provide(m.layer)),
-  );
+  import("./jones/hostService/cli.ts").then((m) => m.jonesCommand.pipe(Command.provide(m.layer)));
 
 function makeSubcommandStub(
   name: string,
@@ -199,7 +197,7 @@ function makeSubcommandEntries(
       name: "serve",
       shortDescription: "Run T3 Code in this terminal, with no browser.",
       description:
-        "Run T3 Code in this terminal without opening a browser, and print pairing details. The background service runs this too, without printing them: pair with `t3 pair`. To set up access from your other devices, run `t3 up`.",
+        "Run T3 Code in this terminal without opening a browser. When the server is ready, it prints the connection address and a hint to run `t3 pair` for a pairing link. To set up access from your other devices, run `t3 up`.",
       load: () => import("./cli/serverCommand.ts").then((m) => m.serveCommand),
     },
     {

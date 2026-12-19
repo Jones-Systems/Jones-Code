@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 import { acquireServiceSelectionLock } from "./cloud/serviceSelectionLock.ts";
 import { PREPARED_TIMEOUT_MS, stateDirOwned } from "./serviceLauncher.ts";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- observes the children the launcher spawns with Node built-ins.
@@ -30,7 +31,6 @@ import {
   Launcher,
   main,
   readServiceEnvironment,
-  type BackupSpaceProbe,
   readServiceState,
   registerServiceTask,
   serviceLauncherIsRunning,
@@ -1778,7 +1778,6 @@ if (context.update?.status === "pending") {
       }),
   );
 
-
   // regression: #17225 a remote update moves a versioned launch agent onto the fixed launcher once
   it.effect("moves a versioned launch agent onto the fixed launcher when it commits", () =>
     Effect.gen(function* () {
@@ -1805,7 +1804,6 @@ if (context.update?.status === "pending") {
       assert.equal(yield* fs.readFileString(unit.path), expected);
     }),
   );
-
 
   // regression: #17225 the launch agent's program path must outlive a remote update
   it.effect("moves the launch agent's fixed launcher to the committed runtime", () =>
@@ -1947,7 +1945,6 @@ if (context.update?.status === "pending") {
       assert.equal(yield* fs.readFileString(envPath), "T3CODE_TEST_SERVICE_TOKEN=changed\n");
     }),
   );
-
 
   it.effect("preserves live files when an interrupted restore lacks the main backup", () =>
     Effect.gen(function* () {
@@ -2436,72 +2433,6 @@ if (context.update?.status === "pending") {
     }),
   );
 
-  const requestRejectedUpdate = (backupSpaceProbe: Partial<BackupSpaceProbe>) =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-launcher-space-" });
-      const statePath = path.join(root, "runtime", "service-state.json");
-      const databasePath = path.join(root, "userdata", "statev2.sqlite");
-      const replyPath = path.join(root, "rejection.txt");
-      const trialMarker = path.join(root, "trial-started");
-      yield* fs.makeDirectory(path.dirname(databasePath), { recursive: true });
-      yield* fs.writeFileString(databasePath, "database");
-      const encoded = JSON.stringify({ databasePath, replyPath, trialMarker });
-      const childSource = `
-import { writeFileSync } from "node:fs";
-const paths = ${encoded};
-const context = JSON.parse(process.env.T3_SERVICE_LAUNCHER_CONTEXT);
-if (context.update?.status === "pending") {
-  writeFileSync(paths.trialMarker, "started");
-  process.exit(1);
-} else if (context.update === undefined) {
-  process.on("message", (message) => {
-    if (message.type === "update-rejected") {
-      writeFileSync(paths.replyPath, message.reason);
-      process.exit(0);
-    }
-  });
-  process.send({ type: "request-update", targetVersion: "1.1.0", dbPath: paths.databasePath });
-  setInterval(() => {}, 1_000);
-} else {
-  process.exit(0);
-}
-`;
-      for (const version of ["1.0.0", "1.1.0"]) {
-        yield* writeFakeRuntime(
-          fs,
-          path,
-          path.join(root, "runtime", "versions", version),
-          childSource,
-        );
-      }
-      yield* Effect.promise(() =>
-        writeServiceState(statePath, {
-          protocol: SERVICE_LAUNCHER_PROTOCOL,
-          activeVersion: "1.0.0",
-        }),
-      );
-
-      const launcher = new Launcher(
-        root,
-        yield* Effect.promise(() => readServiceState(statePath)),
-        { backupSpaceProbe },
-      );
-      yield* Effect.promise(() =>
-        launcher.run().then(
-          () => Promise.reject(new Error("launcher unexpectedly completed")),
-          () => Promise.resolve(),
-        ),
-      );
-
-      return {
-        reason: yield* fs.readFileString(replyPath),
-        trialStarted: yield* fs.exists(trialMarker),
-        state: yield* Effect.promise(() => readServiceState(statePath)),
-      };
-    });
-
   it.effect.each(["full", "slow"] as const)(
     "refuses a %s backup check and leaves the server running",
     (scenario) =>
@@ -2813,7 +2744,6 @@ process.send({ type: "request-update", targetVersion: "1.1.0", dbPath: paths.dat
     }),
   );
 
-
   it.effect.each(["copies", "rejects clone flags"] as const)(
     "keeps WAL commits in the backup when another process closes the database mid-copy and cp %s",
     (cp) =>
@@ -2915,7 +2845,6 @@ process.exit(context.update?.status === "pending" ? 1 : 0);
         }
       }),
   );
-
 
   it.effect("logs why the pre-update database backup failed", () =>
     Effect.gen(function* () {
@@ -3077,7 +3006,6 @@ setInterval(() => {}, 1_000);
       assert.include(blocker ?? "", "The server was not stopped");
     }),
   );
-
 
   it.effect("refuses updates when btrfs metadata cannot hold a reflinked backup", () =>
     Effect.gen(function* () {

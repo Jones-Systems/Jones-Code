@@ -184,6 +184,7 @@ const runAcrossReconnect = (lend: "same" | "replacement") =>
     // A replacement lends a distinct connection on reconnect, as a restarted server does.
     const lending = OpenCode2Server.OpenCode2Server.of({
       forget: server.forget,
+      isRunning: server.isRunning,
       closeIdle: Effect.void,
       connections: server.connections,
       withConnection: (use, hooks, kind) =>
@@ -1064,10 +1065,8 @@ describe("OpenCode2 adapter legacy session runtime", () => {
           Stream.filter(
             (
               event,
-            ): event is Extract<
-              ProviderAdapter.ProviderAdapterEvent,
-              { type: "turn.terminal" }
-            > => event.type === "turn.terminal",
+            ): event is Extract<ProviderAdapter.ProviderAdapterEvent, { type: "turn.terminal" }> =>
+              event.type === "turn.terminal",
           ),
           Stream.runHead,
           Effect.map(Option.getOrUndefined),

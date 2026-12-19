@@ -3604,8 +3604,13 @@ it.effect("a timed-out first checkpoint prepares blobs without publishing a stal
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const cwd = yield* fs.makeTempDirectoryScoped();
-    yield* runGit(cwd, ["init"]);
+    // Jones: checkpoints refuse Git's primary checkout; an orphan linked worktree is still unborn.
+    const temporaryRoot = yield* fs.makeTempDirectoryScoped();
+    const repository = path.join(temporaryRoot, "repository");
+    const cwd = path.join(temporaryRoot, "worktree");
+    yield* fs.makeDirectory(repository);
+    yield* runGit(repository, ["init"]);
+    yield* runGit(repository, ["worktree", "add", "--orphan", "-b", "first-checkpoint", cwd]);
     const file = path.join(cwd, "work.txt");
     yield* fs.writeFileString(file, "first");
     const live = yield* VcsProcess.VcsProcess;

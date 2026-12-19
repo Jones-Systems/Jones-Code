@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { WebSocket } from "@effect/platform-node/NodeWS";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Bind an isolated WebSocket negotiation fixture.
@@ -158,6 +159,8 @@ import * as SettlementOrigins from "./jones/settlementOrigins/SettlementOrigins.
 import * as TokenAccountingService from "./tokenAccounting/TokenAccountingService.ts";
 import * as Path from "effect/Path";
 import * as ShellMaterialization from "./jones/orchestration/shellMaterialization.ts";
+import * as HomeWidgets from "./homeWidgets.ts";
+import * as CheckpointStore from "./checkpointing/CheckpointStore.ts";
 import * as DesktopBrowserChannel from "./preview/DesktopBrowserChannel.ts";
 import * as JonesHttp from "./jones/http/registration.ts";
 import * as CompanionHostRegistry from "./jones/previewCompanion/CompanionHostRegistry.ts";
@@ -328,9 +331,7 @@ const makeConfigDiscoveryRpc = Effect.fn(function* (
         : response._tag === "Exit"
           ? Queue.offer(exits, response.exit as Exit.Exit<unknown, unknown>)
           : Effect.void,
-  }).pipe(
-    Effect.provide(makeServerConfigRpcLayer("discovery-test").pipe(Layer.provide(services))),
-  );
+  }).pipe(Effect.provide(makeServerConfigRpcLayer("discovery-test").pipe(Layer.provide(services))));
   const requestId = RpcMessage.RequestId("discovery");
   yield* server.write(0, {
     _tag: "Request",
@@ -744,11 +745,13 @@ const layerServerConfigRpcServices = (id: string) =>
     }),
   );
 
-const ReplayTestLayer = Layer.mergeAll(
-  OrchestrationEventStore.layer,
-  ThreadViewers.layer,
-  CommandOutputHub.layer,
-).pipe(Layer.provideMerge(makeMcpTestBaseLayer({ prefix: "t3-ws-replay-" })));
+// Jones: subscriptions materialize legacy shells from the event store before replay.
+const ReplayTestLayer = ShellMaterialization.layer.pipe(
+  Layer.provideMerge(
+    Layer.mergeAll(OrchestrationEventStore.layer, ThreadViewers.layer, CommandOutputHub.layer),
+  ),
+  Layer.provideMerge(makeMcpTestBaseLayer({ prefix: "t3-ws-replay-" })),
+);
 
 const resumeSkipsUnknownTypes = (scope: "thread" | "shell") =>
   Effect.gen(function* () {
@@ -923,7 +926,14 @@ it.effect("coalesces streaming replay before synchronization and the live tail",
                 store.readAgentEvents({ threadId, afterSequence: completed!.sequence }),
               ),
             ),
-          ).pipe(Stream.orDie),
+          ).pipe(
+            // Jones: the store also records private events, which the domain stream never carries.
+            Stream.filter(
+              (stored): stored is OrchestrationV2StoredEvent =>
+                stored.event.type !== "legacy-bootstrap.preflight-intent",
+            ),
+            Stream.orDie,
+          ),
       }),
     );
     assert.deepEqual(
@@ -2062,6 +2072,8 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(BuiltInDrivers.SourceControlDrivers)({ kinds: [], loaded: () => [] }),
   Layer.mock(DocumentText.DocumentText)({}),
   Layer.mock(ShellMaterialization.ShellMaterialization)({}),
+  Layer.mock(HomeWidgets.HomeWidgetService)({}),
+  Layer.mock(CheckpointStore.CheckpointStore)({}),
   Layer.mock(PeerLinks.PeerLinks)({}),
   Layer.mock(QueueCompatibility.QueueCompatibility)({}),
   Layer.mock(SettlementOrigins.SettlementOrigins)({}),
@@ -3442,7 +3454,15 @@ it.effect("a missing thread worktree gets its project's skills in the cwd snapsh
       },
     ).pipe(
       Effect.provide(
-        Ws.layerServerConfigWsRpc({          currentSession: {            sessionId: AuthSessionId.make("worktree-skills-test"),            subject: "worktree-skills-test",            method: "browser-session-cookie",            scopes: [],          },          settingsClient: { secretReferences: true },        }).pipe(Layer.provide(services)),
+        Ws.layerServerConfigWsRpc({
+          currentSession: {
+            sessionId: AuthSessionId.make("worktree-skills-test"),
+            subject: "worktree-skills-test",
+            method: "browser-session-cookie",
+            scopes: [],
+          },
+          settingsClient: { secretReferences: true },
+        }).pipe(Layer.provide(services)),
       ),
     );
 
@@ -3918,7 +3938,15 @@ it.effect.each([true, false, undefined] as const)(
         },
       ).pipe(
         Effect.provide(
-          Ws.layerServerConfigWsRpc({            currentSession: {              sessionId: AuthSessionId.make("config-test"),              subject: "config-test",              method: "browser-session-cookie",              scopes: [],            },            settingsClient: { secretReferences: true },          }).pipe(Layer.provide(configRpcServices)),
+          Ws.layerServerConfigWsRpc({
+            currentSession: {
+              sessionId: AuthSessionId.make("config-test"),
+              subject: "config-test",
+              method: "browser-session-cookie",
+              scopes: [],
+            },
+            settingsClient: { secretReferences: true },
+          }).pipe(Layer.provide(configRpcServices)),
         ),
       );
       const configRequest = RpcMessage.RequestId("config");
@@ -6274,7 +6302,6 @@ it.effect(
     }).pipe(Effect.provide(Layer.fresh(ReplayTestLayer)), Effect.scoped),
 );
 
-
 // Uses the production WS handler and the same selection instance its publisher consumes.
 it.effect("WS preview opens freeze host selection before later defaults can change it", () =>
   Effect.gen(function* () {
@@ -6334,6 +6361,10 @@ it.effect("WS preview opens freeze host selection before later defaults can chan
         Layer.mock(ServerEnvironment.ServerEnvironment)({}),
         Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
         Layer.mock(ServerBrowser.ServerBrowser)({}),
+        // Jones: preview handlers fetch from companions and track workspace preview revisions.
+        FetchHttpClient.layer,
+        WorkspacePreviewRevisions.layer,
+        AssetSigner.layer.pipe(Layer.provide(ServerSecretStore.layer)),
       ).pipe(Layer.provideMerge(Layer.fresh(layerConfigSources))),
     ),
   ),
@@ -6373,6 +6404,10 @@ it.effect(
         Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
         Layer.mock(ServerEnvironment.ServerEnvironment)({}),
         Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+        // Jones: preview handlers fetch from companions and track workspace preview revisions.
+        FetchHttpClient.layer,
+        WorkspacePreviewRevisions.layer,
+        AssetSigner.layer.pipe(Layer.provide(ServerSecretStore.layer)),
       );
       const handlers = yield* Effect.all({
         open: WsRpcGroup.accessHandler(WS_METHODS.previewOpen),
@@ -6480,7 +6515,16 @@ it.effect(
       yield* placement.release(closed);
       assert.isUndefined(yield* selection.binding(second));
       assert.equal((yield* manager.list({ threadId })).sessions.length, 1);
-    }).pipe(Effect.scoped, Effect.provide(layerConfigDiscoveryTest)),
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.merge(
+          layerConfigDiscoveryTest,
+          // Jones: the RPC layer takes the server browser; upstream's discovery layer no longer mocks it.
+          Layer.mock(ServerBrowser.ServerBrowser)({}),
+        ),
+      ),
+    ),
 );
 
 it.effect("resends a file manager reveal kind that missed the snapshot", () =>
@@ -6798,6 +6842,10 @@ it.effect(
       const responses = yield* Queue.unbounded<ServerConfigStreamEvent>();
       const configRpcServices = Layer.mergeAll(
         layerUnusedConfigRpcServices,
+        // Jones: the config handlers resolve preview revisions and companion fetches.
+        FetchHttpClient.layer,
+        WorkspacePreviewRevisions.layer,
+        AssetSigner.layer.pipe(Layer.provide(ServerSecretStore.layer)),
         Layer.mock(ExternalLauncher.ExternalLauncher)({
           resolveAvailableEditors: () =>
             Deferred.succeed(discoveryStarted, undefined).pipe(

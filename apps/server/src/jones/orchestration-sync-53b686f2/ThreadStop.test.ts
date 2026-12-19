@@ -436,7 +436,7 @@ it.effect.each(["witnessed exit", "loss of a legacy shell"] as const)(
         reason: "Fixture already projected the completed provider start.",
       });
       const workerId = "owned-shell-stop";
-      const claim = Option.getOrThrow(yield* outbox.claimNext({ workerId, urgentOnly: true }));
+      const claim = Option.getOrThrow(yield* outbox.claimNext({ workerId, lane: "control" }));
       assert.deepEqual(claim.request, {
         type: "provider-turn.interrupt-owned",
         providerThreadId: provider.id,

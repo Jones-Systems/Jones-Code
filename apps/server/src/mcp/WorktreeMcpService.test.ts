@@ -500,10 +500,6 @@ const expectTypedFailure = (exit: Exit.Exit<unknown, unknown>, expected: object)
   expect(reason.error).toMatchObject(expected);
 };
 
-// Resolve once so calls share the in-flight guard.
-const resolveService = (harness: ReturnType<typeof makeHarness>) =>
-  WorktreeMcpService.WorktreeMcpService.pipe(Effect.provide(harness.layer));
-
 const runHandoff = (
   harness: ReturnType<typeof makeHarness>,
   input: Parameters<WorktreeMcpService.WorktreeMcpService["Service"]["handoff"]>[1],
@@ -763,8 +759,9 @@ describe("t3_worktree_handoff", () => {
     const harness = makeHarness({
       thread: { worktreePath: "/worktrees/project/existing" },
     });
+    // Jones: the layer stays open across both calls, since closing it releases the seeded thread.
     return Effect.gen(function* () {
-      const service = yield* resolveService(harness);
+      const service = yield* WorktreeMcpService.WorktreeMcpService;
 
       const first = yield* Effect.exit(
         service.handoff(harness.scope, { branch: "feature/guard-1" }, null),
@@ -774,30 +771,31 @@ describe("t3_worktree_handoff", () => {
         service.handoff(harness.scope, { branch: "feature/guard-2" }, null),
       );
       expectTypedFailure(second, { _tag: "WorktreeMcpFailure", code: "already_in_worktree" });
-    });
+    }).pipe(Effect.provide(harness.layer));
   });
 
   it.effect("serializes concurrent handoffs for the same thread", () =>
     Effect.gen(function* () {
       const gate = yield* Deferred.make<void>();
       const harness = makeHarness({ createWorktreeGate: Deferred.await(gate) });
+      yield* Effect.gen(function* () {
+        const service = yield* WorktreeMcpService.WorktreeMcpService;
 
-      const service = yield* resolveService(harness);
+        const first = yield* Effect.forkChild(
+          Effect.exit(service.handoff(harness.scope, { branch: "feature/race-1" }, null)),
+        );
+        yield* Effect.yieldNow;
 
-      const first = yield* Effect.forkChild(
-        Effect.exit(service.handoff(harness.scope, { branch: "feature/race-1" }, null)),
-      );
-      yield* Effect.yieldNow;
+        const second = yield* Effect.exit(
+          service.handoff(harness.scope, { branch: "feature/race-2" }, null),
+        );
+        expectTypedFailure(second, { _tag: "WorktreeMcpFailure", code: "handoff_in_progress" });
 
-      const second = yield* Effect.exit(
-        service.handoff(harness.scope, { branch: "feature/race-2" }, null),
-      );
-      expectTypedFailure(second, { _tag: "WorktreeMcpFailure", code: "handoff_in_progress" });
-
-      yield* Deferred.succeed(gate, undefined);
-      const firstExit = yield* Fiber.join(first);
-      expect(Exit.isSuccess(firstExit)).toBe(true);
-      expect(harness.createWorktree).toHaveBeenCalledTimes(1);
+        yield* Deferred.succeed(gate, undefined);
+        const firstExit = yield* Fiber.join(first);
+        expect(Exit.isSuccess(firstExit)).toBe(true);
+        expect(harness.createWorktree).toHaveBeenCalledTimes(1);
+      }).pipe(Effect.provide(harness.layer));
     }),
   );
 
@@ -819,7 +817,9 @@ describe("project root recovery before the handoff reads Git", () => {
   // One build per case, so its handoffs and reads share the harness database.
   const build = (harness: ReturnType<typeof makeHarness>) =>
     Effect.map(Layer.build(harness.layerWithStores), (context) => ({
-      handoff: (input: Parameters<WorktreeMcpService.WorktreeMcpService["Service"]["handoff"]>[1]) =>
+      handoff: (
+        input: Parameters<WorktreeMcpService.WorktreeMcpService["Service"]["handoff"]>[1],
+      ) =>
         Effect.gen(function* () {
           const service = yield* WorktreeMcpService.WorktreeMcpService;
           return yield* service.handoff(harness.scope, input, null);

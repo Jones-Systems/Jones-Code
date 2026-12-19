@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { assert, it } from "@effect/vitest";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import {
@@ -108,6 +109,8 @@ const registry = Registry.ProviderRegistry.of({
   runtimeModeLimits: () => Effect.succeed([]),
   invalidateModelCaches: () => Effect.void,
   refreshModelCatalog: Effect.void,
+  preloadAdapter: () => Effect.void,
+  rescanWorkspace: () => Effect.void,
   prepareUpdate: () => Effect.void,
   applySecretAndRefresh: () => Effect.die("unused"),
   refreshInstance: () => Effect.succeed(catalog),

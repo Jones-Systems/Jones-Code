@@ -1,3 +1,5 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
+// oxlint-disable effecttsgo/node-builtin-import -- Jones cases build fixture paths synchronously inside layer setup
 import * as ControlAdmission from "../../jones/orchestration/ControlAdmission.ts";
 import * as CodexInstallation from "../CodexInstallation.ts";
 import * as CodexManagedTokenBroker from "../CodexManagedTokenBroker.ts";
@@ -530,6 +532,19 @@ it.layer(layerTest)("CodexDriver", (it) => {
             ),
           ),
         );
+        // The adapter is built on first use; the unavailable app-server fails the open afterwards.
+        yield* instance.orchestrationAdapter
+          .openSession({
+            threadId: ThreadId.make("managed-catalog-thread"),
+            providerSessionId: ProviderSessionId.make("managed-catalog-session"),
+            modelSelection: { instanceId, model: "gpt-5.4" },
+            runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy.make({
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              cwd: sharedHome,
+            }),
+          })
+          .pipe(Effect.scoped, Effect.exit);
         expect(adapterHooks).toHaveLength(hooksBefore + 1);
         // The adapter's `models` hook is the one catalog read; dispatch uses it for effort.
         const models = adapterHooks[hooksBefore]?.models;

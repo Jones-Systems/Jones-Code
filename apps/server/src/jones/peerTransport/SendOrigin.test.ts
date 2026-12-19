@@ -202,7 +202,8 @@ const fixture = Effect.gen(function* () {
     ),
   );
   // Rebuild the service for every read to rule out an in-memory correlation.
-  const service = Forwarding.PeerForwarding.pipe(Effect.provide(layer));
+  // Building it can only fail on fixture setup, so a test reads just the service's own failures.
+  const service = Forwarding.PeerForwarding.pipe(Effect.provide(layer), Effect.orDie);
   const sendOptions: { expectedGeneration?: string } = {};
   const send = Effect.flatMap(service, (forwarding) =>
     forwarding

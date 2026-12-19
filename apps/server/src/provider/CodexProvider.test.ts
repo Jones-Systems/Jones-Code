@@ -267,6 +267,8 @@ it.live("waits for a new Codex catalog and performs only contextual reads", () =
       "initialize",
       "account/read",
       "config/read",
+      // Upstream discovery also reads the managed config requirements.
+      "configRequirements/read",
       "config/read",
       "account/rateLimits/read",
       "model/list",

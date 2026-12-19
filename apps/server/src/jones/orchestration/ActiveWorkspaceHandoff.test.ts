@@ -665,6 +665,7 @@ it.live.each([
             },
           },
           handoffInput,
+          null,
         );
       if (scenario === "handoff after background work") {
         const command = CommandId.make(

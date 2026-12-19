@@ -19,6 +19,7 @@ const readGitHubCiStatus = (
       ...github,
       credential: () => Effect.die("CI reads must use the pinned credential"),
       appCredential: () => Effect.die("CI reads must use the pinned credential"),
+      withRepositoryAccount: (_input, effect) => effect,
     }),
     Effect.flatMap((reader) => readCiStatus(reader, input)),
   );

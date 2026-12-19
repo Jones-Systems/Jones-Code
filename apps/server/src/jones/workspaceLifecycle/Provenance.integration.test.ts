@@ -450,11 +450,15 @@ it.effect(
             ),
           );
           yield* p.capture({ threadId: rootThreadId, reason: "reference", createdBy: "agent" });
-          yield* service.handoff(scope, {
-            branch: "handoff",
-            startFromOrigin: false,
-            runSetupScript: false,
-          });
+          yield* service.handoff(
+            scope,
+            {
+              branch: "handoff",
+              startFromOrigin: false,
+              runSetupScript: false,
+            },
+            null,
+          );
           yield* p.capture({ threadId: rootThreadId, reason: "handoff", createdBy: "agent" });
           const handed = yield* p.lookup({ threadId: rootThreadId });
           expect(handed).toHaveLength(2);

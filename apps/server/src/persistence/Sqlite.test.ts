@@ -210,11 +210,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig",
         Effect.provide(SqlitePersistence.layerCliConfig.pipe(Layer.provide(recorded.layer))),
         Effect.flip,
       );
-      // Jones: the plan gate refuses by id before upstream's named refusal.
+      // Jones: the plan gate refuses by id before upstream's named refusal, and before the
+      // client opens the database at all, so only the absence of a writable open is checked.
       assert.include(failure.message, `migration ${BUILD_MIGRATION_HEAD + 1}`);
-      expect(recorded.opened).toContainEqual(
-        expect.objectContaining({ filename: dbPath, readonly: true }),
-      );
       expect(recorded.opened.some((config) => !config.readonly)).toBe(false);
       assert.deepEqual(yield* fs.readFile(dbPath), main);
       assert.deepEqual(yield* fs.readFile(`${dbPath}-wal`), wal);

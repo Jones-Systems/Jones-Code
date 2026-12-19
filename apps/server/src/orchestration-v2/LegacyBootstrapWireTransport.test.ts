@@ -132,6 +132,7 @@ import * as WsRepositoryIdentityResolver from "../project/RepositoryIdentityReso
 import * as WsAgentSessionImporter from "../project/AgentSessionImporter.ts";
 import * as WsCheckpointDiffQuery from "../checkpointing/CheckpointDiffQuery.ts";
 import * as WsCheckpointStore from "../checkpointing/CheckpointStore.ts";
+import * as WsHomeWidgets from "../homeWidgets.ts";
 import * as WsProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as WsSecretCheck from "../secrets/SecretCheck.ts";
 import * as SupersededTerminalTrace from "../jones/orchestration/SupersededTerminalTrace.ts";
@@ -643,7 +644,7 @@ const unrelatedWsOwners = Layer.mergeAll(
   ThreadViewers.layer,
   Layer.mock(FeedbackStore.FeedbackStore)({}),
   Layer.mock(WorkflowRuntime.WorkflowDefinitions)({}),
-  Workflows.layerDisabled,
+  Layer.succeed(Workflows.Workflows, Workflows.disabled),
   Layer.mock(TaskFolders.TaskFolders)({}),
   Layer.mock(WorkspaceFolders.WorkspaceFolders)({}),
   Layer.mock(LayoutCommandApprovalWrites.LayoutCommandApprovalWrites)({}),
@@ -698,7 +699,7 @@ it("rejects unauthenticated and query-token WebSocket ingress at the actual prod
     Layer.mock(WsAnalyticsService.AnalyticsService)({}),
     Layer.mock(WsThreadLaunchService.ThreadLaunchService)({ launch: denyRpcWork }),
     Layer.mock(WsScheduledTasks.ScheduledTaskService)({}),
-    Layer.mock(WsPullRequestService.PullRequestService)({}),
+    Layer.mock(WsPullRequestService.PullRequestService)({ pollsChecks: () => false }),
     Layer.succeed(WsPullRequestReviewGuideService.PullRequestReviewGuideService, {
       get: denyRpcWork,
       generate: denyRpcWork,
@@ -777,6 +778,8 @@ it("rejects unauthenticated and query-token WebSocket ingress at the actual prod
     ),
     Layer.mock(WsTraceDiagnostics.TraceDiagnostics)({}),
     Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
+    Layer.mock(WsCheckpointStore.CheckpointStore)({}),
+    Layer.mock(WsHomeWidgets.HomeWidgetService)({}),
     Layer.mock(QueueCompatibility.QueueCompatibility)({}),
     Layer.mock(SecretResolver.SecretResolver)({}),
     Layer.mock(SourceControlSignIn.SourceControlSignIn)({}),
@@ -1200,11 +1203,13 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
               ).pipe(Layer.provide(terminal));
               const receipts = Receipts.layer.pipe(Layer.provide(receivingDatabase));
               const serverSettings = WsServerSettings.layerTest();
+              // The replay runtime also exposes its own settings and receipts; this fixture's are
+              // provided first so they are the ones thread management reads.
               const productionThreads = Threads.layer.pipe(
-                Layer.provide(orchestrator),
-                Layer.provide(receipts),
                 Layer.provide(serverSettings),
+                Layer.provide(receipts),
                 Layer.provide(receivingDatabase),
+                Layer.provide(orchestrator),
               );
               const threads = Layer.effect(
                 Threads.ThreadManagementService,
@@ -1563,17 +1568,18 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
               const launch = WsThreadLaunchService.layerProduction.pipe(
                 Layer.provide(ThreadMetadataReads.layer.pipe(Layer.provide(receivingDatabase))),
                 Layer.provide(
+                  // The replay runtime also exposes a stub thread management; provideMerge keeps
+                  // the fixture's own services ahead of it.
                   Layer.mergeAll(
                     external,
                     threads,
                     receipts,
                     IdAllocator.layer,
                     outbox,
-                    orchestrator,
                     store,
                     launchSink,
                     receivingDatabase,
-                  ),
+                  ).pipe(Layer.provideMerge(orchestrator)),
                 ),
               );
               return Layer.mergeAll(
@@ -1582,11 +1588,11 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
                 receipts,
                 outbox,
                 store,
-                orchestrator,
                 external,
                 ProjectStore.layer.pipe(Layer.provide(receivingDatabase)),
                 ApplicationEvents.layer.pipe(Layer.provide(receivingDatabase)),
               ).pipe(
+                Layer.provideMerge(orchestrator),
                 Layer.provideMerge(ProjectionStore.layer.pipe(Layer.provide(receivingDatabase))),
               );
             })
@@ -1614,6 +1620,8 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
           Layer.mock(Threads.ThreadManagementService)({
             getThreadShell: () => Effect.succeed(null),
             dispatch: () => Effect.die("No ordinary dispatch fallback"),
+            // Launch checks the provider instance before writing; the fixture's instance is enabled.
+            assertProviderInstanceEnabled: () => Effect.void,
           }),
           Layer.mock(WsApplicationEventStore.OrchestrationEventStore)({}),
           Layer.mock(ProjectStore.ProjectStoreV2)({}),
@@ -1694,7 +1702,7 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
               }),
           }),
           Layer.mock(WsScheduledTasks.ScheduledTaskService)({}),
-          Layer.mock(WsPullRequestService.PullRequestService)({}),
+          Layer.mock(WsPullRequestService.PullRequestService)({ pollsChecks: () => false }),
           Layer.succeed(WsPullRequestReviewGuideService.PullRequestReviewGuideService, {
             get: () => Effect.die("Legacy bootstrap must not read a pull request review guide."),
             generate: () =>
@@ -1786,6 +1794,8 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
           ),
           Layer.mock(WsTraceDiagnostics.TraceDiagnostics)({}),
           Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
+          Layer.mock(WsCheckpointStore.CheckpointStore)({}),
+          Layer.mock(WsHomeWidgets.HomeWidgetService)({}),
           Layer.mock(QueueCompatibility.QueueCompatibility)({}),
           Layer.mock(SecretResolver.SecretResolver)({}),
           Layer.mock(SourceControlSignIn.SourceControlSignIn)({}),

@@ -1007,6 +1007,8 @@ it.effect.each(["yield", "Stop", "refusal"] as const)(
           ),
           Effect.provide(
             Layer.mock(PullRequestService.PullRequestService)({
+              pollsChecks: () => false,
+              withSharedProjectReads: (effect) => effect,
               watchFingerprint: () => Effect.succeed(null),
               detail: () => Effect.succeed(observed),
               activity: () =>
@@ -2686,7 +2688,8 @@ it.layer(TestLayer)("OrchestrationV2 runtime layer", (it) => {
           const reacted = yield* Deferred.make<void>();
           const withLock = executor.withLock;
           // For this parentless thread, the terminal reactor first finalizes delivery,
-          // then consumes settlement and promotes the queue under a second lock.
+          // retitles a voice thread (upstream), then consumes settlement and promotes the
+          // queue under a third lock.
           let completedLocks = 0;
           const observeLock: ThreadCommandExecutor.ThreadCommandExecutor["Service"]["withLock"] = (
             key,
@@ -2694,7 +2697,7 @@ it.layer(TestLayer)("OrchestrationV2 runtime layer", (it) => {
           ) =>
             withLock(key, effect).pipe(
               Effect.tap(() =>
-                key === threadId && ++completedLocks === 2
+                key === threadId && ++completedLocks === 3
                   ? Deferred.succeed(reacted, undefined)
                   : Effect.void,
               ),
@@ -2869,6 +2872,8 @@ it.layer(TestLayer)("OrchestrationV2 runtime layer", (it) => {
           Layer.mergeAll(
             NodeServices.layer,
             Layer.mock(PullRequestService.PullRequestService)({
+              pollsChecks: () => false,
+              withSharedProjectReads: (effect) => effect,
               detail: () =>
                 Effect.sync(() => ({
                   ...watchedPullRequestDetail({
@@ -2974,6 +2979,8 @@ it.layer(TestLayer)("OrchestrationV2 runtime layer", (it) => {
           Layer.mergeAll(
             NodeServices.layer,
             Layer.mock(PullRequestService.PullRequestService)({
+              pollsChecks: () => false,
+              withSharedProjectReads: (effect) => effect,
               detail,
               activity: () =>
                 Effect.succeed({

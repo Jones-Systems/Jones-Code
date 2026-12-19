@@ -230,7 +230,6 @@ import * as Option from "effect/Option";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
-import * as Random from "effect/Random";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -345,7 +344,6 @@ const CODEX_PROVIDER = CODEX_DRIVER_KIND;
 
 // Jones hook: the retry count is an owner choice in the Jones capacity policy module.
 const CODEX_CAPACITY_MAX_RETRIES = codexCapacityRetryPolicy.maxRetries;
-const CODEX_LATE_INTERRUPT_MAX_RETRIES = 2;
 // How long Stop waits for Codex to end the turn before the user is offered Force stop.
 const CODEX_STOP_CONFIRM_TIMEOUT_MS = 10_000;
 
@@ -3583,7 +3581,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         const readMcpServerNames = (cwd: string | null | undefined) =>
           ensureInitialized.pipe(
             Effect.andThen(readCodexConfig(cwd ?? undefined)),
-            Effect.map((config) => codexMcpServerNames(config ?? {})),
+            // An unread config cannot show the default compact limit.
+            Effect.map((config) =>
+              config === undefined ? NO_CODEX_MCP_SERVER_NAMES : codexMcpServerNames(config),
+            ),
           );
         const rateLimitSnapshot = yield* Ref.make<CodexRateLimitSnapshot | undefined>(undefined);
         const limitedTurnItems = yield* Ref.make(
@@ -9187,7 +9188,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   continuationRequests !== undefined &&
                   !userStopped &&
                   !(yield* Ref.get(terminalizedNonCompletedNativeTurns)).has(payload.turnId) &&
-                  !isExpectedCodexBackgroundTermination(payload.item) &&
+                  !isExpectedCodexBackgroundTermination(item) &&
                   !(yield* Ref.get(interruptingNativeTurns)).has(payload.turnId)
                 ) {
                   const alreadyOffered = yield* Ref.modify(
@@ -11458,8 +11459,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                             turnItem: codexRetryTurnItem(
                               context,
                               state,
-                              terminal.status,
-                              terminal.completedAt,
+                              "failed",
+                              yield* DateTime.now,
                             ),
                           });
                           yield* Deferred.succeed(pending, undefined);
@@ -12812,7 +12813,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   producer,
                   threadId,
                   mcpServerNames,
-                  config?.["features.async_compaction"] === true,
+                  // The flag is a table when Codex takes the 85% start.
+                  config !== undefined && Object.hasOwn(config, "features.async_compaction"),
                   config !== undefined &&
                     Object.hasOwn(config, `mcp_servers.${CODEX_T3_MCP_SERVER}`),
                 );
@@ -13555,7 +13557,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 "binding",
                 "thread/start",
               );
-              pinMcpServers(producer, response.thread.id, mcpServerNames, backgroundCompaction);
+              pinMcpServers(
+                producer,
+                response.thread.id,
+                mcpServerNames,
+                backgroundCompaction,
+                mcpSession !== undefined,
+              );
               // MCP startup can report before the first turn, so the thread names its owner now.
               appThreadByNativeThread.set(response.thread.id, threadInput.threadId);
               const native = providerThreadFromCodexThread({
@@ -13952,7 +13960,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               }
               yield* startNativeTurn(
                 turnInput,
-                !continuation ? yield* toCodexInput(turnInput, turnInput.modelSelection.model) : [],
+                // A restart continuation sends its continue prompt; only a resume is empty.
+                turnInput.resume !== true
+                  ? yield* toCodexInput(turnInput, turnInput.modelSelection.model)
+                  : [],
                 continuesRestartGoal,
               );
             }).pipe(
@@ -14309,25 +14320,30 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               restartLoads.delete(nativeThreadId);
               // Archive also unloads, inline and without thread/closed; resumeNativeThread
               // unarchives it on the next turn.
+              // A thread already archived here is not archived again; Codex refuses it.
               const unloaded = yield* unloadInput.archive === true
-                ? threadRetirements.trackIdleArchive(
-                    producer,
-                    nativeThreadId,
-                    producer.resolvedRuntime?.config.setupMode === "managed" ? binding : undefined,
-                    producer.client.request("thread/archive", { threadId: nativeThreadId }).pipe(
-                      // Codex answers an already archived thread with "no rollout found".
-                      Effect.tapError((cause) =>
-                        Effect.sync(() => {
-                          if (
-                            cause._tag === "CodexAppServerRequestError" &&
-                            /\bno rollout found\b/i.test(cause.errorMessage)
-                          )
-                            archivedThreads.add(nativeThreadId);
-                        }),
+                ? archivedThreads.has(nativeThreadId)
+                  ? Effect.succeed(true)
+                  : threadRetirements.trackIdleArchive(
+                      producer,
+                      nativeThreadId,
+                      producer.resolvedRuntime?.config.setupMode === "managed"
+                        ? binding
+                        : undefined,
+                      producer.client.request("thread/archive", { threadId: nativeThreadId }).pipe(
+                        // Codex answers an already archived thread with "no rollout found".
+                        Effect.tapError((cause) =>
+                          Effect.sync(() => {
+                            if (
+                              cause._tag === "CodexAppServerRequestError" &&
+                              /\bno rollout found\b/i.test(cause.errorMessage)
+                            )
+                              archivedThreads.add(nativeThreadId);
+                          }),
+                        ),
+                        Effect.tap(() => Effect.sync(() => archivedThreads.add(nativeThreadId))),
                       ),
-                      Effect.tap(() => Effect.sync(() => archivedThreads.add(nativeThreadId))),
-                    ),
-                  )
+                    )
                 : threadRetirements.trackIdleUnsubscribe(
                     producer,
                     nativeThreadId,
@@ -15758,6 +15774,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               yield* revalidate;
               const mcpSession = yield* mcpSessions.read(threadInput.targetThreadId);
               const mcpServerNames = yield* readMcpServerNames(threadInput.runtimePolicy?.cwd);
+              const forkBackgroundCompaction = yield* backgroundCompactionEnabled;
               yield* readRoutedCodexAccount(
                 issuer.client,
                 threadInput.runtimePolicy,
@@ -15781,6 +15798,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   excludeTurns: true,
                   ...(boundary.lastTurnId === undefined ? {} : { lastTurnId: boundary.lastTurnId }),
                   ...codexThreadRuntimeParams({
+                    backgroundCompaction: forkBackgroundCompaction,
+                    lateBackgroundCompaction: supportsCompactionThreshold,
                     threadId: threadInput.targetThreadId,
                     mcpSession,
                     mcpServerNames,
@@ -15832,7 +15851,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 (response.thread.forkedFromId != null && response.thread.forkedFromId !== threadId)
               )
                 return yield* toProtocolError("Codex fork returned an unconfirmed target.");
-              pinMcpServers(issuer, response.thread.id, mcpServerNames);
+              pinMcpServers(
+                issuer,
+                response.thread.id,
+                mcpServerNames,
+                forkBackgroundCompaction,
+                mcpSession !== undefined,
+              );
               let forkedThread = response.thread;
               if (boundary.rollbackTurnCount > 0) {
                 // Only raw requests outlive this caller, on the captured issuer.

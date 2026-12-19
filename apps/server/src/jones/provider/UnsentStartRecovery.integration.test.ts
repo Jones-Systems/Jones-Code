@@ -67,7 +67,7 @@ import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as AdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecovery from "../../orchestration-v2/ProviderRuntimeRecoveryService.ts";
-import { layerNoTaskFolders } from "../orchestration/ProviderTurnStart.testkit.ts";
+import { layerNoTaskFolderPlans } from "../mcp/noTaskFolderPlans.testkit.ts";
 import * as ThreadLaunch from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as Replay from "../../../testkit/ProviderReplayHarness.ts";
@@ -242,7 +242,7 @@ const delegatePrepared = Effect.fnUntraced(function* (fixture: {
     Layer.mock(CloneTracker.ProjectCloneTracker)({}),
     Layer.mock(Terminal.TerminalManager)({}),
     Layer.mock(CheckpointStore.CheckpointStore)({}),
-    layerNoTaskFolders,
+    layerNoTaskFolderPlans,
     Layer.mock(TextGeneration.TextGeneration)({}),
     SetupTracker.layer,
     Layer.mock(SetupScripts.ProjectSetupScriptRunner)({
@@ -1191,7 +1191,7 @@ it.effect.each([
         yield* sink.writeWithEffects({ events: [], effects: [candidate] });
         const parked = yield* outbox.claimNext({
           workerId: "parked-parent-stop",
-          urgentOnly: true,
+          lane: "control",
         });
         assert.equal(Option.getOrThrow(parked).id, `effect:${parentStopId}:delegated-tasks.stop`);
         const runStale = Effect.flatMap(EffectWorker.OrchestrationEffectWorkerV2, (worker) =>

@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 import {
   CheckpointId,
   CheckpointRef,
@@ -541,6 +542,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
             }),
         }),
         Layer.mock(PullRequestService.PullRequestService)({
+          pollsChecks: () => false,
           notifyLinkedThreadsChanged: Effect.void,
         }),
         Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
@@ -824,6 +826,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
             }),
         }),
         Layer.mock(PullRequestService.PullRequestService)({
+          pollsChecks: () => false,
           notifyLinkedThreadsChanged: Effect.void,
         }),
         Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
@@ -939,6 +942,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
             }),
         }),
         Layer.mock(PullRequestService.PullRequestService)({
+          pollsChecks: () => false,
           notifyLinkedThreadsChanged: Effect.void,
         }),
         Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
@@ -1239,6 +1243,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
             }),
         }),
         Layer.mock(PullRequestService.PullRequestService)({
+          pollsChecks: () => false,
           notifyLinkedThreadsChanged: Effect.void,
         }),
         Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
@@ -1451,7 +1456,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
                   };
                 }),
             }),
-            Layer.mock(PullRequestService.PullRequestService)({}),
+            Layer.mock(PullRequestService.PullRequestService)({ pollsChecks: () => false }),
             Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
               resolve: () => Effect.succeed(identity),
             }),
@@ -1594,7 +1599,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
                   .pipe(Effect.orDie, Effect.as(pullRequest));
               }),
           }),
-          Layer.mock(PullRequestService.PullRequestService)({}),
+          Layer.mock(PullRequestService.PullRequestService)({ pollsChecks: () => false }),
           Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
             resolve: () => Effect.succeed(identity),
           }),
@@ -1820,6 +1825,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
           }),
           // Thread events also refresh linked-thread readers.
           Layer.mock(PullRequestService.PullRequestService)({
+            pollsChecks: () => false,
             notifyLinkedThreadsChanged: Effect.void,
           }),
           Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({

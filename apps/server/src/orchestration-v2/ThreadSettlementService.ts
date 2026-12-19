@@ -308,11 +308,12 @@ function resolveAutoSettlement(input: AutoSettlementInput) {
   let settlingLink: SettlementPullRequestLink | null = null;
   const visibleLinks = visibleThreadPullRequests(thread.pullRequests ?? []);
   const links = settlementPullRequestLinks(visibleLinks);
-  if (links.some((link) => link.snapshot === null)) return null;
-  // An open link means the pull request has not finished, so only inactivity
-  // can settle the thread, never a merged or closed lookup.
-  const hasOpenLink = links.some((link) => link.snapshot?.state === "open");
-  if (hasOpenLink) {
+  // An open or never-synced link means the pull request may not have finished,
+  // so only inactivity can settle the thread, never a merged or closed lookup.
+  const hasUnfinishedLink = links.some(
+    (link) => link.snapshot === null || link.snapshot.state === "open",
+  );
+  if (hasUnfinishedLink) {
     pullRequest = null;
   } else if (links.length > 0) {
     // Upstream: the latest link the thread owns settles it; with none owned, its branch lookup does.
@@ -1144,7 +1145,9 @@ export const make = Effect.gen(function* () {
       // A held script tears down the worktree that held it, never the one its thread moved to.
       if (heldIn !== undefined && heldIn !== worktreePath) return yield* dequeue;
       // A move drops the queued row in its own write; a waiting run still finds it in memory.
-      if (!(yield* pendingSettleScripts.isPersisted(threadId))) return yield* dequeue;
+      // Jones: a script started without a queue row (a retirement intent) has none to check.
+      if (queuedAt !== undefined && !(yield* pendingSettleScripts.isPersisted(threadId)))
+        return yield* dequeue;
       if (!(yield* fileSystem.exists(worktreePath))) {
         yield* dequeue;
         // A settle script that tears something down would otherwise be skipped with no trace.
@@ -1490,8 +1493,7 @@ export const make = Effect.gen(function* () {
   const retryHeldSettleScripts = Effect.suspend(() =>
     Effect.forEach(
       [...heldSettleScripts],
-      ([threadId, { settledAt }]) =>
-        startSettleScript({ threadId, queuedAt: settledAt }),
+      ([threadId, { settledAt }]) => startSettleScript({ threadId, queuedAt: settledAt }),
       { discard: true },
     ),
   );

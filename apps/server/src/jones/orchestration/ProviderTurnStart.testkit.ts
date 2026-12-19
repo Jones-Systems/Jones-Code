@@ -31,8 +31,14 @@ import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as PreviewManager from "../../preview/Manager.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
 import * as TerminalManager from "../../terminal/Manager.ts";
+import * as TaskFolders from "../../workspace/TaskFolders.ts";
 
-export const layerNoTaskFolders = UpstreamFixtures.layerNoTaskFolders;
+// Jones fixtures keep projects in their own stores, so a real task-folder service would not
+// find them. A project without a task folder plans and finds none, as before upstream's change.
+export const layerNoTaskFolders = Layer.mock(TaskFolders.TaskFolders)({
+  plan: () => Effect.succeed(null),
+  find: () => Effect.succeed(null),
+});
 export const layerRealGit = UpstreamFixtures.layerRealGit;
 
 // Replay composition supplies real durable admission; only workspace setup is synthetic.

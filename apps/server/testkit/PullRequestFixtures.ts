@@ -143,6 +143,9 @@ export function pullRequestServiceTestLayer(
     changes: () => Effect.succeed(Stream.empty),
     servesProject: () => Effect.succeed(false),
     addressedProject: () => Effect.undefined,
+    // Jones service members.
+    addressedRepository: () => Effect.undefined,
+    ciStatus: unused("PullRequestService.ciStatus"),
     threadComments: unused("PullRequestService.threadComments"),
     diff: unused("PullRequestService.diff"),
     diffFileContents: unused("PullRequestService.diffFileContents"),
@@ -182,6 +185,9 @@ export function backgroundPolicyTestLayer(
     reportClientActivity: () => Effect.void,
     removeRpcClient: () => Effect.void,
     snapshot: Effect.die(new Error("Unexpected call to BackgroundPolicy.snapshot")),
+    // Jones service members.
+    subscribe: Effect.die(new Error("Unexpected call to BackgroundPolicy.subscribe")),
+    streamChanges: Stream.empty,
     shouldRunScopeWork: () => Effect.succeed(true),
     shouldRunOpportunisticWork: Effect.succeed(true),
     shouldRunHostWork: Effect.succeed(true),

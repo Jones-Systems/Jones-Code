@@ -66,7 +66,7 @@ const runRecipe = (recipe: ReplayRecipe) =>
     const workspace = yield* checkpointWorkspace(recipe.name);
     const recorded = yield* readTranscript(
       new URL(
-        `../../../orchestration-v2/testkit/fixtures/${recipe.fixture}/codex_transcript.ndjson`,
+        `../../../../testkit/fixtures/${recipe.fixture}/codex_transcript.ndjson`,
         import.meta.url,
       ),
     );

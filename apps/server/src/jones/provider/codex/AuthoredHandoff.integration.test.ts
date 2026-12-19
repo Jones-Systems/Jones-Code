@@ -50,6 +50,7 @@ import * as ControlAdmission from "../../orchestration/ControlAdmission.ts";
 import * as ProcessAttribution from "../../resourceTelemetry/ProcessAttribution.ts";
 import { makeRestartAdapter, type RestartAdapterState } from "../../threadConfiguration/testkit.ts";
 import type { ManagedHandoffAccess } from "./ManagedSourceHandoffs.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 
 // Upstream's allocator draws ids from SecureRandom.
 const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
@@ -124,7 +125,9 @@ const scenario = (
     const cwd = path.join(config.baseDir, "workspace");
     yield* fx.makeDirectory(cwd);
     const clientFactory = yield* CodexAdapterSupport.CodexAppServerClientFactory.pipe(
-      Effect.provide(CodexAdapterSupport.layerAppServerClientFactory.pipe(Layer.provide(PortScanner.layerTest))),
+      Effect.provide(
+        CodexAdapterSupport.layerAppServerClientFactory.pipe(Layer.provide(PortScanner.layerTest)),
+      ),
     );
     const httpStarted = Promise.withResolvers<void>();
     const releaseResponse = Promise.withResolvers<void>();
@@ -391,6 +394,8 @@ const scenario = (
       Layer.provide(Layer.succeedContext(dependencies)),
       Layer.provide(Layer.succeed(HostProcess.Environment, codexEnv)),
       Layer.provide(Layer.succeed(HostProcess.HomeDirectory, config.baseDir)),
+      // The adapter reads remembered MCP tool approvals from settings.
+      Layer.provide(ServerSettings.layerTest()),
       Layer.provide(PortScanner.layerTest),
     );
     const snapshots = [source, target].map((selection): ServerProvider => ({

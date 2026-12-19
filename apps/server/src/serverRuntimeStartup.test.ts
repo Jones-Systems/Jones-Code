@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
@@ -34,6 +35,7 @@ import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
 import { SERVICE_LAUNCHER_PROTOCOL } from "./cloud/serviceProtocol.ts";
+import * as DeviceService from "./device/DeviceService.ts";
 import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as Keybindings from "./keybindings.ts";
@@ -159,6 +161,8 @@ it.effect.each([
         }),
         Layer.mock(Keybindings.Keybindings)({ start: Effect.void }),
         Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+        // Shutdown stops local device helpers; these cases never reach shutdown work.
+        Layer.mock(DeviceService.DeviceService)({ stopLocalHelpers: Effect.void }),
         Layer.mock(LegacyV1ThreadImporter.LegacyV1ThreadImporter)({
           pendingThreadCount: Effect.succeed(0),
           reconcileShells: Effect.succeed(imports),
@@ -433,6 +437,8 @@ it.effect("parks automatic pull until activation without delaying command readin
         Layer.mock(EffectOutbox.EffectOutboxV2)({}),
         Layer.mock(Keybindings.Keybindings)({ start: Effect.void }),
         Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+        // Shutdown stops local device helpers; these cases never reach shutdown work.
+        Layer.mock(DeviceService.DeviceService)({ stopLocalHelpers: Effect.void }),
         Layer.mock(LegacyV1ThreadImporter.LegacyV1ThreadImporter)({
           pendingThreadCount: Effect.succeed(0),
           reconcileShells: Effect.succeed(importSummary),

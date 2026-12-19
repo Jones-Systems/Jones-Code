@@ -28,10 +28,7 @@ it.effect("completes a recovered Codex capacity run and dispatches its queued fo
     const fixtureName = "codex_capacity_queued_followup";
     const workspace = yield* checkpointWorkspace(fixtureName);
     const recorded = yield* readTranscript(
-      new URL(
-        "../../orchestration-v2/testkit/fixtures/queued_turn/codex_transcript.ndjson",
-        import.meta.url,
-      ),
+      new URL("../../../testkit/fixtures/queued_turn/codex_transcript.ndjson", import.meta.url),
     );
     const startIndex = recorded.entries.findIndex(
       (entry) => entry.type === "expect_outbound" && entry.label === "turn/start",

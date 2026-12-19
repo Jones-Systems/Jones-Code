@@ -73,26 +73,32 @@ function makeService(
 ) {
   const instances = controllers.map(([instanceId, auth]) => makeInstance(instanceId, auth));
   const lookup = (id: ProviderInstanceId) => instances.find(({ instanceId }) => instanceId === id);
-  const service = ProviderAuthService.makeProviderAuthService.pipe(
+  const service = ProviderAuthService.ProviderAuthService.pipe(
     Effect.provide(
-      Layer.mergeAll(
-        Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
-          getCatalogSource: lookup,
-          getInstance: (instanceId) => Effect.succeed(lookup(instanceId)),
-          listInstances: Effect.succeed(instances),
-        }),
-        Layer.mock(ProjectionStore.ProjectionStoreV2)({
-          getRecoveryThreadIds: () => Effect.succeed(session?.record ? [threadId] : []),
-          getThreadRecords: () =>
-            Effect.succeed({ providerSessions: session?.record ? [session.record] : [] } as never),
-        }),
-        Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)(
-          session
-            ? {
-                ...(session.release === undefined ? {} : { release: session.release }),
-                closeInstance: session.closeInstance,
-              }
-            : { closeInstance: () => Effect.void },
+      ProviderAuthService.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+              getCatalogSource: lookup,
+              getInstance: (instanceId) => Effect.succeed(lookup(instanceId)),
+              listInstances: Effect.succeed(instances),
+            }),
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getRecoveryThreadIds: () => Effect.succeed(session?.record ? [threadId] : []),
+              getThreadRecords: () =>
+                Effect.succeed({
+                  providerSessions: session?.record ? [session.record] : [],
+                } as never),
+            }),
+            Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)(
+              session
+                ? {
+                    ...(session.release === undefined ? {} : { release: session.release }),
+                    closeInstance: session.closeInstance,
+                  }
+                : { closeInstance: () => Effect.void },
+            ),
+          ),
         ),
       ),
     ),

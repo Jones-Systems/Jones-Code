@@ -117,18 +117,26 @@ export class ThreadAttachmentForwarding extends Context.Service<
 const make = Effect.gen(function* () {
   const threads = yield* Threads.ThreadManagementService;
   const lanes = yield* KeyedLock.make<SendInput["commandId"]>();
+  // Upstream keeps its claim-then-send private. A non-retryable send is exactly that path;
+  // this service owns its own receipt check and per-command lane below.
+  const sendAttachments = yield* Intake.makeAttachmentSender;
   const context = yield* Effect.context<
-    | Effect.Services<ReturnType<typeof Intake.sendToThread>>
+    | Effect.Services<ReturnType<typeof sendAttachments>>
     | Effect.Services<ReturnType<typeof readSources>>
     | Effect.Services<ReturnType<typeof Bundle.read>>
     | Effect.Services<ReturnType<typeof Upload.storeAttachmentUpload>>
   >();
   const signer = yield* AssetSigner.AssetSigner;
   const sendClaimed = (input: SendInput) =>
-    Intake.sendToThread(input).pipe(
+    sendAttachments({ ...input, retryable: false }).pipe(
+      // Only a retryable send can answer with the stored run alone.
+      Effect.filterOrElse(
+        (result): result is Threads.ThreadManagementSendResult => "dispatch" in result,
+        () => Effect.die(new Error("A non-retryable attachment send returned no dispatch.")),
+      ),
       Effect.provide(context),
       Effect.mapError((error) =>
-        error._tag === "AttachmentClaimError"
+        error._tag === "AttachmentClaimError" || error._tag === "AttachmentSendConflictError"
           ? new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message })
           : error,
       ),

@@ -2633,7 +2633,7 @@ it.effect.each([false, true])(
         const claim = Option.getOrThrow(
           yield* outbox.claimNext({
             workerId: "before-process-loss",
-            excludeTitleGeneration: true,
+            lane: "turns",
           }),
         );
         assert.equal(claim.commandId, commandId);

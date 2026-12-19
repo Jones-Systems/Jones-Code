@@ -65,6 +65,7 @@ import {
 } from "./NativeCreationPreparation.ts";
 import { NativeCreationWholeOperationEvidence } from "./NativeCreationExecutionTypes.ts";
 import * as Outbox from "../../orchestration-v2/EffectOutbox.ts";
+import * as CodexAdapterFixture from "../testing/CodexAdapterConstruction.testkit.ts";
 
 const now = "2026-10-02T12:34:56Z";
 const deadline = "2099-01-01T00:00:00.000Z";
@@ -709,7 +710,7 @@ const scenario = (mode: Mode) =>
           let opened = 0;
           const requests: Array<string> = [];
           const settings = yield* decodeEffectCodexSettings({});
-          const adapter = yield* CodexAdapter.makeCodexAdapter({
+          const adapter = yield* CodexAdapterFixture.makeCodexAdapter({
             instanceId: binding.providerInstanceId,
             settings,
             digest: yield* Digest.Digest,

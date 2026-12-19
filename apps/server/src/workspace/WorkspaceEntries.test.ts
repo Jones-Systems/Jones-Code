@@ -814,7 +814,9 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
           yield* workspaceEntries.refresh(cwd, "passive");
         }).pipe(Effect.ensuring(Effect.sync(() => finishWait.resolve())));
         yield* Fiber.join(refresh);
-        yield* TestClock.adjust("2 minutes");
+        // Past the native runtime's one-minute passive interval, inside the two-minute window in
+        // which a passive refresh keeps a searched index live.
+        yield* TestClock.adjust("90 seconds");
         yield* workspaceEntries.refresh(cwd, "passive");
         const searchesBefore = residentSearches;
         const result = yield* searchNeedle;

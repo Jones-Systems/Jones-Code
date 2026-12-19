@@ -621,7 +621,7 @@ const fixture = Effect.fnUntraced(function* (
     assert.equal(stopped.storedEvents.length > 0, stopHasEvent);
   });
   const parkStop = Effect.gen(function* () {
-    const parked = yield* outbox.claimNext({ workerId: stopWorkerId, urgentOnly: true });
+    const parked = yield* outbox.claimNext({ workerId: stopWorkerId, lane: "control" });
     assert.deepInclude(Option.getOrThrow(parked), { id: stopEffectId, status: "running" });
   });
   return {

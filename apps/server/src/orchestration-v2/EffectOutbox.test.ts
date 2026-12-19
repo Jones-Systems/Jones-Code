@@ -331,7 +331,10 @@ it.layer(layerTest)("EffectOutboxV2 and EffectWorkerV2", (it) => {
         ),
         1_203,
       );
-      const [pruneQuery, pruneParams] = statements[0]!;
+      // Jones first checks for its guard table, so the prune is the first DELETE.
+      const [pruneQuery, pruneParams] = statements.find(([query]) =>
+        query.includes("DELETE FROM orchestration_v2_effect_outbox"),
+      )!;
       const plan = yield* sql.unsafe<{ readonly detail: string }>(
         `EXPLAIN QUERY PLAN ${pruneQuery}`,
         pruneParams,
@@ -1472,7 +1475,7 @@ it.effect("Stop's child fan-out does not wait for the same thread's pending file
       },
     ]);
     const urgent = Option.getOrThrow(
-      yield* outbox.claimNext({ workerId: "urgent", urgentOnly: true }),
+      yield* outbox.claimNext({ workerId: "urgent", lane: "control" }),
     );
     assert.equal(urgent.id, "effect:stop");
     assert.isTrue(

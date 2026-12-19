@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 import { expect, it } from "@effect/vitest";
 import {
   CALM_HOST_PRESSURE,
@@ -177,18 +178,18 @@ const layerEnvironment = (
         });
   const layerServices = Layer.mergeAll(
     layerSignIn,
-        Layer.succeed(McpInvocationContext.McpInvocationContext, {
-          environmentId,
-          requestNamespace: "provider:preferences",
-          thread: {
-            threadId,
-            providerSessionId: "provider:preferences",
-            providerInstanceId: ProviderInstanceId.make("codex"),
-          },
-          client: undefined,
-          capabilities: new Set(["orchestration" as const]),
-          issuedAt: 0,
-        }),
+    Layer.succeed(McpInvocationContext.McpInvocationContext, {
+      environmentId,
+      requestNamespace: "provider:preferences",
+      thread: {
+        threadId,
+        providerSessionId: "provider:preferences",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+      },
+      client: undefined,
+      capabilities: new Set(["orchestration" as const]),
+      issuedAt: 0,
+    }),
     layerHostResources,
   );
 
@@ -215,9 +216,7 @@ const readEnvironment = (disk?: Pick<HostResourcesSnapshot, "diskFreeBytes" | "d
     // The machine load a caller receives on the wire is what the handler returned.
     expect(encoded.machine).toEqual(result.machine);
     return { ...result, encoded };
-  }).pipe(
-    Effect.provide(layerEnvironment({ hostResources: disk === undefined ? {} : { disk } })),
-  );
+  }).pipe(Effect.provide(layerEnvironment({ hostResources: disk === undefined ? {} : { disk } })));
 
 it.effect("t3_environment_read reports the disk's total size and free share", () =>
   Effect.gen(function* () {

@@ -350,16 +350,7 @@ function makeHarness(
     { ...adapter, instanceId: claudeInstanceId, driver: claudeDriver },
   ]);
   const receivingListWorktrees = vi.fn(listWorktreePaths);
-  const orchestrator = ProviderReplayHarness.layerWithRegistry(
-    { name: "delegated-task-workspace" },
-    registry,
-    { databaseLayer: database, runEffectWorker: false },
-  ).pipe(
-    Layer.provide(
-      Layer.mock(GitVcsDriver.GitVcsDriver)({ listWorktreePaths: receivingListWorktrees }),
-    ),
-  );
-  const serverSettings = ServerSettings.layerTest({
+  const settingsOverrides = {
     providerInstances: { [claudeInstanceId]: { driver: claudeDriver, config: {} } },
     ...(options.claudeDisabledIn === undefined
       ? {}
@@ -370,7 +361,18 @@ function makeHarness(
             },
           },
         }),
-  });
+  } satisfies Parameters<typeof ServerSettings.layerTest>[0];
+  // The harness exposes its own settings service, which shadows `serverSettings` below.
+  const orchestrator = ProviderReplayHarness.layerWithRegistry(
+    { name: "delegated-task-workspace" },
+    registry,
+    { databaseLayer: database, runEffectWorker: false, settings: settingsOverrides },
+  ).pipe(
+    Layer.provide(
+      Layer.mock(GitVcsDriver.GitVcsDriver)({ listWorktreePaths: receivingListWorktrees }),
+    ),
+  );
+  const serverSettings = ServerSettings.layerTest(settingsOverrides);
   const projectStore = ProjectStore.layer.pipe(Layer.provide(database));
   const receipts = CommandReceiptStore.layer.pipe(Layer.provide(database));
   const events = EventStore.layer.pipe(Layer.provide(database));

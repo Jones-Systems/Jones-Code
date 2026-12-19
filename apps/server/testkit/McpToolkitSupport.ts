@@ -20,6 +20,7 @@ import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
+import * as AssetSigner from "../src/assets/AssetSigner.ts";
 import * as PendingUploadOwners from "../src/assets/PendingUploadOwners.ts";
 import * as ServerSecretStore from "../src/auth/ServerSecretStore.ts";
 import * as CheckpointStore from "../src/checkpointing/CheckpointStore.ts";
@@ -128,7 +129,6 @@ const layerVcsDerived = Layer.mergeAll(
   layerTerminalManager,
   Layer.fresh(HandoffGit.layer),
   SecretRequests.layer,
-  Layer.fresh(PeerForwarding.layer),
   Layer.fresh(PeerLinkRequests.layer),
 ).pipe(Layer.provideMerge(layerSourceControlDrivers));
 
@@ -138,7 +138,9 @@ const layerProjectAndGit = Layer.mergeAll(
   ProjectEnrichmentService.layer,
   SourceControlProviderRegistry.layer,
   ProviderInstallationGate.layer,
-  Layer.fresh(HandoffImport.layer),
+  // Jones: handoff import checks its bundle's upload token. Its signer stays private, so a
+  // consumer's own signer still serves the upload tool and route.
+  Layer.fresh(HandoffImport.layer).pipe(Layer.provide(AssetSigner.layer)),
 ).pipe(Layer.provideMerge(layerVcsDerived));
 
 const layerWorkspaceServices = Layer.mergeAll(
@@ -154,10 +156,16 @@ const layerProjectOrchestration = Layer.mergeAll(
   Layer.fresh(RemoteDelegation.layer),
   Layer.fresh(ThreadHandoff.layer),
 ).pipe(
+  // Jones forwarding reads projects, so it sits above ProjectService.
+  Layer.provideMerge(Layer.fresh(PeerForwarding.layer)),
   Layer.provideMerge(ManagedProjectFolders.layer.pipe(Layer.provideMerge(layerWorkspaceServices))),
 );
 
-const layerLaunch = ThreadLaunch.layer.pipe(Layer.provideMerge(layerProjectOrchestration));
+// Jones: `layer` installs ordinary checkout custody (LaunchPreparation); toolkits use the
+// upstream fixture path, which issues none.
+const layerLaunch = ThreadLaunch.layerRawForTests.pipe(
+  Layer.provideMerge(layerProjectOrchestration),
+);
 
 /**
  * Real supporting service graph for MCP orchestrator / project / thread toolkits over an
@@ -299,14 +307,15 @@ export const makeScriptedProviderAdapter = (options: {
           lastError: null,
         },
         events: Stream.fromQueue(events),
-        ensureThread: ({ threadId }) =>
+        // Jones admits a native load only for the provider thread it asked to load.
+        ensureThread: ({ threadId, existingProviderThread }) =>
           Effect.succeed({
-            id: ProviderThreadId.make(`provider-thread:${threadId}`),
+            id: existingProviderThread?.id ?? ProviderThreadId.make(`provider-thread:${threadId}`),
             driver: options.driver,
             providerInstanceId: options.instanceId,
             providerSessionId: input.providerSessionId,
             appThreadId: threadId,
-            ownerNodeId: null,
+            ownerNodeId: existingProviderThread?.ownerNodeId ?? null,
             nativeThreadRef: {
               driver: options.driver,
               nativeId: `native:${threadId}`,

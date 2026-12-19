@@ -275,7 +275,7 @@ const withHarness = <A, E>(
           },
         },
   });
-  const layerCore = ProviderReplayHarness.layerWithRegistry(
+  const layerReplay = ProviderReplayHarness.layerWithRegistry(
     { name: "mcp-sign-in" },
     ProviderAdapterRegistry.layerFromAdapters([
       makeSessionAdapter({
@@ -291,6 +291,8 @@ const withHarness = <A, E>(
       settings: { providerInstances: { [claude]: { driver, enabled: true } } },
     },
   );
+  // Jones: the replay core also exports its own settings; this suite's stay the ones it reads.
+  const layerCore = Layer.merge(layerReplay, layerSettings);
   const layerOAuth = Layer.succeed(
     McpClientOAuth.McpClientOAuth,
     McpClientOAuth.McpClientOAuth.of({
@@ -348,6 +350,8 @@ const withHarness = <A, E>(
       threadId,
       providerSessionId,
       modelSelection,
+      // Jones: managed sessions open only under an admission; this fixture admits directly.
+      revalidateStartAdmission: Effect.void,
       runtimePolicy: {
         cwd: process.cwd(),
         runtimeMode: "full-access",
@@ -360,6 +364,7 @@ const withHarness = <A, E>(
         threadId: otherThreadId,
         providerSessionId,
         modelSelection,
+        revalidateStartAdmission: Effect.void,
         runtimePolicy: {
           cwd: process.cwd(),
           runtimeMode: "full-access",
@@ -566,7 +571,7 @@ const withToolsHarness = <A, E, R = never>(
       },
     },
   });
-  const layerCore = ProviderReplayHarness.layerWithRegistry(
+  const layerReplay = ProviderReplayHarness.layerWithRegistry(
     { name: "mcp-sign-in-tools" },
     ProviderAdapterRegistry.layerFromAdapters([makeSessionAdapter({})]),
     {
@@ -575,6 +580,8 @@ const withToolsHarness = <A, E, R = never>(
       settings: { providerInstances: { [claude]: { driver, enabled: true } } },
     },
   );
+  // Jones: the replay core also exports its own settings; this suite's stay the ones it reads.
+  const layerCore = Layer.merge(layerReplay, layerSettings);
   const layerOAuth = Layer.succeed(
     McpClientOAuth.McpClientOAuth,
     McpClientOAuth.McpClientOAuth.of({

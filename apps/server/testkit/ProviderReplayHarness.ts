@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 import * as RuntimeStop from "../src/jones/runtime/RuntimeStop.ts";
 import * as AuthSessions from "../src/persistence/AuthSessions.ts";
 import * as RestartPreparation from "../src/jones/orchestration/RestartPreparation.ts";
@@ -34,14 +35,13 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
-import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
-import type * as SqlClient from "effect/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 import type { MigrationError } from "effect/sql/Migrator";
 import type { SqlError } from "effect/sql/SqlError";
 
@@ -64,6 +64,7 @@ import * as CheckpointRollbackService from "../src/orchestration-v2/CheckpointRo
 import * as CommandPolicy from "../src/orchestration-v2/CommandPolicy.ts";
 import * as CommandReceiptStore from "../src/orchestration-v2/CommandReceiptStore.ts";
 import * as ContextHandoffService from "../src/orchestration-v2/ContextHandoffService.ts";
+import * as DelegateLaunches from "../src/orchestration-v2/DelegateLaunches.ts";
 import * as EffectOutbox from "../src/orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../src/orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../src/orchestration-v2/EventSink.ts";
@@ -95,6 +96,7 @@ import * as RunExecutionService from "../src/orchestration-v2/RunExecutionServic
 import * as RunFinalizationService from "../src/orchestration-v2/RunFinalizationService.ts";
 import * as ThreadTitleRegenerationService from "../src/orchestration-v2/ThreadTitleRegenerationService.ts";
 import * as RuntimePolicy from "../src/orchestration-v2/RuntimePolicy.ts";
+import * as BackgroundCompactionService from "../src/orchestration-v2/BackgroundCompactionService.ts";
 import * as WorkspaceFolders from "../src/workspace/WorkspaceFolders.ts";
 import * as TaskFolderStore from "../src/workspace/TaskFolderStore.ts";
 import * as TurnItemPositionStore from "../src/orchestration-v2/TurnItemPositionStore.ts";
@@ -445,7 +447,8 @@ export interface OrchestratorV2ProviderReplayHarness<
   ) => Layer.Layer<
     ProviderAdapterRegistry.ProviderAdapterRegistryV2,
     Error,
-    McpProviderSessions.McpProviderSessions
+    // An adapter records starts into the harness's one admission, as in the runtime.
+    McpProviderSessions.McpProviderSessions | ControlAdmission.ControlAdmission
   >;
 }
 
@@ -520,7 +523,16 @@ export function layerWithRegistry<Error>(
   | ThreadCommandExecutor.ThreadCommandExecutor
   | PreviewAgentActivity.PreviewAgentActivity
   | ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService
-  | ProjectionStore.ProjectionStoreV2,
+  | ProjectionStore.ProjectionStoreV2
+  | ThreadManagementService.ThreadManagementService
+  | ServerSettings.ServerSettingsService
+  | SqlClient.SqlClient
+  | CommandReceiptStore.CommandReceiptStoreV2
+  | ProjectionMaintenance.ProjectionMaintenanceV2
+  | RestartPreparation.RestartPreparation
+  | RuntimePolicy.RuntimePolicyV2
+  | ThreadTitleRegenerationService.ThreadTitleRegenerationService
+  | BackgroundCompactionService.BackgroundCompactions,
   Error | ReplayInfrastructureError
 > {
   // Narrow the runtime context too: leaked mocks override consumers' real services.
@@ -560,6 +572,32 @@ export function layerWithRegistry<Error>(
     Layer.effect(
       ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService,
       ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService,
+    ),
+    // Real harness services upstream suites read; thread management follows
+    // `useProductionThreadManagement` like the executor does.
+    Layer.effect(
+      ThreadManagementService.ThreadManagementService,
+      ThreadManagementService.ThreadManagementService,
+    ),
+    Layer.effect(ServerSettings.ServerSettingsService, ServerSettings.ServerSettingsService),
+    Layer.effect(SqlClient.SqlClient, SqlClient.SqlClient),
+    Layer.effect(
+      CommandReceiptStore.CommandReceiptStoreV2,
+      CommandReceiptStore.CommandReceiptStoreV2,
+    ),
+    Layer.effect(
+      ProjectionMaintenance.ProjectionMaintenanceV2,
+      ProjectionMaintenance.ProjectionMaintenanceV2,
+    ),
+    Layer.effect(RestartPreparation.RestartPreparation, RestartPreparation.RestartPreparation),
+    Layer.effect(RuntimePolicy.RuntimePolicyV2, RuntimePolicy.RuntimePolicyV2),
+    Layer.effect(
+      ThreadTitleRegenerationService.ThreadTitleRegenerationService,
+      ThreadTitleRegenerationService.ThreadTitleRegenerationService,
+    ),
+    Layer.effect(
+      BackgroundCompactionService.BackgroundCompactions,
+      BackgroundCompactionService.BackgroundCompactions,
     ),
   ).pipe(Layer.provide(layerWithRegistryAndServices(...args)));
 }
@@ -631,7 +669,8 @@ export function layerWithRegistryAndServices<Error>(
   registryLayer: Layer.Layer<
     ProviderAdapterRegistry.ProviderAdapterRegistryV2,
     Error,
-    McpProviderSessions.McpProviderSessions
+    // An adapter records starts into the harness's one admission, as in the runtime.
+    McpProviderSessions.McpProviderSessions | ControlAdmission.ControlAdmission
   >,
   options: ProviderReplayLayerOptions = {},
 ): Layer.Layer<
@@ -654,7 +693,13 @@ export function layerWithRegistryAndServices<Error>(
   | CommandOutputHub.CommandOutputHub
   | ThreadCommandExecutor.ThreadCommandExecutor
   | PreviewAgentActivity.PreviewAgentActivity
-  | ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService,
+  | ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService
+  | CommandReceiptStore.CommandReceiptStoreV2
+  | ProjectionMaintenance.ProjectionMaintenanceV2
+  | RestartPreparation.RestartPreparation
+  | RuntimePolicy.RuntimePolicyV2
+  | ThreadTitleRegenerationService.ThreadTitleRegenerationService
+  | BackgroundCompactionService.BackgroundCompactions,
   Error | ReplayInfrastructureError
 > {
   const layerServerConfig =
@@ -738,7 +783,12 @@ export function layerWithRegistryAndServices<Error>(
   const layerEnvironment = ServerEnvironment.layerIdentity.pipe(Layer.provide(layerServerConfig));
   const layerProvidedRegistry = registryLayer.pipe(
     Layer.provide(
-      Layer.mergeAll(layerContinuationRequests, McpProviderSessions.layer, layerEnvironment),
+      Layer.mergeAll(
+        layerContinuationRequests,
+        McpProviderSessions.layer,
+        layerEnvironment,
+        layerControlAdmission,
+      ),
     ),
   );
   const layerAdmissionProbe =
@@ -778,14 +828,17 @@ export function layerWithRegistryAndServices<Error>(
   const layerCommandReceiptStoreProvided = CommandReceiptStore.layer.pipe(
     Layer.provide(layerDatabase),
   );
+  const layerIngestedInstances = Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+    getInstance: () => Effect.undefined,
+    getCatalogSource: () => undefined,
+    ...options.providerInstances,
+  });
+  // One launch pacer for run execution, turn starts and recovery, as in the runtime layer.
+  const layerDelegateLaunches = DelegateLaunches.layer.pipe(Layer.provide(layerIngestedInstances));
   const layerProviderEventIngestorProvided = ProviderEventIngestor.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
-        Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
-          getInstance: () => Effect.undefined,
-          getCatalogSource: () => undefined,
-          ...options.providerInstances,
-        }),
+        layerIngestedInstances,
         layerStores,
         layerEventSinkProvided,
         layerIdAllocatorWithRandom,
@@ -886,6 +939,7 @@ export function layerWithRegistryAndServices<Error>(
     Layer.provide(layerAdmissionProbe),
     Layer.provide(
       Layer.mergeAll(
+        layerDelegateLaunches,
         McpAppModelContext.layerEmpty,
         PreviewAgentActivity.layer,
         layerCheckpointServiceProvided,
@@ -928,6 +982,7 @@ export function layerWithRegistryAndServices<Error>(
     Layer.provide(
       Layer.mergeAll(
         layerContextHandoffServiceProvided,
+        layerDelegateLaunches,
         layerEventSinkProvided,
         layerIdAllocatorWithRandom,
         layerStores,
@@ -1026,6 +1081,9 @@ export function layerWithRegistryAndServices<Error>(
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
       return Layer.mock(ThreadManagementService.ThreadManagementService)({
+        // Replay fixtures run with every provider instance enabled.
+        assertProviderInstanceEnabled: () => Effect.void,
+        isProviderInstanceEnabledForProject: () => Effect.succeed(true),
         getCommandReceipt: receipts.getByCommandId,
         dispatch: orchestrator.dispatch,
         getThreadShell: orchestrator.getThreadShell,
@@ -1048,6 +1106,8 @@ export function layerWithRegistryAndServices<Error>(
         cancelDelegatedTask: orchestrator.cancelDelegatedTask,
         delegatedTaskResultPending: orchestrator.delegatedTaskResultPending,
         streamStoredEventsFrom: orchestrator.streamStoredEventsFrom,
+        getThreadEventSequence: orchestrator.getThreadEventSequence,
+        getMessageCount: orchestrator.getMessageCount,
       });
     }),
   ).pipe(Layer.provide(Layer.merge(layerOrchestratorProvided, layerCommandReceiptStoreProvided)));
@@ -1088,6 +1148,10 @@ export function layerWithRegistryAndServices<Error>(
       ),
     ),
   );
+  // One instance for the executor and for tests that read maintenance from the runtime.
+  const layerProjectionMaintenanceProvided = ProjectionMaintenance.layer.pipe(
+    Layer.provide(layerStores),
+  );
   const layerEffectExecutorBase = EffectWorker.layerExecutor.pipe(
     Layer.provide(layerCurrentRuntimeStop),
     Layer.provide(layerRestartPreparation),
@@ -1103,7 +1167,7 @@ export function layerWithRegistryAndServices<Error>(
         layerServerSettings,
         layerThreadManagementProvided,
         layerStores,
-        ProjectionMaintenance.layer.pipe(Layer.provide(layerStores)),
+        layerProjectionMaintenanceProvided,
       ),
     ),
   );
@@ -1146,6 +1210,7 @@ export function layerWithRegistryAndServices<Error>(
         layerControlAdmission,
         layerGoalContinuity,
         layerEnvironment,
+        layerDelegateLaunches,
       ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
     ),
   );
@@ -1167,6 +1232,16 @@ export function layerWithRegistryAndServices<Error>(
     layerContinuationWorkerProvided,
     layerCommandOutputHubProvided,
     ThreadCommandExecutor.layer,
+    // Upstream's runtime exposes these to the suites that build on the replay harness.
+    layerProjectionMaintenanceProvided,
+    layerRestartPreparation,
+    layerRuntime,
+    layerThreadTitleRegenerationTest,
+    // The workspace's own instance, which the orchestrator and turn starts share.
+    Layer.effect(
+      BackgroundCompactionService.BackgroundCompactions,
+      BackgroundCompactionService.BackgroundCompactions,
+    ),
   ).pipe(
     Layer.provide(ProviderTurnStartServiceTestkit.layerWorkspace),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),

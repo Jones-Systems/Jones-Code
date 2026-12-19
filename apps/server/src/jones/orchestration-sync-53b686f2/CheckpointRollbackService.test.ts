@@ -117,6 +117,9 @@ it.effect.each(["waiting"])(
           }),
           layerIdAllocator,
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            // Restore safety reads every thread's scope and live-session folders at once; none exist here.
+            getCheckpointScopeCwds: () => Effect.succeed(new Map()),
+            getLiveSessionCwds: () => Effect.succeed(new Map()),
             getThread,
             getCheckpointRollbackContext,
             getShellSnapshot: () =>
@@ -312,6 +315,9 @@ it.effect.each([
           }),
           layerIdAllocator,
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            // Restore safety reads every thread's scope and live-session folders at once; none exist here.
+            getCheckpointScopeCwds: () => Effect.succeed(new Map()),
+            getLiveSessionCwds: () => Effect.succeed(new Map()),
             getThread: () => Effect.succeed(projection.thread),
             getCheckpointRollbackContext: () => Effect.succeed(projection),
             getShellSnapshot: () =>
@@ -553,6 +559,9 @@ it.effect.each([{ restoreFiles: true, status: "ready" }])(
             }),
             layerIdAllocator,
             Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              // Restore safety reads every thread's scope and live-session folders at once; none exist here.
+              getCheckpointScopeCwds: () => Effect.succeed(new Map()),
+              getLiveSessionCwds: () => Effect.succeed(new Map()),
               getThread: () => Effect.succeed(projection.thread),
               getCheckpointRollbackContext: () => Effect.succeed(projection),
               getShellSnapshot: () =>

@@ -15,7 +15,8 @@ import * as TestClock from "effect/testing/TestClock";
 import { expect, vi } from "vite-plus/test";
 import { FetchHttpClient } from "effect/http";
 
-import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
+import { backgroundPolicyTestLayer } from "../../testkit/PullRequestFixtures.ts";
+import type * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as WindowsProcessEnvironment from "../process/windowsProcessEnvironment.ts";
 import * as WindowsProcessNames from "../process/windowsProcessNames.ts";
 import * as WindowsTcpListeners from "../process/windowsTcpListeners.ts";
@@ -23,17 +24,11 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as PortScanner from "./PortScanner.ts";
 
 const makeBackgroundPolicy = (shouldRunOpportunisticWork: Effect.Effect<boolean>) =>
-  Layer.succeed(
-    BackgroundPolicy.BackgroundPolicy,
-    BackgroundPolicy.BackgroundPolicy.of({
-      reportClientActivity: () => Effect.void,
-      removeRpcClient: () => Effect.void,
-      snapshot: Effect.die("unused in PortScanner tests"),
-      shouldRunScopeWork: () => shouldRunOpportunisticWork,
-      shouldRunOpportunisticWork,
-      shouldRunHostWork: shouldRunOpportunisticWork,
-    }),
-  );
+  backgroundPolicyTestLayer({
+    shouldRunScopeWork: () => shouldRunOpportunisticWork,
+    shouldRunOpportunisticWork,
+    shouldRunHostWork: shouldRunOpportunisticWork,
+  });
 
 const makeMissingSignal = () =>
   vi.fn((_pgid: number, _signal: "SIGTERM" | "SIGKILL") => {

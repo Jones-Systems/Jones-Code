@@ -873,7 +873,9 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
                 resumeCount: current.resumeCount + 1,
               }));
               yield* Effect.sync(() =>
-                archivedNativeThreadIds.delete(threadInput.providerThread.nativeThreadRef?.nativeId),
+                archivedNativeThreadIds.delete(
+                  threadInput.providerThread.nativeThreadRef?.nativeId,
+                ),
               );
               if (options.resumeThread !== undefined)
                 return yield* options.resumeThread(threadInput);
@@ -1768,6 +1770,7 @@ it.effect("ProviderSessionManagerV2 opens provider sessions inside the installat
                   Effect.ensuring(Effect.sync(() => log.push("exit"))),
                 ),
               update: () => Effect.die("unused"),
+              setInstallationResolver: () => Effect.void,
             }),
           ),
         }),
@@ -1793,7 +1796,13 @@ it.effect("an update waits for a busy shared runtime to close before replacing i
       yield* eventSink.write({
         events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
       });
-      const input = { threadId, providerSessionId, modelSelection, runtimePolicy };
+      const input = {
+        ...makeTestAdmission().input,
+        threadId,
+        providerSessionId,
+        modelSelection,
+        runtimePolicy,
+      };
       const runtime = yield* manager.open(input);
       const providerThread = makeProviderThread({ idAllocator, threadId, providerSessionId, now });
       yield* runtime.resumeThread({ providerThread });
@@ -1869,6 +1878,7 @@ it.effect(
           events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
         });
         const runtime = yield* manager.open({
+          ...makeTestAdmission().input,
           threadId,
           providerSessionId,
           modelSelection,
@@ -1964,7 +1974,13 @@ it.effect.each([false, true])(
         yield* eventSink.write({
           events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
         });
-        const input = { threadId, providerSessionId, modelSelection, runtimePolicy };
+        const input = {
+          ...makeTestAdmission().input,
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        };
         const runtime = yield* manager.open(input);
         const providerThread = makeProviderThread({
           idAllocator,
@@ -3009,6 +3025,7 @@ it.effect.each(["completed", "stalled"] as const)(
           events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
         });
         const runtime = yield* manager.open({
+          ...makeTestAdmission().input,
           threadId,
           providerSessionId,
           modelSelection,
@@ -9300,6 +9317,11 @@ const stubSignOutAuth = (
   };
 };
 
+/** The service the auth layer builds: sign-out releases through the session manager. */
+const makeSessionAuthService = ProviderSessionManager.ProviderSessionManagerV2.pipe(
+  Effect.flatMap((sessions) => ProviderAuthService.makeWithRelease(sessions.release)),
+);
+
 const makeSignOutTestService = Effect.fnUntraced(function* (
   logout: Effect.Effect<void>,
   options: {
@@ -9320,7 +9342,7 @@ const makeSignOutTestService = Effect.fnUntraced(function* (
     logout,
   });
   registry.instances.set(instanceId, makeTestProviderInstance(instanceId, auth));
-  return yield* ProviderAuthService.makeProviderAuthService.pipe(Effect.provide(registry.layer));
+  return yield* makeSessionAuthService.pipe(Effect.provide(registry.layer));
 }, Effect.provide(NodeCrypto.layer));
 
 const openCredentialTestSession = Effect.fnUntraced(function* (threadId: ThreadId) {
@@ -9748,7 +9770,7 @@ const makeSignOutServiceFor = Effect.fnUntraced(function* (
   instanceId: ProviderInstanceId,
 ) {
   registry.instances.set(instanceId, makeTestProviderInstance(instanceId, auth));
-  return yield* ProviderAuthService.makeProviderAuthService.pipe(Effect.provide(registry.layer));
+  return yield* makeSessionAuthService.pipe(Effect.provide(registry.layer));
 });
 
 /** The generic flow and a controller with its own native sign-out sequence. */
@@ -11115,9 +11137,7 @@ it.effect(
           String(failed.runtime.providerSessionId),
         );
         assert.isDefined(queue);
-        const publish = Effect.fnUntraced(function* (
-          event: ProviderAdapter.ProviderAdapterEvent,
-        ) {
+        const publish = Effect.fnUntraced(function* (event: ProviderAdapter.ProviderAdapterEvent) {
           const subscription = yield* failed.runtime.subscribeEvents!();
           yield* Queue.offer(queue!, event);
           // Observing the exact event ensures the manager has handled it before resuming.
@@ -13895,6 +13915,7 @@ it.effect("managed open revalidates Stop after the installation gate wait", () =
                 admitted = false;
               }).pipe(Effect.andThen(gated)),
             update: () => Effect.die("unused"),
+            setInstallationResolver: () => Effect.void,
           }),
         }),
       ),
@@ -16674,6 +16695,7 @@ it.effect(
         // Each parent detach (settle, release, handoff) walks the parent's delegated children.
         const archivesOfChild = Effect.gen(function* () {
           yield* manager.open({
+            ...makeTestAdmission().input,
             threadId: parentThreadId,
             providerSessionId,
             modelSelection,
@@ -16691,6 +16713,7 @@ it.effect(
 
         // A native fork of the archived child unarchives it; the next detach archives it again.
         const session = yield* manager.open({
+          ...makeTestAdmission().input,
           threadId: forkThreadId,
           providerSessionId,
           modelSelection,

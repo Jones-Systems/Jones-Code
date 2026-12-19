@@ -70,6 +70,7 @@ import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import { dispatchDeliveryEvidence } from "./deliveryEvidence.ts";
+import * as CodexAdapterFixture from "../testing/CodexAdapterConstruction.testkit.ts";
 
 // Upstream's allocator draws ids from SecureRandom.
 const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
@@ -395,7 +396,7 @@ const fixture = (runEffectWorker: boolean) =>
           ],
           ({ instanceId, transcript, driver }) => {
             const factory = CodexTestkit.makeCodexReplayClientFactory({ transcript, driver });
-            return Codex.makeCodexAdapter({
+            return CodexAdapterFixture.makeCodexAdapter({
               digest,
               instanceId,
               settings: decodeCodexSettings({ homePath: home }),

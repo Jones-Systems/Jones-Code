@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 // oxlint-disable effecttsgo/node-builtin-import -- Junction fixtures work without symlink privileges on Windows.
 import * as NodeFSP from "node:fs/promises";
 
@@ -67,6 +68,9 @@ vi.mock("../auth/EnvironmentAuth.ts", async (importOriginal) => {
     }),
   };
 });
+// Jones: these cases spy on McpBridge, so their connector looks the bridge up at each call.
+const spiedToolSession: typeof McpBridge.mcpToolSession = (...args) =>
+  McpBridge.mcpToolSession(...args);
 const provideToolSession = (call: McpBridge.McpToolSession["call"]) =>
   Effect.provideService(ThreadToolSessionConnector, () => Effect.succeed({ call }));
 
@@ -765,6 +769,7 @@ it.effect(
           NodeCrypto.layer,
           NetService.layer,
           ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+          Layer.succeed(ThreadToolSessionConnector, spiedToolSession),
         ),
       ),
     ),
@@ -870,6 +875,7 @@ it.effect("workstream failures and interruption revoke the issued session withou
         NodeCrypto.layer,
         NetService.layer,
         ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+        Layer.succeed(ThreadToolSessionConnector, spiedToolSession),
       ),
     ),
   ),
@@ -1129,6 +1135,7 @@ it.effect.each([
           NodeCrypto.layer,
           NetService.layer,
           ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+          Layer.succeed(ThreadToolSessionConnector, spiedToolSession),
         ),
       ),
     ),
@@ -1195,6 +1202,7 @@ it.effect("passes the policy revision and burn-down rule through the running ser
         NodeCrypto.layer,
         NetService.layer,
         ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+        Layer.succeed(ThreadToolSessionConnector, spiedToolSession),
       ),
     ),
   ),
@@ -1258,6 +1266,7 @@ it.effect("does not sign in to whatever took over a dead server's port", () =>
         NodeCrypto.layer,
         NetService.layer,
         ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+        Layer.succeed(ThreadToolSessionConnector, spiedToolSession),
       ),
     ),
   ),

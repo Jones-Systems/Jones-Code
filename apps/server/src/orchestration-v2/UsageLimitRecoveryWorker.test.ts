@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
@@ -65,7 +66,8 @@ it.effect("idle sweeps skip SQL until the next wake time or a relevant event", (
     const baseRuntime = ProviderReplayHarness.layerWithRegistry(
       { name: "usage-limit-recovery-worker" },
       ProviderAdapterRegistry.layerFromAdapters([]),
-      { databaseLayer, runEffectWorker: false, settings },
+      // Jones hook: upstream's harness serves the production thread management these reads use.
+      { databaseLayer, runEffectWorker: false, settings, useProductionThreadManagement: true },
     );
     const observedProjectionStore = Layer.effect(
       ProjectionStore.ProjectionStoreV2,
@@ -474,7 +476,7 @@ const declinedResumeSweep = (dispatch: () => Effect.Effect<unknown, unknown>) =>
             getLimitRecoveryCandidates: () =>
               Clock.currentTimeMillis.pipe(
                 Effect.flatMap((ms) => Queue.offer(queries, ms - nowMs)),
-                Effect.as([candidate]),
+                Effect.as([{ ...candidate, latestRunModel: "gpt-5.4" }]),
               ),
             getLimitRecoveryWakeAt: () => Effect.succeed(null),
           }),

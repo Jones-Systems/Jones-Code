@@ -12291,9 +12291,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : yield* projectionStore
             .getThreadRecords(pendingForkTransfer.sourceThreadId, [
               "runs",
+              // The side-chat digest filters the parent's rows by attempt, run point or not.
+              "attempts",
               ...(pendingForkTransfer.sourcePoint.runId === undefined
                 ? []
-                : (["attempts", "providerThreads", "providerTurns", "providerSessions"] as const)),
+                : (["providerThreads", "providerTurns", "providerSessions"] as const)),
             ])
             .pipe(
               Effect.mapError(

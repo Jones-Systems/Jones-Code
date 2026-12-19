@@ -43,10 +43,7 @@ import {
   makeReplayServerConfig,
 } from "../../../testkit/ProviderReplayHarness.ts";
 import { materializeReplayTranscriptRuntimeInstructions } from "../../../testkit/ReplayRuntimeInstructions.ts";
-import {
-  CLAUDE_MODEL_SELECTION,
-  SIMPLE_PROMPT,
-} from "../../../testkit/fixtures/shared.ts";
+import { CLAUDE_MODEL_SELECTION, SIMPLE_PROMPT } from "../../../testkit/fixtures/shared.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
 import * as Scheduler from "../../scheduling/Scheduler.ts";
 import * as ServerSettings from "../../serverSettings.ts";
@@ -61,10 +58,7 @@ const noDaemon = { runEffectWorker: false } as const;
 const makeRuntime = Effect.fnUntraced(function* (knownReset: boolean, reopens = false) {
   const harness = ClaudeOrchestratorReplayHarness;
   const recorded = yield* readProviderReplayTranscript(
-    new URL(
-      "../../orchestration-v2/testkit/fixtures/usage_limit/claude_transcript.ndjson",
-      import.meta.url,
-    ),
+    new URL("../../../testkit/fixtures/usage_limit/claude_transcript.ndjson", import.meta.url),
   );
   const transcript = yield* harness.decodeTranscript(
     materializeReplayTranscriptRuntimeInstructions(
@@ -453,7 +447,7 @@ it.effect.each([false, true])(
           // The failed run captures its rollback checkpoint first, ahead of its successor.
           const capture = yield* outbox.claimNext({
             workerId: "checkpoint-worker",
-            excludeTitleGeneration: true,
+            lane: "housekeeping",
           });
           expect(Option.getOrUndefined(capture)?.id).toBe(`effect:checkpoint.capture:${failed.id}`);
           expect(
@@ -464,7 +458,7 @@ it.effect.each([false, true])(
           ).toBe(true);
           const claimed = yield* outbox.claimNext({
             workerId: "worker-lost-at-offer",
-            excludeTitleGeneration: true,
+            lane: "turns",
           });
           expect(Option.getOrUndefined(claimed)?.id).toBe(effectId);
         }

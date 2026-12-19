@@ -31,7 +31,7 @@ import * as PeerForwarding from "../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
 import * as RemoteDelegation from "../../peer/RemoteDelegation.ts";
-import * as HandoffTestkit from "../../peer/handoff/ThreadHandoff.testkit.ts";
+import * as HandoffTestkit from "./handoffUnused.testkit.ts";
 import * as Continuity from "../goals/continuity/GoalContinuity.ts";
 import * as ContinuityRuntime from "../goals/continuity/RuntimeIntegration.ts";
 

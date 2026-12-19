@@ -82,7 +82,8 @@ const databaseLayer = SqlitePersistence.layerMemory;
 const baseRuntime = ProviderReplayHarness.layerWithRegistry(
   { name: "bounded-snapshot-transport" },
   ProviderAdapterRegistry.layerFromAdapters([]),
-  { databaseLayer, runEffectWorker: false },
+  // Jones hook: upstream's harness serves the production thread management these reads use.
+  { databaseLayer, runEffectWorker: false, useProductionThreadManagement: true },
 );
 const management = Layer.effect(
   ThreadManagementService.ThreadManagementService,

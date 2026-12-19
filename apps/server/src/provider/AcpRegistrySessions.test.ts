@@ -253,7 +253,11 @@ it.effect(
           ServerRuntimeStartup.ServerRuntimeStartup,
           ServerRuntimeStartup.ServerRuntimeStartup.of({
             awaitCommandReady: Effect.void,
-            markHttpListening: Effect.void,
+            markHttpListening: () => Effect.void,
+            // Jones: continuation markers belong to server updates, which this test never runs.
+            markRunningProviderSessionsForContinuation: Effect.succeed([]),
+            markOptedInProviderSessionsForContinuation: Effect.succeed([]),
+            clearProviderSessionContinuationMarkers: () => Effect.void,
             enqueueCommand: (effect) => effect,
           }),
         ),

@@ -522,17 +522,21 @@ describe("ClaudeAdapter resumeThread", () => {
           });
           assert.equal(saved.nativeThreadRef?.nativeId, "native-thread-saved");
 
-          const missing = yield* runtime.resumeThread({
-            providerThread: {
-              ...providerThread,
-              nativeThreadRef: {
-                driver: ClaudeAdapter.CLAUDE_PROVIDER,
-                nativeId: "native-thread-missing",
-                strength: "strong",
+          // Upstream: a conversation this home does not hold (moved from another
+          // instance) also fails, so a fresh session takes the thread's history.
+          const missing = yield* Effect.flip(
+            runtime.resumeThread({
+              providerThread: {
+                ...providerThread,
+                nativeThreadRef: {
+                  driver: ClaudeAdapter.CLAUDE_PROVIDER,
+                  nativeId: "native-thread-missing",
+                  strength: "strong",
+                },
               },
-            },
-          });
-          assert.equal(missing.nativeThreadRef?.nativeId, "native-thread-missing");
+            }),
+          );
+          assert.equal(missing._tag, "ProviderAdapterResumeThreadError");
         }),
       ).pipe(
         Effect.provide(
@@ -950,9 +954,7 @@ describe("ClaudeAdapter background wake turns", () => {
     readonly termination?: ClaudeAdapter.ClaudeAgentSdkQuerySession["termination"];
     readonly expectUncertainCleanup?: boolean;
     readonly runtimeLifecycle?: ProviderAdapter.ProviderRuntimeLifecycle;
-    readonly beforeIngested?: (
-      event: ProviderAdapter.ProviderAdapterEvent,
-    ) => Effect.Effect<void>;
+    readonly beforeIngested?: (event: ProviderAdapter.ProviderAdapterEvent) => Effect.Effect<void>;
     readonly setPermissionMode?: ClaudeAdapter.ClaudeAgentSdkQuerySession["setPermissionMode"];
     readonly setModel?: (
       model: string,
@@ -4628,9 +4630,11 @@ describe("ClaudeAdapter background wake turns", () => {
         const path = yield* Path.Path;
         const text = yield* fileSystem.readFileString(
           path.join(
-            // The orchestration-v2 replay fixtures, from this retained Jones folder.
-            NodePath.dirname(NodePath.dirname(NodePath.dirname(import.meta.filename))),
-            "orchestration-v2/testkit/fixtures",
+            // The server's replay fixtures, from this retained Jones folder.
+            NodePath.dirname(
+              NodePath.dirname(NodePath.dirname(NodePath.dirname(import.meta.filename))),
+            ),
+            "testkit/fixtures",
             fixture,
             "claude_transcript.ndjson",
           ),
@@ -7013,6 +7017,15 @@ describe("ClaudeAdapter background wake turns", () => {
       const attachmentsDir = yield* fileSystem.makeTempDirectoryScoped({
         prefix: "t3-claude-retirement-",
       });
+      // Resume accepts only a conversation its Claude home holds.
+      const claudeProjectDir = path.join(attachmentsDir, "claude-home", "projects", "-workspace");
+      yield* fileSystem.makeDirectory(claudeProjectDir, { recursive: true });
+      for (const nativeId of [WAKE_NATIVE_SESSION, "retirement-other-native"]) {
+        yield* fileSystem.writeFileString(
+          path.join(claudeProjectDir, `${nativeId}.jsonl`),
+          `{"type":"user","message":{"role":"user","content":"hello"},"sessionId":"${nativeId}"}\n`,
+        );
+      }
       const sessionScope = yield* Scope.make();
       const closeOutcome = yield* Effect.cached(
         Scope.close(sessionScope, Exit.void).pipe(Effect.exit),
@@ -7112,7 +7125,7 @@ describe("ClaudeAdapter background wake turns", () => {
         ClaudeAdapter.makeClaudeAdapter({
           instanceId,
           settings: DEFAULT_CLAUDE_SETTINGS,
-          environment: {},
+          environment: { CLAUDE_CONFIG_DIR: path.join(attachmentsDir, "claude-home") },
           attachmentsDir,
           fileSystem,
           path,
@@ -7235,8 +7248,7 @@ describe("ClaudeAdapter background wake turns", () => {
           const scope = yield* Effect.acquireRelease(Scope.make(), (owned) =>
             Scope.close(owned, Exit.void),
           );
-          const instanceId =
-            siblingOptions.instanceId ?? ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID;
+          const instanceId = siblingOptions.instanceId ?? ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID;
           const ownerAdapter =
             siblingOptions.freshAdapter || siblingOptions.instanceId !== undefined
               ? yield* makeAdapter(instanceId)
@@ -7323,6 +7335,7 @@ describe("ClaudeAdapter background wake turns", () => {
       return {
         runtime,
         source,
+        claudeHome: path.join(attachmentsDir, "claude-home"),
         queries,
         forks,
         events,
@@ -7673,7 +7686,7 @@ describe("ClaudeAdapter background wake turns", () => {
           assert.deepEqual(h.forks[1], {
             sessionId: WAKE_NATIVE_SESSION,
             options: { upToMessageId: "retirement-cursor-2" },
-            environment: {},
+            environment: { CLAUDE_CONFIG_DIR: h.claudeHome },
             threadId: ThreadId.make("claude-other-source-fork"),
             providerSessionId: ProviderSessionId.make("claude-retirement-session-target"),
           });
@@ -8281,9 +8294,7 @@ describe("ClaudeAdapter background wake turns", () => {
       uuid: input.uuid,
       session_id: WAKE_NATIVE_SESSION,
     });
-  const workflowCoordinatorEvents = (
-    events: ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>,
-  ) =>
+  const workflowCoordinatorEvents = (events: ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>) =>
     events.filter(
       (
         event,

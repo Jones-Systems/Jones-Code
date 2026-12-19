@@ -106,6 +106,7 @@ import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
 import budget from "./agentContextBudget.json" with { type: "json" };
+import * as JonesToolServices from "../jones/mcp/jonesToolServices.testkit.ts";
 
 const layerOfflineHttpClient = Layer.succeed(
   HttpClient.HttpClient,
@@ -309,6 +310,8 @@ const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
   Layer.provide(PullRequestSyncReactor.layer),
   Layer.provide(layerPeersAndHandoff),
+  // Jones: services only Jones toolkits declare. Listing tools never calls them.
+  Layer.provide(JonesToolServices.layerUnused),
 );
 
 const utf8Bytes = (text: string) => Buffer.byteLength(text, "utf8");

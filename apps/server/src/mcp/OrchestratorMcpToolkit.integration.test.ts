@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 import * as InProcessMcp from "./McpHttpServer.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as PubSub from "effect/PubSub";
@@ -84,6 +85,7 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { CodexOrchestratorReplayHarness } from "../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
+import * as ControlAdmission from "../jones/orchestration/ControlAdmission.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -776,9 +778,10 @@ describe("orchestrator MCP toolkit", () => {
         Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       );
       const layerProviderRegistry = ProviderRegistryMock.layer([codexProviderSnapshot]);
+      // The runtime's admission reference, so the adapter records into the same instance.
       const layerAdapterRegistry = CodexOrchestratorReplayHarness.makeProviderAdapterRegistryLayer(
         transcript,
-      ).pipe(Layer.provide(McpProviderSessions.layer));
+      ).pipe(Layer.provide(Layer.mergeAll(McpProviderSessions.layer, ControlAdmission.layer)));
       const layerTest = McpHttpServer.layerOrchestratorToolkit.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provide(layerAdapterRegistry),
@@ -1556,70 +1559,73 @@ describe("orchestrator MCP toolkit", () => {
             layerOrchestratorToolkit,
             McpHttpServer.layerThreadToolkit,
             McpHttpServer.layerPullRequestsToolkit,
-          ).pipe(
-            Layer.provide(
-              Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({}),
-            ),
-            // The fixture links by explicit URL and has no resolved forge for its checkout.
-            Layer.provide(
-              Layer.mock(PullRequestService.PullRequestService)({
-                pollsChecks: () => false,
-                addressedProject: () => Effect.undefined,
-              }),
-            ),
-            Layer.provide(Layer.mock(GitManager.GitManager)({})),
-            // The pull-request toolkit resolves the sync reactor; no call here reaches it.
-            Layer.provide(Layer.mock(PullRequestSyncReactor.PullRequestSyncReactor)({})),
-            Layer.provide(Layer.mock(WorkspaceFolders.WorkspaceFolders)({})),
-            Layer.provideMerge(InProcessMcp.layerInProcessMcpServer),
-            Layer.provideMerge(layerOrchestration),
-            Layer.provide(layerRegistry),
-            Layer.provide(layerProviderRegistry),
-            Layer.provide(ServerSettings.layerTest()),
-            Layer.provide(layerScheduledTaskStub),
-            Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
-            Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
-            // No environment is linked: a missing thread id names no peer either.
-            Layer.provide(Layer.mock(PeerLinks.PeerLinks)({ get: () => Effect.succeedNone })),
-            Layer.provide(NodeCrypto.layer),
-            Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
-            Layer.provide(
-              Layer.mock(ProjectService.ProjectService)({
-                workspaceScanDirectory: Effect.succeed,
-                getById: (id) =>
-                  Effect.succeed(
-                    id === projectId || id === foreignProjectId
-                      ? Option.some({ id, defaultModelSelection: null } as never)
-                      : Option.none(),
-                  ),
-                getShell: (id) =>
-                  Effect.succeed(
-                    id === projectId || id === foreignProjectId
-                      ? Option.some({
-                          id,
-                          title: "Project",
-                          workspaceRoot: cwd,
-                          defaultModelSelection: null,
-                          scripts: [],
-                          repositoryIdentity: null,
-                          createdAt: "2026-08-01T00:00:00.000Z",
-                          updatedAt: "2026-08-01T00:00:00.000Z",
-                        })
-                      : Option.none(),
-                  ),
-              }),
-            ),
-            Layer.provideMerge(
-              SecretRequests.layer.pipe(
-                Layer.provide(layerMemorySecretStore),
-                Layer.provide(Layer.mock(SecretResolver.SecretResolver)({})),
-                Layer.provide(layerOrchestration),
+          )
+            .pipe(
+              Layer.provide(
+                Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({}),
               ),
-            ),
-            Layer.provide(Layer.mock(RemoteDelegation.RemoteDelegation)({})),
-            Layer.provide(SqlitePersistence.layerMemory),
-            Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-          );
+              // The fixture links by explicit URL and has no resolved forge for its checkout.
+              Layer.provide(
+                Layer.mock(PullRequestService.PullRequestService)({
+                  pollsChecks: () => false,
+                  addressedProject: () => Effect.undefined,
+                }),
+              ),
+              Layer.provide(Layer.mock(GitManager.GitManager)({})),
+              // The pull-request toolkit resolves the sync reactor; no call here reaches it.
+              Layer.provide(Layer.mock(PullRequestSyncReactor.PullRequestSyncReactor)({})),
+              Layer.provide(Layer.mock(WorkspaceFolders.WorkspaceFolders)({})),
+              Layer.provideMerge(InProcessMcp.layerInProcessMcpServer),
+            )
+            .pipe(
+              Layer.provideMerge(layerOrchestration),
+              Layer.provide(layerRegistry),
+              Layer.provide(layerProviderRegistry),
+              Layer.provide(ServerSettings.layerTest()),
+              Layer.provide(layerScheduledTaskStub),
+              Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
+              Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
+              // No environment is linked: a missing thread id names no peer either.
+              Layer.provide(Layer.mock(PeerLinks.PeerLinks)({ get: () => Effect.succeedNone })),
+              Layer.provide(NodeCrypto.layer),
+              Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
+              Layer.provide(
+                Layer.mock(ProjectService.ProjectService)({
+                  workspaceScanDirectory: Effect.succeed,
+                  getById: (id) =>
+                    Effect.succeed(
+                      id === projectId || id === foreignProjectId
+                        ? Option.some({ id, defaultModelSelection: null } as never)
+                        : Option.none(),
+                    ),
+                  getShell: (id) =>
+                    Effect.succeed(
+                      id === projectId || id === foreignProjectId
+                        ? Option.some({
+                            id,
+                            title: "Project",
+                            workspaceRoot: cwd,
+                            defaultModelSelection: null,
+                            scripts: [],
+                            repositoryIdentity: null,
+                            createdAt: "2026-08-01T00:00:00.000Z",
+                            updatedAt: "2026-08-01T00:00:00.000Z",
+                          })
+                        : Option.none(),
+                    ),
+                }),
+              ),
+              Layer.provideMerge(
+                SecretRequests.layer.pipe(
+                  Layer.provide(layerMemorySecretStore),
+                  Layer.provide(Layer.mock(SecretResolver.SecretResolver)({})),
+                  Layer.provide(layerOrchestration),
+                ),
+              ),
+              Layer.provide(Layer.mock(RemoteDelegation.RemoteDelegation)({})),
+              Layer.provide(SqlitePersistence.layerMemory),
+              Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            );
 
           yield* Effect.gen(function* () {
             const orchestrator = yield* Orchestrator.OrchestratorV2;

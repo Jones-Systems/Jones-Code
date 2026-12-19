@@ -152,11 +152,11 @@ export const make = Effect.gen(function* () {
   const readThreadSnapshot = ({ threadId, backfill }: RefreshRequest) =>
     threadId === null
       ? metadata
-          .list(
-            backfill || pendingBackfill.size > 0
-              ? { location: "active", excludeSubagents: true }
-              : { location: "active", excludeSubagents: true, unsettledOnly: true },
-          )
+          .list({
+            location: "active",
+            excludeSubagents: true,
+            unsettledOnly: !(backfill || pendingBackfill.size > 0),
+          })
           .pipe(
             NodeSqliteClient.readOnly,
             // Upstream's settled selection, applied to the Jones metadata read.

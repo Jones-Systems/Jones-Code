@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 import { EnvironmentId, OrchestratorMcpFailure } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
 import * as Duration from "effect/Duration";
@@ -568,7 +569,7 @@ it.effect("holds an unconfirmed project registration even when the folder later 
       const there = peer({
         t3_project_list: [
           { projects: [], nextCursor: null },
-          { projects: [{ id: "p-new", workspaceRoot: "/work/app" }], nextCursor: null },
+          { projects: [project("p-new", "/work/app")], nextCursor: null },
         ],
         t3_project_create: [timeout],
       });
@@ -958,16 +959,13 @@ it.effect("a turn that failed there reports the turn's error, not only its statu
       status: "failed",
     };
     const page = readPage({ recentRuns: [threadRun("turn-1", "failed")], items: [failure] });
+    // Jones: a result needs the pairing its launch recorded.
     const there = peer({
+      t3_thread_launch: [launched],
       t3_thread_wait: [{ ...waited, timedOut: false }],
       t3_thread_read: [page, page, page],
     });
-    const result = yield* Effect.provide(
-      Effect.flatMap(WorkflowAgentLinks.make, (links) =>
-        links.result({ threadId: "thread-1", turnId: "turn-1" }, "env-b"),
-      ),
-      there.layer,
-    );
+    const result = yield* launchAndRead().pipe(Effect.provide(there.layer));
     assert.equal(result.ending, "failed");
     assert.match(result.detail, /^failed: .*Codex exited with code 1: connection reset/);
 

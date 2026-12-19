@@ -934,8 +934,8 @@ describe("Regressions: Steering & Stop Safety", () => {
         Story.when(Thread.queue(t1, "after", { modelSelection: altModel })),
 
         Story.emit(Provider.streamEnded(t1)),
-        Story.call(Provider.interruptTurn, { threadId: t1 }),
-        Story.succeed(Provider.interruptTurn),
+        // Jones: the ended session is no longer the turn's control target, so no interrupt
+        // reaches it.
         Story.projection(t1, (p) => {
           const queued = p.runs
             .filter((run) => run.status === "queued")

@@ -65,6 +65,8 @@ import {
 } from "../../workspaceLifecycle/ActiveEffectClaim.ts";
 import { makeCodexProducerRetirement } from "./CodexRetirement.ts";
 import { CODEX_STARTUP_BUDGET_MS, makeCodexStartup } from "./CodexStartup.ts";
+import { sampleUsageFor } from "./CodexSampleUsage.testkit.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 
 const database = Sqlite.layerMemory;
 const testLayer = EffectOutbox.layer.pipe(Layer.provideMerge(database));
@@ -494,6 +496,7 @@ it.effect.each(["ensure", "fork", "fork-rejected"] as const)(
       const registry = ProviderAdapterRegistry.layerFromAdaptersEffect(
         Effect.gen(function* () {
           const allocator = yield* IdAllocator.IdAllocatorV2;
+          const sampleUsage = yield* sampleUsageFor(config);
           return yield* Effect.forEach(
             [
               {
@@ -556,11 +559,14 @@ it.effect.each(["ensure", "fork", "fork-rejected"] as const)(
                 fileSystem: fs,
                 idAllocator: allocator,
                 serverConfig: config,
+                sampleUsage,
               }),
           );
         }),
       ).pipe(
         Layer.provide(IdAllocator.layer),
+        // The adapter reads remembered MCP tool approvals from settings.
+        Layer.provide(ServerSettings.layerTest()),
         Layer.provide(ControlAdmission.layer),
         Layer.provide(NodeServices.layer),
         Layer.provide(NodeCrypto.layer),
@@ -1093,6 +1099,7 @@ it.effect.each(["local-recovery", "unknown-steer", "cancelled-cache-handoff"] as
             fileSystem: fs,
             idAllocator: allocator,
             serverConfig: config,
+            sampleUsage: yield* sampleUsageFor(config),
             clientFactory: {
               open: (input) =>
                 factory.open(input).pipe(
@@ -1120,9 +1127,7 @@ it.effect.each(["local-recovery", "unknown-steer", "cancelled-cache-handoff"] as
                         "CodexStartupTest.pauseCompletedPublication",
                       )(function* (
                         value: Parameters<
-                          NonNullable<
-                            ProviderAdapterSessionRuntime["reconcileBindingPublication"]
-                          >
+                          NonNullable<ProviderAdapterSessionRuntime["reconcileBindingPublication"]>
                         >[0],
                       ) {
                         const completed = yield* runtime.reconcileBindingPublication!(value);
@@ -1141,6 +1146,8 @@ it.effect.each(["local-recovery", "unknown-steer", "cancelled-cache-handoff"] as
           ];
         }),
       ).pipe(
+        // The adapter reads remembered MCP tool approvals from settings.
+        Layer.provide(ServerSettings.layerTest()),
         Layer.provide(IdAllocator.layer),
         Layer.provide(ControlAdmission.layer),
         Layer.provide(NodeServices.layer),
@@ -1241,7 +1248,7 @@ it.effect.each(["local-recovery", "unknown-steer", "cancelled-cache-handoff"] as
           const claimed = Option.getOrThrow(
             yield* outbox.claimNext({
               workerId: "publication-cancelled-worker",
-              excludeTitleGeneration: true,
+              lane: "turns",
             }),
           );
           assert.equal(claimed.request.type, "provider-turn.start");

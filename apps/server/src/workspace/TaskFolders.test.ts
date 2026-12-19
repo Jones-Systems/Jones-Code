@@ -292,12 +292,15 @@ it.live("keeps a Git project and its sibling repository side by side", () =>
       assert.isTrue(yield* fileSystem.exists(taskFolder.projectPath));
 
       // A file the thread left beside its checkouts keeps the folder, and the record of it.
+      // Jones: the binding is this folder's own thread, which may remove the folder; another
+      // thread's binding would keep it.
       yield* fileSystem.writeFileString(path.join(root, "notes.md"), "mine\n");
       const first = yield* taskFolders.remove({
         root,
         force: false,
         forget: true,
         projectCommands: "permitted",
+        ownerThreadId: threadId,
       });
       assert.deepEqual(
         first.kept.map((entry) => entry.path),
@@ -309,6 +312,7 @@ it.live("keeps a Git project and its sibling repository side by side", () =>
         force: true,
         forget: true,
         projectCommands: "permitted",
+        ownerThreadId: threadId,
       });
       assert.deepEqual(
         second.kept.map((entry) => entry.path),
@@ -321,6 +325,7 @@ it.live("keeps a Git project and its sibling repository side by side", () =>
         force: false,
         forget: true,
         projectCommands: "permitted",
+        ownerThreadId: threadId,
       });
       assert.deepEqual(cleared.kept, []);
       assert.isFalse(yield* fileSystem.exists(root));

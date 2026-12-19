@@ -24,6 +24,9 @@ import { McpSchema, McpServer } from "effect/ai";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as DeviceService from "../device/DeviceService.ts";
+import * as DeviceDirectGrants from "../jones/device/DeviceDirectGrants.ts";
+import * as SessionStore from "../auth/SessionStore.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
@@ -223,6 +226,17 @@ const makeToolkitLayer = <SeedError = never>(
       DeviceService.layer.pipe(
         Layer.provide(NetService.layer),
         Layer.provide(FetchHttpClient.layer),
+        // Jones: device sessions issue direct grants over the real session store.
+        Layer.provide(
+          DeviceDirectGrants.layer.pipe(
+            Layer.provide(SessionStore.layer),
+            Layer.provide(
+              Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+                getEnvironmentId: Effect.succeed(environmentId),
+              }),
+            ),
+          ),
+        ),
       ),
     ),
   );
@@ -406,6 +420,8 @@ it.effect("registers the device tools and returns the screenshot as image conten
   ).pipe(Effect.provide(layerTest)),
 );
 
+const otherThreadId = ThreadId.make("other-thread");
+
 it.effect("denies typed input from another thread and hides it from outside clients", () =>
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
@@ -419,7 +435,7 @@ it.effect("denies typed input from another thread and hides it from outside clie
     const foreign = yield* call.pipe(
       Effect.provideService(McpInvocationContext.McpInvocationContext, {
         ...scope,
-        thread: { ...scope.thread, threadId: ThreadId.make("other-thread") },
+        thread: { ...scope.thread, threadId: otherThreadId },
       }),
     );
     expect(foreign.isError).toBe(true);
@@ -442,7 +458,17 @@ it.effect("denies typed input from another thread and hides it from outside clie
       Effect.flip,
     );
     expect(outside.message).toContain("Tool 'device_fill' not found");
-  }).pipe(Effect.provide(layerTest)),
+  }).pipe(
+    // Jones: the tool now resolves the calling thread first, so the foreign caller must exist.
+    Effect.provide(
+      makeToolkitLayer(
+        defaultDeviceOverrides,
+        Effect.flatMap(ProjectionStore.ProjectionStoreV2, (projections) =>
+          seedThread(projections, otherThreadId, otherThreadId, "running"),
+        ),
+      ),
+    ),
+  ),
 );
 
 it.effect("rejects unavailable agent access before booting or opening a device", () =>

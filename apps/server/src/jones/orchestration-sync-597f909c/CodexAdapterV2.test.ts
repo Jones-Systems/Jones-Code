@@ -146,6 +146,9 @@ import {
 } from "../../jones/provider/stopBudgets.ts";
 import codexCollabWire from "../../provider/testFixtures/codexMultiAgentWire.json" with { type: "json" };
 import * as ServerConfig from "../../config.ts";
+import * as ServerSettings from "../../serverSettings.ts";
+import * as CodexAdapterFixture from "../testing/CodexAdapterConstruction.testkit.ts";
+import { PROMPT_SUGGESTION_INSTRUCTION } from "@t3tools/provider-core/server/promptSuggestion";
 import { codexCapacityRetryPolicy } from "../../orchestration-v2/Adapters/CodexCapacityContinuation.ts";
 
 // Upstream's allocator draws ids from SecureRandom.
@@ -797,6 +800,7 @@ describe("CodexAdapter process spawning", () => {
             CodexAdapterSupport.layerAppServerClientFactory,
             Layer.succeed(ServerConfig.ServerConfig, config),
             ControlAdmission.layer,
+            ServerSettings.layerTest(),
             // createCodexAdapter also reads PortDiscovery for its command-stop watcher.
           ).pipe(
             Layer.provide(ProcessAttribution.layer),
@@ -887,7 +891,9 @@ describe("registerCodexAppServerProcess", () => {
           });
           const factory = yield* CodexAdapterSupport.CodexAppServerClientFactory.pipe(
             Effect.provide(
-              CodexAdapterSupport.layerAppServerClientFactory.pipe(Layer.provide(PortScanner.layerTest)),
+              CodexAdapterSupport.layerAppServerClientFactory.pipe(
+                Layer.provide(PortScanner.layerTest),
+              ),
             ),
             Effect.provideService(FileSystem.FileSystem, FileSystem.makeNoop({})),
             Effect.provideService(ProcessAttribution.ProcessAttribution, attribution),
@@ -1680,7 +1686,7 @@ describe("CodexAdapter process exit", () => {
         {},
         Effect.succeed(terminationError),
       );
-      const adapter = yield* CodexAdapter.makeCodexAdapter({
+      const adapter = yield* CodexAdapterFixture.makeCodexAdapter({
         instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
         settings: DEFAULT_CODEX_SETTINGS,
         environment: {},
@@ -1858,7 +1864,7 @@ describe("CodexAdapter session initialize", () => {
         beforeEmitInbound === undefined ? {} : { beforeEmitInbound },
       );
       let initializeRequests = 0;
-      const adapter = yield* CodexAdapter.makeCodexAdapter({
+      const adapter = yield* CodexAdapterFixture.makeCodexAdapter({
         instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
         settings: DEFAULT_CODEX_SETTINGS,
         environment: {},
@@ -1953,7 +1959,7 @@ describe("CodexAdapter session initialize", () => {
       yield* Effect.addFinalizer(() =>
         fileSystem.remove(serverConfig.baseDir, { recursive: true }).pipe(Effect.orDie),
       );
-      const adapter = yield* CodexAdapter.makeCodexAdapter({
+      const adapter = yield* CodexAdapterFixture.makeCodexAdapter({
         instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
         settings: DEFAULT_CODEX_SETTINGS,
         environment: {},
@@ -3115,7 +3121,7 @@ describe("CodexAdapter post-settle continuation", () => {
             ),
           ),
       };
-      const adapter = yield* CodexAdapter.makeCodexAdapter({
+      const adapter = yield* CodexAdapterFixture.makeCodexAdapter({
         instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
         settings: DEFAULT_CODEX_SETTINGS,
         environment: {},
@@ -3161,6 +3167,8 @@ describe("CodexAdapter post-settle continuation", () => {
         Stream.runForEach((event) =>
           Effect.sync(() => {
             events.push(event);
+            // A consumer acknowledges each result it takes, as the session manager does.
+            if (event.type === "turn_item.updated") runtime.onTurnItemDelivered?.(event.turnItem);
           }).pipe(
             Effect.andThen(
               event.type === "turn.terminal"
@@ -3198,10 +3206,8 @@ describe("CodexAdapter post-settle continuation", () => {
         events.filter(
           (
             event,
-          ): event is Extract<
-            ProviderAdapter.ProviderAdapterEvent,
-            { type: "subagent.updated" }
-          > => event.type === "subagent.updated",
+          ): event is Extract<ProviderAdapter.ProviderAdapterEvent, { type: "subagent.updated" }> =>
+            event.type === "subagent.updated",
         );
       return {
         runtime,
@@ -5571,16 +5577,22 @@ describe("CodexAdapter post-settle continuation", () => {
             mcp_optional_startup_grace_ms: 10_000,
             "features.concurrent_reasoning_summaries": true,
             "shell_environment_policy.set.T3CODE_THREAD_ID": `thread-${scenario}`,
+            // Upstream marks every stdio server Codex starts as one of T3's.
+            "mcp_servers.envprobe.env.T3CODE_MCP_SERVER": "1",
             "mcp_servers.envprobe.env.T3CODE_THREAD_ID": `thread-${scenario}`,
             "mcp_servers.shared": {
               command: "node",
               args: ["shared.js"],
-              env: { SOURCE: "pilot", T3CODE_THREAD_ID: `thread-${scenario}` },
+              env: {
+                SOURCE: "pilot",
+                T3CODE_THREAD_ID: `thread-${scenario}`,
+                T3CODE_MCP_SERVER: "1",
+              },
             },
             "mcp_servers.managed": {
               command: "node",
               args: [],
-              env: { T3CODE_THREAD_ID: `thread-${scenario}` },
+              env: { T3CODE_THREAD_ID: `thread-${scenario}`, T3CODE_MCP_SERVER: "1" },
             },
             "mcp_servers.switched": { url: "https://example.com/mcp", http_headers: {} },
             "mcp_servers.remote.enabled": false,
@@ -5729,7 +5741,7 @@ describe("CodexAdapter post-settle continuation", () => {
         Effect.never,
       );
 
-      const adapter = yield* CodexAdapter.makeCodexAdapter({
+      const adapter = yield* CodexAdapterFixture.makeCodexAdapter({
         instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
         settings: DEFAULT_CODEX_SETTINGS,
         environment: {},
@@ -6365,7 +6377,7 @@ describe("CodexAdapter post-settle continuation", () => {
               params: {
                 threadId: nativeThreadId,
                 expectedTurnId: nativeTurnId,
-                prompt: CodexAdapter.CODEX_PROMPT_SUGGESTION_PROMPT,
+                prompt: PROMPT_SUGGESTION_INSTRUCTION,
                 effort: "low",
               },
             },
@@ -8649,7 +8661,7 @@ describe("CodexAdapter post-settle continuation", () => {
                 params: {
                   threadId: nativeThreadId,
                   expectedTurnId: nativeTurnId(1),
-                  prompt: CodexAdapter.CODEX_PROMPT_SUGGESTION_PROMPT,
+                  prompt: PROMPT_SUGGESTION_INSTRUCTION,
                   effort: "low",
                 },
               },
@@ -11042,10 +11054,8 @@ describe("CodexAdapter post-settle continuation", () => {
       const commandUpdates = harness.events.filter(
         (
           event,
-        ): event is Extract<
-          ProviderAdapter.ProviderAdapterEvent,
-          { type: "turn_item.updated" }
-        > => event.type === "turn_item.updated" && event.turnItem.type === "command_execution",
+        ): event is Extract<ProviderAdapter.ProviderAdapterEvent, { type: "turn_item.updated" }> =>
+          event.type === "turn_item.updated" && event.turnItem.type === "command_execution",
       );
       assert.isAtLeast(commandUpdates.length, 2, "start + interrupt terminalization");
       assert.equal(commandUpdates[commandUpdates.length - 1]?.turnItem.status, "interrupted");
@@ -11263,10 +11273,7 @@ describe("CodexAdapter post-settle continuation", () => {
       const childCommandUpdates = harness.events.filter(
         (
           event,
-        ): event is Extract<
-          ProviderAdapter.ProviderAdapterEvent,
-          { type: "turn_item.updated" }
-        > =>
+        ): event is Extract<ProviderAdapter.ProviderAdapterEvent, { type: "turn_item.updated" }> =>
           event.type === "turn_item.updated" &&
           event.turnItem.type === "command_execution" &&
           event.turnItem.nativeItemRef?.nativeId === INTERRUPT_CHILD_COMMAND_ITEM,
@@ -14495,7 +14502,7 @@ describe("CodexAdapter post-settle continuation", () => {
               ),
           }),
         );
-        const adapter = yield* CodexAdapter.makeCodexAdapter({
+        const adapter = yield* CodexAdapterFixture.makeCodexAdapter({
           instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
           settings: DEFAULT_CODEX_SETTINGS,
           environment: {},
@@ -16201,6 +16208,8 @@ describe("CodexAdapter post-settle continuation", () => {
         assert.deepEqual(diffStrs, [
           [
             'diff --git "a//w/note.patch" "b//w/note.patch"',
+            // Upstream marks an added file's mode, as Git does.
+            "new file mode 100644",
             "--- /dev/null",
             '+++ "b//w/note.patch"',
             "@@ -0,0 +1,4 @@",
@@ -16471,7 +16480,7 @@ describe("CodexAdapter post-settle continuation (Jones retained)", () => {
         (yield* Effect.service(ControlAdmission.ControlAdmission).pipe(
           Effect.provide(Layer.fresh(ControlAdmission.layer)),
         ));
-      const adapter = yield* CodexAdapter.makeCodexAdapter({
+      const adapter = yield* CodexAdapterFixture.makeCodexAdapter({
         instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
         settings: DEFAULT_CODEX_SETTINGS,
         environment: {},
@@ -16538,6 +16547,8 @@ describe("CodexAdapter post-settle continuation (Jones retained)", () => {
         Stream.runForEach((event) =>
           Effect.sync(() => {
             events.push(event);
+            // A consumer acknowledges each result it takes, as the session manager does.
+            if (event.type === "turn_item.updated") runtime.onTurnItemDelivered?.(event.turnItem);
           }).pipe(
             Effect.andThen(
               event.type === "turn.terminal"
@@ -16571,10 +16582,8 @@ describe("CodexAdapter post-settle continuation (Jones retained)", () => {
         events.filter(
           (
             event,
-          ): event is Extract<
-            ProviderAdapter.ProviderAdapterEvent,
-            { type: "subagent.updated" }
-          > => event.type === "subagent.updated",
+          ): event is Extract<ProviderAdapter.ProviderAdapterEvent, { type: "subagent.updated" }> =>
+            event.type === "subagent.updated",
         );
       return {
         adapter,
@@ -17982,7 +17991,7 @@ describe("CodexAdapter post-settle continuation (Jones retained)", () => {
                 ),
               ),
           };
-          const adapter = yield* CodexAdapter.makeCodexAdapter({
+          const adapter = yield* CodexAdapterFixture.makeCodexAdapter({
             instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
             settings: DEFAULT_CODEX_SETTINGS,
             environment: {},
@@ -21865,7 +21874,9 @@ describe("CodexAdapter post-settle continuation (Jones retained)", () => {
       );
       const factory = yield* CodexAdapterSupport.CodexAppServerClientFactory.pipe(
         Effect.provide(
-          CodexAdapterSupport.layerAppServerClientFactory.pipe(Layer.provide(PortScanner.layerTest)),
+          CodexAdapterSupport.layerAppServerClientFactory.pipe(
+            Layer.provide(PortScanner.layerTest),
+          ),
         ),
         Effect.provideService(FileSystem.FileSystem, FileSystem.makeNoop({})),
         Effect.provideService(ProcessAttribution.ProcessAttribution, attribution),

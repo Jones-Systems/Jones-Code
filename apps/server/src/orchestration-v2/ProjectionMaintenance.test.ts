@@ -1042,7 +1042,12 @@ it.effect.each(["events", "receipts"] as const)(
       const path = yield* Path.Path;
       const directory = yield* fs.makeTempDirectoryScoped({ prefix: "compaction-reader-" });
       const database = SqlitePersistence.layerFromPath(path.join(directory, "statev2.sqlite"));
-      const maintenanceLayer = ProjectionMaintenance.layer.pipe(Layer.provideMerge(database));
+      // Jones maintenance reads the event and projection stores.
+      const fileStores = Layer.mergeAll(
+        EventStore.layer,
+        ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest)),
+      ).pipe(Layer.provideMerge(database));
+      const maintenanceLayer = ProjectionMaintenance.layer.pipe(Layer.provideMerge(fileStores));
 
       yield* Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;

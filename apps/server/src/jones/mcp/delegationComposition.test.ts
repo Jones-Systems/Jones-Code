@@ -46,7 +46,7 @@ import * as Database from "../../persistence/Sqlite.ts";
 import * as PeerLinkRequests from "../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
 import * as Remote from "../../peer/RemoteDelegation.ts";
-import * as HandoffTestkit from "../../peer/handoff/ThreadHandoff.testkit.ts";
+import * as HandoffTestkit from "./handoffUnused.testkit.ts";
 import * as Projects from "../../project/ProjectService.ts";
 import * as Providers from "../../provider/ProviderRegistry.ts";
 import * as Scheduled from "../../scheduledTasks/ScheduledTaskService.ts";
@@ -193,7 +193,13 @@ const scenario = <E>(
         directory: cacheRoot,
         prefix: "jones-mcp-conversation-",
       });
-      const config = { ...baseConfig, stateDir: yield* fs.realPath(conversationState) };
+      const stateDir = yield* fs.realPath(conversationState);
+      // The environment ID is linked from a temporary file in stateDir, so it lives beside it.
+      const config = {
+        ...baseConfig,
+        stateDir,
+        environmentIdPath: path.join(stateDir, "environment-id"),
+      };
       const registry = Registry.layerFromAdapters([
         {
           instanceId,
@@ -286,6 +292,7 @@ const scenario = <E>(
         }),
         Layer.mock(Launch.ThreadLaunchService)({
           checkWorktreeBase: () => Effect.void,
+          childWorktreeRepositories: () => Effect.undefined,
           prepareRun: () => Effect.void,
         }),
         Layer.mock(Git.GitVcsDriver)({}),

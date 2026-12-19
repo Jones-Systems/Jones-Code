@@ -202,7 +202,9 @@ const scenario = (mode: "chain" | "all-unavailable") =>
       }).pipe(Effect.map((config) => ({ account, config }))),
     );
     const clientFactory = yield* CodexAdapterSupport.CodexAppServerClientFactory.pipe(
-      Effect.provide(CodexAdapterSupport.layerAppServerClientFactory.pipe(Layer.provide(PortScanner.layerTest))),
+      Effect.provide(
+        CodexAdapterSupport.layerAppServerClientFactory.pipe(Layer.provide(PortScanner.layerTest)),
+      ),
     );
     const adapterDependencies = yield* Effect.context<
       | SecureRandom.SecureRandom
@@ -256,6 +258,8 @@ const scenario = (mode: "chain" | "all-unavailable") =>
       }),
     ).pipe(
       Layer.provide(Layer.provide(Evidence.layer, database)),
+      // The adapter reads remembered MCP tool approvals from settings.
+      Layer.provide(Settings.layerTest()),
       Layer.provide(Layer.succeed(CodexAdapterSupport.CodexAppServerClientFactory, clientFactory)),
       Layer.provide(Layer.succeedContext(adapterDependencies)),
       Layer.provide(Layer.succeed(ServerConfig.ServerConfig, { ...config, cwd })),

@@ -36,6 +36,8 @@ import {
 } from "../../../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
 import * as ControlAdmission from "../../orchestration/ControlAdmission.ts";
 import { materializeCodexReplayAppIdentity } from "../../runtimeIdentity/CodexReplayIdentity.ts";
+import { sampleUsageFor } from "./CodexSampleUsage.testkit.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 
 // Upstream's allocator draws ids from SecureRandom.
 const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
@@ -52,7 +54,10 @@ const rootTurn = "pre-ack-turn";
 const successorTurn = "goal-successor-turn";
 const reconciledTurn = "reconciled-turn";
 const scenario = "pre-ack-item-reader";
-const modelSelection = { instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID, model: "gpt-5.4" };
+const modelSelection = {
+  instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
+  model: "gpt-5.4",
+};
 const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
   runtimeMode: "full-access",
   interactionMode: "default",
@@ -428,6 +433,9 @@ describe("Codex pre-ACK item reader progress", () => {
         exists: () => Effect.succeed(false),
       });
       const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const serverConfig = yield* makeReplayServerConfig(scenario).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+      );
       const adapter = yield* CodexAdapter.makeCodexAdapter({
         instanceId: modelSelection.instanceId,
         settings: yield* decodeCodexSettings({}),
@@ -447,7 +455,8 @@ describe("Codex pre-ACK item reader progress", () => {
               ),
           },
         },
-        serverConfig: yield* makeReplayServerConfig(scenario).pipe(
+        serverConfig,
+        sampleUsage: yield* sampleUsageFor(serverConfig).pipe(
           Effect.provideService(FileSystem.FileSystem, fileSystem),
         ),
         clientFactory: {
@@ -790,6 +799,7 @@ describe("Codex pre-ACK item reader progress", () => {
           layerIdAllocatorWithRandom,
           McpProviderSessions.layer,
           ControlAdmission.layer,
+          ServerSettings.layerTest(),
           layerNodeServicesWithCrypto,
         ),
       ),

@@ -1706,6 +1706,8 @@ it.layer(
       const fs = yield* FileSystem.FileSystem;
       const writes = yield* Queue.unbounded<number>();
       const maxBytes = 64 * 1024;
+      // Jones: terminal metadata is also written as a string; count only history log writes.
+      let logPath: string;
       const { manager, ptyAdapter, logsDir } = yield* createManager(5_000, {
         historyByteLimit: maxBytes,
       }).pipe(
@@ -1716,11 +1718,14 @@ it.layer(
               .writeFileString(path, data, options)
               .pipe(
                 Effect.tap(() =>
-                  data.length > 0 ? Queue.offer(writes, Buffer.byteLength(data)) : Effect.void,
+                  path === logPath && data.length > 0
+                    ? Queue.offer(writes, Buffer.byteLength(data))
+                    : Effect.void,
                 ),
               ),
         }),
       );
+      logPath = yield* historyLogPath(logsDir);
       yield* manager.open(openInput());
       const process = ptyAdapter.processes[0]!;
       process.emitData("a".repeat(maxBytes));
@@ -1731,7 +1736,7 @@ it.layer(
       }
       expect(written).toBeLessThan(maxBytes * 2);
       const expected = "a".repeat(maxBytes - 16 * 1024) + "b".repeat(16 * 1024);
-      const persisted = yield* fs.readFileString(yield* historyLogPath(logsDir));
+      const persisted = yield* fs.readFileString(logPath);
       expect(Buffer.byteLength(persisted)).toBe(maxBytes + 16 * 1024);
       for (const failure of [undefined, "write", "rename"] as const) {
         let failed = false;

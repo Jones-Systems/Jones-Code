@@ -62,7 +62,7 @@ it.effect.each(["rejected", "silent"] as const)(
       );
       const recorded = yield* readProviderReplayTranscript(
         new URL(
-          "../../../orchestration-v2/testkit/fixtures/multi_turn/claude_transcript.ndjson",
+          "../../../../testkit/fixtures/multi_turn/claude_transcript.ndjson",
           import.meta.url,
         ),
       );
@@ -213,7 +213,7 @@ it.effect.each(["rejected", "silent"] as const)(
             },
           },
         ]);
-        yield* outbox.notifyAvailable(2);
+        yield* outbox.notifyAvailable(["control"], 2);
         yield* Deferred.await(cancelled);
         assert.isTrue(yield* Effect.promise(() => gate.waitForReached("late-root-result")));
         const captured = Option.getOrThrow(yield* outbox.get(stopId));

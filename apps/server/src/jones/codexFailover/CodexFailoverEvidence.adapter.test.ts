@@ -45,6 +45,8 @@ import * as ControlAdmission from "../orchestration/ControlAdmission.ts";
 import { materializeCodexReplayAppIdentity } from "../runtimeIdentity/CodexReplayIdentity.ts";
 import { codexCapacityRetryPolicy } from "../provider/codex/CodexCapacityContinuation.ts";
 import * as Evidence from "./CodexFailoverEvidence.ts";
+import { sampleUsageFor } from "../provider/codex/CodexSampleUsage.testkit.ts";
+import * as ServerSettings from "../../serverSettings.ts";
 
 const DEFAULT_CODEX_SETTINGS = Schema.decodeSync(CodexSettings)({});
 const CODEX_TEST_MODEL_SELECTION = {
@@ -395,6 +397,7 @@ const openHarness = Effect.fn("CodexFailoverEvidence.adapter.openHarness")(funct
     fileSystem,
     idAllocator: yield* IdAllocator.IdAllocatorV2,
     serverConfig,
+    sampleUsage: yield* sampleUsageFor(serverConfig),
     ...(absentService
       ? {}
       : {
@@ -472,6 +475,7 @@ const dependencies = Layer.mergeAll(
   McpProviderSessions.layer,
   NodeServices.layer,
   ControlAdmission.layer,
+  ServerSettings.layerTest(),
   NodeSqliteClient.layer({ filename: ":memory:" }),
 );
 const scenarios: ReadonlyArray<Scenario> = [

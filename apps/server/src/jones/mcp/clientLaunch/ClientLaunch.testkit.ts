@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as ThreadMetadataReads from "../../orchestration/threadMetadataReads.ts";
 import * as WorktreeSetupTracker from "../../../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
@@ -34,7 +35,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type { ProviderAdapterShape } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
-import { layerNoTaskFolders } from "../../orchestration/ProviderTurnStart.testkit.ts";
+import { layerNoTaskFolderPlans } from "../noTaskFolderPlans.testkit.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadTitleRegeneration from "../../../orchestration-v2/ThreadTitleRegenerationService.ts";
@@ -113,6 +114,8 @@ export function makeClientLaunchHarness(options: ClientLaunchHarnessOptions = {}
     {
       databaseLayer: database,
       runEffectWorker: false,
+      // The harness exposes its own settings service, which shadows `serverSettings` below.
+      ...(options.serverSettings === undefined ? {} : { settings: options.serverSettings }),
       ...(options.serverConfigLayer === undefined
         ? {}
         : { serverConfigLayer: options.serverConfigLayer }),
@@ -168,7 +171,7 @@ export function makeClientLaunchHarness(options: ClientLaunchHarnessOptions = {}
     options.generateTitle ?? (() => Effect.succeed({ title: "Generated title" })),
   );
   const externalServices = Layer.mergeAll(
-    layerNoTaskFolders,
+    layerNoTaskFolderPlans,
     WorktreeSetupTracker.layer,
     NodeServices.layer,
     options.gitDriver === undefined
@@ -255,11 +258,12 @@ export function makeClientLaunchHarness(options: ClientLaunchHarnessOptions = {}
     Layer.provide(
       Layer.mergeAll(
         externalServices,
-        threadManagement,
         receipts,
         layerIdAllocator,
         outbox,
         orchestrator,
+        // After the replay harness, whose own thread management is a replay stub.
+        threadManagement,
         EventStore.layer.pipe(Layer.provide(database)),
       ),
     ),

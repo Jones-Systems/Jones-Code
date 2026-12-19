@@ -1,6 +1,5 @@
 import packageJson from "../../../package.json" with { type: "json" };
 import * as Deferred from "effect/Deferred";
-import * as ControlAdmission from "../../jones/orchestration/ControlAdmission.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { CodexSettings, type ProviderReplayTranscript } from "@t3tools/contracts";
@@ -245,7 +244,6 @@ export function layer(
       ]),
     ),
   ).pipe(
-    Layer.provide(ControlAdmission.layer),
     Layer.provide(
       Layer.mergeAll(
         layerReplayClientFactory,

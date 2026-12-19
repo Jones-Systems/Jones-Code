@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 import { makeClientLaunchHarness } from "../../../jones/mcp/clientLaunch/ClientLaunch.testkit.ts";
 import { clientLaunchIds } from "../../../jones/mcp/clientLaunch/ClientLaunchIdentity.ts";
 import {
@@ -1505,7 +1506,14 @@ it.effect("a launch binds only an existing checkout that is one of the project's
           toolkit.handle("t3_thread_import", encoded).pipe(Stream.unwrap, Stream.runCollect),
         ),
         Effect.provide(
-          Layer.mergeAll(dependencies, imports, Layer.mock(HandoffImport.HandoffImport)({})),
+          Layer.mergeAll(
+            dependencies,
+            imports,
+            // Without a scratch folder, a move lands in the project it names.
+            Layer.mock(HandoffImport.HandoffImport)({
+              destination: (input) => Effect.succeed({ projectId: input.projectId ?? projectId }),
+            }),
+          ),
         ),
       );
     expect((yield* importThroughLink(importInput)).at(-1)?.result).toMatchObject({

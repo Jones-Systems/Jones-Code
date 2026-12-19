@@ -20,7 +20,6 @@ import {
   ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
-  ProviderTurnId,
   RunAttemptId,
   RunId,
   ThreadId,
@@ -905,8 +904,9 @@ describe("EventSinkV2 batching and isolation", () => {
             id: EventId.make("repeat"),
             occurredAt: DateTime.add(now, { minutes: 1 }),
           };
+          // Jones names upstream's skipUnchangedNode skipUnchangedProviderNodes.
           const writeProgress = (event: typeof first) =>
-            sink.write({ events: [event], skipUnchangedNode: true });
+            sink.write({ events: [event], skipUnchangedProviderNodes: true });
           assert.deepEqual(yield* writeProgress(repeat), []);
 
           const acquired = yield* Deferred.make<void>();

@@ -228,7 +228,15 @@ const withService = <A, E>(
       layerEndpointRuntime,
       ConnectReachability.layer.pipe(
         Layer.provide(
-          Layer.mergeAll(layerEndpointRuntime, layerSecrets, layerHttpClient, layerBase),
+          Layer.mergeAll(
+            layerEndpointRuntime,
+            layerSecrets,
+            layerHttpClient,
+            layerBase,
+            // Jones: the reachability probe reads this server's address and environment.
+            layerTestHttpServer,
+            layerTestServerEnvironment,
+          ),
         ),
       ),
       layerAuth,
@@ -371,7 +379,15 @@ it.effect("unlinks on startup and refuses to link when the policy turns Connect 
       layerEndpointRuntime,
       ConnectReachability.layer.pipe(
         Layer.provide(
-          Layer.mergeAll(layerEndpointRuntime, layerSecrets, layerHttpClient, layerBase),
+          Layer.mergeAll(
+            layerEndpointRuntime,
+            layerSecrets,
+            layerHttpClient,
+            layerBase,
+            // Jones: the reachability probe reads this server's address and environment.
+            layerTestHttpServer,
+            layerTestServerEnvironment,
+          ),
         ),
       ),
       EnvironmentAuth.layer.pipe(Layer.provide(layerSecrets), Layer.provide(layerBase)),

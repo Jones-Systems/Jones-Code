@@ -91,6 +91,8 @@ import { ThreadWorktreeRestore } from "../../workspace/restoreMissingWorktree.ts
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import * as ProviderTurnStartTestkit from "../orchestration/ProviderTurnStart.testkit.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
+import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
+import * as DelegateLaunches from "../../orchestration-v2/DelegateLaunches.ts";
 import * as ProjectSetupScriptRunner from "../../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../../provider/ProviderAuthService.ts";
 import * as ServerSettings from "../../serverSettings.ts";
@@ -128,6 +130,11 @@ import * as Stream from "effect/Stream";
 import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadViewers from "../../orchestration-v2/ThreadViewers.ts";
 import * as BackgroundCompactionService from "../../orchestration-v2/BackgroundCompactionService.ts";
+
+// Upstream's turn starts pace delegate launches; no provider instance reports limits here.
+const layerDelegateLaunches = DelegateLaunches.layer.pipe(
+  Layer.provide(ProviderInstanceRegistry.layerEmpty),
+);
 
 // Upstream's allocator draws ids from SecureRandom.
 const layerIdAllocator = IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom));
@@ -459,6 +466,13 @@ function startWithMissingWorktree(
               workspaceRoot: native?.projectRoot ?? "/tmp/provider-turn-start-project",
             } as never),
         }),
+        Layer.mock(ProjectStore.ProjectStoreV2)({
+          get: () =>
+            Effect.succeedSome({
+              workspaceRoot: native?.projectRoot ?? "/tmp/provider-turn-start-project",
+            } as never),
+        }),
+        layerDelegateLaunches,
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
           ...(!branchAnswer
             ? {}
@@ -1962,9 +1976,20 @@ function makeLocalCommandHarness(
         Layer.mock(ProjectService.ProjectService)({
           getById: () => Effect.succeedSome(project),
         }),
+        Layer.mock(ProjectStore.ProjectStoreV2)({
+          get: () => Effect.succeedSome(project as unknown as ProjectStore.ProjectRow),
+        }),
+        layerDelegateLaunches,
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
           getForkSourceRunIds: () => Effect.succeed(parentRecords.runs.map((run) => run.id)),
           getThreadRecords,
+          // Upstream reads inherited history through this port; the same records answer it.
+          getHandoffItems: (id, runIds) =>
+            getThreadRecords(id, ["turnItems"]).pipe(
+              Effect.map(({ turnItems }) =>
+                turnItems.filter((item) => runIds === undefined || runIds.includes(item.runId)),
+              ),
+            ),
           getTurnStartContext,
           getTurnItem: () => Effect.succeed(null),
           getRuntimeRecoveryProjection,
@@ -2973,6 +2998,8 @@ effectIt.effect("preserves a replacement committed before exhausted start settle
             writeIfRunCurrent: harness.writeIfRunCurrent,
           }),
           layerIdAllocator,
+          NodeServices.layer,
+          layerDelegateLaunches,
           ThreadCommandExecutor.layer,
           Layer.mock(ProviderEventIngestor.ProviderEventIngestorV2)({
             ingestNormalized: () =>
