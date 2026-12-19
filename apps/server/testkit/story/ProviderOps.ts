@@ -15,6 +15,8 @@ import type {
 } from "@t3tools/contracts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
+import { UnappliedEnsureThread } from "../../src/jones/provider/StartAdmission.ts";
+
 interface CallViewBase {
   readonly instanceId: ProviderInstanceId;
   readonly driver: ProviderDriverKind;
@@ -254,13 +256,25 @@ export const openSessionError =
       cause,
     });
 
+// Jones: a failed native load is retained as possibly applied unless the adapter proves
+// it refused before thread/start, so a story that expects a retry states that explicitly.
 export const ensureThreadError =
-  (cause: unknown) =>
+  (cause: unknown, options: { readonly unapplied?: boolean } = {}) =>
   (call: EnsureThreadCallView): ProviderAdapter.ProviderAdapterEnsureThreadError =>
     new ProviderAdapter.ProviderAdapterEnsureThreadError({
       driver: call.driver,
       threadId: call.threadId,
-      cause,
+      cause:
+        options.unapplied === true
+          ? new UnappliedEnsureThread(
+              call.threadId,
+              new ProviderAdapter.ProviderAdapterProtocolError({
+                driver: call.driver,
+                detail: cause instanceof Error ? cause.message : String(cause),
+                cause,
+              }),
+            )
+          : cause,
     });
 
 // Jones: Jones falls back to a fresh session with portable history only when the adapter

@@ -4378,6 +4378,7 @@
     "apps/server/src/orchestration-v2/Adapters/CodexAdapterSupport.ts": "accepted-shared",
     "apps/server/src/preview/PortScanner.test.ts": "jones-tests-in-upstream",
     "apps/server/src/provider/AcpRegistrySessions.test.ts": "jones-tests-in-upstream",
+    "apps/server/stories/DelegatedTasks.story.ts": "jones-tests-in-upstream",
     "apps/server/stories/ProviderSwitch.story.ts": "jones-tests-in-upstream",
     "apps/server/stories/ProviderTurnStart.story.ts": "jones-tests-in-upstream",
     "apps/server/stories/RestartAndRecovery.story.ts": "jones-tests-in-upstream",
