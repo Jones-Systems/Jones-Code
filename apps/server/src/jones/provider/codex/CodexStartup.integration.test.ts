@@ -25,6 +25,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -72,7 +73,7 @@ const database = Sqlite.layerMemory;
 const testLayer = EffectOutbox.layer.pipe(Layer.provideMerge(database));
 
 it.effect(
-  "the default daemon recovers three ordinary slots before a silent producer physically exits",
+  "three turn workers recover before a silent producer physically exits",
   () =>
     Effect.gen(function* () {
       const outbox = yield* EffectOutbox.EffectOutboxV2;
@@ -157,7 +158,12 @@ it.effect(
           }),
       });
       yield* outbox.enqueue(effects);
-      const daemon = yield* EffectWorker.runDaemon.pipe(
+      // Jones: upstream lanes give starts a 20-worker turns lane that frees a slot after 10 s.
+      // Three turn workers with a slot wait past the budget keep the startup budget as what
+      // recovers them, as the default single pool's three ordinary slots did.
+      const daemon = yield* EffectWorker.runDaemonWithOptions({
+        lanes: { turns: { concurrency: 3, slotWait: Duration.minutes(5) } },
+      }).pipe(
         Effect.provide(EffectWorker.layer.pipe(Layer.provide(executor))),
         Effect.forkScoped,
       );
