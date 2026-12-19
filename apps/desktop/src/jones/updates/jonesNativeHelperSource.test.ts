@@ -4784,7 +4784,12 @@ for birth in ('Sa 10 Okt 08:20:14 2026', '2026年10月10日 08:20:14'):
     )[0];
     const scenario = String.raw`
 expected = {'databasePath': '/synthetic/state.sqlite', 'profile': '/synthetic/profile'}
-pathlib.Path.exists = lambda path: True
+sidecar_error = None
+def synthetic_lstat(path, *, dir_fd=None):
+    if sidecar_error and str(path) in ('/synthetic/state.sqlite-wal', '/synthetic/state.sqlite-shm'):
+        raise sidecar_error
+    return os.stat_result((0,) * 10)
+os.lstat = synthetic_lstat
 calls, waits = [], []
 # Each recheck waits on a synthetic clock; persistent refusals exhaust the bounded window.
 clock = [0.0]
@@ -4805,6 +4810,16 @@ assert calls[0][calls[0].index('+D') + 1] == '/synthetic/profile'
 assert '/synthetic/state.sqlite' in calls[0]
 assert '/synthetic/state.sqlite-wal' in calls[0]
 assert '/synthetic/state.sqlite-shm' in calls[0]
+sidecar_error = FileNotFoundError
+inspect('', 1)
+assert '/synthetic/state.sqlite' in calls[-1]
+assert '/synthetic/state.sqlite-wal' not in calls[-1] and '/synthetic/state.sqlite-shm' not in calls[-1]
+sidecar_error = PermissionError
+try: inspect('', 1)
+except PermissionError: pass
+else: raise AssertionError('An inaccessible sidecar was treated as absent')
+assert len(calls) == 2
+sidecar_error = None
 for output in ('p12\nf3\naw\n', 'p12\nf3\nau\n', 'p12\nf3\n', 'unparsed'):
     try: inspect(output)
     except RuntimeError: pass
@@ -4841,7 +4856,7 @@ else: raise AssertionError('An incomplete profile inspection was accepted')
     )[0];
     const scenario = String.raw`
 expected = {'databasePath': '/synthetic/state/state.sqlite', 'profile': '/synthetic/profile'}
-pathlib.Path.exists = lambda path: True
+os.lstat = lambda path, *, dir_fd=None: os.stat_result((0,) * 10)
 clock, waits, calls = [0.0], [], []
 time.monotonic = lambda: clock[0]
 def wait(delay):

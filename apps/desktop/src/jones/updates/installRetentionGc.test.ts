@@ -255,6 +255,22 @@ describe("runBoundedInstallRetention", () => {
 });
 
 describe("recordInstallRetentionReport", () => {
+  it("keeps the first consecutive hold timestamp until cleanup recovers", async () => {
+    const { root, manifestPath } = await runtime();
+    const { helper } = scripted(root, [plan({})]);
+    const clean = await runBoundedInstallRetention({ manifestPath, helper });
+    const held = { ...clean, status: "held" as const };
+    const target = NodePath.join(root, INSTALL_RETENTION_STATUS_FILE);
+    const first = "2026-12-05T00:00:00.000Z";
+    const later = "2026-12-09T00:00:00.000Z";
+    await recordInstallRetentionReport(manifestPath, held, first);
+    await recordInstallRetentionReport(manifestPath, held, later);
+    expect(JSON.parse(await NodeFSP.readFile(target, "utf8")).heldSince).toBe(first);
+    await recordInstallRetentionReport(manifestPath, clean, later);
+    await recordInstallRetentionReport(manifestPath, held, later);
+    expect(JSON.parse(await NodeFSP.readFile(target, "utf8")).heldSince).toBe(later);
+  });
+
   it("replaces the private diagnostic beside the manifest", async () => {
     const { root, manifestPath } = await runtime();
     const { helper } = scripted(root, [plan({})]);

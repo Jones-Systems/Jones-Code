@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   doctorExitCode,
   doctorFindings,
+  formatDoctorFindings,
   retentionInspection,
   type RetentionInspection,
 } from "./installDoctorFindings.ts";
@@ -49,6 +50,61 @@ describe("retentionInspection", () => {
 });
 
 describe("doctorFindings", () => {
+  it("reports every stale selection with its path and field, without offering a fix", () => {
+    const issues = ["one", "two"].map((id) => ({
+      path: "/runtime/attempt-selections/" + id + ".json",
+      field: "transactionId",
+      reason: "stale-attempt-selection:" + id + "->missing:abc",
+    }));
+    const inspection = retentionInspection({
+      protocol: 1,
+      operation: "install-retention",
+      status: "held",
+      issues,
+    });
+    const findings = doctorFindings(doctor([]), inspection);
+    expect(findings).toMatchObject(
+      issues.map((item) => ({
+        ...item,
+        class: "stale-attempt-selection",
+        fixable: false,
+      })),
+    );
+    const text = formatDoctorFindings(findings, inspection).join("\n");
+    for (const item of issues) expect(text).toContain(item.path + " (transactionId)");
+  });
+
+  it.each([
+    [0, 20_000_000_000, 0],
+    [1, 0, 3],
+    [0, 20_000_000_001, 3],
+  ])("escalates after three days + %i ms or %i bytes", (extra, reclaimableBytes, code) => {
+    const heldSince = "2026-12-01T00:00:00Z";
+    const inspection = retentionInspection({
+      protocol: 1,
+      operation: "install-retention",
+      status: "held",
+      reason: "marker-identity-mismatch:manual:abc:pairSha256",
+      path: "/fixture/database-retirement.json",
+      field: "pairSha256",
+      heldSince,
+      reclaimableBytes,
+    });
+    const findings = doctorFindings(
+      doctor([]),
+      inspection,
+      Date.parse(heldSince) + 3 * 86400000 + extra,
+    );
+    expect(findings[0]).toMatchObject({
+      class: "marker-identity-mismatch",
+      severity: code === 3 ? "could-not-inspect" : "holds-cleanup-only",
+    });
+    expect(doctorExitCode(findings)).toBe(code);
+    expect(formatDoctorFindings(findings, inspection).join("\n")).toContain(
+      "/fixture/database-retirement.json (pairSha256)",
+    );
+  });
+
   it("lists only entries that need attention, with fixability and a hint", () => {
     const findings = doctorFindings(
       doctor([

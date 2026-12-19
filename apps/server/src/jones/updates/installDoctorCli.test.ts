@@ -274,6 +274,44 @@ it.layer(Layer.mergeAll(NodeServices.layer, TestConsole.layer))("install doctor 
   );
 
   it.effect.skipIf(!hasSystemPython)(
+    "shows the stale selection in JSON and text and escalates a large hold",
+    () =>
+      Effect.gen(function* () {
+        const issue = {
+          reason: "stale-attempt-selection:one->missing:abc",
+          path: "/fixture/attempt-selections/one.json",
+          field: "transactionId",
+        };
+        const { baseDir } = yield* fixture(helperContent(FAKE_HELPER), {
+          doctor: { status: "clean", transactions: [] },
+          retention: {
+            ...retentionHeld,
+            ...issue,
+            issues: [issue],
+            reclaimableBytes: 20_000_000_001,
+          },
+        });
+        yield* runDoctor(["--base-dir", baseDir, "--json"]);
+        const inspected = yield* printed;
+        expect(inspected.findings).toMatchObject([
+          {
+            ...issue,
+            class: "stale-attempt-selection",
+            severity: "could-not-inspect",
+            fixable: false,
+          },
+        ]);
+        expect(inspected.exitCode).toBe(3);
+        process.exitCode = undefined;
+        yield* runDoctor(["--base-dir", baseDir]);
+        const text = String((yield* TestConsole.logLines).at(-1));
+        expect(text).toContain(issue.reason);
+        expect(text).toContain(issue.path + " (transactionId)");
+        expect(text).not.toContain("Blocks install");
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect.skipIf(!hasSystemPython)(
     "reports held retention as a cleanup hold without blocking the install",
     () =>
       Effect.gen(function* () {
