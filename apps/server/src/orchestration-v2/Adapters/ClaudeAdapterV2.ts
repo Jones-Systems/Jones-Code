@@ -102,12 +102,10 @@ import { toMcpElicitationResponse } from "../../provider/CodexMcpElicitation.ts"
 import { forkClaudeHistorySession } from "../../claudeHistoryWorker.ts";
 import { accountIdentityDigest } from "../../jones/accountRouting/accountBinding.ts";
 import {
-  claudeObservedPaidSafety,
-  claudeCompanionPaidOn,
+  claudeAutoAllowanceRefusal,
   hasNativeClaudeRoute,
   verifyClaudeAutoIdentity,
 } from "../../jones/accountRouting/claudeEvidence.ts";
-import { isPaidSafetyOff, paidSafetyStatus } from "../../jones/accountRouting/policy.ts";
 import {
   recordReactiveAccountLimit,
   rejection,
@@ -17448,37 +17446,27 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               if (digest === undefined) return;
               const cwd = turnInput.runtimePolicy.cwd;
               const environment = querySession.options.env ?? adapterOptions.environment;
-              const companionPaid =
-                cwd !== null &&
-                (yield* claudeCompanionPaidOn(
-                  {
-                    ...(yield* autoAccountFiles(cwd, environment)),
-                    cwd,
-                    environment,
-                    settings: adapterOptions.settings,
-                  },
-                  digest,
-                ).pipe(
-                  Effect.provideService(FileSystem.FileSystem, fileSystem),
-                  Effect.provideService(Path.Path, path),
-                  Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-                ));
-              const usage = yield* querySession.query.readUsage ?? Effect.undefined;
-              const observed = claudeObservedPaidSafety(usage);
-              const ownerAttested =
-                observed.status === "unknown" &&
-                observed.attestationAllowed &&
-                (yield* (
-                  routingPolicyStore
-                    ?.hasClaudeBillingAttestation(digest)
-                    .pipe(Effect.orElseSucceed(() => false)) ?? Effect.succeed(false)
-                ));
-              if (companionPaid || !isPaidSafetyOff(paidSafetyStatus(observed, ownerAttested))) {
-                return yield* queryRunnerError(
-                  "Claude Auto requires extra usage to be verifiably disabled on the running provider.",
-                  "verifyAutoAllowance",
-                );
-              }
+              const refusal = yield* claudeAutoAllowanceRefusal({
+                launch:
+                  cwd === null
+                    ? undefined
+                    : {
+                        ...(yield* autoAccountFiles(cwd, environment)),
+                        cwd,
+                        environment,
+                        settings: adapterOptions.settings,
+                      },
+                digest,
+                model: turnInput.modelSelection.model,
+                usageAccess: adapterOptions.usageAccess,
+                readUsage: querySession.query.readUsage,
+                store: routingPolicyStore,
+              }).pipe(
+                Effect.provideService(FileSystem.FileSystem, fileSystem),
+                Effect.provideService(Path.Path, path),
+                Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+              );
+              if (refusal) return yield* queryRunnerError(refusal, "verifyAutoAllowance");
               if ((yield* Ref.get(queryContext)) !== querySession || querySession.stopping) {
                 return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                   driver: CLAUDE_PROVIDER,

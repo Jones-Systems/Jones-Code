@@ -19,7 +19,7 @@ import { vi } from "vite-plus/test";
 import { BUNDLED_CLAUDE_MODEL_CATALOG } from "../../provider/ClaudeModelCatalog.ts";
 import {
   claudeAutoAccountIdentity,
-  claudeCompanionPaidOn,
+  claudeCompanionVeto,
   observeClaudeNativeAccount,
   verifyClaudeAutoIdentity,
 } from "./claudeEvidence.ts";
@@ -291,19 +291,21 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       const matched = yield* observe;
       assert.equal(matched.allowance?.status, "eligible");
       assert.deepEqual(matched.billing, { status: "unknown", attestationAllowed: true });
-      const veto = claudeCompanionPaidOn(
+      const veto = claudeCompanionVeto(
         { ...launch, settings, cwd: home },
         accountIdentityDigest("claudeAgent", verified!),
+        model,
+        Effect.succeed(true),
       ).pipe(
         Effect.provideService(HostProcess.Environment, { HOME: home }),
         Effect.provideService(HostProcess.Hostname, hostname),
       );
-      assert.isFalse(yield* veto);
+      assert.isUndefined(yield* veto);
       paid = true;
-      assert.isTrue(yield* veto);
+      assert.equal(yield* veto, "paid_on");
       assert.deepEqual((yield* observe).billing, { status: "on" });
       nativeEmail = "different@example.invalid";
-      assert.isFalse(yield* veto);
+      assert.isUndefined(yield* veto);
       assert.equal((yield* observe).allowance?.status, "unknown");
       yield* writeBinding("node");
       query.mockClear();

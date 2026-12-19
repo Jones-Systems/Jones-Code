@@ -1,5 +1,9 @@
 import { resolveSettings } from "@anthropic-ai/claude-agent-sdk";
-import type { ClaudeSettings, ServerProviderModel } from "@t3tools/contracts";
+import {
+  ProviderDriverKind,
+  type ClaudeSettings,
+  type ServerProviderModel,
+} from "@t3tools/contracts";
 import { resolveClaudeLaunchOptions } from "../provider/claudeLaunchOptions.ts";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import * as Clock from "effect/Clock";
@@ -29,13 +33,18 @@ import { classifyClaudeEvaluatorLaunchArgs } from "../../textGeneration/jones/cl
 import {
   claudeAllowance,
   currentObservation,
+  isPaidSafetyOff,
   isReportedUsagePercent,
+  paidSafetyStatus,
+  readRoutingEvidence,
   withRoutingEvidence,
   type AllowanceWindow,
   type AccountAllowance,
   type ObservedPaidSafety,
 } from "./policy.ts";
 
+import { matchingLimit, reconciledLimits, transientLimits } from "./reactiveAccountLimits.ts";
+import type { RoutingPolicyStore } from "./routingPolicyStore.ts";
 import { timestamp as routingTimestamp } from "./routingPolicy.ts";
 import { accountIdentityDigest } from "./accountBinding.ts";
 import type { PaidUsageEvidence } from "./accountObservation.ts";
@@ -383,10 +392,15 @@ const probeCompanion = Effect.fn("AccountRouting.probeCompanion")(function* (
 
 // Re-discover the controlled launcher and re-bind the companion immediately
 // before prompt offer. Missing or negative evidence never authorizes a wrapper.
-export const claudeCompanionPaidOn = Effect.fn("AccountRouting.claudeCompanionPaidOn")(
-  function* (input: Parameters<typeof probeCompanion>[0], digest: string) {
+export const claudeCompanionVeto = Effect.fn("AccountRouting.claudeCompanionVeto")(
+  function* (
+    input: Parameters<typeof probeCompanion>[0],
+    digest: string,
+    model: string,
+    usageAccess: Effect.Effect<boolean>,
+  ) {
     const binaryPath = input.settings.binaryPath;
-    if (!claudeFleetLauncherAlias(binaryPath)) return false;
+    if (!claudeFleetLauncherAlias(binaryPath) || !(yield* usageAccess)) return;
     const wrapper = yield* verifyClaudeAccount({
       ...input,
       binaryPath,
@@ -395,17 +409,70 @@ export const claudeCompanionPaidOn = Effect.fn("AccountRouting.claudeCompanionPa
     });
     if (
       !wrapper?.companionBinary ||
-      accountIdentityDigest("claudeAgent", wrapper.identity) !== digest
+      accountIdentityDigest("claudeAgent", wrapper.identity) !== digest ||
+      !(yield* usageAccess)
     )
-      return false;
+      return;
+    const observedAt = yield* Clock.currentTimeMillis;
     const probe = yield* probeCompanion(input, wrapper.companionBinary, wrapper.identity);
-    return (
-      currentObservation(Date.parse(probe?.usageCheckedAt ?? ""), yield* Clock.currentTimeMillis) &&
-      claudeObservedPaidSafety(probe?.usage).status === "on"
-    );
+    const now = yield* Clock.currentTimeMillis;
+    if (!probe || !currentObservation(Date.parse(probe.usageCheckedAt ?? ""), now)) return;
+    if (claudeObservedPaidSafety(probe.usage).status === "on") return "paid_on" as const;
+    const allowance = claudeProbeAllowance(probe, model, observedAt, now);
+    // Admission reserves can be relaxed by a drain phase or an expiring week.
+    // Only actual exhaustion vetoes a launch that already passed selection.
+    if (allowance && readRoutingEvidence(allowance)?.zeroAllowance?.status === "blocked")
+      return "exhausted" as const;
   },
   Effect.timeout("10 seconds"),
-  Effect.orElseSucceed(() => false),
+  Effect.orElseSucceed(() => undefined),
+);
+
+export const claudeAutoAllowanceRefusal = Effect.fn("AccountRouting.claudeAutoAllowanceRefusal")(
+  function* (input: {
+    readonly launch: Parameters<typeof probeCompanion>[0] | undefined;
+    readonly digest: string;
+    readonly model: string;
+    readonly usageAccess: Effect.Effect<boolean> | undefined;
+    readonly readUsage: Effect.Effect<ClaudeCapabilitiesProbe["usage"]> | undefined;
+    readonly store: RoutingPolicyStore["Service"] | undefined;
+  }) {
+    const { launch, digest, model, usageAccess, store } = input;
+    if (!usageAccess || !(yield* usageAccess)) return "usage_access" as const;
+    const veto = launch && (yield* claudeCompanionVeto(launch, digest, model, usageAccess));
+    if (!(yield* usageAccess)) return "usage_access" as const;
+    const usage = yield* input.readUsage ?? Effect.undefined;
+    if (!(yield* usageAccess)) return "usage_access" as const;
+    const observed = claudeObservedPaidSafety(usage);
+    const ownerAttested =
+      observed.status === "unknown" &&
+      observed.attestationAllowed &&
+      (yield* (
+        store?.hasClaudeBillingAttestation(digest).pipe(Effect.orElseSucceed(() => false)) ??
+        Effect.succeed(false)
+      ));
+    if (veto === "paid_on" || !isPaidSafetyOff(paidSafetyStatus(observed, ownerAttested)))
+      return "billing" as const;
+    if (veto === "exhausted") return "exhausted" as const;
+
+    // A rejection can arrive while either native control is pending. This last
+    // read never clears a durable rejection or advances a routing phase.
+    if (!(yield* usageAccess)) return "usage_access" as const;
+    const family = ProviderDriverKind.make("claudeAgent");
+    const now = yield* Clock.currentTimeMillis;
+    const limits = store
+      ? yield* store.limits.read(family, now).pipe(Effect.orElseSucceed(() => undefined))
+      : transientLimits(family, now);
+    if (!(yield* usageAccess)) return "usage_access" as const;
+    if (!limits) return "limits_unavailable" as const;
+    if (
+      matchingLimit(reconciledLimits(limits, [], now), {
+        accountIdentityDigest: digest,
+        allowanceKey: model,
+      })
+    )
+      return "exhausted" as const;
+  },
 );
 
 export const observeClaudeNativeAccount = Effect.fn("AccountRouting.observeClaudeNativeAccount")(

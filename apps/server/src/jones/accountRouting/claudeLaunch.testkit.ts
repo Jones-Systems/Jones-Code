@@ -16,6 +16,7 @@ export const claudeLaunchFixture = (
   workspaceRoot: string,
   model: string,
   allowance: () => AccountAllowance = () => ({ status: "eligible", weekly: [] }),
+  identities: readonly string[] = ["fixture"],
 ) => {
   const instanceId = ProviderInstanceId.make("claudeAgent");
   const driver = ProviderDriverKind.make("claudeAgent");
@@ -50,38 +51,43 @@ export const claudeLaunchFixture = (
       },
     ],
   };
-  const instance: ProviderInstance = {
-    instanceId,
-    driverKind: driver,
-    enabled: true,
-    displayName: undefined,
-    continuationIdentity: { driverKind: driver, continuationKey: "test" },
-    snapshot: {
-      getSnapshot: Effect.succeed(provider),
-      refresh: Effect.succeed(provider),
-      streamChanges: Stream.empty,
-      applyUsageLimits: () => Effect.void,
-    } as unknown as ProviderInstance["snapshot"],
-    orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
-    textGeneration: {} as ProviderInstance["textGeneration"],
-  };
-  registerFamilyAdapter(instance.orchestrationAdapter, {
-    driverKind: driver,
-    requiresPaidSafety: true,
-    observe: () =>
-      Effect.succeed({
-        accountIdentity: "fixture",
-        models: provider.models,
-        allowance,
-        billingSafety: () => ({ status: "verified_off" as const }),
-      }),
+  const instances = identities.map((accountIdentity, index) => {
+    const id = index === 0 ? instanceId : ProviderInstanceId.make(`claudeAgent_${index}`);
+    const snapshot = Effect.succeed({ ...provider, instanceId: id });
+    const instance: ProviderInstance = {
+      instanceId: id,
+      driverKind: driver,
+      enabled: true,
+      displayName: undefined,
+      continuationIdentity: { driverKind: driver, continuationKey: "test" },
+      snapshot: {
+        getSnapshot: snapshot,
+        refresh: snapshot,
+        streamChanges: Stream.empty,
+        applyUsageLimits: () => Effect.void,
+      } as unknown as ProviderInstance["snapshot"],
+      orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+      textGeneration: {} as ProviderInstance["textGeneration"],
+    };
+    registerFamilyAdapter(instance.orchestrationAdapter, {
+      driverKind: driver,
+      requiresPaidSafety: true,
+      observe: () =>
+        Effect.succeed({
+          accountIdentity,
+          models: provider.models,
+          allowance,
+          billingSafety: () => ({ status: "verified_off" as const }),
+        }),
+    });
+    return instance;
   });
-  const find = (id: ProviderInstanceId) => (id === instanceId ? instance : undefined);
+  const find = (id: ProviderInstanceId) => instances.find((instance) => instance.instanceId === id);
   const layer = Layer.mergeAll(
     Layer.succeed(Instances.ProviderInstanceRegistry, {
       getInstance: (id) => Effect.succeed(find(id)),
       getCatalogSource: find,
-      listInstances: Effect.succeed([instance]),
+      listInstances: Effect.succeed(instances),
       listUnavailable: Effect.succeed([]),
       streamChanges: Stream.empty,
       subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
@@ -94,7 +100,10 @@ export const claudeLaunchFixture = (
       isScratchProject: () => Effect.succeed(false),
     }),
   );
-  return { provider, layer, instanceId, driver };
+  const providerInstances = Object.fromEntries(
+    instances.map(({ instanceId, enabled }) => [instanceId, { driver, enabled }]),
+  );
+  return { provider, layer, instanceId, driver, providerInstances };
 };
 
 /** Exercise the production decision and error mapping with a single blocking phase. */

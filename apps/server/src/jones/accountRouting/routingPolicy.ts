@@ -212,6 +212,8 @@ export interface RoutingPolicyEvaluation {
   >;
   readonly launchCandidates: ReadonlyArray<RoutingCandidate>;
   readonly preferredAccounts: ReadonlyArray<AccountKey>;
+  /** A stalled rule can spill to baseline while retaining its phase index. */
+  readonly preferenceSource: "baseline" | "rule";
   readonly ruleId: string | null;
   readonly phaseIndex: number | null;
   readonly newLatches: ReadonlyArray<PhaseLatchCandidate>;
@@ -340,7 +342,13 @@ export function evaluateRoutingPolicy(input: {
     };
   });
   const rule = policy && activeRoutingRule(policy, now);
-  const base = { candidates, billingSafety, billingDrops, ruleId: rule?.id ?? null };
+  const base = {
+    candidates,
+    billingSafety,
+    billingDrops,
+    ruleId: rule?.id ?? null,
+    preferenceSource: "rule" as const,
+  };
   const newLatches: Array<PhaseLatchCandidate> = [];
   let completedPhase = false;
 
@@ -363,6 +371,7 @@ export function evaluateRoutingPolicy(input: {
             }
           : { ...selection, reason: "noAllowance" },
       preferredAccounts: accountKeys(candidates),
+      preferenceSource: "baseline",
       launchCandidates,
       phaseIndex,
       newLatches,
