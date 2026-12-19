@@ -329,6 +329,7 @@ export const make = Effect.gen(function* () {
       providerWorkspaceSnapshotsOnDemand: true,
       modelCatalogRefresh: true,
       accountAutoRouting: true,
+      accountAutoRoutingWorktree: true,
       usagePriceOverrides: true,
       usageModelAliases: true,
       threadPinning: true,

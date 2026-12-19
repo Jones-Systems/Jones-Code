@@ -29,6 +29,7 @@ import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subage
 import { deriveProviderSubagentStatus } from "@t3tools/client-runtime/state/thread-execution";
 import {
   deriveThreadRelationshipGraph,
+  selectLatestSubagentsByChildThread,
   immediateThreadRelationships,
   isParentThreadRelationship,
   threadRelationshipRowStatus,
@@ -339,24 +340,23 @@ export function JonesLinkedRelationshipsPanel(props: {
   const projected = projection?.subagents ?? [];
   const runtimeSubagents = projectedSubagentsToRuntime(projected);
   const byId = new Map(runtimeSubagents.map((agent) => [agent.id, agent]));
+  const localAgents = projected.filter((agent) => agent.remoteChild === undefined);
   const subagentsByThreadId = new Map(
-    projected
-      .filter((subagent) => subagent.childThreadId !== null && subagent.remoteChild === undefined)
-      .map((subagent) => [
-        subagent.childThreadId,
-        {
-          ...byId.get(subagent.id)!,
-          id: subagent.id,
-          threadId: subagent.threadId,
-          runId: subagent.runId,
-          nativeTaskRef: subagent.nativeTaskRef,
-          nativeStatus: subagent.status,
-          driver: subagent.driver,
-          providerInstanceId: subagent.providerInstanceId,
-          origin: subagent.origin,
-          modelSelection: subagent.modelSelection,
-        },
-      ]),
+    Array.from(selectLatestSubagentsByChildThread(localAgents), ([childThreadId, subagent]) => [
+      childThreadId,
+      {
+        ...byId.get(subagent.id)!,
+        id: subagent.id,
+        threadId: subagent.threadId,
+        runId: subagent.runId,
+        nativeTaskRef: subagent.nativeTaskRef,
+        nativeStatus: subagent.status,
+        driver: subagent.driver,
+        providerInstanceId: subagent.providerInstanceId,
+        origin: subagent.origin,
+        modelSelection: subagent.modelSelection,
+      },
+    ]),
   );
   const workflowGroupsById = new Map(
     deriveWorkflowGroups(runtimeSubagents).map((group) => [group.workflow.id, group]),
@@ -372,7 +372,7 @@ export function JonesLinkedRelationshipsPanel(props: {
         ? null
         : {
             ...projection,
-            subagents: projected.filter((agent) => agent.remoteChild === undefined),
+            subagents: localAgents,
           },
   });
   const currentProject = projects.find((project) => project.id === currentThread?.projectId);
@@ -428,11 +428,12 @@ export function JonesLinkedRelationshipsPanel(props: {
     graph.nodes.get(threadId)?.thread?.lineage.sideChat === true;
 
   const sideChats = visibleRelationships.filter(isChildSideChat);
-  const { related, active, previous, runningCount } = groupLineageRows(
-    visibleRelationships.filter((row) => !isChildSideChat(row)),
-    projected,
-    props.threadId,
-  );
+  const { related, active, previous, runningCount, pendingCount, unattachedCount } =
+    groupLineageRows(
+      visibleRelationships.filter((row) => !isChildSideChat(row)),
+      projected,
+      props.threadId,
+    );
   const entries = buildLinkedEntries({
     subject: ref,
     related,
@@ -452,6 +453,7 @@ export function JonesLinkedRelationshipsPanel(props: {
   if (
     entries.length === 0 &&
     runningCount === 0 &&
+    pendingCount === 0 &&
     !parentLink?.remote &&
     !linked.visible &&
     !canDetachWithSideChats
@@ -578,12 +580,13 @@ export function JonesLinkedRelationshipsPanel(props: {
   }
   const descendantStats = computeDescendantTreeStats(directSubagentRoots, allThreadShells);
   const treeRunningCount = runningCount + descendantStats.nestedRunningCount;
-  const totalSpawnedCount = entries.length + descendantStats.nestedSpawnedCount;
+  const totalSpawnedCount = entries.length + unattachedCount + descendantStats.nestedSpawnedCount;
 
   return (
     <LinkedThreadsSection
       key={scopedThreadKey(ref)}
       runningCount={runningCount}
+      pendingCount={pendingCount}
       treeRunningCount={treeRunningCount}
       count={entries.length}
       totalSpawnedCount={totalSpawnedCount}

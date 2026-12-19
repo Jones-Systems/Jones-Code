@@ -101,7 +101,8 @@ function freshAutoLaunch(prepared: PreparedThreadTurn) {
     prepared.payload.reuseExistingThread ||
     prepared.payload.creationSource !== "web" ||
     (prepared.payload.workspaceStrategy.type !== "root" &&
-      prepared.payload.workspaceStrategy.type !== "existing_worktree")
+      prepared.payload.workspaceStrategy.type !== "existing_worktree" &&
+      prepared.payload.workspaceStrategy.type !== "worktree")
   )
     return null;
   return prepared.payload;

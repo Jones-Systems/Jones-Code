@@ -271,13 +271,17 @@ describe("ProjectSetupScriptRunner", () => {
     }),
   );
 
-  it.effect.each(["opening", "completion"] as const)(
+  it.effect.each(["opening", "completion", "guarded write"] as const)(
     "stops pending setup when cancelled during %s",
     (phase) =>
       Effect.gen(function* () {
         const opening = yield* Deferred.make<void>();
         const { start, listeners, writes, emit } = yield* makeHarness(
-          phase === "opening" ? { opening } : {},
+          phase === "opening"
+            ? { opening }
+            : phase === "guarded write"
+              ? { canWriteCommand: Effect.succeed(true) }
+              : {},
         );
         const pending =
           phase === "opening"
@@ -285,7 +289,9 @@ describe("ProjectSetupScriptRunner", () => {
             : yield* start.pipe(
                 Effect.map((result) =>
                   result.status === "started" && result.completion
-                    ? result.completion.pipe(Effect.asVoid)
+                    ? phase === "guarded write"
+                      ? result.writeCompletion
+                      : result.completion.pipe(Effect.asVoid)
                     : Effect.die("setup did not start"),
                 ),
               );

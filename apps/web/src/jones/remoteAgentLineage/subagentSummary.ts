@@ -187,6 +187,7 @@ export function computeDescendantTreeStats(
 
 export function formatLinkedSectionHeading(input: {
   readonly runningCount: number;
+  readonly pendingCount?: number | undefined;
   readonly treeRunningCount?: number | undefined;
   readonly count: number;
   readonly totalSpawnedCount?: number | undefined;
@@ -198,11 +199,13 @@ export function formatLinkedSectionHeading(input: {
   const suffix = input.incomplete ? "+" : "";
 
   const linkedLabel = msg("Linked");
+  const pending = input.pendingCount ?? 0;
+  const pendingPart = pending > 0 ? ` · ${pending} ${msg("pending")}` : "";
   const runningLabel = msg("running");
   if (directRunning > 0 || treeRunning > 0) {
     const nestedPart = treeRunning > directRunning ? ` (${treeRunning})` : "";
-    return `${linkedLabel} · ${directRunning} ${runningLabel}${nestedPart} · ${totalCount}${suffix}`;
+    return `${linkedLabel} · ${directRunning} ${runningLabel}${nestedPart}${pendingPart} · ${totalCount}${suffix}`;
   }
 
-  return `${linkedLabel} · ${totalCount}${suffix}`;
+  return `${linkedLabel}${pendingPart} · ${totalCount}${suffix}`;
 }

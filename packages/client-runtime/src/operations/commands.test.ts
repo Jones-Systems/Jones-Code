@@ -109,6 +109,7 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
   readonly projectionRequests?: ThreadId[];
   readonly advertiseServerResolvedCommandContext?: boolean;
   readonly advertiseAccountAutoRouting?: boolean;
+  readonly advertiseWorktreeAuto?: boolean;
   readonly projectionInputs?: OrchestrationV2GetThreadProjectionInput[];
   readonly advertiseThreadStop?: boolean;
   readonly guardedActiveReorder?: boolean;
@@ -169,6 +170,9 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
           threadActiveReorder: true,
           ...(input.guardedActiveReorder ? { threadActiveReorderExpectedPosition: true } : {}),
           serverResolvedCommandContext: input.advertiseServerResolvedCommandContext === true,
+          ...(input.advertiseWorktreeAuto === undefined
+            ? {}
+            : { accountAutoRoutingWorktree: input.advertiseWorktreeAuto }),
           ...(input.advertiseAccountAutoRouting === undefined
             ? {}
             : { accountAutoRouting: input.advertiseAccountAutoRouting }),
@@ -1718,6 +1722,7 @@ describe("automatic account launches", () => {
         projects: [],
         launches,
         advertiseAccountAutoRouting: true,
+        advertiseWorktreeAuto: true,
       });
 
       yield* startThreadTurn(turn).pipe(
@@ -1771,32 +1776,67 @@ describe("automatic account launches", () => {
     }).pipe(Effect.provide(layerTestCrypto)),
   );
 
-  it.effect("blocks a prepared launch after reconnecting to an older server", () =>
-    Effect.gen(function* () {
-      const launches: OrchestrationV2ThreadLaunchInput[] = [];
-      const supervisor = yield* makeSupervisor({
-        commands: [],
-        projects: [],
-        launches,
-        advertiseAccountAutoRouting: true,
-      });
-      const prepared = yield* prepareThreadTurn(turn).pipe(
-        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
-      );
-      const legacy = yield* makeSupervisor({ commands: [], projects: [], launches });
-      yield* SubscriptionRef.set(supervisor.session, yield* SubscriptionRef.get(legacy.session));
-
-      const outcome = yield* Effect.result(
-        dispatchPreparedThreadTurn(prepared).pipe(
+  it.effect.each([null, "/existing"])(
+    "preserves Auto on older Auto sessions for checkout %s",
+    (worktreePath) =>
+      Effect.gen(function* () {
+        const launches: OrchestrationV2ThreadLaunchInput[] = [];
+        const supervisor = yield* makeSupervisor({
+          commands: [],
+          projects: [],
+          launches,
+          advertiseAccountAutoRouting: true,
+        });
+        const createThread = { ...turn.bootstrap.createThread, worktreePath, branch: "feature" };
+        yield* startThreadTurn({ ...turn, bootstrap: { createThread } }).pipe(
           Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
-        ),
-      );
-      expect(outcome).toMatchObject({
-        _tag: "Failure",
-        failure: { _tag: "AccountAutoRoutingSessionError" },
-      });
-      expect(launches).toEqual([]);
-    }).pipe(Effect.provide(layerTestCrypto)),
+        );
+        expect(launches).toMatchObject([
+          {
+            accountRouting: { mode: "auto" },
+            workspaceStrategy:
+              worktreePath === null
+                ? { type: "root" }
+                : { type: "existing_worktree", worktreePath },
+          },
+        ]);
+      }).pipe(Effect.provide(layerTestCrypto)),
+  );
+
+  it.effect.each([{}, { advertiseAccountAutoRouting: true }])(
+    "blocks a prepared worktree launch after reconnecting to an older server %j",
+    (capabilities) =>
+      Effect.gen(function* () {
+        const launches: OrchestrationV2ThreadLaunchInput[] = [];
+        const supervisor = yield* makeSupervisor({
+          commands: [],
+          projects: [],
+          launches,
+          advertiseAccountAutoRouting: true,
+          advertiseWorktreeAuto: true,
+        });
+        const prepared = yield* prepareThreadTurn(turn).pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+        );
+        const legacy = yield* makeSupervisor({
+          commands: [],
+          projects: [],
+          launches,
+          ...capabilities,
+        });
+        yield* SubscriptionRef.set(supervisor.session, yield* SubscriptionRef.get(legacy.session));
+
+        const outcome = yield* Effect.result(
+          dispatchPreparedThreadTurn(prepared).pipe(
+            Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          ),
+        );
+        expect(outcome).toMatchObject({
+          _tag: "Failure",
+          failure: { _tag: "AccountAutoRoutingSessionError" },
+        });
+        expect(launches).toEqual([]);
+      }).pipe(Effect.provide(layerTestCrypto)),
   );
 });
 

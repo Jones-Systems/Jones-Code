@@ -1078,7 +1078,9 @@ export const make = Effect.gen(function* () {
       Effect.andThen(cleanupObservation),
     );
     const writeCompletion = Deferred.await(written).pipe(
-      Effect.onInterrupt(() => (owned ? cancelPendingWrite : Effect.void)),
+      Effect.onInterrupt(() =>
+        owned || input.canWriteCommand !== undefined ? cancelPendingWrite : Effect.void,
+      ),
     );
 
     const observedCompletion = observed?.completion.pipe(

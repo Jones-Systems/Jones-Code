@@ -1360,6 +1360,7 @@ export const make = Effect.gen(function* () {
           ),
           Effect.flatMap((renamed) =>
             Effect.gen(function* () {
+              branch = renamed.branch;
               yield* threads
                 .dispatch({
                   type: "thread.metadata.update",
@@ -1711,6 +1712,7 @@ export const make = Effect.gen(function* () {
         yield* threads
           .dispatch({
             type: "prepared-run.release",
+            preparedCheckout: { worktreePath, branch },
             commandId:
               input.preparationReleaseCommandId ?? CommandId.make(`${input.commandId}:release`),
             threadId,

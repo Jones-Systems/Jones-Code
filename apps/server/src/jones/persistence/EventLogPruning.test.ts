@@ -35,6 +35,13 @@ interface Reader {
 }
 const readers: ReadonlyArray<Reader> = [
   {
+    file: "orchestration/PreparedCheckout.ts",
+    classification: "tolerate",
+    after:
+      "A missing preparation or materialization event cannot authorize setup in the thread's current checkout.",
+    proof: "orchestration-sync-597f909c/ThreadLaunchService.test.ts (Auto checkout retry)",
+  },
+  {
     file: "mcp/clientLaunch/ClientLaunchService.ts",
     classification: "tolerate",
     after:

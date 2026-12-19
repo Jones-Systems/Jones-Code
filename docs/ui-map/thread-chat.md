@@ -198,8 +198,10 @@ Settings, legacy navigation and packaged native shells were not exercised.
 mounts [ThreadRelationshipsControl](../../apps/web/src/components/chat/ThreadRelationshipsControl.tsx).
 Its [Linked section](../../apps/web/src/jones/linkedThreads/LinkedThreadsSection.tsx)
 starts collapsed and resets closed when the selected thread changes. The header
-shows distinct related threads, a plus sign for incomplete results, the running
-agent count and a Continued shortcut when a successor exists. Expanding it
+shows distinct related threads, a plus sign for incomplete results and a Continued
+shortcut when a successor exists. It counts pending, starting and queued tasks
+as pending, separately from running agents, even before a child thread appears.
+For retries, the latest task owns the child row after reconnect. Expanding it
 exposes Continuations, Parents, Delegated tasks, Side chats, Children, and Siblings & peers.
 The groups retain fork ancestry, context transfers, previous agents and their
 existing task controls. A related thread appears once, with additional
