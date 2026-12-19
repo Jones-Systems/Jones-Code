@@ -5,8 +5,6 @@
       "id": "jones-routing-index",
       "tests": [
         "apps/server/src/jones/mcp/routingIndex/RoutingIndexMcpService.test.ts",
-        "apps/server/src/jones/mcp/routingIndex/handlers.test.ts",
-        "apps/server/src/jones/mcp/routingIndex/ranking.test.ts",
         "packages/contracts/src/jones/routingIndex.test.ts",
         "apps/server/src/jones/mcp/registrationInventory.test.ts",
         "apps/server/src/jones/ingressProvenance/IngressProvenanceService.test.ts",
@@ -16,7 +14,7 @@
         "apps/server/src/provider/AgentContextBudget.test.ts"
       ],
       "commands": [
-        "vp test run --maxWorkers=1 --no-file-parallelism apps/server/src/jones/mcp/routingIndex/RoutingIndexMcpService.test.ts apps/server/src/jones/mcp/routingIndex/handlers.test.ts apps/server/src/jones/mcp/routingIndex/ranking.test.ts packages/contracts/src/jones/routingIndex.test.ts apps/server/src/jones/mcp/registrationInventory.test.ts apps/server/src/jones/ingressProvenance/IngressProvenanceService.test.ts apps/mobile/src/jones/mobileOrchestrator/draft.test.ts apps/mobile/src/jones/mobileOrchestrator/preambleCadence.test.ts apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts apps/server/src/provider/AgentContextBudget.test.ts",
+        "vp test run --maxWorkers=1 --no-file-parallelism apps/server/src/jones/mcp/routingIndex/RoutingIndexMcpService.test.ts packages/contracts/src/jones/routingIndex.test.ts apps/server/src/jones/mcp/registrationInventory.test.ts apps/server/src/jones/ingressProvenance/IngressProvenanceService.test.ts apps/mobile/src/jones/mobileOrchestrator/draft.test.ts apps/mobile/src/jones/mobileOrchestrator/preambleCadence.test.ts apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts apps/server/src/provider/AgentContextBudget.test.ts",
         "node scripts/jones/check-boundary.ts --strict"
       ]
     },

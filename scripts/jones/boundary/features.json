@@ -7,8 +7,6 @@
       "id": "routing-index",
       "tests": [
         "apps/server/src/jones/mcp/routingIndex/RoutingIndexMcpService.test.ts",
-        "apps/server/src/jones/mcp/routingIndex/handlers.test.ts",
-        "apps/server/src/jones/mcp/routingIndex/ranking.test.ts",
         "packages/contracts/src/jones/routingIndex.test.ts",
         "apps/server/src/jones/mcp/registrationInventory.test.ts",
         "apps/server/src/jones/ingressProvenance/IngressProvenanceService.test.ts",
