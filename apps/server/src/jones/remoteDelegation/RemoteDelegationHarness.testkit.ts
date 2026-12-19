@@ -265,7 +265,7 @@ export const makeBoxThread = Effect.gen(function* () {
 });
 
 /** The box's projects: more than a page, with this repository's last. */
-export const boxProjects: ReadonlyArray<Project> = [
+const boxProjects: ReadonlyArray<Project> = [
   ...Array.from({ length: 120 }, (_, index) => ({
     id: ProjectId.make(`project:box-other-${index}`),
     title: `other ${index}`,
@@ -305,16 +305,16 @@ export const serveBox = (thread: BoxThread) =>
 export const boxRunId = RunId.make("run:box");
 export const boxLaterRunId = RunId.make("run:box-later");
 export const boxQueuedRunId = RunId.make("run:box-queued");
-export const boxWakeRunId = RunId.make("run:box-wake");
+const boxWakeRunId = RunId.make("run:box-wake");
 export const continuationOf = (runId: RunId) => RunId.make(`${runId}:restarted`);
 
-export const unreachedBoxPort = () =>
+const unreachedBoxPort = () =>
   Effect.die(new Error("The box runs no orchestrator; its remote ports are never reached."));
 /**
  * The box's toolkits capture the orchestrator only as they are built. Its sends are
  * answered by this fixture's threads, so these ports fail fast if a test ever reaches them.
  */
-export const boxOrchestratorPorts: Pick<
+const boxOrchestratorPorts: Pick<
   Orchestrator.OrchestratorV2Shape,
   "remoteSendReceipts" | "followUpCommandOwner" | "recoverUsageLimitObligations"
 > = {
@@ -1067,7 +1067,7 @@ export const boxToolkitLayer = (thread: BoxThread) => {
     );
 };
 
-export const mcpClient = McpSchema.McpServerClient.of({
+const mcpClient = McpSchema.McpServerClient.of({
   clientId: 1,
   protocolVersion: "2025-06-18",
   clientCapabilities: {},
@@ -1108,7 +1108,7 @@ export const boxClaude: ServerProvider = {
   skills: [],
 };
 
-export const adapter = {
+const adapter = {
   instanceId,
   driver,
   getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
@@ -1367,7 +1367,7 @@ export const makeLaptop = (
 export const parentThreadId = ThreadId.make("thread:laptop-parent");
 export const parentRunId = RunId.make("run:laptop-parent");
 export const parentRootNode = NodeId.make("node:laptop-parent:root");
-export const parentSessionId = ProviderSessionId.make("native-session:laptop-parent");
+const parentSessionId = ProviderSessionId.make("native-session:laptop-parent");
 export const parentScope: McpInvocationContext.McpThreadInvocationScope = {
   environmentId: laptop.environmentId,
   requestNamespace: "provider-session:laptop-parent",
