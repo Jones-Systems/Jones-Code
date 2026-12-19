@@ -166,10 +166,6 @@ import { BackgroundWorkLines } from "./ThreadBackgroundWorkScreen.tsx";
 import { ThreadGuestShareBar, useThreadGuestShare } from "./ThreadGuestShareBar.tsx";
 import { useCanShareWithGuest } from "./ThreadGuestShareScreen.tsx";
 import { ThreadHandoffCard } from "./ThreadHandoffCard.tsx";
-import {
-  showThreadHostPressureNote,
-  useThreadHostPressureNote,
-} from "./ThreadHostPressureIcon.tsx";
 import { ThreadSideChatsRow } from "./ThreadSideChatsRow.tsx";
 import { MissingWorkspaceCard } from "./ThreadWorkspaceSheet.tsx";
 import { useCanMoveThreadWorkspace, useMissingWorkspace } from "./useThreadWorkspace.ts";
@@ -547,7 +543,6 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     shell !== null &&
     shell.archivedAt === null &&
     threadCanChangeProject(shell);
-  const hostPressure = useThreadHostPressureNote(environmentId, threadId);
 
   const { cwd } = useThreadWorkspace(threadRef);
   const activeInspectorMode: ThreadInspectorMode = (() => {
@@ -1083,15 +1078,6 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             systemImage: "arrow.up.left.and.arrow.down.right",
           },
         ]),
-    ...(hostPressure === null
-      ? []
-      : [
-          {
-            id: "host-pressure",
-            title: hostPressure.title,
-            systemImage: "exclamationmark.triangle",
-          },
-        ]),
     ...(devicePreviewCount > 0 && inspectorPreview === undefined
       ? [
           {
@@ -1346,8 +1332,6 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                       inspectorPreview?.onBackToAgents?.();
                     } else if (id === "maximize") {
                       inspectorPreview?.onMaximize();
-                    } else if (id === "host-pressure" && hostPressure !== null) {
-                      showThreadHostPressureNote(hostPressure);
                     } else if (id === "devices") {
                       openDevicePreview();
                     } else if (id === "browser") {

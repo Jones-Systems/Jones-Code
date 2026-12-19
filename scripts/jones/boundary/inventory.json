@@ -4421,7 +4421,12 @@
     "packages/provider-core/src/server/lazyAdapter.test.ts": "jones-tests-in-upstream",
     "packages/provider-core/src/server/lazyAdapter.ts": "accepted-shared",
     "packages/shared/src/markdownLinks.ts": "accepted-shared",
-    "packages/shared/src/questionAnswers.ts": "accepted-shared"
+    "packages/shared/src/questionAnswers.ts": "accepted-shared",
+    "apps/mobile/src/features/home/ThreadUndoNotice.tsx": "accepted-shared",
+    "apps/mobile-nitro/src/features/home/ThreadListRow.tsx": "accepted-shared",
+    "apps/mobile-nitro/src/features/thread/ThreadScreen.tsx": "accepted-shared",
+    "apps/web/src/jones/navigation/hostPressureSuppression.browser.test.tsx": "jones-owned",
+    "scripts/jones/boundary/fragments/remove-host-pressure-warnings.json": "jones-owned"
   },
   "jonesOwnedPaths": [
     "apps/desktop/scripts/ui-evidence/",
