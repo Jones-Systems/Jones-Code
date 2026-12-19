@@ -971,6 +971,7 @@ function poolWindows(accounts: readonly LimitAccount[], now: number): readonly L
 
 function limitsNotice(limits: ServerProviderUsageLimits): string | null {
   if (limits.unavailable?.reason === "unsupported") {
+    if (limits.windows.length && !limits.needsUsageAccess) return null;
     return limits.unavailable.message ?? "This account has no subscription limits.";
   }
   if (limits.unavailable?.reason === "probeFailed") {

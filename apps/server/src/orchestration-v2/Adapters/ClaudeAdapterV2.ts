@@ -103,11 +103,15 @@ import { forkClaudeHistorySession } from "../../claudeHistoryWorker.ts";
 import { accountIdentityDigest } from "../../jones/accountRouting/accountBinding.ts";
 import {
   claudeObservedPaidSafety,
+  claudeCompanionPaidOn,
   hasNativeClaudeRoute,
   verifyClaudeAutoIdentity,
 } from "../../jones/accountRouting/claudeEvidence.ts";
 import { isPaidSafetyOff, paidSafetyStatus } from "../../jones/accountRouting/policy.ts";
-import { recordReactiveAccountLimit } from "../../jones/accountRouting/reactiveAccountLimits.ts";
+import {
+  recordReactiveAccountLimit,
+  rejection,
+} from "../../jones/accountRouting/reactiveAccountLimits.ts";
 import { availableRoutingPolicyStore } from "../../jones/accountRouting/routingPolicyStore.ts";
 import { readClaudeQueryUsage } from "../../provider/ClaudeProvider.ts";
 import {
@@ -1014,6 +1018,10 @@ export interface ClaudeAgentSdkQueryOpenInput {
 
 export interface ClaudeAgentSdkQuerySession {
   readonly messages: Stream.Stream<SDKMessage, ClaudeAgentSdkQueryRunnerError>;
+  /** Read this process's initialization result without reinitializing an active query. */
+  readonly initialAccount?: Effect.Effect<
+    Awaited<ReturnType<ClaudeQuery["initializationResult"]>>["account"] | undefined
+  >;
   /** Refreshes account evidence on an idle query. Stdio reinitialization can reset pending hooks. */
   readonly reinitializeAccount?: Effect.Effect<
     Awaited<ReturnType<ClaudeQuery["reinitialize"]>>["account"] | undefined
@@ -2367,6 +2375,13 @@ export const layerQueryRunner: Layer.Layer<
         reinitializeAccount: Effect.tryPromise(() => queryRuntime.reinitialize()).pipe(
           Effect.map((init) => init.account ?? {}),
           Effect.timeout(CLAUDE_BOOT_TIMEOUT),
+          Effect.orElseSucceed(() => undefined),
+        ),
+        initialAccount: Effect.tryPromise({
+          try: () => queryRuntime.initializationResult(),
+          catch: () => undefined,
+        }).pipe(
+          Effect.map((init) => init.account ?? {}),
           Effect.orElseSucceed(() => undefined),
         ),
         readUsage: readClaudeQueryUsage(queryRuntime),
@@ -6469,6 +6484,7 @@ function claudeObservedRuntimeIdentity(model: string | undefined) {
 
 interface ClaudeLiveQueryContext {
   observedNativeSessionId: string | null;
+  observedModel?: string | undefined;
   readonly openingNativeSessionProof: ClaudeNativeSessionProof | undefined;
   nativeSessionFailure:
     | Cause.Cause<NativeSessionIdentityRejected | ProviderAdapter.ProviderAdapterV2Error>
@@ -7119,6 +7135,55 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         cause: "The selected Claude subscription route changed before startup.",
         nativeOutcome: "not_spawned",
       });
+  });
+  const verifyRejectedAccount = Effect.fn("ClaudeAdapterV2.verifyRejectedAccount")(
+    function* (live: ClaudeLiveQueryContext, context: ActiveClaudeTurnContext) {
+      const cwd = context.input.runtimePolicy.cwd;
+      const account = yield* live.query.initialAccount ?? Effect.undefined;
+      if (!cwd || !account) return;
+      const environment = live.options.env ?? adapterOptions.environment;
+      const files = yield* autoAccountFiles(cwd, environment);
+      if (
+        !(yield* hasNativeClaudeRoute({ cwd, configDir: files.configDir, customHome, environment }))
+      )
+        return;
+      const identity = yield* verifyClaudeAutoIdentity({
+        ...files,
+        binaryPath: adapterOptions.settings.binaryPath,
+        environment,
+        account,
+      });
+      return identity && accountIdentityDigest(CLAUDE_PROVIDER, identity);
+    },
+    Effect.provideService(FileSystem.FileSystem, fileSystem),
+    Effect.provideService(Path.Path, path),
+    Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    Effect.timeout("5 seconds"),
+    Effect.orElseSucceed(() => undefined),
+  );
+
+  const learnRejection = Effect.fn("ClaudeAdapterV2.learnRejection")(function* (
+    live: ClaudeLiveQueryContext,
+    context: ActiveClaudeTurnContext,
+    windowId: string | undefined,
+    resetAt: string | null,
+    now: number,
+  ) {
+    const digest =
+      context.input.runtimePolicy.autoAccountDigest ??
+      (yield* verifyRejectedAccount(live, context));
+    if (!digest) return;
+    yield* recordReactiveAccountLimit(
+      routingPolicyStore?.limits,
+      rejection(
+        CLAUDE_PROVIDER,
+        digest,
+        resetAt === null ? null : Date.parse(resetAt),
+        now,
+        windowId,
+        context.executedModel ?? live.observedModel,
+      ),
+    );
   });
   const announcedBypassDowngrades = new Set<ThreadId>();
   // Native session ids, so a resumed session does not repeat its notice.
@@ -13366,16 +13431,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             const blocked = rateLimitInfo.status === "rejected" && !overageAllowed;
             const limitType = rateLimitInfo.rateLimitType ?? "unknown";
             if (blocked) {
-              const digest = context.input.runtimePolicy.autoAccountDigest;
-              if (digest !== undefined) {
-                const reset = claudeUsageLimitResetAt(rateLimitInfo.resetsAt);
-                recordReactiveAccountLimit(
-                  CLAUDE_PROVIDER,
-                  digest,
-                  reset === null ? null : Date.parse(reset),
-                  DateTime.toEpochMillis(now),
-                );
-              }
+              yield* learnRejection(
+                liveQuery,
+                context,
+                update?.windows[0]?.id ?? rateLimitInfo.rateLimitType,
+                claudeUsageLimitResetAt(rateLimitInfo.resetsAt),
+                DateTime.toEpochMillis(now),
+              );
               context.rejectedRateLimitTypes.add(limitType);
               context.rateLimitResetTimes.set(
                 limitType,
@@ -14984,12 +15046,19 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               resultFailure?.class === "usage_limit"
                 ? { ...resultFailure, resetAt }
                 : resultFailure;
-            const digest = context.input.runtimePolicy.autoAccountDigest;
-            if (digest !== undefined && terminalFailure?.class === "usage_limit") {
-              recordReactiveAccountLimit(
-                CLAUDE_PROVIDER,
-                digest,
-                resetAt === null ? null : Date.parse(resetAt),
+            // A typed event was recorded at arrival. Never widen its scope by
+            // recording the terminal summary as a second, untyped rejection.
+            if (
+              terminalFailure?.class === "usage_limit" &&
+              (context.rateLimitResetTimes.size === 0 ||
+                (assistantLimit?.type != null &&
+                  !context.rateLimitResetTimes.has(assistantLimit.type)))
+            ) {
+              yield* learnRejection(
+                liveQuery,
+                context,
+                assistantLimit?.type ?? undefined,
+                assistantLimit?.resetAt ?? resetAt,
                 DateTime.toEpochMillis(resultArrivedAt),
               );
             }
@@ -16094,6 +16163,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               }),
             ),
           );
+          if (live.selection.apiModelId !== selection.apiModelId) live.observedModel = undefined;
           live.selection = selection;
           autoCompactThresholds.delete(live.nativeThreadId);
           // The running turn reads the new model's point on its next usage.
@@ -16974,6 +17044,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   }
                   if (message.type === "system" && message.subtype === "init") {
                     const reportedModel = Reflect.get(message, "model");
+                    context.observedModel =
+                      typeof reportedModel === "string"
+                        ? resolveClaudeReportedModelSlug(modelCatalog, reportedModel)
+                        : undefined;
                     const binding = ProviderAdapter.runtimeBinding(boundThread, runtimeGeneration);
                     if (binding !== undefined)
                       yield* emitProviderEvent({
@@ -17368,6 +17442,23 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             const verifyAutoAllowance = Effect.gen(function* () {
               const digest = turnInput.runtimePolicy.autoAccountDigest;
               if (digest === undefined) return;
+              const cwd = turnInput.runtimePolicy.cwd;
+              const environment = querySession.options.env ?? adapterOptions.environment;
+              const companionPaid =
+                cwd !== null &&
+                (yield* claudeCompanionPaidOn(
+                  {
+                    ...(yield* autoAccountFiles(cwd, environment)),
+                    cwd,
+                    environment,
+                    settings: adapterOptions.settings,
+                  },
+                  digest,
+                ).pipe(
+                  Effect.provideService(FileSystem.FileSystem, fileSystem),
+                  Effect.provideService(Path.Path, path),
+                  Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+                ));
               const usage = yield* querySession.query.readUsage ?? Effect.undefined;
               const observed = claudeObservedPaidSafety(usage);
               const ownerAttested =
@@ -17378,7 +17469,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     ?.hasClaudeBillingAttestation(digest)
                     .pipe(Effect.orElseSucceed(() => false)) ?? Effect.succeed(false)
                 ));
-              if (!isPaidSafetyOff(paidSafetyStatus(observed, ownerAttested))) {
+              if (companionPaid || !isPaidSafetyOff(paidSafetyStatus(observed, ownerAttested))) {
                 return yield* queryRunnerError(
                   "Claude Auto requires extra usage to be verifiably disabled on the running provider.",
                   "verifyAutoAllowance",

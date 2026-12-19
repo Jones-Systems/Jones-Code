@@ -1,6 +1,10 @@
 import type { QualifiedQuota, QualifiedQuotaMap } from "@t3tools/contracts";
 import { ProviderDriverKind } from "@t3tools/contracts";
-import { recordReactiveAccountLimit } from "./reactiveAccountLimits.ts";
+import {
+  recordReactiveAccountLimit,
+  rejection,
+  type makeReactiveLimitStore,
+} from "./reactiveAccountLimits.ts";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 
@@ -26,14 +30,19 @@ export function recordCodexExhaustion(
   digest: string | undefined,
   resetAt: string | null | undefined,
   now: number,
+  store?: ReturnType<typeof makeReactiveLimitStore>,
 ) {
-  if (!digest) return;
   const reset = resetAt ? Date.parse(resetAt) : NaN;
-  recordReactiveAccountLimit(
-    ProviderDriverKind.make("codex"),
-    digest,
-    reset > now ? reset : null,
-    now,
+  return recordReactiveAccountLimit(
+    store,
+    digest
+      ? rejection(
+          ProviderDriverKind.make("codex"),
+          digest,
+          Number.isFinite(reset) ? reset : null,
+          now,
+        )
+      : undefined,
   );
 }
 
@@ -194,5 +203,8 @@ export function codexAllowance(
     (quota.status !== "qualified" && quota.failureCode !== "incomplete_windows")
   )
     return withRoutingEvidence({ status: "unknown" }, { observedAt, windows: [] });
-  return withRoutingEvidence({ status: "eligible", weekly }, { observedAt, windows });
+  return withRoutingEvidence(
+    { status: "eligible", weekly },
+    { observedAt, windows, headroom: ["codex"] },
+  );
 }

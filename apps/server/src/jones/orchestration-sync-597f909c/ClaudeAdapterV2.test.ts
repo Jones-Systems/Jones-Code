@@ -28,6 +28,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { reactiveAccountLimit } from "../accountRouting/reactiveAccountLimits.ts";
+import reactiveMigration from "../persistence/Migrations/201_JonesReactiveAccountLimits.ts";
 import { availableRoutingPolicyStore } from "../accountRouting/routingPolicyStore.ts";
 import routingMigration from "../persistence/Migrations/187_JonesAccountRoutingPolicies.ts";
 import {
@@ -1110,6 +1111,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
                 return {
                   messages,
                   reinitializeAccount: options?.reinitializeAccount ?? Effect.undefined,
+                  initialAccount: Effect.succeed(options?.initialAccount),
                   readUsage: options?.readUsage ?? Effect.undefined,
                   offer: (message: SDKUserMessage) =>
                     Effect.sync(() => {
@@ -1145,6 +1147,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
               return {
                 messages,
                 reinitializeAccount: options?.reinitializeAccount ?? Effect.undefined,
+                initialAccount: Effect.succeed(options?.initialAccount),
                 readUsage: options?.readUsage ?? Effect.undefined,
                 offer: (message) =>
                   Effect.sync(() => {
@@ -1918,6 +1921,36 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             assert.propertyVal(revoked.cause, "method", "verifyAutoAllowance");
           }
           assert.lengthOf(harness.offeredMessages, 3);
+
+          yield* reactiveMigration;
+          const explicit = yield* turnFor(harness, 11);
+          yield* harness.runtime.startTurn({
+            ...explicit,
+            runtimePolicy: { ...explicit.runtimePolicy, cwd: homePath },
+          });
+          yield* harness.offerAndWait({
+            type: "rate_limit_event",
+            session_id: WAKE_NATIVE_SESSION,
+            uuid: "00000000-0000-4000-8000-000000000790",
+            rate_limit_info: {
+              status: "rejected",
+              resetsAt: resetSeconds,
+              rateLimitType: "seven_day_opus",
+            },
+          });
+          assert.deepEqual(
+            (yield* store.limits.read(ClaudeAdapterV2.CLAUDE_PROVIDER, now)).map((row) => [
+              row.accountKey,
+              row.windowKey,
+              row.resetsAt,
+            ]),
+            [[digest, "seven_day_opus", resetSeconds * 1000]],
+          );
+          yield* harness.offerAndWait(
+            makeResultFrame({ uuid: "explicit-limit-terminal", result: "Limit" }),
+          );
+          yield* Queue.take(harness.terminalReceipts);
+          assert.lengthOf(yield* store.limits.read(ClaudeAdapterV2.CLAUDE_PROVIDER, now), 1);
         }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
     );
 

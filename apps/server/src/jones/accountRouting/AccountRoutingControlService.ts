@@ -24,7 +24,12 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { makeAccountBindingStore } from "./accountBindingStore.ts";
-import { activeRoutingRule, isAccountInPreferredSet, reroutesAgentPins } from "./routingPolicy.ts";
+import {
+  billingSnapshot,
+  activeRoutingRule,
+  isAccountInPreferredSet,
+  reroutesAgentPins,
+} from "./routingPolicy.ts";
 import {
   InvalidRoutingPolicy,
   RoutingPolicyRevisionConflict,
@@ -157,6 +162,7 @@ const make = Effect.gen(function* () {
     );
     return {
       ...provenance,
+      ...(observed.family === "claudeAgent" ? { billingSafety: evaluation.billingSafety } : {}),
       ...(candidateDrops.length > 0 ? { candidateDrops } : {}),
       preferredAccounts: evaluation.preferredAccounts,
       candidates,
@@ -280,14 +286,13 @@ const make = Effect.gen(function* () {
         }).pipe(Effect.provide(probeContext), Effect.mapError(unavailable));
         const now = yield* Clock.currentTimeMillis;
         issuedAt = now;
-        const billing = observed.members.flatMap((candidate) =>
-          candidate.accountIdentityDigest === action.accountKey
-            ? [candidate.billingSafety?.(now)]
-            : [],
-        );
+        const billing = billingSnapshot(observed.billingObservations, now);
         if (
-          billing.some((evidence) => evidence?.status === "on") ||
-          !billing.some((evidence) => evidence?.status === "unknown" && evidence.attestationAllowed)
+          observed.deadlineReached ||
+          !billing.some(
+            (row) =>
+              row.accountKey === action.accountKey && !row.paidOnVeto && row.attestationAllowed,
+          )
         )
           return yield* invalid(
             "Attestation requires a verified Claude account that explicitly reports usage unavailable.",

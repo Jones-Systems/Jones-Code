@@ -85,6 +85,7 @@ export function limitsNotice(
     return resolve(msg("Allow usage access to show this agent's limits."));
   }
   if (limits.unavailable?.reason === "unsupported") {
+    if (limits.windows.length && !limits.needsUsageAccess) return null;
     return limits.unavailable.message ?? resolve(msg("This account has no subscription limits."));
   }
   if (limits.unavailable?.reason === "probeFailed") {

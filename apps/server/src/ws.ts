@@ -198,7 +198,10 @@ import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
 import * as McpSignIn from "./mcpApps/McpSignIn.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
-import { makeAccountRoutingRpcHandlers } from "./jones/accountRouting/rpcHandlers.ts";
+import {
+  accountRoutingSocketLayer,
+  makeAccountRoutingRpcHandlers,
+} from "./jones/accountRouting/rpcHandlers.ts";
 import { resolveLaunchAutoAccount } from "./jones/accountRouting/launchIngress.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
@@ -5153,6 +5156,7 @@ export const layer = Layer.unwrap(
     const workstreamFleet = yield* WorkstreamFleetWorker;
     const sql = yield* SqlClient.SqlClient;
     const historyMirror = yield* historyMirrorSocketLayer;
+    const accountRouting = yield* accountRoutingSocketLayer;
     // Server-lifetime instances: every socket shares one shell cache and queue compatibility owner.
     const shellMaterialization = yield* ShellMaterialization.ShellMaterialization;
     const queueCompatibility = yield* QueueCompatibility.QueueCompatibility;
@@ -5303,6 +5307,7 @@ export const layer = Layer.unwrap(
                 Layer.succeed(PeerClientPairing.PeerClientPairing, peerClientPairing),
                 Layer.succeed(ThreadHandoff.ThreadHandoff, threadHandoff),
                 historyMirror,
+                accountRouting,
               ]),
               Layer.provide(
                 SourceControlDiscovery.layer.pipe(

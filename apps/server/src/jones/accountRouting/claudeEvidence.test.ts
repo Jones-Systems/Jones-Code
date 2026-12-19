@@ -4,6 +4,7 @@ import * as NodeCrypto from "node:crypto";
 
 import * as ClaudeSdk from "@anthropic-ai/claude-agent-sdk";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { accountIdentityDigest } from "./accountBinding.ts";
 import { assert, it } from "@effect/vitest";
 import { ClaudeSettings } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -18,6 +19,7 @@ import { vi } from "vite-plus/test";
 import { BUNDLED_CLAUDE_MODEL_CATALOG } from "../../provider/ClaudeModelCatalog.ts";
 import {
   claudeAutoAccountIdentity,
+  claudeCompanionPaidOn,
   observeClaudeNativeAccount,
   verifyClaudeAutoIdentity,
 } from "./claudeEvidence.ts";
@@ -289,9 +291,19 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       const matched = yield* observe;
       assert.equal(matched.allowance?.status, "eligible");
       assert.deepEqual(matched.billing, { status: "unknown", attestationAllowed: true });
+      const veto = claudeCompanionPaidOn(
+        { ...launch, settings, cwd: home },
+        accountIdentityDigest("claudeAgent", verified!),
+      ).pipe(
+        Effect.provideService(HostProcess.Environment, { HOME: home }),
+        Effect.provideService(HostProcess.Hostname, hostname),
+      );
+      assert.isFalse(yield* veto);
       paid = true;
+      assert.isTrue(yield* veto);
       assert.deepEqual((yield* observe).billing, { status: "on" });
       nativeEmail = "different@example.invalid";
+      assert.isFalse(yield* veto);
       assert.equal((yield* observe).allowance?.status, "unknown");
       yield* writeBinding("node");
       query.mockClear();

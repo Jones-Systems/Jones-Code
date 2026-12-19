@@ -1,5 +1,6 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { assert, describe, it } from "@effect/vitest";
+import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodePath from "@effect/platform-node/NodePath";
 import {
   AccountRoutingDropReason,
@@ -33,6 +34,7 @@ import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { launchRoutingIntent } from "../mcp/accountRouting.ts";
 import clientLaunchMigration from "../persistence/Migrations/112_JonesClientLaunchRequests.ts";
 import bindingMigration from "../persistence/Migrations/176_JonesAutoAccountBindings.ts";
+import reactiveMigration from "../persistence/Migrations/201_JonesReactiveAccountLimits.ts";
 import routingMigration from "../persistence/Migrations/187_JonesAccountRoutingPolicies.ts";
 import provenanceMigration from "../persistence/Migrations/188_JonesAccountRoutingProvenance.ts";
 import * as RoutingControl from "./AccountRoutingControlService.ts";
@@ -51,7 +53,8 @@ import {
   type ObservedPaidSafety,
 } from "./policy.ts";
 import { recordCodexExhaustion } from "./codexEvidence.ts";
-import { recordReactiveAccountLimit } from "./reactiveAccountLimits.ts";
+import { claudeProbeAllowance } from "./claudeEvidence.ts";
+import { rejection } from "./reactiveAccountLimits.ts";
 import { RoutingPolicyStore, makeRoutingPolicyStore } from "./routingPolicyStore.ts";
 import { makeAccountRoutingRpcHandlers } from "./rpcHandlers.ts";
 import {
@@ -72,6 +75,7 @@ const eligible: AccountAllowance = {
 };
 
 interface Candidate {
+  readonly approvalOnly?: boolean;
   readonly id: string;
   readonly observe: Effect.Effect<AccountObservation | AccountRoutingDropReason | undefined>;
 }
@@ -142,7 +146,10 @@ const makeInstance = (
   registerFamilyAdapter(instance.orchestrationAdapter, {
     driverKind: family,
     ...traits,
-    observe: () => candidate.observe,
+    observe: (_cwd, mode) =>
+      candidate.approvalOnly && mode !== "approval-required"
+        ? Effect.succeed("modeUnsupported" as const)
+        : candidate.observe,
   });
   return instance;
 };
@@ -255,11 +262,11 @@ it.effect(
         "codex_other",
       );
       assert.equal((yield* run(members)).binding.digest, digest);
-      recordCodexExhaustion(digest, "1970-01-01T00:00:10.000Z", 0);
+      yield* recordCodexExhaustion(digest, "1970-01-01T00:00:10.000Z", 0);
       assert.equal((yield* run(members)).binding.instanceId, "codex_other");
       yield* TestClock.adjust("10 seconds");
       assert.equal((yield* run(members)).binding.digest, digest);
-      recordCodexExhaustion(digest, undefined, 10_000);
+      yield* recordCodexExhaustion(digest, undefined, 10_000);
       yield* TestClock.adjust("299 seconds");
       assert.equal((yield* run(members)).binding.instanceId, "codex_other");
       yield* TestClock.adjust("1 second");
@@ -470,6 +477,7 @@ const routingControlFixture = (
           RoutingPolicyStore,
           Effect.gen(function* () {
             yield* routingMigration;
+            yield* reactiveMigration;
             yield* clientLaunchMigration;
             yield* bindingMigration;
             yield* provenanceMigration;
@@ -481,6 +489,136 @@ const routingControlFixture = (
     ),
     Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
   );
+
+it.effect("reopens a file-backed rejection with no policy row or in-process fallback", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "routing-limit-" });
+    const filename = directory + "/limits.sqlite";
+    const family = ProviderDriverKind.make("claudeAgent");
+    const accountKey = accountIdentityDigest(family, "reopen");
+    const row = rejection(family, accountKey, DAY_MS, 0, "seven_day_sonnet")!;
+    const open = Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      return makeRoutingPolicyStore(sql, makeJonesTablePresence(sql));
+    });
+    yield* Effect.gen(function* () {
+      yield* reactiveMigration;
+      yield* (yield* open).limits.record(row);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename })));
+    yield* Effect.gen(function* () {
+      const store = yield* open;
+      assert.deepEqual(yield* store.limits.read(family, 1), [row]);
+      const candidate = {
+        instanceId: ProviderInstanceId.make("another-alias"),
+        accountIdentityDigest: accountKey,
+        allowance: eligible,
+      };
+      const evaluate = (allowanceKey: string) =>
+        store.evaluate({ family, candidates: [{ ...candidate, allowanceKey }] });
+      assert.notProperty((yield* evaluate("claude-sonnet-4-6")).decision, "instanceId");
+      assert.propertyVal(
+        (yield* evaluate("claude-opus-4-6")).decision,
+        "instanceId",
+        candidate.instanceId,
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename })));
+  }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer)),
+);
+
+it.effect(
+  "persists reactive limits without a policy and reconciles only fresher matching windows",
+  () => {
+    const family = ProviderDriverKind.make("claudeAgent");
+    const digest = accountIdentityDigest(family, "same-login");
+    const reset = DateTime.formatIso(DateTime.makeUnsafe(DAY_MS));
+    const window = { utilization: 20, resets_at: reset };
+    const probe = (requested: string, now: number) =>
+      claudeProbeAllowance(
+        {
+          email: "test@example.invalid",
+          organization: "Test",
+          subscriptionType: "pro",
+          tokenSource: "oauth",
+          apiKeySource: "none",
+          apiProvider: "firstParty",
+          slashCommands: [],
+          usageCheckedAt: DateTime.formatIso(DateTime.makeUnsafe(now)),
+          usage: {
+            rate_limits_available: true,
+            rate_limits: {
+              five_hour: window,
+              seven_day: window,
+              seven_day_opus: window,
+              extra_usage: null,
+            },
+          },
+        },
+        requested,
+        now,
+        now,
+      );
+    const aliases = ["a", "b"].map((id) => ({
+      id,
+      observe: Effect.succeed({
+        ...observation("same-login", eligible),
+        models: ["claude-opus", "claude-sonnet"].map((slug) => ({
+          ...observation("same-login", eligible).models[0]!,
+          slug,
+        })),
+        allowance: probe,
+        billingSafety: () => ({ status: "verified_off" as const }),
+      }),
+    }));
+    return Effect.gen(function* () {
+      const control = yield* RoutingControl.AccountRoutingControlService;
+      const sql = yield* SqlClient.SqlClient;
+      const store = yield* RoutingPolicyStore;
+      const preview = (model: string) =>
+        control.preview({ family: "claudeAgent", projectId, model });
+      const launch = (model: string) =>
+        selectAutoAccount({
+          projectId,
+          modelSelection: { family: "claudeAgent", model },
+          runtimeMode: "approval-required",
+        });
+      const old = rejection(family, digest, DAY_MS, 0, "seven_day_opus")!;
+      yield* store.limits.record(old);
+      const reload = makeRoutingPolicyStore(sql, makeJonesTablePresence(sql));
+      const rows = () => reload.limits.read(family, 0);
+      assert.deepEqual(yield* rows(), [old]);
+      assert.isFalse((yield* preview("claude-opus")).eligible);
+      assert.equal((yield* Effect.flip(launch("claude-opus"))).code, "no_available_allowance");
+      yield* TestClock.adjust("1 second");
+      assert.equal((yield* launch("claude-sonnet")).binding.digest, digest);
+      assert.deepEqual(yield* rows(), [old]);
+      assert.isTrue((yield* preview("claude-opus")).eligible);
+      assert.deepEqual(yield* rows(), [old]);
+      const newer = { ...old, observedAt: 1000 };
+      yield* store.limits.record({ ...newer, retryAt: 3000, resetsAt: 3000 });
+      yield* reload.limits.clear(old);
+      assert.deepEqual(yield* rows(), [newer]);
+      assert.isFalse((yield* preview("claude-opus")).eligible);
+      yield* TestClock.adjust("1 second");
+      assert.equal((yield* launch("claude-opus")).binding.digest, digest);
+      assert.deepEqual(yield* rows(), []);
+      assert.equal((yield* control.status("claudeAgent")).revision, 0);
+      assert.isUndefined(rejection(family, digest, 1999, 2000, "five_hour"));
+      yield* recordCodexExhaustion(
+        digest,
+        DateTime.formatIso(DateTime.makeUnsafe(1999)),
+        2000,
+        store.limits,
+      );
+      assert.deepEqual(yield* store.limits.read(driver, 2000), []);
+      yield* store.limits.record(rejection(family, digest, null, 2000, undefined, "claude-opus")!);
+      assert.isFalse((yield* preview("claude-opus")).eligible);
+      assert.isTrue((yield* preview("claude-sonnet")).eligible);
+      yield* TestClock.adjust("5 minutes");
+      assert.isTrue((yield* preview("claude-opus")).eligible);
+    }).pipe(Effect.provide(routingControlFixture(aliases, family, { requiresPaidSafety: true })));
+  },
+);
 
 it.effect("previews and selects the earliest expiring account through wrapped adapters", () => {
   const expiring = (usedPercent: number, resetsAt: number): AccountAllowance => ({
@@ -745,7 +883,7 @@ it.effect(
       const paid = candidate("claude_paid", "paid", eligible, { status: "on" });
       assert.include((yield* fail(select([paid]))).message, "paid extra usage is enabled");
       assert.equal((yield* select([standard, fleet])).binding.instanceId, fleet.id);
-      recordReactiveAccountLimit(family, fleetKey, 5_000, 0);
+      yield* store.limits.record(rejection(family, fleetKey, 5_000, 0, "five_hour")!);
       // A duplicate alias sees the same rejection and cannot win a zero-drain phase.
       assert.equal(
         (yield* select([standard, fleet, { ...fleet, id: "claude_alias" }])).binding.instanceId,
@@ -871,6 +1009,79 @@ it.effect(
       const unavailable = yield* fail(select([excluded, signedOut, apiKey]));
       assert.equal(unavailable.code, "no_verified_account");
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
+
+it.effect.each(["modeUnsupported", "modelUnsupported"] as const)(
+  "vetoes a paid alias dropped for %s in preview, launch and issuance",
+  (drop) => {
+    const family = ProviderDriverKind.make("claudeAgent");
+    const traits = { requiresPaidSafety: true };
+    const candidates: Candidate[] = [
+      {
+        id: "safe",
+        observe: Effect.succeed({
+          ...observation("same", eligible),
+          billingSafety: () => ({ status: "verified_off" as const }),
+        }),
+      },
+      {
+        id: "unknown",
+        observe: Effect.succeed({
+          ...observation("same", eligible),
+          billingSafety: () => ({ status: "unknown" as const, attestationAllowed: true }),
+        }),
+      },
+      {
+        id: "paid",
+        approvalOnly: drop === "modeUnsupported",
+        observe: Effect.succeed({
+          ...observation("same", eligible),
+          ...(drop === "modelUnsupported" ? { models: [] } : {}),
+          billingSafety: () => ({ status: "on" as const }),
+        }),
+      },
+      {
+        id: "other",
+        observe: Effect.succeed({
+          ...observation("other", eligible),
+          billingSafety: () => ({ status: "verified_off" as const }),
+        }),
+      },
+    ];
+    const context = { projectId, model, runtimeMode: "auto" as const };
+    return Effect.gen(function* () {
+      const control = yield* RoutingControl.AccountRoutingControlService;
+      const preview = yield* control.preview({ family: "claudeAgent", ...context });
+      assert.equal(preview.selectedInstanceId, "other");
+      assert.includeDeepMembers(preview.candidateDrops ?? [], [
+        { instanceId: ProviderInstanceId.make("paid"), reason: drop },
+      ]);
+      const accountKey = accountIdentityDigest(family, "same");
+      assert.deepEqual(
+        preview.billingSafety?.map((row) => [row.instanceId, row.status, row.paidOnVeto]),
+        [
+          ["safe", "verified_off", true],
+          ["unknown", "unknown", true],
+          ["paid", "on", true],
+          ["other", "verified_off", false],
+        ],
+      );
+      assert.equal((yield* run(candidates, {}, family, traits)).binding.instanceId, "other");
+      const denied = yield* control
+        .update({
+          family: "claudeAgent",
+          context,
+          expectedRevision: 0,
+          action: {
+            type: "attest",
+            accountKey,
+            expiresAt: DateTime.formatIso(DateTime.makeUnsafe(DAY_MS)),
+          },
+        })
+        .pipe(Effect.flip);
+      assert.equal(denied.code, "invalid_request");
+    }).pipe(Effect.provide(routingControlFixture(candidates, family, traits)));
+  },
 );
 
 it.effect(

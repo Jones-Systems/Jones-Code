@@ -168,13 +168,24 @@ export function claudeRateLimitEventToUpdate(
   names: ClaudeScopedLimitNames,
 ): ProviderUsageLimitsUpdate | undefined {
   const type: string | undefined = info.rateLimitType;
-  if (!type || typeof info.utilization !== "number") {
+  if (!type) return undefined;
+  const exhausted =
+    info.status === "rejected" &&
+    info.overageStatus !== "allowed" &&
+    info.overageStatus !== "allowed_warning" &&
+    !info.isUsingOverage &&
+    !info.overageInUse;
+  if (!exhausted && (typeof info.utilization !== "number" || !Number.isFinite(info.utilization)))
     return undefined;
-  }
-  const usedPercent = info.utilization * 100;
+  const usedPercent = exhausted ? 100 : info.utilization! * 100;
   const resetsAt = isoFromEpochSeconds(info.resetsAt);
-  if (type in WINDOWS) {
+  if (Object.hasOwn(WINDOWS, type)) {
     return { windows: [makeWindow(type, usedPercent, resetsAt)] };
+  }
+  if (type === "seven_day_opus" || type === "seven_day_sonnet") {
+    return {
+      windows: [scopedWindow(type === "seven_day_opus" ? "Opus" : "Sonnet", usedPercent, resetsAt)],
+    };
   }
   if (type === OVERAGE_INCLUDED_EVENT_TYPE && names.overageIncluded) {
     return { windows: [scopedWindow(names.overageIncluded, usedPercent, resetsAt)] };

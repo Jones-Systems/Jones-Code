@@ -38,6 +38,13 @@ write permission and unsupported search targets are meaningful states, not
 empty successful loads. Providers selects one environment; device-only paths
 are declared in [SettingsScopeSentence](../../apps/web/src/components/settings/SettingsScopeSentence.tsx).
 
+In **Providers → Automatic account routing**, use a synthetic Claude account to
+[preview billing safety](../../apps/web/src/jones/accountRouting/ClaudeBillingSafety.tsx).
+Check verified, paid-on and unverified aliases. With both write permissions,
+attest for one day, verify the expiry and revoke after removing the alias from
+the preview. A revision conflict should refresh the policy and preview before
+offering a retry. See the [Settings scenarios](../../apps/web/src/jones/accountRouting/AccountRoutingSettings.browser.test.tsx).
+
 ## Shared layout and consumers
 
 The implementation contract is the settings shell plus
