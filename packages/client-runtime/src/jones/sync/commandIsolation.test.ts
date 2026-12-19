@@ -120,6 +120,7 @@ describe("stop observation isolation evidence", () => {
                   changes: () => Stream.never,
                   loadEarlier: () => Effect.die("unused"),
                   reconcilePendingWork: () => Effect.void,
+                  saveLatestPage: () => Effect.void,
                 }),
               ),
             ),

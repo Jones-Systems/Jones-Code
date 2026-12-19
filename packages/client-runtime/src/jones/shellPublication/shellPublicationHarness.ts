@@ -148,6 +148,7 @@ export const makeShellPublicationHarness = Effect.fn("TestShellPublication.make"
       saveShell: Effect.fn("Fixture.saveShell")(() => Effect.void),
       loadThread: Effect.fn("Fixture.loadThread")(() => Effect.succeedNone),
       saveThread: Effect.fn("Fixture.saveThread")(() => Effect.void),
+      saveThreadIfNewer: Effect.fn("Fixture.saveThreadIfNewer")(() => Effect.succeed(false)),
       removeThread: Effect.fn("Fixture.removeThread")(() => Effect.void),
       loadServerConfig: Effect.fn("Fixture.loadServerConfig")(() => Effect.succeedNone),
       saveServerConfig: Effect.fn("Fixture.saveServerConfig")(() => Effect.void),

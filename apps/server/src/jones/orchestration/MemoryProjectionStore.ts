@@ -1708,6 +1708,21 @@ export const makeMemoryLayer = (
           Ref.get(replayState).pipe(
             Effect.map((state) => state.forkSourceRuns.get(threadId) ?? []),
           ),
+        // A live run fork of the thread that inherited the run keeps its history.
+        isRunShownByLiveFork: (threadId, runId) =>
+          Ref.get(replayState).pipe(
+            Effect.map((state) =>
+              [...state.forkSourceRuns].some(([forkId, runIds]) => {
+                const fork = state.projections.get(forkId)?.thread;
+                return (
+                  fork?.deletedAt === null &&
+                  fork.forkedFrom?.type === "run" &&
+                  fork.forkedFrom.threadId === threadId &&
+                  runIds.includes(runId)
+                );
+              }),
+            ),
+          ),
         // The replay store already has the whole history in one Ref snapshot.
         getDelegatedChildControls: Effect.fn("ProjectionStore.getDelegatedChildControls")(
           function* (threadId) {
