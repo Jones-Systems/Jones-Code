@@ -2002,9 +2002,9 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       yield* TestClock.adjust("10 seconds");
       assert.isEmpty(harness.terminals());
       assert.isFalse(interruptSent, "Stop must not reach Codex before native turn/started");
-      // Jones: OWNER DECISION pending — Stop while a Codex start is queued. Jones keeps option A
-      // (8d31012ce9, a2a66b5c35): Stop fails once its bounded wait for turn/started ends, and a
-      // late start runs on. Upstream #56289 times Stop out and interrupts the late start.
+      // Jones: OWNER DECISION pending — Stop while a Codex start is queued. Jones keeps option A:
+      // Stop fails once its bounded wait for turn/started ends, and a late start runs on.
+      // Upstream times Stop out and interrupts the late start once it starts.
       yield* TestClock.adjust("1 second");
       assert.equal((yield* Fiber.join(interrupt))._tag, "ProviderAdapterInterruptError");
       assert.isTrue(controller.requests().some((r) => r.method === "thread/goal/set"));

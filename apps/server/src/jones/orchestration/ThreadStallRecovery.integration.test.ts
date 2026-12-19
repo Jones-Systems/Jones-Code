@@ -122,10 +122,7 @@ it.effect(
       // four ordinary workers of the single pool did.
       const daemon = yield* EffectWorker.runDaemonWithOptions({
         lanes: { turns: { concurrency: 4, slotWait: Duration.minutes(5) } },
-      }).pipe(
-        Effect.provide(workerLayer),
-        Effect.forkScoped,
-      );
+      }).pipe(Effect.provide(workerLayer), Effect.forkScoped);
       const firstSends = yield* Effect.forEach([0, 1, 2, 3], () => Queue.take(sent));
       assert.sameMembers(
         firstSends,

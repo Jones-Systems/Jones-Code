@@ -451,7 +451,9 @@ export function makeWireBenchmarkServicesLayer(input: WireBenchmarkServicesInput
           ...mockSessionInvalidation(
             Effect.fn("wireBench.SessionStore.awaitInvalidation")(() => Effect.never),
           ),
-          recordClientConnection: () => Effect.void,
+          recordClientConnection: Effect.fn("wireBench.SessionStore.recordClientConnection")(
+            () => Effect.void,
+          ),
         }),
       ),
     ).pipe(Layer.provide(SessionStore.layer)),

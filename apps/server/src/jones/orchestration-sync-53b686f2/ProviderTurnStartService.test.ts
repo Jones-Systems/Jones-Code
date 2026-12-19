@@ -3926,7 +3926,7 @@ effectIt.effect.each(["before-start", "during-fork", "during-fork-without-proof"
         "side-chat-fork-context",
       ]);
       expect(harness.settledRuns).toEqual([]);
-      // Jones: POLICY — upstream #56485 keeps a side chat's inherited parent runs after a parent
+      // Jones: POLICY — upstream keeps a side chat's inherited parent runs after a parent
       // rewind, so the rolled-back run the side chat was opened from stays in its handoff.
       expect(
         harness.prepareProviderHandoff.mock.calls[0]?.[0].items.map((item) => item.id),
