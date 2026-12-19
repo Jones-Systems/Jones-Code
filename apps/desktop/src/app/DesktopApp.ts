@@ -163,7 +163,7 @@ const restartOnFeatureFlagChange = Effect.fn("desktop.restartOnFeatureFlagChange
 });
 
 // Spawns the local backend as soon as the protocol, IPC, and legacy storage that every window needs exist.
-export const startLocalBackend = Effect.fn("desktop.startLocalBackend")(function* <E, R, RRecovery>(
+const startLocalBackend = Effect.fn("desktop.startLocalBackend")(function* <E, R, RRecovery>(
   registerIpc: Effect.Effect<void, E, R>,
   listenForBackendStartup: Effect.Effect<void, never, RRecovery>,
 ) {
@@ -290,7 +290,7 @@ export const startLocalBackend = Effect.fn("desktop.startLocalBackend")(function
   return true;
 });
 
-export const bootstrap = Effect.fn("desktop.bootstrap")(function* (backendStarted: boolean) {
+const bootstrap = Effect.fn("desktop.bootstrap")(function* (backendStarted: boolean) {
   const state = yield* DesktopState.DesktopState;
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const desktopSettings = yield* DesktopAppSettings.DesktopAppSettings;
