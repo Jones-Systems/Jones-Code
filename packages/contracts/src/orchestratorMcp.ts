@@ -1544,6 +1544,17 @@ export class OrchestratorMcpFailure extends Schema.TaggedError<OrchestratorMcpFa
       "target_required",
     ]),
     message: Schema.String,
+    details: Schema.optionalKey(
+      Schema.Struct({
+        accountRouting: Schema.optionalKey(
+          Schema.Struct({
+            code: Schema.NonEmptyString,
+            reason: Schema.optionalKey(Schema.NonEmptyString),
+            nextResetAt: Schema.optionalKey(IsoDateTime),
+          }),
+        ),
+      }),
+    ),
     deliveryDisposition: Schema.optionalKey(DispatcherDestinationUnreachable),
     dependency: Schema.optionalKey(ThreadResultDependencyBinding),
     delegationLookup: Schema.optionalKey(

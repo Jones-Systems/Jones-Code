@@ -36,6 +36,7 @@ import {
   type ObservedPaidSafety,
 } from "./policy.ts";
 
+import { timestamp as routingTimestamp } from "./routingPolicy.ts";
 import { accountIdentityDigest } from "./accountBinding.ts";
 import type { PaidUsageEvidence } from "./accountObservation.ts";
 import { claudeFleetLauncherAlias, readClaudeFleetIdentity } from "./claudeFleetIdentity.ts";
@@ -607,7 +608,11 @@ export function claudeProbeAllowance(
   return withRoutingEvidence(claudeAllowance(allowanceInput), {
     observedAt: checkedAt,
     headroom,
-    windows: overallWeek ? [{ ...overallWeek, scope: "weekly" }] : [],
+    windows: [
+      ...(overallWeek ? [{ ...overallWeek, scope: "weekly" as const }] : []),
+      ...(session ? [{ ...session, scope: "account" as const }] : []),
+    ],
+    expiringWeeklyAllowance: claudeAllowance({ ...allowanceInput, relaxExpiringWeekly: true }),
     zeroAllowance: claudeAllowance({ ...allowanceInput, drainToZero: true }),
   });
 }
@@ -615,9 +620,11 @@ export function claudeProbeAllowance(
 function readWindow(raw: unknown, durationMs: number): AllowanceWindow | undefined {
   const result = asSettings(raw);
   if (result._tag !== "Some" || !isReportedUsagePercent(result.value.utilization)) return undefined;
-  const reset = Date.parse(
-    typeof result.value.resets_at === "string" ? result.value.resets_at : "",
-  );
+  const rawReset = result.value.resets_at;
+  const reset = typeof rawReset === "string" ? routingTimestamp(rawReset, NaN) : NaN;
+  // Only an explicit null means idle. Keep positive readings so a bad date cannot hide a cap.
+  if (result.value.utilization === 0 && rawReset !== null && !Number.isFinite(reset))
+    return undefined;
   return {
     usedPercent: result.value.utilization,
     resetsAt: Number.isFinite(reset) ? reset : null,

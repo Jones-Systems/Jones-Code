@@ -14,6 +14,7 @@ import * as PullRequestSyncReactor from "../orchestration-v2/PullRequestSyncReac
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 import type { JsonSchemaType } from "@modelcontextprotocol/sdk/validation";
 import { threadShellFromProjection } from "../orchestration-v2/ProjectionStore.ts";
+import { stalledClaudeRouting } from "../jones/accountRouting/claudeLaunch.testkit.ts";
 import { delegatedTaskRun } from "./OrchestratorMcpService.ts";
 import { hasPendingChildRuns } from "./OrchestratorMcpService.ts";
 import * as NodeURL from "node:url";
@@ -1555,8 +1556,9 @@ describe("orchestrator MCP toolkit", () => {
               triggerWebhook: () => Effect.die("unused in this test"),
             }),
           );
+          const routing = stalledClaudeRouting(cwd, claudeModel, acceptedAt);
           const layerTest = Layer.mergeAll(
-            layerOrchestratorToolkit,
+            layerOrchestratorToolkit.pipe(Layer.provide(routing)),
             McpHttpServer.layerThreadToolkit,
             McpHttpServer.layerPullRequestsToolkit,
           )
@@ -1599,7 +1601,11 @@ describe("orchestrator MCP toolkit", () => {
                   getById: (id) =>
                     Effect.succeed(
                       id === projectId || id === foreignProjectId
-                        ? Option.some({ id, defaultModelSelection: null } as never)
+                        ? Option.some({
+                            id,
+                            workspaceRoot: cwd,
+                            defaultModelSelection: null,
+                          } as never)
                         : Option.none(),
                     ),
                   getShell: (id) =>
@@ -2710,6 +2716,32 @@ describe("orchestrator MCP toolkit", () => {
               .pipe(Effect.flip);
             expect(reused.message).toContain("already used");
 
+            const route = (id: string, options: Record<string, string | boolean>) =>
+              invoke("delegate_task", {
+                clientRequestId: id,
+                task: "Refuse before launch",
+                target: { driverKind: "claudeAgent", model: claudeModel, options },
+              });
+            expect(
+              declaredFailure(yield* route("fast-refusal", { fastMode: "true" })),
+            ).toMatchObject({
+              code: "provider_unavailable",
+              message: expect.stringContaining("usage credits"),
+              details: { accountRouting: { code: "fast_mode_disallowed" } },
+            });
+            expect(
+              declaredFailure(yield* route("quota-refusal", { effort: "ultracode" })),
+            ).toMatchObject({
+              code: "provider_unavailable",
+              message: expect.stringContaining("active phase"),
+              details: {
+                accountRouting: {
+                  code: "no_available_allowance",
+                  reason: "phaseStalled",
+                  nextResetAt: "2026-10-20T15:50:00.000Z",
+                },
+              },
+            });
             const delegatedCall = yield* invoke("delegate_task", {
               task: delegatedPrompt,
               target: {
@@ -4079,6 +4111,60 @@ describe("orchestrator MCP toolkit", () => {
             );
             const stoppedParent = yield* orchestrator.getThreadProjection(parentThreadId);
             expect(stoppedParent.runs.some((run) => run.id === parentRun.id)).toBe(true);
+            // Jones: an accepted cross-provider delegation is a read after Stop, even if
+            // the caller retries with a different target and a request to wait.
+            const settledRetry = {
+              task: "Changed retry must not start",
+              target: { driverKind: "claudeAgent", model: "missing", options: { fastMode: true } },
+              workspaceStrategy: { type: "worktree", baseRef: "missing" },
+              mode: "wait",
+              clientRequestId: "delegate-claude-1",
+            };
+            const replayAfterStop = yield* invoke("delegate_task", settledRetry);
+            expect(replayAfterStop.isError).toBe(false);
+            expect(replayAfterStop.structuredContent).toMatchObject({
+              taskId: delegated.taskId,
+              childThreadId: delegated.childThreadId,
+              providerInstanceId: claudeInstanceId,
+            });
+            for (const target of [
+              settledRetry.target,
+              { ...settledRetry.target, environmentId: "linked-peer" },
+            ]) {
+              expect(
+                declaredFailure(
+                  yield* invoke("delegate_task", {
+                    ...settledRetry,
+                    target,
+                    clientRequestId: "fresh-after-stop",
+                  }),
+                ),
+              ).toMatchObject({ code: "parent_not_active" });
+            }
+            expect(
+              declaredFailure(
+                yield* invokeAs(
+                  {
+                    ...invocation,
+                    thread: { ...invocation.thread!, providerInstanceId: claudeInstanceId },
+                  },
+                  "delegate_task",
+                  settledRetry,
+                ),
+              ),
+            ).toMatchObject({ code: "parent_not_active" });
+            expect(
+              declaredFailure(
+                yield* invokeAs(
+                  { ...invocation, capabilities: new Set() },
+                  "delegate_task",
+                  settledRetry,
+                ),
+              ),
+            ).toMatchObject({ code: "capability_denied" });
+            expect((yield* orchestrator.getThreadProjection(parentThreadId)).subagents).toEqual(
+              stoppedParent.subagents,
+            );
             expect(
               parentStop.storedEvents.some(
                 (stored) =>
