@@ -8,6 +8,7 @@ import {
 } from "@t3tools/provider-core/server/ProviderAdapter";
 import { CodexPreDispatchError } from "@t3tools/provider-core/server/jones/startRefusal";
 import * as CodexErrors from "effect-codex-app-server/errors";
+import { withRequestAdmission } from "effect-codex-app-server/protocol";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -166,6 +167,14 @@ export function makeCodexStartup(
     });
   });
 
+  const queueGuard = (attempt: StartupAttempt, clock: Clock.Clock) => {
+    attempt.stage = "outgoing queue";
+    return () =>
+      !attempt.abandoned &&
+      !attempt.complete &&
+      clock.currentTimeMillisUnsafe() < attempt.deadlineAtMillis;
+  };
+
   return {
     stage: (stage: CodexPreDispatchError["stage"]) =>
       Effect.map(StartupAttemptContext, (attempt) => {
@@ -191,13 +200,8 @@ export function makeCodexStartup(
     dispatch: Effect.gen(function* () {
       const attempt = yield* StartupAttemptContext;
       if (attempt?.operation !== "start" || attempt.complete) return undefined;
-      const clock = yield* Clock.Clock;
-      attempt.stage = "outgoing queue";
       return {
-        canEnqueue: () =>
-          !attempt.abandoned &&
-          !attempt.complete &&
-          clock.currentTimeMillisUnsafe() < attempt.deadlineAtMillis,
+        canEnqueue: queueGuard(attempt, yield* Clock.Clock),
         enqueued: () => {
           attempt.complete = true;
         },
@@ -340,10 +344,15 @@ export function makeCodexStartup(
     observe: Effect.fn("CodexStartup.observe")(function* <A, E, R>(
       producer: StartupProducer,
       request: Effect.Effect<A, E, R>,
-      confirmation: "reply" | "binding" = "binding",
+      confirmation:
+        | "reply"
+        | "binding"
+        | { readonly goalMutationIsCurrent: () => boolean } = "binding",
       method?: string,
     ) {
       const attempt = yield* StartupAttemptContext;
+      if (typeof confirmation === "object" && (attempt?.operation !== "start" || attempt.complete))
+        return yield* unknown();
       if (attempt === undefined || attempt.complete) return yield* request;
       if (attempt.abandoned || (attempt.producer !== undefined && attempt.producer !== producer))
         return yield* unknown();
@@ -363,6 +372,23 @@ export function makeCodexStartup(
         Effect.gen(function* () {
           if (attempt.abandoned) return yield* unknown();
           attempt.producer = producer;
+          if (typeof confirmation === "object") {
+            // A goal write keeps the caller budget running. Only the queue offer
+            // can add issuance uncertainty, and a later refusal cannot erase it.
+            const open = queueGuard(attempt, yield* Clock.Clock);
+            const issued = () => {
+              attempt.mayHaveIssued = true;
+            };
+            const mutation = withRequestAdmission(request, {
+              canEnqueue: () => open() && confirmation.goalMutationIsCurrent(),
+              onEnqueued: issued,
+            });
+            const observer = yield* restore(mutation).pipe(
+              Effect.tap(() => Effect.sync(issued)),
+              Effect.forkIn(producer.scope, { startImmediately: true }),
+            );
+            return yield* restore(Fiber.join(observer));
+          }
           // A follow-up reply or rejection cannot settle an earlier fork before its handoff.
           const previouslyIssued = attempt.mayHaveIssued;
           attempt.mayHaveIssued = true;

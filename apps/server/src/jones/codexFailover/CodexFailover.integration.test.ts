@@ -40,7 +40,10 @@ import type { Caller } from "../../mcp/threadAccess.ts";
 import * as Git from "../../vcs/GitVcsDriver.ts";
 import * as NativeOperation from "../workspaceLifecycle/NativeOperation.ts";
 import { NativeCheckoutOwner } from "../workspaceLifecycle/NativeCheckoutOwner.ts";
-import { WorkspaceLifecycle } from "../workspaceLifecycle/WorkspaceLifecycle.ts";
+import { LifecycleError, type InventoryEntry } from "../workspaceLifecycle/Protocol.ts";
+import * as Registry from "../workspaceLifecycle/RegistryCli.ts";
+import * as Store from "../workspaceLifecycle/TransitionStore.ts";
+import * as Lifecycle from "../workspaceLifecycle/WorkspaceLifecycle.ts";
 import * as Projects from "../../orchestration-v2/ProjectStore.ts";
 import * as Instances from "../../provider/ProviderInstanceRegistry.ts";
 import * as Folders from "../../project/ManagedProjectFolders.ts";
@@ -375,7 +378,62 @@ const scenario = (mode: "chain" | "all-unavailable" | (typeof autoModes)[number]
     });
     const owner = yield* NativeCheckoutOwner.pipe(Effect.provide(NativeOperation.layer));
     const startClaims: number[] = [];
-    let attestedStarts = 0;
+    const validateOwner = (transition: Lifecycle.NativeTransition) =>
+      owner.validate(transition, { id: "synthetic", generation: "one" });
+    let view: InventoryEntry = {
+      worktree: cwd,
+      generation: null,
+      binding: null,
+      assessment: null,
+      disposition: "unknown",
+      assessment_status: "absent",
+      stored_readiness: null,
+      physical_readiness: "unknown",
+      binding_evidence: "caller_asserted",
+      authority_effect: "none",
+    };
+    let generation = 0;
+    const lifecycle = Lifecycle.layer.pipe(
+      Layer.provide(Store.layer),
+      Layer.provide(database),
+      Layer.provide(
+        Layer.succeed(Lifecycle.NativeLifecycleSource, {
+          capture: (transition) =>
+            validateOwner(transition).pipe(
+              Effect.as({
+                ownership: "synthetic",
+                binding: {
+                  thread_id: transition.threadId,
+                  environment_id: "test",
+                  incarnation_id: "one",
+                  repository: projectRoot,
+                  worktree: cwd,
+                  git_common_dir: path.join(projectRoot, ".git"),
+                  git_dir: path.join(projectRoot, ".git/worktrees/test"),
+                  branch: "refs/heads/test",
+                  head: "a".repeat(40),
+                  source_id: "test",
+                },
+              }),
+            ),
+          revalidate: validateOwner,
+          validateOwnership: validateOwner,
+        }),
+      ),
+      Layer.provide(
+        Layer.succeed(Registry.LifecycleRegistry, {
+          show: () => Effect.sync(() => view),
+          resume: (binding, expected) =>
+            Effect.gen(function* () {
+              if (expected !== view.generation)
+                return yield* new LifecycleError({ reason: "conflict" });
+              const next = `cas-${++generation}`;
+              view = { ...view, binding, generation: next, assessment_status: "stale" };
+              return next;
+            }),
+        }),
+      ),
+    );
     let afterCommit: Effect.Effect<void> | undefined;
     const runtime = Harness.layerWithRegistryAndServices(
       { name: `codex-failover-${mode}`, runtimePolicyOverride: { cwd } },
@@ -416,34 +474,7 @@ const scenario = (mode: "chain" | "all-unavailable" | (typeof autoModes)[number]
                 Layer.mock(Git.GitVcsDriver)({
                   listWorktreePaths: () => Effect.succeed([projectRoot, cwd]),
                 }),
-                Layer.mock(WorkspaceLifecycle)({
-                  resume: (transition) =>
-                    Effect.gen(function* () {
-                      // Check the actual worker and provider-start handles, including their parents.
-                      yield* owner.validate(transition, { id: "synthetic", generation: "one" });
-                      if (transition.boundary === "start") attestedStarts++;
-                      return {
-                        id: transition.transitionId,
-                        source: "synthetic",
-                        expectedGeneration: null,
-                        generation: "one",
-                        state: "confirmed" as const,
-                        binding: {
-                          thread_id: transition.threadId,
-                          environment_id: "test",
-                          incarnation_id: "one",
-                          repository: projectRoot,
-                          worktree: cwd,
-                          git_common_dir: path.join(projectRoot, ".git"),
-                          git_dir: path.join(projectRoot, ".git/worktrees/test"),
-                          branch: "refs/heads/test",
-                          head: "a".repeat(40),
-                          source_id: "test",
-                          source_generation: "one",
-                        },
-                      };
-                    }),
-                }),
+                lifecycle,
               )
             : Layer.empty,
           Layer.mock(Catalog.ProviderRegistry)({ getProviders: Effect.succeed(providers) }),
@@ -811,7 +842,24 @@ const scenario = (mode: "chain" | "all-unavailable" | (typeof autoModes)[number]
         }
         if (managed) {
           assert.deepEqual(startClaims, [1]);
-          assert.isAtLeast(attestedStarts, 2);
+          const sql = yield* SqlClient.SqlClient;
+          const transitions = yield* sql<{
+            transition_id: string;
+            confirmed_generation: string;
+          }>`SELECT transition_id, confirmed_generation FROM jones_workspace_lifecycle_transitions
+             WHERE worktree = ${cwd} AND state = 'confirmed' ORDER BY rowid`;
+          const original = transitions[0]!.transition_id.replace(/:start$/u, "");
+          assert.match(original, /^effect:/u);
+          const replacement = `${original}:attempt:${result.runs[0]!.activeAttemptId}`;
+          assert.deepEqual(
+            transitions.map((row) => [row.transition_id, row.confirmed_generation]),
+            [
+              [`${original}:start`, "cas-1"],
+              [`${original}:resume`, "cas-2"],
+              [`${replacement}:start`, "cas-3"],
+              [`${replacement}:resume`, "cas-4"],
+            ],
+          );
         }
         assert.equal(
           probes,

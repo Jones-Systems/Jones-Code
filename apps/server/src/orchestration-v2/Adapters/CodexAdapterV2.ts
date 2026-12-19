@@ -12992,9 +12992,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             restartLoads.delete(threadId);
             const producer = (yield* CodexProducerContext) ?? currentProducer;
             // Keep mutation custody through synthetic completion or the actual queue offer.
+            const goalAdmission = {
+              goalMutationIsCurrent: () =>
+                ownsNativeBinding(producer, threadId, turnInput.providerThread.id),
+            };
             const clearGoal = startup.observe(
               producer,
               client.request("thread/goal/clear", { threadId }),
+              goalAdmission,
             );
             if (command.type === "clear") {
               const { cleared } = yield* clearGoal;
@@ -13011,6 +13016,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   threadId,
                   status: "paused",
                 }),
+                goalAdmission,
               );
               goalsByNativeThread.set(threadId, providerGoalFromCodex(goal));
               return yield* completeGoalCommandTurn(turnInput, null);
@@ -13035,6 +13041,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   objective: command.objective,
                   status: "paused",
                 }),
+                goalAdmission,
               );
               goalsByNativeThread.set(threadId, providerGoalFromCodex(goal));
             }

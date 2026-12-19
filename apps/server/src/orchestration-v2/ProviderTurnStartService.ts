@@ -5862,16 +5862,25 @@ export const layer: Layer.Layer<
       start: Effect.fn("ProviderTurnStartService.attestedStart")(function* (input) {
         const replacement = yield* attestedStart(input, runStart(input));
         if (replacement === undefined) return;
-        // Release the first attempt's workspace operation before issuing the next.
-        // Both attestations remain children of the same worker claim.
-        yield* attestedStart(
-          input,
-          runStart({
-            ...input,
-            expectedAttemptId: replacement.attemptId,
-            autoReplacement: replacement,
-            willRetry: false,
-          }),
+        // Session opening advanced the registry beyond the first :start. Keep the
+        // worker claim, but give the replacement its own :start and :resume records.
+        const parent = Option.getOrUndefined(
+          yield* Effect.serviceOption(WorkspaceLifecycle.OriginalNativeTransition),
+        );
+        const { runId, threadId } = input;
+        const { attemptId } = replacement;
+        yield* WorkspaceLifecycle.withOriginalTransition(
+          `${parent?.id ?? `turn-start:${runId}`}:attempt:${attemptId}`,
+          { parent, runId, threadId, attemptId },
+          attestedStart(
+            input,
+            runStart({
+              ...input,
+              expectedAttemptId: attemptId,
+              autoReplacement: replacement,
+              willRetry: false,
+            }),
+          ),
         );
       }),
       startNative: Effect.fn("ProviderTurnStartService.startNative")(

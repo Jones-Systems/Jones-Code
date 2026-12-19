@@ -15119,6 +15119,88 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         event.type === "provider_thread.updated" ? [event.providerThread.goal?.status ?? null] : [],
       );
 
+    it.effect.each(["clear", "pause", "set", "set after clear"] as const)(
+      "blocks late goal %s at the outgoing queue after logging stalls",
+      (stage) =>
+        Effect.gen(function* () {
+          const logging = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          const method = stage === "clear" ? "thread/goal/clear" : "thread/goal/set";
+          const cleared = stage === "set after clear";
+          const params = { threadId: nativeThreadId };
+          const transcript = makeCodexReplayTranscript({
+            scenario: "goal-queue-deadline",
+            entries: [
+              ...sessionStart,
+              ...request(3, "thread/goal/get", params, {
+                goal: stage === "set" ? null : codexGoal("active", 0),
+              }),
+              ...(cleared ? request(4, "thread/goal/clear", params, { cleared: true }) : []),
+              // The blocked mutation allocates a request ID but must never reach the wire.
+              ...withReplayRequestId(
+                codexReplayPreamble({
+                  nativeThreadId: "sibling",
+                  nativeTurnId: "unused",
+                  prompt: "unused",
+                }).slice(3, 5),
+                cleared ? 6 : 5,
+              ),
+            ],
+          });
+          const harness = yield* makeCodexReplayHarness(
+            transcript,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            {
+              onProtocolLog: (event) =>
+                event.direction === "outgoing" &&
+                event.stage === "decoded" &&
+                Predicate.isObject(event.payload) &&
+                event.payload.method === method
+                  ? Deferred.succeed(logging, undefined).pipe(
+                      Effect.andThen(Deferred.await(release)),
+                    )
+                  : Effect.void,
+            },
+          );
+          const command = stage === "clear" || stage === "pause" ? stage : "New objective";
+          const start = yield* harness.runtime
+            .startTurn(yield* goalTurnInput(harness, `/goal ${command}`))
+            .pipe(Effect.flip, Effect.forkChild);
+          yield* Deferred.await(logging);
+          yield* TestClock.adjust(CODEX_STARTUP_BUDGET_MS);
+          assert.isDefined(start.pollUnsafe());
+          const failure = yield* Fiber.join(start);
+          const before = yield* Ref.get(harness.replayState);
+          yield* Deferred.succeed(release, undefined);
+          yield* TestClock.adjust(0);
+          assert.deepEqual(yield* Ref.get(harness.replayState), before, "no late goal mutation");
+          const sibling = yield* harness.runtime.ensureThread({
+            threadId: ThreadId.make("thread-sibling"),
+            modelSelection: CODEX_TEST_MODEL_SELECTION,
+            runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+          });
+          assert.equal(sibling.nativeThreadRef?.nativeId, "sibling");
+          assert.deepEqual(yield* Ref.get(harness.replayState), {
+            cursor: harness.replayLength,
+            failure: null,
+          });
+          if (cleared) {
+            assert.isTrue(ProviderAdapter.hasUnknownRuntimeBinding(failure));
+            assert.notProperty(failure, "refusedBeforePrompt");
+            assert.isFalse(promptWasNotApplied(failure));
+          } else {
+            assert.propertyVal(failure, "refusedBeforePrompt", true);
+          }
+        }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+    );
+
     it.effect("keeps a /goal run open across the turns Codex continues on its own", () =>
       Effect.gen(function* () {
         let startClaimSettled = false;
