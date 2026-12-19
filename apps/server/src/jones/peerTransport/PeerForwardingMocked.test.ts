@@ -370,6 +370,11 @@ const fixtureDispatcher = (host: string) => {
       return DispatcherSlotService.of({
         get: Ref.get(current),
         observeDegradation: () => Effect.void,
+        observeRuns: Effect.void,
+        autoRotateIfDue: Effect.void,
+        observeEvent: () => Effect.void,
+        beginTool: () => Effect.undefined,
+        finishTool: () => Effect.void,
         getFailoverOrder: Effect.succeed(null),
         setFailoverOrder: () => Effect.die("Unexpected fixture failover write"),
         bind: () => Effect.die("Unexpected fixture bind"),

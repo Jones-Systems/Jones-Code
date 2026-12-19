@@ -1099,23 +1099,46 @@ NodeTest.describe("workflow contract", () => {
   );
 
   NodeTest.test(
-    "the setup action restores an exact key and falls back to the original install",
+    "the setup action restores an exact image key and keeps PR pnpm fallback restore-only",
     () => {
-      NodeAssert.match(action, /uses: actions\/cache\/restore@/);
+      const steps = action.split(/^    - /m);
+      const imageRestore = steps.find((step) => step.includes("name: Restore node_modules image"));
+      const setupVp = steps.find((step) => step.includes("name: Setup Vite+"));
+      const pnpmRestore = steps.find((step) => step.includes("name: Restore pnpm store"));
+      const prInstall = steps.find((step) => step.includes("name: Install dependencies"));
+      NodeAssert.ok(imageRestore && setupVp && pnpmRestore && prInstall);
+      NodeAssert.match(imageRestore, /uses: actions\/cache\/restore@/);
       NodeAssert.doesNotMatch(
-        action,
+        imageRestore,
         /restore-keys/,
         "an approximate key would restore a stale install",
       );
-      NodeAssert.match(action, /key: \$\{\{ steps\.key\.outputs\.key \}\}/);
-      NodeAssert.match(action, /if: steps\.key\.outputs\.enabled == 'true'/);
+      NodeAssert.match(imageRestore, /key: \$\{\{ steps\.key\.outputs\.key \}\}/);
+      NodeAssert.match(imageRestore, /if: steps\.key\.outputs\.enabled == 'true'/);
       NodeAssert.match(action, /continue-on-error: true/);
-      NodeAssert.match(action, /cache: \$\{\{ steps\.mount\.outputs\.mounted != 'true' \}\}/);
-      NodeAssert.match(action, /run-install: \$\{\{ steps\.mount\.outputs\.mounted != 'true' \}\}/);
       NodeAssert.match(
-        action,
+        setupVp,
+        /cache: \$\{\{ steps\.mount\.outputs\.mounted != 'true' && github\.event_name != 'pull_request' && github\.ref == 'refs\/heads\/main' \}\}/,
+      );
+      NodeAssert.match(
+        setupVp,
+        /run-install: \$\{\{ steps\.mount\.outputs\.mounted != 'true' && github\.event_name != 'pull_request' && github\.ref == 'refs\/heads\/main' \}\}/,
+      );
+      NodeAssert.match(
+        setupVp,
         new RegExp(`uses: ${SETUP_VP.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}`),
       );
+      NodeAssert.match(pnpmRestore, /uses: actions\/cache\/restore@/);
+      NodeAssert.match(
+        pnpmRestore,
+        /key: vite-plus-\$\{\{ runner\.os \}\}-\$\{\{ steps\.pnpm_cache\.outputs\.arch \}\}-pnpm-\$\{\{ hashFiles\('pnpm-lock\.yaml'\) \}\}/,
+      );
+      NodeAssert.match(
+        pnpmRestore,
+        /restore-keys: \|\n\s+vite-plus-\$\{\{ runner\.os \}\}-\$\{\{ steps\.pnpm_cache\.outputs\.arch \}\}-pnpm-/,
+      );
+      NodeAssert.match(prInstall, /run: vp install\b/);
+      NodeAssert.doesNotMatch(action, /uses: actions\/cache(?:\/save)?@/);
     },
   );
 

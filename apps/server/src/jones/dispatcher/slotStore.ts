@@ -31,6 +31,9 @@ export interface RotationCommitInput {
   readonly commandId: string;
   readonly request: DispatcherRequest;
   readonly expectedRevision: number;
+  readonly automaticPrecondition?: (
+    created: Extract<OrchestrationV2DomainEvent, { type: "thread.created" }>["payload"],
+  ) => Effect.Effect<boolean, DispatcherSlotError>;
 }
 export const RotationCommit = Context.Reference<RotationCommitInput | undefined>(
   "t3/jones/dispatcher/slotStore/RotationCommit",
@@ -128,6 +131,8 @@ export const commitRotation = Effect.fn("DispatcherSlotStore.commitRotation")(fu
   const slot = yield* readSlot();
   if (slot.revision !== input.expectedRevision)
     return yield* new DispatcherSlotError({ code: "revision_conflict" });
+  if (input.automaticPrecondition && !(yield* input.automaticPrecondition(created.payload)))
+    return yield* new DispatcherSlotError({ code: "thread_ineligible" });
   const threadTitle = created.payload.title.trim();
   yield* writeSlot(input.request, {
     ...nextSlot(

@@ -84,6 +84,9 @@ import {
   DecisionSnapshotToolkitAccess,
 } from "../jones/mcp/decisionSnapshot/handlers.ts";
 import { DecisionSnapshotToolkit } from "../jones/mcp/decisionSnapshot/tools.ts";
+import * as RoutingIndex from "../jones/mcp/routingIndex/RoutingIndexMcpService.ts";
+import { RoutingIndexHandlersLive } from "../jones/mcp/routingIndex/handlers.ts";
+import { RoutingIndexToolkit } from "../jones/mcp/routingIndex/tools.ts";
 import { OrganizationMetadataHandlersLive } from "../jones/mcp/organizationMetadata/handlers.ts";
 import { OrganizationMetadataToolkit } from "../jones/mcp/organizationMetadata/tools.ts";
 import { ProviderUsageLimitsHandlersLive } from "../jones/mcp/providerUsageLimits/handlers.ts";
@@ -1569,6 +1572,7 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, 
   registration: Effect.Effect<A, E, R>,
 ) {
   const server = yield* McpServer.McpServer;
+  const dispatcher = Option.getOrUndefined(yield* Effect.serviceOption(DispatcherSlotService));
   const tracingServer = McpServer.McpServer.of({
     ...server,
     addTool: Effect.fn("McpServer.addTool", { attributes: routineSpan })(function (options) {
@@ -1586,7 +1590,29 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, 
                 "mcp.tool.name": name,
               },
             },
-            () => options.handle(payload),
+            // Untraced: telemetry already runs inside this tool span.
+            Effect.fnUntraced(function* () {
+              if (!dispatcher || name === "tool_call") return yield* options.handle(payload);
+              const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+              const caller = Option.getOrUndefined(scope)?.thread;
+              if (!caller) return yield* options.handle(payload);
+              const ticket = yield* dispatcher.beginTool(caller, name);
+              if (!ticket) return yield* options.handle(payload);
+              return yield* options
+                .handle(payload)
+                .pipe(
+                  Effect.onExit((exit) =>
+                    dispatcher.finishTool(
+                      ticket,
+                      exit._tag === "Failure"
+                        ? { kind: "unavailable" }
+                        : isInputRequired(exit.value)
+                          ? { kind: "input" }
+                          : { kind: "result", value: exit.value },
+                    ),
+                  ),
+                );
+            }),
           ),
       });
     }),
@@ -1912,6 +1938,11 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
     registrations,
   }).pipe(Layer.provide(layerMcpAuthMiddleware));
 
+const RoutingIndexRegistrationLive = toolkitRegistration(
+  RoutingIndexToolkit,
+  RoutingIndexHandlersLive,
+).pipe(Layer.provide(RoutingIndex.layer));
+
 export const OrganizationMetadataRegistrationLive = toolkitRegistration(
   OrganizationMetadataToolkit,
   OrganizationMetadataHandlersLive,
@@ -1980,6 +2011,7 @@ export const layerTools = Layer.mergeAll(
     Layer.provide(UserResponseRequest.layer),
   ),
   OrganizationMetadataRegistrationLive,
+  RoutingIndexRegistrationLive,
   ProviderUsageLimitsRegistrationLive,
   layerStorageCleanupReportToolkit,
   toolkitRegistration(CheckoutRetirement.toolkit, CheckoutRetirement.handlers),

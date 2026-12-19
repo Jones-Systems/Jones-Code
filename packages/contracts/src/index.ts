@@ -109,6 +109,7 @@ export {
 export * from "./hostStatus.ts";
 
 export * from "./jones/organizationMetadata.ts";
+export * from "./jones/routingIndex.ts";
 
 export * from "./jones/workQueueMetadata.ts";
 

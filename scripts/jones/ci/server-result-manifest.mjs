@@ -536,8 +536,8 @@ export async function resolveProducer({
   baseSha,
   fetchImpl,
   timeoutMs,
-  lookback = 20,
-  candidates = 10,
+  lookback = 30,
+  candidates = 20,
 }) {
   const options = { token, fetchImpl, timeoutMs };
   const runs = await githubJson(
@@ -660,6 +660,7 @@ function checkoutBaseSha(pull, cwd) {
 export function cacheEnvironment(env, { allowLoopbackHttp = false, cwd } = {}) {
   const no = (reason) => ({ enabled: false, reason });
   if (env.JONES_SERVER_R2_CACHE === "off") return no("disabled");
+  if (Number(env.GITHUB_RUN_ATTEMPT) > 1) return no("rerun");
   if (!env.JONES_TASK_CACHE_URL) return no("missing-endpoint");
   if (!cleanEndpoint(env.JONES_TASK_CACHE_URL, { allowLoopbackHttp }))
     return no("invalid-endpoint");
@@ -694,11 +695,11 @@ export function cacheEnvironment(env, { allowLoopbackHttp = false, cwd } = {}) {
   };
 }
 
-/** Deterministic rotation of the fresh audit, reproducible for one run attempt and shard. */
-export function chooseAudit(hits, { commit, run, attempt, shard }) {
+/** A retry of the same run must not rotate a disagreement out of the audit. */
+export function chooseAudit(hits, { commit, run, shard }) {
   if (hits.length === 0) return null;
   const sorted = [...hits].sort();
-  const seed = sha256([commit, run, attempt, shard].join("\0"));
+  const seed = sha256([commit, run, shard].join("\0"));
   return sorted[Number.parseInt(seed.slice(0, 8), 16) % sorted.length];
 }
 
@@ -753,6 +754,7 @@ export async function prepareManifest({ env, runtime, fetchImpl, allowLoopbackHt
 
 export function planShard({ files, shard, env, inputs, runtime, prepared }) {
   const fresh = (reason, detail) => freshPlan(files, reason, detail);
+  if (Number(env.GITHUB_RUN_ATTEMPT) > 1) return fresh("rerun");
   try {
     if (prepared.reason) return fresh(prepared.reason);
     const { producer, value } = prepared;
@@ -771,7 +773,6 @@ export function planShard({ files, shard, env, inputs, runtime, prepared }) {
     const audit = chooseAudit(cached, {
       commit: env.GITHUB_SHA,
       run: env.GITHUB_RUN_ID,
-      attempt: env.GITHUB_RUN_ATTEMPT,
       shard,
     });
     return {
@@ -843,12 +844,39 @@ export function verifyAudit(plan, outcomes) {
 // A failing file (including an afterAll leak) cannot produce passing cache evidence.
 // It can still prove a disagreement with the cached pass.
 export function failedAudit(plan, report, serverRoot) {
-  const module = report?.testResults?.find(
-    (result) =>
-      typeof result.name === "string" &&
-      NodePath.relative(serverRoot, moduleName(result.name, serverRoot)) === plan.audit,
-  );
-  return module?.status === "failed" ? { file: plan.audit, differing: ["moduleStatus"] } : null;
+  if (report?.success !== false || !Array.isArray(report.testResults)) return null;
+  const remaining = new Set(plan.freshFiles);
+  let auditFailed = false;
+  let total = 0;
+  let failed = 0;
+  for (const module of report.testResults) {
+    if (
+      typeof module?.name !== "string" ||
+      !["passed", "failed"].includes(module.status) ||
+      !Array.isArray(module.assertionResults)
+    )
+      return null;
+    const file = NodePath.relative(serverRoot, moduleName(module.name, serverRoot));
+    if (!remaining.delete(file)) return null;
+    for (const test of module.assertionResults) {
+      if (
+        typeof test?.title !== "string" ||
+        !Array.isArray(test.ancestorTitles) ||
+        !test.ancestorTitles.every((title) => typeof title === "string") ||
+        !["passed", "failed", "skipped", "todo"].includes(test.status)
+      )
+        return null;
+      total++;
+      if (test.status === "failed") {
+        if (module.status !== "failed") return null;
+        failed++;
+      }
+    }
+    if (file === plan.audit && module.status === "failed") auditFailed = true;
+  }
+  if (remaining.size || total !== report.numTotalTests || failed !== report.numFailedTests)
+    return null;
+  return auditFailed ? { file: plan.audit, differing: ["moduleStatus"] } : null;
 }
 
 export function cacheEscapeAlarm({ plan, audit, outcome, consumer, shard, epoch, lane }) {

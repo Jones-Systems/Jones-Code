@@ -21,6 +21,7 @@ export const assignmentResult = Schema.Struct({
   threadId: ThreadId,
   workstreamId: Schema.NullOr(P.PersonalWorkstreamId),
   workstreamName: Schema.NullOr(Schema.String),
+  workstreamDescription: P.PersonalWorkstream.fields.description,
   revision: Schema.Number,
   // Only t3_thread_workstream_read sets these when supported by the server's storage.
   autoRoute: Schema.optionalKey(
@@ -57,6 +58,7 @@ export const WorkstreamToolkit = Toolkit.make(
         Schema.Struct({
           id: Schema.String,
           name: Schema.String,
+          description: P.PersonalWorkstream.fields.description,
           lifecycle: P.PersonalWorkstreamLifecycle,
           color: P.PersonalWorkstreamColor,
           orderKey: P.PersonalWorkstreamOrderKey,
@@ -75,6 +77,7 @@ export const WorkstreamToolkit = Toolkit.make(
       ...target,
       id: P.PersonalWorkstreamId,
       name: P.PersonalWorkstreamName,
+      description: P.PersonalWorkstreamDescriptionInput,
       lifecycle: Schema.optionalKey(P.PersonalWorkstreamLifecycle),
       color: Schema.optionalKey(P.PersonalWorkstreamColor),
     }),
@@ -90,6 +93,7 @@ export const WorkstreamToolkit = Toolkit.make(
       ...target,
       id: P.PersonalWorkstreamId,
       name: Schema.optionalKey(P.PersonalWorkstreamName),
+      description: P.PersonalWorkstreamDescriptionInput,
       lifecycle: Schema.optionalKey(P.PersonalWorkstreamLifecycle),
       color: Schema.optionalKey(P.PersonalWorkstreamColor),
       orderKey: Schema.optionalKey(P.PersonalWorkstreamOrderKey),

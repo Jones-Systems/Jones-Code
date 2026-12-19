@@ -1,0 +1,34 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "routing-index",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/mcp/routingIndex/RoutingIndexMcpService.test.ts",
+    "apps/server/src/jones/mcp/routingIndex/RoutingIndexMcpService.ts",
+    "apps/server/src/jones/mcp/routingIndex/handlers.test.ts",
+    "apps/server/src/jones/mcp/routingIndex/handlers.ts",
+    "apps/server/src/jones/mcp/routingIndex/ranking.test.ts",
+    "apps/server/src/jones/mcp/routingIndex/ranking.ts",
+    "apps/server/src/jones/mcp/routingIndex/reads.ts",
+    "apps/server/src/jones/mcp/routingIndex/tools.ts"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "to": "apps/server/src/jones/mcp/routingIndex/RoutingIndexMcpService.ts",
+      "from": "apps/server/src/mcp/McpHttpServer.ts"
+    },
+    {
+      "to": "apps/server/src/jones/mcp/routingIndex/handlers.ts",
+      "from": "apps/server/src/mcp/McpHttpServer.ts"
+    },
+    {
+      "to": "apps/server/src/jones/mcp/routingIndex/tools.ts",
+      "from": "apps/server/src/mcp/McpHttpServer.ts"
+    },
+    {
+      "to": "packages/contracts/src/jones/routingIndex.ts",
+      "from": "packages/contracts/src/index.ts"
+    }
+  ]
+}

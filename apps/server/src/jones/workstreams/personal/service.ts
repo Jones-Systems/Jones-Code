@@ -161,11 +161,17 @@ export class PersonalWorkstreams extends Context.Service<
   }
 >()("t3/jones/workstreams/personal/service/PersonalWorkstreams") {}
 
-const definitionColumns = `id, name, lifecycle, color, order_key AS orderKey,
-  created_at AS createdAt, updated_at AS updatedAt, deleted_at AS deletedAt, rev,
-  lifecycle_revision AS lifecycleRevision, snoozed_at AS snoozedAt, snoozed_until AS snoozedUntil,
-  name_icon_project_key AS nameIconProjectKey, name_icon_updated_at AS nameIconUpdatedAt, origin`;
-type DefinitionRow = P.PersonalWorkstream & {
+const definitionColumns = `w.id, w.name, w.lifecycle, w.color, w.order_key AS orderKey,
+  w.created_at AS createdAt, w.updated_at AS updatedAt, w.deleted_at AS deletedAt, w.rev,
+  w.lifecycle_revision AS lifecycleRevision, w.snoozed_at AS snoozedAt, w.snoozed_until AS snoozedUntil,
+  w.name_icon_project_key AS nameIconProjectKey, w.name_icon_updated_at AS nameIconUpdatedAt, w.origin,
+  d.description, c.value AS descriptionClearedAt`;
+const definitionTables = `jones_personal_workstreams w
+  LEFT JOIN jones_workstream_descriptions d ON d.workstream_id = w.id
+  LEFT JOIN jones_personal_workstream_meta c ON c.key = 'description-clear:' || w.id`;
+type DefinitionRow = Omit<P.PersonalWorkstream, "description"> & {
+  description: string | null;
+  descriptionClearedAt: string | null;
   nameIconProjectKey: string | null;
   nameIconUpdatedAt: string | null;
 };
@@ -175,9 +181,12 @@ const normalizeDefinition = ({
   snoozedUntil,
   nameIconProjectKey,
   nameIconUpdatedAt,
+  description,
+  descriptionClearedAt,
   ...definition
 }: DefinitionRow): P.PersonalWorkstream => ({
   ...definition,
+  ...(description === null && descriptionClearedAt === null ? {} : { description }),
   ...(lifecycleRevision ? { lifecycleRevision } : {}),
   ...(snoozedAt == null && snoozedUntil == null
     ? {}
@@ -218,6 +227,15 @@ const sameDefinition = (a: P.PersonalWorkstream | null, b: P.PersonalWorkstream 
     ? a === b
     : P.canonicalPersonalWorkstream(a) === P.canonicalPersonalWorkstream(b);
 
+const matchesExpected = (
+  observed: P.PersonalWorkstream | null,
+  expected: P.PersonalWorkstream | null,
+) =>
+  sameDefinition(
+    observed,
+    observed && expected ? P.preservePersonalWorkstreamDescription(expected, observed) : expected,
+  );
+
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const digester = yield* Digest.Digest;
@@ -254,11 +272,11 @@ const make = Effect.gen(function* () {
   });
   const definitions = () =>
     sql
-      .unsafe<DefinitionRow>(`SELECT ${definitionColumns} FROM jones_personal_workstreams`)
+      .unsafe<DefinitionRow>(`SELECT ${definitionColumns} FROM ${definitionTables}`)
       .pipe(Effect.map((rows) => rows.map(normalizeDefinition)));
   const definition = Effect.fn("PersonalWorkstreams.definition")(function* (id: string) {
     const rows = yield* sql.unsafe<DefinitionRow>(
-      `SELECT ${definitionColumns} FROM jones_personal_workstreams WHERE id=?`,
+      `SELECT ${definitionColumns} FROM ${definitionTables} WHERE w.id=?`,
       [id],
     );
     return rows[0] ? normalizeDefinition(rows[0]) : null;
@@ -319,6 +337,25 @@ const make = Effect.gen(function* () {
       snoozed_at=excluded.snoozed_at, snoozed_until=excluded.snoozed_until,
       name_icon_project_key=excluded.name_icon_project_key, name_icon_updated_at=excluded.name_icon_updated_at,
       origin=excluded.origin`;
+    // Keep explicit clears through reloads and legacy edits while leaving the
+    // descriptions table sparse. Deleted definitions are their own tombstones.
+    const clearKey = `description-clear:${w.id}`;
+    if (w.deletedAt !== null || w.description === null) {
+      yield* sql`DELETE FROM jones_workstream_descriptions WHERE workstream_id = ${w.id}`;
+      if (w.deletedAt !== null) {
+        yield* sql`DELETE FROM jones_personal_workstream_meta WHERE key = ${clearKey}`;
+      } else {
+        yield* sql`INSERT INTO jones_personal_workstream_meta (key, value)
+          VALUES (${clearKey}, ${w.updatedAt})
+          ON CONFLICT(key) DO UPDATE SET value = excluded.value`;
+      }
+    } else if (w.description !== undefined) {
+      yield* sql`INSERT INTO jones_workstream_descriptions (workstream_id, description, updated_at)
+        VALUES (${w.id}, ${w.description}, ${w.updatedAt})
+        ON CONFLICT(workstream_id) DO UPDATE SET description = excluded.description,
+          updated_at = excluded.updated_at WHERE description IS NOT excluded.description`;
+      yield* sql`DELETE FROM jones_personal_workstream_meta WHERE key = ${clearKey}`;
+    }
   });
   const unsettledMember = (id: string) =>
     sql`SELECT 1
@@ -346,10 +383,16 @@ const make = Effect.gen(function* () {
     exact = false,
   ): Effect.fn.Return<P.PutResult, SqlError | P.WorkstreamsPersonalError> {
     const old = yield* definition(candidate.id);
-    const w =
+    const merged =
       old && !exact
         ? P.preserveWorkstreamNameIcon(P.preservePersonalWorkstreamSnooze(candidate, old), old)
         : candidate;
+    const w =
+      merged.deletedAt !== null
+        ? P.withoutPersonalWorkstreamDescription(merged)
+        : old
+          ? P.preservePersonalWorkstreamDescription(merged, old)
+          : merged;
     const comparison = old === null ? 1 : P.comparePersonalWorkstreams(w, old);
     if (comparison <= 0)
       return {
@@ -373,6 +416,7 @@ const make = Effect.gen(function* () {
       return yield* new P.WorkstreamsPersonalError({ code: "precondition_failed" });
     if (expected) {
       let precondition = expected;
+      if (old) precondition = P.preservePersonalWorkstreamDescription(precondition, old);
       if (old && expected.snoozedUntil === undefined)
         precondition = P.preservePersonalWorkstreamSnooze(precondition, old);
       if (old && expected.nameIcon === undefined)
@@ -525,6 +569,7 @@ const make = Effect.gen(function* () {
             const receipt = yield* fleet.received(authorityId, id);
             return {
               workstream: yield* definition(id),
+              supportsDescriptions: true as const,
               lastRequestId: receipt?.request_id ?? null,
               lastOrdinal: receipt?.ordinal ?? null,
             };
@@ -561,14 +606,14 @@ const make = Effect.gen(function* () {
           if (
             receipt?.ordinal === ordinal &&
             receipt.request_id === requestId &&
-            sameDefinition(old, candidate)
+            matchesExpected(old, candidate)
           )
             return { state: "delivered", reason: null } as const;
-          if ((receipt && receipt.ordinal >= ordinal) || !sameDefinition(old, expected))
+          if ((receipt && receipt.ordinal >= ordinal) || !matchesExpected(old, expected))
             return { state: "conflict", reason: "definition_changed" } as const;
           if (input.closing && (yield* unsettledMember(workstreamId)).length)
             return { state: "guard_rejected", reason: "unsettled_threads" } as const;
-          if (candidate && !sameDefinition(old, candidate)) {
+          if (candidate && !matchesExpected(old, candidate)) {
             const result = yield* merge(candidate, old ?? undefined, true).pipe(Effect.result);
             if (result._tag === "Failure") {
               if (isPersonalError(result.failure)) {
@@ -610,7 +655,7 @@ const make = Effect.gen(function* () {
         }
         const base = yield* definition(valid.workstreamId);
         const expected = valid.expected;
-        if (!sameDefinition(base, expected))
+        if (!matchesExpected(base, expected))
           return yield* new P.WorkstreamsPersonalError({ code: "precondition_failed" });
         if (yield* fleet.openClose(valid.workstreamId))
           return yield* new P.WorkstreamsPersonalError({ code: "operation_pending" });
@@ -628,6 +673,7 @@ const make = Effect.gen(function* () {
                 return P.newPersonalWorkstream({
                   id: valid.workstreamId,
                   name: action.name,
+                  ...(action.description === undefined ? {} : { description: action.description }),
                   orderKey: action.orderKey,
                   now: timestamp,
                   origin,
@@ -1032,6 +1078,7 @@ const make = Effect.gen(function* () {
             importIssue,
             supportsNameIcons: true as const,
             supportsSnooze: true as const,
+            supportsDescriptions: true as const,
             ...(autoAssignments === undefined ? {} : { autoAssignments }),
             ...(fleetState === undefined ? {} : { fleet: fleetState }),
             ...(fleetProposals.length ? { fleetProposals } : {}),
@@ -1061,7 +1108,13 @@ const make = Effect.gen(function* () {
             if (old.deletedAt !== null)
               return yield* new P.WorkstreamsPersonalError({ code: "workstream_deleted" });
             return {
-              outcome: old.name === input.name.trim() ? "already_satisfied" : "superseded",
+              outcome:
+                old.name === input.name.trim() &&
+                (input.description === undefined ||
+                  P.normalizePersonalWorkstreamDescription(input.description) ===
+                    (old.description ?? null))
+                  ? "already_satisfied"
+                  : "superseded",
               workstream: old,
               sequence: yield* sequence(),
             };

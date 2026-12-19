@@ -814,6 +814,10 @@
   ],
   "allowedImports": [
     {
+      "from": "apps/server/src/mcp/McpHttpServer.ts",
+      "to": "apps/server/src/jones/mcp/workstreams/tools.ts"
+    },
+    {
       "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
       "to": "apps/server/src/jones/workstreams/personal/guardedReorder.ts"
     },
