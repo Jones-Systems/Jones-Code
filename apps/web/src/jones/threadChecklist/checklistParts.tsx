@@ -57,25 +57,29 @@ export interface ThreadChecklistCallbacks {
  * Soft Surface checkbox: a checked box is a neutral filled surface with a foreground check,
  * never a coloured fill. Waiting and blocked items keep a tinted outline while unchecked.
  */
-export function ChecklistCheckbox(props: {
+export function ChecklistCheckbox({
+  item,
+  disabled,
+  onToggle,
+  ref,
+}: {
   readonly item: Pick<ThreadChecklistItem, "text" | "status">;
   readonly disabled: boolean;
   readonly onToggle: () => void;
   readonly ref?: Ref<HTMLButtonElement>;
 }) {
   const gt = useGT();
-  const { item } = props;
   const isDone = item.status === "done";
   return (
     <button
-      ref={props.ref}
+      ref={ref}
       type="button"
       role="checkbox"
       aria-checked={isDone}
       aria-label={isDone ? gt`Mark "${item.text}" as open` : gt`Mark "${item.text}" as done`}
       data-checklist-checkbox={isDone ? "checked" : "unchecked"}
-      disabled={props.disabled}
-      onClick={props.onToggle}
+      disabled={disabled}
+      onClick={onToggle}
       className={cn(
         "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
         isDone
@@ -85,7 +89,7 @@ export function ChecklistCheckbox(props: {
             : item.status === "waiting"
               ? "border-warning/60 bg-warning/5 hover:border-warning"
               : "border-muted-foreground/45 bg-background hover:border-foreground/70",
-        props.disabled && "cursor-default opacity-70",
+        disabled && "cursor-default opacity-70",
       )}
     >
       {isDone ? <CheckIcon aria-hidden className="size-3" strokeWidth={2.75} /> : null}

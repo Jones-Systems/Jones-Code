@@ -95,7 +95,7 @@ function writeSectionOrder<T extends OrderableThreadChecklistItem>(
  * Moves an item after the other items of its section, within the slots the section already
  * occupies, so other sections keep their place.
  */
-export function moveThreadChecklistItemToSectionEnd<T extends OrderableThreadChecklistItem>(
+function moveThreadChecklistItemToSectionEnd<T extends OrderableThreadChecklistItem>(
   items: ReadonlyArray<T>,
   itemId: string,
 ): Array<T> {
@@ -112,7 +112,7 @@ export function moveThreadChecklistItemToSectionEnd<T extends OrderableThreadChe
  * Moves an item that has just joined another section after that section's last item. An item
  * whose new section has no other items stays where it is.
  */
-export function moveThreadChecklistItemIntoSection<T extends OrderableThreadChecklistItem>(
+function moveThreadChecklistItemIntoSection<T extends OrderableThreadChecklistItem>(
   items: ReadonlyArray<T>,
   itemId: string,
 ): Array<T> {
@@ -140,7 +140,7 @@ type RestoreTarget =
  * to their own placements; else at the remembered index; else after the section's unfinished
  * items. The section keeps its slots.
  */
-export function restoreThreadChecklistItemPlacement<T extends OrderableThreadChecklistItem>(
+function restoreThreadChecklistItemPlacement<T extends OrderableThreadChecklistItem>(
   items: ReadonlyArray<T>,
   itemId: string,
 ): Array<T> {

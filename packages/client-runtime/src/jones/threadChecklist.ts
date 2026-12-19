@@ -111,7 +111,7 @@ export function distinctChecklistSections(
 }
 
 /** Items in on-screen order: sections in first-seen order, each section's items in stored order. */
-export function threadChecklistVisualOrder<T extends ThreadChecklistItem>(
+function threadChecklistVisualOrder<T extends ThreadChecklistItem>(
   items: ReadonlyArray<T>,
 ): Array<T> {
   return groupThreadChecklistItems(items).flatMap((group) => group.items as ReadonlyArray<T>);
