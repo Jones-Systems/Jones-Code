@@ -5,12 +5,13 @@ import {
 } from "@t3tools/client-runtime/jones/live-subscription";
 import {
   createThreadChecklistAtoms,
+  supportsMultipleThreadChecklists,
   supportsThreadChecklists,
 } from "@t3tools/client-runtime/jones/thread-checklist";
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
-  summarizeThreadChecklist,
+  summarizeThreadChecklists,
   type ScopedThreadRef,
   type ThreadChecklist,
   type ThreadChecklistSummary,
@@ -26,19 +27,25 @@ import { useAtomCommand } from "../../state/use-atom-command";
 const threadChecklistAtoms = createThreadChecklistAtoms(connectionAtomRuntime);
 
 const INACTIVE_SUBSCRIPTION_ATOM = Atom.make<LiveSubscriptionState<
-  ThreadChecklist | null,
+  ReadonlyArray<ThreadChecklist>,
   unknown
 > | null>(null);
+
+const NO_CHECKLISTS: ReadonlyArray<ThreadChecklist> = [];
 
 export interface ThreadChecklistViewState {
   readonly capabilityKnown: boolean;
   readonly supported: boolean;
+  /** The server keeps several named checklists per thread and accepts `checklistId`. */
+  readonly multipleSupported: boolean;
   readonly loading: boolean;
   readonly failed: boolean;
   readonly reconnecting: boolean;
   readonly noAccess: boolean;
   readonly canEdit: boolean;
-  readonly checklist: ThreadChecklist | null;
+  /** Every checklist on the thread, primary first. */
+  readonly checklists: ReadonlyArray<ThreadChecklist>;
+  /** Combined progress over every checklist. */
   readonly summary: ThreadChecklistSummary;
   readonly onRetry?: () => void;
 }
@@ -56,6 +63,7 @@ export function useThreadChecklist(
   const serverConfig = environment?.serverConfig;
   const capabilityKnown = serverConfig !== undefined && serverConfig !== null;
   const supported = supportsThreadChecklists(serverConfig?.environment);
+  const multipleSupported = supportsMultipleThreadChecklists(serverConfig?.environment);
   const phase = environment?.connection.phase;
   const connected = phase === "connected";
   const disconnected = !connected && phase !== undefined;
@@ -73,8 +81,10 @@ export function useThreadChecklist(
   const state = useAtomValue(subscriptionAtom);
   const refreshSubscription = useAtomRefresh(subscriptionAtom);
 
-  const checklist =
-    state === null ? null : Option.getOrElse(latestLiveSubscriptionValue(state), () => null);
+  const checklists =
+    state === null
+      ? NO_CHECKLISTS
+      : Option.getOrElse(latestLiveSubscriptionValue(state), () => NO_CHECKLISTS);
   const reconnecting =
     enabled && threadRef !== null && disconnected && (!capabilityKnown || (supported && canRead));
   const noAccess =
@@ -85,13 +95,14 @@ export function useThreadChecklist(
   return {
     capabilityKnown,
     supported,
+    multipleSupported,
     loading,
     failed,
     reconnecting,
     noAccess,
     canEdit: subscribed && connected && canOperate,
-    checklist,
-    summary: summarizeThreadChecklist(checklist),
+    checklists,
+    summary: summarizeThreadChecklists(checklists),
     ...(subscribed ? { onRetry: refreshSubscription } : {}),
   };
 }
@@ -103,5 +114,6 @@ export function useThreadChecklistActions() {
   const reorderItems = useAtomCommand(threadChecklistAtoms.reorderItems, { reportFailure: false });
   const setTitle = useAtomCommand(threadChecklistAtoms.setTitle, { reportFailure: false });
   const clear = useAtomCommand(threadChecklistAtoms.clear, { reportFailure: false });
-  return { addItem, updateItem, removeItem, reorderItems, setTitle, clear };
+  const create = useAtomCommand(threadChecklistAtoms.create, { reportFailure: false });
+  return { addItem, updateItem, removeItem, reorderItems, setTitle, clear, create };
 }

@@ -4280,6 +4280,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           string,
           { readonly context: ActiveCodexTurnContext; readonly retry: ActiveCodexProviderRetry }
         >();
+        // Jones: a capacity retry carried onto the continuation turn Codex acknowledged. Its sleep
+        // is over, so it keeps the retry item open but no longer owns the turn's silence deadline.
+        const resumedCapacityRetries = new WeakSet<ActiveCodexProviderRetry>();
+        const holdsRetryDeadline = (
+          retries: ReadonlyMap<ProviderTurnId, ActiveCodexProviderRetry>,
+          providerTurnId: ProviderTurnId,
+        ) => {
+          const retry = retries.get(providerTurnId);
+          return retry !== undefined && !resumedCapacityRetries.has(retry);
+        };
         // Jones: a scheduled capacity retry that Codex may still pre-empt with its own goal successor.
         const sleepingCapacityRetries = new Map<
           string,
@@ -5267,6 +5277,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           if (continuation !== undefined) {
             context.capacityRetryAttempt = continuation.context.capacityRetryAttempt ?? 0;
             context.lateInterruptRetryAttempt = continuation.context.lateInterruptRetryAttempt ?? 0;
+            resumedCapacityRetries.add(continuation.retry);
             yield* Ref.update(providerRetries, (current) =>
               new Map(current).set(providerTurnId, continuation.retry),
             );
@@ -10970,7 +10981,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             ownsNativeBinding(producer, nativeThreadId, context.providerThread.id) &&
             Ref.getUnsafe(activeTurns).get(turnId) === context &&
             !Ref.getUnsafe(interruptingNativeTurns).has(turnId) &&
-            !Ref.getUnsafe(providerRetries).has(context.providerTurnId) &&
+            !holdsRetryDeadline(Ref.getUnsafe(providerRetries), context.providerTurnId) &&
             !nativeStopsEnqueued.has(context) &&
             !hasGoalStop(nativeThreadId) &&
             (context.queuedRootStop === undefined ||
@@ -10987,7 +10998,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               ),
               isSuppressed: Effect.gen(function* () {
                 return (
-                  (yield* Ref.get(providerRetries)).has(context.providerTurnId) ||
+                  holdsRetryDeadline(yield* Ref.get(providerRetries), context.providerTurnId) ||
                   (yield* Ref.get(interruptingNativeTurns)).has(context.nativeTurnId)
                 );
               }),
