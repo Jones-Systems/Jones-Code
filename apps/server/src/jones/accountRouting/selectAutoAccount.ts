@@ -27,8 +27,13 @@ import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import { selectionWithBooleanOptionValues } from "../mcp/booleanOptionValues.ts";
 import { selectionAdmissionReason } from "../threadConfiguration/selectionAdmission.ts";
 import { accountIdentityDigest, type AutoLaunchWorkspace } from "./accountBinding.ts";
-import { familyAdapterFor, type AccountObservation } from "./accountObservation.ts";
+import {
+  familyAdapterFor,
+  type AccountObservation,
+  type PaidUsageEvidence,
+} from "./accountObservation.ts";
 import { readRoutingEvidence } from "./policy.ts";
+import { reconciledLimits, transientLimits } from "./reactiveAccountLimits.ts";
 import { evaluateRoutingPolicy } from "./routingPolicy.ts";
 import { RoutingPolicyStore, type makeRoutingPolicyStore } from "./routingPolicyStore.ts";
 
@@ -91,7 +96,7 @@ export interface SelectAutoAccountInput {
 interface CandidateObservation {
   readonly instance: ProviderInstance;
   readonly snapshot: ServerProvider;
-  readonly observation: AccountObservation;
+  readonly observation: AccountObservation | PaidUsageEvidence;
 }
 
 export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAccounts")(function* (
@@ -191,9 +196,8 @@ export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAc
   // Scoped observations never consult cached usage merges or start a conversation.
   // Each verified observation is kept as it completes, so a lagging candidate that hits the
   // deadline cannot discard the others; only completed, verified observations are ever evaluated.
-  const completed = yield* Ref.make<
-    ReadonlyArray<{ readonly index: number; readonly entry: CandidateObservation }>
-  >([]);
+  const completed = new Map<number, CandidateObservation>();
+  const modeAdmitted = new Set<ProviderInstanceId>();
   const drops = yield* Ref.make<
     ReadonlyArray<{
       readonly instanceId: ProviderInstanceId;
@@ -210,29 +214,55 @@ export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAc
       if (!adapter) return yield* drop("providerUnavailable");
       const snapshot = yield* instance.snapshot.getSnapshot;
       if (snapshot.availability === "unavailable") return yield* drop("providerUnavailable");
-      if (
+      let modeUnsupported =
         snapshot.supportedRuntimeModes?.includes(input.runtimeMode) === false ||
-        (input.interactionMode === "plan" && snapshot.showInteractionModeToggle === false)
-      )
-        return yield* drop("modeUnsupported");
-      const observation = yield* adapter.observe(physicalCwd, input.runtimeMode, snapshot);
-      if (observation === undefined) return yield* drop("identityUnverified");
-      if (typeof observation === "string") return yield* drop(observation);
-      const limits = yield* instance.runtimeModeLimitsForCwd?.(physicalCwd) ?? Effect.succeed([]);
-      if (limits.some((limit) => limit.mode === input.runtimeMode))
-        return yield* drop("modeUnsupported");
-      yield* Ref.update(completed, (entries) => [
-        ...entries,
-        { index, entry: { instance, snapshot, observation } },
-      ]);
+        (input.interactionMode === "plan" && snapshot.showInteractionModeToggle === false);
+      if (modeUnsupported && !family.requiresPaidSafety) return yield* drop("modeUnsupported");
+      // A mode refusal can disqualify a launch but cannot hide a paid sibling.
+      // The fallback is promptless and shares the pool's original deadline.
+      const recordPaid = (observation: PaidUsageEvidence) => {
+        completed.set(index, { instance, snapshot, observation });
+      };
+      let observation = yield* adapter.observe(
+        physicalCwd,
+        modeUnsupported ? "approval-required" : input.runtimeMode,
+        snapshot,
+        recordPaid,
+      );
+      if (
+        !modeUnsupported &&
+        family.requiresPaidSafety &&
+        observation === "modeUnsupported" &&
+        input.runtimeMode !== "approval-required"
+      ) {
+        modeUnsupported = true;
+        observation = yield* adapter.observe(
+          physicalCwd,
+          "approval-required",
+          snapshot,
+          recordPaid,
+        );
+      }
+      if (observation === undefined || typeof observation === "string")
+        return yield* drop(
+          modeUnsupported ? "modeUnsupported" : (observation ?? "identityUnverified"),
+        );
+      // A stalled final mode check must neither lose verified billing evidence
+      // nor admit an alias whose requested mode has not been checked.
+      completed.set(index, { instance, snapshot, observation });
+      if (modeUnsupported) return yield* drop("modeUnsupported");
+      if (instance.runtimeModeLimitsForCwd) {
+        const limits = yield* instance.runtimeModeLimitsForCwd(physicalCwd);
+        if (limits.some((limit) => limit.mode === input.runtimeMode))
+          return yield* drop("modeUnsupported");
+      }
+      modeAdmitted.add(instanceId);
     }),
     { concurrency: 4, discard: true },
   ).pipe(Effect.timeoutOption("45 seconds"));
   const deadlineReached = Option.isNone(traversal);
   // Candidate order, not completion order, keeps the evaluation below deterministic.
-  const observations = (yield* Ref.get(completed))
-    .toSorted((a, b) => a.index - b.index)
-    .map(({ entry }) => entry);
+  const observations = [...completed].toSorted(([a], [b]) => a - b).map(([, entry]) => entry);
 
   const latestProject = yield* projects
     .get(input.projectId)
@@ -250,14 +280,14 @@ export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAc
   );
   const now = yield* Clock.currentTimeMillis;
   const members = [];
+  const billingObservations = [];
   const accounts = [];
   const dropReasons = new Map(
     (yield* Ref.get(drops)).map(({ instanceId, reason }) => [instanceId, reason]),
   );
   if (deadlineReached) {
-    const observedIds = new Set(observations.map(({ instance }) => instance.instanceId));
     for (const { instanceId } of candidates) {
-      if (!observedIds.has(instanceId) && !dropReasons.has(instanceId))
+      if (!modeAdmitted.has(instanceId) && !dropReasons.has(instanceId))
         dropReasons.set(instanceId, "probeTimeout");
     }
   }
@@ -269,6 +299,15 @@ export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAc
       dropReasons.set(instance.instanceId, "providerUnavailable");
       continue;
     }
+    const digest = accountIdentityDigest(family.driverKind, observation.accountIdentity);
+    if (family.requiresPaidSafety) {
+      billingObservations.push({
+        instanceId: instance.instanceId,
+        accountKey: digest,
+        observe: observation.billingSafety,
+      });
+    }
+    if (!modeAdmitted.has(instance.instanceId) || !("models" in observation)) continue;
     const provider: ServerProvider = {
       ...snapshot,
       installed: true, // The contextual native probe started this exact executable.
@@ -276,7 +315,6 @@ export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAc
       auth: { status: "authenticated" },
       models: observation.models.filter((model) => !model.isCustom),
     };
-    const digest = accountIdentityDigest(family.driverKind, observation.accountIdentity);
     accounts.push({ instanceId: instance.instanceId, digest });
     // Admission refuses "true" and "false" for a boolean option, so read them as booleans first.
     const selection = selectionWithBooleanOptionValues(
@@ -320,6 +358,7 @@ export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAc
 
   return {
     accounts,
+    billingObservations,
     candidateDrops: configured.flatMap(({ instanceId }) => {
       const reason = projectEnabled(instanceId, settings)
         ? dropReasons.get(instanceId)
@@ -350,6 +389,7 @@ const assess = Effect.fn("AccountRouting.assess")(function* (
   const evaluationInput = {
     family: observed.family,
     traits: observed.traits,
+    billingObservations: observed.billingObservations,
     candidates: observed.members.filter(
       (member) =>
         input.excludedAccountDigest === undefined ||
@@ -368,18 +408,23 @@ const assess = Effect.fn("AccountRouting.assess")(function* (
         )
       : undefined;
   const registry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
+  const launchStore = input.routingPolicyStore ?? store ?? registry.accountRoutingPolicyStore;
   const live =
-    mode === "launch"
-      ? yield* (
-          (input.routingPolicyStore ?? store ?? registry.accountRoutingPolicyStore)?.evaluate(
-            evaluationInput,
-          ) ?? Effect.undefined
-        ).pipe(Effect.mapError(verificationUnavailable))
+    mode === "launch" && launchStore
+      ? yield* launchStore.evaluate(evaluationInput).pipe(Effect.mapError(verificationUnavailable))
       : undefined;
+  const limits = live
+    ? []
+    : mode === "preview" && store
+      ? yield* store.limits
+          .read(observed.family, now)
+          .pipe(Effect.mapError(verificationUnavailable))
+      : transientLimits(observed.family, now);
   const evaluation =
     live ??
     evaluateRoutingPolicy({
       ...evaluationInput,
+      limits: reconciledLimits(limits, evaluationInput.candidates, now),
       ...(persisted === undefined ? {} : persisted),
       now,
     });

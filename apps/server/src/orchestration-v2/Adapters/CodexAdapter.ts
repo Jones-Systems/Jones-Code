@@ -31,6 +31,10 @@ import {
   CurrentStartedTurnContinuation,
   UnappliedEnsureThread,
 } from "../../jones/provider/StartAdmission.ts";
+import {
+  availableRoutingPolicyStore,
+  type RoutingPolicyStore,
+} from "../../jones/accountRouting/routingPolicyStore.ts";
 import { boundedSteer, verifyCodexProcessExit } from "../../jones/orchestration/LateSteer.ts";
 import {
   rootStartWaitMs,
@@ -558,6 +562,7 @@ export const readRoutedCodexAccount = Effect.fn("CodexAdapter.readRoutedAccount"
   policy: ProviderAdapter.ProviderAdapterRuntimePolicy | undefined,
   environment: NodeJS.ProcessEnv,
   retryTransientRead = false,
+  store?: RoutingPolicyStore["Service"],
 ) {
   if (policy?.autoAccountDigest === undefined) return;
   let stage: CodexAccountVerificationError["stage"] = "configuration";
@@ -584,10 +589,12 @@ export const readRoutedCodexAccount = Effect.fn("CodexAdapter.readRoutedAccount"
     }
     if (quota.ordinaryUsageAllowed === false) {
       const now = yield* DateTime.now;
-      recordCodexExhaustion(
+      yield* recordCodexExhaustion(
         policy.autoAccountDigest,
-        activeCodexUsageLimit(quota.rateLimitsByLimitId?.codex ?? quota.rateLimits, now)?.resetAt,
+        // Preserve an elapsed reset so the recorder can distinguish it from an unknown one.
+        codexUsageLimitResetAt(quota.rateLimitsByLimitId?.codex ?? quota.rateLimits),
         DateTime.toEpochMillis(now),
+        store?.limits,
       );
     }
     return typeof quota.ordinaryUsageAllowed === "boolean" ? quota.ordinaryUsageAllowed : undefined;
@@ -622,16 +629,6 @@ export const readRoutedCodexAccount = Effect.fn("CodexAdapter.readRoutedAccount"
     detail: cause.message,
     cause,
   });
-});
-
-const requireRoutedCodexUsage = Effect.fn("CodexAdapter.requireRoutedUsage")(function* (
-  client: CodexClient.CodexAppServerClient["Service"],
-  policy: ProviderAdapterRuntimePolicy | undefined,
-  environment: NodeJS.ProcessEnv,
-  retryTransientRead = false,
-) {
-  if ((yield* readRoutedCodexAccount(client, policy, environment, retryTransientRead)) === false)
-    return yield* new CodexRoutedAccountUsageLimit();
 });
 
 const CODEX_THREAD_IN_USE_MESSAGE =
@@ -2849,6 +2846,25 @@ const isProviderAdapterTurnStartError = Schema.is(ProviderAdapterTurnStartError)
 export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
   adapterOptions: CodexAdapterOptions,
 ) {
+  const routingStore = yield* availableRoutingPolicyStore;
+  const requireRoutedCodexUsage = Effect.fn("CodexAdapter.requireRoutedUsage")(function* (
+    client: CodexClient.CodexAppServerClient["Service"],
+    policy: ProviderAdapterRuntimePolicy | undefined,
+    environment: NodeJS.ProcessEnv,
+    retryTransientRead = false,
+  ) {
+    if (
+      (yield* readRoutedCodexAccount(
+        client,
+        policy,
+        environment,
+        retryTransientRead,
+        routingStore,
+      )) === false
+    )
+      return yield* new CodexRoutedAccountUsageLimit();
+  });
+
   const continuityEnvironment = yield* Effect.serviceOption(ServerEnvironmentIdentity);
   const controlAdmission = yield* ControlAdmission.ControlAdmission;
   const assertControlAdmission = (target: ControlAdmission.ControlAdmissionTarget) =>
@@ -10357,10 +10373,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             current.failure.class === "usage_limit" &&
             !classifyCodexManagedError(current.failure.code)?.usageLimit
           )
-            recordCodexExhaustion(
+            yield* recordCodexExhaustion(
               context.input.runtimePolicy.autoAccountDigest,
               current.failure.resetAt,
               yield* Clock.currentTimeMillis,
+              routingStore?.limits,
             );
           yield* emitProviderEvent(current, context);
           if (current.status === "failed" && current.failure.class === "usage_limit") {
@@ -13876,6 +13893,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     producer.client,
                     threadInput.runtimePolicy,
                     codexProducerEnvironment(producer),
+                    false,
+                    routingStore,
                   ),
                 ),
                 Effect.andThen(revalidate),
@@ -15962,6 +15981,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 issuer.client,
                 threadInput.runtimePolicy,
                 codexProducerEnvironment(issuer),
+                false,
+                routingStore,
               );
               yield* requestAdmission("thread/fork", { threadId }, issuer);
               yield* assertControlAdmission(

@@ -2,6 +2,7 @@ import {
   AccountRoutingControlError,
   AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
+  AuthProvidersManageScope,
   type AutoRoutingFamily,
   type EnvironmentId,
 } from "@t3tools/contracts";
@@ -72,6 +73,12 @@ export async function writeRoutingTarget(input: {
   let writeIssued = false;
   try {
     const local = target.id === origin.id;
+    if (action.type === "attest" || action.type === "revokeAttestation") {
+      if (!local || !readEnvironmentScope(target.id, AuthProvidersManageScope))
+        return { ...target, state: "readOnly" };
+      if (action.type === "attest" && !target.context)
+        return { ...target, state: "missingContext" };
+    }
     const expectedRevision = local
       ? originRevision
       : (await accountRoutingSettingsApi.get(target.id, family)).revision;
@@ -113,7 +120,9 @@ export async function writeRoutingTarget(input: {
             expectedRevision,
             action: resolvedAction,
             ...(target.context !== undefined &&
-            (isBurnAction(resolvedAction) || resolvedAction.type === "exclude")
+            (isBurnAction(resolvedAction) ||
+              resolvedAction.type === "exclude" ||
+              resolvedAction.type === "attest")
               ? { context: target.context }
               : {}),
           });

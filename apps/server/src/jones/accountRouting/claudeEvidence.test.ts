@@ -4,6 +4,7 @@ import * as NodeCrypto from "node:crypto";
 
 import * as ClaudeSdk from "@anthropic-ai/claude-agent-sdk";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { accountIdentityDigest } from "./accountBinding.ts";
 import { assert, it } from "@effect/vitest";
 import { ClaudeSettings } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -13,11 +14,13 @@ import * as DateTime from "effect/DateTime";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import { vi } from "vite-plus/test";
+import { expect, vi } from "vite-plus/test";
 
 import { BUNDLED_CLAUDE_MODEL_CATALOG } from "../../provider/ClaudeModelCatalog.ts";
+import { claudeRateLimitEventToUpdate } from "../../provider/claudeUsageLimits.ts";
 import {
   claudeAutoAccountIdentity,
+  claudeCompanionPaidOn,
   observeClaudeNativeAccount,
   verifyClaudeAutoIdentity,
 } from "./claudeEvidence.ts";
@@ -289,9 +292,19 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       const matched = yield* observe;
       assert.equal(matched.allowance?.status, "eligible");
       assert.deepEqual(matched.billing, { status: "unknown", attestationAllowed: true });
+      const veto = claudeCompanionPaidOn(
+        { ...launch, settings, cwd: home },
+        accountIdentityDigest("claudeAgent", verified!),
+      ).pipe(
+        Effect.provideService(HostProcess.Environment, { HOME: home }),
+        Effect.provideService(HostProcess.Hostname, hostname),
+      );
+      assert.isFalse(yield* veto);
       paid = true;
+      assert.isTrue(yield* veto);
       assert.deepEqual((yield* observe).billing, { status: "on" });
       nativeEmail = "different@example.invalid";
+      assert.isFalse(yield* veto);
       assert.equal((yield* observe).allowance?.status, "unknown");
       yield* writeBinding("node");
       query.mockClear();
@@ -304,3 +317,33 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       assert.equal(yield* verifyClaudeAutoIdentity({ ...launch, account }), verified);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+// Rejection evidence for learnRejection: a named bucket reports its own exhausted window.
+it("reports named rejections without inventing a percentage for ambiguous buckets", () => {
+  const noNames = { overageIncluded: undefined } as const;
+  for (const rateLimitType of [
+    "five_hour",
+    "seven_day",
+    "seven_day_opus",
+    "seven_day_sonnet",
+  ] as const) {
+    const update = claudeRateLimitEventToUpdate(
+      { status: "rejected", rateLimitType, resetsAt: 1_784_000_000 },
+      noNames,
+    );
+    expect(update?.windows).toMatchObject([
+      { id: rateLimitType, usedPercent: 100, resetsAt: "2026-07-14T03:33:20.000Z" },
+    ]);
+    expect(update).not.toHaveProperty("complete");
+  }
+  for (const rateLimitType of ["overage", "seven_day_overage_included"] as const)
+    expect(
+      claudeRateLimitEventToUpdate({ status: "rejected", rateLimitType }, noNames),
+    ).toBeUndefined();
+  expect(
+    claudeRateLimitEventToUpdate(
+      { status: "rejected", rateLimitType: "five_hour", isUsingOverage: true },
+      noNames,
+    ),
+  ).toBeUndefined();
+});

@@ -192,6 +192,10 @@ export interface ClaudeAgentSdkQueryOpenInput {
 
 export interface ClaudeAgentSdkQuerySession {
   readonly messages: Stream.Stream<SDKMessage, ClaudeAgentSdkQueryRunnerError>;
+  /** Jones: read this process's initialization result without reinitializing an active query. */
+  readonly initialAccount?: Effect.Effect<
+    Awaited<ReturnType<ClaudeQuery["initializationResult"]>>["account"] | undefined
+  >;
   /** Refreshes account evidence on an idle query. Stdio reinitialization can reset pending hooks. */
   readonly reinitializeAccount?: Effect.Effect<
     Awaited<ReturnType<ClaudeQuery["reinitialize"]>>["account"] | undefined

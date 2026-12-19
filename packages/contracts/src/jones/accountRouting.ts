@@ -188,6 +188,17 @@ export const AccountRoutingPreview = Schema.Struct({
   ...AccountRoutingProvenance.fields,
   reason: Schema.Literals(["selected", "noAllowance", "ruleComplete", "phaseStalled"]),
   nextReset: Schema.NullOr(Schema.Number),
+  billingSafety: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        instanceId: ProviderInstanceId,
+        accountKey: AccountKey,
+        status: Schema.Literals(["on", "verified_off", "unknown"]),
+        attestationAllowed: Schema.Boolean,
+        paidOnVeto: Schema.Boolean,
+      }),
+    ),
+  ),
   // Keep legacy candidate rows readable by independently upgraded clients.
   candidateDrops: Schema.optionalKey(
     Schema.Array(
