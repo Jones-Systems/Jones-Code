@@ -1894,7 +1894,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
 
   // Jones: a repository the host refuses must not be asked again on every turn-end event.
   describe("branch lookup backoff", () => {
-    const backoffThread = { ...threadShell("backoff-thread"), branch: "t3/backoff" };
+    const backoffThread = makeThread("backoff-thread", { branch: "t3/backoff" });
     const backoffProject: OrchestrationProjectShell = {
       id: backoffThread.projectId,
       title: "Project",
@@ -1979,6 +1979,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
           }),
           Layer.mock(PullRequestService.PullRequestService)({
             notifyLinkedThreadsChanged: Effect.void,
+            pollsChecks: () => false,
           }),
           Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
             resolve: () =>

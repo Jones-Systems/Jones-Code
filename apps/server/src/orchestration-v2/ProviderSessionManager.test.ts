@@ -56,6 +56,7 @@ import { TestClock } from "effect/testing";
 import { HttpServer } from "effect/http";
 
 import { applyOrchestrationV2ProjectionEvent } from "../../../../packages/client-runtime/src/state/orchestrationV2Projection.ts";
+import { isPublicStoredOrchestrationEvent } from "./WireProjection.ts";
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -16785,10 +16786,12 @@ it.effect(
         const liveEvents = yield* eventStore
           .read({ threadId, afterSequence: liveStartSequence })
           .pipe(Stream.runCollect);
-        const live = liveEvents.reduce<typeof liveStart | null>(
-          (projection, stored) => applyOrchestrationV2ProjectionEvent(projection, stored.event),
-          liveStart,
-        );
+        const live = liveEvents
+          .filter(isPublicStoredOrchestrationEvent)
+          .reduce<typeof liveStart | null>(
+            (projection, stored) => applyOrchestrationV2ProjectionEvent(projection, stored.event),
+            liveStart,
+          );
         assert.deepEqual(
           live?.providerSessions,
           (yield* projectionStore.getThreadProjection(threadId)).providerSessions,
