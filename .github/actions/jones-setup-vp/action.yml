@@ -3,8 +3,9 @@ description: >-
   Install Vite+ and the workspace dependencies. A job on a GitHub-hosted Linux runner first tries the
   node_modules SquashFS image that jones-node-modules-image.yml publishes from main, and skips the pnpm
   store restore and `vp install` when it mounts. A miss, a rejected manifest, a failed mount or the
-  repository variable JONES_CI_SQUASHFS_NM=off installs the original way. See
-  scripts/jones/ci/squashfs-node-modules.mjs.
+  repository variable JONES_CI_SQUASHFS_NM=off falls back to `vp install` with the pnpm store cache.
+  Pull request and non-main runs restore compatible `main` pnpm store caches read-only and never write
+  PR-scoped pnpm stores. See scripts/jones/ci/squashfs-node-modules.mjs.
 inputs:
   node-version:
     description: Node.js version Vite+ installs. It is part of the image key.
@@ -44,11 +45,41 @@ runs:
         JONES_NM_CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
       run: node scripts/jones/ci/squashfs-node-modules.mjs mount
 
-    # Without a mounted image this is exactly the setup every job ran before: the pnpm store
-    # cache and `vp install`.
+    # Only non-PR main runs may save pnpm store caches through setup-vp. PR and non-main SquashFS
+    # misses disable setup-vp's cache and install here so they can restore main's pnpm store
+    # read-only before running `vp install`.
     - name: Setup Vite+
       uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
       with:
         node-version: ${{ inputs.node-version }}
-        cache: ${{ steps.mount.outputs.mounted != 'true' }}
-        run-install: ${{ steps.mount.outputs.mounted != 'true' }}
+        cache: ${{ steps.mount.outputs.mounted != 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+        run-install: ${{ steps.mount.outputs.mounted != 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+
+    - name: Resolve pnpm store path
+      id: pnpm_cache
+      if: steps.mount.outputs.mounted != 'true' && (github.event_name == 'pull_request' || github.ref != 'refs/heads/main')
+      continue-on-error: true
+      shell: bash
+      run: |
+        set -euo pipefail
+        cache_path="$(vp pm cache dir)"
+        [[ "$cache_path" = /* && "$cache_path" != *$'\n'* ]]
+        arch="$(node -p 'process.arch')"
+        [[ "$arch" =~ ^[A-Za-z0-9_]+$ ]]
+        printf 'path=%s\narch=%s\n' "$cache_path" "$arch" >> "$GITHUB_OUTPUT"
+
+    # Restore compatible main pnpm store caches read-only (never save PR-scoped pnpm stores).
+    - name: Restore pnpm store
+      if: steps.mount.outputs.mounted != 'true' && (github.event_name == 'pull_request' || github.ref != 'refs/heads/main') && steps.pnpm_cache.outputs.path != '' && steps.pnpm_cache.outputs.arch != ''
+      continue-on-error: true
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: ${{ steps.pnpm_cache.outputs.path }}
+        key: vite-plus-${{ runner.os }}-${{ steps.pnpm_cache.outputs.arch }}-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+        restore-keys: |
+          vite-plus-${{ runner.os }}-${{ steps.pnpm_cache.outputs.arch }}-pnpm-
+
+    - name: Install dependencies
+      if: steps.mount.outputs.mounted != 'true' && (github.event_name == 'pull_request' || github.ref != 'refs/heads/main')
+      shell: bash
+      run: vp install
