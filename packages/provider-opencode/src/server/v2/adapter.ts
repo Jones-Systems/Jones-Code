@@ -204,7 +204,10 @@ interface ActiveTurn {
   unsent: boolean;
   readonly steers: Map<string, ProviderAdapter.ProviderAdapterSteerOutcomeCallback | undefined>;
   // A failed submit can still produce an exact inbox event without delaying turn completion.
-  readonly uncertainWakeSteers: Map<string, ProviderAdapter.ProviderAdapterSteerOutcomeCallback>;
+  readonly uncertainWakeSteers: Map<
+    string,
+    ProviderAdapter.ProviderAdapterSteerOutcomeCallback | undefined
+  >;
   // The pending steer.updated receipt for each offer in steers or uncertainWakeSteers.
   readonly steerReceipts: Map<
     string,
@@ -4077,7 +4080,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           const found = start === null || read.at(-1)?.id === start;
           if (!found) return undefined;
           const recent = before !== undefined && before !== null ? read.slice(0, -1) : read;
-          for (const message of recent) {
+          // Jones: `recent` is newest first; settle steers in the order they were sent.
+          for (const message of recent.toReversed()) {
             if (message.type !== "user") continue;
             const settled = yield* settleSteer(state, turn, message.id, "accepted");
             if (settled !== false && settled.receipt !== undefined)
@@ -5938,8 +5942,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             steerInput.onNativeSteerOutcome === undefined
               ? undefined
               : ("awaiting_native_delivery" as const);
-          if (turn.settledInbox.has(inboxID) || turn.uncertainWakeSteers.has(inboxID))
+          // Jones: an uncertain steer with an outcome callback waits for its native delivery.
+          // A plain retry checks delivery again after its own lookups, as upstream does.
+          if (turn.settledInbox.has(inboxID) || turn.uncertainWakeSteers.get(inboxID) !== undefined)
             return pendingDelivery;
+          turn.uncertainWakeSteers.delete(inboxID);
           const steer = {
             type: "steer.updated",
             driver,
@@ -5959,8 +5966,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             turn.steers.delete(inboxID);
             if (previouslyUnconfirmed || uncertain) {
               state.strandedSteers.add(inboxID);
-              if (state.active === turn && callback !== undefined)
-                turn.uncertainWakeSteers.set(inboxID, callback);
+              // Jones: tracked with or without a callback, so a late delivery still settles it
+              // and a retry of the same steer is skipped.
+              if (state.active === turn) turn.uncertainWakeSteers.set(inboxID, callback);
             } else {
               state.strandedSteers.delete(inboxID);
               turn.steerReceipts.delete(inboxID);
