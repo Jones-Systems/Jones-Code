@@ -16,6 +16,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import * as Quiescence from "@t3tools/shared/Quiescence";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
@@ -924,6 +925,7 @@ it.effect("a validation failure still permits eligible work behind historical ho
   }).pipe(Effect.provide(testLayer)),
 );
 
+const selectedSendQuiescence = Quiescence.makeController();
 it.effect(
   "selected held send starts once across retries and preserves the remaining historical queue order",
   () =>
@@ -937,6 +939,8 @@ it.effect(
         commandId: CommandId.make("stop-later"),
         threadId: f.threadId,
       });
+      // JONES: the stopped run's end reaction settles before the selected send, as a user's would.
+      yield* selectedSendQuiescence.awaitIdle;
       const before = yield* f.projection();
       const selected = before.runs.find(
         (run) => run.userMessageId === MessageId.make("message:selected"),
@@ -975,5 +979,11 @@ it.effect(
         (yield* f.projection()).runs.find((run) => run.id === f.held.id)?.status,
         "starting",
       );
-    }).pipe(Effect.provide(testLayer)),
+    }).pipe(
+      Effect.provide(
+        testLayer.pipe(
+          Layer.provide(Layer.succeed(Quiescence.Quiescence, selectedSendQuiescence.tracker)),
+        ),
+      ),
+    ),
 );

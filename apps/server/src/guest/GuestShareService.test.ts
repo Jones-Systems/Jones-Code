@@ -74,7 +74,12 @@ const layerOrchestration = Layer.mergeAll(
   ProviderReplayHarness.layerWithRegistry(
     { name: "guest-share-service" },
     ProviderAdapterRegistry.layerFromAdapters([adapter]),
-    { databaseLayer: layerDatabase, runEffectWorker: false },
+    // JONES: the replay harness exposes its own server settings, which shadow the suite's.
+    {
+      databaseLayer: layerDatabase,
+      runEffectWorker: false,
+      settings: { guestSharingEnabled: true },
+    },
   ),
 );
 

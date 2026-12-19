@@ -80,7 +80,12 @@ const makeLayerGuest = () => {
     ProviderReplayHarness.layerWithRegistry(
       { name: "guest-http" },
       ProviderAdapterRegistry.layerFromAdapters([adapter]),
-      { databaseLayer: layerDatabase, runEffectWorker: false },
+      // The harness serves its own settings, so guest links are enabled there.
+      {
+        databaseLayer: layerDatabase,
+        runEffectWorker: false,
+        settings: { guestSharingEnabled: true },
+      },
     ),
   );
   const layerRelayClient = Layer.unwrap(

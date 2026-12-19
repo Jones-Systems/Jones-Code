@@ -327,6 +327,8 @@ it.effect("tells the launcher a trial is still migrating, and only then", () =>
         targetVersion: packageJson.version,
         dbPath: "/tmp/state.sqlite",
         status: "pending",
+        // JONES: the launcher starts a trial child only once its pending update is trial-ready.
+        phase: "trial-ready",
       },
     });
     const progress = yield* DatabaseMigrationProgress.DatabaseMigrationProgress;

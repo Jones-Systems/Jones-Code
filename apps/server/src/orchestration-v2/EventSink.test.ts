@@ -1308,7 +1308,8 @@ describe("EventSinkV2 batching and isolation", () => {
 
       commits = 0;
       yield* recovery.reconcile("shutdown");
-      assert.equal(commits, 3);
+      // JONES: outbox process-loss reconciliation first commits its three guarded updates.
+      assert.equal(commits, 3 + 3);
 
       const receipts =
         yield* sql`SELECT aggregate_id FROM orchestration_command_receipts WHERE command_type = 'provider-runtime.reconcile' ORDER BY aggregate_id`;
@@ -1317,7 +1318,8 @@ describe("EventSinkV2 batching and isolation", () => {
         threads.filter((_, i) => i !== 1 && i !== 32),
       );
       assert.deepEqual(yield* projections.getRecoveryThreadIds("runtime"), []);
-      assert.equal(eventlessNotifications, 2);
+      // JONES: process-loss reconciliation already cancelled the idle threads' pending starts.
+      assert.equal(eventlessNotifications, 0);
       for (const [i] of threads.entries()) {
         assert.equal(
           Option.getOrThrow(yield* outbox.get(`shutdown-effect:${i}`)).status,

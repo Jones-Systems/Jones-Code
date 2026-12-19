@@ -345,6 +345,7 @@ const CODEX_PROVIDER = CODEX_DRIVER_KIND;
 
 // Jones hook: the retry count is an owner choice in the Jones capacity policy module.
 const CODEX_CAPACITY_MAX_RETRIES = codexCapacityRetryPolicy.maxRetries;
+const CODEX_LATE_INTERRUPT_MAX_RETRIES = 2;
 // How long Stop waits for Codex to end the turn before the user is offered Force stop.
 const CODEX_STOP_CONFIRM_TIMEOUT_MS = 10_000;
 
@@ -4008,7 +4009,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             previous.state.binding.runtimeGeneration,
             {
               of: failed,
-              retryOrdinal: failed.capacityRetryAttempt ?? 1,
+              // Every retry of the run counts, so a late-interrupt retry never resends the prompt.
+              retryOrdinal: Math.max(
+                1,
+                (failed.capacityRetryAttempt ?? 0) + (failed.lateInterruptRetryAttempt ?? 0),
+              ),
               retiredNativeTurnIds: [...previous.state.retiredNativeTurnIds, failed.nativeTurnId],
             },
           );
@@ -5302,6 +5307,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           if (continuation !== undefined) {
             context.capacityRetryAttempt = continuation.context.capacityRetryAttempt ?? 0;
             context.lateInterruptRetryAttempt = continuation.context.lateInterruptRetryAttempt ?? 0;
+            if (continuation.retry.nativeCode === "serverOverloaded") {
+              if (continuation.context.promptPending === false) context.promptPending = false;
+              if (continuation.context.modelOutputSinceLateInterrupt)
+                context.modelOutputSinceLateInterrupt = true;
+            }
             resumedCapacityRetries.add(continuation.retry);
             yield* Ref.update(providerRetries, (current) =>
               new Map(current).set(providerTurnId, continuation.retry),
@@ -5437,15 +5447,29 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         // A run checks pending work as soon as its final event arrives, but the process
         // must stay alive through delivery. Late results can reuse a settled item's id.
         const undeliveredResults = new Set<OrchestrationV2TurnItem>();
-        const queueToolCompletion = ({ node, turnItem, sessionScoped }: ToolCompletion) => {
+        // Jones: a completion skips emitProviderEvent, so it carries its producer's origin itself;
+        // the session manager drops an unstamped Codex event as stale.
+        const toolCompletionOrigin = Effect.gen(function* () {
+          return ((yield* CodexProducerContext) ?? currentProducer).eventProducer.origin;
+        });
+        const queueToolCompletion = (
+          { node, turnItem, sessionScoped }: ToolCompletion,
+          producer: ProviderEventOrigin.ProviderEventProducerOrigin,
+        ) => {
           const rejected = Queue.offerAllUnsafe(events, [
-            { type: "node.updated", driver: CODEX_PROVIDER, node },
-            {
-              type: "turn_item.updated",
-              driver: CODEX_PROVIDER,
-              turnItem,
-              ...(sessionScoped ? { sessionScoped: true } : {}),
-            },
+            ProviderEventOrigin.stampProviderEvent(
+              { type: "node.updated", driver: CODEX_PROVIDER, node },
+              { producer },
+            ),
+            ProviderEventOrigin.stampProviderEvent(
+              {
+                type: "turn_item.updated",
+                driver: CODEX_PROVIDER,
+                turnItem,
+                ...(sessionScoped ? { sessionScoped: true } : {}),
+              },
+              { producer },
+            ),
           ]);
           if (rejected.length === 0) undeliveredResults.add(turnItem);
         };
@@ -5455,22 +5479,24 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           nativeItemId: string,
           completion?: ToolCompletion,
         ) =>
-          Ref.modify(runningCommandItemsByTurn, (current) => {
-            if (completion) queueToolCompletion(completion);
-            const items = current.get(nativeTurnId);
-            if (items === undefined || !items.has(nativeItemId)) {
-              return [items === undefined || items.size === 0, current] as const;
-            }
-            const remaining = new Map(items);
-            remaining.delete(nativeItemId);
-            const updated = new Map(current);
-            if (remaining.size === 0) {
-              updated.delete(nativeTurnId);
-            } else {
-              updated.set(nativeTurnId, remaining);
-            }
-            return [remaining.size === 0, updated] as const;
-          });
+          Effect.flatMap(toolCompletionOrigin, (origin) =>
+            Ref.modify(runningCommandItemsByTurn, (current) => {
+              if (completion) queueToolCompletion(completion, origin);
+              const items = current.get(nativeTurnId);
+              if (items === undefined || !items.has(nativeItemId)) {
+                return [items === undefined || items.size === 0, current] as const;
+              }
+              const remaining = new Map(items);
+              remaining.delete(nativeItemId);
+              const updated = new Map(current);
+              if (remaining.size === 0) {
+                updated.delete(nativeTurnId);
+              } else {
+                updated.set(nativeTurnId, remaining);
+              }
+              return [remaining.size === 0, updated] as const;
+            }),
+          );
 
         interface PendingMcpAppCapture {
           readonly item: Extract<CodexDynamicToolItem, { readonly type: "mcpToolCall" }>;
@@ -5484,19 +5510,21 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           nativeItemId: string,
           completion?: ToolCompletion,
         ) =>
-          Ref.modify(pendingMcpAppCaptures, (current) => {
-            const captures = current.get(nativeTurnId);
-            if (captures === undefined || !captures.has(nativeItemId)) {
-              return [false, current] as const;
-            }
-            if (completion) queueToolCompletion(completion);
-            const remaining = new Map(captures);
-            remaining.delete(nativeItemId);
-            const updated = new Map(current);
-            if (remaining.size === 0) updated.delete(nativeTurnId);
-            else updated.set(nativeTurnId, remaining);
-            return [true, updated] as const;
-          });
+          Effect.flatMap(toolCompletionOrigin, (origin) =>
+            Ref.modify(pendingMcpAppCaptures, (current) => {
+              const captures = current.get(nativeTurnId);
+              if (captures === undefined || !captures.has(nativeItemId)) {
+                return [false, current] as const;
+              }
+              if (completion) queueToolCompletion(completion, origin);
+              const remaining = new Map(captures);
+              remaining.delete(nativeItemId);
+              const updated = new Map(current);
+              if (remaining.size === 0) updated.delete(nativeTurnId);
+              else updated.set(nativeTurnId, remaining);
+              return [true, updated] as const;
+            }),
+          );
 
         const trackRunningDynamicTool = (nativeTurnId: string, item: CodexDynamicToolItem) =>
           Ref.update(runningDynamicToolsByTurn, (current) => {
@@ -5512,22 +5540,24 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           nativeItemId: string,
           completion?: ToolCompletion,
         ) =>
-          Ref.update(runningDynamicToolsByTurn, (current) => {
-            if (completion) queueToolCompletion(completion);
-            const items = current.get(nativeTurnId);
-            if (items === undefined || !items.has(nativeItemId)) {
-              return current;
-            }
-            const remaining = new Map(items);
-            remaining.delete(nativeItemId);
-            const updated = new Map(current);
-            if (remaining.size === 0) {
-              updated.delete(nativeTurnId);
-            } else {
-              updated.set(nativeTurnId, remaining);
-            }
-            return updated;
-          });
+          Effect.flatMap(toolCompletionOrigin, (origin) =>
+            Ref.update(runningDynamicToolsByTurn, (current) => {
+              if (completion) queueToolCompletion(completion, origin);
+              const items = current.get(nativeTurnId);
+              if (items === undefined || !items.has(nativeItemId)) {
+                return current;
+              }
+              const remaining = new Map(items);
+              remaining.delete(nativeItemId);
+              const updated = new Map(current);
+              if (remaining.size === 0) {
+                updated.delete(nativeTurnId);
+              } else {
+                updated.set(nativeTurnId, remaining);
+              }
+              return updated;
+            }),
+          );
 
         const hasRetainedBackgroundWorkNow = (nativeTurnId: string) => {
           const commands = Ref.getUnsafe(runningCommandItemsByTurn).get(nativeTurnId);
@@ -11335,7 +11365,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               : codexErrorInfoCode(terminal.failureErrorInfo);
           const lateInterrupt =
             code === "other" &&
-            context.promptPending === false &&
+            // Empty continuations have no prompt to acknowledge. Only the first
+            // retry can rely on a recorded prompt alone.
+            context.promptPending !== true &&
+            (context.modelOutputSinceLateInterrupt === true ||
+              ((context.lateInterruptRetryAttempt ?? 0) === 0 &&
+                context.promptPending === false)) &&
             Option.isSome(
               decodeLateInterrupt(
                 terminal.failureMessage ?? context.latestProviderFailure?.nativeMessage,
@@ -11368,7 +11403,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             Effect.gen(function* () {
               if ((yield* Ref.get(activeTurns)).get(terminal.nativeTurnId) !== context) return true;
               if (context.capacityRetryPending !== undefined) return true;
-              const maxAttempts = lateInterrupt ? 1 : CODEX_CAPACITY_MAX_RETRIES;
+              const maxAttempts = lateInterrupt
+                ? CODEX_LATE_INTERRUPT_MAX_RETRIES
+                : CODEX_CAPACITY_MAX_RETRIES;
               const priorAttempts =
                 (lateInterrupt
                   ? context.lateInterruptRetryAttempt
@@ -12808,6 +12845,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     .pipe(
                       // The retried resume can still fail, and the thread is unarchived either way.
                       Effect.tap(() => Effect.sync(() => archivedThreads.delete(threadId))),
+                      // Jones: the retirement tracker drops its archive record too.
+                      Effect.tap(() => threadRetirements.observeUnarchived(producer, threadId)),
                       Effect.andThen(resume),
                     );
                 }
@@ -15852,6 +15891,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                           )
                           .pipe(
                             Effect.tap(() => Effect.sync(() => archivedThreads.delete(threadId))),
+                            Effect.tap(() => threadRetirements.observeUnarchived(issuer, threadId)),
                             Effect.andThen(fork),
                           )
                       : Effect.fail(cause),

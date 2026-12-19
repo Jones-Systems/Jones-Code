@@ -34,6 +34,7 @@
     "defaultTheme": { "value": "", "locked": true },
     "defaultThemeSetAt": { "value": "", "locked": true },
     "defaultThreadEnvMode": { "value": "worktree", "locked": true },
+    "deviceDisplayName": { "value": null, "locked": true },
     "deviceHosts": {
       "value": [{ "kind": "ssh", "id": "mac-1", "label": "Mac 1", "target": "ci@mac-1" }],
       "locked": true
@@ -44,6 +45,7 @@
     "dismissedMcpSignIns": { "value": [], "locked": true },
     "easDeviceHosts": { "value": [], "locked": true },
     "enableAgentBrowserAccess": { "value": false, "locked": true },
+    "enableAgentDecisionSnapshotAccess": { "value": false, "locked": true },
     "enableAgentDeviceAccess": { "value": false, "locked": true },
     "enableDeviceSupport": { "value": false, "locked": true },
     "enablePreviewTunnel": { "value": false, "locked": true },
@@ -142,8 +144,12 @@
       "locked": true
     },
     "usagePriceOverrides": { "value": {}, "locked": true },
+    "workModeEnabled": { "value": false, "locked": true },
     "workflowSkippedRunsKept": { "value": 500, "locked": true },
     "workflowsEnabled": { "value": false, "locked": true },
+    "workstreamAutoRouteEnabled": { "value": true, "locked": true },
+    "workstreamAutoRouteExcludedIds": { "value": [], "locked": true },
+    "worktreeAllocation": { "value": "on-write", "locked": true },
     "worktreeCleanup": { "value": { "mode": "off" }, "locked": true },
     "worktreeSubmodules": { "value": "recursive", "locked": true },
     "worktreesDirectory": { "value": "", "locked": true }

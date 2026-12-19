@@ -1687,10 +1687,11 @@ async function installedRuntimeVersion(
       }));
   const unitHome = unit === undefined ? undefined : serviceUnitBaseDirOf(unit);
   const program = unit === undefined ? undefined : serviceUnitProgramOf(unit);
+  const launcherCopy = unit !== undefined && SERVICE_UNIT_LAUNCHER_COPY.test(unit);
   const unitVersion =
     unit === undefined
       ? undefined
-      : SERVICE_UNIT_LAUNCHER_COPY.test(unit)
+      : launcherCopy
         ? (
             await NodeFSP.readFile(
               NodePath.join(serviceLauncherDir(baseDir), ".install-complete"),
@@ -1707,7 +1708,7 @@ async function installedRuntimeVersion(
     versions.includes(unitVersion) &&
     program !== undefined &&
     NodePath.isAbsolute(program) &&
-    NodePath.relative(runtimePaths(unitHome, unitVersion).entryPath, program) === ""
+    NodePath.relative(unitEntryPath(unitHome, unitVersion, launcherCopy), program) === ""
   ) {
     const realUnitHome = await NodeFSP.realpath(unitHome).catch((cause: NodeJS.ErrnoException) => {
       if (cause.code === "ENOENT") return undefined;
@@ -1727,6 +1728,14 @@ async function installedRuntimeVersion(
     }
   }
   return newest;
+}
+
+// Jones: a launch agent runs upstream's fixed launcher copy of the version it names.
+function unitEntryPath(unitHome: string, version: string, launcherCopy: boolean): string {
+  const { entryPath } = runtimePaths(unitHome, version);
+  return launcherCopy
+    ? NodePath.join(serviceLauncherDir(unitHome), NodePath.basename(entryPath))
+    : entryPath;
 }
 
 async function requireOwnedRuntimeDirectory(statePath: string): Promise<void> {

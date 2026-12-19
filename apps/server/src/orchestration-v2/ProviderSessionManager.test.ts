@@ -16762,6 +16762,8 @@ it.effect(
           nativeThreadId: "native-shared-idle-stop",
         });
         const runtime = yield* manager.open({
+          // JONES: managed session use requires the original start admission.
+          ...makeTestAdmission().input,
           threadId,
           providerSessionId,
           modelSelection,

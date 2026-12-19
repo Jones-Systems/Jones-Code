@@ -647,7 +647,17 @@ setInterval(() => {}, 1_000);
         expect(runLauncher(root, path)).rejects.toThrow("Active child exited unexpectedly (0)."),
       );
 
-      assert.equal(yield* fs.readFileString(unitPath), render("1.1.0"));
+      // JONES: a launch agent now runs upstream's fixed launcher copy, not a versioned runtime.
+      assert.equal(
+        yield* fs.readFileString(unitPath),
+        renderBootServicePlist(
+          {
+            ...unitPlan(root, "1.1.0"),
+            program: [`${root}/runtime/service-launcher/t3`, "__service-launcher"],
+          },
+          { homeDir: home, environmentPath: "" },
+        ),
+      );
     }),
   );
 
@@ -2051,12 +2061,14 @@ if (context.update?.status === "pending") {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-incomplete-restore-" });
-      const dbPath = path.join(root, "statev2.sqlite");
+      // JONES: the launcher only restores the configured userdata database.
+      const dbPath = path.join(root, "userdata", "statev2.sqlite");
       const backup = path.join(root, "runtime", "db-backup", "update-1");
       const statePath = path.join(root, "runtime", "service-state.json");
       yield* fs.makeDirectory(backup, { recursive: true });
       yield* fs.writeFileString(path.join(backup, ".restore-pending"), "");
       yield* fs.writeFileString(path.join(backup, "database-wal"), "backup WAL");
+      yield* fs.makeDirectory(path.dirname(dbPath), { recursive: true });
       yield* fs.writeFileString(dbPath, "live database");
       yield* fs.writeFileString(`${dbPath}-wal`, "live WAL");
       yield* fs.writeFileString(`${dbPath}-shm`, "live SHM");
@@ -2070,13 +2082,19 @@ if (context.update?.status === "pending") {
             targetVersion: "1.1.0",
             dbPath,
             status: "pending",
-            phase: "accepted" as const,
+            // JONES: only a trial-ready update has a database backup to restore.
+            phase: "trial-ready" as const,
           },
         }),
       );
 
       const state = yield* Effect.promise(() => readServiceState(statePath));
-      yield* Effect.promise(() => expect(new Launcher(root, state).run()).rejects.toThrow(backup));
+      // JONES: a missing native backup fences the store before any restore is attempted.
+      yield* Effect.promise(() =>
+        expect(new Launcher(root, state).run()).rejects.toThrow(
+          "Cannot rollback while the native database backup is missing.",
+        ),
+      );
       assert.equal(yield* fs.readFileString(dbPath), "live database");
       assert.equal(yield* fs.readFileString(`${dbPath}-wal`), "live WAL");
       assert.equal(yield* fs.readFileString(`${dbPath}-shm`), "live SHM");

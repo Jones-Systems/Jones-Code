@@ -382,8 +382,15 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
     it.effect("asks a thread-less client for threadId only where the tool takes one", () =>
       Effect.gen(function* () {
         const harness = yield* makeHarness();
+        // JONES: pull_request_read takes threadId (or repository and number) outside a thread,
+        // so pull_request_create is the tool here that takes no threadId.
         const direct = yield* harness
-          .call("pull_request_read", {}, ["pull-requests"], false)
+          .call(
+            "pull_request_create",
+            { title: "Add tools", body: "Adds tools." },
+            ["pull-requests"],
+            false,
+          )
           .pipe(Effect.flip);
         expect(direct.message).toBe(
           "This tool requires a T3 thread: this MCP client is not running inside one.",

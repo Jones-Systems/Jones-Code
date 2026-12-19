@@ -60,7 +60,7 @@ import {
   makePrepareTerminalLaunch,
   ThreadWorktreeRestore,
 } from "../../workspace/restoreMissingWorktree.ts";
-import { layerNoTaskFolders } from "../../../testkit/ProviderTurnStartFixtures.ts";
+import { layerNoTaskFolders } from "../orchestration/ProviderTurnStart.testkit.ts";
 import { withWorkspaceLease } from "../../workspace/workspaceLease.ts";
 import { terminalOutputStream } from "../../terminal/OutputProtocol.ts";
 import * as PtyAdapter from "@t3tools/shared/PtyAdapter";

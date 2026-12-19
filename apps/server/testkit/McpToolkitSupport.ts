@@ -316,11 +316,7 @@ export const makeScriptedProviderAdapter = (options: {
             providerSessionId: input.providerSessionId,
             appThreadId: threadId,
             ownerNodeId: existingProviderThread?.ownerNodeId ?? null,
-            nativeThreadRef: {
-              driver: options.driver,
-              nativeId: `native:${threadId}`,
-              strength: "strong",
-            },
+            nativeThreadRef: existingProviderThread?.nativeThreadRef ?? null,
             nativeConversationHeadRef: null,
             status: "idle",
             firstRunOrdinal: null,
