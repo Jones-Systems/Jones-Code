@@ -188,7 +188,7 @@
         },
         {
           "path": "apps/server/src/binCli.ts",
-          "sha256": "aa74e739b096f1cebc2bff62dcc40a815e15237713d111ea2455f24b748bc0bc"
+          "sha256": "41ccaaf01c9b825baffcc09138f7f2296bb395f194e3343a339c81c386298d24"
         },
         {
           "path": "scripts/prepare-server-compile-cache.cjs",
@@ -283,47 +283,47 @@
         },
         {
           "path": "apps/web/src/i18n/translations/de.json",
-          "sha256": "94033b454fb9663f1507453248d1a2a33503f0861f39043078e60cd8debc065b"
+          "sha256": "764ce717a42e3dd1db2e7c86eda182d05e3677a5adf2377fd18a5eb19df47e17"
         },
         {
           "path": "apps/web/src/i18n/translations/en.json",
-          "sha256": "be0f6f91c90fdd939d7b6e692fa6b67875c7ff32bac0250a92d7da65269378fe"
+          "sha256": "c7c02657468bef77d9f4bac1114e25d043a5c82b8f978d8dc3b2e60842cc3cc8"
         },
         {
           "path": "apps/web/src/i18n/translations/es.json",
-          "sha256": "0160a45ffec34c45e37551b0929b2c504396f931afdf049a8d26da574f96871f"
+          "sha256": "fc971223a926f459fd0ff2c98260fed8f7805af590d560ce22cf30824e160364"
         },
         {
           "path": "apps/web/src/i18n/translations/fr.json",
-          "sha256": "b8c46301b2f9484c52a6feb9c7eef1207e2a7b5cba4c4853ac136e9e7c970c85"
+          "sha256": "ce070e9eede2d84f0a12ce5296f03b78ad704e5754e3913d9cb69a4bdd8a496b"
         },
         {
           "path": "apps/web/src/i18n/translations/ja.json",
-          "sha256": "20a65c5d96d579a6710b4892806c2346f4f663cbb6f0d7de216d289129bd00b5"
+          "sha256": "94fe57ec21ab2407a8e1d9934e880cdae0abc43571326708d6f0d7071ce92fdd"
         },
         {
           "path": "apps/web/src/i18n/translations/ko.json",
-          "sha256": "cad07daa3f595749d7f771376e0a80ad5a4d0f27f6d3c3c628cf76cef85b94a5"
+          "sha256": "fccbaf885ef0ab9b39608fca92449f5a8823caac65600402cc41a31433d5a4d9"
         },
         {
           "path": "apps/web/src/i18n/translations/pl.json",
-          "sha256": "283283303b14b5ecb2256f1579db291e42ca2394de5dc8aebc14afe0a99afa52"
+          "sha256": "44fb486d9ccccdec7117d9cf7d7a1671a36448eeceac6be7d15a5c7ea08edac4"
         },
         {
           "path": "apps/web/src/i18n/translations/pt-BR.json",
-          "sha256": "2b9b833164911715d3c1235fea9c0fb29451fb7b0009aead74f3190fb5781a92"
+          "sha256": "880ba0dd149120e1a6eb5bf7dd57b67cbbf4a96a3bb5722ac3d33f57923a48f7"
         },
         {
           "path": "apps/web/src/i18n/translations/ru.json",
-          "sha256": "f755333c106a0f0cda7cfad0297c77013c83f8a30db64fab826d97e5f43ae8aa"
+          "sha256": "8a3f1f15078699228ecbc50a084dbbe74b032ab652a08a28c6dc18cd84043669"
         },
         {
           "path": "apps/web/src/i18n/translations/sv.json",
-          "sha256": "cbac73c3befbe726c90788ff39e1fbd272e37251d83f8c13b1efcf56698c64db"
+          "sha256": "16a694e91199cc5e339a98f1a0aad654f120e1f578cb1928e5c71ecdb4ee767b"
         },
         {
           "path": "apps/web/src/i18n/translations/zh.json",
-          "sha256": "0cdca5275705e110c4564d013210b1bddbf0d972bafe65aa063f2fef9d90dde1"
+          "sha256": "e765b2833a1b33bdab3a951388e2a5f6bba7f12ec6cf0429c63ee9813c7f35fa"
         }
       ],
       "targets": [
@@ -458,7 +458,7 @@
     },
     {
       "from": "apps/mobile-nitro/Modules/T3Markdown/src/T3MarkdownView.nitro.ts",
-      "sourceSha256": "a910ff38bd0d6902e6de92c93bd558b790d2b2f2f4b85ca48cea8f0307231b55",
+      "sourceSha256": "8b8a55571d9cbc350f1b9ae6f9fbcadf0b34a9c7def8219085dd879a63ec50d3",
       "expression": "\"#nitro/T3MarkdownView\"",
       "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
       "anchors": [],
@@ -766,7 +766,7 @@
     },
     {
       "from": "apps/web/src/terminal/ghostty/surface.test.ts",
-      "sourceSha256": "8bd783434f8b759509582868da0932fa4fa4f31bc1109dc10da87d4701207a01",
+      "sourceSha256": "bc35e5226f78b02dcdbe1ebbfd588423cfce9d595187ecfa2720cc4ed90b89b8",
       "expression": "\"@t3tools/terminal-ghostty/vendor/ghostty-vt.wasm?inline\"",
       "reason": "Upstream test inlines the vendored Ghostty WebAssembly through the package's ./vendor/* wildcard export, which this boundary does not resolve.",
       "anchors": [
@@ -779,7 +779,7 @@
     },
     {
       "from": "apps/web/src/terminal/ghostty/surface.test.ts",
-      "sourceSha256": "8bd783434f8b759509582868da0932fa4fa4f31bc1109dc10da87d4701207a01",
+      "sourceSha256": "bc35e5226f78b02dcdbe1ebbfd588423cfce9d595187ecfa2720cc4ed90b89b8",
       "expression": "\"@t3tools/terminal-ghostty/vendor/ghostty-write-pty.wasm?inline\"",
       "reason": "Upstream test inlines the vendored Ghostty WebAssembly through the package's ./vendor/* wildcard export, which this boundary does not resolve.",
       "anchors": [
