@@ -21,6 +21,7 @@ import { fakePullRequestProvider } from "@t3tools/source-control-testing/fakeSou
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
@@ -903,7 +904,26 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
         yield* reactor.start();
         // A watch started between sweeps sees a review and a still-running job.
         yield* TestClock.adjust("10 seconds");
+        // Jones: the t=10 read records its baseline through a dispatch that takes real I/O time
+        // here, while the test clock jumps at once. Await that record before passing t=30, or
+        // the pass still holds the reactor's permit when the t=30 checks pass is due.
+        const baseline = yield* (yield* EventSink.EventSinkV2).latestSequence().pipe(
+          Effect.flatMap((afterSequence) =>
+            orchestrator.streamDomainEventsFrom(afterSequence).pipe(
+              Stream.filter(
+                (event) =>
+                  event.type === "thread.pull-request-link-updated" &&
+                  event.threadId === threadId &&
+                  event.payload.watch?.checksPending !== undefined,
+              ),
+              Stream.take(1),
+              Stream.runDrain,
+              Effect.forkScoped,
+            ),
+          ),
+        );
         yield* setWatching(true);
+        yield* Fiber.join(baseline);
         yield* TestClock.adjust("33 seconds");
         yield* worker.drain();
         assert.isTrue((yield* watch)?.checksPending);
