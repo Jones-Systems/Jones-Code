@@ -6449,6 +6449,7 @@ describe("CodexAdapter post-settle continuation", () => {
                 expectedTurnId: nativeTurnId,
                 prompt: PROMPT_SUGGESTION_INSTRUCTION,
                 effort: "low",
+                turnTrigger: "automation",
               },
             },
           },
