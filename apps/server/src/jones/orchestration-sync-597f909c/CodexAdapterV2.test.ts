@@ -120,6 +120,7 @@ import {
   CurrentStartedTurnContinuation,
   UnappliedEnsureThread,
 } from "../../jones/provider/StartAdmission.ts";
+import { reactiveAccountLimit } from "../accountRouting/reactiveAccountLimits.ts";
 import { accountIdentityDigest } from "../../jones/accountRouting/accountBinding.ts";
 import { buildAppIdentityInstructions } from "../../jones/runtimeIdentity/AppIdentity.ts";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
@@ -1400,7 +1401,15 @@ describe("Codex native Auto account proof", () => {
   it.effect("distinguishes verified exhaustion from a mismatched or unverifiable account", () =>
     Effect.gen(function* () {
       const accountId = "synthetic-account";
-      let usage = { accountId, ordinaryUsageAllowed: false as boolean | undefined };
+      let usage: {
+        accountId: string;
+        ordinaryUsageAllowed: boolean | undefined;
+        rateLimits?: { primary: { usedPercent: number; resetsAt: number } };
+      } = {
+        accountId,
+        ordinaryUsageAllowed: false,
+        rateLimits: { primary: { usedPercent: 100, resetsAt: 1 } },
+      };
       const requests: string[] = [];
       const request = ((method: string) =>
         Effect.sync(() => {
@@ -1423,8 +1432,19 @@ describe("Codex native Auto account proof", () => {
         autoAccountDigest: accountIdentityDigest("codex", accountId),
       });
       const verify = CodexAdapter.readRoutedCodexAccount({ request }, policy, {});
+      yield* TestClock.adjust("2 seconds");
       assert.isFalse(yield* verify);
       assert.deepEqual(requests, ["account/read", "config/read", "account/rateLimits/read"]);
+      const learned = () =>
+        reactiveAccountLimit(
+          CodexAdapterSupport.CODEX_DRIVER_KIND,
+          policy.autoAccountDigest!,
+          2000,
+        );
+      assert.isUndefined(learned());
+      usage = { accountId, ordinaryUsageAllowed: false };
+      assert.isFalse(yield* verify);
+      assert.deepEqual(learned(), { status: "blocked", resetsAt: null });
       usage = { accountId, ordinaryUsageAllowed: true };
       assert.isTrue(yield* verify);
       usage = { accountId: "different-account", ordinaryUsageAllowed: false };

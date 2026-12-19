@@ -212,6 +212,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
             accentColor,
             environment,
             enabled,
+            usageAccess,
             config,
           },
           {
@@ -435,7 +436,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       allowUnknownInRules: true,
       shortResetSessionDetour: true,
       observe: Effect.fn("ClaudeDriver.observeAccount")(
-        function* (cwd, runtimeMode) {
+        function* (cwd, runtimeMode, _snapshot, recordPaid) {
           if (runtimeMode === "auto" || runtimeMode === "full-access") {
             // Jones: loaded lazily, as runtimeModeLimitsForCwd does, to keep it off the startup path.
             const modes = yield* Effect.tryPromise({
@@ -462,6 +463,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
           }
           return yield* observeClaudeNativeAccount({
             cwd,
+            recordPaid,
             configDir,
             customHome,
             settings: effectiveConfig,

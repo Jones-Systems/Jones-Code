@@ -100,7 +100,7 @@ export function applyUsageLimitsUpdate(input: {
   readonly checkedAt: string;
 }): ServerProviderUsageLimits | undefined {
   const { previous, update } = input;
-  if (update.windows.length === 0 || previous?.unavailable?.reason === "unsupported") {
+  if (update.windows.length === 0 || previous?.needsUsageAccess) {
     return previous;
   }
   const merged = new Map(previous?.windows.map((window) => [window.id, window] as const));
@@ -172,6 +172,27 @@ export function resolveUsageLimitsAfterProbe(input: {
       probed.windows,
       usageProbeTime(retainedWorkspace, "workspace") ?? retainedWorkspace.checkedAt,
     );
+  }
+  // Jones: the caller has already fenced account and usage-scope changes. A
+  // partial stream is still evidence when the CLI cannot produce a full
+  // snapshot. Upstream's update times mark the windows a stream supplied.
+  if (
+    probed?.unavailable?.reason === "unsupported" &&
+    !probed.needsUsageAccess &&
+    probed.windows.length === 0 &&
+    published &&
+    !published.needsUsageAccess
+  ) {
+    const windows = published.windows.filter(
+      (window) =>
+        (published.unavailable || updateTimes.has(window)) &&
+        (window.resetsAt === undefined ||
+          Date.parse(window.resetsAt) > Date.parse(probed.checkedAt)),
+    );
+    if (windows.length) {
+      probes.set(windows, probed);
+      return { ...probed, checkedAt: published.checkedAt, windows };
+    }
   }
   if (!published) return probed;
   const previous = probes.get(published.windows);

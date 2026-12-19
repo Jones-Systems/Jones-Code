@@ -30,7 +30,8 @@ import * as Socket from "effect/socket/Socket";
 
 import { makePeerLinkSourceReadGrants } from "../persistence/PeerLinkSourceReadGrants.ts";
 import { makeHistoryMirrorCommand } from "./cli.ts";
-import { HistoryMirrorCliError, openRpcClient, rpcSocketUrl } from "./cliConnection.ts";
+import { HistoryMirrorCliError } from "./cliConnection.ts";
+import { openRpcClient, rpcSocketUrl } from "../cli/ownerRpc.ts";
 import { serveHistoryMirrorWs, type HistoryMirrorWsServer } from "./wsServer.testkit.ts";
 
 const WS_SOURCE = EnvironmentId.make("synthetic-ws-mirror-source");

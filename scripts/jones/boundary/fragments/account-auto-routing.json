@@ -8,6 +8,8 @@
     "apps/server/src/jones/mcp/launchModelSelection.ts",
     "apps/web/src/jones/accountRouting/",
     "apps/server/src/jones/cli/accountRouting.ts",
+    "apps/server/src/jones/cli/accountRouting.test.ts",
+    "apps/server/src/jones/cli/ownerRpc.ts",
     "apps/server/src/jones/mcp/accountRoutingControl.ts"
   ],
   "hookPaths": [
@@ -17,6 +19,10 @@
   ],
   "tombstones": [],
   "allowedImports": [
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
+      "to": "apps/server/src/jones/accountRouting/routingPolicyStore.ts"
+    },
     {
       "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts",
       "to": "apps/server/src/jones/accountRouting/routingPolicyStore.ts"

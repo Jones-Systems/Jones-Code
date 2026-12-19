@@ -36,6 +36,8 @@ import {
   type ObservedPaidSafety,
 } from "./policy.ts";
 
+import { accountIdentityDigest } from "./accountBinding.ts";
+import type { PaidUsageEvidence } from "./accountObservation.ts";
 import { claudeFleetLauncherAlias, readClaudeFleetIdentity } from "./claudeFleetIdentity.ts";
 
 const SUBSCRIPTION_TYPES = new Set([
@@ -350,6 +352,61 @@ export function claudeAutoModels(
   });
 }
 
+const probeCompanion = Effect.fn("AccountRouting.probeCompanion")(function* (
+  input: {
+    readonly accountConfigPath: string;
+    readonly configDir: string;
+    readonly settings: ClaudeSettings;
+    readonly environment: NodeJS.ProcessEnv;
+    readonly cwd: string;
+  },
+  binaryPath: string,
+  identity: string,
+) {
+  const probe = yield* probeClaudeCapabilities(
+    { ...input.settings, binaryPath },
+    input.environment,
+    input.cwd,
+    true,
+    true,
+  ).pipe(Effect.orElseSucceed(() => undefined));
+  if (
+    probe &&
+    hasClaudeSubscription(probe) &&
+    probe.settingsForRouting?.every((settings) => !hasAlternateSettings(settings)) &&
+    (yield* verifyClaudeAutoIdentity({ ...input, binaryPath, account: probe })) === identity
+  )
+    return probe;
+  return;
+});
+
+// Re-discover the controlled launcher and re-bind the companion immediately
+// before prompt offer. Missing or negative evidence never authorizes a wrapper.
+export const claudeCompanionPaidOn = Effect.fn("AccountRouting.claudeCompanionPaidOn")(
+  function* (input: Parameters<typeof probeCompanion>[0], digest: string) {
+    const binaryPath = input.settings.binaryPath;
+    if (!claudeFleetLauncherAlias(binaryPath)) return false;
+    const wrapper = yield* verifyClaudeAccount({
+      ...input,
+      binaryPath,
+      account: {},
+      discoverCompanion: true,
+    });
+    if (
+      !wrapper?.companionBinary ||
+      accountIdentityDigest("claudeAgent", wrapper.identity) !== digest
+    )
+      return false;
+    const probe = yield* probeCompanion(input, wrapper.companionBinary, wrapper.identity);
+    return (
+      currentObservation(Date.parse(probe?.usageCheckedAt ?? ""), yield* Clock.currentTimeMillis) &&
+      claudeObservedPaidSafety(probe?.usage).status === "on"
+    );
+  },
+  Effect.timeout("10 seconds"),
+  Effect.orElseSucceed(() => false),
+);
+
 export const observeClaudeNativeAccount = Effect.fn("AccountRouting.observeClaudeNativeAccount")(
   function* (input: {
     readonly cwd: string;
@@ -358,6 +415,7 @@ export const observeClaudeNativeAccount = Effect.fn("AccountRouting.observeClaud
     readonly settings: ClaudeSettings;
     readonly environment: NodeJS.ProcessEnv;
     readonly catalog: ClaudeModelCatalog;
+    readonly recordPaid?: (evidence: PaidUsageEvidence) => void;
   }) {
     if (!input.settings.enabled) return "providerUnavailable" as const;
     const args = classifyClaudeEvaluatorLaunchArgs(input.settings);
@@ -406,6 +464,15 @@ export const observeClaudeNativeAccount = Effect.fn("AccountRouting.observeClaud
         )
     )
       return "identityUnverified" as const;
+    // A failed or stalled --version check disqualifies this launcher, but cannot
+    // erase fresh paid usage already bound to its verified subscription.
+    const nativeBilling = (now: number): ObservedPaidSafety =>
+      currentObservation(observedAt, now) &&
+      currentObservation(Date.parse(verified.usageCheckedAt ?? ""), now)
+        ? claudeObservedPaidSafety(verified.usage)
+        : { status: "unknown", attestationAllowed: false };
+    if (nativeBilling(yield* Clock.currentTimeMillis).status === "on")
+      input.recordPaid?.({ accountIdentity, billingSafety: nativeBilling });
     const { effortCapSources: managedCaps, ...uncapped } = verified;
     const draft = yield* checkClaudeProviderStatus(
       input.settings,
@@ -417,28 +484,14 @@ export const observeClaudeNativeAccount = Effect.fn("AccountRouting.observeClaud
     if (!draft.installed) return "probeError" as const;
     if (draft.auth.endpoint) return "settingsOverride" as const;
     if (draft.auth.status !== "authenticated") return "identityUnverified" as const;
-    let companion: ClaudeCapabilitiesProbe | undefined;
-    if (account?.companionBinary !== undefined) {
-      const probe = yield* probeClaudeCapabilities(
-        { ...input.settings, binaryPath: account.companionBinary },
-        input.environment,
-        input.cwd,
-        true,
-        true,
-      ).pipe(Effect.orElseSucceed(() => undefined));
-      if (
-        probe &&
-        hasClaudeSubscription(probe) &&
-        probe.settingsForRouting?.every((settings) => !hasAlternateSettings(settings)) &&
-        (yield* verifyClaudeAutoIdentity({
-          ...identityInput,
-          binaryPath: account.companionBinary,
-          account: probe,
-        })) === accountIdentity
-      ) {
-        companion = probe;
-      }
-    }
+    const companion =
+      account?.companionBinary === undefined
+        ? undefined
+        : yield* probeCompanion(
+            { ...identityInput, settings: input.settings, cwd: input.cwd },
+            account.companionBinary,
+            accountIdentity,
+          );
     const launchCaps = parseClaudeEffortCapSources({
       sources: routeSettings.map((settings) => ({ settings })),
     });
@@ -452,10 +505,7 @@ export const observeClaudeNativeAccount = Effect.fn("AccountRouting.observeClaud
         )
           return { status: "on" };
         // The running wrapper still has to pass its own pre-prompt billing check.
-        return currentObservation(observedAt, now) &&
-          currentObservation(Date.parse(verified.usageCheckedAt ?? ""), now)
-          ? claudeObservedPaidSafety(verified.usage)
-          : { status: "unknown", attestationAllowed: false };
+        return nativeBilling(now);
       },
       models: claudeAutoModels(input.catalog, draft.models, {
         ...verified,
@@ -528,6 +578,24 @@ export function claudeProbeAllowance(
   const scopedWindows = applicable.map(({ id, value }) =>
     id === undefined ? undefined : readWindow(value, week),
   );
+  const windowsById = [
+    { id: "five_hour", window: session },
+    { id: "seven_day", window: overallWeek },
+    ...applicable.map(({ id }, index) => ({ id, window: scopedWindows[index] })),
+  ];
+  // A legacy field and a named bucket may describe the same allowance.
+  // Contradictory or unreadable duplicates cannot clear a rejection.
+  const headroom = [
+    ...new Set(windowsById.map(({ id }) => id).filter((id) => id !== undefined)),
+  ].filter((key) =>
+    windowsById.every(
+      ({ id, window }) =>
+        id !== key ||
+        (window !== undefined &&
+          window.usedPercent < 100 &&
+          (window.resetsAt === null ? window.usedPercent === 0 : window.resetsAt > now)),
+    ),
+  );
   const weekly = [overallWeek, ...scopedWindows].filter((window) => window !== undefined);
   const allowanceInput = {
     session,
@@ -538,6 +606,7 @@ export function claudeProbeAllowance(
   };
   return withRoutingEvidence(claudeAllowance(allowanceInput), {
     observedAt: checkedAt,
+    headroom,
     windows: overallWeek ? [{ ...overallWeek, scope: "weekly" }] : [],
     zeroAllowance: claudeAllowance({ ...allowanceInput, drainToZero: true }),
   });

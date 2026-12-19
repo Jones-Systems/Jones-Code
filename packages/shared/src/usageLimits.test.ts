@@ -9,6 +9,7 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { limitsNotice } from "./usageLimitsCopy.ts";
 import {
   type LimitAccount,
   collectProviderUsageLimits,
@@ -53,6 +54,30 @@ function provider(overrides: Partial<ServerProvider>): ServerProvider {
     ...overrides,
   };
 }
+
+it("shows a streamed Claude rejection even while subscription probes are unsupported", () => {
+  const limits = {
+    checkedAt: "2026-09-03T12:00:00.000Z",
+    windows: [{ ...window, usedPercent: 100 }],
+    unavailable: { reason: "unsupported" as const },
+  };
+  const claude = provider({
+    driver: ProviderDriverKind.make("claudeAgent"),
+    instanceId: ProviderInstanceId.make("claude"),
+    usageLimits: limits,
+  });
+  const accounts = collectLimitAccounts(
+    new Map([
+      [
+        EnvironmentId.make("local"),
+        { entry: { target: { label: "Local" } }, serverConfig: { providers: [claude] } },
+      ],
+    ]),
+  );
+  expect(accounts[0]?.limits.windows).toEqual(limits.windows);
+  expect(limitsNotice(limits)).toBeNull();
+  expect(limitsNotice({ ...limits, windows: [] })).toBe("This account has no subscription limits.");
+});
 
 describe("Antigravity across hosts", () => {
   const checkedAt = "2026-09-03T11:00:00.000Z";

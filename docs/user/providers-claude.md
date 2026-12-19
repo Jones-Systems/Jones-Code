@@ -26,6 +26,19 @@ Add a second Claude instance in **Settings → Providers** (or **Add Claude acco
 - Put API keys and endpoint overrides in **Environment variables** (not **Launch arguments**).
 - Paths in `--settings` and `--append-system-prompt-file` expand `~` to the server's home directory; other relative paths resolve from the thread's workspace.
 
+## Check extra usage for automatic routing
+
+In **Settings → Providers → Automatic account routing**, select a project and Claude model and choose **Run preview**. If Claude cannot report billing status, confirm that extra usage is off in Claude before choosing **Attest extra usage off**. Choose 1, 7 or 30 days. A paid-on report from any verified alias blocks the whole account. An attestation does not change billing settings.
+
+Use **Revoke attestation** to withdraw a saved confirmation, even if the account is missing from the preview. Both actions require settings write and provider management access.
+
+The local owner CLI accepts the account key from the preview, the project ID, and the current policy revision. Use a timestamp with a time zone within 30 days. After a conflict, review the latest status and preview before retrying.
+
+```text
+t3 routing attest claudeAgent <account-key> --project <project-id> --model <model> --expires-at <timestamp> --expected-revision <revision>
+t3 routing revoke-attestation claudeAgent <account-key> --expected-revision <revision>
+```
+
 ## Compact long conversations
 
 - **Auto-compact threshold**: Set **Auto-compact after** (`100000`–`1000000` tokens) in the Claude instance settings to trigger summarization earlier without changing the model's context window.

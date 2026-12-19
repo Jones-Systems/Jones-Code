@@ -38,7 +38,7 @@ import {
 } from "./policy.ts";
 
 import { accountIdentityDigest } from "./accountBinding.ts";
-import { recordReactiveAccountLimit } from "./reactiveAccountLimits.ts";
+import { rejection } from "./reactiveAccountLimits.ts";
 import {
   deduplicateCandidatesByAccount,
   evaluateRoutingPolicy,
@@ -378,8 +378,16 @@ describe("Claude baseline routing", () => {
       evaluate(candidates, { ...policy, exclude: [expiring.accountIdentityDigest] }).decision,
     ).toEqual({ instanceId: b, allowanceVerified: true });
 
-    recordReactiveAccountLimit(family, expiring.accountIdentityDigest, now + hour, now);
-    expect(evaluate(candidates).decision).toEqual({ instanceId: b, allowanceVerified: true });
+    const limit = rejection(family, expiring.accountIdentityDigest, now + hour, now, "five_hour")!;
+    expect(
+      evaluateRoutingPolicy({
+        family,
+        candidates,
+        now,
+        traits: { requiresPaidSafety: true },
+        limits: [limit],
+      }).decision,
+    ).toEqual({ instanceId: b, allowanceVerified: true });
   });
 });
 
@@ -574,6 +582,31 @@ describe("Claude contextual evidence", () => {
     expect(claudeProbeAllowance(probe, "claude-sonnet-4-6", now, now)?.status).toBe("eligible");
     expect(claudeProbeAllowance(probe, "claude-opus-4-6", now, now)?.status).toBe("blocked");
     expect(claudeProbeAllowance(probe, "claude-fable-5", now, now)?.status).toBe("blocked");
+  });
+
+  it("requires consistent positive headroom when Opus is reported twice", () => {
+    const allowance = claudeProbeAllowance(
+      {
+        ...probe,
+        usage: {
+          ...probe.usage,
+          rate_limits: {
+            ...probe.usage.rate_limits,
+            seven_day_opus: { utilization: 100, resets_at: resetAt },
+            ...({
+              model_scoped: [{ display_name: "Opus", utilization: 10, resets_at: resetAt }],
+            } as object),
+          },
+        },
+      },
+      "claude-opus-4-6",
+      now,
+      now,
+    );
+    expect(allowance && readRoutingEvidence(allowance)?.headroom).toEqual([
+      "five_hour",
+      "seven_day",
+    ]);
   });
 
   it("blocks overdrawn Claude allowance even with paid fallback disabled", () => {

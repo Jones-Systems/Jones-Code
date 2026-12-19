@@ -28,7 +28,11 @@ const decodeDelegateTarget = Schema.decodeUnknownSync(OrchestratorMcpTarget);
 const decodeUpdate = Schema.decodeUnknownSync(AccountRoutingUpdateInput);
 const decodeAgentUpdate = Schema.decodeUnknownSync(AccountRoutingAgentUpdateInput);
 const decodePreview = Schema.decodeUnknownSync(AccountRoutingPreview);
-const { candidateDrops: _drops, ...legacyPreviewFields } = AccountRoutingPreview.fields;
+const {
+  candidateDrops: _drops,
+  billingSafety: _billing,
+  ...legacyPreviewFields
+} = AccountRoutingPreview.fields;
 const decodeLegacyPreview = Schema.decodeUnknownSync(Schema.Struct(legacyPreviewFields));
 
 const decodeLaunch = Schema.decodeUnknownSync(OrchestrationV2ThreadLaunchInput);
@@ -132,4 +136,18 @@ it("round-trips preview drop reasons without needing an unverified account key",
   };
   expect(decodePreview(preview)).toEqual(preview);
   expect(decodeLegacyPreview(preview)).not.toHaveProperty("candidateDrops");
+  const billingSafety = [
+    {
+      instanceId: "alias",
+      accountKey: "digest",
+      status: "unknown",
+      attestationAllowed: true,
+      paidOnVeto: true,
+    },
+  ];
+  expect(decodePreview({ ...preview, billingSafety }).billingSafety).toEqual(billingSafety);
+  expect(decodeLegacyPreview({ ...preview, billingSafety })).not.toHaveProperty("billingSafety");
+  expect(() =>
+    decodePreview({ ...preview, billingSafety: [{ ...billingSafety[0], status: "invalid" }] }),
+  ).toThrow();
 });

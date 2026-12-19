@@ -126,6 +126,33 @@ describe("claudeUsageResponseToLimits", () => {
 });
 
 describe("claudeRateLimitEventToUpdate", () => {
+  it("reports named rejections without inventing a percentage for ambiguous buckets", () => {
+    for (const rateLimitType of [
+      "five_hour",
+      "seven_day",
+      "seven_day_opus",
+      "seven_day_sonnet",
+    ] as const) {
+      const update = claudeRateLimitEventToUpdate(
+        { status: "rejected", rateLimitType, resetsAt: 1_784_000_000 },
+        noNames,
+      );
+      expect(update?.windows).toMatchObject([
+        { id: rateLimitType, usedPercent: 100, resetsAt: "2026-07-14T03:33:20.000Z" },
+      ]);
+      expect(update).not.toHaveProperty("complete");
+    }
+    for (const rateLimitType of ["overage", "seven_day_overage_included"] as const)
+      expect(
+        claudeRateLimitEventToUpdate({ status: "rejected", rateLimitType }, noNames),
+      ).toBeUndefined();
+    expect(
+      claudeRateLimitEventToUpdate(
+        { status: "rejected", rateLimitType: "five_hour", isUsingOverage: true },
+        noNames,
+      ),
+    ).toBeUndefined();
+  });
   it("scales the 0–1 utilization and epoch-second reset onto the probe's window id", () => {
     expect(
       claudeRateLimitEventToUpdate(
