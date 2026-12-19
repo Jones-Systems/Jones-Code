@@ -78,11 +78,6 @@ import { ProjectFavicon } from "../../ui/ProjectFavicon.tsx";
 import { type Theme, useTheme } from "../../ui/theme.ts";
 import { alert, chooseOption, copyText } from "../../ui/uikit.ts";
 import { ProviderIcon, ProviderInstanceIcon } from "../modelPicker/ProviderIcon.tsx";
-import {
-  ThreadHostPressureIcon,
-  type ThreadHostPressureNote,
-  useThreadHostPressureNote,
-} from "../thread/ThreadHostPressureIcon.tsx";
 import * as Actions from "./threadListActions.ts";
 import { threadPrBadge } from "./threadPrBadge.ts";
 import { rememberActiveThreadSearch } from "./threadSearchHistory.ts";
@@ -660,7 +655,6 @@ type ThreadPrBadge = NonNullable<ReturnType<typeof threadPrBadge>>;
 
 /** What a listed card reads and does beyond drawing its thread. */
 interface ThreadCardLive {
-  readonly hostPressure: ThreadHostPressureNote | null;
   readonly onOpenPullRequest: (pr: ThreadPrBadge) => void;
   readonly onOpenIssues: (() => void) | undefined;
   readonly onAcknowledgeWoke: () => void;
@@ -761,7 +755,6 @@ export function threadCardLines(props: ThreadCardProps, theme: Theme, m: Message
   const provider = threadCardProvider(thread, context);
   const fadeOpacity = card.fade ? FADE_OPACITY : 1;
   const fadeStyle = card.fade ? OPACITY_DIM_STYLE : OPACITY_FULL_STYLE;
-  const hostPressure = live?.hostPressure ?? null;
   const project = context.project;
   const tone = props.tone ?? themeRowStyles(theme).screenTone;
   const statusColor =
@@ -856,7 +849,7 @@ export function threadCardLines(props: ThreadCardProps, theme: Theme, m: Message
         ) : undefined
       }
       topTrailing={
-        props.hasQueuedMessages || props.pinned || hostPressure !== null ? (
+        props.hasQueuedMessages || props.pinned ? (
           <>
             {props.hasQueuedMessages ? (
               <Icon name="tray.and.arrow.up" size={12} color={tone.muted} opacity={fadeOpacity} />
@@ -864,13 +857,6 @@ export function threadCardLines(props: ThreadCardProps, theme: Theme, m: Message
             {props.pinned ? (
               <Icon name="pin" size={11} color={tone.muted} opacity={fadeOpacity} />
             ) : null}
-            {hostPressure === null ? null : (
-              <ThreadHostPressureIcon
-                note={hostPressure}
-                opacity={fadeOpacity}
-                {...(tone.status === null ? {} : { color: tone.status })}
-              />
-            )}
           </>
         ) : undefined
       }
@@ -1006,13 +992,6 @@ function defaultThreadCard(
           {props.pinned ? (
             <Icon name="pin" size={11} color={tone.muted} opacity={fadeOpacity} />
           ) : null}
-          {live.hostPressure === null ? null : (
-            <ThreadHostPressureIcon
-              note={live.hostPressure}
-              opacity={fadeOpacity}
-              {...(tone.status === null ? {} : { color: tone.status })}
-            />
-          )}
           {renderStatusControl({
             card,
             environmentId: thread.environmentId,
@@ -1430,7 +1409,6 @@ function ThreadListRowView(props: ThreadRowData) {
     </View>
   ) : null;
 
-  const hostPressure = useThreadHostPressureNote(thread.environmentId, thread.id);
   const projectTitle = project?.title ?? "";
   const openThread = () => {
     rememberActiveThreadSearch();
@@ -1462,7 +1440,6 @@ function ThreadListRowView(props: ThreadRowData) {
           });
         };
   const live: ThreadCardLive = {
-    hostPressure,
     onOpenPullRequest: (pr) => {
       if (selectionMode) return;
       if (pr.opensList) {
@@ -1602,12 +1579,6 @@ function ThreadListRowView(props: ThreadRowData) {
             />
           )}
         </View>
-        {hostPressure === null ? null : (
-          <ThreadHostPressureIcon
-            note={hostPressure}
-            {...(tone.status === null ? {} : { color: tone.status })}
-          />
-        )}
         {showsSlimIssues
           ? renderThreadRowToken(
               SLIM_ISSUES_TOKEN,

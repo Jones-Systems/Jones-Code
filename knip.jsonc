@@ -238,9 +238,16 @@
       // UI component modules are copied and adapted as cohesive sets. Keep their
       // named subcomponents even before they have callers; the file audit still
       // reports an entire component module when nothing imports it.
-      "ignoreIssues": { "src/components/ui/*.tsx": ["exports", "nsExports", "duplicates"] },
-      // Upstream's project-scope menu, retained for sync; the Jones sidebar does not mount it.
-      "ignore": ["src/components/sidebar/SidebarProjectScopeMenu.tsx"],
+      "ignoreIssues": {
+        "src/components/ui/*.tsx": ["exports", "nsExports", "duplicates"],
+        // Retained upstream host-pressure warning component; its thread-row helper export is unmounted in Jones.
+        "src/components/sidebar/SidebarHostPressureWarning.tsx": ["exports"],
+      },
+      // Upstream sidebar widgets retained for sync; Jones Code does not mount them.
+      "ignore": [
+        "src/components/sidebar/SidebarProjectScopeMenu.tsx",
+        "src/components/sidebar/SidebarThreadHostPressure.tsx",
+      ],
     },
     "apps/docs": {
       // The blume CLI loads its config and component overrides by file name.
@@ -257,7 +264,14 @@
       "entry": ["src/index.tsx", "scripts/ios-release-identity.ts"],
       // A ui primitive the trial's thread and PR screens adopt next; nothing renders it yet.
       // Nitro UI loads the bundler plugin by its path in app.json.
-      "ignore": ["src/ui/EnvironmentConnectionNotice.tsx", "bundler/stripImportMetaEnv.ts"],
+      // Upstream host-pressure warning UI is retained for sync; Jones Code does not mount it.
+      "ignore": [
+        "src/ui/EnvironmentConnectionNotice.tsx",
+        "bundler/stripImportMetaEnv.ts",
+        "src/features/home/HostPressurePill.tsx",
+        "src/features/home/hostPressureAgentUsage.ts",
+        "src/features/thread/ThreadHostPressureIcon.tsx",
+      ],
     },
     "apps/mobile": {
       // Awaited Metro generators create these string modules and license manifest.
@@ -285,6 +299,8 @@
         "@t3tools/mobile-review-diff-native",
         "@t3tools/mobile-terminal-native",
       ],
+      // Upstream host-pressure thread icon retained for sync; Jones Code does not mount it.
+      "ignore": ["src/features/threads/ThreadHostPressureIcon.tsx"],
     },
     "apps/mobile/modules/t3-highlights": {
       // Nitrogen discovers HybridObject specifications by filename.
@@ -314,6 +330,11 @@
     "packages/client-runtime": {
       "includeEntryExports": true,
       "entry": ["src/jones/*.bench.ts"],
+    },
+    "packages/contracts": {
+      "includeEntryExports": true,
+      // Upstream host-pressure UI helpers are retained on the wire contract for sync.
+      "ignoreIssues": { "src/resourceTelemetry.ts": ["exports"] },
     },
     "packages/*": {
       // These workspace packages are private to this monorepo.
