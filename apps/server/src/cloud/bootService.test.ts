@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 import { DESKTOP_UPDATE_RESTART_MARKER_FILE } from "@t3tools/contracts";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Cross-process launcher contention uses real filesystem leases and IPC barriers.
 import * as NodeChildProcess from "node:child_process";
@@ -1246,7 +1247,7 @@ process.disconnect();
       const { service, fs, baseDir, statePath, commands, timeouts, markersAtStop, control } =
         yield* makeHarness("darwin");
       const path = yield* Path.Path;
-      const launcherDir = path.join(baseDir, "runtime", "launcher");
+      const launcherDir = path.join(baseDir, "runtime", "service-launcher");
       const plan = yield* service.install();
 
       expect(

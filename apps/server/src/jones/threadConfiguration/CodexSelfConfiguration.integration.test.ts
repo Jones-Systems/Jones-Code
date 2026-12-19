@@ -82,7 +82,7 @@ it.live.each(["save_only", "confirmed", "unsupported", "unconfirmed"] as const)(
           const fs = yield* FileSystem.FileSystem;
           return yield* fs.readFileString(
             new URL(
-              "../../orchestration-v2/testkit/fixtures/queued_turn/codex_transcript.ndjson",
+              "../../../testkit/fixtures/queued_turn/codex_transcript.ndjson",
               import.meta.url,
             ).pathname,
           );
@@ -576,9 +576,7 @@ describe("codex selection restart", () => {
                 yield* decodeProviderReplayNdjson(
                   yield* fs.readFileString(
                     new URL(
-                      "../../orchestration-v2/testkit/fixtures/" +
-                        name +
-                        "/codex_transcript.ndjson",
+                      "../../../testkit/fixtures/" + name + "/codex_transcript.ndjson",
                       import.meta.url,
                     ).pathname,
                   ),

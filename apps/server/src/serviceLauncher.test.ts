@@ -857,14 +857,14 @@ process.exit(0);
         renderBootServicePlist(
           {
             ...unitPlan(root, "1.0.0"),
-            program: [`${root}/runtime/launcher/t3`, "__service-launcher"],
+            program: [`${root}/runtime/service-launcher/t3`, "__service-launcher"],
           },
           { homeDir: root, environmentPath: "/usr/bin" },
         ),
       );
-      yield* fs.makeDirectory(path.join(root, "runtime", "launcher"), { recursive: true });
+      yield* fs.makeDirectory(path.join(root, "runtime", "service-launcher"), { recursive: true });
       yield* fs.writeFileString(
-        path.join(root, "runtime", "launcher", ".install-complete"),
+        path.join(root, "runtime", "service-launcher", ".install-complete"),
         "1.0.0\n",
       );
       vi.stubEnv("HOME", root);
@@ -1789,15 +1789,15 @@ if (context.update?.status === "pending") {
       const { fs, root, unit, recover } = yield* commitUpdate(render);
       const expected = render({
         ...unitPlan(root, "1.1.0"),
-        program: [`${root}/runtime/launcher/t3`, "__service-launcher"],
+        program: [`${root}/runtime/service-launcher/t3`, "__service-launcher"],
       });
       assert.equal(yield* fs.readFileString(unit.path), expected);
       assert.equal(
-        yield* fs.readFileString(`${root}/runtime/launcher/t3`),
+        yield* fs.readFileString(`${root}/runtime/service-launcher/t3`),
         yield* fs.readFileString(`${root}/runtime/versions/1.1.0/t3`),
       );
       assert.equal(
-        yield* fs.readFileString(`${root}/runtime/launcher/.install-complete`),
+        yield* fs.readFileString(`${root}/runtime/service-launcher/.install-complete`),
         "1.1.0\n",
       );
       yield* recover();
@@ -1810,17 +1810,20 @@ if (context.update?.status === "pending") {
     Effect.gen(function* () {
       const render = (plan: Parameters<typeof renderBootServicePlist>[0]) =>
         renderBootServicePlist(
-          { ...plan, program: [`${plan.baseDir}/runtime/launcher/t3`, "__service-launcher"] },
+          {
+            ...plan,
+            program: [`${plan.baseDir}/runtime/service-launcher/t3`, "__service-launcher"],
+          },
           { homeDir: "/Users/test", environmentPath: "/usr/bin" },
         );
       const { fs, root, unit } = yield* commitUpdate(render);
       assert.equal(yield* fs.readFileString(unit.path), render(unitPlan(root, "1.0.0")));
       assert.equal(
-        yield* fs.readFileString(`${root}/runtime/launcher/t3`),
+        yield* fs.readFileString(`${root}/runtime/service-launcher/t3`),
         yield* fs.readFileString(`${root}/runtime/versions/1.1.0/t3`),
       );
       assert.equal(
-        yield* fs.readFileString(`${root}/runtime/launcher/.install-complete`),
+        yield* fs.readFileString(`${root}/runtime/service-launcher/.install-complete`),
         "1.1.0\n",
       );
     }),

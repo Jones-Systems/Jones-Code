@@ -443,8 +443,9 @@ const SERVICE_UNIT_PROGRAMS = [
   /(<string>[^<]*?[\\/]runtime[\\/]versions[\\/])([^\\/<]+)([\\/]t3<\/string>\s*<string>__service-launcher<\/string>)/,
   /(<Arguments>--headless "[^"<]*?[\\/]runtime[\\/]versions[\\/])([^\\/"<]+)([\\/]t3\.exe" "__service-launcher")/,
 ] as const;
+// Jones: upstream's copy lives in runtime/service-launcher; runtime/launcher is the Jones launcher pointer.
 const SERVICE_UNIT_LAUNCHER_COPY =
-  /[\\/]runtime[\\/]launcher[\\/]t3<\/string>\s*<string>__service-launcher<\/string>/;
+  /[\\/]runtime[\\/]service-launcher[\\/]t3<\/string>\s*<string>__service-launcher<\/string>/;
 
 /**
  * The unit contents with their program pointed at `version`'s runtime. A unit
@@ -484,7 +485,7 @@ function launcherCopyServiceUnit(contents: string, version: string): string | un
   }
   return contents.replace(
     program,
-    () => `${prefix.replace(/versions[\\/]$/, "launcher")}${suffix}`,
+    () => `${prefix.replace(/versions[\\/]$/, "service-launcher")}${suffix}`,
   );
 }
 
@@ -854,7 +855,10 @@ async function removeAbandonedBackupCopies(backupRoot: string): Promise<void> {
   for (const entry of await NodeFSP.readdir(backupRoot)) {
     if (!entry.endsWith(".staging") && !entry.endsWith(".retained")) continue;
     const staging = NodePath.join(backupRoot, entry);
-    if (entry.endsWith(".staging") && (await pathExists(NodePath.join(staging, "paired-binding.json"))))
+    if (
+      entry.endsWith(".staging") &&
+      (await pathExists(NodePath.join(staging, "paired-binding.json")))
+    )
       continue;
     await NodeFSP.rm(staging, { recursive: true, force: true }).catch(() => undefined);
   }
@@ -1124,7 +1128,8 @@ async function backupDatabaseOnce(
       });
     }
     // Only an unpaired backup copies a live database; a read transaction pins its snapshot.
-    const snapshot = pending.qualified === undefined ? await openDatabaseSnapshot(dbPath) : undefined;
+    const snapshot =
+      pending.qualified === undefined ? await openDatabaseSnapshot(dbPath) : undefined;
     try {
       for (const suffix of pending.qualified === undefined ? DB_FILE_SUFFIXES : []) {
         signal?.throwIfAborted();
@@ -1847,9 +1852,12 @@ export const serviceTaskName = (domain: string, userName: string) => `t3code-${d
 export const serviceLauncherLockPath = (baseDir: string) =>
   NodePath.join(baseDir, "runtime", SERVICE_LAUNCHER_LOCK_FILE);
 
-/** The launch agent's program lives here, not in a versioned directory, so its path never changes. */
+/**
+ * The launch agent's program lives here, not in a versioned directory, so its path never changes.
+ * Jones: upstream names it runtime/launcher, which the Jones launcher pointer already owns.
+ */
 export const serviceLauncherDir = (baseDir: string) =>
-  NodePath.join(baseDir, "runtime", "launcher");
+  NodePath.join(baseDir, "runtime", "service-launcher");
 
 /**
  * Copies `entryPath` into `launcherDir` as the program for `version`. Each file is renamed over its
@@ -2463,10 +2471,7 @@ export class Launcher {
         throw new Error("Service selection changed. Restart the service before updating.");
       }
       // Cleanup of a retained database or waiting for the selection lock can outlast the request.
-      if (
-        requestedAt !== undefined &&
-        this.#now() - requestedAt >= UPDATE_SELECTION_BUDGET_MS
-      ) {
+      if (requestedAt !== undefined && this.#now() - requestedAt >= UPDATE_SELECTION_BUDGET_MS) {
         throw new Error(
           "Preparing the update took too long. The server was not stopped. Retry the update.",
         );
@@ -3345,10 +3350,7 @@ export class Launcher {
         await settleAbandonedUpdateOperations(this.#baseDir, this.#state.update).catch(
           () => undefined,
         );
-      if (
-        message.operationId === undefined &&
-        this.#now() - receivedAt >= UPDATE_REPLY_TIMEOUT_MS
-      )
+      if (message.operationId === undefined && this.#now() - receivedAt >= UPDATE_REPLY_TIMEOUT_MS)
         return;
       await sendMessage(child.process, {
         type: "update-rejected",
@@ -3613,12 +3615,12 @@ export class Launcher {
         next,
         this.#recoveryIO.writeState,
         () => {
-        if (qualified !== undefined) {
-          this.#assertQualifiedChildLive(child);
-          if (this.#exchangeExpired(receivedAt))
-            throw new Error("request-expired: Selection lease outlasted Install admission.");
-        }
-        writeAttempted = true;
+          if (qualified !== undefined) {
+            this.#assertQualifiedChildLive(child);
+            if (this.#exchangeExpired(receivedAt))
+              throw new Error("request-expired: Selection lease outlasted Install admission.");
+          }
+          writeAttempted = true;
         },
         receivedAt,
       );
