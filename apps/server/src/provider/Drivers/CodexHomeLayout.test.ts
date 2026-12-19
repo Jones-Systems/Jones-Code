@@ -66,6 +66,41 @@ it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
   });
 
   describe("materializeCodexShadowHome", () => {
+    for (const initialState of ["missing", "symlink", "file"] as const) {
+      it.effect.skipIf(!symlinksSupported)(
+        `keeps MCP OAuth credentials private (initial shadow entry: ${initialState})`,
+        () =>
+          Effect.gen(function* () {
+            const fileSystem = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const sharedHome = yield* makeTempDir("t3code-codex-shared-");
+            const shadowHome = yield* makeTempDir("t3code-codex-shadow-");
+            const sharedFile = path.join(sharedHome, ".credentials.json");
+            const shadowFile = path.join(shadowHome, ".credentials.json");
+            yield* writeTextFile(sharedFile, '{"shared":true}');
+            if (initialState === "symlink") {
+              yield* fileSystem.symlink(sharedFile, shadowFile);
+            } else if (initialState === "file") {
+              yield* writeTextFile(shadowFile, '{"shadow":true}');
+            }
+            const layout = yield* resolveCodexHomeLayout(
+              decodeCodexSettings({ homePath: sharedHome, shadowHomePath: shadowHome }),
+            );
+
+            yield* materializeCodexShadowHome(layout);
+
+            expect(yield* fileSystem.readFileString(sharedFile)).toBe('{"shared":true}');
+            if (initialState === "file") {
+              expect(yield* fileSystem.readFileString(shadowFile)).toBe('{"shadow":true}');
+            } else {
+              expect(yield* fileSystem.readDirectory(shadowHome)).not.toContain(
+                ".credentials.json",
+              );
+            }
+          }),
+      );
+    }
+
     it.effect.skipIf(!symlinksSupported)(
       "materializes a shadow home with shared state links and private auth",
       () =>

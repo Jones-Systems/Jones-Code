@@ -34,6 +34,8 @@ const PRIVATE_ENTRY_NAMES = new Set([
   "auth.json",
   "auth.lock",
   "auth.json.lock",
+  // Codex writes its MCP OAuth fallback store with O_NOFOLLOW, so symlinks fail with ELOOP on Linux.
+  ".credentials.json",
   "models_cache.json",
 ]);
 const PARTITIONED_MODELS_CACHE_PATTERN = /^models_cache\.[^.]+\.json$/;
