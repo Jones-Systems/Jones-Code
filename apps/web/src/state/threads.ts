@@ -37,7 +37,6 @@ import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import * as Stream from "effect/Stream";
 
 import { environmentCatalog } from "../connection/catalog";
-import { appAtomRegistry } from "../rpc/atomRegistry";
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
 import { createRunningThreadSelector } from "../jones/desktopKeepAlive/selection";
 import { environmentPresentations } from "./presentation";
