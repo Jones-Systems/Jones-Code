@@ -224,6 +224,8 @@ const T3_CLI_COMMANDS: ReadonlyArray<string> = [
   "t3 checklist title",
   "t3 checklist set",
   "t3 checklist clear",
+  "t3 checklist list",
+  "t3 checklist create",
   "t3 settings",
   "t3 settings list",
   "t3 settings get",

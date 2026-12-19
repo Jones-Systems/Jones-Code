@@ -164,6 +164,7 @@ export * from "./jones/destructiveGuardHold.ts";
 export * from "./jones/attentionInbox.ts";
 export * from "./jones/attentionInboxRpc.ts";
 export * from "./jones/threadChecklist.ts";
+export * from "./jones/threadChecklistOrdering.ts";
 export * from "./jones/threadChecklistRpc.ts";
 
 export * from "./jones/threadWait.ts";

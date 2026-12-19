@@ -55,6 +55,18 @@ const sharedFlags = {
     Flag.optional,
     Flag.withDescription("Target thread ID (defaults to $T3CODE_THREAD_ID)."),
   ),
+  checklist: Flag.String("checklist").pipe(
+    Flag.optional,
+    Flag.withDescription(
+      "Checklist ID on the thread (defaults to the thread's primary checklist; see `t3 checklist list`).",
+    ),
+  ),
+};
+
+/** The `checklistId` argument a `--checklist` flag selects, empty when the flag is absent. */
+const checklistTarget = (flag: Option.Option<string>): { readonly checklistId?: string } => {
+  const value = Option.getOrUndefined(flag)?.trim();
+  return value ? { checklistId: value } : {};
 };
 
 const statusMarker = (status: ThreadChecklistItem["status"]): string => {
@@ -94,17 +106,33 @@ function groupChecklistItemsForDisplay(
   return groups;
 }
 
+const progressParts = (summary: ThreadChecklistToolResult["summary"]) => {
+  const parts = [`${summary.done}/${summary.total} done`];
+  if (summary.waiting > 0) parts.push(`${summary.waiting} waiting`);
+  if (summary.blocked > 0) parts.push(`${summary.blocked} blocked`);
+  return parts.join(" · ");
+};
+
 export function renderChecklistText(result: ThreadChecklistToolResult): string {
   const { checklist, summary, threadId } = result;
   if (checklist === null) {
     return `No checklist on thread ${threadId}.`;
   }
-  const parts = [`${summary.done}/${summary.total} done`];
-  if (summary.waiting > 0) parts.push(`${summary.waiting} waiting`);
-  if (summary.blocked > 0) parts.push(`${summary.blocked} blocked`);
-  const lines: Array<string> = [`${checklist.title}   ${parts.join(" · ")}`];
+  const others = (result.checklists ?? []).filter(
+    (entry) => entry.checklistId !== checklist.checklistId,
+  );
+  const idSuffix = others.length > 0 ? ` [${checklist.checklistId}]` : "";
+  const lines: Array<string> = [`${checklist.title}${idSuffix}   ${progressParts(summary)}`];
+  const appendOthers = () => {
+    if (others.length > 0) {
+      lines.push(
+        `Other checklists: ${others.map((entry) => `${entry.title} [${entry.checklistId}]`).join(", ")}`,
+      );
+    }
+  };
   if (checklist.items.length === 0) {
     lines.push("  (no items)");
+    appendOthers();
     return lines.join("\n");
   }
 
@@ -129,7 +157,22 @@ export function renderChecklistText(result: ThreadChecklistToolResult): string {
       lines.push(`${num}. ${marker} ${item.text} (${item.id})${suffix}`);
     }
   }
+  appendOthers();
   return lines.join("\n");
+}
+
+/** One line per checklist on the thread, primary first. */
+export function renderChecklistIndexText(result: ThreadChecklistToolResult): string {
+  const entries = result.checklists ?? [];
+  if (entries.length === 0) {
+    return `No checklists on thread ${result.threadId}.`;
+  }
+  return entries
+    .map(
+      (entry) =>
+        `${entry.primary ? "*" : " "} ${entry.checklistId}   ${entry.title}   ${progressParts(entry.summary)}`,
+    )
+    .join("\n");
 }
 
 export const resolveChecklistItemRefs = Effect.fn("cli.checklist.resolveItemRefs")(function* (
@@ -221,7 +264,7 @@ export function validateChecklistClearInput(input: {
   if (!input.yes) {
     return Effect.fail(
       new ThreadUsageError({
-        detail: "Pass --yes to confirm deleting this thread's checklist.",
+        detail: "Pass --yes to confirm deleting the checklist.",
       }),
     );
   }
@@ -261,8 +304,11 @@ const parseStatusOption = Effect.fn("cli.checklist.parseStatus")(function* (
   );
 });
 
-const readChecklistTool = (tools: ThreadTools, threadId: ThreadId) =>
-  tools.call("t3_thread_checklist_read", { threadId }, ThreadChecklistToolResult);
+const readChecklistTool = (
+  tools: ThreadTools,
+  threadId: ThreadId,
+  target: { readonly checklistId?: string } = {},
+) => tools.call("t3_thread_checklist_read", { threadId, ...target }, ThreadChecklistToolResult);
 
 const updateChecklistTool = (tools: ThreadTools, args: Readonly<Record<string, unknown>>) =>
   tools.call("t3_thread_checklist_update", args, ThreadChecklistToolResult);
@@ -304,7 +350,7 @@ const showCommand = Command.make("show", sharedFlags).pipe(
         const threadId = yield* resolveThreadId(flags.thread);
         const result = yield* withThreadTools(
           { ...flags, clientLabel: "t3 checklist cli" },
-          (tools) => readChecklistTool(tools, threadId),
+          (tools) => readChecklistTool(tools, threadId, checklistTarget(flags.checklist)),
         );
         if (flags.json) {
           yield* printJson(result);
@@ -374,6 +420,7 @@ const addCommand = Command.make("add", {
           (tools) =>
             updateChecklistTool(tools, {
               threadId,
+              ...checklistTarget(flags.checklist),
               action: "add_items",
               ...(title !== undefined ? { title } : {}),
               items,
@@ -414,10 +461,12 @@ const makeCheckCommand = (name: "check" | "uncheck", checked: boolean) =>
             { ...flags, clientLabel: "t3 checklist cli" },
             (tools) =>
               Effect.gen(function* () {
-                const current = yield* readChecklistTool(tools, threadId);
+                const target = checklistTarget(flags.checklist);
+                const current = yield* readChecklistTool(tools, threadId, target);
                 const resolvedIds = yield* resolveChecklistItemRefs(current.checklist, flags.items);
                 const updated = yield* updateChecklistTool(tools, {
                   threadId,
+                  ...target,
                   action: "update_items",
                   updates: resolvedIds.map((itemId) => ({ itemId, checked })),
                 });
@@ -510,10 +559,12 @@ const updateCommand = Command.make("update", {
           { ...flags, clientLabel: "t3 checklist cli" },
           (tools) =>
             Effect.gen(function* () {
-              const current = yield* readChecklistTool(tools, threadId);
+              const target = checklistTarget(flags.checklist);
+              const current = yield* readChecklistTool(tools, threadId, target);
               const [resolvedId] = yield* resolveChecklistItemRefs(current.checklist, [flags.item]);
               const updated = yield* updateChecklistTool(tools, {
                 threadId,
+                ...target,
                 action: "update_items",
                 updates: [
                   {
@@ -556,10 +607,12 @@ const removeCommand = Command.make("remove", {
           { ...flags, clientLabel: "t3 checklist cli" },
           (tools) =>
             Effect.gen(function* () {
-              const current = yield* readChecklistTool(tools, threadId);
+              const target = checklistTarget(flags.checklist);
+              const current = yield* readChecklistTool(tools, threadId, target);
               const resolvedIds = yield* resolveChecklistItemRefs(current.checklist, flags.items);
               const updated = yield* updateChecklistTool(tools, {
                 threadId,
+                ...target,
                 action: "remove_items",
                 itemIds: resolvedIds,
               });
@@ -596,10 +649,12 @@ const reorderCommand = Command.make("reorder", {
           { ...flags, clientLabel: "t3 checklist cli" },
           (tools) =>
             Effect.gen(function* () {
-              const current = yield* readChecklistTool(tools, threadId);
+              const target = checklistTarget(flags.checklist);
+              const current = yield* readChecklistTool(tools, threadId, target);
               const resolvedIds = yield* resolveChecklistItemRefs(current.checklist, flags.items);
               return yield* updateChecklistTool(tools, {
                 threadId,
+                ...target,
                 action: "reorder",
                 itemIds: resolvedIds,
               });
@@ -633,6 +688,7 @@ const titleCommand = Command.make("title", {
           (tools) =>
             updateChecklistTool(tools, {
               threadId,
+              ...checklistTarget(flags.checklist),
               action: "set_title",
               title: trimmed,
             }),
@@ -681,6 +737,7 @@ const setCommand = Command.make("set", {
           (tools) =>
             updateChecklistTool(tools, {
               threadId,
+              ...checklistTarget(flags.checklist),
               action: "set",
               ...(title !== undefined ? { title } : {}),
               items: payload.items,
@@ -706,7 +763,9 @@ const clearCommand = Command.make("clear", {
     Flag.withDescription("Confirm deleting the checklist."),
   ),
 }).pipe(
-  Command.withDescription("Delete a thread's checklist (requires --yes)."),
+  Command.withDescription(
+    "Delete one checklist: --checklist ID, or the thread's primary checklist (requires --yes).",
+  ),
   Command.withHandler((flags) =>
     reportThreadErrors(
       Effect.gen(function* () {
@@ -717,6 +776,7 @@ const clearCommand = Command.make("clear", {
           (tools) =>
             updateChecklistTool(tools, {
               threadId,
+              ...checklistTarget(flags.checklist),
               action: "clear",
             }),
         );
@@ -724,7 +784,74 @@ const clearCommand = Command.make("clear", {
           yield* printJson(result);
         } else {
           yield* Console.log(
-            result.cleared ? `Cleared checklist on thread ${threadId}.` : "No checklist to clear.",
+            result.cleared
+              ? `Deleted checklist${result.clearedChecklistId ? ` ${result.clearedChecklistId}` : ""} on thread ${threadId}.`
+              : "No checklist to delete.",
+          );
+        }
+      }),
+    ),
+  ),
+);
+
+const listCommand = Command.make("list", {
+  ...projectLocationFlags,
+  json: jsonFlag,
+  thread: sharedFlags.thread,
+}).pipe(
+  Command.withDescription("List the checklists on a thread (the primary checklist is marked *)."),
+  Command.withHandler((flags) =>
+    reportThreadErrors(
+      Effect.gen(function* () {
+        const threadId = yield* resolveThreadId(flags.thread);
+        const result = yield* withThreadTools(
+          { ...flags, clientLabel: "t3 checklist cli" },
+          (tools) => readChecklistTool(tools, threadId),
+        );
+        if (flags.json) {
+          yield* printJson(result.checklists ?? []);
+        } else {
+          yield* Console.log(renderChecklistIndexText(result));
+        }
+      }),
+    ),
+  ),
+);
+
+const createCommand = Command.make("create", {
+  ...projectLocationFlags,
+  json: jsonFlag,
+  thread: sharedFlags.thread,
+  title: Argument.String("title"),
+  id: Flag.String("id").pipe(
+    Flag.optional,
+    Flag.withDescription("Stable checklist ID (defaults to a generated ID)."),
+  ),
+}).pipe(
+  Command.withDescription("Start another named checklist on a thread."),
+  Command.withHandler((flags) =>
+    reportThreadErrors(
+      Effect.gen(function* () {
+        const title = flags.title.trim();
+        if (title.length === 0) {
+          return yield* new ThreadUsageError({ detail: "Title must be non-empty." });
+        }
+        const threadId = yield* resolveThreadId(flags.thread);
+        const result = yield* withThreadTools(
+          { ...flags, clientLabel: "t3 checklist cli" },
+          (tools) =>
+            updateChecklistTool(tools, {
+              threadId,
+              ...checklistTarget(flags.id),
+              action: "create_checklist",
+              title,
+            }),
+        );
+        if (flags.json) {
+          yield* printJson(result);
+        } else {
+          yield* Console.log(
+            `Created checklist "${result.checklist?.title ?? title}" [${result.checklist?.checklistId ?? ""}].`,
           );
         }
       }),
@@ -735,6 +862,8 @@ const clearCommand = Command.make("clear", {
 export const checklistCommand = Command.make("checklist").pipe(
   Command.withDescription("View and update persistent checklists attached to threads."),
   Command.withSubcommands([
+    listCommand,
+    createCommand,
     showCommand,
     addCommand,
     makeCheckCommand("check", true),

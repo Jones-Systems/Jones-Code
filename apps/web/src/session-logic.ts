@@ -30,6 +30,10 @@ import {
   sentMessageFromToolItem,
 } from "@t3tools/shared/toolOutput";
 import {
+  threadChecklistCardFromToolItem,
+  type ThreadChecklistCardReference,
+} from "./jones/threadChecklist/chatCardEntry";
+import {
   contextCompactionLabel,
   workEntryIndicatesToolFailure,
 } from "@t3tools/client-runtime/work-log/presentation";
@@ -143,6 +147,13 @@ export type TimelineEntry = (
       readonly createdAt: string;
       readonly runId: RunId | null;
       readonly text: string;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "thread-checklist";
+      readonly createdAt: string;
+      readonly runId: RunId | null;
+      readonly checklistCard: ThreadChecklistCardReference;
     }
   | {
       readonly id: string;
@@ -830,6 +841,24 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
         historyOrdinal: item.ordinal,
         runId: item.runId,
         htmlRender,
+        ...attemptMetadata,
+      });
+      continue;
+    }
+
+    // Jones: a checklist tool call with showInChat becomes a live checklist card.
+    const checklistCard =
+      item.type === "dynamic_tool" && item.status === "completed"
+        ? threadChecklistCardFromToolItem(item)
+        : undefined;
+    if (checklistCard !== undefined) {
+      entries.push({
+        id: item.id,
+        kind: "thread-checklist",
+        createdAt,
+        historyOrdinal: item.ordinal,
+        runId: item.runId,
+        checklistCard,
         ...attemptMetadata,
       });
       continue;
