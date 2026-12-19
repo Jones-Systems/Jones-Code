@@ -93,7 +93,8 @@ function updateCandidate(input: Parameters<typeof provider>[0]): ProviderUpdateC
 }
 
 describe("provider update launch notification logic", () => {
-  it("keeps update targets across check-time refreshes until the chosen instance changes", () => {
+  // Jones targets every connected instance of a driver, not only the freshest one.
+  it("keeps update targets across check-time refreshes until an instance changes", () => {
     const a = provider({ driver: driver("codex"), instanceId: instanceId("codex-a") });
     const b = provider({ driver: driver("codex"), instanceId: instanceId("codex-b") });
     const at = (id: string, time: string): ServerProvider => ({
@@ -104,7 +105,7 @@ describe("provider update launch notification logic", () => {
       at("codex-a", laterCheckedAt),
       at("codex-b", checkedAt),
     ]);
-    expect(first.map((candidate) => candidate.instanceId)).toEqual(["codex-a"]);
+    expect(first.map((candidate) => candidate.instanceId)).toEqual(["codex-a", "codex-b"]);
 
     const refreshedA = reuseProviderUpdateCandidates(first, [
       at("codex-a", "2026-04-23T10:01:30.000Z"),
@@ -116,7 +117,14 @@ describe("provider update launch notification logic", () => {
       at("codex-a", "2026-04-23T10:01:30.000Z"),
       at("codex-b", "2026-04-23T10:02:00.000Z"),
     ]);
-    expect(refreshedB.map((candidate) => candidate.instanceId)).toEqual(["codex-b"]);
+    expect(refreshedB).toBe(first);
+
+    const withoutB = reuseProviderUpdateCandidates(refreshedB, [
+      at("codex-a", "2026-04-23T10:01:30.000Z"),
+    ]);
+    expect(withoutB).not.toBe(first);
+    expect(withoutB.map((candidate) => candidate.instanceId)).toEqual(["codex-a"]);
+    expect(withoutB[0]).toBe(first[0]);
   });
 
   it("offers one-click updates for a managed runtime that has no update command", () => {

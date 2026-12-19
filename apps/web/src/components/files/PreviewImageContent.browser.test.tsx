@@ -49,7 +49,8 @@ it("keeps every zoom control inside a narrow pane", async () => {
     const buttons = [...host.querySelectorAll("button[aria-label]")].filter(
       (button) => !button.getAttribute("aria-label")!.startsWith("Zoom photo"),
     );
-    expect(buttons.length).toBe(4);
+    // Jones's image toolbar adds Expand image to the four zoom controls.
+    expect(buttons.length).toBe(5);
     for (const button of buttons) {
       expect(button.getBoundingClientRect().right).toBeLessThanOrEqual(edge);
     }
@@ -178,14 +179,16 @@ it("keeps a fit below the manual minimum when pinching out", async () => {
   const image = host.querySelector("img")!;
   await vi.waitFor(() => expect(image.getBoundingClientRect().width).toBeCloseTo(468));
 
-  await expect.element(screen.getByText("2%")).toBeVisible();
+  // Jones's ZoomableImage measures zoom from the fitted size, so this 2% fit reads 100%.
+  const percent = screen.getByRole("textbox", { name: "Zoom percentage" });
+  await expect.element(percent).toHaveValue("100");
 
-  // Pinching out must leave the 2% fit alone, so pinching back in lands on 5%, not on 5% × e^0.25.
+  // Pinching out and back in returns to the fit instead of an absolute zoom floor.
   for (const deltaY of [25, -25]) {
     image.dispatchEvent(
       new WheelEvent("wheel", { deltaY, ctrlKey: true, bubbles: true, cancelable: true }),
     );
   }
-  await expect.element(screen.getByText("5%")).toBeVisible();
-  expect(image.getBoundingClientRect().width).toBeCloseTo(1000);
+  await expect.element(percent).toHaveValue("100");
+  expect(image.getBoundingClientRect().width).toBeCloseTo(468);
 });
