@@ -737,6 +737,7 @@ const layerServerConfigRpcServices = (id: string) =>
   );
 
 // Jones: subscriptions materialize legacy shells from the event store before replay.
+// A test that overrides thread reads provides a fresh materializer; this one is memoized.
 const ReplayTestLayer = ShellMaterialization.layer.pipe(
   Layer.provideMerge(
     Layer.mergeAll(OrchestrationEventStore.layer, ThreadViewers.layer, CommandOutputHub.layer),
@@ -984,7 +985,7 @@ it.effect("shell groups read distinct threads once and keep each event's own seq
             Stream.runCollect,
           ),
         ),
-        Effect.provide(ShellMaterialization.layer),
+        Effect.provide(Layer.fresh(ShellMaterialization.layer)),
         provideServiceOverride(ThreadManagement.ThreadManagementService, {
           listActiveSubagentThreadIds: () => Effect.succeed([]),
           readShellSnapshot: (options) =>
@@ -1144,7 +1145,7 @@ it.effect("shell resume keeps a repeated unpin receipt from a later replay batch
           Stream.runCollect,
         ),
       ),
-      Effect.provide(ShellMaterialization.layer),
+      Effect.provide(Layer.fresh(ShellMaterialization.layer)),
       Effect.provideService(ThreadManagement.ThreadManagementService, {
         listActiveSubagentThreadIds: () => Effect.succeed([]),
         getThreadShell: () => Effect.succeed(shell),
@@ -1254,7 +1255,7 @@ it.effect(
         subscribeOrchestrationV2Shell(input).pipe(
           Effect.flatMap(Stream.runCollect),
           Effect.provideService(OrchestrationEventStore.OrchestrationEventStore, eventStore),
-          Effect.provide(ShellMaterialization.layer),
+          Effect.provide(Layer.fresh(ShellMaterialization.layer)),
           provideServiceOverride(ThreadManagement.ThreadManagementService, {
             listActiveSubagentThreadIds: () => Effect.succeed([subagentId]),
             listActiveShellIndex: () => Effect.succeed([]),
@@ -1383,7 +1384,7 @@ it.effect(
               ...store,
               streamProjectedApplicationEvents: () => Stream.empty,
             }),
-            Effect.provide(ShellMaterialization.layer),
+            Effect.provide(Layer.fresh(ShellMaterialization.layer)),
             provideServiceOverride(ThreadManagement.ThreadManagementService, {
               listActiveSubagentThreadIds: () => Effect.succeed([subagentId]),
             }),
@@ -1660,7 +1661,7 @@ it.live.each(["events", "changes", "live", "live-compact-deltas"] as const)(
             Stream.runCollect,
           ),
         ),
-        Effect.provide(ShellMaterialization.layer),
+        Effect.provide(Layer.fresh(ShellMaterialization.layer)),
         provideServiceOverride(ThreadManagement.ThreadManagementService, {
           listActiveSubagentThreadIds: () => Effect.succeed([middle.id, child.id]),
           getThreadShell: (threadId) =>
@@ -1923,7 +1924,7 @@ it.effect("shell enrichment loads only projects at refreshed workspace roots", (
       afterSequence: 0,
       requestCompletionMarker: true,
     }).pipe(
-      Effect.provide(ShellMaterialization.layer),
+      Effect.provide(Layer.fresh(ShellMaterialization.layer)),
       provideServiceOverride(ThreadManagement.ThreadManagementService, {
         listActiveSubagentThreadIds: () => Effect.succeed([]),
       }),
@@ -4077,7 +4078,7 @@ it.effect.each([
         return items;
       });
       const exit = yield* subscription.pipe(
-        Effect.provide(ShellMaterialization.layer),
+        Effect.provide(Layer.fresh(ShellMaterialization.layer)),
         provideServiceOverride(ThreadManagement.ThreadManagementService, {
           ensureLegacyTranscript: () => Effect.void,
           getThreadSnapshot: () => Effect.die("snapshot"),
@@ -4811,7 +4812,7 @@ it.effect.each(["thread", "shell"] as const)(
               });
         return stream;
       }).pipe(
-        Effect.provide(ShellMaterialization.layer),
+        Effect.provide(Layer.fresh(ShellMaterialization.layer)),
         Effect.provideService(Statement.CurrentTransformer, gateReplayRead),
         provideServiceOverride(ThreadManagement.ThreadManagementService, {
           ensureLegacyTranscript: () => Effect.void,
@@ -4942,7 +4943,7 @@ it.effect.each([
         );
       });
       const exit = yield* subscription.pipe(
-        Effect.provide(ShellMaterialization.layer),
+        Effect.provide(Layer.fresh(ShellMaterialization.layer)),
         provideServiceOverride(ThreadManagement.ThreadManagementService, {
           ensureLegacyTranscript: () => Effect.void,
           getThreadSnapshot: () => Effect.die("snapshot"),
@@ -6492,6 +6493,16 @@ it.effect(
     }).pipe(Effect.provide(layerConfigDiscoveryTest), Effect.scoped),
 );
 
+// JONES: the settings.json health tests read the real settings file the config snapshot serves.
+const layerFileSettingsConfigTest = Layer.unwrap(
+  Effect.sync(() =>
+    ServerSettings.layer.pipe(
+      Layer.provide(Layer.merge(ServerSecretStore.layer, ManagedPolicy.layerTest())),
+      Layer.provideMerge(Layer.fresh(layerConfigSources)),
+    ),
+  ),
+);
+
 const immediateDiscoveries = {
   editors: Effect.succeed([]),
   targets: Effect.succeed([]),
@@ -6525,7 +6536,7 @@ it.live(
         ["settings.unreadable"],
       );
       yield* rpc.interrupt;
-    }).pipe(Effect.provide(layerConfigDiscoveryTest), Effect.scoped),
+    }).pipe(Effect.provide(layerFileSettingsConfigTest), Effect.scoped),
 );
 
 it.live("still refuses the config snapshot when settings.json was never readable", () =>
@@ -6538,7 +6549,7 @@ it.live("still refuses the config snapshot when settings.json was never readable
     const exit = yield* Queue.take(rpc.exits);
     assert.isTrue(Exit.isFailure(exit));
     assert.equal(yield* Queue.size(rpc.responses), 0);
-  }).pipe(Effect.provide(layerConfigDiscoveryTest), Effect.scoped),
+  }).pipe(Effect.provide(layerFileSettingsConfigTest), Effect.scoped),
 );
 
 // Jones: the issues ride with the settings they were published with. A subscriber that read
