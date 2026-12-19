@@ -106,7 +106,10 @@ import {
   TASK_FOLDER_RECONCILIATION_MESSAGE,
 } from "../jones/orchestration/WorkspacePreparationRead.ts";
 import { buildUserInputRequestRecord } from "../jones/orchestration/userInputRequestRecord.ts";
-import { questionId as checkoutRecoveryQuestionId } from "../jones/workspaceRecreation/Recovery.ts";
+import {
+  ownerAnswerContext,
+  questionId as checkoutRecoveryQuestionId,
+} from "../jones/workspaceRecreation/Recovery.ts";
 import { IncomingLinkedMessage } from "../jones/peerTransport/LinkedMessageOrigin.ts";
 import * as CapturedRuntimeStop from "../jones/runtime/RuntimeStop.ts";
 import * as RuntimeStopStore from "../jones/runtime/RuntimeStopSqlite.ts";
@@ -221,6 +224,7 @@ import {
 } from "../jones/threadTitle/commitContext.ts";
 import * as CodexFailover from "../jones/codexFailover/CodexFailover.ts";
 import * as ChildResultHolds from "../jones/orchestration/childResultHolds.ts";
+import * as AbandonedDelegatedChild from "../jones/orchestration/AbandonedDelegatedChild.ts";
 import * as RemoteObservationHooks from "../jones/remoteDelegation/ObservationHooks.ts";
 import * as PlannedUpdateContinuity from "../jones/updates/PlannedUpdateContinuityService.ts";
 import {
@@ -15827,6 +15831,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           messageId: MessageId.make(`async-answer:${command.requestId}`),
           text: replies.join("\n\n"),
           attachments: Object.values(command.attachmentsByQuestionId ?? {}).flat(),
+          // Jones: marks the owner's own answer so a missing checkout asks how to recover.
+          ...ownerAnswerContext(command),
           createdBy: "user" as const,
           creationSource: "server" as const,
           dispatchMode,
@@ -21099,9 +21105,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         readonly syncRunId?: RunId;
         readonly task: OrchestrationV2Subagent;
         readonly resultRun?: OrchestrationV2Run;
+        /** Jones: the owner settled the child, so the work it awaits can no longer arrive. */
+        readonly abandoned?: boolean;
       },
     ) {
       const childThreadId = childControls.thread.id;
+      const abandoned = options.abandoned === true;
       const forkedFrom = childControls.thread.forkedFrom;
       if (
         childControls.thread.lineage.relationshipToParent !== "subagent" ||
@@ -21118,7 +21127,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             : undefined
           : delegatedTaskResultRun(taskRuns);
       if (childRun === undefined) return;
-      if (yield* childResultHolds.holdsFailover(childThreadId, childRun, options.task.id)) return;
+      if (
+        !abandoned &&
+        (yield* childResultHolds.holdsFailover(childThreadId, childRun, options.task.id))
+      )
+        return;
       let outcome = runOutcome(childRun);
       let terminalStatus = delegatedTaskTerminalStatus(outcome);
       if (terminalStatus === null) {
@@ -21180,6 +21193,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // A follow-up ends with the work it awaits, as the original task does. A cancelled task
       // does not wait for the background work its cancel is stopping.
       if (
+        !abandoned &&
         delegatedTaskAwaitsWork(
           taskRuns,
           options.task.cancelledRunId === undefined
@@ -21189,12 +21203,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       )
         return;
       if (
-        yield* childAwaitsFollowUp(
+        !abandoned &&
+        (yield* childAwaitsFollowUp(
           childControls,
           taskRuns.length === 0 ? childControls.runs : taskRuns,
           childRun,
           options?.settledContinuationOf,
-        )
+        ))
       ) {
         return;
       }
@@ -21344,7 +21359,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               cancelledRunId: childRun.id,
               completionDelivery: { state: "disposed" as const, observedByRunId: null },
             }
-          : {}),
+          : abandoned && AbandonedDelegatedChild.abandonedResultSkipsWake(parentTask.thread)
+            ? { completionDelivery: { state: "disposed" as const, observedByRunId: null } }
+            : {}),
       };
       const completionPlan = yield* planDelegatedCompletionDelivery({
         parentProjection,
@@ -21474,7 +21491,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       forkedFrom?.type !== "node"
     )
       return;
-    if (yield* childResultHolds.owesDependencies(childThreadId)) return;
+    const childSettled = child.thread.settledOverride === "settled";
+    if (!childSettled && (yield* childResultHolds.owesDependencies(childThreadId))) return;
     // Each task of this child names it, so the parent's other tasks stay unread.
     const parent = yield* projectionStore.getThreadRecords(parentThreadId, ["subagents"], {
       subagentChildThreadIds: [childThreadId],
@@ -21495,7 +21513,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       childThreadId,
       openTasks.map((task) => task.id),
     );
-    if (yield* childResultHolds.holdsFailover(childThreadId, latestExecutedRun(childControls.runs)))
+    // Jones: a settled child's outstanding work cannot arrive, so its tasks end from its last result.
+    const abandoned = AbandonedDelegatedChild.delegatedChildAbandoned(child.thread, progress);
+    if (childSettled && !abandoned && (yield* childResultHolds.owesDependencies(childThreadId)))
+      return;
+    if (
+      !abandoned &&
+      (yield* childResultHolds.holdsFailover(childThreadId, latestExecutedRun(childControls.runs)))
+    )
       return;
     const cancelAwaitsWork = progress.state === "working" && !progress.onlyAwaitsUserRun;
     for (const task of openTasks) {
@@ -21503,11 +21528,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const cancelled = task.cancelledRunId !== undefined;
       if (
         task.id === forkedFrom.nodeId &&
-        (cancelled ? cancelAwaitsWork : progress.state !== "result_available")
+        (cancelled ? cancelAwaitsWork : progress.state !== "result_available" && !abandoned)
       )
         continue;
       yield* finalizeAppOwnedSubagentTask(childControls, {
         ...options,
+        ...(abandoned ? { abandoned } : {}),
         task,
         ...(progress.resultRun === undefined ? {} : { resultRun: progress.resultRun }),
       });
@@ -25721,6 +25747,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     withoutParentSpan,
     Effect.forkScoped,
   );
+  // Jones: settling a delegated child abandons the work its task still awaits.
+  yield* eventSink
+    .stream({ afterSequence: terminalEventsAfterSequence, eventType: "thread.settled" })
+    .pipe(
+      Stream.filter(
+        (stored) =>
+          stored.event.type === "thread.settled" &&
+          AbandonedDelegatedChild.isDelegatedChildThread(stored.event.payload),
+      ),
+      Stream.runForEach((stored) =>
+        threadReactions.run(
+          stored.event.threadId,
+          Effect.gen(function* () {
+            const childThreadId = stored.event.threadId;
+            const parentThreadId = yield* appOwnedSubagentParentThreadId(childThreadId);
+            if (parentThreadId === undefined) return;
+            yield* threadDispatch.withLock(parentThreadId, finalizeAppOwnedSubagent(childThreadId));
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Failed to finalize a delegated child after it settled", {
+                threadId: stored.event.threadId,
+                sequence: stored.sequence,
+                cause,
+              }),
+            ),
+          ),
+        ),
+      ),
+      withoutParentSpan,
+      Effect.forkScoped,
+    );
 
   const recoverDelegatedTasks = Effect.gen(function* () {
     // Settle unread steers first. Stop can discard one without another run update to notify the parent.

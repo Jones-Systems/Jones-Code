@@ -26,7 +26,14 @@ export const AttentionInboxItemKind = Schema.Literals([
 ]);
 export type AttentionInboxItemKind = typeof AttentionInboxItemKind.Type;
 
-const itemIdentifier = TrimmedNonEmptyString.check(Schema.isMaxLength(256));
+/**
+ * The longest `itemId` a client accepts. `itemId` only keys an item in the list: a client answers
+ * by `requestId`, `turnItemId` or the hold's `holdId`, which carry the full identifiers.
+ */
+export const ATTENTION_INBOX_ITEM_ID_MAX_LENGTH = 256;
+const itemIdentifier = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(ATTENTION_INBOX_ITEM_ID_MAX_LENGTH),
+);
 const threadFields = {
   environmentId: EnvironmentId,
   itemId: itemIdentifier,

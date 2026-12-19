@@ -1510,9 +1510,10 @@
       "tests": [
         "packages/ssh/src/jones/persistentRemoteLifecycle.test.ts",
         "packages/ssh/src/tunnel.test.ts",
-        "packages/ssh/src/jones/hostRuntime.test.ts"
+        "packages/ssh/src/jones/hostRuntime.test.ts",
+        "apps/web/src/connection/platform.test.ts"
       ],
-      "scope": "SSH disconnect and client shutdown preserve host-owned remote servers. Shell policy is isolated under Jones ownership; manager lifecycle tests retain their shared harness. The upstream launcher fixture has a separate wall-clock budget for fresh archive helper processes while keeping the same simulated clock and server-reuse assertions."
+      "scope": "SSH disconnect and client shutdown preserve host-owned remote servers. Shell policy is isolated under Jones ownership; manager lifecycle tests retain their shared harness. A host that needs setup blocks the web connection on configuration instead of retrying; an installed host whose runtime endpoint is unusable is retried as not ready. The upstream launcher fixture has a separate wall-clock budget for fresh archive helper processes while keeping the same simulated clock and server-reuse assertions."
     },
     {
       "id": "native-organization-metadata",
@@ -5287,6 +5288,11 @@
         "apps/mobile/src/jones/questionAnswer/requestSelection.test.ts"
       ],
       "scope": "Pending user-input requests are ordered by urgency before chronology on every client: checkout recovery (a requestId starting checkout-recovery: or a checkout-recovery question) first because it blocks the thread from starting, then live requests that pause a running turn, then message requests such as t3_request_user_response cards, then requests that can no longer resume; ties stay oldest first. packages/client-runtime/src/jones/pendingUserInputPriority.ts owns the rule. threadRequests.ts sorts derivePendingThreadRequests userInputs through it and re-exports it, so mobile-nitro and the web monitor, which show userInputs[0], follow it. The accepted-shared web session-logic derivePendingUserInputs uses the same sort instead of raw createdAt order. Mobile request selection jumps to a newly arrived request that outranks the open one and otherwise keeps manual paging. The server shell summary is unchanged: it already prefers the newest pending input request. No wire, schema or persisted event change."
+    },
+    {
+      "id": "review-history-eval",
+      "tests": ["evals/review-history/run.test.ts"],
+      "scope": "Jones-owned eval under evals/review-history that measures a code-review agent profile against merged Jones-Systems pull requests: defect cases whose diff a later pull request had to fix, and controls with no known later fix. run.ts exports each case as a snapshot without Git metadata, writes one prompt per trial, builds blind grading briefs, audits Claude Code session transcripts and scores; it never calls a model, and an agent or person starts the sessions. grade.ts holds the audit and scoring logic and run.test.ts covers it. cases.json names merge commits and splits only; answer keys, packets and run output stay outside the repository. evals/package.json gains the review-history script and evals/README.md gains one table row. No product, wire or schema change."
     }
   ]
 }

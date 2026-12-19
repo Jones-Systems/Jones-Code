@@ -22,16 +22,22 @@ import {
   type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
-import type { ProviderAdapterV2Shape } from "@t3tools/provider-core/server/ProviderAdapter";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import * as ServerConfig from "../../config.ts";
+import { ClaudeProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
 import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
@@ -54,7 +60,7 @@ const adapter = {
   getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("Notice disposition tests never launch a provider"),
-} as ProviderAdapterV2Shape;
+} as ProviderAdapter.ProviderAdapterV2Shape;
 const database = SqlitePersistence.layerMemory;
 const config = Layer.unwrap(
   Effect.gen(function* () {
@@ -756,4 +762,315 @@ it.effect.each([
       );
     }
   }).pipe(Effect.provide(testLayer)),
+);
+
+const abandonedDriver = ProviderDriverKind.make("claudeAgent");
+const abandonedInstanceId = ProviderInstanceId.make("claudeAgent");
+const abandonedModel = { instanceId: abandonedInstanceId, model: "claude-test" };
+const abandonedChildError = "Failed to initialize session: No space left on device";
+
+// The child fails while it still lists a delegate of its own whose runtime is gone, so its
+// result waits for that delegate. Settling the child abandons that wait; the parent's task
+// must then end instead of holding the parent "waiting" for good.
+const runAbandonedChild = (input: { readonly name: string; readonly settleParent: boolean }) =>
+  Effect.gen(function* () {
+    const cwd = yield* checkpointWorkspace(input.name);
+    const parentThreadId = ThreadId.make(`thread:${input.name}-parent`);
+    let staleGrandchild: OrchestrationV2Subagent | undefined;
+    const turns: Array<{
+      readonly turn: ProviderAdapter.ProviderAdapterV2TurnInput;
+      readonly events: Queue.Queue<ProviderAdapter.ProviderAdapterV2Event>;
+    }> = [];
+    const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+      instanceId: abandonedInstanceId,
+      driver: abandonedDriver,
+      getCapabilities: () => Effect.succeed(ClaudeProviderCapabilitiesV2),
+      planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+      openSession: (session) =>
+        Effect.gen(function* () {
+          const now = yield* DateTime.now;
+          const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+          return {
+            instanceId: abandonedInstanceId,
+            driver: abandonedDriver,
+            providerSessionId: session.providerSessionId,
+            providerSession: {
+              id: session.providerSessionId,
+              driver: abandonedDriver,
+              providerInstanceId: abandonedInstanceId,
+              status: "ready",
+              cwd,
+              model: abandonedModel.model,
+              capabilities: ClaudeProviderCapabilitiesV2,
+              createdAt: now,
+              updatedAt: now,
+              lastError: null,
+            },
+            events: Stream.fromQueue(events),
+            ensureThread: ({ threadId, existingProviderThread }) =>
+              IdAllocator.isDelegatedTaskThread(threadId)
+                ? Effect.fail(
+                    new ProviderAdapter.ProviderAdapterEnsureThreadError({
+                      driver: abandonedDriver,
+                      threadId,
+                      cause: new Error(abandonedChildError),
+                    }),
+                  )
+                : Effect.succeed({
+                    id:
+                      existingProviderThread?.id ??
+                      ProviderThreadId.make(`provider-thread:${threadId}`),
+                    driver: abandonedDriver,
+                    providerInstanceId: abandonedInstanceId,
+                    providerSessionId: session.providerSessionId,
+                    appThreadId: threadId,
+                    ownerNodeId: existingProviderThread?.ownerNodeId ?? null,
+                    nativeThreadRef: {
+                      driver: abandonedDriver,
+                      nativeId: `native:${threadId}`,
+                      strength: "strong",
+                    },
+                    nativeConversationHeadRef: null,
+                    status: "idle",
+                    firstRunOrdinal: null,
+                    lastRunOrdinal: null,
+                    handoffIds: [],
+                    forkedFrom: null,
+                    createdAt: now,
+                    updatedAt: now,
+                  }),
+            resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
+            startTurn: (turn) =>
+              Effect.gen(function* () {
+                turns.push({ turn, events });
+                yield* Queue.offer(events, {
+                  type: "provider_turn.updated",
+                  driver: abandonedDriver,
+                  providerTurn: {
+                    id: ProviderTurnId.make(`provider-turn:${turn.attemptId}`),
+                    providerThreadId: turn.providerThread.id,
+                    nodeId: turn.rootNodeId,
+                    runAttemptId: turn.attemptId,
+                    nativeTurnRef: null,
+                    ordinal: turn.providerTurnOrdinal,
+                    status: "running",
+                    startedAt: now,
+                    completedAt: null,
+                  },
+                });
+              }),
+            steerTurn: () => Effect.die("unused"),
+            interruptTurn: () => Effect.void,
+            respondToRuntimeRequest: () => Effect.die("unused"),
+            readThreadSnapshot: () => Effect.die("unused"),
+            rollbackThread: () => Effect.die("unused"),
+            forkThread: () => Effect.die("unused"),
+          };
+        }),
+    };
+    const layerTest = ProviderReplayHarness.layerWithRegistry(
+      { name: input.name },
+      ProviderAdapterRegistry.layerSingle(adapter),
+      {
+        runContinuationWorker: true,
+        // The child's roster still shows a delegate whose runtime is gone.
+        wrapProjectionStore: (store) => ({
+          ...store,
+          getDelegatedChildControls: (threadId, options) =>
+            store
+              .getDelegatedChildControls(threadId, options)
+              .pipe(
+                Effect.map((controls) =>
+                  staleGrandchild === undefined || threadId !== staleGrandchild.threadId
+                    ? controls
+                    : { ...controls, subagents: [...controls.subagents, staleGrandchild] },
+                ),
+              ),
+          getThreadRecords: (threadId, fields, filter) =>
+            store.getThreadRecords(threadId, fields, filter).pipe(
+              Effect.map((records) => {
+                const stale = staleGrandchild;
+                if (
+                  stale === undefined ||
+                  threadId !== stale.threadId ||
+                  !(fields as ReadonlyArray<string>).includes("subagents") ||
+                  filter?.subagentIds !== undefined
+                )
+                  return records;
+                const withSubagents = records as typeof records & {
+                  readonly subagents: ReadonlyArray<OrchestrationV2Subagent>;
+                };
+                return { ...withSubagents, subagents: [...withSubagents.subagents, stale] };
+              }),
+            ),
+        }),
+      },
+    );
+
+    return yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const watch = (predicate: (event: OrchestrationV2DomainEvent) => boolean) =>
+        orchestrator.streamDomainEvents.pipe(
+          Stream.filter(predicate),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-parent"),
+        threadId: parentThreadId,
+        projectId: ProjectId.make(`project:${input.name}`),
+        title: "Parent",
+        modelSelection: abandonedModel,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: cwd,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const parentRunning = yield* watch(
+        (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+      );
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("start-parent"),
+        threadId: parentThreadId,
+        messageId: MessageId.make("message:start-parent"),
+        text: "Delegate a review",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* Fiber.join(parentRunning);
+      const parentRun = (yield* orchestrator.getThreadProjection(parentThreadId)).runs[0]!;
+
+      yield* orchestrator.dispatch({
+        type: "delegated_task.request",
+        commandId: CommandId.make("delegate"),
+        parentThreadId,
+        parentRunId: parentRun.id,
+        parentNodeId: parentRun.rootNodeId!,
+        task: "Review the change",
+        modelSelection: abandonedModel,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        completionWake: "always",
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      const task = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents[0]!;
+      const childThreadId = task.childThreadId!;
+      staleGrandchild = {
+        ...task,
+        id: NodeId.make(`node:${input.name}-stale-grandchild`),
+        threadId: childThreadId,
+        runId: null,
+        childThreadId: ThreadId.make(`thread:${input.name}-gone`),
+        status: "running",
+        completedAt: null,
+      };
+
+      // The parent's turn ends first, so its task is background work.
+      const parentEnded = yield* watch(
+        (event) =>
+          event.type === "run.updated" &&
+          event.payload.id === parentRun.id &&
+          event.payload.status !== "running",
+      );
+      const parentTurn = (yield* orchestrator.getThreadProjection(parentThreadId))
+        .providerTurns[0]!;
+      const parentEvents = turns.find((entry) => entry.turn.threadId === parentThreadId)!.events;
+      const now = yield* DateTime.now;
+      yield* Queue.offer(parentEvents, {
+        type: "provider_turn.updated",
+        driver: abandonedDriver,
+        providerTurn: { ...parentTurn, status: "completed", completedAt: now },
+      });
+      yield* Queue.offer(parentEvents, {
+        type: "turn.terminal",
+        driver: abandonedDriver,
+        providerThreadId: parentTurn.providerThreadId,
+        providerTurnId: parentTurn.id,
+        runOrdinal: parentRun.ordinal,
+        status: "completed",
+        failure: null,
+        threadDisposition: "reusable",
+      });
+      yield* Fiber.join(parentEnded);
+
+      const childFailed = yield* watch(
+        (event) =>
+          event.type === "run.updated" &&
+          event.payload.threadId === childThreadId &&
+          event.payload.status === "failed",
+      );
+      yield* Fiber.join(childFailed).pipe(Effect.timeout("15 seconds"));
+      // The task stays open on the delegate the child still lists.
+      const held = yield* orchestrator.getThreadProjection(parentThreadId);
+      assert.equal(held.subagents.find((row) => row.id === task.id)?.status, "running");
+
+      if (input.settleParent) {
+        yield* orchestrator.dispatch({
+          type: "thread.settle",
+          commandId: CommandId.make("settle-parent"),
+          threadId: parentThreadId,
+        });
+      }
+      const parentWoken = yield* watch(
+        (event) =>
+          event.type === "message.updated" &&
+          event.threadId === parentThreadId &&
+          event.payload.delegatedCompletion?.taskIds.includes(task.id) === true,
+      );
+      const taskEnded = yield* watch(
+        (event) =>
+          event.type === "subagent.updated" &&
+          event.threadId === parentThreadId &&
+          event.payload.id === task.id &&
+          event.payload.status === "failed",
+      );
+      yield* orchestrator.dispatch({
+        type: "thread.settle",
+        commandId: CommandId.make("settle-child"),
+        threadId: childThreadId,
+      });
+      yield* Fiber.join(taskEnded).pipe(Effect.timeout("15 seconds"));
+      if (!input.settleParent) yield* Fiber.join(parentWoken).pipe(Effect.timeout("15 seconds"));
+
+      const parent = yield* orchestrator.getThreadProjection(parentThreadId);
+      const ended = parent.subagents.find((row) => row.id === task.id);
+      assert.equal(ended?.status, "failed");
+      assert.equal(ended?.result, abandonedChildError);
+      const item = parent.turnItems.find(
+        (row) => row.type === "subagent" && row.subagentId === task.id,
+      );
+      assert.equal(item?.status, "failed");
+      const shell = yield* orchestrator.getThreadShell(parentThreadId);
+      const pending = shell?.pendingBackgroundTasks ?? [];
+      assert.isFalse(
+        pending.some((row) => row.kind === "subagent"),
+        "the ended task no longer holds the parent",
+      );
+      const woken = parent.messages.some(
+        (message) => message.delegatedCompletion?.taskIds.includes(task.id) === true,
+      );
+      if (input.settleParent) {
+        assert.equal(ended?.completionDelivery?.state, "disposed");
+        assert.isFalse(woken, "a settled parent is not woken by an abandoned child");
+        assert.isFalse(backgroundWorkHoldsCompletion(pending));
+      } else {
+        assert.isTrue(woken, "an open parent hears its abandoned child's failure");
+      }
+    }).pipe(Effect.provide(layerTest), TestClock.withLive);
+  });
+
+it.effect("settling a failed delegated child ends its settled parent's task without a wake", () =>
+  runAbandonedChild({ name: "abandoned-child-settled-parent", settleParent: true }),
+);
+
+it.effect("settling a failed delegated child delivers its failure to an open parent", () =>
+  runAbandonedChild({ name: "abandoned-child-open-parent", settleParent: false }),
 );
