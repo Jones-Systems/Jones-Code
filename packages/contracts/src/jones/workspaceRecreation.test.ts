@@ -28,3 +28,14 @@ it("preserves explicit receipt-bound detached requests through message-context r
   expect(decodeCapabilities({}).checkoutRecreation).toBeUndefined();
   expect(decodeCapabilities({ checkoutRecreation: true }).checkoutRecreation).toBe(true);
 });
+
+it("round-trips the owner-answer marker and keeps it optional", () => {
+  const codec = Schema.fromJsonString(OrchestrationMessageContext);
+  const context = {
+    version: 1 as const,
+    records: [],
+    ownerAnswer: { requestId: "user-response-1" },
+  };
+  expect(Schema.decodeSync(codec)(Schema.encodeSync(codec)(context as never))).toEqual(context);
+  expect(decodeMessageContext({ version: 1, records: [] }).ownerAnswer).toBeUndefined();
+});
