@@ -21,7 +21,7 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import { mSource, msg, type Msg } from "gt-i18n";
+import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 import { formatSubagentDisplayTitle } from "./subagentDisplay.ts";

@@ -349,20 +349,16 @@ describe("Spec: Authorization, DPoP Renewal, and Relay Auth", () => {
         Auth.authorize(box, { mode: "dpop" }),
         Auth.expectCounts(box, { relayConnectsDelta: 1 }),
 
-        // 503 triggers rotated tunnel refresh via relay /connect.
+        // Jones: a 503 ticket keeps the relay token for the supervisor's next attempt, so it
+        // neither renews through relay /connect nor rotates the tunnel.
         Auth.rememberCounts(box),
         Auth.setHostFault(box, { wsTicket: { status: 503, once: true } }),
-        Auth.setRelay(box, {
-          endpoint: {
-            httpBaseUrl: "https://deep-relay-v2.example.test",
-            wsBaseUrl: "wss://deep-relay-v2.example.test",
-          },
-        }),
         Auth.authorize(box, {
           mode: "dpop",
-          expectHttpBaseUrl: "https://deep-relay-v2.example.test",
+          expectFailure: { tag: "ConnectionTransientError", reason: "remote-unavailable" },
         }),
-        Auth.expectCounts(box, { relayConnectsDelta: 1 }),
+        Auth.authorize(box, { mode: "dpop" }),
+        Auth.expectCounts(box, { relayConnectsDelta: 0, wsTicketFetchesDelta: 2 }),
 
         // Wrong environmentId from relay /connect blocks with configuration without touching host.
         Auth.setRelayDpop(box, null),

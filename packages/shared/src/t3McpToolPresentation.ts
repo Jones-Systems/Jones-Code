@@ -140,6 +140,14 @@ const PULL_REQUEST_SEARCH = tool(
 );
 
 const T3_MCP_TOOL_DEFINITIONS = {
+  t3_thread_links: tool(["List", "Listing", "Listed", "linked threads"], "thread-list"),
+  t3_thread_link: tool(["Update", "Updating", "Updated", "thread links"], "thread-update"),
+  t3_thread_checklist_read: tool(["Read", "Reading", "Read", "thread checklist"], "thread-read"),
+  t3_thread_checklist_update: tool(
+    ["Update", "Updating", "Updated", "thread checklist"],
+    "thread-update",
+  ),
+  t3_thread_handoff: tool(["Hand off", "Handing off", "Handed off", "thread work"], "thread-send"),
   link_pull_request: tool(
     ["Link", "Linking", "Linked", "a pull request"],
     "link-pr",
@@ -275,6 +283,10 @@ const T3_MCP_TOOL_DEFINITIONS = {
   t3_thread_interrupt: tool(
     ["Interrupt", "Interrupting", "Requested an interrupt of", "a T3 thread"],
     "thread-interrupt",
+  ),
+  t3_thread_settle: tool(
+    ["Request settlement of", "Requesting settlement of", "Requested settlement of", "this thread"],
+    "thread-settle",
   ),
   t3_thread_force_stop: tool(
     ["Interrupt", "Interrupting", "Requested an interrupt of", "a T3 thread"],

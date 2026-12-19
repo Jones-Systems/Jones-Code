@@ -119,6 +119,8 @@ export class ThreadCommandQueue extends Context.Service<
       thread: ScopedThreadRef,
       action: PendingThreadTriage["action"],
       send: Effect.Effect<A, E, R>,
+      /** Jones: false when the outbox cannot replay the action; it then fails while offline. */
+      replayable?: boolean,
     ) => Effect.Effect<A | { readonly sequence: number }, E | ThreadTriageOutboxStorageError, R>;
     /** Undoes a settle or snooze; one still on the device is dropped without asking the server. */
     readonly cancelQueued: <A extends { readonly sequence: number }, E, R>(

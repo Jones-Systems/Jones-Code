@@ -918,6 +918,8 @@ export const OrchestratorMcpThreadWaitInput = Schema.Struct({
 export type OrchestratorMcpThreadWaitInput = typeof OrchestratorMcpThreadWaitInput.Type;
 
 export const OrchestratorMcpThreadWaitResult = Schema.Struct({
+  observationChanged: Schema.optional(Schema.Boolean),
+  remoteObservation: Schema.optional(RemoteTaskObservation),
   pendingQuestionRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
   threadId: ThreadId,
   runId: Schema.NullOr(RunId),
@@ -1265,10 +1267,22 @@ export const OrchestratorMcpScheduledTask = Schema.Struct({
   projectId: ProjectId,
   boundThreadId: Schema.NullOr(ThreadId),
   freshSession: Schema.Boolean,
+  threadMode: Schema.optional(ScheduledTaskThreadMode),
+  modelSelection: Schema.optional(
+    Schema.Struct({
+      instanceId: ProviderInstanceId,
+      model: TrimmedNonEmptyString,
+      options: Schema.optional(Schema.Array(ProviderOptionSelection)),
+    }).annotate({
+      description:
+        "Saved model selection for launching a thread. Bound turns use their thread's model.",
+    }),
+  ),
   sendMode: ScheduledTask.fields.sendMode,
   schedule: ScheduledTaskSchedule,
   nextRunAt: Schema.NullOr(IsoDateTime),
   lastRunStatus: ScheduledTaskRunStatus,
+  ...ScheduledTaskDiagnosticsFields,
   lastRunQueued: ScheduledTask.fields.lastRunQueued,
   webhookUrl: Schema.optional(Schema.String).annotate({
     description:

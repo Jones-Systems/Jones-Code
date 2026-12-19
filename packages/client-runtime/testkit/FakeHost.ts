@@ -434,6 +434,8 @@ export const makeDefaultServerConfig = (
     otlpLogsEnabled: false,
   },
   settings: DEFAULT_SERVER_SETTINGS,
+  // Jones: a current server sends the shell completion marker; older Jones servers omit this.
+  shellResumeCompletionMarker: true,
   ...overrides,
 });
 

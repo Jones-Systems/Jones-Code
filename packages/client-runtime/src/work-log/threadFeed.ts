@@ -1,4 +1,6 @@
 import type { ThreadPendingApproval, ThreadPendingUserInput } from "../state/threadRequests.ts";
+import { threadActivityLabel } from "../jones/threadActivityLabel.ts";
+import { isWorkModeSentinelMessage } from "@t3tools/shared/jones/workMode";
 import { getProjectionArrayReplacementIndex } from "../state/orchestrationV2Projection.ts";
 import type { ThreadHistoryRow } from "../state/threadHistoryMerge.ts";
 import { linkRequestTargetName } from "../linkRequest.ts";
@@ -2785,7 +2787,13 @@ export function deriveThreadFeedPresentation(
         thinkingRow(
           activeWorkStartedAt,
           activeRunId,
-          waitingOn > 0 ? waitingOnSubagentsLabel(waitingOn, resolve) : (zenPreview?.line ?? null),
+          waitingOn > 0
+            ? waitingOnSubagentsLabel(waitingOn, resolve)
+            : activityLabel === "Thinking"
+              ? (zenPreview?.line ?? null)
+              : activityLabel === "Starting"
+                ? resolve(msg("Starting"))
+                : resolve(msg("Connecting")),
           providerStartingLabel,
           latestRun?.providerStarting?.driver,
           zenPreview?.streamingSource,

@@ -10,17 +10,40 @@ function record(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-type AnsweredQuestion = Pick<OrchestrationV2UserInputQuestion, "id" | "options">;
+export interface QuestionOptionLabelSource {
+  readonly label: string;
+  readonly value?: string | undefined;
+}
 
-export function getQuestionAnswerText(
-  value: unknown,
-  question?: Pick<AnsweredQuestion, "options">,
-): string {
+export interface QuestionLabelSource {
+  readonly id: string;
+  readonly options?: ReadonlyArray<QuestionOptionLabelSource> | undefined;
+}
+
+/** A question, or its options as callers hand them over. */
+type AnswerOptionSource =
+  | ReadonlyArray<QuestionOptionLabelSource>
+  | { readonly options?: ReadonlyArray<QuestionOptionLabelSource> | undefined };
+
+// `in` leaves the optional-options object in both branches; the array test separates the two.
+const isOptionList = (
+  source: AnswerOptionSource,
+): source is ReadonlyArray<QuestionOptionLabelSource> => Array.isArray(source);
+
+function labelForOptionValue(
+  value: string,
+  source: AnswerOptionSource | undefined,
+): string | undefined {
+  if (!source) return undefined;
+  const options = isOptionList(source) ? source : source.options;
+  // Options with an explicit value were submitted as that value, not their label.
+  return options?.find((option) => option.value === value)?.label || undefined;
+}
+
+export function getQuestionAnswerText(value: unknown, question?: AnswerOptionSource): string {
+  // Answers holding context chips are stored in provider form.
   if (typeof value === "string") {
-    // Options with an explicit value were submitted as that value, not their label.
-    const option = question?.options.find((candidate) => candidate.value === value);
-    // Answers holding context chips are stored in provider form.
-    return option ? option.label : composerContextProviderTextForDisplay(value);
+    return labelForOptionValue(value, question) ?? composerContextProviderTextForDisplay(value);
   }
   if (Array.isArray(value)) {
     return value

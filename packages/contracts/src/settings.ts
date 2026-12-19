@@ -1589,7 +1589,7 @@ export const ServerSettings = Schema.Struct({
     mode: AgentFeedbackMode.pipe(Schema.withDecodingDefaultKey(Effect.succeed("off" as const))),
   }).pipe(Schema.withDecodingDefault(Effect.succeed({ mode: "off" as const }))),
   enableProviderUpdateChecks: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  autoUpdateProviders: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  autoUpdateProviders: AutoUpdateProviders,
   continueThreadsAfterServerUpdate: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(true)),
   ),
@@ -1747,6 +1747,9 @@ export const ServerSettings = Schema.Struct({
   ),
   defaultAppearanceSetAt: Schema.String.check(Schema.isMaxLength(64)).pipe(
     Schema.withDecodingDefault(Effect.succeed("")),
+  ),
+  deviceDisplayName: ForwardCompatibleNullable(DeviceDisplayName).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
   ),
   /** A sidebar row layout clients adopt once per set, like the default theme. Empty is the stock layout. */
   defaultSidebarRowLayout: Schema.Record(Schema.String, Schema.Array(Schema.String)).pipe(
@@ -2522,6 +2525,7 @@ export const ServerSettingsPatch = Schema.Struct({
   defaultThemeSetAt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
   defaultAppearance: Schema.optionalKey(DefaultAppearancePreference),
   defaultAppearanceSetAt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
+  deviceDisplayName: Schema.optionalKey(Schema.NullOr(DeviceDisplayName)),
   defaultSidebarRowLayout: Schema.optionalKey(
     Schema.Record(Schema.String, Schema.Array(Schema.String)),
   ),

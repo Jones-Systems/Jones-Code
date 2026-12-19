@@ -691,6 +691,10 @@ const runServerUpdate = Effect.fn("ServerUpdate.run")(function (options: ServerU
   let fromVersion = options.currentConfig()?.environment.serverVersion ?? targetVersion;
   let currentStage: ServerUpdateStage = "downloading";
   let desktopCommitLostTransport = false;
+  // Jones: preview builds update through Jones update qualification, not a direct request.
+  if (fromVersion.includes("-preview.") || targetVersion.includes("-preview.")) {
+    return Effect.fail(new JonesUpdateQualificationRequiredError({}));
+  }
 
   return Effect.gen(function* () {
     yield* setState({
@@ -730,6 +734,9 @@ const runServerUpdate = Effect.fn("ServerUpdate.run")(function (options: ServerU
       Effect.gen(function* () {
         const currentConfig = options.currentConfig();
         fromVersion = currentConfig?.environment.serverVersion ?? targetVersion;
+        if (fromVersion.includes("-preview.") || targetVersion.includes("-preview.")) {
+          return yield* new JonesUpdateQualificationRequiredError({});
+        }
         yield* setState({
           status: "running",
           stage: currentStage,

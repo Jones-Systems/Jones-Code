@@ -13,7 +13,7 @@ import {
 } from "@t3tools/contracts";
 import * as Stream from "effect/Stream";
 import type { Atom } from "effect/reactivity";
-import { mFallback, msg, type M } from "gt-i18n";
+import { mSource, msg, type M } from "gt-i18n";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { resolveUserMessagePresentation } from "../userMessage.ts";
@@ -23,7 +23,7 @@ import { createLiveEnvironmentRpcSubscriptionAtomFamily } from "./liveSubscripti
 export const MOBILE_UI_INGRESS_PROVENANCE: IngressProvenance = {
   channel: "mobile_ui",
   trustTier: "interactive_authenticated",
-  originLabel: mFallback(msg("Mobile")),
+  originLabel: mSource(msg("Mobile")),
 };
 
 export const supportsMessageIngressProvenance = (
@@ -123,7 +123,7 @@ export function resolveMessageOriginBadge(
       readonly context?: { readonly guest?: GuestMessageAttribution | undefined } | undefined;
     };
   },
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): MessageOriginBadge | null {
   const { origin, message } = input;
   if (message.role !== "user") return null;

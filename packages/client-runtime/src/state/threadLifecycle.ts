@@ -1,4 +1,10 @@
-import type { EnvironmentId, OrchestrationV2ShellSnapshot, ThreadId } from "@t3tools/contracts";
+import type {
+  CommandId,
+  EnvironmentId,
+  OrchestrationV2ShellSnapshot,
+  ThreadId,
+} from "@t3tools/contracts";
+import type { GuardedThreadSettlement } from "@t3tools/contracts/jones/guardedThreadSettlement";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -16,7 +22,7 @@ import {
   ThreadCommandQueue,
   type ThreadShellUpdate,
 } from "./threadCommandQueue.ts";
-import { applyQueuedTriages, queuedThreadIds } from "./threadTriageOutbox.ts";
+import { applyQueuedTriages, isReplayableTriage, queuedThreadIds } from "./threadTriageOutbox.ts";
 
 type Target<Input> = { readonly environmentId: EnvironmentId; readonly input: Input };
 
@@ -128,16 +134,26 @@ export function createOptimisticThreadLifecycle<R, E>(
     );
 
   const queueWhenOffline = <
-    Input extends { readonly threadId: ThreadId },
+    Input extends {
+      readonly threadId: ThreadId;
+      readonly commandId?: CommandId | undefined;
+      readonly guard?: GuardedThreadSettlement | undefined;
+    },
     A extends { readonly sequence: number },
     CE,
   >(
     command: AtomCommand<Target<Input>, A, CE>,
     toAction: (input: Input) => PendingThreadTriage["action"],
   ) =>
-    through(command, (queue, target, sent) =>
-      queue.queueWhenOffline(threadOf(target), toAction(target.input), sent),
-    );
+    through(command, (queue, target, sent) => {
+      const action = toAction(target.input);
+      return queue.queueWhenOffline(
+        threadOf(target),
+        action,
+        sent,
+        isReplayableTriage(action, target.input),
+      );
+    });
 
   const cancelQueued = <
     Input extends { readonly threadId: ThreadId },

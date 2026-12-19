@@ -15,10 +15,13 @@ import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+import { HttpClientError } from "effect/http";
 import { AsyncResult, Atom } from "effect/reactivity";
 
-import type * as EnvironmentRegistry from "../connection/registry.ts";
+import * as EnvironmentRegistry from "../connection/registry.ts";
 import type { PreparedConnection } from "../connection/model.ts";
+import { ConnectionWakeups } from "../connection/wakeups.ts";
 import {
   RemoteEnvironmentAuthFetchError,
   RemoteEnvironmentAuthUndeclaredStatusError,
@@ -227,8 +230,9 @@ function makeEnvironmentSessionAtoms<R, E>(
               consecutiveFailures = 0;
             }),
           ),
-          Effect.tapError(() => {
-            const delayMs = sessionStateRetryDelayMs(consecutiveFailures);
+          Effect.tapError((error) => {
+            const delayMs = SESSION_RETRY_DELAYS_MS[consecutiveFailures];
+            if (delayMs === undefined || !isTransientSessionFailure(error)) return Effect.void;
             consecutiveFailures += 1;
             return Effect.sleep(delayMs).pipe(
               Effect.andThen(Effect.sync(() => get.refreshSelf())),

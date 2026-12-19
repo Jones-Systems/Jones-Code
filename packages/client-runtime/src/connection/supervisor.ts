@@ -228,6 +228,7 @@ type EstablishmentEvent =
 
 export interface EnvironmentSupervisorOptions {
   readonly initiallyDesired?: boolean;
+  readonly betterRouteEntryOwner?: BetterRouteEntryOwner;
   /** Route that connected last session; tried first on cold start in responsive mode. */
   readonly initialPreferredRouteId?: Option.Option<string>;
   readonly learnRoutes?: (input: {
@@ -391,6 +392,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   const connectivity = yield* Connectivity.Connectivity;
   const driver = yield* ConnectionDriver.ConnectionDriver;
   const wakeups = yield* ConnectionWakeups.ConnectionWakeups;
+  const cloudSession = yield* Effect.serviceOption(CloudSession);
   const routeOrder = yield* ConnectionDriver.ConnectionRouteOrder;
   // The primary environment served this client or runs beside it on loopback,
   // so the device reporting offline (often wrongly) never parks it. The report
@@ -426,7 +428,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   // fresh by each attempt and check instead of being fixed at creation.
   const currentEntry = yield* Ref.make(entry);
   const currentRoutes = Ref.get(currentEntry).pipe(Effect.map(connectionRoutes));
-  const preferredRouteId = yield* Ref.make(Option.none<string>());
+  let preferredRouteId = Option.none<string>();
+  let currentLease: ConnectedLease | undefined;
   const startupRouteId = yield* Ref.make(
     routeOrder === "responsive"
       ? (options?.initialPreferredRouteId ?? Option.none<string>())
@@ -454,6 +457,84 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       ),
     );
 
+  const betterRouteEntryOwner: BetterRouteEntryOwner = options?.betterRouteEntryOwner ?? {
+    withCurrentEntry: (use) => use(() => Ref.getUnsafe(currentEntry)),
+  };
+  const cloudIdentity = Option.isSome(cloudSession)
+    ? cloudSession.value.identity
+    : Effect.succeedNone;
+  const recoveryFor = (lease: ConnectedLease) =>
+    makeBetterRouteRecovery({
+      owner: betterRouteEntryOwner,
+      identity: cloudIdentity,
+      readState: () => ({
+        lease: currentLease,
+        desired: Ref.getUnsafe(intent).desired,
+        cooldowns: new Map([
+          ...Ref.getUnsafe(routeCooldowns),
+          ...[...Ref.getUnsafe(silentRoutes).routes].map(
+            ([id, state]) => [id, state.until] as const,
+          ),
+        ]),
+      }),
+      preflight: Effect.fn("EnvironmentSupervisor.preflightRecovery")(function* (entry, route) {
+        const networkGeneration = Ref.getUnsafe(silentRoutes).generation;
+        const identity = yield* cloudIdentity;
+        const result = yield* driver.preflight(entry, route);
+        const now = yield* Clock.monotonicTimeNanos;
+        const routeId = connectionRouteId(route.target);
+        yield* Ref.update(silentRoutes, (previous) => {
+          if (previous.generation !== networkGeneration || currentLease !== lease) return previous;
+          const routes = new Map(previous.routes);
+          // A refused route backs off like a silent one, as upstream's checks do; a host that
+          // answers again clears it, and Relay's unchecked result goes to the recovery check.
+          if (result === "silent" || result === "refused")
+            routes.set(routeId, backOffSilentRoute(routes.get(routeId), now));
+          else routes.delete(routeId);
+          return { generation: networkGeneration, routes };
+        });
+        if (result === "refused") {
+          yield* betterRouteEntryOwner.withCurrentEntry((read) =>
+            Effect.gen(function* () {
+              const currentIdentity = yield* cloudIdentity;
+              if (
+                currentLease !== lease ||
+                !Ref.getUnsafe(intent).desired ||
+                read() !== entry ||
+                Ref.getUnsafe(silentRoutes).generation !== networkGeneration ||
+                Option.getOrUndefined(currentIdentity) !== Option.getOrUndefined(identity)
+              )
+                return;
+              const known = yield* Ref.updateAndGet(refusedRoutes, (current) =>
+                mergeRefusedRoutes(current, [routeId], () => true),
+              );
+              yield* SubscriptionRef.updateSome(state, (current) =>
+                current.phase === "connected" &&
+                current.generation === lease.generation &&
+                current.refusedRouteIds !== known
+                  ? Option.some({ ...current, refusedRouteIds: known })
+                  : Option.none(),
+              );
+            }),
+          );
+        }
+        if (
+          result === "unchecked" &&
+          route.target._tag === "RelayConnectionTarget" &&
+          driver.preflightForRecovery !== undefined
+        ) {
+          return yield* driver.preflightForRecovery(entry, route);
+        }
+        return result === "ready";
+      }),
+      offer: (observation) => {
+        Queue.offerUnsafe(signals, { _tag: "BetterRouteAvailable", observation });
+      },
+      select: (routeId) => {
+        preferredRouteId = Option.some(routeId);
+      },
+    });
+
   const activeCooldownIds = Effect.gen(function* () {
     const cooldowns = yield* Ref.get(routeCooldowns);
     if (cooldowns.size === 0) return undefined;
@@ -468,7 +549,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   const attemptPlan = Effect.gen(function* () {
     const latest = yield* Ref.get(currentEntry);
     const routes = connectionRoutes(latest);
-    const preferred = yield* Ref.getAndSet(preferredRouteId, Option.none());
+    const preferred = preferredRouteId;
+    preferredRouteId = Option.none();
     if (Option.isSome(preferred)) {
       const route = routes.find(
         (candidate) => connectionRouteId(candidate.target) === preferred.value,
@@ -697,44 +779,6 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         ? Option.some({ ...current, refusedRouteIds: known })
         : Option.none(),
     );
-  });
-
-  const checkBetterRoutes = Effect.fnUntraced(function* (lease: ConnectedLease) {
-    const latest = yield* Ref.get(currentEntry);
-    const current = yield* routeIndex(lease);
-    if (current <= 0) return;
-    const now = yield* Clock.monotonicTimeNanos;
-    const cooldowns = yield* Ref.get(routeCooldowns);
-    const silent = yield* Ref.get(silentRoutes);
-    const better = connectionRoutes(latest)
-      .slice(0, current)
-      .filter((route) => {
-        const id = connectionRouteId(route.target);
-        return (cooldowns.get(id) ?? 0n) <= now && (silent.routes.get(id)?.until ?? 0n) <= now;
-      });
-    const results = yield* Effect.forEach(
-      better,
-      (route: ConnectionRoute) => driver.preflight(latest, route),
-      { concurrency: "unbounded" },
-    );
-    yield* Ref.update(silentRoutes, (previous) => {
-      if (previous.generation !== silent.generation) return previous;
-      const routes = new Map(previous.routes);
-      for (const [position, route] of better.entries()) {
-        const id = connectionRouteId(route.target);
-        if (results[position] === "ready") routes.delete(id);
-        else routes.set(id, backOffSilentRoute(previous.routes.get(id), now));
-      }
-      return { generation: previous.generation, routes };
-    });
-    if (!(yield* isLiveLease(lease))) return;
-    yield* recordRefusedRoutes(lease, better, results);
-    const index = results.indexOf("ready");
-    if (index === -1) return;
-    yield* signal({
-      _tag: "BetterRouteAvailable",
-      routeId: connectionRouteId(better[index]!.target),
-    });
   });
 
   const checkHttpOriginForLease = Effect.fnUntraced(function* (lease: ConnectedLease) {
@@ -1530,7 +1574,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     pendingRetry: Option.Option<PendingRetryTrace>,
     ignoreOffline: boolean,
   ) {
-    const switchingTo = yield* Ref.get(preferredRouteId);
+    const switchingTo = preferredRouteId;
     const usedStartupHint =
       Option.isNone(switchingTo) && Option.isSome(yield* Ref.get(startupRouteId));
     const pending = replacement;

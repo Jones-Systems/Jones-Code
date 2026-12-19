@@ -10,6 +10,10 @@ import { fileBasename } from "@t3tools/shared/path";
 
 import type { EnvironmentProject, EnvironmentThreadShell } from "./state/models.ts";
 import type { ThreadOpenLedger, ThreadSearchShell } from "./state/threadSearch.ts";
+import {
+  matchJonesComposerThreadItems,
+  type JonesComposerThreadMatchInput,
+} from "./jones/composerThreadMatching.ts";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
