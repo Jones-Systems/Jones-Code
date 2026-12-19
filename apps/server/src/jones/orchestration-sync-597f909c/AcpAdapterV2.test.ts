@@ -1633,7 +1633,14 @@ describe("AcpAdapter", () => {
         );
         yield* Deferred.succeed(broken, undefined);
         if (side === "writer") yield* harness.natives[0]!.notify("_test/write", {});
-        assert.equal((yield* Deferred.await(terminated))._tag, "AcpTransportError");
+        // Jones: upstream's mock agent now exits when its stdin closes, so a failed writer may
+        // be classified by the process exit that preferProcessExit waits for.
+        assert.include(
+          side === "writer"
+            ? ["AcpTransportError", "AcpProcessExitedError"]
+            : ["AcpTransportError"],
+          (yield* Deferred.await(terminated))._tag,
+        );
         const [failed] = yield* harness.terminals(1);
         assert.equal(failed?.status, "failed");
         yield* harness.startTurn(2);

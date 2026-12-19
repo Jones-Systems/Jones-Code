@@ -522,7 +522,11 @@ describe("EffectWorker integration with HostStartAdmissionBroker", () => {
       }).pipe(
         Effect.provideService(EffectWorker.OrchestrationEffectWorkerV2, {
           ...worker,
-          awaitWork: () => Deferred.succeed(sleeping, undefined).pipe(Effect.andThen(Effect.never)),
+          // Jones: upstream lanes each await their own wake; only the turns lane holds the start.
+          awaitWork: (lane) =>
+            lane === "turns"
+              ? Deferred.succeed(sleeping, undefined).pipe(Effect.andThen(Effect.never))
+              : Effect.never,
         }),
         Effect.forkScoped,
       );
