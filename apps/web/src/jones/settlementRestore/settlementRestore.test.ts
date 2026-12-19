@@ -59,7 +59,11 @@ vi.mock("@tanstack/react-router", () => ({
 }));
 vi.mock("../../hooks/useSettings", () => ({ useClientSettings: () => false }));
 vi.mock("../../hooks/useHandleNewThread", () => ({ useNewThreadHandler: () => vi.fn() }));
-vi.mock("../../composerDraftStore", () => ({ useComposerDraftStore: () => vi.fn() }));
+// Keep the store's schemas: promptStashStore reads them when the hooks module loads.
+vi.mock("../../composerDraftStore", async (original) => ({
+  ...(await original<typeof import("../../composerDraftStore")>()),
+  useComposerDraftStore: () => vi.fn(),
+}));
 vi.mock("../../terminalUiStateStore", () => ({ useTerminalUiStateStore: () => vi.fn() }));
 vi.mock("../../uiStateStore", () => ({ useUiStateStore: () => vi.fn() }));
 vi.mock("../../state/entities", async (original) => ({

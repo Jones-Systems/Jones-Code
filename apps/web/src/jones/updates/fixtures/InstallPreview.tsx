@@ -442,8 +442,6 @@ function FixtureScreen({ fixture }: { readonly fixture: InstallPreviewFixture })
 }
 
 export async function mountInstallPreview(fixture: InstallPreviewFixture) {
-  // Upstream initializes GT when the module loads (8f712c20).
-  await import("../../../i18n/initializeI18n");
   const routeTree = createRootRoute({ component: () => <FixtureScreen fixture={fixture} /> });
   const router = createRouter({
     routeTree,

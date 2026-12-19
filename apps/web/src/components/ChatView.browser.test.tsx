@@ -657,7 +657,11 @@ it("an interrupted image-only first send of a new thread says it may not have be
   expect(retry.payload).toEqual(original.payload);
   await act(() => retry.loseAcknowledgement());
   await expect.element(waiting).toBeVisible();
-  await page.getByRole("button", { name: "Dismiss unsent message" }).click();
+  // Upstream's thread toasts now stack over the composer in this short viewport, so pointer
+  // hit-testing lands on the "may not have been sent" toast. Press the banner's button directly.
+  const dismiss = page.getByRole("button", { name: "Dismiss unsent message" });
+  await expect.element(dismiss).toBeEnabled();
+  await act(() => (dismiss.element() as HTMLButtonElement).click());
   await expect.element(editor).toHaveTextContent("next draft");
 });
 

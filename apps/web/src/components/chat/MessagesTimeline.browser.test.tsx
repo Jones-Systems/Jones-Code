@@ -1726,7 +1726,10 @@ describe("MessagesTimeline citations", () => {
       setTimelineAnchor,
     });
     return (
-      <div className="relative flex h-80 w-[640px] flex-col">
+      // Jones hides the timeline scrollbar, so the lane only gets side gutters once the
+      // viewport is wider than it: 766px leaves the 15px gutters upstream's reserved
+      // scrollbar gutter gives a 640px viewport, where the minimap keeps its hover strip.
+      <div className="relative flex h-80 w-[766px] flex-col">
         <MessagesTimeline
           {...staticProps}
           listRef={listRef}

@@ -159,6 +159,7 @@ function threadShell(
   title: string,
   opensScore: number,
   openedAt: number,
+  updatedAt = "2026-12-01T00:00:00.000Z",
 ): EnvironmentThreadShell {
   return {
     id: ThreadId.make(id),
@@ -168,7 +169,7 @@ function threadShell(
     branch: null,
     worktreePath: null,
     createdAt: "2026-12-01T00:00:00.000Z",
-    updatedAt: "2026-12-01T00:00:00.000Z",
+    updatedAt,
     archivedAt: null,
     latestUserMessageAt: "2026-12-01T00:00:00.000Z",
     latestUserAuthoredMessageAt: "2026-12-01T00:00:00.000Z",
@@ -288,12 +289,15 @@ it("gates visible thread shell subscriptions until @ is typed and reflects live 
     expect(idsBefore).toHaveLength(5);
     expect(idsBefore).not.toContain(ThreadId.make("t6"));
 
-    // When t6's opens.score rises while '@' is open, live shells promote it into the top 5.
+    // When t6 changes while '@' is open, live shells promote it into the top 5. Jones ranks
+    // thread mentions by recent activity (updatedAt) rather than opens.score.
     await act(async () => {
       appAtomRegistry.set(
         visibleThreadShellsAtom,
         initialShells.map((shell) =>
-          shell.id === ThreadId.make("t6") ? threadShell("t6", "Alpha six", 500, now) : shell,
+          shell.id === ThreadId.make("t6")
+            ? threadShell("t6", "Alpha six", 500, now, "2026-12-01T01:00:00.000Z")
+            : shell,
         ),
       );
     });

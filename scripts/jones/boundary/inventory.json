@@ -157,6 +157,7 @@
     "scripts/jones/boundary/fragments/mobile-ux-polish.json": "jones-owned",
     "apps/mobile/src/components/ComposerModelControl.tsx": "hook",
     "apps/mobile/src/features/threads/new-task-flow-provider.test.tsx": "jones-tests-in-upstream",
+    "apps/mobile/src/features/threads/use-composer-command-menu.select.test.tsx": "jones-tests-in-upstream",
     "apps/mobile/src/features/threads/thread-settings-sheet-state.ts": "hook",
     "apps/mobile/src/state/threads.ts": "hook",
     "apps/mobile/src/features/cloud/cloud-drafts.ts": "hook",

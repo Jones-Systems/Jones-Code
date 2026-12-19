@@ -481,6 +481,8 @@ describe("EnvironmentProviderSettings instance removal", () => {
   it("lets a provider manager without settings access turn on automatic CLI updates", async () => {
     await setup();
     state.canWriteSettings = false;
+    // Jones turns automatic provider updates on by default; start from off.
+    state.settings = { ...DEFAULT_UNIFIED_SETTINGS, autoUpdateProviders: false };
     await using _screen = await render(panel());
     await userEvent.click(page.getByRole("switch", { name: "Automatically update provider CLIs" }));
 
