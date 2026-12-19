@@ -1572,8 +1572,12 @@ describe("orchestrator MCP toolkit", () => {
                 }),
               ),
               Layer.provide(Layer.mock(GitManager.GitManager)({})),
-              // The pull-request toolkit resolves the sync reactor; no call here reaches it.
-              Layer.provide(Layer.mock(PullRequestSyncReactor.PullRequestSyncReactor)({})),
+              // The pull-request toolkit resolves the sync reactor; only a relink asks it to refresh.
+              Layer.provide(
+                Layer.mock(PullRequestSyncReactor.PullRequestSyncReactor)({
+                  requestSync: () => Effect.void,
+                }),
+              ),
               Layer.provide(Layer.mock(WorkspaceFolders.WorkspaceFolders)({})),
               Layer.provideMerge(InProcessMcp.layerInProcessMcpServer),
             )

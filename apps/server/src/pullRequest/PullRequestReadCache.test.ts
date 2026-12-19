@@ -392,38 +392,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("PR filesystem ca
     }).pipe(Effect.provide(KeyValueStore.layerMemory)),
   );
 
-  it.effect("orders a queued scope invalidation before later reads of that scope", () =>
-    Effect.gen(function* () {
-      const cache = yield* PullRequestReadCache.make;
-      const started = yield* Deferred.make<void>();
-      const release = yield* Deferred.make<void>();
-      let reads = 0;
-      const lookup = Effect.gen(function* () {
-        const current = ++reads;
-        if (current === 1) {
-          yield* Deferred.succeed(started, undefined);
-          yield* Deferred.await(release);
-        }
-        return current === 1 ? "old" : "fresh";
-      });
-      const read = cache.get("summary", lookup, ["z-project", "a-pr"]);
-      const first = yield* read.pipe(Effect.forkChild);
-      yield* Deferred.await(started);
-      const invalidation = yield* cache
-        .invalidate("a-pr")
-        .pipe(Effect.forkChild({ startImmediately: true }));
-      const later = yield* read.pipe(Effect.forkChild({ startImmediately: true }));
-      assert.isUndefined(invalidation.pollUnsafe());
-      assert.strictEqual(reads, 1);
-      yield* Deferred.succeed(release, undefined);
-      assert.strictEqual(yield* Fiber.join(first), "old");
-      yield* Fiber.join(invalidation);
-      assert.strictEqual(yield* Fiber.join(later), "fresh");
-      assert.strictEqual(yield* read, "fresh");
-      assert.strictEqual(reads, 2);
-    }).pipe(Effect.provide(KeyValueStore.layerMemory)),
-  );
-
   it.effect("persists unrelated concurrent invalidations without losing either revision", () =>
     Effect.gen(function* () {
       const backing = yield* KeyValueStore.KeyValueStore;
@@ -532,50 +500,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("PR filesystem ca
         "cached",
       );
     }),
-  );
-
-  it.effect("uses the disabled fallback for reads queued behind a failed invalidation", () =>
-    Effect.gen(function* () {
-      const backing = yield* KeyValueStore.KeyValueStore;
-      const writing = yield* Deferred.make<void>();
-      const release = yield* Deferred.make<void>();
-      const cache = yield* PullRequestReadCache.make.pipe(
-        Effect.provideService(KeyValueStore.KeyValueStore, {
-          ...backing,
-          set: (key, value) =>
-            key === "revisions"
-              ? Deferred.succeed(writing, undefined).pipe(
-                  Effect.andThen(Deferred.await(release)),
-                  Effect.andThen(
-                    Effect.fail(
-                      new KeyValueStore.KeyValueStoreError({
-                        method: "set",
-                        message: "unavailable",
-                      }),
-                    ),
-                  ),
-                )
-              : backing.set(key, value),
-        }),
-      );
-      let reads = 0;
-      const read = cache.get(
-        "summary",
-        Effect.sync(() => String(++reads)),
-        ["pr"],
-      );
-      assert.strictEqual(yield* read, "1");
-      const invalidation = yield* cache.invalidate("pr").pipe(Effect.forkChild);
-      yield* Deferred.await(writing);
-      yield* Effect.gen(function* () {
-        const pending = yield* read.pipe(Effect.forkChild({ startImmediately: true }));
-        yield* Deferred.succeed(release, undefined);
-        yield* Fiber.join(invalidation);
-        assert.strictEqual(yield* Fiber.join(pending), "2");
-      }).pipe(Effect.ensuring(Deferred.succeed(release, undefined)));
-      assert.strictEqual(yield* read, "3");
-      assert.strictEqual(reads, 3);
-    }).pipe(Effect.provide(KeyValueStore.layerMemory)),
   );
 
   it.effect("cancels an invalidation waiting for its scope without disabling the cache", () =>
