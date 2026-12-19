@@ -14,7 +14,7 @@ import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 import { msg } from "gt-react-native";
 
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/currentMessages";
 import { makeQueuedMessageMetadata } from "../../lib/commandMetadata";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { readEnvironmentScope } from "../../state/session";

@@ -466,7 +466,7 @@ const wakeAwareVisitShell = Atom.family((key: string) => {
   }).pipe(Atom.withLabel(`mobile-thread-visit-shell:${key}`));
 });
 
-const threadVisitTracker = createThreadVisitTracker({
+const threadVisitTracker = createMobileThreadVisitTracker({
   threadOpens,
   threadShellAtom: (ref) => wakeAwareVisitShell(threadKey(ref)),
   sessionGenerationAtom: environmentCatalog.sessionGenerationAtom,
@@ -661,6 +661,10 @@ function ThreadDetailBody(
     environmentId: props.environmentId,
     threadId: props.selectedThread.id,
   });
+  const descendantApproval = useDescendantApproval(props.selectedThreadDetailRef);
+  const floatingChildThreadInputs = descendantApproval.state
+    ? childThreadInputs.filter((child) => !child.hasPendingApprovals)
+    : childThreadInputs;
   const composerError = messages(
     useAtomValue(threadComposerErrorsAtom)[selectedThreadKey]?.message ?? null,
   );
@@ -673,6 +677,7 @@ function ThreadDetailBody(
     : false;
   const queuedCount = useThreadQueuedCount(props.selectedThreadDetailRef);
   const hasSubagents = useThreadHasSubagents(props.selectedThreadDetailRef);
+  const messageOrigins = useThreadMessageOrigins(props.selectedThreadDetailRef);
   const turnSubagents = useThreadTurnSubagents(props.selectedThreadDetailRef);
   // The turn still names an archived child; the agents sheet leaves it out.
   const agentsSegment = hasSubagents ? resolveSubagentPillSegment(turnSubagents, messages) : null;
@@ -1422,6 +1427,7 @@ function ThreadDetailBody(
   }));
   const pendingApprovalCard = props.activePendingApproval ? (
     <PendingApprovalCard
+      environmentId={props.environmentId}
       canOperateThread={props.canOperateThread}
       approval={props.activePendingApproval}
       respondingApprovalId={props.respondingApprovalId}
@@ -1872,6 +1878,7 @@ function ThreadDetailBody(
     threadId: props.selectedThread.id,
     detailRef: props.selectedThreadDetailRef,
     workspaceRoot: props.threadCwd,
+    messageOrigins,
     childThreadInputs,
     onOpenAgents: hasSubagents
       ? () => {
@@ -2270,19 +2277,16 @@ function ThreadDetailBody(
                         entering={FadeInDown.duration(220)}
                         exiting={FadeOut.duration(140)}
                       >
-                        {props.activePendingApproval ? (
-                          <Animated.ScrollView
-                            key={props.activePendingApproval.requestId}
-                            style={approvalHeightStyle}
-                            keyboardShouldPersistTaps="handled"
-                            nestedScrollEnabled
-                          >
-                            <PendingApprovalCard
-                              environmentId={props.environmentId}
-                              canOperateThread={props.canOperateThread}
-                              approval={props.activePendingApproval}
-                              respondingApprovalId={props.respondingApprovalId}
-                              onRespond={props.onRespondToApproval}
+                        <PendingApprovalStack
+                          enabled={stackPendingRequests}
+                          maxHeight={pendingApprovalStackMaxHeight}
+                        >
+                          {descendantApproval.state ? (
+                            <DescendantApprovalCard
+                              state={descendantApproval.state}
+                              onRespond={descendantApproval.onRespond}
+                              onNext={descendantApproval.onNext}
+                              onOpen={openLinkedThread}
                             />
                           ) : null}
                           {props.activePendingApproval ? (

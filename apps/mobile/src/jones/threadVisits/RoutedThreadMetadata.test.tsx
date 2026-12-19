@@ -3,8 +3,8 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
-import { getThreadListV2RowAppearance as getIOSRowAppearance } from "../../features/threads/thread-list-v2-row-appearance";
-import { getThreadListV2RowAppearance as getAndroidRowAppearance } from "../../features/threads/thread-list-v2-row-appearance.android";
+import { getThreadListRowAppearance as getIOSRowAppearance } from "../../features/threads/thread-list-row-appearance";
+import { getThreadListRowAppearance as getAndroidRowAppearance } from "../../features/threads/thread-list-row-appearance.android";
 import { getMobileThemeVariables, DEFAULT_MOBILE_THEME_ID } from "../../lib/mobileTheme";
 import { ThreadRowEnvironmentMetadata } from "./RoutedThreadMetadata";
 

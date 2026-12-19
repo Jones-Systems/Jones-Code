@@ -1,6 +1,13 @@
 import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts";
 import { getMessages, msg } from "gt-react-native";
 
+import { canRestoreQueuedThreadMessage } from "../jones/threadConfiguration/outboxDelivery";
+import {
+  composerModelSelectionSnapshotIsCurrent,
+  retainComposerModelSelectionSnapshot,
+  trackComposerModelSelectionInteractions,
+} from "../jones/threadConfiguration/outboxSelection";
+
 import { scopedThreadKey } from "../lib/scopedEntities";
 import { appAtomRegistry } from "./atom-registry";
 import {
@@ -23,8 +30,6 @@ import {
   holdEditingQueuedMessage,
   releaseEditingQueuedMessage,
 } from "./use-thread-outbox";
-import { m } from "../i18n/messages";
-import { msg } from "gt-react-native";
 
 /** Take delivery ownership before any await; the durable draft then takes ownership of the files. */
 export async function editPendingThreadMessage(message: QueuedThreadMessage): Promise<boolean> {

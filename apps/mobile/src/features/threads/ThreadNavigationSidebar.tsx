@@ -90,6 +90,7 @@ import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import { WorkspaceSidebarColumn } from "../layout/workspace/WorkspaceSidebarColumn";
 import { useThreadRowLayout, useThreadSwipes } from "./thread-row-layout";
 import {
+  ThreadListWorkstreamHeader,
   renderThreadListProjectFolderRow,
   ThreadListGroupHeader,
   ThreadListPendingRow,
@@ -393,12 +394,12 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
         );
   const {
     layout: threadListLayout,
-    items: threadListItems,
+    items: nativeThreadListItems,
     contentOnlyThreadKeys,
     olderSettledShelf,
     olderSettledFailed,
   } = useThreadList({
-    threads: launchingThreads,
+    threads: listThreads,
     pendingTasks,
     environmentId: options.selectedEnvironmentId,
     projectRefs: selectedProjectScope === null ? null : selectedProjectScope.projectRefs,
@@ -426,7 +427,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     toggledGroupKeys,
     workstreamsEnabled: workstreams.enabled,
   });
-  const threadListV2Items = projectMobileWorkstreamList(nativeThreadListV2Items, {
+  const threadListItems = projectMobileWorkstreamList(nativeThreadListItems, {
     enabled: workstreams.enabled,
     groups: workstreams.groups,
     collapsedKeys: workstreams.collapsedKeys,
@@ -570,7 +571,6 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     threadSwipes,
     listedThreadGroups,
   };
-  useThreadJumpShortcuts(threadListItems, handleSelectThread, props.onOpenPendingTask);
   const sidebarItemsAreEqual = (previous: SidebarListItem, item: SidebarListItem): boolean => {
     if (previous.type === "list-shelf-spacer" && item.type === "list-shelf-spacer") {
       return true;
@@ -588,14 +588,14 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     direction: ThreadMoveDestination,
   ) => {
     const target = workstreams.enabled
-      ? mobileWorkstreamMoveDestination(threadListV2Items, thread, direction)
+      ? mobileWorkstreamMoveDestination(threadListItems, thread, direction)
       : direction;
     if (target !== null) void moveThread(thread, target);
   };
   const renderListItem = ({ item }: { readonly item: SidebarListItem }) => {
-    if (item.type === "v2-workstream") {
+    if (item.type === "list-workstream") {
       return (
-        <ThreadListV2WorkstreamHeader
+        <ThreadListWorkstreamHeader
           {...item}
           onToggle={() => {
             if (!workstreams.collapsedKeys.has(item.groupKey)) {

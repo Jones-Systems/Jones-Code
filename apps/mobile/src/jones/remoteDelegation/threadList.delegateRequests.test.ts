@@ -3,10 +3,7 @@ import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  buildThreadListV2Items,
-  buildThreadListV2ListItems,
-} from "../../features/threads/threadListV2";
+import { buildThreadListItems, buildThreadListRowItems } from "../../features/threads/threadList";
 import { makeRawThreadShell } from "../../test-fixtures";
 
 const now = "2026-10-27T12:00:00.000Z";
@@ -40,7 +37,7 @@ describe("mobile list placement of revealed delegates", () => {
     "lists an actionable %s in the active block",
     (kind) => {
       const thread = delegate(kind, null);
-      const layout = buildThreadListV2Items({
+      const layout = buildThreadListItems({
         threads: [thread],
         environmentId: null,
         searchQuery: "",
@@ -53,14 +50,14 @@ describe("mobile list placement of revealed delegates", () => {
       expect(layout.workingCount).toBe(0);
       expect(layout.settledCount).toBe(0);
       expect(
-        buildThreadListV2ListItems({ ...layout, pendingTasks: [] }).map((item) => item.type),
-      ).toEqual(["v2-thread"]);
+        buildThreadListRowItems({ ...layout, pendingTasks: [] }).map((item) => item.type),
+      ).toEqual(["list-thread"]);
     },
   );
 
   it("keeps an asking settled delegate in the settled shelf", () => {
     const thread = delegate("user_input", "settled");
-    const layout = buildThreadListV2Items({
+    const layout = buildThreadListItems({
       threads: [thread],
       environmentId: null,
       searchQuery: "",
@@ -73,7 +70,7 @@ describe("mobile list placement of revealed delegates", () => {
     expect(layout.settledCount).toBe(1);
     expect(layout.settledShelfHeaderIndex).toBe(0);
     expect(
-      buildThreadListV2ListItems({ ...layout, pendingTasks: [] }).map((item) => item.type),
-    ).toEqual(["v2-settled-shelf", "v2-thread"]);
+      buildThreadListRowItems({ ...layout, pendingTasks: [] }).map((item) => item.type),
+    ).toEqual(["list-settled-shelf", "list-thread"]);
   });
 });

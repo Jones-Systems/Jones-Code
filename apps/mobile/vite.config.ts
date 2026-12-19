@@ -90,28 +90,99 @@ const babelConfigPath = NodeURL.fileURLToPath(new URL("./babel.config.js", impor
 const babelWorkerUrl = new URL("./src/jones/testing/reactCompilerBabelWorker.mjs", import.meta.url);
 const testPlatform = process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios";
 
-export default defineConfig({
-  resolve: {
-    // gt-react-native loads react-native; its testing entry does not, and renders English with no provider.
-    alias: [{ find: /^gt-react-native$/, replacement: "gt-react-native/testing" }],
-  },
-  test: {
-    hookTimeout: 60_000,
-    testTimeout: 60_000,
-    projects: [
-      {
-        extends: true,
-        test: {
-          name: "unit",
-          include: ["**/*.test.{ts,tsx,mjs}"],
-          exclude: ["**/node_modules/**", ...reactTests],
-          setupFiles: [
-            "./src/i18n/testing.ts",
-            "../../packages/shared/src/testing/longTempDir.ts",
-            "../../packages/shared/src/testing/providerEnv.ts",
-            "../../packages/shared/src/testing/gitEnv.ts",
-          ],
-        },
+const HEAVY_TEST_SUFFIX = "/src/reactCompilerCoverage.test.ts";
+
+function shuffleDeterministically<T>(items: readonly T[], seed: number): T[] {
+  const result = items.slice();
+  let state = seed >>> 0 || 1;
+  for (let i = result.length - 1; i > 0; i -= 1) {
+    // Mulberry32 step for reproducible --sequence.shuffle file ordering.
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    const j = ((t ^ (t >>> 14)) >>> 0) % (i + 1);
+    const tmp = result[i]!;
+    result[i] = result[j]!;
+    result[j] = tmp;
+  }
+  return result;
+}
+
+const shuffleFilesRequested = process.argv.some(
+  (arg) =>
+    arg === "--sequence.shuffle" ||
+    arg === "--sequence.shuffle.files" ||
+    arg === "--sequence.shuffle.files=true",
+);
+
+class MobileTestSequencer extends BaseSequencer {
+  override async sort(files: TestSpecification[]) {
+    if (this.ctx.config.sequence.shuffle || shuffleFilesRequested) {
+      return shuffleDeterministically(files, this.ctx.config.sequence.seed);
+    }
+    const sorted = await super.sort(files);
+    const heavy: TestSpecification[] = [];
+    const rest: TestSpecification[] = [];
+    for (const spec of sorted) {
+      if (normalizePath(spec.moduleId).endsWith(HEAVY_TEST_SUFFIX)) {
+        heavy.push(spec);
+      } else {
+        rest.push(spec);
+      }
+    }
+    return [...heavy, ...rest];
+  }
+}
+
+interface BabelTransformOutput {
+  readonly code: string;
+  readonly map?: object | null;
+}
+
+interface PendingBabelJob {
+  readonly id: number;
+  readonly filename: string;
+  readonly code: string;
+  readonly resolve: (value: BabelTransformOutput | null) => void;
+  readonly reject: (reason?: unknown) => void;
+}
+
+interface BabelWorkerSlot {
+  readonly worker: NodeWorkerThreads.Worker;
+  active: PendingBabelJob | null;
+}
+
+class LazyBabelWorkerPool {
+  readonly #maxWorkers = Math.min(6, Math.max(2, NodeOS.availableParallelism() - 1));
+  readonly #slots: BabelWorkerSlot[] = [];
+  readonly #queue: PendingBabelJob[] = [];
+  readonly #cache = new Map<string, Promise<BabelTransformOutput | null>>();
+  #nextJobId = 1;
+
+  transform(code: string, filename: string): Promise<BabelTransformOutput | null> {
+    const cacheKey = `${filename}\0${code}`;
+    const existing = this.#cache.get(cacheKey);
+    if (existing) return existing;
+
+    const promise = new Promise<BabelTransformOutput | null>((resolve, reject) => {
+      this.#queue.push({ id: this.#nextJobId++, filename, code, resolve, reject });
+      this.#drain();
+    });
+    this.#cache.set(cacheKey, promise);
+    promise.catch(() => {
+      if (this.#cache.get(cacheKey) === promise) {
+        this.#cache.delete(cacheKey);
+      }
+    });
+    return promise;
+  }
+
+  #spawnSlot(): BabelWorkerSlot {
+    const worker = new NodeWorkerThreads.Worker(babelWorkerUrl, {
+      workerData: {
+        babelConfigPath,
+        mobileConfigUrl: import.meta.url,
+        testPlatform,
       },
     });
     worker.unref();
@@ -202,23 +273,13 @@ export default defineConfig(({ mode }) => {
             include: ["**/*.test.{ts,tsx,mjs}"],
             exclude: ["**/node_modules/**", ...reactTests],
             setupFiles: [
+              "./src/i18n/testing.ts",
               "../../packages/shared/src/testing/longTempDir.ts",
               "../../packages/shared/src/testing/providerEnv.ts",
               "../../packages/shared/src/testing/gitEnv.ts",
               "./src/jones/testing/isolateFileState.setup.mjs",
             ],
           },
-        ],
-        test: {
-          name: "react",
-          include: reactTests,
-          // Native components mock React Native and render through react-dom in these tests.
-          environment: "jsdom",
-          setupFiles: [
-            "./src/i18n/testing.ts",
-            "../../packages/shared/src/testing/providerEnv.ts",
-            "../../packages/shared/src/testing/gitEnv.ts",
-          ],
         },
         {
           extends: true,
@@ -247,6 +308,7 @@ export default defineConfig(({ mode }) => {
             // Native components mock React Native and render through react-dom in these tests.
             environment: "jsdom",
             setupFiles: [
+              "./src/i18n/testing.ts",
               "../../packages/shared/src/testing/providerEnv.ts",
               "../../packages/shared/src/testing/gitEnv.ts",
               "./src/jones/testing/isolateFileState.setup.mjs",

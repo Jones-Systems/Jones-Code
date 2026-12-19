@@ -10,7 +10,6 @@ import {
   type ServerSettingsPatch,
 } from "@t3tools/contracts";
 import { msg } from "gt-i18n";
-import { Platform } from "nitro-ui-core";
 import { Text, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
@@ -202,29 +201,7 @@ function LabsSettings() {
           onChange={(value) => void savePreferences({ sidebarThreadGroupTint: value })}
         />
       </GroupedSection>
-      {threadGroups.length === 0 ? null : (
-        <GroupedSection
-          key="groups"
-          title={m(msg`Beta: ${{ feature: m(msg("Thread groups")) }}`)}
-          footer={m(
-            Platform.OS === "ios"
-              ? msg(
-                  "Long-press a thread. Choose More → Add to group, or More → Group if already grouped. Forks and agent-started threads join automatically. Subagents stay separate.",
-                )
-              : msg(
-                  "Long-press a thread. Under More (then Organize if shown), choose Add to group or Move to group. Forks and agent-started threads join automatically. Subagents stay separate.",
-                ),
-          )}
-        >
-          {threadGroups.map((entry) => (
-            <MachineBetaRow
-              key={entry.environmentId}
-              environment={entry}
-              setting="threadGroupsEnabled"
-            />
-          ))}
-        </GroupedSection>
-      )}
+      {/* Jones: Workstreams own thread grouping, so the Thread groups beta stays hidden. */}
       {fastCheckout.length === 0 ? null : (
         <GroupedSection
           key="checkout"

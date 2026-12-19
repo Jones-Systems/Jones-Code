@@ -59,7 +59,7 @@ export function getThreadListRowAppearance(
       ? getRoutedThreadRowSurface(theme, sidebarPane, routedAccentColor)
       : backgroundColor;
   const style: ViewStyle = {
-    backgroundColor: selected ? selectedBackgroundColor : backgroundColor,
+    backgroundColor: rowSurfaceColor,
     borderRadius: THREAD_LIST_SIDEBAR_ROW_STYLE.borderRadius,
   };
   const swipeContainerStyle = THREAD_LIST_SIDEBAR_ROW_CONTAINER_STYLE;

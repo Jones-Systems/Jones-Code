@@ -11,6 +11,7 @@ import {
 import { withoutVoiceReferences } from "@t3tools/client-runtime/user-message";
 import { useAtomValue } from "@effect/atom-react";
 import { getMessages, msg } from "gt-react-native";
+import { m } from "../jones/i18n/currentMessages";
 
 import {
   EnvironmentId as EnvironmentIdSchema,
@@ -38,8 +39,7 @@ import {
 import * as Schema from "effect/Schema";
 import { useEffect, useState } from "react";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
-import * as Option from "effect/Option";
-import { lazyScopedThreadKeySet, parseScopedThreadKey } from "@t3tools/client-runtime/environment";
+import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type {
   EnvironmentShellState,
   EnvironmentThreadShell,
@@ -1507,7 +1507,7 @@ export async function archiveCloudComposerDrafts(
     ? cloud.accountId
     : (accountId ?? cloud.accountId);
   if (cloud.restoredEnvironmentIds?.length && owner === null)
-    throw new Error(m(msg("Could not preserve queued messages.")));
+    throw new Error((await getMessages())(msg("Could not preserve queued messages.")));
   if (owner === null) return;
   const queued = Object.values(
     appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
@@ -1682,7 +1682,7 @@ export async function restoreCloudComposerDrafts(accountId: string): Promise<voi
   await waitForComposerDraftsLoaded();
   const before = appAtomRegistry.get(composerCloudDraftsAtom);
   if (before.accountId !== accountId && before.restoredEnvironmentIds?.length)
-    throw new Error(m(msg("Could not restore queued messages.")));
+    throw new Error((await getMessages())(msg("Could not restore queued messages.")));
   const archived = before.signedOut[accountId];
   if (archived) {
     const environmentIds = archivedDraftEnvironmentIds(archived);
@@ -1701,7 +1701,7 @@ export async function restoreCloudComposerDrafts(accountId: string): Promise<voi
       await flushComposerDrafts();
     }
     if (!(await threadOutboxManager.load()))
-      throw new Error(m(msg("Could not restore queued messages.")));
+      throw new Error((await getMessages())(msg("Could not restore queued messages.")));
     for (const message of archived.queuedMessages) {
       // Delivery can retire a snapshot while an outbox write settles. Recheck before enqueueing.
       while (true) {
@@ -1725,16 +1725,6 @@ export async function restoreCloudComposerDrafts(accountId: string): Promise<voi
   const cloud = appAtomRegistry.get(composerCloudDraftsAtom);
   const saved = cloud.signedOut[accountId];
   if (saved) {
-    if (!(await threadOutboxManager.load()))
-      throw new Error((await getMessages())(msg("Could not restore queued messages.")));
-    for (const message of saved.queuedMessages) {
-      const alreadyQueued = Object.values(
-        appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
-      )
-        .flat()
-        .some((current) => current.messageId === message.messageId);
-      if (!alreadyQueued) await threadOutboxManager.enqueue(message);
-    }
     updateComposerDrafts((current) => {
       const restored = { ...current };
       for (const [key, draft] of Object.entries(saved.drafts)) {
@@ -2297,58 +2287,9 @@ export function subscribeComposerDraftModelReconciliation(_input: {
   ) => Atom.Atom<AsyncResult.AsyncResult<EnvironmentShellState, unknown>>;
   readonly pendingThreadIdsAtom: (environmentId: EnvironmentId) => Atom.Atom<ReadonlySet<ThreadId>>;
 }): () => void {
-  const draftsAtom = Atom.make(appAtomRegistry.get(composerDraftsAtom));
-  const unsubscribeDrafts = appAtomRegistry.subscribe(composerDraftsAtom, (drafts) =>
-    input.registry.set(draftsAtom, drafts),
-  );
-  const threadKeysAtom = Atom.map(input.threadRefsAtom, lazyScopedThreadKeySet);
-  const matchesAtom = Atom.make((get) => {
-    const threadKeys = get(threadKeysAtom);
-    const matches: Array<readonly [string, ComposerDraft]> = [];
-    for (const [key, draft] of Object.entries(get(draftsAtom))) {
-      if (!draft.modelSelection || isNewTaskDraftKey(key) || isQueuedEditDraftKey(key)) continue;
-      const ref = parseScopedThreadKey(key);
-      if (!ref || !threadKeys.has(key)) continue;
-      const thread = get(input.threadShellAtom(ref));
-      if (!thread || !draftModelPickMatchesThread(draft.modelSelection, thread.modelSelection))
-        continue;
-      // The pick can match an old model while an earlier pick in flight still replaces it.
-      if (get(input.pendingThreadIdsAtom(ref.environmentId)).has(ref.threadId)) continue;
-      // Status and selection must come from the same emission; derived atoms can update apart.
-      const shell = AsyncResult.getOrElse(get(input.shellStateAtom(ref.environmentId)), () => null);
-      if (shell?.status !== "live") continue;
-      const authoritativeThread = Option.getOrNull(shell.snapshot)?.threads.find(
-        (candidate) => candidate.id === ref.threadId,
-      );
-      if (
-        authoritativeThread &&
-        draftModelPickMatchesThread(draft.modelSelection, authoritativeThread.modelSelection)
-      ) {
-        matches.push([key, draft]);
-      }
-    }
-    return matches;
-  });
-  const unsubscribeMatches = input.registry.subscribe(
-    matchesAtom,
-    (matches) => {
-      if (matches.length === 0) return;
-      updateComposerDrafts((current) => {
-        let next = current;
-        for (const [key, matchedDraft] of matches) {
-          if (next[key] !== matchedDraft) continue;
-          const { modelSelection: _modelSelection, ...draft } = matchedDraft;
-          next = withComposerDraft(next, key, draft);
-        }
-        return next;
-      });
-    },
-    { immediate: true },
-  );
-  return () => {
-    unsubscribeMatches();
-    unsubscribeDrafts();
-  };
+  // A live shell matching a picker value does not acknowledge the user's send.
+  // Keep the existing subscriber API; durable enqueue consumes only its captured pick.
+  return () => {};
 }
 
 export function clearComposerDraftContentState(
