@@ -43,7 +43,7 @@ import { createThreadEnvironmentAtoms } from "./threadCommands.ts";
 import * as ThreadCommandQueue from "./threadCommandQueue.ts";
 import * as EnvironmentShells from "./environmentShells.ts";
 import * as EnvironmentThreads from "./environmentThreads.ts";
-import type * as ThreadHistoryController from "./threadHistoryController.ts";
+import * as ThreadHistoryController from "./threadHistoryController.ts";
 
 const ENVIRONMENT_ID = EnvironmentId.make("remote");
 const THREAD_ID = ThreadId.make("thread");
@@ -212,9 +212,15 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
             EnvironmentThreads.EnvironmentThreads,
             EnvironmentThreads.EnvironmentThreads.of({
               changes: () => Stream.die("unused"),
-              loadEarlier: () => options?.loadEarlier?.() ?? Effect.die("unused"),
-              reconcilePendingWork: ({ threadId }) =>
-                options?.reconcilePendingWork?.(threadId) ?? Queue.offer(reconciled, threadId),
+              // Jones: tests swap the thread's history handler through the controller.
+              loadEarlier: (ref, loadOptions) =>
+                historyController.loadEarlier(
+                  ref.environmentId,
+                  ref.threadId,
+                  loadOptions?.throughEntryId,
+                ),
+              reconcilePendingWork: (ref) =>
+                historyController.reconcilePendingWork(ref.environmentId, ref.threadId),
             }),
           ),
         ),

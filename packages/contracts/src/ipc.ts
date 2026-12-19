@@ -1648,6 +1648,8 @@ export interface LocalApi {
       position?: { x: number; y: number },
       source?: ContextMenuSource,
       options?: { minWidth: number },
+      /** Jones: open the native menu with text-selection roles (Copy) for the clicked frame. */
+      textSelection?: boolean,
     ) => Promise<T | null>;
     close: () => Promise<void>;
   };

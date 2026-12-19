@@ -31,6 +31,7 @@ import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { createPullRequestEnvironmentAtoms } from "../state/pullRequests.ts";
 import * as PullRequestDiffLoader from "../state/pullRequestDiffHttp.ts";
+import * as PullRequestRefreshes from "../state/pullRequestRefreshes.ts";
 import { createPullRequestRouter } from "../state/pullRequestRouting.ts";
 import { PullRequestRoutingPermissions } from "../connection/pullRequestRoutingPermissions.ts";
 
@@ -134,11 +135,15 @@ const makeTestRuntime = Effect.fn("makeTestRuntime")(function* (
       Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
   } as EnvironmentRegistry.EnvironmentRegistry["Service"]);
   const runtime = Atom.runtime(
-    Layer.merge(
-      Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry),
-      Layer.succeed(
-        PullRequestDiffLoader.PullRequestDiffLoader,
-        PullRequestDiffLoader.PullRequestDiffLoader.of({ load: () => Effect.die("unused") }),
+    PullRequestRefreshes.layer.pipe(
+      Layer.provideMerge(
+        Layer.merge(
+          Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry),
+          Layer.succeed(
+            PullRequestDiffLoader.PullRequestDiffLoader,
+            PullRequestDiffLoader.PullRequestDiffLoader.of({ load: () => Effect.die("unused") }),
+          ),
+        ),
       ),
     ),
   );

@@ -46,6 +46,7 @@ function run(
       GitHubRest.GitHubRest,
       GitHubRest.GitHubRest.of({
         appCredential: () => Effect.succeedNone,
+        withRepositoryAccount: (_input, effect) => effect,
         credential: () => Effect.succeed(credential),
         rest: (request) =>
           Effect.gen(function* () {
@@ -152,6 +153,7 @@ describe("qualified head REST discovery", () => {
             GitHubRest.GitHubRest,
             GitHubRest.GitHubRest.of({
               appCredential: () => Effect.succeedNone,
+              withRepositoryAccount: (_input, effect) => effect,
               credential: () => Effect.succeed(credential),
               rest: () => {
                 calls++;
@@ -207,6 +209,7 @@ describe("qualified head REST discovery", () => {
             GitHubRest.GitHubRest,
             GitHubRest.GitHubRest.of({
               appCredential: () => Effect.succeedNone,
+              withRepositoryAccount: (_input, effect) => effect,
               credential: () => Effect.succeed(credential),
               rest: (request) => {
                 calls++;

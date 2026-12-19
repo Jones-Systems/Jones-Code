@@ -112,7 +112,7 @@ export class ConnectionDriver extends Context.Service<
   }
 >()("@t3tools/client-runtime/connection/driver/ConnectionDriver") {}
 
-const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(function* <R>(
+export const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(function* <R>(
   entry: ConnectionCatalogEntry,
   checkRoute: (route: ConnectionRoute) => Effect.Effect<RouteCheck>,
   connectRoute: (
@@ -133,7 +133,11 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
   const refusedRouteIds: Array<string> = [];
   const attemptedRouteIds: Array<string> = [];
   // Each route gets its own scope so a half-open session closes before the next try.
-  const attempt = Effect.fnUntraced(function* (route: ConnectionRoute) {
+  const attempt = Effect.fnUntraced(function* (
+    route: ConnectionRoute,
+    hasFallback: boolean,
+    hasFallbackOnTimeout: Effect.Effect<boolean>,
+  ) {
     attemptedRouteIds.push(connectionRouteId(route.target));
     const routeScope = yield* Scope.fork(attemptScope);
     const result = yield* connectRoute(route, hasFallback, hasFallbackOnTimeout).pipe(
@@ -162,8 +166,12 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
     // Scoped to this tier so a transient error in the non-cooled tier never skips silent fallbacks
     // in the cooled tier.
     let tierHasTransient = false;
-    const attemptInTier = (route: ConnectionRoute) =>
-      attempt(route).pipe(
+    const attemptInTier = (
+      route: ConnectionRoute,
+      hasFallback: boolean,
+      hasFallbackOnTimeout: Effect.Effect<boolean>,
+    ) =>
+      attempt(route, hasFallback, hasFallbackOnTimeout).pipe(
         Effect.tap((result) =>
           Effect.sync(() => {
             if (result._tag === "Failure" && result.failure._tag === "ConnectionTransientError") {
@@ -176,19 +184,43 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
       routes.length === 1 &&
       ((blocked ?? relayRefused) === undefined || transient !== undefined)
     ) {
-      const result = yield* attemptInTier(routes[0]!);
+      const result = yield* attemptInTier(routes[0]!, false, Effect.succeed(false));
       if (result._tag === "Success")
         return { ...result.success, refusedRouteIds, attemptedRouteIds };
       if (result.failure.reason === "unsupported") return yield* result.failure;
       return undefined;
     }
-    const checks = yield* Effect.forEach(routes, (route) => Effect.forkChild(checkRoute(route)));
+    // Jones: a route with an eligible fallback in its tier gets a bounded attempt budget.
+    const checkedRoutes = new Map<number, RouteCheck>();
+    const checks = yield* Effect.forEach(routes, (route, index) =>
+      Effect.forkChild(
+        checkRoute(route).pipe(
+          Effect.tap((check) => Effect.sync(() => void checkedRoutes.set(index, check))),
+        ),
+      ),
+    );
     const headStart =
       routeOrder === "responsive"
         ? yield* Effect.forkChild(Effect.sleep(ROUTE_CHECK_HEAD_START_MS))
         : undefined;
+    // A timeout is transient: only routes that answer their checks remain
+    // eligible. Read the existing checks at expiry, so a late answer still counts.
+    const hasFallbackOnTimeout = (indices: ReadonlyArray<number>) =>
+      Effect.forEach(indices, (index) => Fiber.join(checks[index]!)).pipe(
+        Effect.map((results) => results.some((check) => check !== "silent")),
+      );
+    const hasFallbackAmong = (indices: ReadonlyArray<number>) =>
+      indices.some((index) => transient === undefined || checkedRoutes.get(index) !== "silent");
     const silent: Array<{ readonly route: ConnectionRoute; readonly index: number }> = [];
     const stillSilent: typeof silent = [];
+    const handled = new Set<number>();
+    // Pending checks are potential fallbacks; the timeout policy resolves them
+    // before deciding whether to interrupt this route.
+    const attemptWithFallbacks = (route: ConnectionRoute, index: number) => {
+      handled.add(index);
+      const remaining = routes.flatMap((_, other) => (handled.has(other) ? [] : [other]));
+      return attemptInTier(route, hasFallbackAmong(remaining), hasFallbackOnTimeout(remaining));
+    };
     for (let start = 0; start < routes.length;) {
       const kind = connectionRouteKind(routes[start]!);
       let end = start + 1;
@@ -209,7 +241,7 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
         if (check === "silent") {
           (headStart === undefined ? stillSilent : silent).push({ route, index: start });
         } else {
-          const result = yield* attemptInTier(route);
+          const result = yield* attemptWithFallbacks(route, start);
           if (result._tag === "Success") {
             return { ...result.success, refusedRouteIds, attemptedRouteIds };
           }
@@ -241,7 +273,7 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
             silent.push(raced.candidate);
             continue;
           }
-          const result = yield* attemptInTier(raced.candidate.route);
+          const result = yield* attemptWithFallbacks(raced.candidate.route, raced.candidate.index);
           if (result._tag === "Success") {
             return { ...result.success, refusedRouteIds, attemptedRouteIds };
           }
@@ -263,7 +295,8 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
         stillSilent.push(candidate);
         continue;
       }
-      const result = yield* attemptInTier(candidate.route);
+      // A route that answered late still has the routes whose checks are pending or silent behind it.
+      const result = yield* attemptWithFallbacks(candidate.route, candidate.index);
       if (result._tag === "Success")
         return { ...result.success, refusedRouteIds, attemptedRouteIds };
       if (result.failure.reason === "unsupported") return yield* result.failure;
@@ -275,13 +308,18 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
         : 0;
     const orderedSilent =
       offset === 0 ? stillSilent : [...stillSilent.slice(offset), ...stillSilent.slice(0, offset)];
-    for (const { route } of orderedSilent) {
+    for (const [position, { route, index }] of orderedSilent.entries()) {
       // A route still silent after its whole check can hold the attempt open far
       // longer than the check did. Once another route in this tier failed in a way
       // that retries, the retry reaches the next rotated silent route sooner than waiting here.
       if (tierHasTransient) break;
       const hadTransientBefore = transient !== undefined;
-      const result = yield* attemptInTier(route);
+      handled.add(index);
+      const result = yield* attemptInTier(
+        route,
+        position < orderedSilent.length - 1,
+        Effect.succeed(false),
+      );
       if (result._tag === "Success")
         return { ...result.success, refusedRouteIds, attemptedRouteIds };
       if (result.failure.reason === "unsupported") return yield* result.failure;

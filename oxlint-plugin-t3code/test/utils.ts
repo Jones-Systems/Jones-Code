@@ -2,7 +2,6 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
@@ -14,7 +13,7 @@ import * as NodeModule from "node:module";
 // oxlint is only a transitive dependency (via vite-plus), so its bin placement
 // varies by package manager: pnpm hoists it into the virtual store, while
 // other layouts expose vite-plus's LSP-only wrapper instead. Resolve the real
-// package through vite-plus rather than hardcoding either layout.
+// package through vite-plus rather than hardcoding either layout, and do it at
 const oxlintPackageJsonPath = NodeModule.createRequire(
   NodeModule.createRequire(import.meta.url).resolve("vite-plus/package.json"),
 ).resolve("oxlint/package.json");
@@ -88,11 +87,7 @@ interface RuleHarness {
     NodeServices.NodeServices
   >;
   readonly valid: (name: string, source: string) => void;
-  readonly invalid: (
-    name: string,
-    source: string,
-    assertion?: (diagnostics: string) => void,
-  ) => void;
+  readonly invalid: (name: string, source: string, assertion?: (output: string) => void) => void;
 }
 
 interface RuleHarnessOptions {
@@ -356,8 +351,6 @@ export const createOxlintRuleHarness = (
 ): RuleHarness => {
   const [pluginName, shortRuleName] = ruleName.split("/");
   const diagnosticRuleName =
-    pluginName && shortRuleName ? `${pluginName}(${shortRuleName})` : ruleName;
-  const diagnosticRulePattern =
     pluginName && shortRuleName ? `${pluginName}\\(${shortRuleName}\\)` : ruleName;
   const filename = options.filename ?? "fixture.ts";
   const ruleOptions = options.ruleOptions ?? [];
@@ -415,7 +408,7 @@ export const createOxlintRuleHarness = (
           expectFailure(evaluateBatchCase(batch, caseIndex)).pipe(
             Effect.tap((output) =>
               Effect.sync(() => {
-                assert.match(output, new RegExp(diagnosticRulePattern));
+                assert.match(output, new RegExp(diagnosticRuleName));
                 assertion?.(output);
               }),
             ),

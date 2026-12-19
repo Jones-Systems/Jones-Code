@@ -9,6 +9,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 import {
+  ORCHESTRATION_V2_WS_METHODS,
   WS_METHODS,
   type EnvironmentId,
   type OrchestrationV2ShellSnapshot,
@@ -286,12 +287,41 @@ export function createThreadEnvironmentAtoms<R, E>(
     setRuntimeMode: threadCommand("set-runtime-mode", setThreadRuntimeMode),
     setInteractionMode: threadCommand("set-interaction-mode", setThreadInteractionMode),
     setToolOverrides: threadCommand("set-tool-overrides", setThreadToolOverrides),
+    prepareTurn: threadCommand("prepare-turn", (input: StartThreadTurnInput) =>
+      prepareThreadTurn(input),
+    ),
+    dispatchPreparedTurn: threadCommand(
+      "dispatch-prepared-turn",
+      (input: PreparedThreadTurn) => dispatchPreparedThreadTurn(input),
+      (input) => input.payload.threadId,
+    ),
     startTurn: threadCommand("start-turn", startThreadTurn),
     interruptTurn: threadCommand("interrupt-turn", interruptTurn),
     respondToApproval: threadCommand("respond-to-approval", respondToThreadApproval),
     respondToUserInput: threadCommand("respond-to-user-input", respondToThreadUserInput),
     dismissUserInput: threadCommand("dismiss-user-input", dismissThreadUserInput),
     revertCheckpoint: threadCommand("revert-checkpoint", revertThreadCheckpoint),
+    readCurrentRuntimeStopTarget: inThreadOrder(
+      createEnvironmentRpcCommand(runtime, {
+        label: "environment-data:commands:thread:read-current-runtime-stop-target",
+        tag: ORCHESTRATION_V2_WS_METHODS.readCurrentRuntimeStopTarget,
+      }),
+      (input) => input.threadId,
+    ),
+    stopCurrentThreadRuntime: inThreadOrder(
+      createEnvironmentRpcCommand(runtime, {
+        label: "environment-data:commands:thread:stop-current-runtime",
+        tag: ORCHESTRATION_V2_WS_METHODS.stopCurrentThreadRuntime,
+      }),
+      (input) => input.threadId,
+    ),
+    observeCurrentThreadRuntimeStop: inThreadOrder(
+      createEnvironmentRpcCommand(runtime, {
+        label: "environment-data:commands:thread:observe-current-runtime-stop",
+        tag: ORCHESTRATION_V2_WS_METHODS.observeCurrentThreadRuntimeStop,
+      }),
+      (input) => input.threadId,
+    ),
     stopSession: threadCommand("stop-session", stopThreadSession),
     forkFromRun: threadCommand("fork-from-run", forkThreadFromRun, (input) => input.sourceThreadId),
     forkSideChat: threadCommand("fork-side-chat", forkSideChat, (input) => input.sourceThreadId),
@@ -306,6 +336,9 @@ export function createThreadEnvironmentAtoms<R, E>(
       },
     }),
     resumeThreadQueue: threadCommand("resume-queue", resumeThreadQueue),
+    promoteQueuedBatch: threadCommand("promote-queued-batch", (input: PromoteQueuedBatchInput) =>
+      promoteQueuedBatch(input),
+    ),
     promoteQueuedRun: threadCommand("promote-queued-run", promoteQueuedRun),
     cancelQueuedRun: threadCommand("cancel-queued-run", cancelQueuedRun),
     reorderQueuedRun: threadCommand("reorder-queued-run", reorderQueuedRun),

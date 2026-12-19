@@ -5,6 +5,7 @@ import {
   type OrchestrationV2ThreadShell,
   type PeerLinkSummary,
   type PeerLinkThreadInput,
+  type ThreadId,
   type ServerConfig,
   WS_METHODS,
 } from "@t3tools/contracts";
@@ -20,7 +21,7 @@ import {
   keepLinkedThreadView,
   type LinkedThreadView,
 } from "../linkedThread.ts";
-import { request, subscribe } from "../rpc/client.ts";
+import { request, requestGuarded, subscribe } from "../rpc/client.ts";
 import { type EnvironmentThreadShell, threadRuntimeIsActive } from "./models.ts";
 import {
   createEnvironmentRpcCommand,

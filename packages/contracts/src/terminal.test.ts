@@ -7,6 +7,7 @@ import {
   retainedTerminalHistory,
   skipTerminalSnapshotContinuation,
   TERMINAL_WRITE_MAX_LENGTH,
+  TerminalWriteInput,
   TerminalAttachInput,
   TerminalOpenInput,
   terminalSequenceStateAfter,

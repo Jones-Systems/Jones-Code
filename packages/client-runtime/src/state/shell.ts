@@ -7,6 +7,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connections.ts";
 import * as EnvironmentShells from "./environmentShells.ts";
 import { EMPTY_SHELL_STATE, type EnvironmentShellState } from "./environmentShells.ts";
+import { publishInBatches } from "../jones/shellPublication/batchedPublication.ts";
 
 export interface EnvironmentShellSummary {
   readonly hasSnapshot: boolean;
@@ -132,13 +133,17 @@ export function createEnvironmentShellAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentShells.EnvironmentShells | R, E>,
 ) {
   const stateAtom = Atom.family((environmentId: EnvironmentId) =>
-    runtime.atom(
-      Stream.unwrap(
-        Effect.map(EnvironmentShells.EnvironmentShells, (shells) => shells.changes(environmentId)),
+    publishInBatches(
+      runtime.atom(
+        Stream.unwrap(
+          Effect.map(EnvironmentShells.EnvironmentShells, (shells) =>
+            shells.changes(environmentId),
+          ),
+        ),
+        {
+          initialValue: EMPTY_SHELL_STATE,
+        },
       ),
-      {
-        initialValue: EMPTY_SHELL_STATE,
-      },
     ),
   );
 

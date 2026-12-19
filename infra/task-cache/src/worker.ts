@@ -1,8 +1,10 @@
 import * as Axiom from "@alchemy.run/axiom";
 import { Observability } from "./observability.ts";
 import * as Cloudflare from "@alchemy.run/cloudflare";
+import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Redacted from "effect/Redacted";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Admission from "./Admission.ts";
 import * as Cache from "./Cache.ts";
@@ -28,7 +30,12 @@ export const layer = Worker.make(
     const database = yield* Cloudflare.D1.QueryDatabase(yield* Resources.Index);
     const artifacts = yield* Cloudflare.R2.ReadWriteBucket(yield* Resources.Artifacts);
     const nativeClients = yield* Cloudflare.R2.ReadWriteBucket(yield* Resources.NativeClients);
-    const credentials = yield* Cloudflare.KV.ReadNamespace(yield* Resources.Credentials);
+    const developerKeys = yield* Config.Redacted("DEVELOPER_KEYS");
+    const readerKeys = yield* Config.Redacted("READER_KEYS");
+    // Jones deployment: pinned repository identity and writer workflow allowlist.
+    const writerPolicy = yield* JonesConfig.writerPolicy;
+    const cleanup = Cleanup.budget(writerPolicy !== undefined);
+    const basicDeveloperKeys = writerPolicy ? "{}" : Redacted.value(developerKeys);
     const reads = yield* Cloudflare.RateLimit("READ_LIMITER", {
       namespaceId: "1001",
       simple: { limit: 600, period: 60 },
@@ -41,8 +48,9 @@ export const layer = Worker.make(
       return Cache.Bindings.of({
         INDEX: yield* database.raw,
         ARTIFACTS: (yield* artifacts.raw) as unknown as ProtocolBindings["ARTIFACTS"],
-        GC_BATCH_SIZE: String(Cleanup.batchSize),
-        credentials: yield* credentials.raw,
+        GC_BATCH_SIZE: String(cleanup.batchSize),
+        developerKeys: basicDeveloperKeys,
+        readerKeys: Redacted.value(readerKeys),
         readLimit: yield* reads.raw,
         storeLimit: yield* writes.raw,
         writerPolicy,
@@ -55,7 +63,8 @@ export const layer = Worker.make(
           Effect.gen(function* () {
             return NativeClients.Bindings.of({
               CLIENTS: yield* nativeClients.raw,
-              credentials: yield* credentials.raw,
+              developerKeys: basicDeveloperKeys,
+              readerKeys: Redacted.value(readerKeys),
               readLimit: yield* reads.raw,
               storeLimit: yield* writes.raw,
             });
@@ -100,7 +109,6 @@ export const layer = Worker.make(
   }).pipe(
     Effect.provide([
       Cloudflare.D1.QueryDatabaseBinding,
-      Cloudflare.KV.ReadNamespaceBinding,
       Cloudflare.R2.ReadWriteBucketBinding,
       Cloudflare.Workers.RateLimitBinding,
       Cloudflare.Workers.CronEventSourceLive,

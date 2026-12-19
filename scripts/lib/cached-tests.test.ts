@@ -38,12 +38,12 @@ describe("cachedTestTasks", () => {
     const a = "server/a.test.ts";
     const b = "server/b.test.ts";
     let runId = 0;
-    const run = async (files = ["a.test.ts", "b.test.ts"], uncached: Array<string> = []) => {
+    const run = async (files = [a, b], uncached: Array<string> = []) => {
       runId += 1;
       const requestFile = NodePath.join(directory, "request.json");
       await NodeFSP.writeFile(
         requestFile,
-        JSON.stringify({ run: String(runId), files, groupSize: 1, uncached }),
+        JSON.stringify({ run: String(runId), files, groupSize: 1, uncached, reportResults: true }),
       );
       return new Promise<number | null>((resolve, reject) => {
         const child = NodeChildProcess.spawn(
@@ -144,13 +144,13 @@ test("report", () => {
   writeFileSync("report.json", JSON.stringify(tracingVars));
 });`,
       );
-      expect(await run(undefined, ["b.test.ts"])).toBe(0);
-      await NodeFSP.unlink(NodePath.join(directory, "report.json"));
-      expect(await run(undefined, ["b.test.ts"])).toBe(0);
-      expect(await NodeFSP.readFile(NodePath.join(directory, "report.json"), "utf8")).toBe("{}");
+      expect(await run(undefined, [b])).toBe(0);
+      await NodeFSP.unlink(NodePath.join(pkg, "report.json"));
+      expect(await run(undefined, [b])).toBe(0);
+      expect(await NodeFSP.readFile(NodePath.join(pkg, "report.json"), "utf8")).toBe("[]");
       const pastEnvironmentLimit = Array.from(
         { length: 2_000 },
-        (_, index) => `${"long/".repeat(16)}${index}.test.ts`,
+        (_, index) => `server/${"long/".repeat(16)}${index}.test.ts`,
       );
       expect(await run(undefined, pastEnvironmentLimit)).toBe(0);
     } finally {

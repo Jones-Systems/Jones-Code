@@ -16,6 +16,23 @@ import type {
 import { gitHubViewerPermissions, make } from "./GitHubPullRequestProvider.ts";
 import type { GitHubReviewThreadComments } from "./gitHubPullRequestJson.ts";
 
+const getPullRequestCheckObservation: GitHubPullRequestApi.GitHubPullRequestApi["Service"]["getPullRequestCheckObservation"] =
+  ({ headSha, checks }) => {
+    const sha = headSha ?? "abc123";
+    return Effect.succeed({
+      headSha: sha,
+      checks,
+      jonesCheckObservation: {
+        headSha: sha,
+        enumerationComplete: false,
+        workflowState: "unknown",
+        requiredSetKnown: false,
+        requiredState: "unknown",
+        requiredChecks: [],
+      },
+    });
+  };
+
 const mockGitHubPullRequestApi = Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi);
 /** The API with a policy that runs every call as it is: these tests map answers, not accounts. */
 const mockApi = (api: Parameters<typeof mockGitHubPullRequestApi>[0]) =>
@@ -519,7 +536,7 @@ it.effect("discovers workflow approval for a same-repository bot pull request", 
     ]);
   }).pipe(
     Effect.provide(
-      Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+      mockApi({
         revalidateChecks: (_input, read) => read,
         getPullRequestDetail: () => Effect.succeed({ ...openDetail, isCrossRepository: false }),
         getPullRequestCheckObservation,
@@ -569,7 +586,7 @@ it.effect("keeps an unsafe workflow approval scope visible as unknown", () =>
     ]);
   }).pipe(
     Effect.provide(
-      Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+      mockApi({
         revalidateChecks: (_input, read) => read,
         getPullRequestCheckObservation,
         getPullRequestDetail: () => Effect.succeed(openDetail),

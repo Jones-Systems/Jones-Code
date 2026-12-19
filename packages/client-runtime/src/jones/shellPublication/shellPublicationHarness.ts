@@ -25,7 +25,14 @@ import * as EnvironmentSupervisor from "../../connection/supervisor.ts";
 import * as Persistence from "../../platform/persistence.ts";
 import type { WsRpcProtocolClient } from "../../rpc/protocol.ts";
 import type { RpcSession } from "../../rpc/session.ts";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import {
+  makeThreadTriageOutboxStore,
+  ThreadTriageOutboxStore,
+} from "../../platform/threadTriageOutboxStore.ts";
+import * as EnvironmentShells from "../../state/environmentShells.ts";
 import { createEnvironmentShellAtoms } from "../../state/shell.ts";
+import * as ThreadCommandQueue from "../../state/threadCommandQueue.ts";
 import { createEnvironmentSnapshotAtom } from "../../state/snapshots.ts";
 import { createOptimisticThreadLifecycle } from "../../state/threadLifecycle.ts";
 import * as ShellSnapshotLoader from "../../state/shellSnapshotHttp.ts";
@@ -209,24 +216,42 @@ export const makeShellPublicationHarness = Effect.fn("TestShellPublication.make"
           environments.get(id)!.supervisor,
         ),
     });
+    let storedTriages: string | null = null;
     const runtime = Atom.runtime(
-      Layer.mergeAll(
-        Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry),
-        Layer.succeed(Persistence.EnvironmentCacheStore, cache),
-        Layer.succeed(
-          ShellSnapshotLoader.ShellSnapshotLoader,
-          ShellSnapshotLoader.ShellSnapshotLoader.of({
-            load: Effect.fn("Fixture.load")((prepared) =>
-              Effect.sync(() => environments.get(prepared.environmentId)!.httpSnapshot),
+      ThreadCommandQueue.layer.pipe(
+        Layer.provideMerge(EnvironmentShells.layer),
+        Layer.provideMerge(
+          Layer.mergeAll(
+            Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry),
+            Layer.succeed(Persistence.EnvironmentCacheStore, cache),
+            Layer.succeed(
+              ShellSnapshotLoader.ShellSnapshotLoader,
+              ShellSnapshotLoader.ShellSnapshotLoader.of({
+                load: Effect.fn("Fixture.load")((prepared) =>
+                  Effect.sync(() => environments.get(prepared.environmentId)!.httpSnapshot),
+                ),
+              }),
             ),
-          }),
+            Layer.succeed(
+              SecureRandom.SecureRandom,
+              SecureRandom.make((size) => new Uint8Array(size)),
+            ),
+            Layer.succeed(
+              ThreadTriageOutboxStore,
+              makeThreadTriageOutboxStore((next) =>
+                Effect.sync(() => {
+                  storedTriages = next(storedTriages) ?? storedTriages;
+                }),
+              ),
+            ),
+          ),
         ),
       ),
     );
     const shell = createEnvironmentShellAtoms(runtime);
     const stateAtom = shell.stateAtom;
     const snapshots = createEnvironmentSnapshotAtom(stateAtom);
-    const lifecycle = createOptimisticThreadLifecycle(snapshots, shell.commandHistoryAtom);
+    const lifecycle = createOptimisticThreadLifecycle(runtime, snapshots);
     const catalog = Atom.make({
       isReady: true,
       entries: new Map(
@@ -260,22 +285,15 @@ export const makeShellPublicationHarness = Effect.fn("TestShellPublication.make"
         Deferred.make<{ sequence: number }, string>(),
       );
       const replyByThread = new Map(threadIds.map((id, index) => [id, replies[index]!]));
-      const command = lifecycle.wrap<
-        { readonly threadId: ThreadId; readonly title: string },
-        string
-      >(
+      const command = lifecycle.wrap(
         {
           label: "synthetic rename",
-          run: Effect.fn("Fixture.rename")(function* (registry, { input, environmentId }) {
-            const session = Option.getOrUndefined(
-              yield* SubscriptionRef.get(environments.get(environmentId)!.supervisor.session),
-            );
-            const history = registry.get(shell.commandHistoryAtom(environmentId));
-            const value = yield* Deferred.await(replyByThread.get(input.threadId)!);
-            return { value, dispatched: session === undefined ? undefined : { session, history } };
-          }),
+          run: (
+            _registry,
+            { input }: { readonly input: { readonly threadId: ThreadId; readonly title: string } },
+          ) => Deferred.await(replyByThread.get(input.threadId)!),
         },
-        (thread, input) => ({ ...thread, title: input.title }),
+        (input) => (thread) => ({ ...thread, title: input.title }),
       );
       const pending = yield* Effect.forEach(threadIds, (threadId, index) =>
         command

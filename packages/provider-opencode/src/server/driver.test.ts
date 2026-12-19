@@ -4,12 +4,13 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { assert, it, describe } from "@effect/vitest";
 import {
   DEFAULT_SERVER_SETTINGS,
   ProviderInstanceId,
   ProviderSessionId,
   ThreadId,
+  ProviderDriverKind,
 } from "@t3tools/contracts";
 import type { OpenCodeSettings } from "../settings.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -193,8 +194,10 @@ const makeOpenCode2ProjectInstance = (
 it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
   it.effect("never starts a 1.x server for an OpenCode 2 instance", () =>
     Effect.gen(function* () {
-      const instance = yield* create({}, noHttp);
-      // Let the startup status check finish so lazy text-generation loading only records its own start.
+      serverStarts.length = 0;
+      const instance = yield* create({}, noHttp).pipe(
+        Effect.provide(TestProviderHost.layer({ runBackgroundWork: false })),
+      );
       yield* Effect.yieldNow;
       yield* instance.snapshot.refresh;
       serverStarts.length = 0;
@@ -712,11 +715,11 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
 });
 
 const selectionInstance = ProviderInstanceId.make("opencode-freshness");
-const selectionInput = (id: string): ProviderAdapter.ProviderAdapterV2OpenSessionInput => ({
+const selectionInput = (id: string): ProviderAdapter.ProviderAdapterOpenSessionInput => ({
   providerSessionId: ProviderSessionId.make(id),
   threadId: ThreadId.make(`thread-${id}`),
   modelSelection: { instanceId: selectionInstance, model: "opencode/big-pickle" },
-  runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+  runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy.make({
     runtimeMode: "full-access",
     interactionMode: "default",
     cwd: null,
@@ -727,7 +730,7 @@ function selectionAdapter(
   generation: "v1" | "v2",
   opened: Array<string>,
   closed: Array<string>,
-): ProviderAdapter.ProviderAdapterV2["Service"] {
+): ProviderAdapter.ProviderAdapter["Service"] {
   return {
     instanceId: selectionInstance,
     driver: ProviderDriverKind.make("opencode"),
@@ -744,7 +747,7 @@ function selectionAdapter(
         return {
           providerSessionId: input.providerSessionId,
           getModelContextWindow: () => (generation === "v1" ? 1 : 2),
-        } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime;
+        } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime;
       }),
   };
 }
