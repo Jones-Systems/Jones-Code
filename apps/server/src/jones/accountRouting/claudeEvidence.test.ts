@@ -14,9 +14,10 @@ import * as DateTime from "effect/DateTime";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import { vi } from "vite-plus/test";
+import { expect, vi } from "vite-plus/test";
 
 import { BUNDLED_CLAUDE_MODEL_CATALOG } from "../../provider/ClaudeModelCatalog.ts";
+import { claudeRateLimitEventToUpdate } from "../../provider/claudeUsageLimits.ts";
 import {
   claudeAutoAccountIdentity,
   claudeCompanionPaidOn,
@@ -316,3 +317,33 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       assert.equal(yield* verifyClaudeAutoIdentity({ ...launch, account }), verified);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+// Rejection evidence for learnRejection: a named bucket reports its own exhausted window.
+it("reports named rejections without inventing a percentage for ambiguous buckets", () => {
+  const noNames = { overageIncluded: undefined } as const;
+  for (const rateLimitType of [
+    "five_hour",
+    "seven_day",
+    "seven_day_opus",
+    "seven_day_sonnet",
+  ] as const) {
+    const update = claudeRateLimitEventToUpdate(
+      { status: "rejected", rateLimitType, resetsAt: 1_784_000_000 },
+      noNames,
+    );
+    expect(update?.windows).toMatchObject([
+      { id: rateLimitType, usedPercent: 100, resetsAt: "2026-07-14T03:33:20.000Z" },
+    ]);
+    expect(update).not.toHaveProperty("complete");
+  }
+  for (const rateLimitType of ["overage", "seven_day_overage_included"] as const)
+    expect(
+      claudeRateLimitEventToUpdate({ status: "rejected", rateLimitType }, noNames),
+    ).toBeUndefined();
+  expect(
+    claudeRateLimitEventToUpdate(
+      { status: "rejected", rateLimitType: "five_hour", isUsingOverage: true },
+      noNames,
+    ),
+  ).toBeUndefined();
+});

@@ -383,11 +383,9 @@
     {
       "id": "account-auto-routing",
       "tests": [
-        "apps/server/src/jones/cli/accountRouting.test.ts",
         "apps/server/src/jones/historyMirror/wsWiring.test.ts",
         "apps/server/src/jones/accountRouting/claudeEvidence.test.ts",
         "apps/server/src/jones/persistence/EventLogPruning.test.ts",
-        "apps/server/src/provider/claudeUsageLimits.test.ts",
         "packages/provider-core/src/server/usageLimits.test.ts",
         "packages/provider-core/src/server/managedProvider.test.ts",
         "packages/shared/src/usageLimits.test.ts",

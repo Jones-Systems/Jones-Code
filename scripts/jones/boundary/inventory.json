@@ -10,7 +10,6 @@
     "packages/provider-core/src/server/usageLimits.ts": "accepted-shared",
     "packages/provider-core/src/server/usageLimits.test.ts": "jones-tests-in-upstream",
     "packages/shared/src/usageLimitsCopy.ts": "accepted-shared",
-    "apps/server/src/provider/claudeUsageLimits.test.ts": "jones-tests-in-upstream",
     "scripts/jones/boundary/fragments/routing-index.json": "jones-owned",
     "scripts/jones/boundary/fragments/attachment-upload-recovery.json": "jones-owned",
     "apps/desktop/src/jones/networkDiagnostics.ts": "jones-owned",
