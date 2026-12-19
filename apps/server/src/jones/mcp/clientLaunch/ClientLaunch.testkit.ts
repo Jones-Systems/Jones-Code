@@ -18,6 +18,7 @@ import * as ServerConfig from "../../../config.ts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import type * as SqlClient from "effect/sql/SqlClient";
 import * as GitWorkflow from "../../../git/GitWorkflowService.ts";
 import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
 import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
@@ -79,6 +80,11 @@ export const clientLaunchTestAdapter = {
 } as ProviderAdapterShape;
 
 interface ClientLaunchHarnessOptions {
+  /** Run launch and delivery against an already running replay worker and its database. */
+  readonly execution?: {
+    readonly database: Layer.Layer<SqlClient.SqlClient>;
+    readonly orchestrator: ReturnType<typeof ProviderReplayHarness.layerWithRegistry<never>>;
+  };
   readonly hasCommit?: GitWorkflow.GitWorkflowService["Service"]["hasCommit"];
   readonly gitDriver?: GitDriver.GitVcsDriver["Service"];
   readonly isGitRepository?: CheckpointStore.CheckpointStore["Service"]["isGitRepository"];
@@ -104,14 +110,13 @@ interface ClientLaunchHarnessOptions {
 export function makeClientLaunchHarness(options: ClientLaunchHarnessOptions = {}) {
   const project = options.projectRecord ?? defaultProject;
   const projectId = project.id;
-  const database = SqlitePersistence.layerMemory;
+  const database = options.execution?.database ?? SqlitePersistence.layerMemory;
   const registry = ProviderAdapterRegistry.layerFromAdapters(
     options.adapters ?? [clientLaunchTestAdapter],
   );
-  const orchestrator = ProviderReplayHarness.layerWithRegistry(
-    { name: "thread-launch" },
-    registry,
-    {
+  const orchestrator =
+    options.execution?.orchestrator ??
+    ProviderReplayHarness.layerWithRegistry({ name: "thread-launch" }, registry, {
       databaseLayer: database,
       runEffectWorker: false,
       // The harness exposes its own settings service, which shadows `serverSettings` below.
@@ -119,8 +124,7 @@ export function makeClientLaunchHarness(options: ClientLaunchHarnessOptions = {}
       ...(options.serverConfigLayer === undefined
         ? {}
         : { serverConfigLayer: options.serverConfigLayer }),
-    },
-  );
+    });
   const receipts = CommandReceiptStore.layer.pipe(Layer.provide(database));
   const serverSettings = ServerSettings.layerTest(options.serverSettings);
   const originalThreadManagement = ThreadManagement.layer.pipe(

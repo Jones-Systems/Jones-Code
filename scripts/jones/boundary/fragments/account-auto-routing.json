@@ -190,6 +190,10 @@
       "to": "apps/server/src/jones/accountRouting/codexEvidence.ts"
     },
     {
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
+      "to": "packages/provider-core/src/server/jones/startRefusal.ts"
+    },
+    {
       "from": "apps/server/src/orchestration-v2/EventSink.ts",
       "to": "apps/server/src/jones/accountRouting/accountBinding.ts"
     },
@@ -204,6 +208,10 @@
     {
       "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
       "to": "apps/server/src/jones/accountRouting/accountBinding.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
+      "to": "apps/server/src/jones/accountRouting/codexPrePromptFailover.ts"
     },
     {
       "from": "apps/server/src/orchestration-v2/RunExecutionService.ts",

@@ -9,6 +9,8 @@ import {
   CLAUDE_QUERY_BINDING_UNCONFIRMED_DETAIL,
   CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL,
   classifyStartRefusal,
+  CodexPreDispatchError,
+  CodexAccountVerificationError,
   isTransientPrePromptStartRefusal,
 } from "./startRefusal.ts";
 
@@ -33,6 +35,47 @@ const outcomeUnknown = new ProviderControlOutcomeUnknown({
   providerSessionId: "provider-session:start-refusal",
   nativeThreadId: "native",
   operation: "retire",
+});
+
+it("formats only closed Codex pre-dispatch fields and ignores raw private diagnostics", () => {
+  const driver = ProviderDriverKind.make("codex");
+  const failure = (cause: unknown) =>
+    makeProviderFailure({
+      cause: new ProviderAdapter.ProviderAdapterTurnStartError({
+        driver,
+        threadId: ThreadId.make("t"),
+        providerThreadId: ProviderThreadId.make("p"),
+        runId: RunId.make("r"),
+        refusedBeforePrompt: true,
+        cause: {
+          _tag: "PromptNotApplied",
+          cause: new ProviderAdapter.ProviderAdapterProtocolError({
+            driver,
+            detail: "private-config",
+            payload: { email: "secret@example.invalid" },
+            cause,
+          }),
+        },
+      }),
+      class: "provider_error",
+    });
+  for (const error of [
+    new CodexPreDispatchError({ stage: "prior turn completion", reason: "deadline" }),
+    new CodexAccountVerificationError({ stage: "usage", reason: "timeout" }),
+  ]) {
+    const value = failure(error);
+    assert.include(value.message, error.stage);
+    assert.include(value.message, "prompt was not sent");
+    assert.notInclude(JSON.stringify(value), "private-config");
+    assert.notInclude(JSON.stringify(value), "secret@example.invalid");
+  }
+  const forged = failure({
+    _tag: "CodexPreDispatchError",
+    stage: "secret-path",
+    reason: "deadline",
+    message: "secret-email",
+  });
+  assert.notInclude(JSON.stringify(forged), "secret");
 });
 
 describe("classifyStartRefusal", () => {

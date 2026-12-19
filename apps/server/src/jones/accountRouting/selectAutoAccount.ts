@@ -82,6 +82,8 @@ export interface SelectAutoAccountInput {
   readonly selectionForCandidate?: (provider: ServerProvider) => ModelSelection;
   readonly candidateAllowed?: (provider: ServerProvider, selection: ModelSelection) => boolean;
   readonly agentPinHint?: ModelSelection["instanceId"];
+  /** A pre-prompt replacement must exclude every alias, even after a fresh healthy probe. */
+  readonly excludedAccountDigest?: string;
   readonly preferredInstanceId?: ModelSelection["instanceId"];
   readonly routingPolicyStore?: Pick<ReturnType<typeof makeRoutingPolicyStore>, "evaluate">;
 }
@@ -348,7 +350,11 @@ const assess = Effect.fn("AccountRouting.assess")(function* (
   const evaluationInput = {
     family: observed.family,
     traits: observed.traits,
-    candidates: observed.members,
+    candidates: observed.members.filter(
+      (member) =>
+        input.excludedAccountDigest === undefined ||
+        member.accountIdentityDigest !== input.excludedAccountDigest,
+    ),
     ...(input.agentPinHint === undefined ? {} : { agentPinHint: input.agentPinHint }),
     ...(input.preferredInstanceId === undefined
       ? {}

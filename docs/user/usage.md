@@ -61,6 +61,8 @@ t3 usage cost --since 2026-09-01 --until 2026-09-26
 
 With multiple accounts for the same provider on your connected environment, open the new-thread model picker and choose **Codex Auto** or **Claude Auto**. The server selects a verified native subscription that supports the requested model and settings, using the available allowance and reset times. API keys and custom endpoints remain available as explicit picks.
 
+If a subscription runs out of usage or Codex cannot finish a startup check, Codex Auto can try one other verified subscription before sending your first message. It keeps your model, settings and workspace. If delivery is uncertain, Auto stops without resending the message.
+
 The thread shows the provider instance selected for its first run. Follow-up messages use the saved instance. If that instance's login changes, the server holds the turn until it can verify the original account. Codex's existing recovery rules still apply if it hits a limit. When a launch creates a worktree, Auto selects an account at the project root and checks the prepared checkout before the run starts. If Auto cannot admit an account, the composer shows the reason and keeps the draft available.
 
 Claude Auto checks that paid extra usage is off. A signed-in account can still fail this check. If a managed launcher explicitly reports that usage is unavailable, Auto requires a current owner attestation for that subscription. An account reporting paid extra usage is always excluded.
