@@ -2176,12 +2176,15 @@
       "tests": [
         "packages/ssh/src/jones/persistentRemoteLifecycle.test.ts",
         "packages/ssh/src/tunnel.test.ts",
-        "packages/ssh/src/jones/hostRuntime.test.ts"
+        "packages/ssh/src/jones/hostRuntime.test.ts",
+        "apps/web/src/connection/platform.test.ts"
       ],
       "commands": [
         "vp run --filter @t3tools/ssh typecheck",
-        "vp lint packages/ssh/src/tunnel.ts packages/ssh/src/tunnel.test.ts packages/ssh/src/launcherTestHarness.ts packages/ssh/src/jones/persistentRemoteLifecycle.ts packages/ssh/src/jones/persistentRemoteLifecycle.test.ts",
-        "vp test run packages/ssh/src/jones/persistentRemoteLifecycle.test.ts packages/ssh/src/tunnel.test.ts packages/ssh/src/jones/hostRuntime.test.ts"
+        "vp run --filter @t3tools/web typecheck",
+        "vp lint packages/ssh/src/tunnel.ts packages/ssh/src/tunnel.test.ts packages/ssh/src/launcherTestHarness.ts packages/ssh/src/jones/persistentRemoteLifecycle.ts packages/ssh/src/jones/persistentRemoteLifecycle.test.ts apps/web/src/jones/sshHostSetup/setupRequired.ts apps/web/src/connection/platform.ts",
+        "vp test run packages/ssh/src/jones/persistentRemoteLifecycle.test.ts packages/ssh/src/tunnel.test.ts packages/ssh/src/jones/hostRuntime.test.ts",
+        "vp test run apps/web/src/connection/platform.test.ts"
       ]
     },
     {

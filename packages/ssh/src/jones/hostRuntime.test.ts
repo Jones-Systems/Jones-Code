@@ -46,6 +46,11 @@ printf '%s %s\\n' '${version}' "$*" >> "$JONES_TEST_CALLS"
 case "$1 $2" in
   '__ssh-helper runtime-port')
     [ -z "\${JONES_TEST_PORT_MISSING:-}" ] || exit 1
+    if [ -n "\${JONES_TEST_PORT_READS:-}" ] && [ ! -e "$JONES_TEST_PORT_READS" ]; then
+      : > "$JONES_TEST_PORT_READS"
+      printf '%s\\n' "$JONES_TEST_RUNTIME_INFO_FIRST"
+      exit 0
+    fi
     printf '%s\\n' "\${JONES_TEST_RUNTIME_INFO-42 3774 127.0.0.1}"
     ;;
   '__ssh-helper wait-ready')
@@ -130,7 +135,10 @@ esac
     },
   );
 
-  it("rejects malformed runtime endpoints before probing readiness", () => {
+  // The service is installed by now: an unusable endpoint from its live
+  // server is a restart in progress (the runtime file is being rewritten),
+  // not a missing setup, so it is retried and then reported as not ready.
+  it("retries an unusable endpoint from an installed server and reports it not ready", () => {
     withHost((home) => {
       for (const info of [
         "",
@@ -142,9 +150,46 @@ esac
         "42 0",
         "42 03774",
         "42 65536",
-        "42 3774 0.0.0.0",
-        "42 3774 ::1 extra",
       ]) {
+        NodeFS.rmSync(NodePath.join(home, "calls"), { force: true });
+        const result = run(
+          home,
+          buildHostRuntimeAttachScript({ attempts: 2, retryDelaySeconds: 0 }),
+          {
+            JONES_TEST_RUNTIME_INFO: info,
+          },
+        );
+        assert.equal(result.status, 1, info);
+        assert.include(result.stderr, "not ready yet", info);
+        assert.notInclude(result.stderr, "Set up Jones Code", info);
+        assert.equal(result.stdout, "", info);
+        const commands = invokedCommands(home);
+        assert.equal(commands.filter((command) => command === "__ssh-helper").length, 2, info);
+        assert.notInclude(NodeFS.readFileSync(NodePath.join(home, "calls"), "utf8"), "wait-ready");
+      }
+    });
+  });
+
+  it("attaches once a restarting server rewrites a zero port", () => {
+    withHost((home) => {
+      // The first runtime-port read sees the file mid-rewrite with port 0.
+      const counter = NodePath.join(home, "port-reads");
+      const result = run(
+        home,
+        buildHostRuntimeAttachScript({ attempts: 3, retryDelaySeconds: 0 }),
+        {
+          JONES_TEST_RUNTIME_INFO_FIRST: "42 0 127.0.0.1",
+          JONES_TEST_PORT_READS: counter,
+        },
+      );
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(JSON.parse(result.stdout), { remotePort: 3774, serverKind: "external" });
+    });
+  });
+
+  it("rejects runtime endpoints on a host it cannot forward before probing readiness", () => {
+    withHost((home) => {
+      for (const info of ["42 3774 0.0.0.0", "42 3774 ::1 extra"]) {
         const result = run(home, buildHostRuntimeAttachScript(), { JONES_TEST_RUNTIME_INFO: info });
         assert.equal(result.status, 1, info);
         assert.include(result.stderr, "Set up Jones Code on this host", info);
