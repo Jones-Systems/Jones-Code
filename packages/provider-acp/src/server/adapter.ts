@@ -4233,10 +4233,14 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             }
           }
           yield* terminalizeOpenSubagents(context, "failed");
+          // Jones: a flavor that recognizes the exit, such as a full disk, names it.
+          const recognized = flavor.promptFailure?.(error);
           yield* finalizeTurn(
             context,
             "failed",
-            makeProviderFailure({ class: "transport_error", cause: error }),
+            recognized !== undefined && recognized.code !== null
+              ? recognized
+              : makeProviderFailure({ class: "transport_error", cause: error }),
           );
         });
         const handleRuntimeTerminationAtGeneration = (
