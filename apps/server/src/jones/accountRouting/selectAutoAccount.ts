@@ -420,6 +420,15 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
     };
   }
   if (evaluation.candidates.length === 0 && winner.reason !== "ruleComplete") {
+    if (observed.family === "claudeAgent" && evaluation.billingDrops.size > 0) {
+      const unverified = [...evaluation.billingDrops.values()].includes("billingSafetyUnverified");
+      return yield* new AccountAutoRoutingError({
+        code: "no_verified_account",
+        message: unverified
+          ? "Claude Auto could not confirm that extra usage is off for an eligible subscription. Check the account's extra usage setting. If the launcher cannot report it, Auto requires a current owner attestation for that account."
+          : "Claude Auto excluded the eligible subscriptions because paid extra usage is enabled. Check the account's extra usage setting before retrying.",
+      });
+    }
     return yield* new AccountAutoRoutingError({
       code: "no_verified_account",
       message:

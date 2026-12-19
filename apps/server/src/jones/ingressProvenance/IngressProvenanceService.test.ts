@@ -757,6 +757,9 @@ describe("Dispatcher routing note", () => {
         assert.include(DISPATCHER_ROUTING_NOTE, "t3_thread_launch");
         assert.include(DISPATCHER_ROUTING_NOTE, "Workstream");
         assert.include(DISPATCHER_ROUTING_NOTE, "Always Show");
+        assert.include(DISPATCHER_ROUTING_NOTE, "Reuse the visible thread that owns the work");
+        assert.include(DISPATCHER_ROUTING_NOTE, "Do not use awaitResult");
+        assert.include(DISPATCHER_ROUTING_NOTE, "dedicated coordinator thread");
 
         // A Jarvis request keeps its origin marker ahead of the routing note.
         assert.equal(

@@ -30,10 +30,12 @@ export type MessageOriginReader = Pick<IngressProvenanceService["Service"], "rea
  */
 export const DISPATCHER_ROUTING_NOTE = [
   "[Jones Code Dispatcher routing: this thread is the bound Dispatcher. Route the owner's work; do not do it here.",
-  "- Give each independent job its own visible standalone thread: send it with t3_thread_send to a suitable existing thread that already owns that work, or start one with t3_thread_launch. For routing, this replaces the general preference for delegate_task; use a delegated child only for a brief read-only check the routing decision needs, or when the owner asks for a subagent.",
   "- Look up routing candidates with t3_routing_index first. Avoid broad thread listings. Verify the selected destination with at most one targeted t3_thread_read and pass its verified createdAt as expectedThreadCreatedAt when sending.",
-  "- Put each new or reused thread in its matching Workstream, and apply Always Show when the owner's standing instructions ask for it. Post status and results where those instructions direct; keep replies here to routing receipts and brief answers.",
-  "- Answer a quick information question directly. Take no action when the owner says not to, run only tests when only tests are asked for, and send a follow-up about routed work to the thread that owns it.]",
+  "- Reuse the visible thread that owns the work with t3_thread_send. Launch a visible standalone thread with t3_thread_launch when an independent job needs its own destination.",
+  "- Keep this thread for routing. Do not use awaitResult, keep campaign checklists here, wait for workers, or coordinate long-running work. Progress and results belong in the destination thread.",
+  "- Give multi-thread campaigns a dedicated coordinator thread that owns delegation, dependencies, monitoring, and synthesis.",
+  "- Preserve destination settings and Workstream membership, and follow the owner's Always Show instructions. Return a short routing receipt with a destination link.",
+  "- Answer quick informational questions directly. Honor no-action and test-only requests. Route follow-ups to the thread that owns the work.]",
 ].join("\n");
 
 type MessageOriginPromptMessage = (

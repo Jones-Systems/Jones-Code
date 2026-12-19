@@ -1525,6 +1525,7 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, 
   registration: Effect.Effect<A, E, R>,
 ) {
   const server = yield* McpServer.McpServer;
+  const dispatcher = Option.getOrUndefined(yield* Effect.serviceOption(DispatcherSlotService));
   const tracingServer = McpServer.McpServer.of({
     ...server,
     addTool: Effect.fn("McpServer.addTool", { attributes: routineSpan })(function (options) {
@@ -1542,7 +1543,29 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, 
                 "mcp.tool.name": name,
               },
             },
-            () => options.handle(payload),
+            // Untraced: telemetry already runs inside this tool span.
+            Effect.fnUntraced(function* () {
+              if (!dispatcher || name === "tool_call") return yield* options.handle(payload);
+              const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+              const caller = Option.getOrUndefined(scope)?.thread;
+              if (!caller) return yield* options.handle(payload);
+              const ticket = yield* dispatcher.beginTool(caller, name);
+              if (!ticket) return yield* options.handle(payload);
+              return yield* options
+                .handle(payload)
+                .pipe(
+                  Effect.onExit((exit) =>
+                    dispatcher.finishTool(
+                      ticket,
+                      exit._tag === "Failure"
+                        ? { kind: "unavailable" }
+                        : isInputRequired(exit.value)
+                          ? { kind: "input" }
+                          : { kind: "result", value: exit.value },
+                    ),
+                  ),
+                );
+            }),
           ),
       });
     }),
