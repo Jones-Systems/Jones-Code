@@ -256,6 +256,38 @@ export const nativeCases: Record<string, () => Promise<void>> = {
         NodeAssert.equal(await g(repo, ["rev-parse", "refs/heads/task"]), head);
         NodeAssert.equal(await exists(input.alternatePath), false);
       }),
+  "acknowledged manual recreation follows a verified branch rename or switch of the same incarnation":
+    () =>
+      fixture(async ({ repo, checkout, input, root }) => {
+        await NodeFSP.rm(checkout, { recursive: true });
+        const source = await missingSource(repo, checkout);
+        const result = await recreate({ ...input, source });
+        await acknowledgeInvalidation(result);
+        await g(checkout, ["branch", "-m", "task", "renamed"]);
+        NodeAssert.deepEqual(await knownRecreation(repo, checkout), result);
+        await g(checkout, ["switch", "-q", "-c", "switched"]);
+        await commit(checkout, "work on the switched branch");
+        NodeAssert.deepEqual(await knownRecreation(repo, checkout), result);
+        await g(checkout, ["switch", "-q", "--orphan", "unborn"]);
+        await NodeAssert.rejects(knownRecreation(repo, checkout), held("unknown"));
+        await g(checkout, ["switch", "-q", "switched"]);
+        NodeAssert.deepEqual(await knownRecreation(repo, checkout), result);
+        const moved = NodePath.join(root, "original-incarnation");
+        await NodeFSP.rename(checkout, moved);
+        await NodeFSP.mkdir(checkout);
+        await NodeFSP.copyFile(NodePath.join(moved, ".git"), NodePath.join(checkout, ".git"));
+        await NodeAssert.rejects(knownRecreation(repo, checkout), held("unknown"));
+        NodeAssert.equal(await exists(input.alternatePath), false);
+      }),
+  "a renamed branch without invalidation acknowledgement keeps strict creation readback": () =>
+    fixture(async ({ repo, checkout, input }) => {
+      await NodeFSP.rm(checkout, { recursive: true });
+      const source = await missingSource(repo, checkout);
+      await recreate({ ...input, source });
+      await g(checkout, ["branch", "-m", "task", "renamed"]);
+      await NodeAssert.rejects(knownRecreation(repo, checkout), held("unknown"));
+      NodeAssert.equal(await exists(input.alternatePath), false);
+    }),
   "an advanced HEAD without invalidation acknowledgement keeps strict creation readback": () =>
     fixture(async ({ repo, checkout, input }) => {
       await NodeFSP.rm(checkout, { recursive: true });
