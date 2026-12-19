@@ -10084,6 +10084,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           >;
           // The process that ran it exited, which confirms the outcome as a native one would.
           readonly processExited?: true;
+          // Jones: the writing CLI exited without confirming this outcome; transcripts are final.
+          readonly transcriptsFinal?: true;
           readonly onlyIfRunningInRun?: RunId | null;
         }) {
           const registeredSubagent = (yield* Ref.get(sessionSubagentsByTaskId)).get(input.taskId);
@@ -10427,7 +10429,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               workflow: workflowWithThreads,
               // Jones: retirement awaits this reader, so an exited CLI's settlement must not
               // wait out a transcript flush that can no longer happen.
-              ...(input.processExited === true ? { transcriptsFinal: true as const } : {}),
+              ...(input.processExited === true || input.transcriptsFinal === true
+                ? { transcriptsFinal: true as const }
+                : {}),
             });
             if ((yield* Ref.get(sessionSubagentsByTaskId)).get(input.taskId) !== subagent) return;
             if (task.status === "running") yield* followWorkflowMemberTranscripts(input.taskId);
@@ -11790,6 +11794,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           };
           readonly promptDropped?: boolean;
           readonly evidenceKind?: "provider_result" | "attributed_abort" | "local_failure";
+          // Jones: the CLI that wrote this turn's transcripts has exited, so they are final.
+          readonly transcriptsFinal?: true;
         }) {
           // A turn stopped by the retry budget settles as failed with the retry's error. An
           // unconfirmed stop stays a local failure, not an interruption, but still reports
@@ -11887,6 +11893,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 taskId,
                 status: input.status === "failed" ? "failed" : "cancelled",
                 onlyIfRunningInRun: input.context.input.runId,
+                ...(input.transcriptsFinal === true ? { transcriptsFinal: true as const } : {}),
               });
             }
           }
@@ -12403,6 +12410,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               ...(claudeQueryLeftNoSession(closedQuery) || context.promptOfferAbandoned
                 ? { promptDropped: true as const }
                 : {}),
+              // Jones: session retirement awaits this reader; an exited CLI flushes nothing more.
+              ...(nativeTerminationConfirmed ? { transcriptsFinal: true as const } : {}),
               ...(interrupted
                 ? {}
                 : {
