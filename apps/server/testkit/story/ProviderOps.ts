@@ -32,6 +32,8 @@ interface EnsureThreadCallView extends CallViewBase {}
 interface ResumeThreadCallView extends CallViewBase {
   readonly providerThreadId: ProviderThreadId;
   readonly nativeThreadId: string | undefined;
+  // Jones: a story certifies an unapplied resume against the thread's session.
+  readonly providerSessionId: ProviderSessionId | null;
 }
 
 interface ResumeTurnCallView extends CallViewBase {

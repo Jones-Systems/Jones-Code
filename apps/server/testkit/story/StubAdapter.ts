@@ -316,6 +316,7 @@ export const make = (input: {
             yield* calls.suspend("resumeThread", {
               ...threadOf(providerThread),
               nativeThreadId: providerThread.nativeThreadRef?.nativeId ?? undefined,
+              providerSessionId: providerThread.providerSessionId,
             });
           }
           return yield* publishBinding(providerThread, modelSelection ?? session.modelSelection);

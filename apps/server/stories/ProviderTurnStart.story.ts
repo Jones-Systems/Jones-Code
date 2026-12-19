@@ -280,9 +280,12 @@ describe("Regressions: Provider turn startup", () => {
     () => {
       const parent = Thread.ref("resume-source");
       const thread = Thread.ref("resume-older-prompts");
+      // Jones: an established Codex conversation is never replaced by a summary (f53a51d193),
+      // and an inconclusive resume failure holds the binding (643ca57cac). The summary's
+      // coverage is checked on a driver that may fall back, after a certified unapplied resume.
       return Story.make({
         name: "resume-older-prompts",
-        providers: { codex: { scriptResumeThread: true } },
+        providers: { claude: { driver: "claudeAgent", scriptResumeThread: true } },
       })(
         Story.runningTurn(parent, "Original constraints"),
         Story.emit(Provider.turnCompleted(parent)),
@@ -300,11 +303,12 @@ describe("Regressions: Provider turn startup", () => {
         Story.call(Provider.resumeThread, { threadId: thread }),
         Story.fail(
           Provider.resumeThread,
-          ({ driver, providerThreadId }) =>
+          ({ driver, providerThreadId, providerSessionId, nativeThreadId }) =>
             new ProviderAdapter.ProviderAdapterResumeThreadError({
               driver,
               providerThreadId,
-              providerSessionId: ProviderSessionId.make("missing"),
+              providerSessionId: providerSessionId ?? ProviderSessionId.make("missing"),
+              ...(nativeThreadId === undefined ? {} : { unappliedSourceNativeId: nativeThreadId }),
             }),
         ),
         Story.turnStarts(
