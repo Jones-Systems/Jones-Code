@@ -93,7 +93,9 @@ function layerProjectionRuntime() {
     IdAllocator.layer,
     ThreadManagement.layer.pipe(
       Layer.provide(
-        Layer.mergeAll(runtimeLayer, CommandReceiptStore.layer, ServerSettings.layerTest({})),
+        Layer.mergeAll(CommandReceiptStore.layer, ServerSettings.layerTest({})).pipe(
+          Layer.provideMerge(runtimeLayer),
+        ),
       ),
       Layer.provide(databaseLayer),
     ),

@@ -200,18 +200,20 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
       }
 
       const queuedOccurrencesOf = (taskId: typeof task.id) =>
-        threadManagement.getThreadRecords(threadId, ["runs", "messages"]).pipe(
-          Effect.map(({ runs, messages }) =>
-            runs
-              .filter(
-                (run) =>
-                  run.status === "queued" &&
-                  messages.find((message) => message.id === run.userMessageId)?.scheduledTaskId ===
-                    taskId,
-              )
-              .map((run) => run.id),
-          ),
-        );
+        threadManagement
+          .getThreadRecords(threadId, ["runs", "messages"])
+          .pipe(
+            Effect.map(({ runs, messages }) =>
+              runs
+                .filter(
+                  (run) =>
+                    run.status === "queued" &&
+                    messages.find((message) => message.id === run.userMessageId)
+                      ?.scheduledTaskId === taskId,
+                )
+                .map((run) => run.id),
+            ),
+          );
       const queuedOccurrences = queuedOccurrencesOf(task.id);
       expect(yield* queuedOccurrences).toHaveLength(1);
       // Skipped intervals still move the schedule forward.

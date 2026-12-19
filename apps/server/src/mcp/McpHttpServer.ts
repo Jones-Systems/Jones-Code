@@ -1800,9 +1800,10 @@ export const layerThreadSelfConfigurationToolkit = toolkitRegistration(
   ThreadSelfConfigurationTools.layer,
 );
 
-export const layerThreadToolkit = servedToolkitRegistration(ThreadToolkit, ThreadHandlers.layer).pipe(
-  Layer.provide(ThreadMetadataReads.layer),
-);
+export const layerThreadToolkit = servedToolkitRegistration(
+  ThreadToolkit,
+  ThreadHandlers.layer,
+).pipe(Layer.provide(ThreadMetadataReads.layer));
 
 const layerWorkflowToolkit = servedToolkitRegistration(WorkflowToolkit, WorkflowHandlers.layer);
 

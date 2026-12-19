@@ -2085,9 +2085,11 @@ export const layerWithOptions = (
 
 export const layer = layerWithOptions();
 
-const ACTION_LANES = ["control", "turns", "housekeeping"] as const satisfies ReadonlyArray<
-  EffectOutbox.EffectLane
->;
+const ACTION_LANES = [
+  "control",
+  "turns",
+  "housekeeping",
+] as const satisfies ReadonlyArray<EffectOutbox.EffectLane>;
 
 export interface OrchestrationEffectLaneOptions {
   readonly concurrency: number;

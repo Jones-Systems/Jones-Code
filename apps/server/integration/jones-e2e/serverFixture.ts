@@ -55,7 +55,7 @@ import * as PeerForwarding from "../../src/peer/PeerForwarding.ts";
 import * as PeerLinks from "../../src/peer/PeerLinks.ts";
 import * as PeerMcpClient from "../../src/peer/PeerMcpClient.ts";
 import * as RemoteDelegation from "../../src/peer/RemoteDelegation.ts";
-import * as HandoffTestkit from "../../src/peer/handoff/ThreadHandoff.testkit.ts";
+import * as HandoffTestkit from "../../src/jones/mcp/handoffUnused.testkit.ts";
 import { descriptorOf } from "../../src/peer/PeerLinks.testkit.ts";
 import * as Sqlite from "../../src/persistence/Sqlite.ts";
 import * as ProcessRunner from "../../src/processRunner.ts";
@@ -109,16 +109,15 @@ const notCloudLinked: EnvironmentCloudLinkStateResult = {
   publishAgentActivity: false,
 };
 
-export const makeHome = (prefix: string) =>
-  Effect.gen(function* () {
-    // The native writer fence must never pick up a running desktop's protected profile.
-    // oxlint-disable-next-line effecttsgo/process-env-in-effect -- the fence inspects the real host environment, not Effect Config.
-    if (process.env.T3CODE_DESKTOP_USER_DATA_DIR || process.env.T3CODE_JONES_TRIAL_DESCRIPTOR) {
-      return yield* Effect.die("Run JE fixtures without desktop/trial environment overrides");
-    }
-    const fs = yield* FileSystem.FileSystem;
-    return yield* fs.makeTempDirectoryScoped({ prefix: `jones-e2e-${prefix}-` });
-  });
+export const makeHome = Effect.fn("JonesE2e.makeHome")(function* (prefix: string) {
+  // The native writer fence must never pick up a running desktop's protected profile.
+  // oxlint-disable-next-line effecttsgo/process-env-in-effect -- the fence inspects the real host environment, not Effect Config.
+  if (process.env.T3CODE_DESKTOP_USER_DATA_DIR || process.env.T3CODE_JONES_TRIAL_DESCRIPTOR) {
+    return yield* Effect.die("Run JE fixtures without desktop/trial environment overrides");
+  }
+  const fs = yield* FileSystem.FileSystem;
+  return yield* fs.makeTempDirectoryScoped({ prefix: `jones-e2e-${prefix}-` });
+});
 
 /**
  * Real scoped HTTP/MCP listeners and disk SQLite run in the caller's Node process with production auth,
@@ -126,193 +125,190 @@ export const makeHome = (prefix: string) =>
  * Workstream registry/enrollment is unclaimed; loopbackControlPlane's injected authority is a separate boundary.
  * Scope close stops the listener and SQLite before home removal.
  */
-export const startServer = (
+export const startServer = Effect.fn("JonesE2e.startServer")(function* (
   home: string,
   afterListening?: (url: string) => Effect.Effect<void, Error>,
-) =>
-  Effect.gen(function* () {
-    const configuration = yield* ServerConfig.layerTest(home, home).pipe(
-      Layer.provide(NodeServices.layer),
-      Layer.build,
-    );
-    const config = Context.get(configuration, ServerConfig.ServerConfig);
-    const owner = yield* Ownership.acquireServerOwnership(config.serverRuntimeStatePath).pipe(
-      Effect.provide(ProcessRunner.layer),
-    );
-    const database = yield* Sqlite.layerFromPath(config.dbPath).pipe(Layer.build);
-    const dbLayer = Layer.succeedContext(database);
-    const configLayer = Layer.succeedContext(configuration);
-    const settings = ServerSettings.layerTest();
-    const registry = ProviderAdapterRegistry.layerFromAdapters([provider]);
-    const core = yield* ProviderReplayHarness.layerWithRegistry({ name: "jones-e2e" }, registry, {
-      serverConfigLayer: configLayer,
-      databaseLayer: dbLayer,
-      runEffectWorker: false,
-      runContinuationWorker: false,
-    }).pipe(Layer.build);
-    const base = Layer.mergeAll(
-      Layer.succeedContext(core),
-      configLayer,
-      dbLayer,
-      settings,
-      registry,
-      NodeServices.layer,
-      NodeCrypto.layer,
-      ManagedPolicy.layerTest(),
-    );
-    const services = yield* Layer.mergeAll(
-      ThreadManagement.layer.pipe(Layer.provide(CommandReceiptStore.layer)),
-      CommandReceiptStore.layer,
-      RuntimeLayer.layerProjectService.pipe(
-        Layer.provide(WorkspacePaths.layer),
-        Layer.provide(
-          Layer.mock(ProjectEnrichment.ProjectEnrichmentService)({
-            peek: () =>
-              Effect.succeed({
-                repositoryIdentity: null,
-                faviconPath: null,
-                repositoryIdentityResolved: true,
-              }),
-            getAvailable: () =>
-              Effect.succeed({
-                repositoryIdentity: null,
-                faviconPath: null,
-                repositoryIdentityResolved: true,
-              }),
-            request: () => Effect.void,
-            invalidate: () => Effect.void,
-          }),
-        ),
-      ),
-      ServerSecretStore.layer,
-      ServerEnvironment.layerIdentity,
-    ).pipe(Layer.provideMerge(base), Layer.build);
-    const environmentId = yield* Context.get(services, ServerEnvironment.ServerEnvironmentIdentity)
-      .getEnvironmentId;
-    const environment = Layer.succeed(ServerEnvironment.ServerEnvironment, {
-      getEnvironmentId: Effect.succeed(environmentId),
-      getDescriptor: Effect.succeed(descriptorOf(environmentId, "JE synthetic environment")),
-    });
-    const linked = yield* PeerMcpClient.layer.pipe(
-      Layer.provideMerge(PeerLinks.layer),
-      Layer.provideMerge(EnvironmentAuth.layer),
-      Layer.provideMerge(environment),
-      Layer.provideMerge(FetchHttpClient.layer),
-      Layer.provideMerge(Layer.succeedContext(services)),
-      Layer.build,
-    );
-    const forwarding = yield* PeerForwarding.layer.pipe(
-      Layer.provideMerge(Layer.succeedContext(linked)),
-      Layer.build,
-    );
-    const registered = yield* Deferred.make<McpServer.McpServer["Service"]>();
-    const registrations = Layer.mergeAll(
-      McpHttpServer.layerOrchestratorToolkit,
-      Layer.effectDiscard(
-        McpServer.McpServer.pipe(Effect.flatMap((server) => Deferred.succeed(registered, server))),
-      ),
-    ).pipe(
-      Layer.provide(McpOAuth.layerMcpClientAuthenticator),
+) {
+  const configuration = yield* ServerConfig.layerTest(home, home).pipe(
+    Layer.provide(NodeServices.layer),
+    Layer.build,
+  );
+  const config = Context.get(configuration, ServerConfig.ServerConfig);
+  const owner = yield* Ownership.acquireServerOwnership(config.serverRuntimeStatePath).pipe(
+    Effect.provide(ProcessRunner.layer),
+  );
+  const database = yield* Sqlite.layerFromPath(config.dbPath).pipe(Layer.build);
+  const dbLayer = Layer.succeedContext(database);
+  const configLayer = Layer.succeedContext(configuration);
+  const settings = ServerSettings.layerTest();
+  const registry = ProviderAdapterRegistry.layerFromAdapters([provider]);
+  const core = yield* ProviderReplayHarness.layerWithRegistry({ name: "jones-e2e" }, registry, {
+    serverConfigLayer: configLayer,
+    databaseLayer: dbLayer,
+    runEffectWorker: false,
+    runContinuationWorker: false,
+  }).pipe(Layer.build);
+  const base = Layer.mergeAll(
+    Layer.succeedContext(core),
+    configLayer,
+    dbLayer,
+    settings,
+    registry,
+    NodeServices.layer,
+    NodeCrypto.layer,
+    ManagedPolicy.layerTest(),
+  );
+  const services = yield* Layer.mergeAll(
+    ThreadManagement.layer.pipe(Layer.provide(CommandReceiptStore.layer)),
+    CommandReceiptStore.layer,
+    RuntimeLayer.layerProjectService.pipe(
+      Layer.provide(WorkspacePaths.layer),
       Layer.provide(
-        Layer.mock(McpSessionRegistry.McpSessionRegistry)({
-          resolve: () => Effect.undefined,
+        Layer.mock(ProjectEnrichment.ProjectEnrichmentService)({
+          peek: () =>
+            Effect.succeed({
+              repositoryIdentity: null,
+              faviconPath: null,
+              repositoryIdentityResolved: true,
+            }),
+          getAvailable: () =>
+            Effect.succeed({
+              repositoryIdentity: null,
+              faviconPath: null,
+              repositoryIdentityResolved: true,
+            }),
+          request: () => Effect.void,
+          invalidate: () => Effect.void,
         }),
       ),
-      Layer.provide(Layer.mock(ThreadLaunch.ThreadLaunchService)({})),
-      Layer.provide(HandoffTestkit.layerUnused),
-      Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
-      Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
-      Layer.provide(Layer.mock(ScheduledTasks.ScheduledTaskService)({})),
-      Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
+    ),
+    ServerSecretStore.layer,
+    ServerEnvironment.layerIdentity,
+  ).pipe(Layer.provideMerge(base), Layer.build);
+  const environmentId = yield* Context.get(services, ServerEnvironment.ServerEnvironmentIdentity)
+    .getEnvironmentId;
+  const environment = Layer.succeed(ServerEnvironment.ServerEnvironment, {
+    getEnvironmentId: Effect.succeed(environmentId),
+    getDescriptor: Effect.succeed(descriptorOf(environmentId, "JE synthetic environment")),
+  });
+  const linked = yield* PeerMcpClient.layer.pipe(
+    Layer.provideMerge(PeerLinks.layer),
+    Layer.provideMerge(EnvironmentAuth.layer),
+    Layer.provideMerge(environment),
+    Layer.provideMerge(FetchHttpClient.layer),
+    Layer.provideMerge(Layer.succeedContext(services)),
+    Layer.build,
+  );
+  const forwarding = yield* PeerForwarding.layer.pipe(
+    Layer.provideMerge(Layer.succeedContext(linked)),
+    Layer.build,
+  );
+  const registered = yield* Deferred.make<McpServer.McpServer["Service"]>();
+  const registrations = Layer.mergeAll(
+    McpHttpServer.layerOrchestratorToolkit,
+    Layer.effectDiscard(
+      McpServer.McpServer.pipe(Effect.flatMap((server) => Deferred.succeed(registered, server))),
+    ),
+  ).pipe(
+    Layer.provide(McpOAuth.layerMcpClientAuthenticator),
+    Layer.provide(
+      Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+        resolve: () => Effect.undefined,
+      }),
+    ),
+    Layer.provide(Layer.mock(ThreadLaunch.ThreadLaunchService)({})),
+    Layer.provide(HandoffTestkit.layerUnused),
+    Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
+    Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
+    Layer.provide(Layer.mock(ScheduledTasks.ScheduledTaskService)({})),
+    Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
+    Layer.provide(
+      Layer.mock(RemoteDelegation.RemoteDelegation)({
+        followUp: (_scope, _environmentId, _input, sent) =>
+          sent.taskId === undefined
+            ? Effect.succeed(sent)
+            : Effect.die(new Error("The linked-message fixture does not run delegated tasks.")),
+      }),
+    ),
+    Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
+  );
+  const routes = Layer.mergeAll(
+    HttpApiBuilder.layer(FixtureApi).pipe(
       Layer.provide(
-        Layer.mock(RemoteDelegation.RemoteDelegation)({
-          followUp: (_scope, _environmentId, _input, sent) =>
-            sent.taskId === undefined
-              ? Effect.succeed(sent)
-              : Effect.die(new Error("The linked-message fixture does not run delegated tasks.")),
-        }),
-      ),
-      Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
-    );
-    const routes = Layer.mergeAll(
-      HttpApiBuilder.layer(FixtureApi).pipe(
-        Layer.provide(
-          McpOAuthHttp.layer.pipe(
-            Layer.provide(McpOAuth.layer),
-            // The fixture is never linked to a cloud account; OAuth discovery only reads link state.
-            Layer.provide(
-              Layer.mock(CloudLink.CloudLink)({ linkState: () => Effect.succeed(notCloudLinked) }),
-            ),
+        McpOAuthHttp.layer.pipe(
+          Layer.provide(McpOAuth.layer),
+          // The fixture is never linked to a cloud account; OAuth discovery only reads link state.
+          Layer.provide(
+            Layer.mock(CloudLink.CloudLink)({ linkState: () => Effect.succeed(notCloudLinked) }),
           ),
         ),
-        Layer.provide(ServerHttp.layerServerEnvironmentHttpApi),
-        Layer.provide(AuthHttp.layerAuthenticatedAuth),
       ),
-      McpHttpServer.layerMcpTransport(registrations).pipe(
-        Layer.provide(McpOAuth.layerMcpClientAuthenticator),
-        Layer.provide(
-          Layer.mock(McpSessionRegistry.McpSessionRegistry)({ resolve: () => Effect.undefined }),
-        ),
+      Layer.provide(ServerHttp.layerServerEnvironmentHttpApi),
+      Layer.provide(AuthHttp.layerAuthenticatedAuth),
+    ),
+    McpHttpServer.layerMcpTransport(registrations).pipe(
+      Layer.provide(McpOAuth.layerMcpClientAuthenticator),
+      Layer.provide(
+        Layer.mock(McpSessionRegistry.McpSessionRegistry)({ resolve: () => Effect.undefined }),
       ),
-    ).pipe(Layer.provide(Layer.succeedContext(forwarding)));
-    const listening = yield* HttpRouter.serve(routes, {
-      disableListenLog: true,
-      disableLogger: true,
-    }).pipe(
-      Layer.provideMerge(
-        NodeHttpServer.layer(NodeHttp.createServer, { host: "127.0.0.1", port: 0 }),
+    ),
+  ).pipe(Layer.provide(Layer.succeedContext(forwarding)));
+  const listening = yield* HttpRouter.serve(routes, {
+    disableListenLog: true,
+    disableLogger: true,
+  }).pipe(
+    Layer.provideMerge(NodeHttpServer.layer(NodeHttp.createServer, { host: "127.0.0.1", port: 0 })),
+    Layer.provide(NodeServices.layer),
+    Layer.fresh,
+    Layer.build,
+  );
+  const address = Context.get(listening, HttpServer.HttpServer).address;
+  if (!("port" in address)) return yield* Effect.die("Expected a loopback TCP listener");
+  const url = `http://127.0.0.1:${address.port}`;
+  yield* owner.publish(
+    yield* RuntimeState.makePersistedServerRuntimeState({ config, port: address.port }),
+  );
+  if (afterListening !== undefined) yield* afterListening(url);
+  const mcp = yield* Deferred.await(registered);
+  return {
+    config,
+    environmentId,
+    url,
+    auth: Context.get(linked, EnvironmentAuth.EnvironmentAuth),
+    links: Context.get(linked, PeerLinks.PeerLinks),
+    threads: Context.get(services, ThreadManagement.ThreadManagementService),
+    projects: Context.get(services, ProjectService.ProjectService),
+    orchestrator: Context.get(core, Orchestrator.OrchestratorV2),
+    receipts: Context.get(services, CommandReceiptStore.CommandReceiptStoreV2),
+    sql: Context.get(database, SqlClient.SqlClient),
+    call: (name: string, args: Record<string, unknown>, callerThreadId?: ThreadId) =>
+      mcp.callTool({ name, arguments: args }).pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, {
+          environmentId,
+          requestNamespace: "jones-e2e-owner",
+          thread:
+            callerThreadId === undefined
+              ? undefined
+              : {
+                  threadId: callerThreadId,
+                  providerSessionId: "synthetic-mcp-caller",
+                  providerInstanceId: modelSelection.instanceId,
+                },
+          client:
+            callerThreadId === undefined
+              ? {
+                  sessionId: "jones-e2e-owner",
+                  label: "Synthetic owner",
+                  access: "full-access",
+                }
+              : undefined,
+          capabilities: new Set(["orchestration"] as const),
+          issuedAt: 1,
+        }),
+        Effect.provideService(McpSchema.McpServerClient, mcpClient),
       ),
-      Layer.provide(NodeServices.layer),
-      Layer.fresh,
-      Layer.build,
-    );
-    const address = Context.get(listening, HttpServer.HttpServer).address;
-    if (!("port" in address)) return yield* Effect.die("Expected a loopback TCP listener");
-    const url = `http://127.0.0.1:${address.port}`;
-    yield* owner.publish(
-      yield* RuntimeState.makePersistedServerRuntimeState({ config, port: address.port }),
-    );
-    if (afterListening !== undefined) yield* afterListening(url);
-    const mcp = yield* Deferred.await(registered);
-    return {
-      config,
-      environmentId,
-      url,
-      auth: Context.get(linked, EnvironmentAuth.EnvironmentAuth),
-      links: Context.get(linked, PeerLinks.PeerLinks),
-      threads: Context.get(services, ThreadManagement.ThreadManagementService),
-      projects: Context.get(services, ProjectService.ProjectService),
-      orchestrator: Context.get(core, Orchestrator.OrchestratorV2),
-      receipts: Context.get(services, CommandReceiptStore.CommandReceiptStoreV2),
-      sql: Context.get(database, SqlClient.SqlClient),
-      call: (name: string, args: Record<string, unknown>, callerThreadId?: ThreadId) =>
-        mcp.callTool({ name, arguments: args }).pipe(
-          Effect.provideService(McpInvocationContext.McpInvocationContext, {
-            environmentId,
-            requestNamespace: "jones-e2e-owner",
-            thread:
-              callerThreadId === undefined
-                ? undefined
-                : {
-                    threadId: callerThreadId,
-                    providerSessionId: "synthetic-mcp-caller",
-                    providerInstanceId: modelSelection.instanceId,
-                  },
-            client:
-              callerThreadId === undefined
-                ? {
-                    sessionId: "jones-e2e-owner",
-                    label: "Synthetic owner",
-                    access: "full-access",
-                  }
-                : undefined,
-            capabilities: new Set(["orchestration"] as const),
-            issuedAt: 1,
-          }),
-          Effect.provideService(McpSchema.McpServerClient, mcpClient),
-        ),
-    };
-  }).pipe(Effect.provide(NodeCrypto.layer));
+  };
+}, Effect.provide(NodeCrypto.layer));
 
 export type TestServer = Effect.Success<ReturnType<typeof startServer>>;
 

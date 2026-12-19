@@ -224,7 +224,9 @@ const makeLayerServices = (provider: ProviderDriverKind) => {
     Layer.provide(OrchestrationCommandReceipts.layer),
   );
   const layerManagement = ThreadManagementService.layer.pipe(
-    Layer.provide(Layer.mergeAll(layerRuntime, layerReceipts, layerSettings)),
+    Layer.provide(
+      Layer.mergeAll(layerReceipts, layerSettings).pipe(Layer.provideMerge(layerRuntime)),
+    ),
   );
   const layerProjectService = ProjectService.layer.pipe(
     Layer.provide(
@@ -234,10 +236,9 @@ const makeLayerServices = (provider: ProviderDriverKind) => {
         WorkspacePaths.layer,
         IdAllocator.layer,
         LegacyV1ThreadImporter.layer.pipe(Layer.provide(layerRuntime)),
-        layerRuntime,
         layerSettings,
         layerConfig,
-      ),
+      ).pipe(Layer.provideMerge(layerRuntime)),
     ),
   );
   // Jones: shell subscriptions materialize through the Jones shell cache.
@@ -247,13 +248,13 @@ const makeLayerServices = (provider: ProviderDriverKind) => {
         layerManagement,
         layerProjectService,
         layerEnrichment,
-        layerRuntime,
         ProjectStore.layer,
         OrchestrationEventStore.layer,
         Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
           getEnvironmentId: Effect.succeed(EnvironmentId.make("transfer-test")),
         }),
       ).pipe(
+        Layer.provideMerge(layerRuntime),
         Layer.provideMerge(layerDb),
         Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       ),

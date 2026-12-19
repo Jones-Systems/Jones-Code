@@ -1043,7 +1043,9 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               `;
             const first = sql`ORDER BY candidate.available_at ASC, candidate.created_at ASC, candidate.effect_id ASC LIMIT 1`;
             if (!demoteDeletedThreadCleanup)
-              return sql<{ readonly effect_id: string }>`SELECT candidate.effect_id ${eligible} ${first}`;
+              return sql<{
+                readonly effect_id: string;
+              }>`SELECT candidate.effect_id ${eligible} ${first}`;
             return sql<{ readonly effect_id: string }>`
             -- A deleted thread's cleanup yields to other threads' work. Only look past the first
             -- eligible job when it is deletion cleanup: sorting by this priority would scan the
@@ -1142,12 +1144,12 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           };
           // A zero-claim denial can append run events before releasing this writer.
           // Ordinary claims commit without waiting for the event publication lane.
-          const commitClaim = (
-            // The control lane never claims a provider start.
-            recoveryStartDenial === undefined || lane === "control"
-              ? sql.withTransaction(Effect.tap(claim, (row) => settleDenied(row) ?? Effect.void))
-              : recoveryStartDenial.withClaimTransaction(claim, settleDenied)
-          ).pipe(Effect.withTracerEnabled(false));
+          const commitClaim = // The control lane never claims a provider start.
+            (
+              recoveryStartDenial === undefined || lane === "control"
+                ? sql.withTransaction(Effect.tap(claim, (row) => settleDenied(row) ?? Effect.void))
+                : recoveryStartDenial.withClaimTransaction(claim, settleDenied)
+            ).pipe(Effect.withTracerEnabled(false));
           while (true) {
             retryingSettlement = undefined;
             const row = yield* commitClaim.pipe(

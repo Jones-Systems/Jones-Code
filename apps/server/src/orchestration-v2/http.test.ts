@@ -163,16 +163,17 @@ const serveOrchestrationHttp = (
     );
     const services = yield* Layer.build(
       Layer.mergeAll(
-        runtime,
         ThreadManagementService.layer.pipe(
           Layer.provide(
-            Layer.mergeAll(runtime, CommandReceiptStore.layer, ServerSettings.layerTest({})),
+            Layer.mergeAll(CommandReceiptStore.layer, ServerSettings.layerTest({})).pipe(
+              Layer.provideMerge(runtime),
+            ),
           ),
         ),
         OrchestrationEventStore.layer,
         ProjectStore.layer,
         ProjectionStore.layer,
-      ).pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
+      ).pipe(Layer.provideMerge(runtime), Layer.provideMerge(SqlitePersistence.layerMemory)),
     );
     const eventSink = Context.get(services, EventSinkV2);
     yield* eventSink.write({

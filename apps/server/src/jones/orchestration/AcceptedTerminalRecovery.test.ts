@@ -731,10 +731,7 @@ describe("accepted terminal recovery properties", () => {
   const pick = <const A>(values: ReadonlyArray<A>) =>
     Arbitrary.map(int(0, values.length - 1), (index) => values[index]!);
 
-  type Terminal = Extract<
-    ProviderAdapter.ProviderAdapterEvent,
-    { readonly type: "turn.terminal" }
-  >;
+  type Terminal = Extract<ProviderAdapter.ProviderAdapterEvent, { readonly type: "turn.terminal" }>;
   type Publish = Effect.Success<typeof makeTerminalPublisher>;
   type Publication = Parameters<Publish>[2];
   type Result = Effect.Success<ReturnType<Publish>>;

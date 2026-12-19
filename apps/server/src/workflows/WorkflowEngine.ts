@@ -622,19 +622,20 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         const found: Effect.Effect<
           { readonly entries: ReadonlyArray<Issue | PullRequest>; readonly incomplete: boolean },
           WorkflowForgeError
-        > = trigger.kind === "issues"
-          ? forge.issues
-              .list({
-                project: trigger.project,
-                // Closed ones too: an item can open and close between two looks.
-                state: "all",
-                sort: "created",
-                limit: LOOK_AT_MOST,
-                labels: trigger.labels,
-                query: trigger.query,
-              })
-              .pipe(Effect.map((entries) => ({ entries, incomplete: false })))
-          : pullRequestsUpdatedSince(trigger, sinceMillis);
+        > =
+          trigger.kind === "issues"
+            ? forge.issues
+                .list({
+                  project: trigger.project,
+                  // Closed ones too: an item can open and close between two looks.
+                  state: "all",
+                  sort: "created",
+                  limit: LOOK_AT_MOST,
+                  labels: trigger.labels,
+                  query: trigger.query,
+                })
+                .pipe(Effect.map((entries) => ({ entries, incomplete: false })))
+            : pullRequestsUpdatedSince(trigger, sinceMillis);
         yield* admission
           .run(
             Effect.andThen(

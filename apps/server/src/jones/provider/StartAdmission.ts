@@ -71,10 +71,7 @@ export interface CapturedStartAdmission {
   ) => Effect.Effect<void, ProviderAdapterError>;
   readonly nativeCreationGuard?: NativeProviderExecutionGuard;
   // Only durable original-prefix/no-effect evidence may authorize resending input.
-  readonly classifyResume: Effect.Effect<
-    "unsent" | "native_resume" | "held",
-    ProviderAdapterError
-  >;
+  readonly classifyResume: Effect.Effect<"unsent" | "native_resume" | "held", ProviderAdapterError>;
 }
 
 // The durable command owner supplies this port. There is deliberately no permissive layer.
