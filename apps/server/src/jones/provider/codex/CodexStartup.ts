@@ -2,8 +2,11 @@ import { ProviderDriverKind, type ProviderRuntimeBinding } from "@t3tools/contra
 import {
   hasUnknownRuntimeBinding,
   ProviderAdapterProtocolError,
+  ProviderAdapterTurnStartError,
+  type ProviderAdapterV2TurnInput,
   ProviderRuntimeBindingError,
 } from "@t3tools/provider-core/server/ProviderAdapter";
+import { CodexPreDispatchError } from "@t3tools/provider-core/server/jones/startRefusal";
 import * as CodexErrors from "effect-codex-app-server/errors";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -12,6 +15,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
+import { PromptNotApplied } from "./HistoryDeliveryOutcome.ts";
 import * as ControlAdmission from "../../orchestration/ControlAdmission.ts";
 
 // This is a caller budget, not a measured Codex latency or a process-exit deadline.
@@ -25,6 +29,7 @@ interface StartupProducer {
 interface StartupAttempt {
   readonly operation: StartupOperation;
   readonly deadlineAtMillis: number;
+  stage: CodexPreDispatchError["stage"];
   producer: StartupProducer | undefined;
   target: ControlAdmission.ControlAdmissionTarget | undefined;
   hold: ControlAdmission.StartupHold | undefined;
@@ -79,6 +84,27 @@ const replyNativeId = (reply: unknown) => {
     : undefined;
 };
 
+const isProviderAdapterTurnStartError = Schema.is(ProviderAdapterTurnStartError);
+const isProviderAdapterProtocolError = Schema.is(ProviderAdapterProtocolError);
+const isCodexPreDispatchError = Schema.is(CodexPreDispatchError);
+const isCodexAppServerProcessExitedError = Schema.is(CodexErrors.CodexAppServerProcessExitedError);
+
+// Only the adapter can certify a refusal. A JSON-RPC rejection after enqueue,
+// even a definitive rejection, never supplies this certificate.
+export function codexTurnStartError(input: ProviderAdapterV2TurnInput, cause: unknown) {
+  if (isProviderAdapterTurnStartError(cause)) return cause;
+  const deadline = isProviderAdapterProtocolError(cause) && isCodexPreDispatchError(cause.cause);
+  return new ProviderAdapterTurnStartError({
+    driver: ProviderDriverKind.make("codex"),
+    threadId: input.threadId,
+    providerThreadId: input.providerThread.id,
+    runId: input.runId,
+    ...(deadline
+      ? { refusedBeforePrompt: true, cause: new PromptNotApplied({ cause: cause.cause }) }
+      : { cause }),
+  });
+}
+
 export function makeCodexStartup(
   budgetMs = CODEX_STARTUP_BUDGET_MS,
   admission?: ControlAdmission.ControlAdmission["Service"],
@@ -122,7 +148,10 @@ export function makeCodexStartup(
       : new ProviderAdapterProtocolError({
           driver: ProviderDriverKind.make("codex"),
           detail: "Codex startup exceeded its caller budget before native dispatch",
-          cause: new CodexStartupNotDispatched({ operation: attempt.operation, budgetMs }),
+          cause:
+            attempt.operation === "start"
+              ? new CodexPreDispatchError({ stage: attempt.stage, reason: "deadline" })
+              : new CodexStartupNotDispatched({ operation: attempt.operation, budgetMs }),
         });
   const completeWith = Effect.fn("CodexStartup.completeWith")(function* <A>(handoff: () => A) {
     const attempt = yield* StartupAttemptContext;
@@ -138,6 +167,39 @@ export function makeCodexStartup(
   });
 
   return {
+    stage: (stage: CodexPreDispatchError["stage"]) =>
+      Effect.map(StartupAttemptContext, (attempt) => {
+        if (attempt !== undefined && !attempt.complete) attempt.stage = stage;
+      }),
+    beforePrompt: Effect.gen(function* () {
+      const attempt = yield* StartupAttemptContext;
+      return (cause: unknown) =>
+        new PromptNotApplied({
+          cause: isCodexAppServerProcessExitedError(cause)
+            ? new CodexPreDispatchError({
+                stage: attempt?.stage ?? "producer preparation",
+                reason: "process_exit",
+              })
+            : cause,
+        });
+    }),
+    // The producer owns the ACK observer. Seal its caller synchronously in the
+    // same queue offer that marks startSent, even when the timer is scheduled late.
+    dispatch: Effect.gen(function* () {
+      const attempt = yield* StartupAttemptContext;
+      if (attempt?.operation !== "start" || attempt.complete) return undefined;
+      const clock = yield* Clock.Clock;
+      attempt.stage = "outgoing queue";
+      return {
+        canEnqueue: () =>
+          !attempt.abandoned &&
+          !attempt.complete &&
+          clock.currentTimeMillisUnsafe() < attempt.deadlineAtMillis,
+        enqueued: () => {
+          attempt.complete = true;
+        },
+      };
+    }),
     isUncertain: (producer: StartupProducer) => (uncertain.get(producer)?.size ?? 0) > 0,
     run: Effect.fn("CodexStartup.run")(function* <A, E, R>(
       operation: StartupOperation,
@@ -146,6 +208,7 @@ export function makeCodexStartup(
     ) {
       const attempt: StartupAttempt = {
         operation,
+        stage: "lifecycle admission",
         deadlineAtMillis: (yield* Clock.currentTimeMillis) + budgetMs,
         producer: undefined,
         target,
@@ -251,7 +314,17 @@ export function makeCodexStartup(
         yield* abandon(attempt);
         return yield* budgetFailure(attempt);
       }
+      const clock = yield* Clock.Clock;
       return yield* effect.pipe(
+        Effect.mapError((cause) =>
+          attempt.operation === "start" &&
+          attempt.stage === "outgoing queue" &&
+          !attempt.complete &&
+          !attempt.mayHaveIssued &&
+          clock.currentTimeMillisUnsafe() >= attempt.deadlineAtMillis
+            ? budgetFailure(attempt)
+            : cause,
+        ),
         // oxlint-disable-next-line effecttsgo/on-exit-failure-to-on-error -- legacy Jones finalizer inspects the whole exit
         Effect.onExit((exit) => (Exit.isFailure(exit) ? abandon(attempt) : Effect.void)),
         Effect.mapError((cause) =>
@@ -392,8 +465,7 @@ export function makeCodexStartup(
         attempt.hold = undefined;
       }
     }),
-    // A bound thread's turn/start has its own acknowledgement deadline.
-    // Finish the startup budget before entering that existing turn lifecycle.
+    // Non-prompt operations (such as a native goal command) have their own lifecycle.
     complete: completeWith(() => undefined),
   };
 }

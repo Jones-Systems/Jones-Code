@@ -47,7 +47,29 @@ const requestedRoot = options["--state-dir"];
 if (
   !/[ABCDE]/.test(instance ?? "") ||
   instance.length !== 1 ||
-  !["chain", "all-unavailable"].includes(mode) ||
+  ![
+    "chain",
+    "all-unavailable",
+    "auto-limit",
+    "auto-overload",
+    "auto-mismatch",
+    "auto-post",
+    "auto-stop",
+    "auto-both",
+    "auto-ensure",
+    "auto-native",
+    "auto-exit",
+    "auto-pin",
+    "auto-lost",
+    "auto-pending",
+    "auto-ensure-mismatch",
+    "auto-stale",
+    "auto-followup",
+    "auto-early-limit",
+    "auto-config-exit",
+    "auto-prepared",
+    "auto-split",
+  ].includes(mode) ||
   !requestedRoot ||
   !NodePath.isAbsolute(requestedRoot)
 )
@@ -325,6 +347,15 @@ const handle = ({ id, method, params = {} }) => {
       platformFamily: "unix",
       platformOs: "linux",
     });
+  const auto = mode.startsWith("auto-");
+  if (
+    thread &&
+    instance === "A" &&
+    (mode === "auto-pin" || mode === "auto-config-exit") &&
+    method === "config/read"
+  )
+    process.exit(1);
+  if (auto && method === "config/read") return respond({ config: {}, origins: {} });
   if (method === "account/read")
     return respond({
       account: {
@@ -332,8 +363,47 @@ const handle = ({ id, method, params = {} }) => {
         email: `synthetic-${instance.toLowerCase()}@example.invalid`,
         planType: "plus",
       },
-      requiresOpenaiAuth: false,
+      requiresOpenaiAuth: auto,
     });
+  if (auto && method === "account/rateLimits/read") {
+    const first = instance === "A";
+    if (first && thread && mode === "auto-exit") process.exit(1);
+    if (first && (mode === "auto-ensure" || (mode === "auto-overload" && thread)))
+      return write({ id, error: { code: -32001, message: "synthetic-private-overload" } });
+    const exhausted =
+      (first && mode === "auto-early-limit") ||
+      (!!thread &&
+        (mode === "auto-both" ||
+          (mode === "auto-followup" && thread.turns.length > 0) ||
+          (first &&
+            [
+              "auto-limit",
+              "auto-stop",
+              "auto-pending",
+              "auto-stale",
+              "auto-prepared",
+              "auto-split",
+            ].includes(mode))));
+    return respond({
+      accountId:
+        first && (mode === "auto-ensure-mismatch" || (thread && mode === "auto-mismatch"))
+          ? "synthetic-private-mismatch"
+          : `${mode}-${instance}`,
+      ordinaryUsageAllowed: !exhausted,
+      rateLimits: {
+        limitId: "codex",
+        ...(exhausted
+          ? {
+              primary: {
+                usedPercent: 100,
+                windowDurationMins: 300,
+                resetsAt: Math.floor(Date.now() / 1000) + 3600,
+              },
+            }
+          : {}),
+      },
+    });
+  }
   if (method === "account/rateLimits/read")
     return write({ id, error: { code: -32000, message: "Synthetic usage unavailable" } });
   if (method === "skills/list") return respond({ data: [] });
@@ -463,6 +533,9 @@ const handle = ({ id, method, params = {} }) => {
       recoveredContext: input[0].text.startsWith("Context handoff ("),
       textLength: input[0].text.length,
     });
+    if (mode === "auto-lost") process.exit(1);
+    if (mode === "auto-post")
+      return write({ id, error: { code: -32001, message: "synthetic-private-post-send" } });
     respond({ turn: active });
     notify("turn/started", { threadId: thread.id, turn: active });
     if (options["--hold"] || currentInputMarker(input[0].text) === options["--hold-marker"]) {

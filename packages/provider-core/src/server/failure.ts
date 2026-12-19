@@ -20,7 +20,7 @@ import * as IdAllocator from "./IdAllocator.ts";
 import type { ProviderAdapterFailureReason } from "./ProviderAdapter.ts";
 import * as Schema from "effect/Schema";
 import { providerRuntimeBindingFailureCodeFromCause } from "./jones/ProviderRuntimeBindingDiagnostics.ts";
-import { classifyStartRefusal } from "./jones/startRefusal.ts";
+import { classifyStartRefusal, codexRefusalMessage } from "./jones/startRefusal.ts";
 
 export class ContextHandoffBudgetError extends Schema.TaggedError<ContextHandoffBudgetError>()(
   "ContextHandoffBudgetError",
@@ -118,6 +118,7 @@ function curatedCauseMessages(cause: unknown): {
   const seen = new Set<unknown>();
   let category: (typeof PROVIDER_FAILURE_CATEGORIES)[string];
   let reason: string | undefined;
+  let promptNotApplied = false;
   const categoryMessage = () => {
     if (category === undefined) return undefined;
     return reason
@@ -134,7 +135,27 @@ function curatedCauseMessages(cause: unknown): {
       if (typeof cause !== "object") break;
       const tag = (cause as Record<string, unknown>)._tag;
       switch (tag) {
+        case "ProviderAdapterEnsureThreadError":
+          promptNotApplied = true;
+          break;
+        case "CodexRoutedAccountUsageLimit":
+          return {
+            known: promptNotApplied
+              ? "The verified Codex subscription has reached its usage limit. The prompt was not sent. Retry after the limit resets."
+              : "The verified Codex subscription has reached its usage limit.",
+            category: categoryMessage(),
+          };
+        case "CodexPreDispatchError":
+          return { known: codexRefusalMessage(cause), category: categoryMessage() };
+        case "CodexAccountVerificationError": {
+          const message = codexRefusalMessage(cause);
+          return {
+            known: promptNotApplied ? `${message} The prompt was not sent to Codex.` : message,
+            category: categoryMessage(),
+          };
+        }
         case "PromptNotApplied":
+          promptNotApplied = true;
           // Keep looking for a more specific, safe explanation inside the refusal.
           if (category === PROVIDER_FAILURE_CATEGORIES.ProviderAdapterTurnStartError)
             reason ??= "the prompt was not sent to Codex";
@@ -157,7 +178,6 @@ function curatedCauseMessages(cause: unknown): {
         case "ClaudeConversationNotFoundError":
         case "CursorModelUnavailableError":
         case "CodexGoalObjectiveTooLongError":
-        case "CodexAccountVerificationError":
         case "CodexAppServerUnresponsiveError":
         case "CodexAppServerRetiredError":
         case "ProviderSetupError":

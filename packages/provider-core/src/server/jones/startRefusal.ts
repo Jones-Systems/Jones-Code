@@ -1,4 +1,69 @@
 import * as Cause from "effect/Cause";
+import * as Schema from "effect/Schema";
+
+/** Private account/config replies never belong in the persisted failure. */
+export class CodexAccountVerificationError extends Schema.TaggedError<CodexAccountVerificationError>()(
+  "CodexAccountVerificationError",
+  {
+    stage: Schema.Literals(["login", "configuration", "usage"]),
+    reason: Schema.Literals([
+      "timeout",
+      "overloaded",
+      "process_exit",
+      "unavailable",
+      "unverified",
+      "mismatch",
+    ]),
+  },
+) {
+  override get message(): string {
+    if (this.reason === "mismatch")
+      return "The running Codex account differs from the subscription selected by Auto. Restore the original login before retrying.";
+    if (this.reason === "timeout")
+      return `Codex Auto timed out checking the subscription's ${this.stage}. Retry when the provider responds.`;
+    if (this.reason === "overloaded" || this.reason === "process_exit")
+      return `Codex Auto ${this.reason === "overloaded" ? "was overloaded" : "lost the provider process"} while checking the subscription's ${this.stage}. Retry when the provider responds.`;
+    if (this.reason === "unavailable")
+      return `Codex Auto could not read the subscription's ${this.stage}. Check the provider connection and retry.`;
+    return `Codex Auto could not verify the subscription's ${this.stage}. Check the selected login and provider settings.`;
+  }
+}
+
+export class CodexPreDispatchError extends Schema.TaggedError<CodexPreDispatchError>()(
+  "CodexPreDispatchError",
+  {
+    stage: Schema.Literals([
+      "lifecycle admission",
+      "producer preparation",
+      "context preparation",
+      "configuration",
+      "prior turn completion",
+      "account verification",
+      "outgoing queue",
+    ]),
+    reason: Schema.Literals(["deadline", "process_exit"]),
+  },
+) {
+  override get message(): string {
+    const reason =
+      this.reason === "deadline"
+        ? "the pre-dispatch deadline expired"
+        : "the provider process exited";
+    return `Codex stopped during ${this.stage} because ${reason}. The prompt was not sent. Check the provider and retry.`;
+  }
+}
+
+const isVerificationError = Schema.is(CodexAccountVerificationError);
+const isCodexPreDispatchError = Schema.is(CodexPreDispatchError);
+
+// Reconstruct from closed fields. A provider-supplied message may contain private configuration.
+export function codexRefusalMessage(error: unknown): string {
+  if (isVerificationError(error))
+    return new CodexAccountVerificationError({ stage: error.stage, reason: error.reason }).message;
+  if (isCodexPreDispatchError(error))
+    return new CodexPreDispatchError({ stage: error.stage, reason: error.reason }).message;
+  return "Codex could not prepare this turn. The prompt was not sent. Check the provider and retry.";
+}
 
 /** Claude's query exited before the turn attached, so the prompt was never offered. */
 export const CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL =

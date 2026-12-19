@@ -771,6 +771,7 @@ export const RunExecutionServiceV2Error = Schema.Union([
 export type RunExecutionServiceV2Error = typeof RunExecutionServiceV2Error.Type;
 
 export interface RunExecutionServiceV2StartRootRunInput {
+  readonly replaceRefusal?: (error: unknown) => Effect.Effect<boolean>;
   readonly goalContinuityContext?: GoalContinuityContext;
   readonly checkContinuity?: () => Effect.Effect<
     void,
@@ -3013,11 +3014,10 @@ export const layer: Layer.Layer<
           ),
           Effect.catchCause((cause) => {
             const usageLimit = routedCodexUsageFailure(cause);
-            return Effect.logError("orchestration V2 provider turn start failed", {
+            const finalize = Effect.logError("orchestration V2 provider turn start failed", {
               runId: input.run.id,
               cause,
             }).pipe(
-              Effect.andThen(Fiber.interrupt(providerEventFiber)),
               Effect.andThen(Ref.get(latestProviderThread)),
               Effect.flatMap((providerThread) =>
                 Ref.get(latestTurnItemOrdinal).pipe(
@@ -3042,7 +3042,6 @@ export const layer: Layer.Layer<
                                 usageLimit === undefined
                                   ? appFailureCodeFromCause(cause)
                                   : "usageLimitExceeded",
-                              message: usageLimit?.message,
                               class:
                                 usageLimit !== undefined
                                   ? "usage_limit"
@@ -3081,6 +3080,10 @@ export const layer: Layer.Layer<
                       }),
                     ),
               ),
+            );
+            return Fiber.interrupt(providerEventFiber).pipe(
+              Effect.andThen(input.replaceRefusal?.(cause) ?? Effect.succeed(false)),
+              Effect.flatMap((replaced) => (replaced ? Effect.void : finalize)),
             );
           }),
         );
