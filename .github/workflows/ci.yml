@@ -1238,6 +1238,7 @@ jobs:
         id: server_manifest
         if: >-
           ${{ github.repository == 'Jones-Systems/Jones-Code' && github.event_name == 'pull_request' &&
+              github.run_attempt == 1 &&
               github.event.pull_request.head.repo.full_name == github.repository &&
               github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' &&
               vars.JONES_TASK_CACHE_URL != '' && vars.JONES_SERVER_R2_CACHE != 'off' }}
@@ -1286,7 +1287,8 @@ jobs:
           # (upstream d51bc58f5e0). Escape non-ASCII in the log only; the JSON
           # report and the timings files are written directly by the test run.
           run_shard() {
-            if [[ "$JONES_RESULT_CACHE_READY" == true ]]; then
+            # A rerun must execute every file, even if the legacy archive was restored.
+            if [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$JONES_RESULT_CACHE_READY" == true ]]; then
               echo "TEST_COMMAND=node scripts/jones/ci/server-result-cache.mjs run-rollout --shard ${{ matrix.shard }}/${{ strategy.job-total }}" >> "$GITHUB_ENV"
               env -u JONES_SERVER_SHARD_TIMINGS_PATH VITE_CACHE_PATH="$JONES_RESULT_CACHE_PATH" VP_REMOTE_CACHE=off \
                 node scripts/jones/ci/server-result-cache.mjs run-rollout
@@ -1315,6 +1317,19 @@ jobs:
 
       - *test_receipt
       - *test_receipt_upload
+
+      - name: Upload server cache escape evidence
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: server-cache-escape-a${{ github.run_attempt }}-s${{ matrix.shard }}-of-${{ strategy.job-total }}
+          path: ${{ runner.temp }}/server-cache-escape.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Report R2 bypass for serial and legacy shards
+        if: always() && steps.tests.outcome != 'skipped' && !startsWith(env.TEST_COMMAND, 'node scripts/jones/ci/server-hosted-run.mjs ')
+        run: echo "Server shard ${{ matrix.shard }}/${{ strategy.job-total }} · R2 hits 0 · misses 0 · files saved 0 (bypassed)." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Seed a bounded sample from the fresh main shard
         id: result_seed
@@ -1395,7 +1410,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
-  # Advisory. After every serial main shard passes fresh, store one compact manifest of per-file
+  # Advisory. After every main shard passes fresh, store one compact manifest of per-file
   # input digests and case outcomes in the Jones task cache and leave an immutable marker artifact
   # naming its SHA-256. Pull request shards resolve that marker through the Actions API. Only this
   # job holds OIDC permission; test_server never does. Cloudflare trouble warns and never fails main.

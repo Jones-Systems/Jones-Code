@@ -676,8 +676,8 @@ failing main.
 A trusted same-repository pull request shard (not a fork or Dependabot, with
 `T3_TASK_CACHE_READ_TOKEN` present) uses the first parent of the checked-out
 PR merge commit as its base when the second parent matches the event's PR head.
-Otherwise it uses the event's base SHA. It checks up to ten completed canonical
-main `ci.yml` pushes with a conclusion of `success` or `failure` for an unexpired
+Otherwise it uses the event's base SHA. On the first attempt it requests 30 completed
+main `ci.yml` pushes and checks up to 20 canonical successes or failures for an unexpired
 immutable marker and chooses the closest related commit. For a failed workflow,
 it uses the newest marker attempt on which `Test Server 1` through `Test Server 8` and
 `Server Cache (main R2 publisher)` completed successfully. An unsuccessful or
@@ -699,12 +699,15 @@ The shard's `server-result-cache.json` records each file as fresh or cached with
 its producer, and the Vitest JSON stays fresh evidence only. These shards do
 not contribute timings; only the serial shard or nightly oracle produces weights.
 
-To disable Phase 2 R2 reuse and publication, set `JONES_SERVER_R2_CACHE` to
-`off` under **Settings → Secrets and variables → Actions → Variables**. If
-`JONES_SERVER_RESULT_CACHE` is `on`, shards may still restore legacy GitHub
-Actions archives. For a fully fresh run, set both switches to `off` and choose
-**Re-run all jobs**. Each shard reads the switches again on each attempt.
-Reruns that predate the rollout retain their original workflow definition.
+**Break glass after a server cache escape**
+
+1. Open the failed shard's `server-cache-escape-a<attempt>-s<shard>-of-<count>` artifact (30 days).
+   Compare the cached producer and fresh result for the named file. A cache miss alone is harmless.
+2. For a verified escape, **bump `JONES_SERVER_R2_CACHE_EPOCH` to a new value** under
+   **Settings → Secrets and variables → Actions → Variables** to invalidate prior results.
+3. Choose **Re-run failed jobs**. Rerun shards execute every file fresh. Investigate the disagreement
+   even if the rerun passes. To suspend reuse and publication, set `JONES_SERVER_R2_CACHE` and
+   `JONES_SERVER_RESULT_CACHE` to `off`. Older runs retain their original workflow definition.
 
 Apple Silicon jobs install dependencies from the lockfile on every run.
 They do not restore or save the pnpm package-store archive. In recent CI runs,
