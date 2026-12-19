@@ -32,7 +32,7 @@ import * as Ingestor from "../../orchestration-v2/ProviderEventIngestor.ts";
 import * as ThreadCommands from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as Instances from "../../provider/ProviderInstanceRegistry.ts";
 import * as Git from "../../vcs/GitVcsDriver.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
 import { pruneEventLogLikeUpstream } from "../persistence/prunedEventLog.testkit.ts";
 import {
   captureDeletionGroupPhysical,
@@ -149,7 +149,7 @@ const setup = Effect.gen(function* () {
     status: "ready" as const,
     cwd: target.path,
     model: null,
-    capabilities: CodexProviderCapabilitiesV2,
+    capabilities: CodexProviderCapabilities,
     createdAt: DateTime.makeUnsafe(at),
     updatedAt: DateTime.makeUnsafe(at),
     lastError: null,

@@ -907,7 +907,7 @@ export const historyScenario = ({
             Effect.sync(() => {
               interrupts++;
             }),
-        } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
+        } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime,
         run,
         rootNode,
         providerThread,

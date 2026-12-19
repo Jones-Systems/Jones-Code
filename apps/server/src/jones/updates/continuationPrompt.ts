@@ -1,15 +1,15 @@
-import type { ProviderAdapterV2TurnInput } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterTurnInput } from "@t3tools/provider-core/server/ProviderAdapter";
 
 /** Codex requires input even after resuming the original native conversation. */
 export function continuationPrompt(
-  input: ProviderAdapterV2TurnInput,
+  input: ProviderAdapterTurnInput,
   options: {
     readonly sameNativeThread: boolean;
     readonly noteContinuation: boolean;
     readonly context: string;
     readonly userText: string;
   },
-): ProviderAdapterV2TurnInput {
+): ProviderAdapterTurnInput {
   const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = input;
   const needsPrompt =
     input.providerThread.driver === "codex" ||

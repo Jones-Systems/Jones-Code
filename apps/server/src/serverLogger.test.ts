@@ -21,12 +21,9 @@ import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ServerLogger from "./serverLogger.ts";
 import * as ServerSettings from "./serverSettings.ts";
-import {
-  announceStartupPairingUrl,
-  logBrowserAutoOpenUnavailable,
-  maybeOpenBrowser,
-  openStartupBrowser,
-} from "./serverRuntimeStartup.ts";
+import { maybeOpenBrowser, openStartupBrowser } from "./serverRuntimeStartup.ts";
+import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
+import { logStartupPairingIssued } from "./jones/startupAccessLogging.ts";
 
 const layerCollector = (bodies: Array<string>) =>
   Layer.succeed(
@@ -150,10 +147,23 @@ describe("ServerLoggerLive", () => {
         );
 
         const body = bodies.join("\n");
-        assert.include(body, "Authentication required");
+        assert.include(body, "Startup pairing credential issued; credential output withheld.");
         assert.notInclude(body, pairingToken);
         const printed = yield* printedLines;
-        assert.isTrue(printed.some((line) => line.trim() === `pairingUrl: ${pairingUrl}`));
+        assert.notInclude(printed.join("\n"), pairingUrl);
+        assert.notInclude(printed.join("\n"), pairingToken);
+      }).pipe(Effect.provide(TestConsole.layer)),
+    );
+
+    it.effect("keeps the token off the span events the trace file records", () =>
+      Effect.gen(function* () {
+        const { spans } = yield* logInSpanThrough({}, announce);
+
+        const events = JSON.stringify(
+          spans.flatMap((span) => span.events.map(([name, , attributes]) => [name, attributes])),
+        );
+        assert.include(events, "Startup pairing credential issued; credential output withheld.");
+        assert.notInclude(events, pairingToken);
       }).pipe(Effect.provide(TestConsole.layer)),
     );
 
@@ -249,18 +259,16 @@ describe("ServerLoggerLive", () => {
 
     it.effect("prints the full URL but keeps its token out of exported log records", () =>
       Effect.gen(function* () {
-        const { requests } = yield* logInSpanThrough(
+        const { bodies } = yield* logInSpanThrough(
           { otlpLogsUrl: "https://collector.example.com/v1/logs" },
           announce,
         );
 
-        const body = requests.map((request) => request.body).join("\n");
+        const body = bodies.join("\n");
         assert.include(body, "Authentication required");
         assert.notInclude(body, pairingToken);
-        const printed = (yield* TestConsole.logLines).map((line) =>
-          Array.isArray(line) ? line.join(" ") : String(line),
-        );
-        assert.isTrue(printed.some((line) => line.includes(`pairingUrl: ${pairingUrl}`)));
+        const printed = yield* printedLines;
+        assert.isTrue(printed.some((line) => line.trim() === `pairingUrl: ${pairingUrl}`));
       }).pipe(Effect.provide(TestConsole.layer)),
     );
 

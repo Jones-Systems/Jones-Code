@@ -39,7 +39,7 @@ import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as GitWorkflow from "../../git/GitWorkflowService.ts";
 import * as McpSessionRegistryTestkit from "../../mcp/McpSessionRegistry.testkit.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
@@ -47,7 +47,7 @@ import * as ProjectionMaintenance from "../../orchestration-v2/ProjectionMainten
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as ProviderSessionManager from "../../orchestration-v2/ProviderSessionManager.ts";
-import { layerNoTaskFolders } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
+import { layerNoTaskFolders } from "../orchestration/ProviderTurnStart.testkit.ts";
 import * as RuntimeLayer from "../../orchestration-v2/runtimeLayer.ts";
 import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
@@ -78,7 +78,7 @@ const providerInstance = {
   orchestrationAdapter: {
     instanceId: modelSelection.instanceId,
     driver,
-    getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+    getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
     openSession: () => Effect.die("sessions are not used by settlement restore tests"),
   } as ProviderAdapterV2Shape,
@@ -423,7 +423,7 @@ it.layer(TestLayer)("settlement restore", (it) => {
                 status: "running",
                 cwd: process.cwd(),
                 model: modelSelection.model,
-                capabilities: CodexProviderCapabilitiesV2,
+                capabilities: CodexProviderCapabilities,
                 createdAt: now,
                 updatedAt: now,
                 lastError: null,
@@ -553,7 +553,7 @@ it.layer(TestLayer)("settlement restore", (it) => {
               status: "running",
               cwd: process.cwd(),
               model: modelSelection.model,
-              capabilities: CodexProviderCapabilitiesV2,
+              capabilities: CodexProviderCapabilities,
               createdAt: now,
               updatedAt: now,
               lastError: null,

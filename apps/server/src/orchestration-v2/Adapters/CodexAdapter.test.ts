@@ -67,6 +67,13 @@ import { resolveProviderCompatibility } from "../../provider/providerCompatibili
 import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 import { CODEX_DEFAULT_INSTANCE_ID, CODEX_DRIVER_KIND } from "./CodexAdapterSupport.ts";
 import * as CodexAdapter from "./CodexAdapter.ts";
+import * as ControlAdmission from "../../jones/orchestration/ControlAdmission.ts";
+import { buildAppIdentityInstructions } from "../../jones/runtimeIdentity/AppIdentity.ts";
+import { CODEX_STARTUP_BUDGET_MS } from "../../jones/provider/codex/CodexStartup.ts";
+import {
+  CODEX_START_ACK_TIMEOUT_MS,
+  CodexPendingStartStop,
+} from "../../jones/provider/codex/CodexLateStartRecovery.ts";
 import {
   codexRpcError,
   codexTransportError,
@@ -74,7 +81,23 @@ import {
   type FakeCodexClientOptions,
 } from "./CodexFakeClient.ts";
 
-const layerAdapterTest = Layer.merge(AdapterHarness.testLayer(), ServerSettings.layerTest());
+// Jones: the Codex runtime admits control requests through ControlAdmission.
+const layerAdapterTest = Layer.mergeAll(
+  AdapterHarness.testLayer(),
+  ServerSettings.layerTest(),
+  ControlAdmission.layer,
+);
+// Jones: a turn without T3 Code's MCP tools still carries the app identity.
+const withoutJonesIdentity = <V>(context: Record<string, V> | undefined) => {
+  if (context === undefined) return undefined;
+  const { jones_code_identity: identity, ...rest } = context;
+  if (identity !== undefined)
+    assert.deepEqual(identity as unknown, {
+      kind: "application",
+      value: buildAppIdentityInstructions(),
+    });
+  return Object.keys(rest).length === 0 ? undefined : rest;
+};
 const isProviderAdapterEventStreamError = Schema.is(
   ProviderAdapter.ProviderAdapterEventStreamError,
 );

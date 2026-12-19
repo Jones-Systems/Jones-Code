@@ -68,7 +68,7 @@ import * as ProjectStore from "./ProjectStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
-import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import { unusedCorePorts } from "../jones/testing/UnusedCorePorts.testkit.ts";
 import { makeUsageLimitRecoveryStore } from "../jones/usageLimitRecovery/Store.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -229,6 +229,24 @@ describe("isAutoSettlementCandidate", () => {
 });
 
 describe("resolveAutoSettlementAt", () => {
+  it("holds a finished PR for a live monitor without changing inactivity settlement", () => {
+    const input = {
+      thread: shell({ pendingBackgroundTasks: [{ taskId: "progress", kind: "monitor" }] }),
+      nowMs: NOW_MS,
+      autoSettleOnMerge: true,
+      autoSettleAfterDays: 7,
+    };
+    expect(
+      ThreadSettlementService.resolveAutoSettlementAt({
+        ...input,
+        pullRequest: { state: "closed", closedAt: DateTime.formatIso(at(-1)) },
+      }),
+    ).toBeNull();
+    expect(
+      ThreadSettlementService.resolveAutoSettlementAt({ ...input, pullRequest: null }),
+    ).toEqual(input.thread.createdAt);
+  });
+
   it("keeps a planning thread active when the agent merges a PR from another checkout", () => {
     const link = { ...persistedLink("merged", at(-5 * 60_000)), source: "agent" as const };
     const thread = shell({

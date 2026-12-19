@@ -16,6 +16,9 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -24,7 +27,7 @@ import * as Tracer from "effect/Tracer";
 
 import type * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import {
-  makeScheduledTaskServiceLayer,
+  makeScheduledTaskDepsLayer,
   makeStubLaunchResult,
 } from "../../testkit/ScheduledTaskHarness.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
@@ -103,6 +106,14 @@ const withService = <A, E>(
   options: {
     readonly failLaunches?: { remaining: number };
     readonly gate?: Deferred.Deferred<void>;
+    // Jones: holds the webhook frame's random bytes, so a test can order concurrent deliveries.
+    readonly frameGate?: {
+      readonly started: Deferred.Deferred<void>;
+      readonly release: Deferred.Deferred<void>;
+    };
+    // Jones: a launch whose command already ran answers without starting again.
+    readonly completedLaunches?: Set<string>;
+    readonly gateForTask?: (input: LaunchInput) => Deferred.Deferred<void> | undefined;
     readonly sql?: SqlClient.SqlClient;
     readonly workers?: Map<string, Effect.Effect<void>>;
     readonly policy?: ManagedPolicyDocument;
@@ -112,7 +123,27 @@ const withService = <A, E>(
     const launches = yield* Queue.unbounded<LaunchInput>();
     const secretsByRef = new Map<string, string>();
 
-    const serviceLayer = makeScheduledTaskServiceLayer({
+    const frameGate = options.frameGate;
+    const layerRandom =
+      frameGate === undefined
+        ? Layer.empty
+        : Layer.effect(
+            SecureRandom.SecureRandom,
+            Effect.gen(function* () {
+              const crypto = yield* SecureRandom.SecureRandom;
+              return {
+                ...crypto,
+                randomBytes: (size: number) =>
+                  size === 6
+                    ? Deferred.succeed(frameGate.started, undefined).pipe(
+                        Effect.andThen(Deferred.await(frameGate.release)),
+                        Effect.andThen(crypto.randomBytes(size)),
+                      )
+                    : crypto.randomBytes(size),
+              };
+            }),
+          ).pipe(Layer.provide(NodePlatformCrypto.layer));
+    const depsLayer = makeScheduledTaskDepsLayer({
       ...(options.sql === undefined ? {} : { sql: options.sql }),
       ...(options.policy === undefined ? {} : { policy: options.policy }),
       ...(options.workers === undefined
@@ -135,8 +166,12 @@ const withService = <A, E>(
         launch: (input) =>
           Effect.suspend(() => {
             const threadId = ThreadId.make("thread-1");
+            if (options.completedLaunches?.has(input.commandId))
+              return Effect.succeed(makeStubLaunchResult(threadId, input, false));
+            options.completedLaunches?.add(input.commandId);
+            const gate = options.gateForTask?.(input) ?? options.gate;
             return Queue.offer(launches, input).pipe(
-              Effect.andThen(options.gate ? Deferred.await(options.gate) : Effect.void),
+              Effect.andThen(gate ? Deferred.await(gate) : Effect.void),
               Effect.andThen(
                 Effect.sync(() => {
                   if (options.failLaunches && options.failLaunches.remaining-- > 0)
@@ -158,6 +193,10 @@ const withService = <A, E>(
         },
       }),
     });
+    const serviceLayer = ScheduledTaskService.layer.pipe(
+      Layer.provide(layerRandom),
+      Layer.provideMerge(depsLayer),
+    );
 
     return yield* Effect.gen(function* () {
       const service = yield* ScheduledTaskService.ScheduledTaskService;

@@ -33,9 +33,10 @@ import {
   CODEX_DEFAULT_INSTANCE_ID,
   CODEX_DRIVER_KIND,
   CodexAppServerClientFactory,
+  type CodexAppServerClientFactoryShape,
 } from "./CodexAdapterSupport.ts";
 
-export { makeReplayServerConfig } from "../testkit/ProviderReplayHarness.ts";
+export { makeReplayServerConfig } from "../../../testkit/ProviderReplayHarness.ts";
 
 const DEFAULT_CODEX_SETTINGS = Schema.decodeSync(CodexSettings)({});
 
@@ -126,12 +127,18 @@ export function makeCodexReplayClientFactory(input: {
   readonly observeFrame?: (frame: unknown) => void;
   readonly observeOutgoingFrame?: (frame: unknown) => void;
   readonly onProtocolLog?: CodexClient.CodexAppServerClientOptions["logger"];
-}): CodexAdapterV2.CodexAppServerClientFactoryShape {
+}): CodexAppServerClientFactoryShape {
   const replayLayer = (options: CodexClient.CodexAppServerClientOptions) =>
     input.driver === undefined
-      ? CodexReplay.layerReplay(input.transcript)
-      : CodexReplay.layerReplayWithDriver(input.driver);
-  const layerReplayClientFactory = Layer.succeed(CodexAppServerClientFactory, {
+      ? CodexReplay.layerReplay(input.transcript, options)
+      : CodexReplay.layerReplayWithDriver(input.driver, options);
+  const recordedGoalControl = input.transcript.entries.some(
+    (entry) =>
+      entry.type === "expect_outbound" &&
+      Predicate.isObject(entry.frame) &&
+      (entry.frame.method === "thread/goal/get" || entry.frame.method === "thread/goal/set"),
+  );
+  return {
     open: (openInput) =>
       Effect.gen(function* () {
         const processExited = yield* Deferred.make<void>();
@@ -191,12 +198,12 @@ export function makeCodexReplayClientFactory(input: {
 
 export function layer(
   input: Parameters<typeof makeCodexReplayClientFactory>[0] & {
-    readonly onSessionOpened?: (runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime) => void;
+    readonly onSessionOpened?: (runtime: ProviderAdapter.ProviderAdapterSessionRuntime) => void;
     readonly onTurnStartReturned?: () => void;
   },
 ) {
   const layerReplayClientFactory = Layer.succeed(
-    CodexAdapterV2.CodexAppServerClientFactory,
+    CodexAppServerClientFactory,
     makeCodexReplayClientFactory(input),
   );
   const layerServerConfig = Layer.effect(
@@ -216,7 +223,7 @@ export function layer(
           ? adapter
           : {
               ...adapter,
-              openSession: (value: ProviderAdapter.ProviderAdapterV2OpenSessionInput) =>
+              openSession: (value: ProviderAdapter.ProviderAdapterOpenSessionInput) =>
                 adapter.openSession(value).pipe(
                   Effect.tap((runtime) => Effect.sync(() => input.onSessionOpened?.(runtime))),
                   Effect.map((runtime) =>
@@ -227,7 +234,7 @@ export function layer(
                           get providerSession() {
                             return runtime.providerSession;
                           },
-                          startTurn: (value: ProviderAdapter.ProviderAdapterV2TurnInput) =>
+                          startTurn: (value: ProviderAdapter.ProviderAdapterTurnInput) =>
                             runtime
                               .startTurn(value)
                               .pipe(Effect.tap(() => Effect.sync(input.onTurnStartReturned!))),
@@ -367,7 +374,7 @@ export function codexReplayPreamble(input: {
       frame: {
         id: 2,
         method: "thread/start",
-        params: { config: CodexAdapterV2.CODEX_THREAD_CONFIG },
+        params: { config: CodexAdapter.CODEX_THREAD_CONFIG },
       },
     },
     {

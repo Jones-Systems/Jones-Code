@@ -25,8 +25,11 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as DateTime from "effect/DateTime";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as PlatformError from "effect/PlatformError";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -56,6 +59,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
+import * as TaskFolders from "../workspace/TaskFolders.ts";
 import type * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as WorktreeMcpService from "./WorktreeMcpService.ts";
 
@@ -103,10 +107,25 @@ interface HarnessOptions {
   readonly dispatchGate?: Effect.Effect<void>;
   readonly existingBranchWorktreePath?: string | null;
   readonly worktreeBaseMissing?: boolean;
+  // Jones hooks.
+  readonly notARepo?: boolean;
+  readonly setupScript?: "started" | "dies";
+  readonly threadAttachedOnRecheck?: boolean;
+  readonly threadArchivedOnRecheck?: boolean;
+  readonly threadReadFailsOnRecheck?: boolean;
+  readonly createWorktreeGate?: Effect.Effect<void>;
+  /** The first worktree creation fails, so the thread stays unbound for a later handoff. */
+  readonly createWorktreeFailsOnce?: boolean;
+  readonly existsFails?: boolean;
+  /** Registers the project at a real checkout instead of the fixed `/repo/project`. */
+  readonly workspaceRoot?: string;
+  /** Provides the durable conversation handoff, which reads Git before the thread-bound path does. */
+  readonly durableHandoff?: boolean;
 }
 
 const makeHarness = (options: HarnessOptions = {}) => {
   const thread = options.thread ?? {};
+  const projectRoot = options.workspaceRoot ?? workspaceRoot;
   const dispatch = vi.fn(
     (
       command: Parameters<
@@ -126,14 +145,32 @@ const makeHarness = (options: HarnessOptions = {}) => {
       ? Effect.succeed(null)
       : Effect.succeed({ commitSha: "abc123", remoteRefName: "origin/dev" }),
   );
+  let createWorktreeFailures = options.createWorktreeFailsOnce === true ? 1 : 0;
   const createWorktree = vi.fn(
-    (input: { readonly newRefName?: string | undefined; readonly path: string | null }) =>
-      Effect.succeed({
-        worktree: {
-          path: input.path ?? `/worktrees/project/${input.newRefName}`,
-          refName: input.newRefName ?? "detached",
-        },
-      }),
+    (input: {
+      readonly cwd: string;
+      readonly newRefName?: string | undefined;
+      readonly path: string | null;
+    }) =>
+      createWorktreeFailures-- > 0
+        ? Effect.fail(
+            new GitCommandError({
+              operation: "test.createWorktree",
+              command: "git worktree add",
+              cwd: input.cwd,
+              detail: "simulated worktree creation failure",
+            }),
+          )
+        : (options.createWorktreeGate ?? Effect.void).pipe(
+            Effect.andThen(
+              Effect.succeed({
+                worktree: {
+                  path: input.path ?? `/worktrees/project/${input.newRefName}`,
+                  refName: input.newRefName ?? "detached",
+                },
+              }),
+            ),
+          ),
   );
   const listRefs = vi.fn((input: { readonly cwd: string; readonly query?: string | undefined }) =>
     Effect.succeed({
@@ -156,7 +193,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
   );
   const localStatus = vi.fn((_: unknown) =>
     Effect.succeed({
-      isRepo: true,
+      isRepo: options.notARepo !== true,
       hasPrimaryRemote: true,
       isDefaultRef: false,
       refName: options.currentBranch === undefined ? "dev" : options.currentBranch,
@@ -166,15 +203,18 @@ const makeHarness = (options: HarnessOptions = {}) => {
   );
   const refreshAfterCheckout = vi.fn((_: string) => Effect.void);
   const runForThread = vi.fn((input: { readonly worktreePath: string }) =>
-    Effect.succeed({
-      status: "started",
-      async: false,
-      scriptId: "setup",
-      scriptName: "Setup",
-      scriptCommand: "vp install",
-      terminalId: "setup-terminal",
-      cwd: input.worktreePath,
-    } as const),
+    options.setupScript === "dies"
+      ? Effect.die(new Error("setup runner defect"))
+      : Effect.succeed({
+          status: "started",
+          async: false,
+          scriptId: "setup",
+          scriptName: "Setup",
+          scriptCommand: "vp install",
+          writeCompletion: Effect.void,
+          terminalId: "setup-terminal",
+          cwd: input.worktreePath,
+        } as const),
   );
 
   const layerDatabase = SqlitePersistence.layerMemory.pipe(Layer.provide(NodeServices.layer));
@@ -251,7 +291,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
         payload: {
           projectId,
           title: "Worktree test project",
-          workspaceRoot,
+          workspaceRoot: projectRoot,
           defaultModelSelection: null,
           scripts: [],
           createdAt: "2026-01-01T00:00:00.000Z",
@@ -287,6 +327,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
       });
     }),
   );
+  let threadReads = 0;
   const layerWrappedThreads = Layer.effect(
     ThreadManagementService.ThreadManagementService,
     Effect.map(ThreadManagementService.ThreadManagementService, (real) =>
@@ -311,9 +352,68 @@ const makeHarness = (options: HarnessOptions = {}) => {
                     : real.dispatch(command),
             ),
           ),
+        // Jones: the second read is the handoff's recheck after creating the worktree.
+        getThreadRecords: (id, nodes) =>
+          Effect.suspend(() => {
+            const recheck = ++threadReads > 1;
+            if (recheck && options.threadReadFailsOnRecheck === true) {
+              return Effect.fail(
+                new Orchestrator.OrchestratorDispatchError({
+                  commandId: CommandId.make("command:test:recheck"),
+                  commandType: "thread.metadata.update",
+                }),
+              ) as never;
+            }
+            return real.getThreadRecords(id, nodes).pipe(
+              Effect.map((records) =>
+                !recheck
+                  ? records
+                  : options.threadAttachedOnRecheck === true
+                    ? {
+                        ...records,
+                        thread: { ...records.thread, worktreePath: "/worktrees/project/raced" },
+                      }
+                    : options.threadArchivedOnRecheck === true
+                      ? {
+                          ...records,
+                          thread: {
+                            ...records.thread,
+                            archivedAt: DateTime.makeUnsafe("2026-01-02T00:00:00.000Z"),
+                          },
+                        }
+                      : records,
+              ),
+            );
+          }),
       }),
     ),
   );
+  // Jones removes a created checkout through task folders, which own the removal fences.
+  const layerWrappedTaskFolders = Layer.effect(
+    TaskFolders.TaskFolders,
+    Effect.map(TaskFolders.TaskFolders, (real) =>
+      TaskFolders.TaskFolders.of({
+        ...real,
+        removeForProjectFolder: (input) => removeWorktree(input),
+      }),
+    ),
+  );
+  const layerFileSystem = options.existsFails
+    ? FileSystem.layerNoop({
+        exists: (path) =>
+          Effect.fail(
+            PlatformError.systemError({
+              _tag: "PermissionDenied",
+              module: "FileSystem",
+              method: "exists",
+              pathOrDescriptor: path,
+            }),
+          ),
+      })
+    : Layer.empty;
+  const layerConversationPolicy = options.durableHandoff
+    ? ConversationPolicy.layer.pipe(Layer.provide(layerSupport))
+    : Layer.empty;
   const layerWrappedGit = Layer.effect(
     GitWorkflowService.GitWorkflowService,
     Effect.map(GitWorkflowService.GitWorkflowService, (real) =>
@@ -360,18 +460,26 @@ const makeHarness = (options: HarnessOptions = {}) => {
     ),
   );
 
-  const layer = WorktreeMcpService.layer.pipe(
+  const layerWithStores = WorktreeMcpService.layer.pipe(
+    Layer.provide(layerFileSystem),
+    Layer.provide(layerConversationPolicy),
     Layer.provide(layerSeed),
     Layer.provide(layerWrappedThreads),
     Layer.provide(layerWrappedGit),
     Layer.provide(layerWrappedSetupRunner),
+    Layer.provide(layerWrappedTaskFolders),
     Layer.provide(layerVcsBroadcaster),
-    Layer.provide(layerSupport),
+    Layer.provideMerge(layerSupport),
   );
+  const layer = layerWithStores;
 
   return {
     layer,
+    /** Jones: the same build with its stores, for tests that share one database across calls. */
+    layerWithStores,
     scope,
+    listRefs,
+    deleteLocalBranch,
     dispatch,
     refreshAfterCheckout,
     fetchWorktreeBaseCommit,
@@ -415,18 +523,17 @@ const runStatus = (harness: ReturnType<typeof makeHarness>) =>
 const decodeHandoffInput = Schema.decodeUnknownEffect(WorktreeMcpHandoffInput);
 
 describe("t3_worktree_handoff", () => {
-  it.effect("rolls back a late handoff when another run has taken over the thread", () => {
+  // Jones: once the binding is issued its outcome decides the checkout, so a refused late
+  // handoff keeps the worktree it created instead of removing it.
+  it.effect("refuses a late handoff when another run has taken over the thread", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const exit = yield* Effect.exit(
         runHandoff(harness, { branch: "feature/late" }, RunId.make("run:previous")),
       );
       expectTypedFailure(exit, { code: "operation_failed" });
-      expect(harness.removeWorktree).toHaveBeenCalledWith({
-        cwd: workspaceRoot,
-        path: "/worktrees/project/feature/late",
-        force: true,
-      });
+      expect(harness.dispatch).toHaveBeenCalledTimes(1);
+      expect(harness.removeWorktree).not.toHaveBeenCalled();
       expect(harness.runForThread).not.toHaveBeenCalled();
     });
   });
@@ -518,17 +625,10 @@ describe("t3_worktree_handoff", () => {
     const harness = makeHarness({ dispatchDies: true });
     return Effect.gen(function* () {
       const exit = yield* Effect.exit(runHandoff(harness, { branch: "feature/dispatch-defect" }));
-      expectTypedFailure(exit, {
-        _tag: "WorktreeMcpFailure",
-        code: "operation_failed",
-        message:
-          "Unable to re-point the thread at the worktree: The operation could not be completed.",
-      });
-      expect(harness.removeWorktree).toHaveBeenCalledWith({
-        cwd: workspaceRoot,
-        path: "/worktrees/project/feature/dispatch-defect",
-        force: true,
-      });
+      expectTypedFailure(exit, { _tag: "WorktreeMcpFailure", code: "operation_failed" });
+      expect(harness.dispatch).toHaveBeenCalledTimes(1);
+      expect(harness.removeWorktree).not.toHaveBeenCalled();
+      expect(harness.deleteLocalBranch).not.toHaveBeenCalled();
     });
   });
 
@@ -667,11 +767,11 @@ describe("t3_worktree_handoff", () => {
       const service = yield* resolveService(harness);
 
       const first = yield* Effect.exit(
-        service.handoff(harness.scope, { branch: "feature/guard-1" }),
+        service.handoff(harness.scope, { branch: "feature/guard-1" }, null),
       );
       expectTypedFailure(first, { _tag: "WorktreeMcpFailure", code: "already_in_worktree" });
       const second = yield* Effect.exit(
-        service.handoff(harness.scope, { branch: "feature/guard-2" }),
+        service.handoff(harness.scope, { branch: "feature/guard-2" }, null),
       );
       expectTypedFailure(second, { _tag: "WorktreeMcpFailure", code: "already_in_worktree" });
     });
@@ -685,12 +785,12 @@ describe("t3_worktree_handoff", () => {
       const service = yield* resolveService(harness);
 
       const first = yield* Effect.forkChild(
-        Effect.exit(service.handoff(harness.scope, { branch: "feature/race-1" })),
+        Effect.exit(service.handoff(harness.scope, { branch: "feature/race-1" }, null)),
       );
       yield* Effect.yieldNow;
 
       const second = yield* Effect.exit(
-        service.handoff(harness.scope, { branch: "feature/race-2" }),
+        service.handoff(harness.scope, { branch: "feature/race-2" }, null),
       );
       expectTypedFailure(second, { _tag: "WorktreeMcpFailure", code: "handoff_in_progress" });
 
@@ -716,20 +816,17 @@ describe("project root recovery before the handoff reads Git", () => {
     Effect.promise(() => releaseRepos(acquired)),
   );
 
-  const registerRoot = (workspaceRoot: string) =>
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      const timestamp = "2026-12-01T00:00:00.000Z";
-      yield* sql`INSERT INTO projection_projects ${sql.insert({
-        project_id: projectId,
-        title: "Worktree test project",
-        workspace_root: workspaceRoot,
-        scripts_json: "[]",
-        created_at: timestamp,
-        updated_at: timestamp,
-        deleted_at: null,
-      })}`;
-    });
+  // One build per case, so its handoffs and reads share the harness database.
+  const build = (harness: ReturnType<typeof makeHarness>) =>
+    Effect.map(Layer.build(harness.layerWithStores), (context) => ({
+      handoff: (input: Parameters<WorktreeMcpService.WorktreeMcpService["Service"]["handoff"]>[1]) =>
+        Effect.gen(function* () {
+          const service = yield* WorktreeMcpService.WorktreeMcpService;
+          return yield* service.handoff(harness.scope, input, null);
+        }).pipe(Effect.provideContext(context)),
+      read: <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
+        effect.pipe(Effect.provideContext(context)),
+    }));
 
   const recoveryState = Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -757,6 +854,8 @@ describe("project root recovery before the handoff reads Git", () => {
       const presentAtGit: Array<boolean> = [];
       const harness = makeHarness({
         workspaceRoot: acquired.root,
+        // The first handoff stops after Git, so the thread stays unbound for the second.
+        createWorktreeFailsOnce: true,
         git: {
           localStatus: (input) =>
             Effect.promise(() => exists(input.cwd)).pipe(
@@ -774,22 +873,22 @@ describe("project root recovery before the handoff reads Git", () => {
             ),
         },
       });
-      yield* registerRoot(acquired.root);
+      const { handoff, read } = yield* build(harness);
       // A handoff in a present root records the facts a later recovery needs.
-      yield* runHandoff(harness, { branch: "feature/first", runSetupScript: false });
-      expect(yield* recordedBranch).toBe("work/adoption");
+      const first = yield* handoff({ branch: "feature/first", runSetupScript: false }).pipe(
+        Effect.exit,
+      );
+      expectTypedFailure(first, { code: "operation_failed" });
+      expect(yield* read(recordedBranch)).toBe("work/adoption");
       yield* deleteRoot(acquired);
-      const result = yield* runHandoff(harness, {
-        branch: "feature/second",
-        runSetupScript: false,
-      });
+      const result = yield* handoff({ branch: "feature/second", runSetupScript: false });
       expect(result.branch).toBe("feature/second");
       expect(presentAtGit).toEqual([true, true]);
-      expect(yield* recoveryState).toBe("recreated");
+      expect(yield* read(recoveryState)).toBe("recreated");
       expect(harness.createWorktree).toHaveBeenLastCalledWith(
         expect.objectContaining({ cwd: acquired.root }),
       );
-    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+    }),
   );
 
   it.effect("recreates a deleted project root before the durable handoff runs Git in it", () =>
@@ -817,16 +916,16 @@ describe("project root recovery before the handoff reads Git", () => {
             ),
         },
       });
-      yield* registerRoot(acquired.root);
-      const first = yield* runHandoff(harness, { branch: "feature/first" }).pipe(Effect.exit);
+      const { handoff, read } = yield* build(harness);
+      const first = yield* handoff({ branch: "feature/first" }).pipe(Effect.exit);
       expectTypedFailure(first, { code: "operation_failed" });
-      expect(yield* recordedBranch).toBe("work/adoption");
+      expect(yield* read(recordedBranch)).toBe("work/adoption");
       yield* deleteRoot(acquired);
-      const second = yield* runHandoff(harness, { branch: "feature/first" }).pipe(Effect.exit);
+      const second = yield* handoff({ branch: "feature/first" }).pipe(Effect.exit);
       expectTypedFailure(second, { code: "operation_failed" });
       expect(presentAtGit).toEqual([true, true]);
-      expect(yield* recoveryState).toBe("recreated");
-    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+      expect(yield* read(recoveryState)).toBe("recreated");
+    }),
   );
 
   it.effect("leaves an unrecoverable missing root to the handoff's own Git error", () =>
@@ -834,12 +933,12 @@ describe("project root recovery before the handoff reads Git", () => {
       const acquired = yield* repos;
       const missing = `${acquired.base}/never-recorded`;
       const harness = makeHarness({ workspaceRoot: missing, notARepo: true });
-      yield* registerRoot(missing);
-      const exit = yield* runHandoff(harness, { branch: "feature/none" }).pipe(Effect.exit);
+      const { handoff, read } = yield* build(harness);
+      const exit = yield* handoff({ branch: "feature/none" }).pipe(Effect.exit);
       expectTypedFailure(exit, { code: "invalid_request" });
       expect(yield* Effect.promise(() => exists(missing))).toBe(false);
-      expect(yield* recoveryState).toBeNull();
-    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+      expect(yield* read(recoveryState)).toBeNull();
+    }),
   );
 });
 

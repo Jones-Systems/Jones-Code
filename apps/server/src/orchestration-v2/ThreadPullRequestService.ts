@@ -25,6 +25,7 @@ import * as Stream from "effect/Stream";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as GitManager from "../git/GitManager.ts";
 import * as ThreadMetadataReads from "../jones/orchestration/threadMetadataReads.ts";
+import { selectPullRequestSweepThreads } from "../jones/orchestration/pullRequestSweepThreads.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
@@ -149,18 +150,34 @@ export const make = Effect.gen(function* () {
 
   // Subagents refresh after their own runs, so sweeps can skip their payloads.
   const readThreadSnapshot = ({ threadId, backfill }: RefreshRequest) =>
-    orchestrator.getPullRequestSnapshot(
-      threadId === null
-        ? {
-            excludeSubagents: true,
-            settled: backfill
-              ? { recent: BACKFILL_THREADS }
-              : pendingBackfill.size > 0
-                ? { threadIds: [...pendingBackfill.keys()] }
-                : "none",
-          }
-        : { threadId },
-    );
+    threadId === null
+      ? metadata
+          .list(
+            backfill || pendingBackfill.size > 0
+              ? { location: "active", excludeSubagents: true }
+              : { location: "active", excludeSubagents: true, unsettledOnly: true },
+          )
+          .pipe(
+            NodeSqliteClient.readOnly,
+            // Upstream's settled selection, applied to the Jones metadata read.
+            Effect.map(({ snapshotSequence, threads }) => ({
+              snapshotSequence,
+              threads: selectPullRequestSweepThreads(
+                threads,
+                backfill
+                  ? { recent: BACKFILL_THREADS }
+                  : pendingBackfill.size > 0
+                    ? { threadIds: [...pendingBackfill.keys()] }
+                    : "none",
+              ),
+            })),
+          )
+      : Effect.gen(function* () {
+          // Read sequence first so guarded sync rejects intervening changes.
+          const snapshotSequence = yield* orchestrator.getThreadEventSequence(threadId);
+          const { threads } = yield* metadata.list({ threadIds: [threadId] });
+          return { snapshotSequence, threads };
+        });
 
   // The tracked repositories a thread changed each have their own branch, so an open pull
   // request there is linked like one the thread opened. Only a thread's own events ask: the

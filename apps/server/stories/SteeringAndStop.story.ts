@@ -48,6 +48,9 @@ describe("Spec: Steering & Completion Races", () => {
       Story.when(Thread.send(t1, "retry")),
       Story.turnStarts(t1, "retry"),
       Story.emit(Provider.turnCompleted(t1)),
+      // Jones: a send does not resume the user's held queue; the user resumes it.
+      Story.runs(t1, ["failed", "queued:held", "completed"]),
+      Story.when(Thread.resumeQueue(t1)),
       Story.turnStarts(t1, "follow-up"),
       Story.emit(Provider.turnCompleted(t1)),
       Story.runs(t1, ["failed", "completed", "completed"]),
@@ -268,8 +271,8 @@ describe("Spec: Steering & Completion Races", () => {
         // A pending live request expires when its session stream ends; responding afterwards is rejected.
         Story.emit(Provider.approvalRequest(t1, { id: "req-expired", supportsFeedback: true })),
         Story.emit(Provider.streamEnded(t1)),
-        Story.call(Provider.interruptTurn, { threadId: t1 }),
-        Story.succeed(Provider.interruptTurn),
+        // Jones: the ended session is no longer the turn's control target, so no interrupt
+        // reaches it.
         Story.when(
           Thread.respond(t1, "req-expired", {
             decision: "decline",
@@ -365,12 +368,15 @@ describe("Spec: Thread Stop & Held Queues", () => {
         Story.emit(Provider.turnCompleted(t1)),
         Story.runs(t1, ["interrupted", "queued:held", "completed"]),
 
-        // A user message runs immediately, releases the hold, and the held run follows it once done.
+        // Jones: a plain user message runs immediately but keeps the Stop-held cohort held;
+        // only an explicit resume releases it, and the held run then follows.
         Story.when(Thread.send(t1, "user-resume")),
         Story.turnStarts(t1, "user-resume"),
-        Story.runs(t1, ["interrupted", "queued", "completed", "running"]),
+        Story.runs(t1, ["interrupted", "queued:held", "completed", "running"]),
 
         Story.emit(Provider.turnCompleted(t1)),
+        Story.runs(t1, ["interrupted", "queued:held", "completed", "completed"]),
+        Story.when(Thread.resumeQueue(t1)),
         Story.turnStarts(t1, "held-item"),
         Story.runs(t1, ["interrupted", "completed", "completed", "running"]),
       );
@@ -742,12 +748,15 @@ describe("Regressions: Steering & Stop Safety", () => {
         Story.turnInterrupts(t1),
         Story.runs(t1, ["interrupted", "queued:held"]),
 
-        // Plain user send runs immediately, releases the hold, and held-first runs right after.
+        // Jones: a plain user send runs immediately but preserves the Stop-held cohort;
+        // an explicit resume then runs held-first, so no item is dropped.
         Story.when(Thread.send(t1, "second-after-stop")),
         Story.turnStarts(t1, "second-after-stop"),
-        Story.runs(t1, ["interrupted", "queued", "running"]),
+        Story.runs(t1, ["interrupted", "queued:held", "running"]),
 
         Story.emit(Provider.turnCompleted(t1)),
+        Story.runs(t1, ["interrupted", "queued:held", "completed"]),
+        Story.when(Thread.resumeQueue(t1)),
         Story.turnStarts(t1, "held-first"),
         Story.runs(t1, ["interrupted", "completed", "running"]),
       );

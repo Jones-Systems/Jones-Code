@@ -88,6 +88,7 @@ import * as EventSink from "../src/orchestration-v2/EventSink.ts";
 import * as OrchestrationHttp from "../src/orchestration-v2/http.ts";
 import * as ProjectStore from "../src/orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
+import { layerJonesWireBenchmarkServices } from "../src/jones/testing/WireBenchmarkServices.testkit.ts";
 import * as ProcessRunner from "../src/processRunner.ts";
 import * as PullRequestHttp from "../src/pullRequest/http.ts";
 import * as ServerLifecycleEvents from "../src/serverLifecycleEvents.ts";
@@ -133,6 +134,7 @@ const CLIENT_BOUNDED_OPT_INS = {
   deferTurns: "1",
   pruneOffWindowMessages: "1",
   historyGap: "1",
+  threadMoveEvents: "1",
 } satisfies Required<typeof EnvironmentOrchestrationThreadBoundedSnapshotQuery.Type>;
 const CLIENT_HISTORY_OPT_INS = {
   dedupeBodies: "1",
@@ -165,6 +167,7 @@ const CLIENT_THREAD_SUBSCRIPTION = {
   acceptTextDeltas: true,
   acceptPrunedOffWindowMessages: true,
   acceptHistoryGap: true,
+  acceptCompactThreadVisits: true,
 } satisfies Required<Omit<OrchestrationV2SubscribeThreadInput, "threadId" | "afterSequence">>;
 const CLIENT_SHELL_SUBSCRIPTION = {
   requestCompletionMarker: true,
@@ -2256,19 +2259,6 @@ const runModeBenchmark = Effect.fn("wireBench.runModeBenchmark")(function* (
   );
 });
 
-const unexpectedCorePort = () =>
-  Effect.die(new Error("Unexpected remote command port in the wire benchmark."));
-
-// Jones services the RPC layer requires; the benchmark's requests never call the mocked ones.
-const layerJonesServices = Layer.mergeAll(
-  Layer.mock(PersonalWorkstreams.PersonalWorkstreams)({}),
-  Layer.mock(WorkstreamFleetWorker)({}),
-  Layer.mock(QueueCompatibility.QueueCompatibility)({}),
-  Layer.mock(TokenAccountingService.TokenAccountingService)({ isAvailable: Effect.succeed(false) }),
-  ProcessAttribution.layer,
-  NodeCrypto.layerSecureRandom,
-);
-
 it.live("enforces bidirectional RX+TX wire transfer benchmarks across real server handlers", () =>
   Effect.gen(function* () {
     // Run modes sequentially so Effect's process-global RPC request ID counter stays deterministic across runs.
@@ -2317,5 +2307,5 @@ it.live("enforces bidirectional RX+TX wire transfer benchmarks across real serve
 
     yield* Effect.log(markdown);
     assert.deepEqual(wireTransferBenchmarkViolations(report), []);
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, layerJonesServices))),
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, layerJonesWireBenchmarkServices))),
 );

@@ -36,13 +36,13 @@ import * as Stream from "effect/Stream";
 import { FetchHttpClient, HttpClient } from "effect/http";
 import { ServerConfig } from "../../../config.ts";
 import { ServerEnvironmentIdentity } from "../../../environment/ServerEnvironment.ts";
-import * as Codex from "../../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as Codex from "../../../orchestration-v2/Adapters/CodexAdapter.ts";
 import { EffectOutboxV2 } from "../../../orchestration-v2/EffectOutbox.ts";
 import { EventSinkV2 } from "../../../orchestration-v2/EventSink.ts";
 import { OrchestratorV2 } from "../../../orchestration-v2/Orchestrator.ts";
 import { ProviderSessionManagerV2 } from "../../../orchestration-v2/ProviderSessionManager.ts";
 import * as Adapters from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
-import * as Harness from "../../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as Harness from "../../../../testkit/ProviderReplayHarness.ts";
 import * as PortScanner from "../../../preview/PortScanner.ts";
 import { ProviderRegistry } from "../../../provider/ProviderRegistry.ts";
 import * as ControlAdmission from "../../orchestration/ControlAdmission.ts";
@@ -215,7 +215,7 @@ const scenario = (
           setupMode: "managed",
           launchArgs: `--state-dir ${JSON.stringify(config.baseDir)} --account ${account} --mode chain --outcome success${account === "A" && delivery === "queued" ? " --hold" : ""}${pooledIdle ? " --hold-marker SYNTHETIC_SIBLING" : ""}${account === "A" && idleRejected ? " --reject-first-unsubscribe" : ""}${account === "A" && idleArchived ? " --archive" : ""}`,
         });
-        return yield* Codex.createCodexAdapterV2(
+        return yield* Codex.createCodexAdapter(
           {
             instanceId: selection.instanceId,
             displayName: undefined,

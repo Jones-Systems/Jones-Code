@@ -9,12 +9,12 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import { afterEach, vi } from "vite-plus/test";
@@ -316,24 +316,12 @@ it.effect("starts a timed run only after its gate script exits 0", () =>
 );
 
 it.effect.each([
-  { change: "a run completes", saved: ONCE, edited: ONCE, pause: false, expected: MOVED },
-  {
-    change: "a run completes during a padded-time edit",
-    saved: { type: "fixed_time", timeOfDay: "9:00" },
-    edited: { type: "fixed_time", timeOfDay: "09:00" },
-    pause: false,
-    expected: MOVED,
-  },
-  {
-    change: "another client pauses the task",
-    saved: ONCE,
-    edited: ONCE,
-    pause: true,
-    expected: "2026-11-01T08:00:00.000Z",
-  },
-] as const)(
-  "a title save keeps the stored next run only while nothing else changed: $change",
-  ({ saved, edited, pause, expected }) =>
+  { worktreePath: "/worktree", expected: "/worktree" },
+  { worktreePath: null, expected: "/project" },
+  { worktreePath: "/cleaned-up", expected: "/project" },
+])(
+  "checks a bound thread's gate script in $expected when its worktree is $worktreePath",
+  ({ worktreePath, expected }) =>
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse("2026-11-01T08:00:00.000Z"));
       const gateCwds = yield* Queue.unbounded<string | undefined>();
@@ -407,11 +395,11 @@ it.effect.each([
           ],
         });
         const service = yield* ScheduledTaskService.ScheduledTaskService;
-        const { task } = yield* service.upsert(
+        yield* service.upsert(
           yield* decodeInput({
             ...input,
-            createdBy: "agent",
-            creationSource: "mcp",
+            threadId: "thread-gated",
+            gateScript: "test -f ready",
             schedule: { type: "interval", everyMs: 60_000 },
           }),
         );

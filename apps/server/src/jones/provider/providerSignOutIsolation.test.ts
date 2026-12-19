@@ -10,7 +10,7 @@ import {
   type OrchestrationV2ProviderSession,
   type ProviderAuthState,
 } from "@t3tools/contracts";
-import { AcpProviderCapabilitiesV2 } from "@t3tools/provider-acp/server/adapter";
+import { AcpProviderCapabilities } from "@t3tools/provider-acp/server/adapter";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as ProviderAuthFlow from "@t3tools/provider-core/server/providerAuthFlow";
 import * as Cause from "effect/Cause";
@@ -280,7 +280,7 @@ it.effect("sign-out waits past the session manager's 30-second close budget", ()
         status: "ready",
         cwd: "/workspace",
         model: null,
-        capabilities: AcpProviderCapabilitiesV2,
+        capabilities: AcpProviderCapabilities,
         createdAt: now,
         updatedAt: now,
         lastError: null,

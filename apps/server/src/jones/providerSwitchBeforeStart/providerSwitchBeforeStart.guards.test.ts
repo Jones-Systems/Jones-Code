@@ -22,11 +22,11 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderSwitch from "../../orchestration-v2/ProviderSwitchService.ts";
-import * as ProviderReplayHarness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 
 const current = ProviderInstanceId.make("alias");
 const target = ProviderInstanceId.make("original");
@@ -142,7 +142,7 @@ const variants: ReadonlyArray<{
           status: "ready",
           cwd: "/synthetic",
           model: modelSelection.model,
-          capabilities: CodexProviderCapabilitiesV2,
+          capabilities: CodexProviderCapabilities,
           createdAt: now,
           updatedAt: now,
           lastError: null,
@@ -162,7 +162,7 @@ const variants: ReadonlyArray<{
           status: "stopped",
           cwd: "/synthetic",
           model: modelSelection.model,
-          capabilities: CodexProviderCapabilitiesV2,
+          capabilities: CodexProviderCapabilities,
           createdAt: now,
           updatedAt: now,
           lastError: null,
@@ -189,10 +189,10 @@ it.effect.each(variants)("keeps the saved-conversation guard for $name", ({ name
     ({
       instanceId,
       driver,
-      getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+      getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
       planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
       openSession: () => Effect.die("Guard checks must not open sessions"),
-    }) as ProviderAdapter.ProviderAdapterV2["Service"];
+    }) as ProviderAdapter.ProviderAdapter["Service"];
   const registry = Layer.succeed(ProviderAdapterRegistry.ProviderAdapterRegistryV2, {
     get: (id) => Effect.succeed(adapter(id)),
     list: () => Effect.succeed([current, target]),
@@ -207,7 +207,7 @@ it.effect.each(variants)("keeps the saved-conversation guard for $name", ({ name
           driver,
           continuationKey: "codex:shared",
           enabled: true,
-          capabilities: CodexProviderCapabilitiesV2,
+          capabilities: CodexProviderCapabilities,
         };
       }),
   });
@@ -305,7 +305,7 @@ it.effect.each(["codex", "claude-code"])(
     const adapter = (instanceId: ProviderInstanceId) => ({
       instanceId,
       driver: pendingDriver,
-      getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+      getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
       planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
       openSession: () => Effect.die("A preparation proof cannot open a session"),
     });
@@ -317,7 +317,7 @@ it.effect.each(["codex", "claude-code"])(
           driver: pendingDriver,
           continuationKey: "shared",
           enabled: true,
-          capabilities: CodexProviderCapabilitiesV2,
+          capabilities: CodexProviderCapabilities,
         }),
     });
     const runtime = ProviderReplayHarness.layerWithRegistryAndServices(

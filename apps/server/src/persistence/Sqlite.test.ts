@@ -1,3 +1,8 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Jones tests make temp database dirs synchronously
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, expect, it } from "@effect/vitest";
@@ -205,7 +210,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig",
         Effect.provide(SqlitePersistence.layerCliConfig.pipe(Layer.provide(recorded.layer))),
         Effect.flip,
       );
-      assert.include(failure.message, "FutureInWal");
+      // Jones: the plan gate refuses by id before upstream's named refusal.
+      assert.include(failure.message, `migration ${BUILD_MIGRATION_HEAD + 1}`);
       expect(recorded.opened).toContainEqual(
         expect.objectContaining({ filename: dbPath, readonly: true }),
       );

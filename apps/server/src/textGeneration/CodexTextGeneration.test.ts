@@ -7,6 +7,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import { createModelSelection } from "@t3tools/shared/model";
@@ -442,5 +443,27 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
           }),
       );
     }),
+  );
+});
+
+// Jones: Codex has no tool-less mode, so remote request evaluation is refused before any CLI run.
+it.layer(layerCodexTextGenerationTest)("remote evaluation support", (it) => {
+  it.effect("holds remote evaluation as unsupported without running the CLI", () =>
+    withFakeCodexEnv({ output: "" }, (generation) =>
+      Effect.gen(function* () {
+        const result = yield* generation
+          .evaluateRemoteRequest({
+            cwd: process.cwd(),
+            message: "Fix the parser",
+            modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+          })
+          .pipe(Effect.result);
+        expect(Result.isFailure(result)).toBe(true);
+        if (Result.isFailure(result)) {
+          expect(result.failure.operation).toBe("evaluateRemoteRequest");
+          expect(result.failure.detail).toContain("does not support tool-less");
+        }
+      }),
+    ),
   );
 });

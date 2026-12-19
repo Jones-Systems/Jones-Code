@@ -526,10 +526,17 @@ const make = Effect.gen(function* () {
       });
   });
 
-  const stampSelection = Effect.fnUntraced(function* ({ themeId, appearance }: ThemeSelection) {
+  const stampSelection = Effect.fnUntraced(function* ({
+    themeId,
+    appearance,
+    sidebarRowLayout,
+  }: ThemeSelection & { readonly sidebarRowLayout?: StoredSidebarRowLayout | undefined }) {
     // Independent timestamps let clients apply repeated selections without replaying the other choice.
     const setAt = DateTime.formatIso(yield* DateTime.now);
     return {
+      ...(sidebarRowLayout === undefined
+        ? {}
+        : { defaultSidebarRowLayout: sidebarRowLayout, defaultSidebarRowLayoutSetAt: setAt }),
       ...(themeId === undefined
         ? {}
         : {
@@ -562,32 +569,15 @@ const make = Effect.gen(function* () {
   )(function* (input) {
     const { themeId, appearance, sidebarRowLayout } = input;
     const theme = "theme" in input ? input.theme : undefined;
-    if (themeId !== undefined && !isEnvironmentThemeId(themeId)) {
+    if (themeId === "")
       return yield* new EnvironmentThemeRefusedError({ themeId, problem: INVALID_ID });
-    }
-    // Timestamps make clients apply a set again when its value did not change. Theme and
-    // appearance have one each, so setting one does not undo a later local choice of the other.
-    // The stock theme is an empty default with a set time, which clients adopt as stock.
-    const defaultTheme = themeId === MOBILE_DEFAULT_THEME_ID ? "" : themeId;
-    const select = Effect.gen(function* () {
-      const setAt = DateTime.formatIso(yield* DateTime.now);
-      yield* settings
-        .updateSettings({
-          ...(defaultTheme === undefined ? {} : { defaultTheme, defaultThemeSetAt: setAt }),
-          ...(appearance === undefined
-            ? {}
-            : { defaultAppearance: appearance, defaultAppearanceSetAt: setAt }),
-          ...(sidebarRowLayout === undefined
-            ? {}
-            : {
-                defaultSidebarRowLayout: sidebarRowLayout,
-                defaultSidebarRowLayoutSetAt: setAt,
-              }),
-        })
-        .pipe(Effect.mapError((cause) => new EnvironmentThemeNotSelectedError({ themeId, cause })));
-    });
-    // One at a time, so a selection never sees a file that a failed publish then takes back.
-    // If the theme cannot be selected, the file it replaced comes back.
+    yield* checkThemeId(themeId);
+    const select = stampSelection({ themeId, appearance, sidebarRowLayout }).pipe(
+      Effect.flatMap(settings.updateSettings),
+      Effect.mapError((cause) => new EnvironmentThemeNotSelectedError({ themeId, cause })),
+      Effect.asVoid,
+    );
+    // A selection cannot see a file that a failed publish then takes back.
     yield* publishSemaphore.withPermits(1)(
       Effect.gen(function* () {
         if (themeId === undefined || theme === undefined) {

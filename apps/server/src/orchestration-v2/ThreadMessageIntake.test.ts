@@ -92,7 +92,7 @@ it.effect("public dispatch refuses a receiver-owned linked question command ID",
       threadId: ThreadId.make("thread-answer"),
       requestId: RuntimeRequestId.make("request-1"),
       answers: { q: ["Independent answer"] },
-    }).pipe(Effect.provide(layerFailingDispatch(captured)), Effect.flip);
+    }).pipe(Effect.provide(makeIntakeRuntime(captured)), Effect.flip);
     expect(rejected).toMatchObject({
       _tag: "OrchestratorCommandRejectedError",
       cause: expect.stringContaining("reserved"),

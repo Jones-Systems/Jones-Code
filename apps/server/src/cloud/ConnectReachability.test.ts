@@ -1,3 +1,4 @@
+import { EnvironmentId } from "@t3tools/contracts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -15,6 +16,7 @@ import * as Queue from "effect/Queue";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import { vi } from "vite-plus/test";
 import {
   HttpClient,
   HttpClientError,
@@ -26,6 +28,7 @@ import {
 import { ChildProcessSpawner } from "effect/process";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerConfig from "../config.ts";
 import { CLOUD_ENDPOINT_RUNTIME_CONFIG } from "./config.ts";
 import * as ConnectReachability from "./ConnectReachability.ts";
@@ -82,7 +85,10 @@ const reachabilityLayer = (
     readonly spawner?: ChildProcessSpawner.ChildProcessSpawner["Service"];
     readonly resolveExecutable?: SpawnExecutableResolver;
     readonly httpClient?: Layer.Layer<HttpClient.HttpClient>;
+    readonly onLoopback?: () => void;
     readonly edgeReachable?: boolean;
+    /** Jones: observes each edge TCP probe the check opens. */
+    readonly onEdgeProbe?: () => void;
   } = {},
 ) =>
   ConnectReachability.layer.pipe(
@@ -114,8 +120,19 @@ const reachabilityLayer = (
           Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
         ),
         Layer.succeed(ConnectReachability.TcpConnector, () =>
-          Effect.succeed(options.edgeReachable ?? true),
+          Effect.sync(() => {
+            options.onEdgeProbe?.();
+            return options.edgeReachable ?? true;
+          }),
         ),
+        // Jones: the loopback probe reads the server's own address and environment.
+        Layer.mock(HttpServer.HttpServer)({
+          address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 43129),
+        }),
+        Layer.succeed(ServerEnvironment.ServerEnvironment, {
+          getEnvironmentId: Effect.succeed(EnvironmentId.make("synthetic-connect-test")),
+          getDescriptor: Effect.die("loopback must read the HTTP descriptor"),
+        }),
         options.httpClient ??
           Layer.succeed(
             HttpClient.HttpClient,
@@ -417,6 +434,8 @@ describe("ConnectReachability endpoint probe", () => {
       const redirectModes: Array<RequestInit["redirect"]> = [];
       // Following the redirect would reach a host that answers 200.
       const fetch: typeof globalThis.fetch = async (url, init) => {
+        // The loopback probe is not the endpoint's answer.
+        if (String(url).startsWith("http://127.0.0.1:43129/")) return Response.json({});
         if (isPublicDnsQuery(String(url))) return new Response(JSON.stringify({ Status: 0 }));
         redirectModes.push(init?.redirect);
         return init?.redirect === "manual"
@@ -497,13 +516,14 @@ describe("ConnectReachability tailscale and edge probes", () => {
 
   it.effect("skips the exit node lookup when the edge answers", () =>
     Effect.gen(function* () {
-      using connectSpy = mockEdgeConnect();
+      const connectSpy = vi.fn();
       const { counter, spawner } = countingSpawner();
       const result = yield* runCheck(
         reachabilityLayer(Effect.succeed({ status: 200, body: "" }), noRestart, {
           connector: notConnected,
           spawner,
           resolveExecutable: tailscaleOnPath,
+          onEdgeProbe: connectSpy,
         }),
       );
       expect(result).toMatchObject({ cause: "connector_not_ready" });
@@ -518,7 +538,7 @@ describe("ConnectReachability tailscale and edge probes", () => {
     [403, "", "unexpected_response", true],
   ] as const)("runs only the probes needed for HTTP %i", ([status, body, cause, usesLoopback]) =>
     Effect.gen(function* () {
-      using connectSpy = mockEdgeConnect();
+      const connectSpy = vi.fn();
       const { counter, spawner } = countingSpawner();
       const onLoopback = vi.fn();
       const result = yield* runCheck(
@@ -526,6 +546,7 @@ describe("ConnectReachability tailscale and edge probes", () => {
           spawner,
           resolveExecutable: tailscaleOnPath,
           onLoopback,
+          onEdgeProbe: connectSpy,
         }),
       );
       expect(result).toMatchObject({ cause });
@@ -537,7 +558,7 @@ describe("ConnectReachability tailscale and edge probes", () => {
 
   it.effect("reads only the exit node for a stale DNS answer", () =>
     Effect.gen(function* () {
-      using connectSpy = mockEdgeConnect();
+      const connectSpy = vi.fn();
       const { counter, spawner } = countingSpawner();
       const result = yield* runCheck(
         reachabilityLayer(
@@ -546,7 +567,7 @@ describe("ConnectReachability tailscale and edge probes", () => {
               ? Effect.succeed({ status: 200, body: JSON.stringify({ Status: 0 }) })
               : lookupFailed("ENOTFOUND"),
           noRestart,
-          { spawner, resolveExecutable: tailscaleOnPath },
+          { spawner, resolveExecutable: tailscaleOnPath, onEdgeProbe: connectSpy },
         ),
       );
       expect(result).toMatchObject({ cause: "dns_failed", hint: exitNodeHint });

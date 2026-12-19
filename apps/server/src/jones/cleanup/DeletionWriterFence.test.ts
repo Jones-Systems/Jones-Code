@@ -31,7 +31,7 @@ import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as Outbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
 import { runMigrations } from "../../persistence/Migrations.ts";
 import type { DeletionWorktreeRemovalStartV1 } from "./DeletionWorktreeRemovalTypes.ts";
 import { DeletionAdmissionError } from "./DeletionAdmission.ts";
@@ -183,7 +183,7 @@ const fixture = <A, E>(
                 status: "stopped",
                 cwd: workspace,
                 model: modelSelection.model,
-                capabilities: CodexProviderCapabilitiesV2,
+                capabilities: CodexProviderCapabilities,
                 createdAt: now,
                 updatedAt: now,
                 lastError: null,
@@ -645,7 +645,7 @@ it.effect("a global session ID cannot be rebound through another thread's provid
                     status: "ready",
                     cwd: "/synthetic/unrelated",
                     model: modelSelection.model,
-                    capabilities: CodexProviderCapabilitiesV2,
+                    capabilities: CodexProviderCapabilities,
                     createdAt: input.now,
                     updatedAt: input.now,
                     lastError: null,

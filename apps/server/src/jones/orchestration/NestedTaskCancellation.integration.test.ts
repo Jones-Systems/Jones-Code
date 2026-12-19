@@ -18,13 +18,13 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import * as Mcp from "../../mcp/OrchestratorMcpService.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadLaunch from "../../orchestration-v2/ThreadLaunchService.ts";
-import * as Replay from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as Replay from "../../../testkit/ProviderReplayHarness.ts";
 import * as RemoteDelegation from "../../peer/RemoteDelegation.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
@@ -37,7 +37,7 @@ const modelSelection = { instanceId, model: "gpt-5.1-codex" };
 const registry = Registry.layerSingle({
   instanceId,
   driver: ProviderDriverKind.make("codex"),
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
   openSession: () => Effect.die("Cancellation tests stop at durable admission"),
 });

@@ -849,12 +849,14 @@ const filesystemBackupSpaceProbe: BackupSpaceProbe = {
 
 // A new update request means the previous server got through startup. A local install can
 // clear the update record, so identify retained snapshots by name, never by exclusion.
+// A paired snapshot's staging has unknown prior effects, so recovery keeps it for reconciliation.
 async function removeAbandonedBackupCopies(backupRoot: string): Promise<void> {
   for (const entry of await NodeFSP.readdir(backupRoot)) {
     if (!entry.endsWith(".staging") && !entry.endsWith(".retained")) continue;
-    await NodeFSP.rm(NodePath.join(backupRoot, entry), { recursive: true, force: true }).catch(
-      () => undefined,
-    );
+    const staging = NodePath.join(backupRoot, entry);
+    if (entry.endsWith(".staging") && (await pathExists(NodePath.join(staging, "paired-binding.json"))))
+      continue;
+    await NodeFSP.rm(staging, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 
@@ -1031,7 +1033,10 @@ async function openDatabaseSnapshot(
   }
 }
 
-// Preserve completed backups; restarted trials may already have changed the live database.
+/**
+ * A completed backup is never overwritten because a restarted launcher may be looking at
+ * database writes from an earlier attempt by the same trial.
+ */
 async function backupDatabaseOnce(
   baseDir: string,
   pending: PendingServiceUpdate,
@@ -1064,10 +1069,65 @@ async function backupDatabaseOnce(
   try {
     // SQLite keeps -wal and -shm beside the resolved file, not beside a symlink to it.
     const dbPath = await NodeFSP.realpath(pending.dbPath);
-    const snapshot = await openDatabaseSnapshot(dbPath);
-    try {
+    const startedAt = new Date().toISOString();
+    const started = performance.now();
+    let method: "clone" | "copy" = "clone";
+    let bytes = 0;
+    let copyMs = 0;
+    let syncMs = 0;
+    if (pending.qualified !== undefined) {
       for (const suffix of DB_FILE_SUFFIXES) {
-        signal.throwIfAborted();
+        signal?.throwIfAborted();
+        const source = `${dbPath}${suffix}`;
+        if (suffix !== "" && !(await pathExists(source))) continue;
+        const destination = databaseBackupFile(stagingDir, suffix);
+        const copyStarted = performance.now();
+        const copied = await copyQualifiedBackupFile(source, destination, adapter, {
+          cloneRequired: pending.stateRecovery === "clone-required",
+        });
+        copyMs += performance.now() - copyStarted;
+        bytes += copied.bytes;
+        if (copied.method === "copy") method = "copy";
+        const syncStarted = performance.now();
+        await syncFile(destination);
+        syncMs += performance.now() - syncStarted;
+      }
+      const settingsTiming = await backupPairedSettings(
+        baseDir,
+        stagingDir,
+        adapter,
+        pending.stateRecovery === "clone-required",
+      );
+      bytes += settingsTiming.bytes;
+      if (settingsTiming.method === "copy") method = "copy";
+      copyMs += settingsTiming.copyMs;
+      syncMs += settingsTiming.syncMs;
+      const bindingPath = NodePath.join(stagingDir, "paired-binding.json");
+      await NodeFSP.writeFile(
+        bindingPath,
+        JSON.stringify({ transactionId: pending.id, qualified: pending.qualified }),
+        { flag: "wx", mode: 0o600 },
+      );
+      const bindingSyncStarted = performance.now();
+      await syncFile(bindingPath);
+      syncMs += performance.now() - bindingSyncStarted;
+      await writeQualifiedBackupReceipt(stagingDir, {
+        protocol: 1,
+        updateId: pending.id,
+        method,
+        bytes,
+        startedAt,
+        completedAt: new Date().toISOString(),
+        durationMs: performance.now() - started,
+        copyMs,
+        syncMs,
+      });
+    }
+    // Only an unpaired backup copies a live database; a read transaction pins its snapshot.
+    const snapshot = pending.qualified === undefined ? await openDatabaseSnapshot(dbPath) : undefined;
+    try {
+      for (const suffix of pending.qualified === undefined ? DB_FILE_SUFFIXES : []) {
+        signal?.throwIfAborted();
         if (suffix === "-shm" && snapshot !== undefined) continue;
         const source = `${dbPath}${suffix}`;
         if (suffix !== "" && !(await pathExists(source))) continue;
@@ -1091,6 +1151,98 @@ async function backupDatabaseOnce(
     throw cause;
   }
 }
+
+async function backupPairedSettings(
+  baseDir: string,
+  destination: string,
+  adapter?: QualifiedBackupAdapter,
+  cloneRequired = false,
+): Promise<{
+  readonly copyMs: number;
+  readonly syncMs: number;
+  readonly bytes: number;
+  readonly method: "clone" | "copy";
+}> {
+  const present: string[] = [];
+  let bytes = 0;
+  let method: "clone" | "copy" = "clone";
+  let copyMs = 0;
+  let syncMs = 0;
+  for (const name of PAIRED_SETTINGS) {
+    const source = NodePath.join(baseDir, "userdata", name);
+    if (!(await pathExists(source))) continue;
+    const stat = await NodeFSP.lstat(source);
+    if (!stat.isFile() || stat.isSymbolicLink())
+      throw new Error("Startup settings must be regular files.");
+    const target = NodePath.join(destination, name);
+    const copyStarted = performance.now();
+    const copied = await copyQualifiedBackupFile(source, target, adapter, { cloneRequired });
+    bytes += copied.bytes;
+    if (copied.method === "copy") method = "copy";
+    copyMs += performance.now() - copyStarted;
+    const syncStarted = performance.now();
+    await syncFile(target);
+    syncMs += performance.now() - syncStarted;
+    present.push(name);
+  }
+  const manifest = NodePath.join(destination, "paired-settings.json");
+  await NodeFSP.writeFile(manifest, JSON.stringify(present), { flag: "wx", mode: 0o600 });
+  const syncStarted = performance.now();
+  await syncFile(manifest);
+  syncMs += performance.now() - syncStarted;
+  return { copyMs, syncMs, bytes, method };
+}
+
+async function restorePairedSettings(baseDir: string, backupDir: string): Promise<void> {
+  const manifest: unknown = JSON.parse(
+    await NodeFSP.readFile(NodePath.join(backupDir, "paired-settings.json"), "utf8"),
+  );
+  if (
+    !Array.isArray(manifest) ||
+    manifest.some(
+      (name) => typeof name !== "string" || !PAIRED_SETTINGS.some((allowed) => name === allowed),
+    )
+  )
+    throw new Error("Paired settings receipt is invalid.");
+  for (const name of PAIRED_SETTINGS) {
+    const target = NodePath.join(baseDir, "userdata", name);
+    if (manifest.includes(name)) {
+      await restoreQualifiedBackupFile(NodePath.join(backupDir, name), target);
+    } else await NodeFSP.rm(target, { force: true });
+  }
+  await syncDirectory(NodePath.join(baseDir, "userdata"));
+}
+
+async function validatePairedBackup(
+  baseDir: string,
+  pending: PendingServiceUpdate,
+  directory: string,
+): Promise<void> {
+  const bindingPath = NodePath.join(directory, "paired-binding.json");
+  const stat = await NodeFSP.lstat(bindingPath);
+  if (!stat.isFile() || stat.isSymbolicLink())
+    throw new Error("Paired backup binding is not a regular file.");
+  const binding: unknown = JSON.parse(await NodeFSP.readFile(bindingPath, "utf8"));
+  if (
+    JSON.stringify(binding) !==
+      JSON.stringify({ transactionId: pending.id, qualified: pending.qualified }) ||
+    pending.qualified?.binding.baseDir !== (await NodeFSP.realpath(baseDir))
+  )
+    throw new Error("Paired backup belongs to a different transaction or native home.");
+  const settings = await NodeFSP.lstat(NodePath.join(directory, "paired-settings.json"));
+  if (!settings.isFile() || settings.isSymbolicLink())
+    throw new Error("Paired backup settings receipt is incomplete.");
+}
+
+const databaseBackupAvailable = async (baseDir: string, updateId: string): Promise<boolean> => {
+  try {
+    const stat = await NodeFSP.lstat(databaseBackupFile(databaseBackupDir(baseDir, updateId), ""));
+    return stat.isFile() && !stat.isSymbolicLink();
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw cause;
+  }
+};
 
 export const restoreMarkerPath = (baseDir: string, updateId: string) =>
   NodePath.join(databaseBackupDir(baseDir, updateId), RESTORE_MARKER);
@@ -1224,6 +1376,9 @@ async function restoreDatabaseBackup(
     await validatePairedBackup(baseDir, pending, backupDir);
   }
   await markDatabaseRestorePending(backupDir);
+  fenceNativeStoreAuthorityForBaseDir(baseDir);
+  if (pending.qualified !== undefined)
+    await retainQualifiedAdvancedState(baseDir, pending.dbPath, backupDir);
   // SQLite keeps -wal and -shm beside the resolved database file, not beside a symlink to it.
   const mainTarget = await restoreTarget(pending.dbPath);
   const mainBackup = databaseBackupFile(backupDir, "");
@@ -1239,6 +1394,28 @@ async function restoreDatabaseBackup(
       await NodeFSP.rm(`${pending.dbPath}${suffix}`, { force: true });
     }
   };
+  if (pending.qualified !== undefined) {
+    // A paired snapshot restores by clone, under stopped-server ownership with authority fenced.
+    for (const suffix of DB_FILE_SUFFIXES) {
+      const livePath = suffix === "" ? pending.dbPath : `${mainTarget}${suffix}`;
+      if (livePath !== `${pending.dbPath}${suffix}`) {
+        await NodeFSP.rm(`${pending.dbPath}${suffix}`, { force: true });
+      }
+      const source = databaseBackupFile(backupDir, suffix);
+      if (await pathExists(source)) {
+        // Restore through the symlink target so replacing a clone preserves the link itself.
+        const target = await restoreTarget(livePath);
+        await restoreQualifiedBackupFile(source, target);
+        directories.add(NodePath.dirname(target));
+      } else {
+        await NodeFSP.rm(livePath, { force: true });
+      }
+    }
+    for (const directory of directories) await syncDirectory(directory);
+    await restorePairedSettings(baseDir, backupDir);
+    advanceNativeStoreAuthorityForBaseDir(baseDir, pending.dbPath);
+    return;
+  }
   const walBackup = databaseBackupFile(backupDir, "-wal");
   const staged = await stagedRestorePath(pending);
   await removeStagedRestore(staged);
@@ -1275,6 +1452,7 @@ async function restoreDatabaseBackup(
     }
     await syncFile(mainTarget);
     for (const directory of directories) await syncDirectory(directory);
+    advanceNativeStoreAuthorityForBaseDir(baseDir, pending.dbPath);
     return;
   }
 
@@ -1310,7 +1488,6 @@ async function restoreDatabaseBackup(
     throw error;
   }
   for (const directory of directories) await syncDirectory(directory);
-  if (pending.qualified !== undefined) await restorePairedSettings(baseDir, backupDir);
   advanceNativeStoreAuthorityForBaseDir(baseDir, pending.dbPath);
 }
 
@@ -1857,6 +2034,7 @@ export class Launcher {
   readonly #stateDirOwnerPollMs: number;
   #stateDirFreeProbes = 0;
   readonly #output: number | undefined;
+  #bootLog: BootServiceLog | undefined;
   readonly #writeLog: ((line: string) => void) | undefined;
   readonly #onChildSpawn: ((child: NodeChildProcess.ChildProcess) => void) | undefined;
   readonly #removeBackupStaging: ((stagingDir: string) => Promise<void>) | undefined;
@@ -2040,7 +2218,8 @@ export class Launcher {
   // Diagnostics are best-effort: a full log filesystem must not stop the launcher waiting for space.
   readonly #log = (line: string): void => {
     try {
-      if (this.#writeLog !== undefined) this.#writeLog(line);
+      if (this.#bootLog !== undefined) this.#bootLog.write(line);
+      else if (this.#writeLog !== undefined) this.#writeLog(line);
       else if (this.#output === undefined) process.stderr.write(line);
       else NodeFS.writeSync(this.#output, line);
     } catch {}
@@ -2255,8 +2434,12 @@ export class Launcher {
     return true;
   }
 
-  async #selectState(next: ServiceState, requestedAt?: number): Promise<void> {
-    const release = await acquireServiceSelectionLock(this.#statePath);
+  async #withCurrentSelection<A>(
+    operation: () => Promise<A>,
+    next?: ServiceState,
+    requestedAt?: number,
+  ): Promise<A> {
+    const release = await this.#recoveryIO.selectionLock(this.#statePath);
     try {
       const selected = await readServiceState(this.#statePath);
       const restartPending = restartPendingPath(this.#baseDir);
@@ -2282,14 +2465,13 @@ export class Launcher {
       // Cleanup of a retained database or waiting for the selection lock can outlast the request.
       if (
         requestedAt !== undefined &&
-        performance.now() - requestedAt >= UPDATE_SELECTION_BUDGET_MS
+        this.#now() - requestedAt >= UPDATE_SELECTION_BUDGET_MS
       ) {
         throw new Error(
           "Preparing the update took too long. The server was not stopped. Retry the update.",
         );
       }
-      await writeServiceState(this.#statePath, next);
-      this.#state = next;
+      const result = await operation();
       if (takesOverDeferredInstall) {
         await NodeFSP.rm(restartPending, { force: true }).catch(() => undefined);
       }
@@ -2303,12 +2485,17 @@ export class Launcher {
     next: ServiceState,
     writeState: typeof writeServiceState = writeServiceState,
     beforeWrite?: () => void,
+    requestedAt?: number,
   ): Promise<void> {
-    await this.#withCurrentSelection(async () => {
-      beforeWrite?.();
-      await writeState(this.#statePath, next);
-      this.#state = next;
-    }, next);
+    await this.#withCurrentSelection(
+      async () => {
+        beforeWrite?.();
+        await writeState(this.#statePath, next);
+        this.#state = next;
+      },
+      next,
+      requestedAt,
+    );
   }
 
   async #recover(): Promise<void> {
@@ -2356,9 +2543,9 @@ export class Launcher {
       return;
     }
     if (update?.status !== "pending") {
-      if (update?.status === "committed") {
+      if (update?.status === "committed" && update.qualified === undefined) {
         await this.#discardDatabaseBackup(update.id).catch(() => undefined);
-      } else if (update !== undefined) {
+      } else if (update !== undefined && update.qualified === undefined) {
         // Recovery can land between recording the rollback and renaming the snapshot.
         await this.#retainDatabaseBackup(update.id, update.reason ?? update.status);
       }
@@ -2405,16 +2592,68 @@ export class Launcher {
 
   async #startTrial(pending: PendingServiceUpdate): Promise<void> {
     if (await this.#deferForDiskSpace(() => this.#startTrial(pending))) return;
-    try {
-      await backupDatabaseOnce(this.#baseDir, pending, this.#stopSignal.signal);
-    } catch (error) {
-      // A stop aborts the copy and leaves the update pending for the next start.
-      if (this.#stopRequested) return;
-      this.#log(
-        `[service-launcher] Backing up the database before the update failed: ${error instanceof Error ? error.message : String(error)}\n`,
-      );
-      await this.#returnToPrevious(pending, "failed", "db-backup-failed");
-      return;
+    if (this.#stopRequested) return;
+    if (pending.qualified?.privateStage === true && pending.phase === "accepted") {
+      // Every accepted handoff promotes here, including an active child's early exit.
+      // A refusal exits the launcher; restart recovery settles the accepted Install.
+      try {
+        await promotePrivateStagedRuntime(
+          pending.qualified,
+          this.#digestOptions(pending.id, "receipt", "launcher-activation"),
+        );
+      } catch (cause) {
+        await this.#recordPretrialCause(pending, "reverify", cause);
+        throw cause;
+      }
+    }
+    if (pending.qualified !== undefined) {
+      try {
+        const staged = await this.#recoveryIO.verify(
+          this.#baseDir,
+          pending.fromVersion,
+          pending.qualified.stagedHandle,
+          undefined,
+          this.#digestOptions(pending.id, "receipt", "launcher-admission"),
+        );
+        if (JSON.stringify(staged) !== JSON.stringify(pending.qualified))
+          throw new Error("The qualified trial binding changed after handoff.");
+      } catch (cause) {
+        if (pending.phase === "accepted")
+          await this.#recordPretrialCause(pending, "reverify", cause);
+        throw cause;
+      }
+    }
+    if (pending.phase === "accepted") {
+      let step: UpdateOperationCause["step"] = "ownership";
+      try {
+        const backup = () => {
+          step = "backup";
+          return backupDatabaseOnce(
+            this.#baseDir,
+            pending,
+            this.#backupAdapter,
+            this.#stopSignal.signal,
+          );
+        };
+        if (pending.qualified !== undefined)
+          await this.#recoveryIO.ownership(this.#baseDir, backup);
+        else await backup();
+      } catch (cause) {
+        // An explicit stop leaves the durable accepted prefix for restart recovery.
+        if (this.#stopRequested) return;
+        if (pending.qualified !== undefined) {
+          await this.#recordPretrialCause(pending, step, cause);
+          throw cause;
+        }
+        this.#log(
+          `[service-launcher] Backing up the database before the update failed: ${cause instanceof Error ? cause.message : String(cause)}\n`,
+        );
+        await this.#finishWithoutTrial(pending, "db-backup-failed");
+        return;
+      }
+    } else if (!(await databaseBackupAvailable(this.#baseDir, pending.id))) {
+      fenceNativeStoreAuthorityForBaseDir(this.#baseDir);
+      throw new Error("Cannot start a trial-ready update without its database backup.");
     }
     if (this.#stopRequested) return;
     let trialReady = pending;
@@ -2666,8 +2905,13 @@ export class Launcher {
           : ["ignore", this.#output, this.#output, "ipc"],
     });
     this.#onChildSpawn?.(child);
-    if (child.stdout !== null) appendOutput(child.stdout, 1);
-    if (child.stderr !== null) appendOutput(child.stderr, 2);
+    if (bootLog !== undefined) {
+      if (child.stdout !== null) bootLog.pipe(child.stdout);
+      if (child.stderr !== null) bootLog.pipe(child.stderr);
+    } else {
+      if (child.stdout !== null) appendOutput(child.stdout, 1);
+      if (child.stderr !== null) appendOutput(child.stderr, 2);
+    }
     await new Promise<void>((resolve, reject) => {
       const onError = (error: Error) => reject(error);
       child.once("error", onError);
@@ -2693,9 +2937,21 @@ export class Launcher {
       // when the child's exchange timer started.
       const receivedAt = this.#now();
       const message = decodeServiceLauncherChildMessage(value);
-      if (message === undefined) return;
-      const receivedAt = performance.now();
-      this.#enqueue(() => this.#handleMessage(managed, message, receivedAt));
+      if (message !== undefined)
+        this.#enqueue(() => this.#handleMessage(managed, message, receivedAt));
+      else if (
+        update?.qualified !== undefined &&
+        typeof value === "object" &&
+        value !== null &&
+        "type" in value &&
+        value.type === "prepared"
+      ) {
+        this.#enqueue(() =>
+          Promise.reject(
+            new Error("Qualified child supplied malformed startup proof; transaction retained."),
+          ),
+        );
+      }
     });
     child.once("exit", (code, signal) =>
       this.#enqueue(() => this.#handleExit(managed, code, signal)),
@@ -2734,8 +2990,38 @@ export class Launcher {
     receivedAt: number,
   ): Promise<void> {
     if (this.#child !== child || this.#stopping) return;
-    if (message.type === "request-update") {
-      await this.#handleUpdateRequest(child, message, receivedAt);
+    if (message.type === "runtime-ready") {
+      if (
+        message.childVersion !== child.version ||
+        child.role !== "active" ||
+        this.#startupGateProtocol !== 1 ||
+        this.#stopRequested ||
+        (await readLauncherPointer(this.#baseDir)) === undefined
+      )
+        throw new Error("Launcher health message differs from the selected child.");
+      const deadline = this.#handoffReadyDeadline.get(child);
+      if (deadline !== undefined && receivedAt > deadline)
+        throw new Error("Pending launcher child readiness arrived after its startup deadline.");
+      this.#assertQualifiedChildLive(child);
+      const capability = await readLauncherCapabilityReceipt(this.#baseDir, {
+        launcherVersion: this.#launcherVersion,
+        launcherPid: process.pid,
+        childVersion: child.version,
+        childPid: child.process.pid!,
+      });
+      if (capability?.launcherHandoffProtocol !== 1)
+        throw new Error("Launcher health has no bound published capability.");
+      await settleLauncherHandoff(this.#baseDir, this.#launcherVersion, child.version);
+      this.#assertQualifiedChildLive(child);
+      this.#healthyChildren.add(child);
+      clearTimeout(this.#handoffHealthTimer);
+      this.#handoffHealthTimer = undefined;
+      await this.#publishCapability(child);
+      await this.#emitDriftNotice(child.version);
+      await sendMessage(child.process, {
+        type: "runtime-ready-accepted",
+        queryId: message.queryId,
+      });
       return;
     }
     if (message.type === "request-launcher-handoff") {
@@ -3052,11 +3338,23 @@ export class Launcher {
     message: Extract<ServiceLauncherChildMessage, { readonly type: "request-update" }>,
     receivedAt: number,
   ): Promise<void> {
-    // Replies have no request id. A late rejection could reach a subsequent retry.
+    // A reply without an operation id has no request id; a late one could reach a retry.
     const reject = async (reason: string) => {
-      if (performance.now() - receivedAt < UPDATE_REPLY_TIMEOUT_MS) {
-        await sendMessage(child.process, { type: "update-rejected", reason });
-      }
+      // This request ends here without acceptance; its receipts must say so before it answers.
+      if (message.operationId !== undefined)
+        await settleAbandonedUpdateOperations(this.#baseDir, this.#state.update).catch(
+          () => undefined,
+        );
+      if (
+        message.operationId === undefined &&
+        this.#now() - receivedAt >= UPDATE_REPLY_TIMEOUT_MS
+      )
+        return;
+      await sendMessage(child.process, {
+        type: "update-rejected",
+        reason,
+        ...(message.operationId === undefined ? {} : { operationId: message.operationId }),
+      });
     };
     if (child.role !== "active") {
       await reject("Only the active server can request an update.");
@@ -3311,9 +3609,35 @@ export class Launcher {
     const next: ServiceState = { ...this.#state, update: pending };
     let writeAttempted = false;
     try {
-      await this.#selectState(next, receivedAt);
-    } catch (error) {
-      await reject(error instanceof Error ? error.message : String(error));
+      await this.#selectState(
+        next,
+        this.#recoveryIO.writeState,
+        () => {
+        if (qualified !== undefined) {
+          this.#assertQualifiedChildLive(child);
+          if (this.#exchangeExpired(receivedAt))
+            throw new Error("request-expired: Selection lease outlasted Install admission.");
+        }
+        writeAttempted = true;
+        },
+        receivedAt,
+      );
+    } catch (cause) {
+      // If only lock release failed, the in-memory state already names the published selection.
+      if (this.#state === next) throw cause;
+      const reason = cause instanceof Error ? cause.message : String(cause);
+      if (!writeAttempted && message.operationId === undefined) {
+        // An unkeyed request refused before writing has no reservation to settle.
+        await reject(reason);
+        return;
+      }
+      // A rename may have selected this operation before the directory sync failed.
+      // Only a durable preimage permits a rejection. A changed or unreadable selection
+      // stops this launcher and leaves restart recovery to settle the reservation.
+      await this.#withCurrentSelection(async () => {
+        await syncDirectory(NodePath.dirname(this.#statePath));
+        await reject(reason);
+      });
       return;
     }
     await this.#retainDigestTimings(next.update);
@@ -3470,8 +3794,11 @@ export class Launcher {
       if (pending.qualified === undefined || attempt?.updateId !== pending.id) throw cause;
       throw new QualifiedCommitFailure(attempt, cause);
     } finally {
-      await this.#discardDatabaseBackup(committed.id).catch(() => undefined);
-      await this.#repointServiceUnit(committed.targetVersion);
+      if (
+        this.#state.activeVersion === pending.targetVersion &&
+        this.#state.update?.status === "committed"
+      )
+        await this.#repointServiceUnit(pending.targetVersion);
     }
   }
 
@@ -3504,13 +3831,10 @@ export class Launcher {
         }
         const launchAgent = launcherCopyServiceUnit(contents, version);
         if (launchAgent !== undefined) await refreshServiceLauncher(this.#baseDir, version);
-        const repointed = launchAgent ?? repointServiceUnit(contents, version);
-        if (repointed !== contents) {
-          await replaceFileDurably(
-            unit.path,
-            unit.path.endsWith(".xml") ? encodeServiceTask(repointed) : repointed,
-          );
-        }
+        const repointed =
+          launchAgent ??
+          repointServiceUnit(contents, version, this.#state.update?.qualified !== undefined);
+        if (repointed !== contents) await replaceFileDurably(unit.path, repointed);
         // A previous rename may have succeeded before reload failed.
         await unit.reload();
       } finally {
@@ -3598,11 +3922,30 @@ export class Launcher {
     this.#clearTimer();
     const pending = this.#state.update;
     if (pending?.status === "pending") {
-      const discarded = await this.#discardDatabaseBackup(pending.id).then(
-        () => true,
-        () => false,
-      );
-      if (!discarded) {
+      if (pending.qualified !== undefined) {
+        // The trial child exited before taking the state, so the previous server owns it again
+        // once the other server leaves. Reconcile settles this failure; it is never rolled back.
+        await this.#selectState({
+          ...this.#state,
+          activeVersion: pending.fromVersion,
+          update: terminalUpdate({ pending, status: "failed", reason: STATE_DIR_OWNED_REASON }),
+        });
+        await this.#retainDigestTimings(this.#state.update);
+        await this.#recordPretrialCause(
+          pending,
+          "ownership",
+          Object.assign(
+            new Error("state-dir-owned: Another server held this home at trial start."),
+            {
+              code: STATE_DIR_OWNED_REASON,
+            },
+          ),
+        );
+      } else {
+        const discarded = await this.#discardDatabaseBackup(pending.id).then(
+          () => true,
+          () => false,
+        );
         const next: ServiceState = {
           ...this.#state,
           activeVersion: pending.fromVersion,
@@ -3667,6 +4010,95 @@ export class Launcher {
     );
   }
 
+  /**
+   * Under stopped-server ownership, decides whether restart recovery may replace the live state.
+   * State the trial child left is replaced as usual. State that changed since is another writer's:
+   * it is returned as a description and nothing is touched. State nobody attested is replaced but
+   * kept, because the trial may not be the only thing that wrote it.
+   */
+  async #guardInterruptedRollback(pending: PendingServiceUpdate): Promise<string | undefined> {
+    // An earlier attempt already decided and began moving files; finish it as it was decided.
+    if (await databaseRestorePending(this.#baseDir, pending)) return undefined;
+    const assessment = await assessInterruptedQualifiedTrial(
+      this.#baseDir,
+      pending.id,
+      pending.dbPath,
+    );
+    if (assessment.kind === "unchanged") return undefined;
+    if (assessment.kind === "changed") return assessment.changed.join(", ");
+    const backupDir = databaseBackupDir(this.#baseDir, pending.id);
+    await retainQualifiedAdvancedStateThroughCleanup(backupDir, pending.id);
+    this.#log(
+      `[service-launcher] Nothing recorded who last wrote the live state after the update trial. Rollback keeps what it replaces in ${NodePath.join(backupDir, "advanced-state")} and cleanup will not remove it.\n`,
+    );
+    return undefined;
+  }
+
+  /** Why a held restart may not serve yet: another server owns the home, or the readback refused. */
+  async #heldRecoveryBlocker(
+    version: string,
+    executable: string,
+  ): Promise<
+    { readonly kind: "owned" } | { readonly kind: "blocked"; readonly reason: string } | undefined
+  > {
+    const blocked = (reason: string) => ({ kind: "blocked" as const, reason });
+    try {
+      return await withStoppedServerOwnership(this.#baseDir, async () => {
+        const { code, stdout } = await runRuntimeServicePreflight(
+          executable,
+          configuredDatabasePathForBaseDir(this.#baseDir),
+          { ...this.#environment, T3CODE_HOME: this.#baseDir },
+        );
+        const result = decodeServicePreflightResult(JSON.parse(stdout.trim()) as unknown);
+        if (result?.version === version) {
+          if (result.status === "blocked") return blocked(result.reason);
+          if (code === 0 && result.migrationPlan !== undefined) return undefined;
+        }
+        return blocked(
+          `t3@${version} did not confirm compatibility with the live migration ledgers.`,
+        );
+      });
+    } catch (cause) {
+      if (cause instanceof StateDirOwnedError) return { kind: "owned" };
+      return blocked(
+        `Could not verify t3@${version} against the live database. Stop any other server for this home before retrying.`,
+      );
+    }
+  }
+
+  #idleWithRecoveryHeld(reason: string): void {
+    this.#releaseServing();
+    // Keep the launcher alive for the service manager and leave the recovery decision durable.
+    this.#timer = setInterval(() => {}, 2_147_483_647);
+    this.#log(`[service-launcher] Qualified recovery remains held. ${reason}\n`);
+  }
+
+  /**
+   * Another writer changed the state after the trial ended, so the pre-update snapshot is older than
+   * the live state. Publish that truthfully and leave both on disk; do not start a server on state
+   * this launcher cannot attribute, and do not exit into a restart loop.
+   */
+  async #holdChangedState(pending: PendingServiceUpdate, changed: string): Promise<void> {
+    const backupDir = databaseBackupDir(this.#baseDir, pending.id);
+    this.#log(
+      `[service-launcher] The live state changed after the update trial ended (${changed}). Nothing was restored or removed; the pre-update snapshot is retained in ${backupDir}.\n`,
+    );
+    const next: ServiceState = {
+      ...this.#state,
+      activeVersion: pending.fromVersion,
+      update: terminalUpdate({ pending, status: "failed", reason: "intervening-writer" }),
+    };
+    await this.#selectState(next, this.#recoveryIO.writeState);
+    await this.#retainDigestTimings(next.update);
+    this.#idleWithRecoveryHeld(
+      "Restart the service to check whether the previous runtime can start on the live database.",
+    );
+  }
+
+  /**
+   * `interrupted` marks recovery after a launcher restart, which did not watch the trial end and so
+   * cannot assume the live state is the trial's to discard.
+   */
   async #returnToPrevious(
     pending: PendingServiceUpdate,
     status: "rolled-back" | "failed",
@@ -3688,17 +4120,46 @@ export class Launcher {
     await stagedRestorePath(pending)
       .then(removeStagedRestore)
       .catch(() => undefined);
-    if (await this.#deferForDiskSpace(() => this.#returnToPrevious(pending, status, reason)))
+    if (
+      await this.#deferForDiskSpace(() =>
+        this.#returnToPrevious(pending, status, reason, undefined, interrupted),
+      )
+    )
       return;
-    await restoreDatabaseBackup(this.#baseDir, pending);
-    const outcome = terminalUpdate({ pending, status, reason });
-    const next: ServiceState = {
-      ...this.#state,
-      activeVersion: pending.fromVersion,
-      update: outcome,
-    };
-    await this.#selectState(next);
-    await this.#retainDatabaseBackup(pending.id, reason);
+    const guarded: { changed: string | undefined } = { changed: undefined };
+    const restore = () =>
+      this.#withCurrentSelection(async () => {
+        if (interrupted && pending.qualified !== undefined) {
+          guarded.changed = await this.#guardInterruptedRollback(pending);
+          if (guarded.changed !== undefined) return;
+        }
+        await restoreDatabaseBackup(this.#baseDir, pending);
+        const outcome = terminalUpdate({ pending, status, reason });
+        const next: ServiceState = {
+          ...this.#state,
+          activeVersion: pending.fromVersion,
+          update: outcome,
+        };
+        await writeServiceState(this.#statePath, next);
+        this.#state = next;
+        await this.#retainDigestTimings(next.update);
+        // An unpaired snapshot stays until the next update request, for manual recovery.
+        if (pending.qualified === undefined) await this.#retainDatabaseBackup(pending.id, reason);
+        else
+          await cleanupTerminalDatabaseBackup(
+            this.#baseDir,
+            pending,
+            status === "rolled-back" ? "rolled-back" : undefined,
+            false,
+            this.#log,
+          );
+      });
+    if (pending.qualified !== undefined) await withStoppedServerOwnership(this.#baseDir, restore);
+    else await restore();
+    if (guarded.changed !== undefined) {
+      await this.#holdChangedState(pending, guarded.changed);
+      return;
+    }
     try {
       await this.#startChild(this.#state.activeVersion, "active", this.#state.update);
     } finally {

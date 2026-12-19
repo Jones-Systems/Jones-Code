@@ -4,6 +4,7 @@ import type { AgentAwarenessThread } from "../orchestration-v2/ProjectionStore.t
 import {
   DISPATCHER_AWARENESS_THREAD_KEY,
   isListedThreadLineage,
+  type DispatcherDegradation,
   ThreadId,
   type EnvironmentId,
   type OrchestrationV2DomainEvent,
@@ -1075,9 +1076,11 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     }
     const environmentId = yield* serverEnvironment.getEnvironmentId;
     const projectSnapshot = yield* projects.snapshot;
-    const activitySnapshot = yield* threads.getAgentAwarenessSnapshot(undefined, {
-      completedAfter: DateTime.formatIso(DateTime.makeUnsafe(startedAt)),
-    });
+    const activitySnapshot = yield* threads
+      .getAgentAwarenessSnapshot(undefined, {
+        completedAfter: DateTime.formatIso(DateTime.makeUnsafe(startedAt)),
+      })
+      .pipe(NodeSqliteClient.readOnly);
     const activeThreadIds = new Set([
       ...resolveAgentAwarenessRelayActiveThreadIds({
         environmentId,
@@ -1225,6 +1228,36 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
 
   return AgentAwarenessRelay.of({
     publishThread,
+    publishDispatcherDegradation: Effect.fn("AgentAwarenessRelay.publishDispatcherDegradation")(
+      function* (event: DispatcherDegradation) {
+        if (!(yield* readPublishAgentActivityEnabled)) return false;
+        const config = yield* readRelayConfig;
+        if (!config) return false;
+        const environmentId = yield* serverEnvironment.getEnvironmentId;
+        const threadId = DISPATCHER_AWARENESS_THREAD_KEY;
+        const client = yield* makeRelayClient(config).pipe(
+          Effect.provideService(HttpClient.HttpClient, relayHttpClient),
+        );
+        const proof = yield* makePublishProof({
+          relayIssuer: config.issuer,
+          environmentId,
+          threadId,
+          state: null,
+          dispatcherDegradation: event,
+          jti: yield* random.uuidV4(),
+        }).pipe(Effect.provideService(EnvironmentSigningKey, signingKey));
+        const response = yield* client.server
+          .publishAgentActivity({
+            params: { environmentId, threadId },
+            payload: { state: null, proof, dispatcherDegradation: event },
+          })
+          .pipe(Effect.timeout("10 seconds"));
+        return response.ok && response.dispatcherDegradationAccepted === true;
+      },
+      Effect.catch(() =>
+        Effect.logWarning("Dispatcher degradation publication failed").pipe(Effect.as(false)),
+      ),
+    ),
     drain: catchUpIdle.await.pipe(Effect.andThen(worker.drain)),
     requestCatchUp: Effect.fn("AgentAwarenessRelay.requestCatchUp")(function () {
       return Queue.offer(catchUpRequests, undefined).pipe(Effect.asVoid);

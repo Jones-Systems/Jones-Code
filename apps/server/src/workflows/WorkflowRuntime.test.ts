@@ -30,6 +30,7 @@ import * as WorkflowEngine from "./WorkflowEngine.ts";
 import * as WorkflowRuntime from "./WorkflowRuntime.ts";
 import * as Workflows from "./Workflows.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
+import { type WorkflowDefinition } from "./workflow.ts";
 import WorkflowAgentJournalMigration from "../jones/persistence/Migrations/167_JonesWorkflowAgentJournal.ts";
 import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/122_WorkflowOpenedRunReceipts.ts";
 import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/131_WorkflowRunResultPreviews.ts";
@@ -105,19 +106,26 @@ const makeFolder = Effect.fn("makeFolder")(function* () {
   return { fileSystem, path, home, directory, at };
 });
 
-/** A folder holding `hold.ts`, and the workflow runtime over it on a fresh database. */
+/**
+ * A folder holding `hold.ts`, and the workflow runtime over it on a fresh database. Jones: `engine`
+ * stands in for the real one, and a `runtime` database outlives each engine as on the server.
+ */
 const setup = Effect.fn("setup")(function* (
   options: {
     readonly wrap?: (fileSystem: FileSystem.FileSystem) => FileSystem.FileSystem;
+    readonly engine?: (
+      definitions: ReadonlyArray<WorkflowDefinition>,
+    ) => Layer.Layer<Workflows.Workflows>;
     readonly agents?: WorkflowAgents["Service"];
     readonly store?: typeof WorkflowStore.layer;
+    readonly databaseLifetime?: "engine" | "runtime";
   } = {},
 ) {
   const { fileSystem, path, home, directory, at } = yield* makeFolder();
   yield* fileSystem.writeFileString(at("hold.ts"), hold);
   const sqlite = NodeSqliteClient.layer({ filename: path.join(home, "state.sqlite") });
   const database =
-    databaseLifetime === "runtime" ? Layer.succeedContext(yield* Layer.build(sqlite)) : sqlite;
+    options.databaseLifetime === "runtime" ? Layer.succeedContext(yield* Layer.build(sqlite)) : sqlite;
   yield* Effect.provide(
     Effect.andThen(WorkflowsMigration, WorkflowSkippedRunsMigration).pipe(
       Effect.andThen(WorkflowRunTagsMigration),
@@ -132,12 +140,14 @@ const setup = Effect.fn("setup")(function* (
     database,
   );
   const made = WorkflowRuntime.make(
-    Effect.succeed((definitions) =>
-      WorkflowEngine.layer(definitions, options.store).pipe(
-        Layer.provide(Layer.succeed(WorkflowAgents, options.agents ?? makeInMemoryAgents())),
-        Layer.provide(database),
-        Layer.provide(NodeCrypto.layer),
-      ),
+    Effect.succeed(
+      (definitions) =>
+        options.engine?.(definitions) ??
+        WorkflowEngine.layer(definitions, options.store).pipe(
+          Layer.provide(Layer.succeed(WorkflowAgents, options.agents ?? makeInMemoryAgents())),
+          Layer.provide(database),
+          Layer.provide(NodeCrypto.layer),
+        ),
     ),
     directory,
     Effect.succeed(true),
@@ -836,18 +846,18 @@ it.live(
       const globals = globalThis as typeof globalThis & { t3ActivationLoads?: number };
       yield* Effect.addFinalizer(() => Effect.sync(() => delete globals.t3ActivationLoads));
       let engines = 0;
-      const { at, directory, fileSystem, made } = yield* setup(
-        (fs) => ({
+      const { at, directory, fileSystem, made } = yield* setup({
+        wrap: (fs) => ({
           ...fs,
           watch: () =>
             Stream.unwrap(Deferred.succeed(watching, undefined).pipe(Effect.as(Stream.never))),
         }),
-        () =>
+        engine: () =>
           Layer.sync(Workflows.Workflows, () => {
             engines++;
             return Workflows.disabled;
           }),
-      );
+      });
       yield* fileSystem.writeFileString(
         at("activation.ts"),
         "globalThis.t3ActivationLoads = (globalThis.t3ActivationLoads ?? 0) + 1;\nexport default [];\n",
@@ -994,13 +1004,11 @@ const pauseWorkflow = Effect.fn("pauseWorkflow")(function* (at: "insert" | "vali
     ),
   );
   // As on the server, the database outlives individual engines. Only the explicit edit reloads.
-  const { made } = yield* setup(
-    (fs) => ({ ...fs, watch: () => Stream.never }),
-    undefined,
-    undefined,
+  const { made } = yield* setup({
+    wrap: (fs) => ({ ...fs, watch: () => Stream.never }),
     store,
-    "runtime",
-  );
+    databaseLifetime: "runtime",
+  });
   const context = yield* made.pipe(
     Effect.provideService(UpdateAdmission.UpdateAdmissionFence, yield* UpdateAdmission.make),
   );
@@ -1101,7 +1109,8 @@ it.live(
       const interrupted: Array<Parameters<WorkflowAgents["Service"]["interrupt"]>[0]> = [];
       const globals = globalThis as typeof globalThis & { t3CancelledCleanupCalls?: number };
       yield* Effect.addFinalizer(() => Effect.sync(() => delete globals.t3CancelledCleanupCalls));
-      const { at, fileSystem, runtime } = yield* setup(undefined, undefined, {
+      const { at, fileSystem, runtime } = yield* setup({
+        agents: {
         start: () =>
           Effect.succeed({ threadId: "peer-thread", environment: "peer", turnId: "peer-turn" }),
         result: () => Effect.never,
@@ -1118,6 +1127,7 @@ it.live(
               ),
             ),
           ),
+        },
       });
       yield* fileSystem.writeFileString(
         at("tracked.ts"),

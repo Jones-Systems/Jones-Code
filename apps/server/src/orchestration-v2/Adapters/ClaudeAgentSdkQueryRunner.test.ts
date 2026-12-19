@@ -931,22 +931,26 @@ it.effect("requires the captured child exit after SDK close returns", () =>
     const child = new NodeChildProcess.ChildProcess();
     Object.defineProperty(child, "pid", { value: 424242 });
     let closes = 0;
-    const querySpy = vi.spyOn(ClaudeSdk, "query").mockImplementation((input) => {
-      input.options?.spawnClaudeCodeProcess?.({
-        command: "synthetic-claude",
-        args: [],
-        cwd: "/synthetic",
-        env: {},
-        signal: new AbortController().signal,
-      });
-      return {
-        close: () => {
-          closes++;
-        },
-      } as unknown as ClaudeSdk.Query;
-    });
-    yield* Effect.addFinalizer(() => Effect.sync(() => querySpy.mockRestore()));
-    const runner = yield* ClaudeAgentSdkQueryRunner;
+    const runner = yield* ClaudeAgentSdkQueryRunner.pipe(
+      Effect.provide(
+        makeTestQueryRunner({
+          query: (input) => {
+            input.options?.spawnClaudeCodeProcess?.({
+              command: "synthetic-claude",
+              args: [],
+              cwd: "/synthetic",
+              env: {},
+              signal: new AbortController().signal,
+            });
+            return {
+              close: () => {
+                closes++;
+              },
+            } as unknown as ClaudeSdk.Query;
+          },
+        }),
+      ),
+    );
     const session = yield* runner.open({
       threadId: ThreadId.make("synthetic-termination-thread"),
       providerSessionId: ProviderSessionId.make("synthetic-termination-session"),
@@ -968,5 +972,5 @@ it.effect("requires the captured child exit after SDK close returns", () =>
     );
     child.emit("exit", 0, null);
     yield* Fiber.join(termination);
-  }).pipe(Effect.provide(realQueryRunner)),
+  }).pipe(Effect.provide(NodeServices.layer)),
 );

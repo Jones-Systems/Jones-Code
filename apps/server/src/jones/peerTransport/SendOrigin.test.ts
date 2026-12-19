@@ -31,7 +31,7 @@ import {
   liveThreadsLayer,
 } from "../../mcp/McpToolAccess.testkit.ts";
 import { OrchestratorToolkit } from "../../mcp/toolkits/orchestrator/tools.ts";
-import { layerWorkspace } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
+import { layerWorkspace } from "../orchestration/ProviderTurnStart.testkit.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import * as Forwarding from "../../peer/PeerForwarding.ts";
 import * as Links from "../../peer/PeerLinks.ts";

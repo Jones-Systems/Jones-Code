@@ -20,7 +20,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import type { ProviderAdapterV2SessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
 import type { ProviderGoalControlInput } from "@t3tools/provider-core/server/jones/runtimeTypes";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import * as Sessions from "../../orchestration-v2/ProviderSessionManager.ts";
@@ -159,7 +159,7 @@ function fixture(
           reason: "readback",
         };
       }),
-  } as ProviderAdapterV2SessionRuntime;
+  } as ProviderAdapterSessionRuntime;
   // Ids prefixed "other-" stand for a second thread bound to its own copy of this session.
   const thread = (id: string = threadId) => ({
     id,

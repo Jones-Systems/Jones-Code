@@ -19,7 +19,7 @@ import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 export const driver = ProviderDriverKind.make("codex");
 export const providerInstanceId = ProviderInstanceId.make("codex-restart-test");
@@ -31,10 +31,10 @@ export const replacementSelection = {
   instanceId: providerInstanceId,
   model: "restart-model-b",
 } satisfies ModelSelection;
-const pooledCapabilities: OrchestrationV2ProviderCapabilities = CodexProviderCapabilitiesV2;
+const pooledCapabilities: OrchestrationV2ProviderCapabilities = CodexProviderCapabilities;
 export interface ActiveTurn {
-  readonly events: Queue.Queue<ProviderAdapter.ProviderAdapterV2Event, Cause.Done>;
-  readonly input: ProviderAdapter.ProviderAdapterV2TurnInput;
+  readonly events: Queue.Queue<ProviderAdapter.ProviderAdapterEvent, Cause.Done>;
+  readonly input: ProviderAdapter.ProviderAdapterTurnInput;
   readonly providerTurnId: ProviderTurnId;
 }
 
@@ -52,10 +52,10 @@ export interface RestartAdapterState {
     readonly attemptId: string;
     readonly sessionId: ProviderSessionId;
     readonly instanceId: ProviderInstanceId;
-    readonly input: ProviderAdapter.ProviderAdapterV2TurnInput;
+    readonly input: ProviderAdapter.ProviderAdapterTurnInput;
   }>;
-  readonly steered?: ReadonlyArray<ProviderAdapter.ProviderAdapterV2SteerInput>;
-  readonly interrupted?: ReadonlyArray<ProviderAdapter.ProviderAdapterV2InterruptInput>;
+  readonly steered?: ReadonlyArray<ProviderAdapter.ProviderAdapterSteerInput>;
+  readonly interrupted?: ReadonlyArray<ProviderAdapter.ProviderAdapterInterruptInput>;
   readonly resumed?: ReadonlyArray<{
     readonly sessionId: ProviderSessionId;
     readonly selection: ModelSelection | undefined;
@@ -84,7 +84,7 @@ export function makeRestartAdapter(
   providerInstanceId = initialSelection.instanceId,
   restartRequired = true,
   driver: ProviderDriverKind = ProviderDriverKind.make("codex"),
-): ProviderAdapter.ProviderAdapterV2["Service"] {
+): ProviderAdapter.ProviderAdapter["Service"] {
   return {
     instanceId: providerInstanceId,
     driver,
@@ -135,7 +135,7 @@ export function makeRestartAdapter(
         yield* Deferred.succeed(gate.entered, undefined);
         yield* Deferred.await(gate.release);
       }
-      const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event, Cause.Done>();
+      const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent, Cause.Done>();
       const now = yield* DateTime.now;
       const providerSession: OrchestrationV2ProviderSession = {
         id: sessionInput.providerSessionId,

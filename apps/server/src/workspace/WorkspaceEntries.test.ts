@@ -3,13 +3,14 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { FileFinder } from "@ff-labs/fff-node";
 import { it, describe, expect } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import * as LayerMap from "effect/LayerMap";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as TestClock from "effect/testing/TestClock";
 import { ChildProcessSpawner } from "effect/process";
+import { vi } from "vite-plus/test";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
@@ -79,24 +80,6 @@ const appendSeparator = (input: string) =>
       ? input
       : `${input}${platform === "win32" ? "\\" : "/"}`,
   );
-
-const primeIndex = (
-  entries: WorkspaceEntries.WorkspaceEntries["Service"],
-  cwd: string,
-  variant: WorkspaceSearchIndex.WorkspaceSearchIndexVariant,
-) =>
-  variant === "paths"
-    ? Effect.asVoid(entries.list({ cwd }))
-    : Effect.asVoid(
-        entries.searchContents({
-          cwd,
-          query: "file",
-          limit: 1,
-          caseSensitive: false,
-          wholeWord: false,
-          useRegex: false,
-        }),
-      );
 
 it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
   describe("list", () => {
@@ -841,174 +824,6 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
         expect(replacementGrep).not.toHaveBeenCalled();
         expect({ finders, passiveScans }).toEqual({ finders: 2, passiveScans: 0 });
       }).pipe(Effect.provide(TestClock.layer())),
-    );
-
-    it.effect("serves content search once a first scan that outlasted the wait finishes", () =>
-      Effect.gen(function* () {
-        const cwd = yield* makeTempDir({ prefix: "t3code-workspace-content-slow-scan-" });
-        yield* writeTextFile(cwd, "src/notes.ts", "const needle = 1;\n");
-        // Real finders; only the initial wait and the progress it reads report a scan still running.
-        let scanning = true;
-        let finders = 0;
-        let settle = (): Promise<unknown> => Promise.resolve();
-        const workspaceEntriesLayer = Layer.effect(
-          WorkspaceEntries.WorkspaceEntries,
-          WorkspaceEntries.make,
-        ).pipe(
-          Layer.provide(Layer.fresh(WorkspaceSearchIndex.WorkspaceSearchIndexMap.layer)),
-          Layer.provide(
-            Layer.succeed(WorkspaceSearchIndex.FileFinderCreate, (options) => {
-              const created = FileFinder.create(options);
-              if (!created.ok) return created;
-              const finder = created.value;
-              finders += 1;
-              const waitForIndexReady = finder.waitForIndexReady.bind(finder);
-              settle = () => waitForIndexReady(15_000);
-              finder.waitForIndexReady = (timeoutMs) =>
-                scanning
-                  ? Promise.resolve({ ok: true, value: false })
-                  : waitForIndexReady(timeoutMs);
-              const getScanProgress = finder.getScanProgressAsync.bind(finder);
-              finder.getScanProgressAsync = async () => {
-                const progress = await getScanProgress();
-                return scanning && progress.ok
-                  ? {
-                      ok: true,
-                      value: { ...progress.value, isScanning: true, isWarmupComplete: false },
-                    }
-                  : progress;
-              };
-              return created;
-            }),
-          ),
-        );
-
-        const { whileScanning, afterScan } = yield* Effect.gen(function* () {
-          const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
-          const searchNeedle = workspaceEntries
-            .searchContents({
-              cwd,
-              query: "needle",
-              limit: 100,
-              caseSensitive: true,
-              wholeWord: false,
-              useRegex: false,
-            })
-            .pipe(
-              Effect.map((result): unknown => result.matches.map((match) => match.path)),
-              Effect.catchTags({
-                WorkspaceSearchIndexScanTimedOut: (error) => Effect.succeed<unknown>(error._tag),
-              }),
-            );
-
-          const whileScanning = yield* Effect.all([searchNeedle, searchNeedle], {
-            concurrency: "unbounded",
-          });
-          scanning = false;
-          yield* Effect.promise(() => settle());
-          const afterScan = yield* searchNeedle;
-          return { whileScanning, afterScan };
-        }).pipe(Effect.provide(workspaceEntriesLayer));
-
-        expect({ whileScanning, afterScan, finders }).toEqual({
-          whileScanning: ["WorkspaceSearchIndexScanTimedOut", "WorkspaceSearchIndexScanTimedOut"],
-          afterScan: ["src/notes.ts"],
-          finders: 1,
-        });
-      }),
-    );
-
-    it.effect(
-      "retires inactive search variants on passive refresh while keeping active ones live",
-      () =>
-        Effect.gen(function* () {
-          const cwd = yield* makeTempDir({ prefix: "t3code-workspace-passive-retire-" });
-          yield* writeTextFile(cwd, "src/notes.ts", "const needle = 1;\n");
-          const rescans = { paths: 0, content: 0 };
-          const destroyed = { paths: 0, content: 0 };
-          const workspaceEntriesLayer = Layer.effect(
-            WorkspaceEntries.WorkspaceEntries,
-            WorkspaceEntries.make,
-          ).pipe(
-            Layer.provide(Layer.fresh(WorkspaceSearchIndex.WorkspaceSearchIndexMap.layer)),
-            Layer.provide(
-              Layer.succeed(WorkspaceSearchIndex.FileFinderCreate, (options) => {
-                const created = FileFinder.create(options);
-                if (!created.ok) return created;
-                const variant = options.disableContentIndexing ? "paths" : "content";
-                const finder = created.value;
-                const scanFilesAsync = finder.scanFilesAsync.bind(finder);
-                finder.scanFilesAsync = () => {
-                  rescans[variant] += 1;
-                  return scanFilesAsync();
-                };
-                const destroy = finder.destroy.bind(finder);
-                finder.destroy = () => {
-                  destroyed[variant] += 1;
-                  destroy();
-                };
-                return created;
-              }),
-            ),
-          );
-
-          const observed = yield* Effect.gen(function* () {
-            const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
-            yield* TestClock.adjust("1 hour");
-            yield* workspaceEntries.search({ cwd, query: "notes", limit: 10 });
-            yield* workspaceEntries.searchContents({
-              cwd,
-              query: "needle",
-              limit: 10,
-              caseSensitive: true,
-              wholeWord: false,
-              useRegex: false,
-            });
-
-            // Both variants stay live inside the active window.
-            yield* TestClock.adjust("65 seconds");
-            yield* workspaceEntries.refresh(cwd, "passive");
-
-            // Keep `paths` active while `content` goes past the 2-minute passive window.
-            yield* workspaceEntries.search({ cwd, query: "notes", limit: 10 });
-            yield* TestClock.adjust("65 seconds");
-            yield* workspaceEntries.refresh(cwd, "passive");
-
-            // Explicit refresh still refreshes a live index past the 2-minute passive window.
-            yield* TestClock.adjust("3 minutes");
-            yield* workspaceEntries.refresh(cwd);
-
-            // A subsequent passive refresh retires `paths` once inactive, and later passive refreshes no-op.
-            yield* workspaceEntries.refresh(cwd, "passive");
-            yield* TestClock.adjust("65 seconds");
-            yield* workspaceEntries.refresh(cwd, "passive");
-            const beforeRebuild = {
-              rescans: { ...rescans },
-              destroyed: { ...destroyed },
-            };
-
-            // A retired variant rebuilds cleanly on the next search.
-            yield* writeTextFile(cwd, "src/later.ts", "const needle = 2;\n");
-            const rebuilt = yield* workspaceEntries.searchContents({
-              cwd,
-              query: "needle",
-              limit: 10,
-              caseSensitive: true,
-              wholeWord: false,
-              useRegex: false,
-            });
-            return {
-              ...beforeRebuild,
-              afterRebuild: rebuilt.matches.map((match) => match.path).toSorted(),
-            };
-          }).pipe(Effect.provide(Layer.provideMerge(workspaceEntriesLayer, TestClock.layer())));
-
-          expect(observed).toEqual({
-            rescans: { paths: 3, content: 1 },
-            destroyed: { paths: 1, content: 1 },
-            afterRebuild: ["src/later.ts", "src/notes.ts"],
-          });
-        }),
     );
   });
 

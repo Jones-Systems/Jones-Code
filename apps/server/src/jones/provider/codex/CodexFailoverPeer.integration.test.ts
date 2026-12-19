@@ -31,8 +31,8 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../../../config.ts";
-import * as CodexAdapterV2 from "../../../orchestration-v2/Adapters/CodexAdapterV2.ts";
-import { makeReplayServerConfig } from "../../../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
+import * as CodexAdapter from "../../../orchestration-v2/Adapters/CodexAdapter.ts";
+import { makeReplayServerConfig } from "../../../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
 import * as PortScanner from "../../../preview/PortScanner.ts";
 import * as ControlAdmission from "../../orchestration/ControlAdmission.ts";
 import * as ProcessAttribution from "../../resourceTelemetry/ProcessAttribution.ts";
@@ -40,7 +40,7 @@ import * as ProcessAttribution from "../../resourceTelemetry/ProcessAttribution.
 const peerPath = NodeURL.fileURLToPath(
   new URL("../../../../../../scripts/jones/e2e/codex-failover/peer.mjs", import.meta.url),
 );
-type Terminal = Extract<ProviderAdapter.ProviderAdapterV2Event, { type: "turn.terminal" }>;
+type Terminal = Extract<ProviderAdapter.ProviderAdapterEvent, { type: "turn.terminal" }>;
 const Trace = Schema.Struct({
   synthetic: Schema.Literal(true),
   processId: Schema.String,
@@ -87,15 +87,15 @@ describe("Codex synthetic peer real adapter fixture qualification", () => {
           HOME: homePath,
           PATH: `${path.dirname(realNode)}${pathDelimiter}/usr/bin${pathDelimiter}/bin`,
         };
-        const clientFactory = yield* CodexAdapterV2.CodexAppServerClientFactory.pipe(
+        const clientFactory = yield* CodexAdapter.CodexAppServerClientFactory.pipe(
           Effect.provide(
-            CodexAdapterV2.layerAppServerClientFactory.pipe(Layer.provide(PortScanner.layerTest)),
+            CodexAdapter.layerAppServerClientFactory.pipe(Layer.provide(PortScanner.layerTest)),
           ),
         );
         const idAllocator = yield* IdAllocator.IdAllocatorV2;
         const attribution = yield* ProcessAttribution.ProcessAttribution;
         const threadId = ThreadId.make("synthetic-adapter-qualification");
-        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
           runtimeMode: "full-access",
           interactionMode: "default",
           cwd,
@@ -127,7 +127,7 @@ describe("Codex synthetic peer real adapter fixture qualification", () => {
               homePath,
               launchArgs: `--state-dir ${JSON.stringify(stateDir)} --account ${account}`,
             });
-            const adapter = yield* CodexAdapterV2.createCodexAdapterV2({
+            const adapter = yield* CodexAdapter.createCodexAdapter({
               instanceId,
               displayName: undefined,
               enabled: true,
@@ -135,7 +135,7 @@ describe("Codex synthetic peer real adapter fixture qualification", () => {
               config: settings,
             }).pipe(
               Effect.provideService(ServerConfig.ServerConfig, config),
-              Effect.provideService(CodexAdapterV2.CodexAppServerClientFactory, clientFactory),
+              Effect.provideService(CodexAdapter.CodexAppServerClientFactory, clientFactory),
               Effect.provideService(HostProcess.Environment, environment),
               Effect.provideService(HostProcess.HomeDirectory, homePath),
             );
@@ -172,7 +172,7 @@ describe("Codex synthetic peer real adapter fixture qualification", () => {
             assert.lengthOf(before.turns, index);
             if (previousHistory !== undefined) assert.deepEqual(before, previousHistory);
 
-            const events: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+            const events: Array<ProviderAdapter.ProviderAdapterEvent> = [];
             const terminalReady = yield* Deferred.make<Terminal>();
             yield* runtime.events.pipe(
               Stream.runForEach((event) =>
@@ -236,7 +236,7 @@ describe("Codex synthetic peer real adapter fixture qualification", () => {
               Effect.timeout("10 seconds"),
             );
             assert.equal(terminal.evidenceKind, "provider_result");
-            assert.equal(terminal.driver, CodexAdapterV2.CODEX_DRIVER_KIND);
+            assert.equal(terminal.driver, CodexAdapter.CODEX_DRIVER_KIND);
             assert.equal(terminal.providerThreadId, providerThread.id);
             assert.equal(terminal.runOrdinal, ordinal);
             assert.equal(terminal.threadDisposition, "reusable");
@@ -252,7 +252,7 @@ describe("Codex synthetic peer real adapter fixture qualification", () => {
             assert.equal(
               terminal.providerTurnId,
               idAllocator.derive.providerTurn({
-                driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+                driver: CodexAdapter.CODEX_DRIVER_KIND,
                 nativeTurnId: nativeTurn.id,
               }),
             );

@@ -43,9 +43,9 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Ref from "effect/Ref";
 import * as Replay from "effect-codex-app-server/replay";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
-import * as Codex from "../../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
+import * as Codex from "../../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
 import { CurrentStartedTurnContinuation } from "../provider/StartAdmission.ts";
-import * as ReplayHarness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 import {
   evaluatePullRequestWatch,
   pullRequestWatchMessage,
@@ -81,22 +81,22 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import { queuedToolBoundaryTarget } from "../../orchestration-v2/QueuedToolBoundary.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import type {
-  ProviderAdapterV2SessionRuntime,
+  ProviderAdapterSessionRuntime,
   ProviderAdapterV2Shape,
 } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderSessionManager from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as RuntimeLayer from "../../orchestration-v2/runtimeLayer.ts";
 import {
   buildCodexTurnStartParams,
-  CodexProviderCapabilitiesV2,
-} from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+  CodexProviderCapabilities,
+} from "../../orchestration-v2/Adapters/CodexAdapter.ts";
 import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import { withOwnerSelectionIngress } from "../threadConfiguration/ownerIngress.ts";
 import * as PullRequestWatchReactor from "../../orchestration-v2/PullRequestWatchReactor.ts";
 import * as PullRequestService from "../../pullRequest/PullRequestService.ts";
 import * as ProjectSetupScriptRunner from "../../project/ProjectSetupScriptRunner.ts";
 import * as ModelManifest from "../../provider/ModelManifest.ts";
-import { layerNoTaskFolders } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
+import { layerNoTaskFolders } from "./ProviderTurnStart.testkit.ts";
 
 const PlatformTestLayer = Layer.merge(
   // Runtime text generators now take HttpClient from the entry point.
@@ -137,7 +137,7 @@ const driver = ProviderDriverKind.make("codex");
 const orchestrationAdapter = {
   instanceId: modelSelection.instanceId,
   driver,
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
   openSession: () => Effect.die("sessions are not used by lifecycle tests"),
 } as ProviderAdapterV2Shape;
@@ -330,7 +330,7 @@ const selfSettlementFixture = Effect.fnUntraced(function* (prefix: string) {
     status: "running" as const,
     cwd: process.cwd(),
     model: modelSelection.model,
-    capabilities: CodexProviderCapabilitiesV2,
+    capabilities: CodexProviderCapabilities,
     createdAt: now,
     updatedAt: now,
     lastError: null,
@@ -377,7 +377,7 @@ const queuedToolFixture = Effect.fnUntraced(function* (prefix: string) {
       readThreadSnapshot: () => Effect.die("Unexpected snapshot"),
       rollbackThread: () => Effect.die("Unexpected rollback"),
       forkThread: () => Effect.die("Unexpected fork"),
-    } satisfies ProviderAdapterV2SessionRuntime),
+    } satisfies ProviderAdapterSessionRuntime),
   );
   yield* Effect.addFinalizer(() => Effect.sync(() => sessionSpy.mockRestore()));
   const root = (yield* orchestrator.getThreadProjection(threadId)).nodes.find(
@@ -1860,7 +1860,7 @@ it.layer(TestLayer)("OrchestrationV2 runtime layer", (it) => {
             readThreadSnapshot: () => Effect.die("Unexpected snapshot"),
             rollbackThread: () => Effect.die("Unexpected rollback"),
             forkThread: () => Effect.die("Unexpected fork"),
-          } satisfies ProviderAdapterV2SessionRuntime),
+          } satisfies ProviderAdapterSessionRuntime),
         );
         yield* Effect.addFinalizer(() => Effect.sync(() => sessionSpy.mockRestore()));
         yield* sink.write({
@@ -2756,7 +2756,7 @@ it.layer(TestLayer)("OrchestrationV2 runtime layer", (it) => {
             const sessionSpy = vi
               .spyOn(sessions, "get")
               .mockReturnValue(
-                Effect.succeedSome({ providerSession } as ProviderAdapterV2SessionRuntime),
+                Effect.succeedSome({ providerSession } as ProviderAdapterSessionRuntime),
               );
             yield* Effect.addFinalizer(() => Effect.sync(() => sessionSpy.mockRestore()));
           }

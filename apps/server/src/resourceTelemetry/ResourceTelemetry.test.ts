@@ -19,13 +19,13 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { ChildProcessSpawner } from "effect/process";
 
+import * as ProcessAttribution from "../jones/resourceTelemetry/ProcessAttribution.ts";
 import * as ServerConfig from "../config.ts";
 import * as DesktopTelemetryReceiver from "./DesktopTelemetryReceiver.ts";
 import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
 import * as ResourceAttribution from "./ResourceAttribution.ts";
 import * as ResourceMonitorBinary from "./ResourceMonitorBinary.ts";
 import * as ResourceTelemetry from "./ResourceTelemetry.ts";
-import * as Deferred from "effect/Deferred";
 import { type DesktopHostTelemetrySnapshot } from "@t3tools/contracts";
 import * as Ref from "effect/Ref";
 
@@ -364,6 +364,74 @@ describe("ResourceTelemetry", () => {
         expect(DateTime.toEpochMillis(Option.getOrThrow(received).readAt)).toBe(
           current.sampledAtUnixMs,
         );
+      }).pipe(Effect.provide(layerTelemetry));
+    }),
+  );
+
+  it.effect("atomically subscribes while a desktop update is being rebuilt", () =>
+    Effect.gen(function* () {
+      const startedAt = DateTime.toEpochMillis(yield* DateTime.now);
+      const nextDesktopSnapshot = desktopSnapshot(startedAt + 1_000);
+      const desktopChanges = yield* PubSub.unbounded<DesktopHostTelemetrySnapshot>();
+      const rebuildStarted = yield* Deferred.make<void>();
+      const finishRebuild = yield* Deferred.make<void>();
+      const attributionReads = yield* Ref.make(0);
+      const layerAttribution = Layer.succeed(
+        ResourceAttribution.ResourceAttribution,
+        ResourceAttribution.ResourceAttribution.of({
+          record: () => Effect.void,
+          snapshot: Ref.updateAndGet(attributionReads, (count) => count + 1).pipe(
+            Effect.flatMap((count) =>
+              count === 1
+                ? Effect.void
+                : Deferred.succeed(rebuildStarted, undefined).pipe(
+                    Effect.andThen(Deferred.await(finishRebuild)),
+                  ),
+            ),
+            Effect.andThen(
+              Effect.succeed({
+                readAt: DateTime.makeUnsafe(startedAt),
+                entries: [],
+              }),
+            ),
+          ),
+        }),
+      );
+      const layerNative = NativeTelemetryClient.layerTest({
+        sampleNow: Effect.never,
+        health: Effect.succeed({
+          status: "healthy",
+          hello: Option.none(),
+          lastSampleAt: Option.none(),
+          lastError: Option.none(),
+          restartCount: 0,
+          sampleIntervalMs: 1_000,
+        }),
+      });
+      const layerDesktop = DesktopTelemetryReceiver.layerTest({
+        changes: Stream.fromPubSub(desktopChanges),
+      });
+      const layerTelemetry = ResourceTelemetry.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(layerNative, layerDesktop, ProcessAttribution.layer, layerAttribution),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        const telemetry = yield* ResourceTelemetry.ResourceTelemetry;
+        yield* Effect.yieldNow;
+        yield* PubSub.publish(desktopChanges, nextDesktopSnapshot);
+        yield* Deferred.await(rebuildStarted);
+
+        const subscriptionFiber = yield* telemetry.subscribe.pipe(Effect.forkChild);
+        yield* Effect.yieldNow;
+        yield* Deferred.succeed(finishRebuild, undefined);
+        const subscription = yield* Fiber.join(subscriptionFiber);
+
+        expect(DateTime.toEpochMillis(subscription.latest.readAt)).toBe(
+          nextDesktopSnapshot.sampledAtUnixMs,
+        );
+        expect(subscription.latest.power).toEqual(nextDesktopSnapshot.power);
       }).pipe(Effect.provide(layerTelemetry));
     }),
   );

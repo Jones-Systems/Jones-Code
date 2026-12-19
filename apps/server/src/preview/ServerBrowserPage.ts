@@ -1145,6 +1145,7 @@ export const type = async (
       remaining(),
     );
     if (valueOnly) {
+      await onDispatch();
       await element.fill(input.text, { timeout: remaining() });
       return;
     }
@@ -1187,6 +1188,8 @@ export const type = async (
   };
 
   const stop = () => guard.evaluate((g) => g.stop());
+  // Jones: the first page-changing step marks the request dispatched.
+  await onDispatch();
   try {
     if (input.clear && locator !== null) {
       await element.fill("", { timeout: remaining() });

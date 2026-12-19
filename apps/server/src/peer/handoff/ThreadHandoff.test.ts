@@ -65,6 +65,7 @@ import * as PeerMcpClient from "../PeerMcpClient.ts";
 import * as HandoffGit from "./HandoffGit.ts";
 import * as HandoffImport from "./HandoffImport.ts";
 import * as ThreadHandoff from "./ThreadHandoff.ts";
+import * as Tracer from "effect/Tracer";
 
 // A thread on the laptop moves to the box: both are real orchestrators, the
 // box behind its real /mcp, OAuth and upload route, the laptop linked to it,
@@ -459,6 +460,11 @@ const createThread = (
   laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
   laptopRepo: string,
   id = threadId,
+  // Jones: a limited-link move seeds a conversation-only thread in its own project.
+  where: { readonly projectId: string; readonly worktreePath: string | null } = {
+    projectId: "project:laptop",
+    worktreePath: laptopRepo,
+  },
 ) =>
   laptopEnv.orchestrator.dispatch({
     type: "thread.create",
@@ -466,13 +472,13 @@ const createThread = (
     creationSource: "web",
     commandId: CommandId.make(`command:create:${id}`),
     threadId: id,
-    projectId: ProjectId.make("project:laptop"),
+    projectId: ProjectId.make(where.projectId),
     title: "Flaky login test",
     modelSelection,
     runtimeMode: "full-access",
     interactionMode: "default",
     branch: null,
-    worktreePath: laptopRepo,
+    worktreePath: where.worktreePath,
   });
 
 const seedThread = (
@@ -484,7 +490,7 @@ const seedThread = (
   },
 ) =>
   Effect.gen(function* () {
-    yield* createThread(laptopEnv, laptopRepo);
+    yield* createThread(laptopEnv, laptopRepo, threadId, where);
     yield* laptopEnv.orchestrator.dispatch({
       type: "message.dispatch",
       createdBy: "user",

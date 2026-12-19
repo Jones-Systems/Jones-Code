@@ -26,6 +26,7 @@ import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import type {
   ModelInfo as ClaudeModelInfo,
   Options as ClaudeQueryOptions,
+  Query as ClaudeQuery,
   SlashCommand as ClaudeSlashCommand,
   SDKControlGetUsageResponse,
   SDKUserMessage,

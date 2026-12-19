@@ -50,8 +50,8 @@ import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts
 import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
-import * as Harness from "../../../orchestration-v2/testkit/ProviderReplayHarness.ts";
-import { CodexProviderCapabilitiesV2 } from "../../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as Harness from "../../../../testkit/ProviderReplayHarness.ts";
+import { CodexProviderCapabilities } from "../../../orchestration-v2/Adapters/CodexAdapter.ts";
 import * as Invocation from "../../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../../mcp/McpToolAccess.ts";
 import * as OrchestratorMcp from "../../../mcp/OrchestratorMcpService.ts";
@@ -80,10 +80,10 @@ const scope: Invocation.McpThreadInvocationScope = {
 const adapter = {
   instanceId,
   driver: ProviderDriverKind.make("codex"),
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("This test never starts a provider"),
-} as ProviderAdapter.ProviderAdapterV2["Service"];
+} as ProviderAdapter.ProviderAdapter["Service"];
 const database = Sqlite.layerMemory;
 const config = Layer.effect(
   ServerConfig.ServerConfig,

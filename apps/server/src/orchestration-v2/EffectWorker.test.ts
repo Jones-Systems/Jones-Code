@@ -3,13 +3,17 @@ import {
   CheckpointId,
   CheckpointScopeId,
   CommandId,
+  MessageId,
   ProviderInstanceId,
+  ProviderSessionId,
   ProviderThreadId,
+  ProviderTurnId,
   RunAttemptId,
   RunId,
   ThreadId,
   TurnItemId,
   VcsProcessExitError,
+  type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -34,6 +38,7 @@ import * as DelegateLaunches from "./DelegateLaunches.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import { OrchestratorDispatchError, OrchestratorProjectionError } from "./Orchestrator.ts";
 import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
 import * as ProviderTurnStartService from "./ProviderTurnStartService.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
@@ -45,10 +50,13 @@ import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 const threadId = ThreadId.make("thread:effect-worker-restart");
 const providerThreadId = ProviderThreadId.make("provider-thread:effect-worker-restart");
 const runId = RunId.make("run:effect-worker-restart");
+const oldSessionId = ProviderSessionId.make("provider-session:effect-worker-restart:old");
+const providerTurnId = ProviderTurnId.make("provider-turn:effect-worker-restart");
 const { layerAll: layerPersistence } = makePersistenceLayers();
 
 function makeExecutorLayer(input: {
   readonly continueAfterRestart?: boolean;
+  readonly steer?: ProviderTurnControlService.ProviderTurnControlServiceV2Shape["steer"];
   readonly rollback?: CheckpointRollbackService.CheckpointRollbackServiceV2Shape["execute"];
   readonly decorateThreads: (
     threads: ThreadManagementService.ThreadManagementService["Service"],
@@ -77,7 +85,20 @@ function makeExecutorLayer(input: {
     ServerSettings.layerTest(
       input.continueAfterRestart === true ? { continueThreadsAfterServerUpdate: true } : {},
     ),
-    ProviderTurnControlService.layer.pipe(
+    (input.steer === undefined
+      ? ProviderTurnControlService.layer
+      : // Jones: a steer port lets a test count native sends without a provider.
+        Layer.effect(
+          ProviderTurnControlService.ProviderTurnControlServiceV2,
+          Effect.gen(function* () {
+            const control = yield* ProviderTurnControlService.ProviderTurnControlServiceV2;
+            return ProviderTurnControlService.ProviderTurnControlServiceV2.of({
+              ...control,
+              steer: input.steer!,
+            });
+          }),
+        ).pipe(Layer.provide(ProviderTurnControlService.layer))
+    ).pipe(
       Layer.provide(McpAppModelContext.layer.pipe(Layer.provide(layerDatabase))),
       Layer.provide(baseRuntime),
     ),
@@ -313,11 +334,11 @@ it.effect.each([
       threadId,
       cause: "projection unavailable after native send",
     });
-    const executor = layerExecutorFor({
-      events,
+    const executor = makeExecutorLayer({
       steer: () => Ref.update(sends, (count) => count + 1),
-      threads: {
-        getThreadRecords: () =>
+      decorateThreads: (threads) => ({
+        ...threads,
+        getThreadRecords: (() =>
           Effect.gen(function* () {
             if (!delegated && (yield* Ref.get(sends)) > 0) return yield* readError;
             return {
@@ -332,8 +353,8 @@ it.effect.each([
               ],
               runs: [{ id: runId }],
             } as unknown as OrchestrationV2ThreadProjection;
-          }),
-        dispatch: (command) =>
+          })) as never,
+        dispatch: ((command: { readonly type: string; readonly commandId: CommandId }) =>
           Effect.gen(function* () {
             assert.equal(command.type, "notification.delivery.record");
             const tries = yield* Ref.updateAndGet(receipts, (ids) => [...ids, command.commandId]);
@@ -346,8 +367,8 @@ it.effect.each([
               });
             }
             return { sequence: 1, storedEvents: [] };
-          }),
-      },
+          })) as never,
+      }),
     });
     const record = (event: string) =>
       Ref.update(events, (current) => [...current, event]).pipe(Effect.as(true));
@@ -622,37 +643,4 @@ it.effect("terminalizes a process-bound claim when success settlement fails", ()
       assert.include(stored.value.lastError ?? "", "simulated success settlement failure");
     }
   }).pipe(Effect.provide(Layer.fresh(layerPersistence))),
-);
-
-it.effect("keeps the two-title cap after default daemon slots detach long executions", () =>
-  Effect.gen(function* () {
-    const initial = yield* Deferred.make<void>();
-    const detached = yield* Deferred.make<void>();
-    const calls: Array<{ lane: string; limit: number | undefined }> = [];
-    const claim = (lane: string) => (input?: { maxRunningTitleGenerations?: number }) =>
-      Effect.gen(function* () {
-        calls.push({ lane, limit: input?.maxRunningTitleGenerations });
-        if (calls.length === 4) yield* Deferred.succeed(initial, undefined);
-        if (calls.length === 8) yield* Deferred.succeed(detached, undefined);
-        return yield* Effect.never;
-      });
-    const worker = Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({
-      awaitWork: Effect.never,
-      runOnce: claim("mixed"),
-      runActionOnce: claim("action"),
-      runUrgentOnce: claim("urgent"),
-    });
-    const daemon = yield* EffectWorker.runDaemonWithOptions().pipe(
-      Effect.provide(worker),
-      Effect.forkChild,
-    );
-    yield* Deferred.await(initial);
-    yield* TestClock.adjust(Duration.seconds(30));
-    yield* Deferred.await(detached);
-    assert.equal(calls.length, 8);
-    assert.isTrue(calls.every((call) => call.limit === 2));
-    assert.equal(calls.filter((call) => call.lane === "urgent").length, 2);
-    assert.equal(calls.filter((call) => call.lane === "action").length, 2);
-    yield* Fiber.interrupt(daemon);
-  }),
 );

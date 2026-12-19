@@ -31,7 +31,7 @@ import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
 import * as McpAppModelContext from "../../mcpApps/McpAppModelContext.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as SupersededTerminalTrace from "../orchestration/SupersededTerminalTrace.ts";
@@ -203,12 +203,12 @@ it.effect.each([providerInstanceId, ProviderInstanceId.make("codex-replacement")
         status: "running" as const,
         cwd: "/workspace",
         model: modelSelection.model,
-        capabilities: CodexProviderCapabilitiesV2,
+        capabilities: CodexProviderCapabilities,
         createdAt: now,
         updatedAt: now,
         lastError: null,
       };
-      const runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime = {
+      const runtime: ProviderAdapter.ProviderAdapterSessionRuntime = {
         instanceId: providerInstanceId,
         driver,
         providerSessionId: oldSessionId,
@@ -487,7 +487,7 @@ it.effect.each([
     let stopReads = 0;
     let sent = 0;
     const runtime = {
-      steerTurn: (input: ProviderAdapter.ProviderAdapterV2SteerInput) =>
+      steerTurn: (input: ProviderAdapter.ProviderAdapterSteerInput) =>
         Effect.gen(function* () {
           sent++;
           assert.equal(input.providerThread.nativeThreadRef?.nativeId, "original-native");
@@ -499,7 +499,7 @@ it.effect.each([
           }
           if (scenario !== "current") return yield* adapterFailure;
         }),
-    } as ProviderAdapter.ProviderAdapterV2SessionRuntime;
+    } as ProviderAdapter.ProviderAdapterSessionRuntime;
     const layer = ProviderTurnControlService.layer.pipe(
       Layer.provide(McpAppModelContext.layerEmpty),
       Layer.provide(
@@ -620,9 +620,9 @@ it.effect.each([
 
 // Restored from receiving: the Stop budget contract of the restored production bound.
 const makeStopFixture = (
-  interruptTurn: ProviderAdapter.ProviderAdapterV2SessionRuntime["interruptTurn"],
+  interruptTurn: ProviderAdapter.ProviderAdapterSessionRuntime["interruptTurn"],
   background?: Pick<
-    ProviderAdapter.ProviderAdapterV2SessionRuntime,
+    ProviderAdapter.ProviderAdapterSessionRuntime,
     "stopTask" | "stopTaskAndConfirm"
   >,
   settlement?: "local" | "native" | "wrong-attempt",
@@ -685,7 +685,7 @@ const makeStopFixture = (
               completedAt: now,
             })),
           };
-    const runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime = {
+    const runtime: ProviderAdapter.ProviderAdapterSessionRuntime = {
       instanceId: providerInstanceId,
       driver,
       providerSessionId: sessionId,
@@ -696,7 +696,7 @@ const makeStopFixture = (
         status: "running" as const,
         cwd: "/workspace",
         model: modelSelection.model,
-        capabilities: CodexProviderCapabilitiesV2,
+        capabilities: CodexProviderCapabilities,
         createdAt: now,
         updatedAt: now,
         lastError: null,
@@ -759,7 +759,7 @@ function layerProjectionStore(
 
 function layerSessions(
   liveSessionId: ProviderSessionId,
-  runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
+  runtime: ProviderAdapter.ProviderAdapterSessionRuntime,
 ) {
   return Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
     get: (providerSessionId) =>

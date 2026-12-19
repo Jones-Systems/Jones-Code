@@ -5,6 +5,7 @@ import {
   CheckpointId,
   CheckpointRef,
   CheckpointScopeId,
+  EventId,
   MessageId,
   NodeId,
   type OrchestrationV2DomainEvent,
@@ -353,6 +354,11 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
       const now = yield* DateTime.now;
       const stoppedThreadId = ThreadId.make("thread:checkpoint-capture-rolled-back");
       const stoppedRunId = RunId.make("run:checkpoint-capture-rolled-back");
+      const providerThreadId = ProviderThreadId.make(
+        "provider-thread:checkpoint-capture-rolled-back",
+      );
+      const rootNodeId = NodeId.make("node:checkpoint-capture-rolled-back-root");
+      const scopeId = CheckpointScopeId.make("scope:checkpoint-capture-rolled-back");
       yield* projectionStore.apply({
         id: EventId.make("event:checkpoint-capture-rolled-back:thread"),
         type: "thread.created",
@@ -414,20 +420,17 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
       });
 
       const committed = yield* Ref.make<ReadonlyArray<OrchestrationV2DomainEvent>>([]);
-      const layerCapture = CheckpointCaptureService.layer.pipe(
+      const realEventSink = yield* EventSink.EventSinkV2;
+      const layerCapture = Layer.fresh(CheckpointCaptureService.layer).pipe(
         Layer.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            Layer.mock(CheckpointService.CheckpointServiceV2)({
+            decoratedCheckpointServiceLayer({
               repositoryScopes: () => Effect.succeed([]),
               materializeBaselineCheckpoint: () => Effect.die("a discarded run has no baseline"),
               capture: () => Effect.die("a discarded run must not be captured"),
             }),
-            Layer.mock(EventSink.EventSinkV2)({
-              supersededTerminalTrace: SupersededTerminalTrace.make(),
-              commitCommand: (input) =>
-                Ref.set(committed, input.events).pipe(Effect.as({ committed: true } as never)),
-            }),
+            observeEventSink(realEventSink, (events) => Ref.set(committed, events)),
           ),
         ),
       );
@@ -883,6 +886,16 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
             yield* git(cwd, "config", "user.name", "Test");
             yield* git(cwd, "add", ".");
             yield* git(cwd, "commit", "-m", "initial commit");
+          });
+        let sourceCount = 0;
+        const initLinkedRepository = (cwd: string) =>
+          Effect.gen(function* () {
+            const source = path.join(fixture, `source-${++sourceCount}`);
+            yield* initRepository(source);
+            yield* fileSystem
+              .makeDirectory(path.dirname(cwd), { recursive: true })
+              .pipe(Effect.orDie);
+            yield* git(source, "worktree", "add", "--detach", cwd);
           });
         const rootScope = makeCheckpointScope(repositoryThreadId, repositoryRootScopeId, now, {
           runId: RunId.make(`run:${name}:1`),

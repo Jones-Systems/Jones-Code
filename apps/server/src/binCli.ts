@@ -40,8 +40,13 @@ import type { uninstallCommand } from "./cli/uninstall.ts";
 import type { connectCommand, statusCommand, upCommand } from "./cli/up.ts";
 import type { updateCommand } from "./cli/update.ts";
 import type { workflowCommand } from "./cli/workflow.ts";
+import type { workstreamCommand } from "./cli/workstream.ts";
 import { hasCloudPublicConfig } from "./cloud/hasCloudPublicConfig.ts";
 import { extendConnectionAttemptTimeout, keepOutboundFetchOnHttp1 } from "./outboundHttp.ts";
+import type { routingCommand } from "./jones/cli/accountRouting.ts";
+import type { settingsCommand } from "./jones/cli/settings.ts";
+import type { requestsCommand } from "./jones/remoteAdmissionIntegration/requestManagementCli.ts";
+import type { checklistCommand } from "./jones/threadChecklists/cli.ts";
 
 const layerCliRuntime = Layer.mergeAll(
   NodeServices.layer,
@@ -94,6 +99,12 @@ const serviceLauncherCommand = Command.make("__service-launcher").pipe(
   ),
 );
 
+// Jones host commands run with their own service layer.
+const loadJonesHostCommand = () =>
+  import("./jones/hostService/cli.ts").then((m) =>
+    m.jonesCommand.pipe(Command.provide(m.layer)),
+  );
+
 function makeSubcommandStub(
   name: string,
   description?: string,
@@ -124,11 +135,16 @@ type LoadedCliSubcommand =
   | typeof browserCommand
   | typeof projectCommand
   | typeof threadCommand
+  | typeof routingCommand
   | typeof feedbackCommand
   | typeof workflowCommand
+  | typeof requestsCommand
   | typeof upCommand
   | typeof statusCommand
   | typeof serviceCommand
+  | typeof workstreamCommand
+  | typeof checklistCommand
+  | typeof settingsCommand
   | typeof updateCommand
   | typeof installCommand
   | typeof uninstallCommand
@@ -142,6 +158,7 @@ type LoadedCliSubcommand =
   | typeof doctorCommand
   | typeof policyCommand
   | typeof triageCommand
+  | Awaited<ReturnType<typeof loadJonesHostCommand>>
   | typeof connectCommand
   | typeof connectUnavailableCommand;
 
@@ -227,6 +244,11 @@ function makeSubcommandEntries(
       load: () => import("./cli/thread.ts").then((m) => m.threadCommand),
     },
     {
+      name: "routing",
+      description: "Read, preview and update the running server's account routing policies.",
+      load: () => import("./jones/cli/accountRouting.ts").then((m) => m.routingCommand),
+    },
+    {
       name: "feedback",
       description:
         "Send feedback about T3 Code to the T3 team. Needs Agent feedback set to Automatic in Settings > Labs; to approve a report first, ask your agent in a thread.",
@@ -236,6 +258,14 @@ function makeSubcommandEntries(
       name: "workflow",
       description: "Start, inspect and steer durable workflow runs on the running server.",
       load: () => import("./cli/workflow.ts").then((m) => m.workflowCommand),
+    },
+    {
+      name: "requests",
+      description: "Inspect and manage local Jones Code Requests.",
+      load: () =>
+        import("./jones/remoteAdmissionIntegration/requestManagementCli.ts").then(
+          (m) => m.requestsCommand,
+        ),
     },
     {
       name: "up",
@@ -253,6 +283,21 @@ function makeSubcommandEntries(
       name: "service",
       description: "Manage the T3 Code background service.",
       load: () => import("./cli/service.ts").then((m) => m.serviceCommand),
+    },
+    {
+      name: "workstream",
+      description: "Manage personal Workstreams on the running server.",
+      load: () => import("./cli/workstream.ts").then((m) => m.workstreamCommand),
+    },
+    {
+      name: "checklist",
+      description: "View and update persistent checklists attached to threads.",
+      load: () => import("./jones/threadChecklists/cli.ts").then((m) => m.checklistCommand),
+    },
+    {
+      name: "settings",
+      description: "Read and update settings on the running server.",
+      load: () => import("./jones/cli/settings.ts").then((m) => m.settingsCommand),
     },
     {
       name: "update",
@@ -319,6 +364,7 @@ function makeSubcommandEntries(
         "Investigate a T3 Code problem on this machine with Claude Code, Codex, or Antigravity, and help file a good issue.",
       load: () => import("./cli/triage.ts").then((m) => m.triageCommand),
     },
+    { name: "jones", load: loadJonesHostCommand },
     cloudEnabled
       ? {
           name: "connect",

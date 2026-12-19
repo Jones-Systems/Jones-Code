@@ -20,6 +20,7 @@ import * as Schema from "effect/Schema";
 import { CliError } from "effect/cli";
 import { HttpClient } from "effect/http";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import { vi } from "vite-plus/test";
 
 import {
   JonesRuntimeProvenance,
@@ -41,6 +42,28 @@ import {
   SERVICE_RESTART_PENDING_FILE,
   serviceStateHasPendingUpdate,
 } from "./serviceProtocol.ts";
+
+const encodeJonesRuntimeProvenance = Schema.encodeEffect(
+  Schema.fromJsonString(JonesRuntimeProvenance),
+);
+
+const leaseObserver = vi.hoisted(() => ({ contended: (_destination: string) => {} }));
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    renameSync: (...args: Parameters<typeof actual.renameSync>) => {
+      try {
+        return actual.renameSync(...args);
+      } catch (error) {
+        if (["EEXIST", "ENOTEMPTY"].includes((error as NodeJS.ErrnoException).code ?? "")) {
+          leaseObserver.contended(String(args[1]));
+        }
+        throw error;
+      }
+    },
+  };
+});
 
 const SCHTASKS = "D:\\WinNT\\System32\\schtasks.exe";
 
@@ -96,9 +119,8 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
   const baseDir = path.join(home, ".t3");
   const statePath = path.join(baseDir, "runtime", "service-state.json");
   const runtime = pinnedRuntimePaths(path, baseDir, "1.2.3", platform);
-  yield* fs.makeDirectory(path.dirname(runtime.entryPath), { recursive: true });
-  yield* fs.writeFileString(runtime.entryPath, "#!/bin/sh\n", { mode: 0o755 });
-  yield* fs.writeFileString(runtime.sentinelPath, "1.2.3\n");
+  const arch = platform === "darwin" ? "arm64" : "x64";
+  const platformKey = cliArchivePlatformKey(platform, arch)!;
 
   const markersAtStop: boolean[] = [];
   const markersAtPreparation: boolean[] = [];
@@ -273,7 +295,8 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
     Effect.gen(function* () {
       const paths = pinnedRuntimePaths(path, serviceBaseDir, cliVersion, platform);
       yield* fs.makeDirectory(path.dirname(paths.entryPath), { recursive: true });
-      yield* fs.writeFileString(paths.entryPath, "#!/bin/sh\n", { mode: 0o755 });
+      const entry = "#!/bin/sh\n";
+      yield* fs.writeFileString(paths.entryPath, entry, { mode: 0o755 });
       yield* fs.writeFileString(paths.sentinelPath, `${cliVersion}\n`);
       yield* fs.writeFileString(
         path.join(paths.versionDir, JONES_RUNTIME_PROVENANCE_FILE),

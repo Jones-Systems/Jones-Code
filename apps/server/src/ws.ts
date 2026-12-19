@@ -86,6 +86,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
+  AuthSourceControlWriteScope,
   type AuthEnvironmentScope,
   ProviderDriverKind,
   type RpcScopeAuthorization,
@@ -1560,6 +1561,8 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
       readonly acceptCompactTurnItems?: boolean;
       readonly acceptDedupedBodies?: boolean;
       readonly acceptCompactIds?: boolean;
+      readonly acceptCompactThreadVisits?: boolean;
+      readonly acceptThreadMoveEvents?: boolean;
       readonly acceptTextDeltas?: boolean;
       readonly acceptCompactItemBodies?: boolean;
       readonly acceptPrunedOffWindowMessages?: boolean;
@@ -2340,6 +2343,12 @@ export const runGitStackedActionStream = (
       ),
   );
 
+const isQueueDispatchCommand = Schema.is(QueueDispatchCommand);
+const isOrchestrationDispatchCommandError = Schema.is(OrchestrationDispatchCommandError);
+const isQueueCompatibilityQueueCompatibilityError = Schema.is(
+  QueueCompatibility.QueueCompatibilityError,
+);
+
 export const layerServerConfigWsRpc = (options: {
   readonly currentSession: EnvironmentAuth.AuthenticatedSession;
   readonly settingsClient: ServerSettings.SettingsClient;
@@ -2363,6 +2372,12 @@ export const layerServerConfigWsRpc = (options: {
       const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
       const config = yield* ServerConfig.ServerConfig;
       const serverSettings = yield* ServerSettings.ServerSettingsService;
+      const tokenAccounting = yield* TokenAccountingService.TokenAccountingService;
+      // Jones: settings.json problems join the keybindings issues clients already receive.
+      const settingsFileIssues: Effect.Effect<ReadonlyArray<ServerConfigIssue>> =
+        serverSettings.issues ?? Effect.succeed([]);
+      // Jones: while settings.json is unreadable, the snapshot carries the last settings and the issue.
+      const settingsForClients = serverSettings.getSettingsForClients ?? serverSettings.getSettings;
       const hostEnvironment = yield* HostProcess.Environment;
       const secretResolver = yield* SecretResolver.SecretResolver;
       const projectService = yield* ProjectService.ProjectService;
@@ -3084,8 +3099,17 @@ export const layerAuthAccessWsRpc = (currentSessionId: AuthSessionId) =>
     }),
   );
 
-export const layerOrchestrationReadWsRpc = OrchestrationReadWsRpcGroup.toLayer(
+// Jones: a client without the thread-move capability reads moves in their legacy shape.
+export const makeOrchestrationReadWsRpcLayer = (options: { readonly supportsThreadMove: boolean }) =>
+  OrchestrationReadWsRpcGroup.toLayer(
   Effect.gen(function* () {
+    const { supportsThreadMove } = options;
+    const projectThreadForClient = (
+      projection: Parameters<typeof projectThreadProjectionForWire>[0],
+    ) => {
+      const wire = projectThreadProjectionForWire(projection);
+      return supportsThreadMove ? wire : legacyThreadMoveProjection(wire);
+    };
     const sql = yield* SqlClient.SqlClient;
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
@@ -3191,7 +3215,7 @@ export const layerOrchestrationReadWsRpc = OrchestrationReadWsRpcGroup.toLayer(
                       }
                       const sliced = sliceProjection(records);
                       return Effect.succeed(
-                        projectThreadProjectionForWire(
+                        projectThreadForClient(
                           omitCheckpointFiles
                             ? omitProjectionCheckpointFilesForWire(sliced)
                             : sliced,
@@ -3207,7 +3231,7 @@ export const layerOrchestrationReadWsRpc = OrchestrationReadWsRpcGroup.toLayer(
                   })
                   .pipe(
                     Effect.map((snapshot) => {
-                      const projected = projectThreadProjectionForWire(snapshot.projection);
+                      const projected = projectThreadForClient(snapshot.projection);
                       const bounded = buildBoundedThreadProjection({
                         projection: omitCheckpointFiles
                           ? omitProjectionCheckpointFilesForWire(projected)
@@ -3237,7 +3261,12 @@ export const layerOrchestrationReadWsRpc = OrchestrationReadWsRpcGroup.toLayer(
         Stream.unwrap(
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
             Effect.andThen(threadViewers.view(input.threadId)),
-            Effect.andThen(subscribeOrchestrationV2Thread(input, providers.preloadAdapter)),
+            Effect.andThen(
+              subscribeOrchestrationV2Thread(
+                { ...input, acceptThreadMoveEvents: supportsThreadMove },
+                providers.preloadAdapter,
+              ),
+            ),
           ),
         ),
       [ORCHESTRATION_V2_WS_METHODS.subscribeCommandOutput]: (input) =>
@@ -3248,7 +3277,11 @@ export const layerOrchestrationReadWsRpc = OrchestrationReadWsRpcGroup.toLayer(
         ),
     });
   }),
-);
+  );
+
+export const layerOrchestrationReadWsRpc = makeOrchestrationReadWsRpcLayer({
+  supportsThreadMove: true,
+});
 
 export const layerOrchestrationDispatchWsRpc = (options: {
   readonly currentSession: EnvironmentAuth.AuthenticatedSession;
@@ -3266,7 +3299,11 @@ export const layerOrchestrationDispatchWsRpc = (options: {
         | DocumentText.DocumentText
       >();
       const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
+      const threadManagement = yield* ThreadManagementService.ThreadManagementService;
       const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
+      const storageCleanup = yield* StorageCleanup.StorageCleanup;
+      const queueCompatibility = yield* QueueCompatibility.QueueCompatibility;
+      const prepareV2MessageIngress = yield* makeV2MessageIngressPreparer();
       const analytics = yield* AnalyticsService.AnalyticsService;
       const recordClientCommandAnalytics = (command: OrchestrationV2Command) => {
         const usage = commandFeatureUsage(command);
@@ -3287,67 +3324,140 @@ export const layerOrchestrationDispatchWsRpc = (options: {
       };
       return OrchestrationDispatchWsRpcGroup.of({
         [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command) =>
-          Effect.annotateCurrentSpan({
-            "orchestration_v2.command_id": command.commandId,
-            "orchestration_v2.command_type": command.type,
-            "orchestration_v2.thread_id":
-              command.type === "thread.fork" || command.type === "thread.merge_back"
-                ? command.targetThreadId
-                : command.type === "delegated_task.request" ||
-                    command.type === "delegated_task.wake-policy" ||
-                    command.type === "delegated_task.completion-delivery.acknowledge" ||
-                    command.type === "delegated_task.completion-delivery.dispose" ||
-                    command.type === "thread.created.record"
-                  ? command.parentThreadId
-                  : command.threadId,
-            ...(command.type === "thread.fork" || command.type === "thread.merge_back"
-              ? { "orchestration_v2.source_thread_id": command.sourceThreadId }
-              : {}),
-          }).pipe(
-            Effect.andThen(
-              startup
-                .enqueueCommand(
-                  (command.type === "prepared-run.retry"
-                    ? threadLaunch.retryPreparation(command)
-                    : ThreadMessageIntake.dispatchCommand(
-                        ThreadManagementService.withCreationProvenance(command, {
-                          createdBy: "user",
-                          creationSource:
-                            ("creationSource" in command ? command.creationSource : undefined) ??
-                            "web",
-                        }),
-                        {
-                          managesProviders:
-                            currentSession.scopes.includes(AuthProvidersManageScope),
-                        },
-                      )
-                  ).pipe(
-                    Effect.provide(intakeContext),
-                    Effect.provideService(
-                      CanRememberProjectApproval,
-                      currentSession.scopes.includes(AuthSettingsWriteScope),
+          isQueueDispatchCommand(command)
+            ? Effect.annotateCurrentSpan({
+                "rpc.aggregate": "orchestration",
+                "orchestration.command_id": command.commandId,
+              }).pipe(
+                Effect.andThen(
+                  startup
+                    .enqueueCommand(
+                      queueCompatibility
+                        .dispatch(command, "legacy_websocket", { session: currentSession })
+                        .pipe(withOwnerSelectionIngress),
+                    )
+                    .pipe(
+                      Effect.mapError((error) => {
+                        const cause = error.cause;
+                        return isOrchestrationDispatchCommandError(cause)
+                          ? cause
+                          : new OrchestrationDispatchCommandError({
+                              message:
+                                isQueueCompatibilityQueueCompatibilityError(error) &&
+                                error.reason === "dispatch_guard_rejected"
+                                  ? "Dispatch guard rejected."
+                                  : "Failed to dispatch orchestration command.",
+                              cause,
+                            });
+                      }),
                     ),
-                  ),
-                )
-                .pipe(
-                  Effect.tap((result) =>
-                    result.replayed ? Effect.void : recordClientCommandAnalytics(command),
-                  ),
-                  Effect.map((result) => ({ sequence: result.sequence })),
-                  Effect.mapError((cause) => {
-                    if (cause._tag === "EnvironmentAuthorizationError") return cause;
-                    const detail = userFacingDispatchErrorMessage(cause);
-                    return new OrchestrationV2DispatchCommandError({
-                      commandId: command.commandId,
-                      commandType: command.type,
-                      message: detail ?? "Failed to dispatch orchestration V2 command",
-                      ...(detail === undefined ? {} : { detail }),
-                      cause,
-                    });
-                  }),
                 ),
-            ),
-          ),
+              )
+            : Effect.annotateCurrentSpan({
+                "rpc.aggregate": "orchestrationV2",
+                "orchestration_v2.command_id": command.commandId,
+                "orchestration_v2.command_type": command.type,
+                "orchestration_v2.thread_id":
+                  command.type === "thread.fork" || command.type === "thread.merge_back"
+                    ? command.targetThreadId
+                    : command.type === "delegated_task.request" ||
+                        command.type === "delegated_task.wake-policy" ||
+                        command.type === "delegated_task.completion-delivery.acknowledge" ||
+                        command.type === "delegated_task.completion-delivery.dispose" ||
+                        command.type === "thread.created.record"
+                      ? command.parentThreadId
+                      : command.threadId,
+                ...(command.type === "thread.fork" || command.type === "thread.merge_back"
+                  ? { "orchestration_v2.source_thread_id": command.sourceThreadId }
+                  : {}),
+              }).pipe(
+                Effect.andThen(
+                  withClientSettlementOrigin(
+                    command,
+                    startup
+                      .enqueueCommand(
+                        // A retry also restarts the preparation work the launch owns.
+                        (command.type === "prepared-run.retry"
+                          ? threadLaunch.retryPreparation(command)
+                          : prepareV2MessageIngress(command, currentSession).pipe(
+                              Effect.flatMap((upstreamCommand) =>
+                                ThreadMessageIntake.dispatchCommand(
+                                  ThreadManagementService.withCreationProvenance(upstreamCommand, {
+                                    createdBy: "user",
+                                    creationSource:
+                                      ("creationSource" in upstreamCommand
+                                        ? upstreamCommand.creationSource
+                                        : undefined) ?? "web",
+                                  }),
+                                  {
+                                    managesProviders:
+                                      currentSession.scopes.includes(AuthProvidersManageScope),
+                                  },
+                                ),
+                              ),
+                            )
+                        ).pipe(
+                          Effect.provide(intakeContext),
+                          Effect.provideService(
+                            CanRememberProjectApproval,
+                            currentSession.scopes.includes(AuthSettingsWriteScope),
+                          ),
+                          withOwnerSelectionIngress,
+                        ),
+                      )
+                      .pipe(
+                        Effect.tap((result) =>
+                          command.type === "runtime-request.respond"
+                            ? (storageCleanup.agentRetirement?.answered(
+                                currentSession,
+                                command,
+                                result.replayed === true,
+                              ) ?? Effect.void)
+                            : Effect.void,
+                        ),
+                        Effect.tap((result) =>
+                          result.replayed ? Effect.void : recordClientCommandAnalytics(command),
+                        ),
+                        Effect.map((result) => ({ sequence: result.sequence })),
+                        Effect.catchIf(
+                          (cause) => cause._tag !== "EnvironmentAuthorizationError",
+                          (cause) =>
+                            threadManagement.getDispatchDeliveryEvidence(command).pipe(
+                              Effect.flatMap((evidence) => {
+                                const readAutoLaunch = threadLaunch.readAutoLaunch;
+                                if (
+                                  command.type !== "thread.create" ||
+                                  readAutoLaunch === undefined
+                                )
+                                  return Effect.succeed(evidence);
+                                const unknown = { ...evidence, status: "unknown" as const };
+                                return readAutoLaunch(command.commandId).pipe(
+                                  Effect.map((decision) =>
+                                    decision === undefined ? evidence : unknown,
+                                  ),
+                                  Effect.orElseSucceed(() => unknown),
+                                );
+                              }),
+                              Effect.flatMap((deliveryEvidence) => {
+                                const detail = userFacingDispatchErrorMessage(cause);
+                                return Effect.fail(
+                                  new OrchestrationV2DispatchCommandError({
+                                    commandId: command.commandId,
+                                    commandType: command.type,
+                                    message:
+                                      detail ?? "Failed to dispatch orchestration V2 command",
+                                    ...(detail === undefined ? {} : { detail }),
+                                    deliveryEvidence,
+                                    cause,
+                                  }),
+                                );
+                              }),
+                            ),
+                        ),
+                      ),
+                  ),
+                ),
+              ),
       });
     }),
   );
@@ -3385,9 +3495,23 @@ export const layerTerminalWsRpc = TerminalWsRpcGroup.toLayer(
     const terminalViewerId = (metadata: { readonly client: { readonly id: number } }) =>
       `${terminalViewerPrefix}:${metadata.client.id}`;
     const prepareTerminalLaunch = yield* makePrepareTerminalLaunch(threadManagement.getThreadShell);
+    const prepareDestinationShell = yield* makeDestinationShellLaunch;
+    const conversationHandoffs = yield* WorktreeMcpService.make;
+    // A conversation-bound checkout is attached first; upstream recovery then leases its root.
+    const attachTerminalInput = <
+      Input extends { readonly threadId: string; readonly cwd?: string | undefined },
+    >(
+      input: Input,
+    ) =>
+      conversationHandoffs.attachForTerminal(ThreadId.make(input.threadId)).pipe(
+        Effect.map((cwd) => (cwd === null ? input : { ...input, cwd, worktreePath: cwd })),
+        Effect.mapError((cause) => new TerminalCwdStatError({ cwd: input.cwd ?? "", cause })),
+        Effect.flatMap(prepareDestinationShell),
+        Effect.flatMap((resolved) => prepareTerminalLaunch(resolved)),
+      );
     return TerminalWsRpcGroup.of({
       [WS_METHODS.terminalOpen]: (input) =>
-        prepareTerminalLaunch(input).pipe(
+        attachTerminalInput(input).pipe(
           Effect.flatMap((launch) =>
             terminalManager
               .open(launch.input)
@@ -3396,7 +3520,7 @@ export const layerTerminalWsRpc = TerminalWsRpcGroup.toLayer(
         ),
       [WS_METHODS.terminalAttach]: (input, metadata) =>
         Stream.unwrap(
-          prepareTerminalLaunch(input).pipe(
+          attachTerminalInput(input).pipe(
             Effect.map((launch) =>
               terminalManager
                 .attachOutputStream(launch.input, terminalViewerId(metadata))
@@ -3428,12 +3552,13 @@ export const layerTerminalWsRpc = TerminalWsRpcGroup.toLayer(
   }),
 );
 
-const layerWsRpc = (
+// Jones: exported so tests can build one connection's full handler set.
+export const layerWsRpc = (
   currentSession: EnvironmentAuth.AuthenticatedSession,
   clientAnalyticsProps: Readonly<Record<string, unknown>>,
   serverBrowser: ServerBrowser.ServerBrowser["Service"],
   reportProfiles: ServerBrowser.ProfileReporter,
-  settingsClient: ServerSettings.SettingsClient,
+  settingsClient: ServerSettings.SettingsClient & { readonly threadMoveEvents?: boolean },
   /** Set for a socket from this machine or over Tailscale: its uploads may pass the usual cap. */
   directFileAttachments?: ExecutionEnvironmentCapabilities["fileAttachments"],
 ) =>
@@ -3445,7 +3570,9 @@ const layerWsRpc = (
     }),
     layerServerLifecycleAndTelemetryWsRpc(currentSession.sessionId),
     layerAuthAccessWsRpc(currentSession.sessionId),
-    layerOrchestrationReadWsRpc,
+    makeOrchestrationReadWsRpcLayer({
+      supportsThreadMove: settingsClient.threadMoveEvents === true,
+    }),
     layerOrchestrationDispatchWsRpc({
       currentSession,
       clientAnalyticsProps,
@@ -3455,6 +3582,13 @@ const layerWsRpc = (
     Layer.effectContext(
       Effect.gen(function* () {
         const currentSessionId = currentSession.sessionId;
+        const supportsThreadMove = settingsClient.threadMoveEvents === true;
+        const projectThreadForClient = (
+          projection: Parameters<typeof projectThreadProjectionForWire>[0],
+        ) => {
+          const wire = projectThreadProjectionForWire(projection);
+          return supportsThreadMove ? wire : legacyThreadMoveProjection(wire);
+        };
         const sql = yield* SqlClient.SqlClient;
         const threadManagement = yield* ThreadManagementService.ThreadManagementService;
         const intakeContext = yield* Effect.context<
@@ -3465,6 +3599,10 @@ const layerWsRpc = (
           | ServerSettings.ServerSettingsService
           | DocumentText.DocumentText
         >();
+        const accountRoutingHandlers = yield* makeAccountRoutingRpcHandlers;
+        const autoLaunchContext =
+          yield* Effect.context<Effect.Services<ReturnType<typeof resolveLaunchAutoAccount>>>();
+        const launchCommands = yield* KeyedLock.make<string>();
         const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
         const projectStore = yield* ProjectStore.ProjectStoreV2;
         const projectService = yield* ProjectService.ProjectService;
@@ -3529,6 +3667,7 @@ const layerWsRpc = (
         const vcsProvisioning = yield* VcsProvisioningService.VcsProvisioningService;
         const vcsStatusBroadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
         const previewManager = yield* PreviewManager.PreviewManager;
+        const previewOpenBinding = yield* resolveOpenBinding();
         const portDiscovery = yield* PortScanner.PortDiscovery;
         const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
         const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
@@ -3558,6 +3697,16 @@ const layerWsRpc = (
         const layoutCommandApprovalWrites =
           yield* LayoutCommandApprovalWrites.LayoutCommandApprovalWrites;
         const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const retainedHandlers = yield* RetainedWsHandlers.make(
+          EnvironmentAuthenticatedPrincipal.of({
+            ...currentSession,
+            scopes: new Set(currentSession.scopes),
+          }),
+        );
+        const tokenAccounting = yield* TokenAccountingService.TokenAccountingService;
+        const hostStartAdmission = yield* HostStartAdmissionBroker.HostStartAdmissionBroker;
+        const personalWorkstreams = yield* PersonalWorkstreams.PersonalWorkstreams;
+        const workstreamFleet = yield* WorkstreamFleetWorker;
         const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
         const usageLimitSources = yield* UsageLimitSources.UsageLimitSources;
         const sourceControlDiscovery = yield* SourceControlDiscovery.SourceControlDiscovery;
@@ -3725,6 +3874,8 @@ const layerWsRpc = (
         });
 
         const handlers = RemainingWsRpcGroup.of({
+          ...(yield* RepoFreshnessWs.make()),
+          ...accountRoutingHandlers,
           [WS_METHODS.issuesList]: (input) => issues.list(input),
           [WS_METHODS.issuesSummaries]: (input) => issues.summaries(input),
           [WS_METHODS.issuesDetail]: (input) => issues.detail(input),
@@ -3740,6 +3891,59 @@ const layerWsRpc = (
           [WS_METHODS.issueTrackersList]: () => issueTrackers.list,
           [WS_METHODS.issueTrackersConnect]: (input) => issueTrackers.connect(input),
           [WS_METHODS.issueTrackersBindProject]: (input) => issueTrackers.bindProject(input),
+          ...(yield* dispatcherRpcHandlers),
+          ...(yield* historyMirrorRpcHandlers),
+          ...(yield* attentionInboxRpcHandlers(currentSession)),
+          ...(yield* messageOriginsRpcHandlers()),
+          ...(yield* threadChecklistRpcHandlers()),
+          "workstreamsPersonal.subscribe": () => personalWorkstreams.changes,
+          "workstreamsPersonal.members": ({ workstreamId }) =>
+            personalWorkstreams.members(workstreamId),
+          "workstreamsPersonal.put": ({ workstream, expected }) =>
+            personalWorkstreams.put(workstream, expected),
+          "workstreamsPersonal.assign": (input) =>
+            personalWorkstreams.assign(input, {
+              supersedeInitialAutoAssignment: true,
+              markRoutedUnseen: false,
+            }),
+          "workstreamsPersonal.acknowledgeRouted": personalWorkstreams.acknowledgeRouted,
+          "workstreamsPersonal.setAlwaysShow": (input) =>
+            setThreadAlwaysShow(input, {
+              getThreadSettledOverride: (threadId) =>
+                orchestrationEngine.getThreadProjection(threadId).pipe(
+                  Effect.map((projection) => projection.thread.settledOverride),
+                  Effect.orElseSucceed(() => null),
+                ),
+              unsettleThread: (threadId, commandId) =>
+                startup
+                  .enqueueCommand(
+                    orchestrationEngine.dispatch({
+                      type: "thread.unsettle",
+                      commandId,
+                      threadId,
+                      reason: "user",
+                    }),
+                  )
+                  .pipe(
+                    Effect.as(true),
+                    Effect.orElseSucceed(() => false),
+                  ),
+              makeCommandId: () => serverCommandId("workstreams-always-show-unsettle"),
+              setAlwaysShow: personalWorkstreams.setAlwaysShow,
+            }),
+          "workstreamsPersonal.request": personalWorkstreams.requestOperation,
+          "workstreamsPersonal.cancel": personalWorkstreams.cancelOperation,
+          "workstreamsPersonal.fleet": workstreamFleet.manage,
+          "workstreamsPersonal.release": ({ authorityEnvironmentId }) =>
+            personalWorkstreams.releaseFollower(authorityEnvironmentId),
+          "workstreamsPersonal.resolve": personalWorkstreams.resolveOperation,
+          ...retainedHandlers,
+          [WS_METHODS.pullRequestsCiStatus]: (input) => pullRequests.ciStatus(input),
+          [WS_METHODS.serverReadTokenAccounting]: (_input) => tokenAccounting.read,
+          [WS_METHODS.serverGetHostStartAdmission]: (_input) =>
+            hostStartAdmission.snapshot.pipe(Effect.map((value) => value ?? null)),
+          [WS_METHODS.serverSetHostStartAdmissionMode]: (input) =>
+            hostStartAdmission.setMode(input),
           [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: (input) =>
             threadManagement.stopWorkflow(input),
           [ORCHESTRATION_V2_WS_METHODS.forceStopThread]: (input) =>
@@ -3750,6 +3954,11 @@ const layerWsRpc = (
             nativeChildWork.getNativeChildWork(input),
           [ORCHESTRATION_V2_WS_METHODS.getTurnItem]: (input) =>
             threadManagement.getTurnItem(input).pipe(
+              Effect.map((result) =>
+                supportsThreadMove || result.item === null
+                  ? result
+                  : { item: legacyThreadMoveItem(result.item) },
+              ),
               Effect.mapError(
                 (cause) =>
                   new OrchestrationV2GetThreadProjectionError({
@@ -3862,62 +4071,89 @@ const layerWsRpc = (
                   }),
               ),
             ),
-          [ORCHESTRATION_V2_WS_METHODS.launchThread]: (input) =>
-            Effect.annotateCurrentSpan({
+          [ORCHESTRATION_V2_WS_METHODS.launchThread]: (input) => {
+            const request = autoLaunchRequest(input);
+            return Effect.annotateCurrentSpan({
               "orchestration_v2.command_id": input.commandId,
               "orchestration_v2.project_id": input.projectId,
             }).pipe(
               Effect.andThen(
                 startup
                   .enqueueCommand(
-                    Effect.gen(function* () {
-                      const projectCheckStartedAt =
-                        input.workspaceStrategy.type === "worktree" &&
-                        input.workspaceStrategy.baseRef === undefined
-                          ? DateTime.formatIso(yield* DateTime.now)
-                          : undefined;
-                      const workspaceStrategy =
-                        yield* threadLaunch.resolveClientWorkspaceStrategy(input);
-                      yield* threadLaunch.checkWorktreeBase({
-                        commandId: input.commandId,
-                        projectId: input.projectId,
-                        workspaceStrategy,
-                      });
-                      return yield* ThreadMessageIntake.launchThread({
-                        ...(projectCheckStartedAt && { projectCheckStartedAt }),
-                        commandId: input.commandId,
-                        ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
-                        ...(input.reuseExistingThread === undefined
-                          ? {}
-                          : { reuseExistingThread: input.reuseExistingThread }),
-                        projectId: input.projectId,
-                        title: input.title,
-                        ...(input.generateTitle === undefined
-                          ? {}
-                          : { generateTitle: input.generateTitle }),
-                        modelSelection: input.modelSelection,
-                        runtimeMode: input.runtimeMode,
-                        interactionMode: input.interactionMode,
-                        workspaceStrategy,
-                        ...(input.group === undefined ? {} : { group: input.group }),
-                        ...(input.initialMessage === undefined
-                          ? {}
-                          : {
-                              initialMessage: {
-                                ...(input.initialMessage.messageId === undefined
-                                  ? {}
-                                  : { messageId: input.initialMessage.messageId }),
-                                text: input.initialMessage.text,
-                                attachments: input.initialMessage.attachments,
-                                ...(input.initialMessage.context === undefined
-                                  ? {}
-                                  : { context: input.initialMessage.context }),
-                              },
+                    resolveLaunchAutoAccount(input, threadLaunch, request).pipe(
+                      Effect.provide(autoLaunchContext),
+                      Effect.flatMap(({ modelSelection, binding, workspace }) =>
+                        Effect.gen(function* () {
+                          const projectCheckStartedAt =
+                            input.workspaceStrategy.type === "worktree" &&
+                            input.workspaceStrategy.baseRef === undefined
+                              ? DateTime.formatIso(yield* DateTime.now)
+                              : undefined;
+                          const workspaceStrategy =
+                            yield* threadLaunch.resolveClientWorkspaceStrategy(input);
+                          yield* threadLaunch.checkWorktreeBase({
+                            commandId: input.commandId,
+                            projectId: input.projectId,
+                            workspaceStrategy,
+                          });
+                          return yield* withAccountLaunchBinding(
+                            ThreadMessageIntake.launchThread({
+                              ...(projectCheckStartedAt && { projectCheckStartedAt }),
+                              commandId: input.commandId,
+                              ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
+                              ...(input.reuseExistingThread === undefined
+                                ? {}
+                                : { reuseExistingThread: input.reuseExistingThread }),
+                              projectId: input.projectId,
+                              title: input.title,
+                              ...(input.generateTitle === undefined
+                                ? {}
+                                : { generateTitle: input.generateTitle }),
+                              modelSelection,
+                              runtimeMode: input.runtimeMode,
+                              interactionMode: input.interactionMode,
+                              workspaceStrategy:
+                                workspaceStrategy.type === "existing_worktree" &&
+                                workspace?.worktreePath != null
+                                  ? { ...workspaceStrategy, worktreePath: workspace.worktreePath }
+                                  : workspaceStrategy,
+                              ...(input.group === undefined ? {} : { group: input.group }),
+                              ...(workspaceStrategy.type === "worktree" &&
+                              workspaceStrategy.baseFreshness === "fetch-now" &&
+                              currentSession.scopes.includes(AuthSourceControlWriteScope)
+                                ? { syncPrimaryOnFreshFetch: true as const }
+                                : {}),
+                              ...(input.initialMessage === undefined
+                                ? {}
+                                : {
+                                    initialMessage: {
+                                      ...(input.initialMessage.messageId === undefined
+                                        ? {}
+                                        : { messageId: input.initialMessage.messageId }),
+                                      text: input.initialMessage.text,
+                                      attachments: input.initialMessage.attachments,
+                                      ...(input.initialMessage.context === undefined
+                                        ? {}
+                                        : { context: input.initialMessage.context }),
+                                    },
+                                  }),
+                              createdBy: "user",
+                              creationSource: input.creationSource ?? "web",
                             }),
-                        createdBy: "user",
-                        creationSource: input.creationSource ?? "web",
-                      });
-                    }).pipe(Effect.provide(intakeContext)),
+                            input.commandId,
+                            binding,
+                          ).pipe(
+                            Effect.provideService(
+                              AutoLaunchIntent,
+                              request === undefined
+                                ? undefined
+                                : { request, ...(workspace === undefined ? {} : { workspace }) },
+                            ),
+                          );
+                        }),
+                      ),
+                      Effect.provide(intakeContext),
+                    ),
                   )
                   .pipe(
                     // A resumed launch is a retry of one already counted.
@@ -3940,7 +4176,7 @@ const layerWsRpc = (
                     ),
                     Effect.map((result) => ({
                       ...result,
-                      projection: projectThreadProjectionForWire(result.projection),
+                      projection: projectThreadForClient(result.projection),
                     })),
                     Effect.catchTags({
                       AttachmentClaimError: (cause) =>
@@ -3954,7 +4190,10 @@ const layerWsRpc = (
                         new OrchestrationV2ThreadLaunchError({
                           commandId: input.commandId,
                           projectId: input.projectId,
-                          message: "Failed to launch thread",
+                          message:
+                            cause.conversationFailure === undefined
+                              ? "Failed to launch thread"
+                              : cause.message,
                           cause,
                           ...(isOrchestratorThreadAlreadyExistsError(cause.cause)
                             ? { threadIdTaken: true as const }
@@ -4024,9 +4263,30 @@ const layerWsRpc = (
                           cause,
                         }),
                     }),
+                    // A failed launch still reports what its durable receipts prove was delivered.
+                    Effect.catchTags({
+                      OrchestrationV2ThreadLaunchError: (error) =>
+                        error.deliveryEvidence !== undefined
+                          ? Effect.fail(error)
+                          : threadLaunch.getDeliveryEvidence(input, { autoRequest: request }).pipe(
+                              Effect.flatMap((deliveryEvidence) =>
+                                Effect.fail(
+                                  new OrchestrationV2ThreadLaunchError({
+                                    commandId: error.commandId,
+                                    projectId: error.projectId,
+                                    message: error.message,
+                                    deliveryEvidence,
+                                    cause: error.cause,
+                                  }),
+                                ),
+                              ),
+                            ),
+                    }),
                   ),
               ),
-            ),
+              (launch) => launchCommands.withLock(input.commandId, launch),
+            );
+          },
           [ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion]: (input) =>
             providerSessionManager.subscribePromptSuggestion(input.threadId),
           [WS_METHODS.workflowsSubscribe]: (input) =>
@@ -4311,38 +4571,14 @@ const layerWsRpc = (
             ),
           [WS_METHODS.serverUpdateProvider]: (input) =>
             providerMaintenanceRunner.updateProvider(input),
-          [WS_METHODS.providerConsumeResetCredit]:
-            /* Request instrumentation already owns the span; keep this helper in that context. */
-            Effect.fnUntraced(function* (input) {
-              if ("sourceId" in input) return yield* usageLimitSources.consumeResetCredit(input);
-              const instance = yield* providerInstances.getInstance(input.instanceId);
-              if (instance === undefined || !instance.enabled) {
-                return yield* new ProviderSetupError({
-                  instanceId: input.instanceId,
-                  operation: "consume-reset-credit",
-                  detail: instance ? "This provider is disabled." : "Provider instance not found.",
-                });
-              }
-              if (instance.consumeResetCredit === undefined) {
-                return yield* new ProviderSetupError({
-                  instanceId: input.instanceId,
-                  operation: "consume-reset-credit",
-                  detail: "This provider does not bank reset credits.",
-                });
-              }
-              const outcome = yield* instance.consumeResetCredit(input.creditId).pipe(
-                Effect.mapError(
-                  (error) =>
-                    new ProviderSetupError({
-                      instanceId: input.instanceId,
-                      operation: "consume-reset-credit",
-                      detail: error.detail,
-                      cause: error,
-                    }),
-                ),
-              );
-              return { outcome };
-            }),
+          [WS_METHODS.providerConsumeResetCredit]: (input) =>
+            consumeResetCredit(input).pipe(
+              Effect.provideService(
+                ProviderInstanceRegistry.ProviderInstanceRegistry,
+                providerInstances,
+              ),
+              Effect.provideService(UsageLimitSources.UsageLimitSources, usageLimitSources),
+            ),
           [WS_METHODS.providerAuthStart]: (input) => providerAuth.start(input, currentSessionId),
           [WS_METHODS.providerAuthRespond]: (input) =>
             Effect.annotateCurrentSpan({ instanceId: input.instanceId }).pipe(
@@ -4369,7 +4605,10 @@ const layerWsRpc = (
             ServerSelfUpdate.updateProgressStream(serverSelfUpdate, input),
           [WS_METHODS.serverCommitDesktopUpdate]: (input) =>
             serverSelfUpdate.commitDesktopUpdate(input.requestId),
-          [WS_METHODS.serverRunStorageCleanup]: () => storageCleanup.runNow,
+          [WS_METHODS.serverRunStorageCleanup]: (input) =>
+            input.retirement === undefined
+              ? storageCleanup.runNow
+              : storageCleanup.retirement(input.retirement),
           [WS_METHODS.serverGetStorageCleanupReport]: () => storageCleanup.reports,
           [WS_METHODS.serverGetDatabaseStorage]: () => databaseStorage.status,
           [WS_METHODS.serverReclaimDatabaseSpace]: () => databaseStorage.requestReclaim,
@@ -4379,14 +4618,33 @@ const layerWsRpc = (
             peerLinks.names.pipe(Effect.map((links) => ({ links }))),
           [WS_METHODS.peerLinksLink]: (input) => peerLinks.link(input),
           [WS_METHODS.peerLinksUnlink]: ({ environmentId }) => peerLinks.unlink(environmentId),
-          [WS_METHODS.peerLinksSubscribeThread]: (input) => peerThreadRelay.subscribe(input),
+          [WS_METHODS.peerLinksSubscribeThread]: (input) =>
+            supportsThreadMove
+              ? peerThreadRelay.subscribe(input)
+              : peerThreadRelay.subscribe(input).pipe(Stream.map(legacyThreadMoveStreamItem)),
           [WS_METHODS.peerLinksThreadHistoryPage]: (input) =>
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
               Effect.andThen(peerThreadRelay.historyPage(input)),
+              Effect.map((page) =>
+                supportsThreadMove
+                  ? page
+                  : {
+                      ...page,
+                      items: page.items.map((row) => ({
+                        ...row,
+                        item: legacyThreadMoveItem(row.item),
+                      })),
+                    },
+              ),
             ),
           [WS_METHODS.peerLinksThreadItem]: (input) =>
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
               Effect.andThen(peerThreadRelay.item(input)),
+              Effect.map((result) =>
+                supportsThreadMove || result.item === null
+                  ? result
+                  : { item: legacyThreadMoveItem(result.item) },
+              ),
             ),
           [WS_METHODS.peerLinksPairClient]: (input) =>
             peerClientPairing.request(input, currentSession),
@@ -4424,21 +4682,11 @@ const layerWsRpc = (
                       (project) => project.workspaceRoot,
                     ),
                   ));
-            if (cwd !== undefined) {
-              const scanCwd = yield* projectService.workspaceScanDirectory(cwd);
-              yield* Effect.forEach(
-                (yield* providerRegistry.getProviders).filter((provider) => provider.enabled),
-                (provider) =>
-                  providerRegistry.refreshWorkspaceSnapshot({
-                    instanceId: provider.instanceId,
-                    cwd,
-                    scanCwd,
-                  }),
-                { concurrency: "unbounded", discard: true },
-              );
-            }
             return listAgentTools({
-              settings: yield* serverSettings.getSettings,
+              settings: ServerSettings.redactServerSettingsForClient(
+                yield* serverSettings.getSettings,
+                settingsClient,
+              ),
               projectId,
               overrides: thread?.toolOverrides,
               providers: yield* providerRegistry.getProviders,
@@ -5015,33 +5263,26 @@ const layerWsRpc = (
               Effect.tap(() => refreshStatusForCwd(input.cwd)),
             ),
           [WS_METHODS.vcsRemoveWorktree]: (input) =>
-            taskFolders
-              .removeWorktree({
-                cwd: input.cwd,
-                path: input.path,
-                force: input.force === true,
-                projectCommands,
-              })
-              .pipe(
-                Effect.mapError((cause) =>
-                  cause._tag === "TaskFolderError"
-                    ? new GitCommandError({
-                        operation: "TaskFolders.remove",
-                        command: "git worktree remove",
-                        cwd: input.cwd,
-                        detail: cause.detail,
-                      })
-                    : cause,
-                ),
-                // No project-root refresh here: the client awaits vcs.refreshStatus right after, and a
-                // second refresh would queue behind this one and reread an unchanged repository.
-                // Subscribers of the removed checkout learn it is no longer a repository.
-                Effect.tap(() =>
-                  vcsStatusBroadcaster
-                    .refreshLocalStatus(input.path)
-                    .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid),
-                ),
+            taskFolders.removeForProjectFolder(input, projectCommands).pipe(
+              Effect.catchTags({
+                TaskFolderError: (cause) =>
+                  Effect.fail(
+                    new GitCommandError({
+                      operation: "TaskFolders.remove",
+                      command: "git worktree remove",
+                      cwd: input.cwd,
+                      detail: cause.detail,
+                    }),
+                  ),
+              }),
+              Effect.tap(() => refreshStatusForCwd(input.cwd)),
+              // Subscribers of the removed checkout learn it is no longer a repository.
+              Effect.tap(() =>
+                vcsStatusBroadcaster
+                  .refreshLocalStatus(input.path)
+                  .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid),
               ),
+            ),
           [WS_METHODS.vcsCreateRef]: (input) =>
             (input.switchRef
               ? assertCheckoutIdle("GitWorkflowService.createRef", input.cwd)
@@ -5065,7 +5306,12 @@ const layerWsRpc = (
               .pipe(Effect.tap(() => refreshStatusForCwd(input.cwd))),
           [WS_METHODS.reviewGetBranchCommits]: (input) => review.getBranchCommits(input),
           [WS_METHODS.reviewGetDiffFileContents]: (input) => review.getDiffFileContents(input),
-          [WS_METHODS.previewOpen]: (input) => previewManager.open(input),
+          [WS_METHODS.previewOpen]: (input) =>
+            previewManager.open(
+              previewOpenBinding === undefined
+                ? input
+                : { ...input, beforePublish: previewOpenBinding },
+            ),
           [WS_METHODS.previewResize]: (input) => previewManager.resize(input),
           [WS_METHODS.previewAdjust]: (input) => previewManager.adjust(input),
           [WS_METHODS.previewClose]: (input) => previewManager.close(input),
@@ -5093,6 +5339,11 @@ const layerWsRpc = (
                 ),
           [WS_METHODS.deviceOpen]: (input) =>
             threadWorkspaceRoot(input.threadId).pipe(
+              Effect.provideService(
+                ThreadManagementService.ThreadManagementService,
+                threadManagement,
+              ),
+              Effect.provideService(ProjectService.ProjectService, projectService),
               Effect.flatMap((workspaceRoot) => deviceService.open(input, { workspaceRoot })),
             ),
           [WS_METHODS.deviceClose]: (input) => deviceService.close(input),
@@ -5148,7 +5399,7 @@ export const WS_RPC_SERVER_OPTIONS = {
 export interface WsConnectionContext {
   readonly session: EnvironmentAuth.AuthenticatedSession;
   readonly clientAnalyticsProps: Readonly<Record<string, unknown>>;
-  readonly settingsClient: ServerSettings.SettingsClient;
+  readonly settingsClient: ServerSettings.SettingsClient & { readonly threadMoveEvents?: boolean };
   readonly directFileAttachments?: ExecutionEnvironmentCapabilities["fileAttachments"] | undefined;
   readonly middleware: Layer.Layer<RpcScopeAuthorization | RpcInstrumentation.RpcInstrumentation>;
 }
@@ -5198,10 +5449,25 @@ export const makeWsRoute = <E, R>(
         delete NodeHttpServerRequest.toIncomingMessage(request).headers["sec-websocket-extensions"];
       }
       const clientAnalyticsProps = readClientAnalyticsProps(request);
+      const clientPresentation = {
+        ...(clientAnalyticsProps.surface === undefined
+          ? {}
+          : { surface: clientAnalyticsProps.surface }),
+        ...(clientAnalyticsProps.appVersion === undefined
+          ? {}
+          : { appVersion: clientAnalyticsProps.appVersion }),
+      };
       yield* analytics.recordOwners(readClientOwners(request), "client");
       const ackWindow = parseSocketAckWindow(
         url.value.searchParams.get(SOCKET_ACK_WINDOW_QUERY_PARAM),
       );
+      // Retain the subscription across admission and RPC startup. Both session lookups use
+      // committed SQLite readers, so a busy writer cannot hold the upgrade.
+      const invalidation = yield* sessions.watchInvalidation(
+        session.sessionId,
+        session.proofKeyThumbprint,
+      );
+      if (invalidation === null) return yield* failEnvironmentAuthInvalid("invalid_credential");
       const middleware = Layer.merge(
         RpcAuthorization.layer(session.scopes, (method, payload) => {
           // Anonymous product signal: the feature and its enum variant,
@@ -5258,22 +5524,26 @@ export const makeWsRoute = <E, R>(
           }),
         ),
       );
+      // Finish the committed check after RPC setup, before starting connection bookkeeping
+      // or allowing the HTTP effect to upgrade the socket.
+      if (!(yield* invalidation.admit))
+        return yield* failEnvironmentAuthInvalid("invalid_credential");
       return yield* Effect.acquireUseRelease(
-        sessions.markConnected(session.sessionId),
+        // Jones: counts the socket without waiting for the database; its client hints and
+        // presence are written off the upgrade path.
+        sessions.markConnected(session.sessionId, clientPresentation),
         () =>
           Effect.raceFirst(
+            Effect.as(invalidation.wait, HttpServerResponse.empty()),
             framedRpcWebSocketHttpEffect,
-            sessions.awaitInvalidation(session.sessionId, session.proofKeyThumbprint).pipe(
-              Effect.as(HttpServerResponse.empty()),
-              Effect.catchTags({
-                SessionCredentialVerificationError: (error) =>
-                  failEnvironmentInternal("internal_error", error),
-              }),
-            ),
           ),
         () => sessions.markDisconnected(session.sessionId),
       );
     }).pipe(
+      Effect.catchTags({
+        SessionCredentialVerificationError: (error) =>
+          failEnvironmentInternal("internal_error", error),
+      }),
       Effect.catchTags({
         EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
         EnvironmentInternalError: HttpServerRespondable.toResponse,
@@ -5299,6 +5569,10 @@ export const layer = Layer.unwrap(
     const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
     const workstreamFleet = yield* WorkstreamFleetWorker;
     const sql = yield* SqlClient.SqlClient;
+    const historyMirror = yield* historyMirrorSocketLayer;
+    // Server-lifetime instances: every socket shares one shell cache and queue compatibility owner.
+    const shellMaterialization = yield* ShellMaterialization.ShellMaterialization;
+    const queueCompatibility = yield* QueueCompatibility.QueueCompatibility;
     return makeWsRoute((connection) =>
       RpcServer.make(ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS).pipe(
         Effect.provide(

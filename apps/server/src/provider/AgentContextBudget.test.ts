@@ -106,22 +106,6 @@ import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
 import budget from "./agentContextBudget.json" with { type: "json" };
-import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
-import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
-import * as PersonalWorkstreams from "../jones/workstreams/personal/service.ts";
-import * as RemoteAdmissionIntake from "../jones/remoteAdmissionIntegration/RemoteAdmissionIntake.ts";
-import * as ReceiverInspection from "../jones/remoteAdmissionIntegration/Inspection.ts";
-import * as ReceiverProtocol from "../jones/remoteAdmissionIntegration/protocolTools.ts";
-import * as ProviderSessions from "../orchestration-v2/ProviderSessionManager.ts";
-import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
-import * as EventSink from "../orchestration-v2/EventSink.ts";
-import * as SupersededTerminalTrace from "../jones/orchestration/SupersededTerminalTrace.ts";
-import * as Receipts from "../orchestration-v2/CommandReceiptStore.ts";
-import * as Sqlite from "../persistence/Sqlite.ts";
-import { unusedCorePorts } from "../jones/testing/UnusedCorePorts.testkit.ts";
-import { StorageCleanup } from "../storageCleanup.ts";
-import { UsageLimitSources } from "../usage/UsageLimitSources.ts";
-import { ProviderInstanceRegistry } from "./ProviderInstanceRegistry.ts";
 
 const layerOfflineHttpClient = Layer.succeed(
   HttpClient.HttpClient,
@@ -133,6 +117,7 @@ const layerOfflineHttpClient = Layer.succeed(
 const layerEmptyProviderInstanceRegistry = Layer.succeed(
   ProviderInstanceRegistry.ProviderInstanceRegistry,
   {
+    getCatalogSource: () => undefined,
     getInstance: () => Effect.undefined,
     listInstances: Effect.succeed([]),
     listUnavailable: Effect.succeed([]),

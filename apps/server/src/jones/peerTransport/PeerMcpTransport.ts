@@ -566,6 +566,9 @@ export const make = Effect.gen(function* () {
                   .map((part) => encodeURIComponent(part.toWellFormed()))
                   .join("/"),
               }),
+          ...(input.questionCursor === undefined
+            ? {}
+            : { [McpInvocationContext.QUESTION_CURSOR_HEADER]: input.questionCursor }),
           ...(input.origin === undefined
             ? {}
             : { [LINKED_MESSAGE_ORIGIN_HEADER]: encodeLinkedMessageOrigin(input.origin) }),

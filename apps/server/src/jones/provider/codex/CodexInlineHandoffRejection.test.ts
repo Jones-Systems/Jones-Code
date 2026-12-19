@@ -33,8 +33,8 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import * as CodexAdapterV2 from "../../../orchestration-v2/Adapters/CodexAdapterV2.ts";
-import * as CodexAdapterV2Testkit from "../../../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
+import * as CodexAdapter from "../../../orchestration-v2/Adapters/CodexAdapter.ts";
+import * as CodexAdapterTestkit from "../../../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
 import {
   codexReplayPreamble,
   makeCodexReplayTranscript,
@@ -42,24 +42,24 @@ import {
   producerCompletion,
   withCodexSetup,
   withReplayRequestId,
-} from "../../../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
+} from "../../../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
 import { withInlineContext } from "../../../orchestration-v2/ContextHandoffDelivery.ts";
 import * as EffectWorker from "../../../orchestration-v2/EffectWorker.ts";
 import * as EffectOutbox from "../../../orchestration-v2/EffectOutbox.ts";
 import * as EventSink from "../../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import { ProjectionStoreReadError } from "../../../orchestration-v2/ProjectionStore.ts";
-import * as ProviderReplayHarness from "../../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../../../testkit/ProviderReplayHarness.ts";
 import * as Sqlite from "../../../persistence/Sqlite.ts";
 import { EVENT_LOG_PRUNED_THROUGH_PROJECTION } from "../../persistence/EventLogPruneBoundary.ts";
 import { CODEX_START_ACK_TIMEOUT_MS } from "./CodexLateStartRecovery.ts";
 
 const CODEX_TEST_MODEL_SELECTION = {
-  instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+  instanceId: CodexAdapter.CODEX_DEFAULT_INSTANCE_ID,
   model: "gpt-5.4",
 };
 const threadTitle = "Late context refusal";
-const CODEX_TEST_RUNTIME_POLICY = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+const CODEX_TEST_RUNTIME_POLICY = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
   runtimeMode: "full-access",
   interactionMode: "default",
   cwd: "/workspace",
@@ -134,7 +134,7 @@ describe("Codex inline handoff rejection recovery", () => {
               params: {
                 threadId: nativeThreadId,
                 excludeTurns: true,
-                ...CodexAdapterV2.codexThreadRuntimeParams({
+                ...CodexAdapter.codexThreadRuntimeParams({
                   threadId,
                   mcpSession: undefined,
                   modelSelection: CODEX_TEST_MODEL_SELECTION,
@@ -162,7 +162,7 @@ describe("Codex inline handoff rejection recovery", () => {
         ],
       });
       const sent = yield* Deferred.make<void>();
-      const sessionOpened = yield* Deferred.make<ProviderAdapter.ProviderAdapterV2SessionRuntime>();
+      const sessionOpened = yield* Deferred.make<ProviderAdapter.ProviderAdapterSessionRuntime>();
       const effectiveTranscript = withCodexSetup(transcript, threadTitle);
       const driver = yield* CodexReplay.makeReplayDriver(effectiveTranscript, {
         beforeEmitInbound: (entry) =>
@@ -240,7 +240,7 @@ describe("Codex inline handoff rejection recovery", () => {
         Effect.provide(
           ProviderReplayHarness.layerWithRegistryAndServices(
             { name: scenario, runtimePolicyOverride: { cwd } },
-            CodexAdapterV2Testkit.layer({
+            CodexAdapterTestkit.layer({
               transcript,
               driver,
               onSessionOpened: (runtime) =>
@@ -525,7 +525,7 @@ describe("Codex inline handoff rejection recovery", () => {
             params: {
               threadId: nativeThreadId,
               excludeTurns: true,
-              ...CodexAdapterV2.codexThreadRuntimeParams({
+              ...CodexAdapter.codexThreadRuntimeParams({
                 threadId,
                 mcpSession: undefined,
                 modelSelection: CODEX_TEST_MODEL_SELECTION,
@@ -733,7 +733,7 @@ describe("Codex inline handoff rejection recovery", () => {
       const allowWriter = yield* Deferred.make<void>();
       const possibleRestoreFinished = yield* Deferred.make<void>();
       const activityObserved = yield* Deferred.make<void>();
-      const sessionOpened = yield* Deferred.make<ProviderAdapter.ProviderAdapterV2SessionRuntime>();
+      const sessionOpened = yield* Deferred.make<ProviderAdapter.ProviderAdapterSessionRuntime>();
       const nativeStartReturned = yield* Deferred.make<void>();
       let parkStopCommit = false;
       let commitsUntilPark = 0;
@@ -1516,7 +1516,7 @@ describe("Codex inline handoff rejection recovery", () => {
         Effect.provide(
           ProviderReplayHarness.layerWithRegistryAndServices(
             { name: scenario, runtimePolicyOverride: { cwd } },
-            CodexAdapterV2Testkit.layer({
+            CodexAdapterTestkit.layer({
               transcript,
               driver,
               ...(stopCommitRace
@@ -1692,7 +1692,7 @@ describe("Codex inline handoff rejection recovery", () => {
         Effect.provide(
           ProviderReplayHarness.layerWithRegistryAndServices(
             { name: restartTranscript.scenario, runtimePolicyOverride: { cwd } },
-            CodexAdapterV2Testkit.layer({ transcript: restartTranscript, driver: restartDriver }),
+            CodexAdapterTestkit.layer({ transcript: restartTranscript, driver: restartDriver }),
             { runEffectWorker: false, databaseLayer: database },
           ),
         ),

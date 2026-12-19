@@ -144,6 +144,7 @@ import {
   MAX_TOOL_OUTPUT_IMAGES,
 } from "@t3tools/shared/toolOutput";
 import { resolveT3McpToolId, type T3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
+import type { JonesUnpresentedT3McpToolId } from "../jones/mcp/unpresentedToolIds.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import {
   CODEX_DIRECT_ONLY_T3_TOOL_SET,
@@ -567,20 +568,32 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const forge =
       limited.thread === undefined ? undefined : yield* lookupForge(limited.thread.threadId);
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
-    return {
-      ...limited,
-      questionCursor:
-        limited.client?.linked === true
-          ? request.headers[McpInvocationContext.QUESTION_CURSOR_HEADER]
-          : undefined,
-      linkedEnvironments: linksDisabled === undefined,
-      agentFeedback,
-      workflows,
-      threadGroups,
-      origin,
-      ...(forge === undefined ? {} : { forge }),
-      ...(toolExposure === undefined ? {} : { toolExposure }),
-    };
+    const attributed = withLinkedMessageOrigin(
+      {
+        ...limited,
+        questionCursor:
+          limited.client?.linked === true
+            ? request.headers[McpInvocationContext.QUESTION_CURSOR_HEADER]
+            : undefined,
+        linkedEnvironments: linksDisabled === undefined,
+        agentFeedback,
+        workflows,
+        threadGroups,
+        origin,
+        ...(forge === undefined ? {} : { forge }),
+        ...(toolExposure === undefined ? {} : { toolExposure }),
+      },
+      request.headers[LINKED_MESSAGE_ORIGIN_HEADER],
+    );
+    if (attributed === undefined)
+      return HttpServerResponse.jsonUnsafe(
+        {
+          error: "invalid_linked_message_origin",
+          message: "The linked message origin is malformed or this credential is not a peer link.",
+        },
+        { status: 400, headers: { "cache-control": "no-store" } },
+      );
+    return attributed;
   });
   // Untraced: a span here would wrap the tool call; the HTTP server span already covers it.
   return Effect.fnUntraced(function* (httpEffect) {
@@ -1711,9 +1724,11 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
   );
 
 /** A served tool without work-log copy in `T3_MCP_TOOLS` fails to compile here. */
-type RequirePresentation<Tools> = [Exclude<keyof Tools & string, T3McpToolId>] extends [never]
+// Jones: listed Jones tools have no upstream copy yet; see JonesUnpresentedT3McpToolId.
+type PresentedToolId = T3McpToolId | JonesUnpresentedT3McpToolId;
+type RequirePresentation<Tools> = [Exclude<keyof Tools & string, PresentedToolId>] extends [never]
   ? unknown
-  : { readonly missingT3McpToolPresentation: Exclude<keyof Tools & string, T3McpToolId> };
+  : { readonly missingT3McpToolPresentation: Exclude<keyof Tools & string, PresentedToolId> };
 
 /** Registers one of T3's own toolkits. */
 const servedToolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, RX>(
@@ -1749,6 +1764,16 @@ export const layerPreviewToolkit = Layer.mergeAll(
   layerPreviewSnapshotRegistration,
 );
 
+export const layerDispatcherToolkit = toolkitRegistration(
+  DispatcherTools.toolkit,
+  DispatcherTools.handlers,
+);
+
+export const layerGuardHoldToolkit = toolkitRegistration(
+  GuardHoldTools.toolkit,
+  GuardHoldTools.handlers,
+);
+
 export const layerOrchestratorToolkit = servedToolkitRegistration(
   OrchestratorToolkit,
   OrchestratorHandlers.layer,
@@ -1775,11 +1800,10 @@ export const layerThreadSelfConfigurationToolkit = toolkitRegistration(
   ThreadSelfConfigurationTools.layer,
 );
 
-export const layerThreadToolkit = toolkitRegistration(ThreadToolkit, ThreadHandlers.layer).pipe(
+export const layerThreadToolkit = servedToolkitRegistration(ThreadToolkit, ThreadHandlers.layer).pipe(
   Layer.provide(ThreadMetadataReads.layer),
 );
 
-export const layerThreadToolkit = servedToolkitRegistration(ThreadToolkit, ThreadHandlers.layer);
 const layerWorkflowToolkit = servedToolkitRegistration(WorkflowToolkit, WorkflowHandlers.layer);
 
 export const layerMessageToolkit = servedToolkitRegistration(MessageToolkit, MessageHandlers.layer);

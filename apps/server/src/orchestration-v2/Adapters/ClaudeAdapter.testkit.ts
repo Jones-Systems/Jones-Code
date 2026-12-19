@@ -492,10 +492,10 @@ function makeReplayQueryRunner(
   transcript: ClaudeAgentSdkReplayTranscript,
   replayOptions: {
     readonly replayGate?: ProviderReplayGate;
-    readonly retirementForQuery?: (input: ClaudeAdapterV2.ClaudeAgentSdkQueryOpenInput) => {
-      readonly interrupt?: ClaudeAdapterV2.ClaudeAgentSdkQuerySession["interrupt"];
-      readonly close?: ClaudeAdapterV2.ClaudeAgentSdkQuerySession["close"];
-      readonly termination?: ClaudeAdapterV2.ClaudeAgentSdkQuerySession["termination"];
+    readonly retirementForQuery?: (input: ClaudeAdapter.ClaudeAgentSdkQueryOpenInput) => {
+      readonly interrupt?: ClaudeAdapter.ClaudeAgentSdkQuerySession["interrupt"];
+      readonly close?: ClaudeAdapter.ClaudeAgentSdkQuerySession["close"];
+      readonly termination?: ClaudeAdapter.ClaudeAgentSdkQuerySession["termination"];
     };
   } = {},
 ): ClaudeQueryRunner {
@@ -639,6 +639,7 @@ function makeReplayQueryRunner(
 
   const replayMessagesWithGateCleanup = (
     options: ClaudeAdapter.ClaudeAgentSdkQueryOptions,
+    isClosing: () => boolean,
   ): AsyncIterable<SDKMessage> => ({
     [Symbol.asyncIterator]: () => {
       const abortController = new AbortController();

@@ -39,7 +39,7 @@ import * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as Locks from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as Adapters from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as Switch from "../../orchestration-v2/ProviderSwitchService.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
 import type {
   RecordedAppThread,
   RecordedLifecycleEvent,
@@ -126,7 +126,7 @@ const adapters = Adapters.ProviderAdapterRegistryV2.of({
       driver,
       continuationKey: "shared-history",
       enabled: true,
-      capabilities: CodexProviderCapabilitiesV2,
+      capabilities: CodexProviderCapabilities,
     }),
 });
 const transitions = Switch.ProviderSwitchServiceV2.of({
@@ -494,7 +494,7 @@ const nativeChild = Effect.fn("CodexFailover.test.nativeChild")(function* (
     lastRunOrdinal: null,
     pendingBackgroundTasks: [],
   };
-  // Use the same child-thread materializer and links as CodexAdapterV2.
+  // Use the same child-thread materializer and links as CodexAdapter.
   const thread = makeSubagentChildThread({
     parentThread,
     childThreadId,

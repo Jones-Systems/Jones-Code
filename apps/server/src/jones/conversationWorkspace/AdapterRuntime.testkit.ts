@@ -28,8 +28,8 @@ import * as Sink from "effect/Sink";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
 import * as ServerConfig from "../../config.ts";
-import * as Codex from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
-import * as Claude from "../../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import * as Codex from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import * as Claude from "../../orchestration-v2/Adapters/ClaudeAdapter.ts";
 
 const codexSettings = Schema.decodeSync(CodexSettings)({});
 const claudeSettings = Schema.decodeSync(ClaudeSettings)({});
@@ -158,7 +158,7 @@ export const makeAdapterRuntimeProbe = Effect.fn("C9.makeAdapterRuntimeProbe")(f
   });
   const adapter =
     driver === "codex"
-      ? yield* Codex.makeCodexAdapterV2({
+      ? yield* Codex.makeCodexAdapter({
           instanceId: modelSelection.instanceId,
           settings: { ...codexSettings, homePath: config.stateDir },
           environment: {},
@@ -168,7 +168,7 @@ export const makeAdapterRuntimeProbe = Effect.fn("C9.makeAdapterRuntimeProbe")(f
           serverConfig: config,
           clientFactory: { open: () => openCodex },
         })
-      : yield* Claude.makeClaudeAdapterV2({
+      : yield* Claude.makeClaudeAdapter({
           instanceId: modelSelection.instanceId,
           settings: { ...claudeSettings, homePath: config.stateDir },
           environment: { CLAUDE_CONFIG_DIR: config.stateDir },

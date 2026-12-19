@@ -30,7 +30,7 @@ import * as ServerConfig from "../../config.ts";
 import {
   ClaudeOrchestratorReplayHarness,
   makeClaudeRestartReplayHarness,
-} from "../../orchestration-v2/Adapters/ClaudeAdapterV2.testkit.ts";
+} from "../../orchestration-v2/Adapters/ClaudeAdapter.testkit.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
@@ -41,12 +41,12 @@ import { userFacingDispatchErrorMessage } from "../../orchestration-v2/UserFacin
 import {
   layerWithRegistryAndServices,
   makeReplayServerConfig,
-} from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
-import { materializeReplayTranscriptRuntimeInstructions } from "../../orchestration-v2/testkit/ReplayRuntimeInstructions.ts";
+} from "../../../testkit/ProviderReplayHarness.ts";
+import { materializeReplayTranscriptRuntimeInstructions } from "../../../testkit/ReplayRuntimeInstructions.ts";
 import {
   CLAUDE_MODEL_SELECTION,
   SIMPLE_PROMPT,
-} from "../../orchestration-v2/testkit/fixtures/shared.ts";
+} from "../../../testkit/fixtures/shared.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
 import * as Scheduler from "../../scheduling/Scheduler.ts";
 import * as ServerSettings from "../../serverSettings.ts";

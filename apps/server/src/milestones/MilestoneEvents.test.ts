@@ -204,6 +204,8 @@ const serve = Effect.gen(function* () {
               }),
             resolve: (presented) =>
               Effect.succeed(presented === threadToken ? threadScope : undefined),
+            // Jones: OAuth-backed MCP sessions are found by their credential.
+            lookupByCredentialId: () => Effect.undefined,
             touch: () => Effect.void,
             revokeProviderSession: () => Effect.void,
             revokeThread: () => Effect.void,

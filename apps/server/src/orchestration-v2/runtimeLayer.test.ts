@@ -23,6 +23,7 @@ import {
   CheckpointId,
   CheckpointRef,
   CommandId,
+  ContextTransferId,
   ComposerContextId,
   EnvironmentId,
   EventId,
@@ -100,6 +101,8 @@ import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryServic
 import * as EventStore from "./EventStore.ts";
 import * as ProjectionReplay from "../../testkit/ProjectionReplay.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as PullRequestWatchReactor from "./PullRequestWatchReactor.ts";
+import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { resolveAutoSettlementAt } from "./ThreadSettlementService.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -481,51 +484,8 @@ const bootedSimulatorHost = DeviceHost.DeviceHost.of({
   stopAgent: Effect.void,
   stop: Effect.void,
 });
-const layerThreadLaunchBase = ThreadLaunchService.layer.pipe(
-  Layer.provide(
-    Layer.mergeAll(
-      layerProjectSetupScriptRunnerNoScript,
-      ManagedProjectFolders.layer,
-      CommandReceiptStore.layer,
-      RuntimeLayer.layerEventSink,
-      IdAllocator.layer,
-    ),
-  ),
-);
-
-const layerBaseRuntime = Layer.mergeAll(
-  RuntimeLayer.layer,
-  RuntimeLayer.layerEventSink,
-  RuntimeLayer.layerEventInfrastructure,
-  EffectOutbox.layer,
-  ProjectionStore.layer,
-  ThreadCommandExecutor.layer,
-);
-
-const layerScheduledTasksForCleanup = RuntimeLayer.layerScheduledTask.pipe(
-  Layer.provide(
-    Layer.mergeAll(
-      ManagedPolicy.layerTest(),
-      ServerSecretStore.layer,
-      SecretResolver.layer,
-      Scheduler.layer,
-      layerTerminalManagerTest,
-      ProviderRegistry.layerEmpty,
-    ),
-  ),
-);
-
-const layerProjectDeletionTest = Layer.mergeAll(
-  layerBaseRuntime,
-  layerScheduledTasksForCleanup,
-).pipe(
-  Layer.provideMerge(
-    ResourceCleanupService.layer.pipe(
-      Layer.provide(layerScheduledTasksForCleanup),
-      Layer.provide(PreviewManager.layer),
-      Layer.provide(layerTerminalManagerTest),
-    ),
-  ),
+const layerResourceCleanupTest = ResourceCleanupService.layer.pipe(
+  Layer.provideMerge(layerScheduledTasksTest),
   Layer.provideMerge(
     Layer.effect(
       DeviceService.DeviceService,
@@ -1848,7 +1808,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         status: "running" as const,
         cwd: process.cwd(),
         model: modelSelection.model,
-        capabilities: CodexProviderCapabilitiesV2,
+        capabilities: CodexProviderCapabilities,
         createdAt: now,
         updatedAt: now,
         lastError: null,
@@ -1895,7 +1855,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       const sessionSpy = vi.spyOn(sessions, "get").mockReturnValue(
         Effect.succeedSome({
           providerSession,
-        } as ProviderAdapter.ProviderAdapterV2SessionRuntime),
+        } as ProviderAdapter.ProviderAdapterSessionRuntime),
       );
       yield* Effect.addFinalizer(() => Effect.sync(() => sessionSpy.mockRestore()));
 
@@ -2960,7 +2920,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         status: "running" as const,
         cwd: process.cwd(),
         model: modelSelection.model,
-        capabilities: CodexProviderCapabilitiesV2,
+        capabilities: CodexProviderCapabilities,
         createdAt: now,
         updatedAt: now,
         lastError: null,
@@ -9349,7 +9309,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
               status: "error",
               cwd: process.cwd(),
               model: queuedSelection.model,
-              capabilities: CodexProviderCapabilitiesV2,
+              capabilities: CodexProviderCapabilities,
               createdAt: now,
               updatedAt: now,
               lastError: "Unrelated session error on the other provider",

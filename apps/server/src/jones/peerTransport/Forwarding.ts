@@ -147,6 +147,7 @@ export const make = Effect.gen(function* () {
     expectedGeneration?: string,
     handoffFingerprintInput?: string,
     recordLinkMetadata?: false,
+    questionCursor?: string,
   ) {
     const waiterGeneration =
       scope.thread &&
@@ -682,6 +683,7 @@ export const make = Effect.gen(function* () {
           tool: toolName,
           ...(boundGeneration === undefined ? {} : { expectedGeneration: boundGeneration }),
           ...(recordLinkMetadata === false ? { recordLinkMetadata } : {}),
+          ...(questionCursor === undefined ? {} : { questionCursor }),
           arguments: sendArgs,
           limits: sendLimits,
           ...(sendOrigin === undefined ? {} : { origin: sendOrigin }),

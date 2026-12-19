@@ -204,6 +204,7 @@ export const handlers = {
     McpToolAccess.writes(
       ({
         scheduledTaskId,
+        modelSelection,
         prompt,
         title,
         schedule,

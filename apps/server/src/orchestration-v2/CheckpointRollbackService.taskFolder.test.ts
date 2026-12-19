@@ -661,40 +661,41 @@ it.live("puts restored folders back when a later folder's restore fails", () =>
   ),
 );
 
-it.live("restores a task folder storage cleanup removed before rewinding it", () =>
-  withThread({ projectIsRepository: true }, (thread) =>
-    Effect.gen(function* () {
-      const { path, folders, write, read, taskFolder, fileSystem } = thread;
-      const taskFolders = yield* TaskFolders.TaskFolders;
-      const edit = (contents: string) =>
-        Effect.all([
-          write(path.join(folders.api, "a.txt"), contents),
-          write(path.join(folders.web, "a.txt"), contents),
-        ]);
-      yield* thread.turn(1, edit("1"));
-      yield* thread.turn(2, edit("2"));
-      const removal = yield* taskFolders.remove({
-        root: taskFolder.root,
-        force: true,
-        forget: false,
-        projectCommands: "permitted",
-      });
-      assert.deepEqual(removal.kept, []);
-      assert.isFalse(yield* fileSystem.exists(taskFolder.root));
+it.live.each([{ projectIsRepository: true }, { projectIsRepository: false }])(
+  "holds rewind when storage cleanup removed the task folder, project is a repository=$projectIsRepository",
+  (options) =>
+    withThread(options, (thread) =>
+      Effect.gen(function* () {
+        const { path, folders, write, taskFolder, fileSystem } = thread;
+        const taskFolders = yield* TaskFolders.TaskFolders;
+        const edit = (contents: string) =>
+          Effect.all([
+            write(path.join(folders.api, "a.txt"), contents),
+            write(path.join(folders.web, "a.txt"), contents),
+          ]);
+        yield* thread.turn(1, edit("1"));
+        yield* thread.turn(2, edit("2"));
+        // Retire a clean checkout. The checkpoints still hold both versions of these files.
+        yield* fileSystem.remove(path.join(folders.api, "a.txt"));
+        yield* fileSystem.remove(path.join(folders.web, "a.txt"));
+        const removal = yield* taskFolders.remove({
+          root: taskFolder.root,
+          force: true,
+          forget: false,
+          projectCommands: "permitted",
+        });
+        assert.deepEqual(removal.kept, []);
+        assert.isFalse(yield* fileSystem.exists(taskFolder.root));
 
-      yield* thread.rewind(1);
+        const before = yield* thread.recorded;
+        const refused = yield* thread.rewind(1).pipe(Effect.flip);
 
-      assert.deepEqual(
-        yield* Effect.all([
-          read(path.join(folders.shop, "AGENTS.md")),
-          read(path.join(folders.api, "a.txt")),
-          read(path.join(folders.web, "a.txt")),
-        ]),
-        ["rules\n", "1", "1"],
-      );
-      assert.equal(yield* thread.run(folders.web, "rev-parse", "--abbrev-ref", "HEAD"), branch);
-    }),
-  ),
+        assert.equal(refused.reason, "task-folder-unverified");
+        assert.isFalse(yield* fileSystem.exists(taskFolder.root));
+        assert.deepEqual(yield* taskFolders.find(taskFolder.projectPath), taskFolder);
+        assert.deepEqual(yield* thread.recorded, before);
+      }),
+    ),
 );
 
 it.live("a second rewind does not name a repository the first rewind already restored", () =>

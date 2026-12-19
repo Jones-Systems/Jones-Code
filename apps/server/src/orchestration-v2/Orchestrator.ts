@@ -1,5 +1,252 @@
+import { makeSilenceAdmission } from "../jones/provider/silenceContinuation/admission.ts";
+import {
+  isSilenceFailure,
+  silenceCommandId,
+} from "../jones/provider/silenceContinuation/policy.ts";
+import { RotationCommit } from "../jones/dispatcher/slotStore.ts";
+import {
+  isQuestionAnswerCommandId,
+  linkedAnswerCommandOwner,
+  makeQuestionAnswerStore,
+} from "../jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts";
+import {
+  attributedTaskSend,
+  selectNamedTaskScope,
+  type LinkedDelegatedSend,
+  type LinkedDelegatedSendResult,
+} from "../jones/remoteDelegation/SendProof.ts";
+import {
+  capturedTurnEnded,
+  readLocalTaskStopRuns,
+  readStopFailoverContinuations,
+  readTaskStopBirthOrder,
+  ScopedTaskStop,
+  taskOwnedBackgroundStop,
+  TASK_OWNED_STOP_RECEIPT,
+  type TaskStopScope,
+  type TaskStopCommit,
+} from "../jones/remoteDelegation/StopScope.ts";
+import { keepsManagedSourceForPortableHandoff } from "../jones/provider/codex/AuthorPortableHandoff.ts";
+import { allowsServerSlotPoolRefill } from "../jones/slotPool/refillAuthorization.ts";
+import {
+  type RecordedServerCommand,
+  type LegacyGuardRejectionDeleteCommand,
+  type LegacyFailureDeleteCommand,
+  LegacyPreparationFailureDecision,
+  LegacyFailureDeletionProvenance,
+  LegacyPreparationUpdate,
+  LegacyOwnedTerminalControl,
+  LegacyNoTerminalControl,
+  LegacyDeletionProvenance,
+  type RecordedAppThread as OrchestrationV2AppThread,
+  type RecordedLifecycleEvent as OrchestrationV2DomainEvent,
+  type RecordedRun as OrchestrationV2Run,
+  type RecordedStoredLifecycleEvent as OrchestrationV2StoredEvent,
+  type RecordedThreadProjection as OrchestrationV2ThreadProjection,
+} from "./RecordedTypes.ts";
+type OrchestrationV2ServerCommand =
+  | Exclude<RecordedServerCommand, { readonly type: "legacy-bootstrap.failure-delete" }>
+  | LegacyGuardRejectionDeleteCommand
+  | LegacyFailureDeleteCommand;
+import {
+  legacyBootstrapBirth,
+  canonicalLegacyPayload,
+  legacyPayloadHash,
+  legacyBootstrapCreateCommandId,
+  sameLegacyBootstrapPolicy,
+  legacyPreparationGeneration,
+  transitionLegacyPreparation,
+  legacyPreparationReleaseBlocker,
+  legacyNeverInvokedWorkspaceFailure,
+} from "./LegacyBootstrap.ts";
+import * as LegacyDecision from "../jones/legacyBootstrap/Decision.ts";
+import * as ImportedHistoryManagement from "../jones/importedHistory/ImportedHistoryManagement.ts";
+import type {
+  ImportedHistoryDelivery,
+  ImportedHistoryReview,
+  ImportedHistoryStart,
+  ImportedHistoryOutcome,
+  EnvironmentAuthenticatedPrincipal,
+  RemoteBlockingQuestions,
+} from "@t3tools/contracts";
+import * as LegacyStorage from "../jones/legacyBootstrap/Storage.ts";
+import { TerminalManager } from "../terminal/Manager.ts";
+import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
+import { registeredDelegatedWorktree } from "../jones/mcp/delegatedTaskWorkspace/DelegatedTaskWorkspace.ts";
+import { makeDispatchGuard, DispatchGuardRejected } from "./DispatchGuard.ts";
+import { matchesExpectedActivePosition } from "../jones/workstreams/personal/guardedReorder.ts";
+import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
+import { hasRetainedGoalStopTarget } from "../jones/goals/stopTarget.ts";
+import * as IdleWorktreeAdmission from "../jones/orchestration/IdleWorktreeAdmission.ts";
+import { limitedChildResultText } from "../jones/orchestration/LimitedChildResult.ts";
+import { disarmDeclinedLimitResume } from "../jones/orchestration/LimitResumeOutcome.ts";
+import {
+  isCompletedRestartContinuation,
+  restartHoldsEndedBy,
+} from "../jones/orchestration/QueueHold.ts";
+import {
+  checkoutFailedBeforeStart,
+  readAutomaticQueueHolds,
+  WORKSPACE_PREPARATION_INPUT,
+} from "../jones/orchestration/QueueHoldProvenance.ts";
+import {
+  makeQueueHoldStore,
+  providerFailureQueueHold,
+  type QueueHoldIntent,
+} from "../jones/orchestration/QueueHoldStore.ts";
+import { transientSteerTarget } from "../jones/orchestration/TransientSteer.ts";
+import {
+  canSettleWaitingRun,
+  type WaitingRunStopEvidence,
+} from "../jones/orchestration/WaitingRunSettlement.ts";
+import {
+  retryWorkspacePreparationRead,
+  taskFolderProgressId,
+  TASK_FOLDER_RECONCILIATION_MESSAGE,
+} from "../jones/orchestration/WorkspacePreparationRead.ts";
+import { buildUserInputRequestRecord } from "../jones/orchestration/userInputRequestRecord.ts";
+import { questionId as checkoutRecoveryQuestionId } from "../jones/workspaceRecreation/Recovery.ts";
+import { IncomingLinkedMessage } from "../jones/peerTransport/LinkedMessageOrigin.ts";
+import * as CapturedRuntimeStop from "../jones/runtime/RuntimeStop.ts";
+import * as RuntimeStopStore from "../jones/runtime/RuntimeStopSqlite.ts";
+import * as QueuedAction from "../jones/orchestration/QueuedActionBasis.ts";
+import { TaskContinuationCommit } from "../jones/taskContinuation/commitContext.ts";
+import {
+  readMonitorSettlementBlocker,
+  monitorSettlementBlockerMessage,
+} from "../jones/threadMonitor/guardedSettle.ts";
+import {
+  autoSettlementRecoveryReason,
+  makeUsageLimitRecoveryTransaction,
+  UsageLimitRecoveryStartupError,
+} from "../jones/usageLimitRecovery/Transaction.ts";
+import { isUpdateAdmissionRefusal } from "../jones/updates/UpdateAdmissionFence.ts";
+import { admitWorkMode } from "../jones/workMode/Admission.ts";
+import {
+  workModeCommand,
+  type WorkModeCandidate,
+  type WorkModeAdmissionResult,
+} from "../jones/workMode/Policy.ts";
+import { commitCommand as commitWorkspaceLifecycleCommand } from "../jones/workspaceLifecycle/NativeBoundary.ts";
+import * as CheckoutIntent from "../jones/ordinaryCheckout/CheckoutIntent.ts";
+import type { PreparationContext } from "../jones/ordinaryCheckout/CheckoutCommit.ts";
+import { goalNotificationMaySteer } from "../jones/goals/GoalNotificationDelivery.ts";
+import { resolveMessageModelSelection } from "@t3tools/contracts";
+import { planQueuedSteerBatch } from "@t3tools/shared/jones/queuedSteerBatch";
+import { queuedToolBoundaryTarget } from "./QueuedToolBoundary.ts";
+import { OwnerSelectionIngress } from "../jones/threadConfiguration/ownerIngress.ts";
+import {
+  AccountLaunchIntent,
+  AccountLaunchWorkspaceIntent,
+  AutoLaunchIntent,
+  isPhysicalLaunchWorkspaceCurrent,
+  isReservedAutoLaunchCommand,
+  matchesAutoLaunch,
+  type AccountLaunchAdmission,
+  type AutoLaunchCommit,
+} from "../jones/accountRouting/accountBinding.ts";
+import {
+  isOwnerSelectionExplicit,
+  isOwnerSelectionMessage,
+  ownerSelectionCommit,
+  rebindPreAdmissionRun,
+  admittedSessionIds,
+  ownerSteerSelection,
+  ownerPromoteSelection,
+} from "../jones/threadConfiguration/ownerSelection.ts";
+import { makeOwnerSelectionStore } from "../jones/threadConfiguration/ownerSelectionStore.ts";
+import {
+  executionProjection,
+  selectionAheadOfQueuedPicks,
+} from "../jones/threadConfiguration/executionSelection.ts";
+import {
+  queuedSteerBatchCandidates,
+  queuedSteerBatchEvents,
+  queuedSteerBatchPredecessors,
+  validateQueuedSteerBatch,
+} from "../jones/orchestration/QueuedSteerBatch.ts";
+import {
+  DeferSteerBatchQueueAdvance,
+  HoldRecoveredSteer,
+  hasSteerBatchRestoration,
+  indexSteerEffects,
+  originalSteerRequestTime,
+  provesPriorSteerRestoration,
+  recordedSteerSource,
+  provesRecoverableSteer,
+  findPromotedSteerRun,
+  makeDiscardedSteerBatchStore,
+  recordedSteerBatchFollowUps,
+  recordedSteerMembership,
+  recoveredSteerPromotions,
+  retiredSteer,
+  restoreSteerBatchAfterProcessLoss,
+  SteerBatchFollowUps,
+  SteerBatchQueuePredecessors,
+  SteerFollowUpQueuePlacement,
+  type SteerRecoveryCandidate,
+  steerBatchRestoreReceiptId,
+  steerFollowUpPosition,
+  steerFollowUpReceiptId,
+  unreadSteerReceiptId,
+  unclaimedRetiredSteer,
+} from "../jones/orchestration/SteerRecovery.ts";
+import * as CoreFollowUpCommandOwner from "../jones/orchestration/FollowUpCommandOwner.ts";
+import * as RemoteSendReceipts from "../jones/orchestration/RemoteSendReceiptStore.ts";
+import {
+  blockingQuestions,
+  runtimeRequestRun,
+} from "../jones/remoteDelegation/BlockingQuestions.ts";
+import { terminalDisposition as selfSettlementTerminalDisposition } from "../jones/orchestration/SelfSettlement.ts";
+import {
+  cancelsSelfSettlement,
+  selfSettlementRun,
+  type SelfSettlementIntent,
+} from "./SelfSettlement.ts";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { makeJonesTablePresence } from "../jones/persistence/JonesTablePresence.ts";
+import { DelegatedQuestionCleanup } from "../jones/mcp/userResponseRequest/CancellationStore.ts";
+import { makeDependencyStore } from "../jones/threadResultDependencies/DependencyStore.ts";
+import {
+  DependencyCommit,
+  DependencyWakeCommit,
+} from "../jones/threadResultDependencies/DependencyCommit.ts";
+import * as AutomaticTitles from "../jones/threadTitle/automaticTitles.ts";
+import { titlePolicyApplies, titleSeedFitsExistingTitle } from "../jones/threadTitle/policy.ts";
+import {
+  ThreadTitleAssessment,
+  type ThreadTitleCommitContext,
+} from "../jones/threadTitle/commitContext.ts";
+import * as CodexFailover from "../jones/codexFailover/CodexFailover.ts";
+import * as ChildResultHolds from "../jones/orchestration/childResultHolds.ts";
+import * as RemoteObservationHooks from "../jones/remoteDelegation/ObservationHooks.ts";
+import * as PlannedUpdateContinuity from "../jones/updates/PlannedUpdateContinuityService.ts";
+import {
+  checkSettlementRestoreReplay,
+  decideSettlementRestore,
+} from "../jones/settlementRestore/dispatch.ts";
+import { settlementRestoreRejection } from "../jones/settlementRestore/plan.ts";
+import { makeSettlementRestoreStore } from "../jones/settlementRestore/store.ts";
+import { pullRequestSettlement } from "../jones/orchestration/PullRequestSettlement.ts";
+import type { HoldReservation } from "../jones/startRefusal/model.ts";
+import * as NativeStage from "../jones/nativeCreation/NativeCreationStageDispatch.ts";
+import * as NativeRepository from "../jones/nativeCreation/NativeCreationRepository.ts";
+import * as NativeAuthority from "../jones/nativeCreation/NativeCreationAuthority.ts";
+import * as StartRefusal from "../jones/startRefusal/Store.ts";
+import * as StartRefusalProbe from "../jones/startRefusal/Probe.ts";
+import { makeUnsentStartProof } from "../jones/provider/UnsentStartProof.ts";
+import {
+  makeWakeSteerOutcomes,
+  provesDelegatedWakeStart,
+  provesWakeSteerAdmission,
+  restoredWakeQueuePosition,
+  unconfirmedWakeNotice,
+  wakeSteerRedeliveryId,
+  wakeSteerUnconfirmedId,
+} from "../jones/orchestration/DelegatedWakeDelivery.ts";
+import { acceptedStartWitness } from "../jones/startRefusal/model.ts";
 import { graphemeSegmenter } from "../utils/graphemePrefix.ts";
-
 import type {
   OrchestrationV2ThreadLinkMetadata,
   GuestShareId,
@@ -80,6 +327,7 @@ import {
   resolveProviderInstanceEnabled,
   resolveProjectProviderInstanceEnabled,
   type ProviderSessionId,
+  type ProviderThreadId,
   RunId,
   type RunAttemptId,
   RuntimeMode,
@@ -1106,8 +1354,8 @@ function askedForLinkedMachine(
 // A workspace change detaches the session, which can settle the calling run at once. Queuing its
 // follow-up in a later command would let a delegated task report its result before that exists.
 function metadataUpdateContinuation(
-  command: Extract<OrchestrationV2Command, { readonly type: "thread.metadata.update" }>,
-): Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }> | undefined {
+  command: Extract<OrchestrationV2ServerCommand, { readonly type: "thread.metadata.update" }>,
+): Extract<OrchestrationV2ServerCommand, { readonly type: "message.dispatch" }> | undefined {
   const continuation = command.continuation;
   if (continuation === undefined) return;
   return {
@@ -2843,7 +3091,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   const offerDelegatedCompletionDelivery =
     /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
-    Effect.fnUntraced(function* (threadId: ThreadId, parentRunId: RunId, delayMs?: number) {
+    Effect.fnUntraced(function* (
+      threadId: ThreadId,
+      parentRunId: RunId,
+      recheck?: { readonly messageId: MessageId; readonly commandId: CommandId },
+      delayMs?: number,
+    ) {
       const controls = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
         runIds: [parentRunId],
       });
@@ -2916,19 +3169,36 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (providerThread === undefined) {
         return;
       }
-      yield* continuationRequests.offer({
-        threadId,
-        providerThreadId: providerThread.id,
-        driver: providerThread.driver,
-        detail: null,
-        delivery: "message_text",
-        ...(delayMs === undefined ? {} : { delayMs }),
-        delegatedCompletion: {
-          parentRunId,
-          generation: delivery.generation,
-          messageId: delivery.messageId,
-        },
-      });
+      const offer = (recovery?: MailboxSteerRecovery) =>
+        continuationRequests.offer({
+          threadId,
+          providerThreadId: providerThread.id,
+          driver: providerThread.driver,
+          detail: null,
+          delivery: "message_text",
+          ...(delayMs === undefined ? {} : { delayMs }),
+          delegatedCompletion: {
+            parentRunId,
+            generation: delivery.generation,
+            messageId: delivery.messageId,
+            ...(recovery === undefined ? {} : { steerRecovery: recovery }),
+          },
+        });
+      if (settling === undefined) {
+        yield* offer(steerRecovery);
+        return;
+      }
+      const { effectId, read } = settling;
+      pendingMailboxSettlements.add(effectId);
+      yield* read.pipe(
+        Effect.flatMap((settled) => (settled === undefined ? Effect.void : offer(settled))),
+        Effect.retry({ times: 2, schedule: Schedule.spaced("100 millis") }),
+        Effect.catch((cause) =>
+          Effect.logWarning("Failed to recheck a settled delegated wake", { effectId, cause }),
+        ),
+        Effect.ensuring(Effect.sync(() => pendingMailboxSettlements.delete(effectId))),
+        Effect.forkIn(mailboxScope),
+      );
     });
 
   const offerDelegatedCompletionDeliveries =
@@ -4732,8 +5002,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
   });
 
-  // A steer still pending after its run ended was never read: the provider marks one it read
-  // completed, and one Stop dropped cancelled. It runs next, in its place among waiting messages.
+  // After a live turn ends, the adapter can leave an unread steer ready for a follow-up.
+  // Process loss requires a separate receipt because the provider may have read a pending offer.
   // A run completes before its turn-end checkpoint capture. Steers and queued turns advance when
   // the capture commits and repeats the update, after the deliveries ahead of it on the lane.
   const readsPendingCheckpointCapture = (run: OrchestrationV2Run) =>
@@ -4844,12 +5114,63 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const messageIds = unread.flatMap((item) =>
       item.type === "user_message" ? [item.messageId] : [],
     );
-    const projection = yield* projectionStore.getThreadRecords(threadId, ["runs", "messages"], {
-      messageIds,
+    const discarded = yield* discardedSteerBatches.list(threadId);
+    if (!unread.some((item) => item.status === "pending")) {
+      // Completed items require retained recovery evidence. Probe the indexed outbox
+      // states before scanning historical steer attempts for their membership proof.
+      const evidence = yield* effectOutbox.listSteersByMessageIds(threadId, messageIds, [
+        ...discarded,
+      ]);
+      if (evidence.length === 0) return;
+    }
+    const steersByMessage = indexSteerEffects(
+      yield* effectOutbox.listSteersByMessageIds(threadId, messageIds),
+    );
+    const candidates = unread.filter(
+      (item) =>
+        item.status === "pending" ||
+        (item.type === "user_message" &&
+          steersByMessage
+            .get(item.messageId)
+            ?.some(
+              (effect) =>
+                unclaimedRetiredSteer(effect) ||
+                hasSteerBatchRestoration(effect) ||
+                discarded.has(effect.id),
+            ) === true),
+    );
+    if (candidates.length === 0) return;
+    const projection = yield* projectionStore.getThreadRecords(
+      threadId,
+      ["runs", "messages", "providerTurns"],
+      {
+        messageIds: candidates.flatMap((item) =>
+          item.type === "user_message" ? [item.messageId] : [],
+        ),
+        providerTurnIds: candidates.flatMap((item) =>
+          item.providerTurnId == null ? [] : [item.providerTurnId],
+        ),
+      },
+    );
+    const steerReceipts = new Map<
+      CommandId,
+      { receipt: CommandReceiptV2 | undefined; events: ReadonlyArray<OrchestrationV2StoredEvent> }
+    >();
+    const readSteerReceipt = Effect.fnUntraced(function* (commandId: CommandId) {
+      const cached = steerReceipts.get(commandId);
+      if (cached !== undefined) return cached;
+      const receipt = Option.getOrUndefined(yield* commandReceipts.getByCommandId(commandId));
+      const events =
+        receipt === undefined
+          ? []
+          : yield* eventSink.readByCommandId({ commandId }).pipe(Stream.runCollect);
+      const recorded = { receipt, events };
+      steerReceipts.set(commandId, recorded);
+      return recorded;
     });
-    const firstSteers = yield* effectOutbox.firstSteers(threadId, messageIds);
-    const placed = [];
-    for (const item of unread) {
+    const placed: SteerRecoveryCandidate[] = [];
+    for (const item of candidates) {
+      if (item.type !== "user_message") continue;
       const run = projection.runs.find((candidate) => candidate.id === item.runId);
       const message = projection.messages.find(
         (candidate) => candidate.id === item.messageId && candidate.runId === item.runId,
@@ -4979,21 +5300,55 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ]);
         continue;
       }
-      // The message's first steer effect recorded which runs were queued before it was sent; a
-      // queued message that was promoted also stays behind only the runs queued before its own.
-      const firstSteer = firstSteers.get(message.id)?.request;
-      const steer = firstSteer?.type === "provider-turn.steer" ? firstSteer : undefined;
-      const afterRunOrdinal = Math.max(
-        0,
-        Math.min(
-          steer?.steerFollowUpAfterRunOrdinal ??
-            Math.max(...projection.runs.map((candidate) => candidate.ordinal)),
-          ...projection.runs.flatMap((candidate) =>
-            candidate.userMessageId === message.id ? [candidate.ordinal - 1] : [],
-          ),
-        ),
-      );
-      placed.push({ item, run, message, steer, afterRunOrdinal });
+      // Keep live single promotions in the same ordering as proved batch restores.
+      // The live unread policy already admitted this item. The journal only determines its order.
+      let livePromotion: SteerRecoveryCandidate["livePromotion"];
+      if (
+        !lostProcess &&
+        !systemDelivery &&
+        item.inputIntent === "promoted_queued_to_steer" &&
+        latest?.request.type === "provider-turn.steer" &&
+        latest.request.steerFollowUpQueuePredecessors !== undefined &&
+        latest.request.providerTurnId === item.providerTurnId &&
+        latest.request.providerThreadId === item.providerThreadId
+      ) {
+        const { receipt, events } = yield* readSteerReceipt(latest.commandId);
+        if (receipt !== undefined && recordedSteerMembership(latest, receipt, run, events)) {
+          livePromotion = { effect: latest, resultSequence: receipt.resultSequence };
+        }
+      }
+      const steer = (proof?.effect ?? livePromotion?.effect ?? attempts[0])?.request;
+      const promotedRun =
+        item.inputIntent === "promoted_queued_to_steer"
+          ? findPromotedSteerRun(projection.runs, message.id, run.id)
+          : undefined;
+      // Batch membership follows the promoted order, which can differ from run birth order.
+      const afterRunOrdinal =
+        steer?.type === "provider-turn.steer-batch"
+          ? 0
+          : Math.max(
+              0,
+              Math.min(
+                steer?.steerFollowUpAfterRunOrdinal ??
+                  Math.max(...projection.runs.map((candidate) => candidate.ordinal)),
+                ...projection.runs.flatMap((candidate) =>
+                  candidate.userMessageId === message.id ? [candidate.ordinal - 1] : [],
+                ),
+              ),
+            );
+      const placement = steer?.type === "provider-turn.steer" ? steer : undefined;
+      placed.push({
+        item,
+        run,
+        message,
+        proof,
+        ...(livePromotion === undefined ? {} : { livePromotion }),
+        steer,
+        promotedRun,
+        afterRunOrdinal,
+        placement,
+        queuePosition: steerFollowUpPosition(projection, placement),
+      });
     }
     const ordinary = placed.filter(
       (delivery) =>
@@ -9443,6 +9798,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const destination = rootProviderThreadsForProvider(
           input.projection,
           input.modelSelection.instanceId,
+          yield* readProviderThreadsRetiredByCompaction(input.projection),
         ).find(
           (candidate) =>
             candidate.driver === providerThread.driver &&
@@ -11005,6 +11361,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       modelSelection = (yield* providerAdapters.list()).includes(tail.instanceId)
         ? tail
         : projection.thread.modelSelection;
+    } else if (
+      shouldQueue &&
+      command.modelSelection === undefined &&
+      (queuedRunStop !== undefined || isBufferedProviderNotification(incomingMessage))
+    ) {
+      modelSelection = selectionAheadOfQueuedPicks(
+        projection.thread,
+        executionProjection(projection).thread.modelSelection,
+        queuedPicks(projection),
+      );
     }
     yield* ensureGoalCommandSupported(command, command, modelSelection.instanceId);
     // A Stop-held queue resumes only through its explicit queue command.
@@ -11988,8 +12354,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }),
       ),
     );
-    const targetProviderThread =
-      isProviderSwitch && !canResumeAcrossInstances
+    const targetProviderThread = ownerContinuationHandoff
+      ? undefined
+      : isProviderSwitch
         ? rootProviderThreadsForProvider(
             projection,
             modelSelection.instanceId,
@@ -21554,6 +21921,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       >;
       readonly now: DateTime.Utc;
       readonly leadingEvents?: ReadonlyArray<Omit<OrchestrationV2DomainEvent, "id">>;
+      /** Jones: written between the task updates and the parent run update. */
+      readonly trailingTaskEvents?: ReadonlyArray<Omit<OrchestrationV2DomainEvent, "id">>;
+      /** Jones: the write keeps only delegatedCompletion and rechecks the wake it settles. */
+      readonly wakeDeliveryStillCurrent?: Effect.Effect<boolean, EventSinkWriteError>;
       readonly retryDelayMs?: number;
     }) {
       const { projection, parentRun, cohort, now } = input;
@@ -21654,7 +22025,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             },
       );
       if (nextDelivery !== null) {
-        yield* offerDelegatedCompletionDelivery(threadId, parentRun.id, input.retryDelayMs);
+        yield* offerDelegatedCompletionDelivery(
+          threadId,
+          parentRun.id,
+          undefined,
+          input.retryDelayMs,
+        );
       }
     },
   );
@@ -21701,6 +22077,93 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return;
     }
 
+    const wakeDeliveryStillCurrent = wakeCohortStillCurrent(
+      threadId,
+      parentRun.id,
+      delivery.messageId,
+      delivery.generation,
+    ).pipe(Effect.mapError(wakeWriteError(1)));
+
+    const hasClaims = projection.subagents.some(
+      (task) =>
+        task.origin === "app_owned" &&
+        task.runId === parentRun.id &&
+        delivery.taskIds.includes(task.id) &&
+        task.completionDelivery?.state === "claimed",
+    );
+    // With no claims at stake, ordinary finalization can reserve pending siblings
+    // even when refusal evidence is unavailable.
+    const refusal = hasClaims
+      ? Option.isSome(startRefusals)
+        ? yield* startRefusals.value.classify(threadId, runId)
+        : "unknown"
+      : "ordinary";
+    if (refusal === "unknown") return;
+    if (refusal === "qualified") {
+      const successor = {
+        generation: cohort.nextGeneration,
+        messageId: yield* idAllocator.allocate.message({
+          threadId,
+          ordinal: (yield* projectionStore.getMessageCount(threadId)) + 1,
+        }),
+        taskIds: delivery.taskIds,
+      };
+      yield* writeSystemEvents(
+        [
+          {
+            type: "run.updated",
+            threadId,
+            runId: parentRun.id,
+            providerInstanceId: parentRun.providerInstanceId,
+            occurredAt: yield* DateTime.now,
+            payload: {
+              ...parentRun,
+              delegatedCompletion: {
+                ...cohort,
+                nextGeneration: successor.generation + 1,
+                delivery: successor,
+              },
+            },
+          },
+        ],
+        [],
+        {
+          updateDelegatedCompletionOnly: true,
+          wakeDeliveryStillCurrent,
+          startRefusalHold: {
+            threadId,
+            parentRunId: parentRun.id,
+            refusedRunId: runId,
+            source: delivery,
+            successor,
+          },
+        },
+      );
+      return;
+    }
+
+    const evidence = yield* projectionStore.getThreadRecords(
+      threadId,
+      ["attempts", "providerTurns"],
+      {
+        attemptRunIds: [deliveryRun.id],
+        providerTurnAttemptIds:
+          deliveryRun.activeAttemptId === null ? [] : [deliveryRun.activeAttemptId],
+      },
+    );
+    const delivered = provesDelegatedWakeStart(
+      deliveryRun,
+      evidence.attempts.find((attempt) => attempt.id === deliveryRun.activeAttemptId),
+      evidence.providerTurns,
+    );
+    const mayReoffer =
+      hasClaims &&
+      !delivered &&
+      deliveryRun.status === "cancelled" &&
+      Option.isSome(proveUnsentWakeStart) &&
+      !(yield* hasRunStop(threadId, deliveryRun.id)) &&
+      (yield* proveUnsentWakeStart.value(deliveryRun, evidence.attempts));
+
     const retryPlan =
       (deliveryRun.status === "failed" || deliveryRun.status === "interrupted") &&
       cohort.disposition === "open" &&
@@ -21737,12 +22200,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ) {
         continue;
       }
-      const retryTask = retryPlan?.retryTaskIds.has(task.id) === true;
+      const retryTask = !delivered && retryPlan?.retryTaskIds.has(task.id) === true;
       if (retryTask) reopenedForRetry = true;
-      nextTaskStates.set(task.id, {
-        state: deliveryRun.status === "cancelled" || retryTask ? "pending" : "delivered",
-        observedByRunId: null,
-      });
+      if (mayReoffer || delivered || retryTask) {
+        nextTaskStates.set(task.id, {
+          state: mayReoffer || retryTask ? "pending" : "delivered",
+          observedByRunId: null,
+        });
+      }
     }
     yield* settleDelegatedCompletionTasks({
       projection,
@@ -21750,6 +22215,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       cohort: { ...cohort, delivery: null },
       nextTaskStates,
       now,
+      ...(hasClaims && !mayReoffer && !delivered && !reopenedForRetry
+        ? {
+            trailingTaskEvents: [
+              unconfirmedWakeNotice(
+                idAllocator.derive.runSignalTurnItem({
+                  runId: parentRun.id,
+                  signal: `wake-unconfirmed:${delivery.generation}`,
+                }),
+                deliveryRun,
+                yield* nextTurnItemOrdinal(projection),
+                now,
+              ),
+            ],
+          }
+        : {}),
+      wakeDeliveryStillCurrent,
       ...(reopenedForRetry && retryPlan !== undefined ? { retryDelayMs: retryPlan.delayMs } : {}),
     });
   });

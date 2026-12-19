@@ -28,11 +28,11 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
-import * as CodexAdapterV2 from "../../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as CodexAdapter from "../../../orchestration-v2/Adapters/CodexAdapter.ts";
 import {
   makeCodexReplayClientFactory,
   makeReplayServerConfig,
-} from "../../../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
+} from "../../../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
 import * as ControlAdmission from "../../orchestration/ControlAdmission.ts";
 import { materializeCodexReplayAppIdentity } from "../../runtimeIdentity/CodexReplayIdentity.ts";
 
@@ -51,8 +51,8 @@ const rootTurn = "pre-ack-turn";
 const successorTurn = "goal-successor-turn";
 const reconciledTurn = "reconciled-turn";
 const scenario = "pre-ack-item-reader";
-const modelSelection = { instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID, model: "gpt-5.4" };
-const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+const modelSelection = { instanceId: CodexAdapter.CODEX_DEFAULT_INSTANCE_ID, model: "gpt-5.4" };
+const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
   runtimeMode: "full-access",
   interactionMode: "default",
   cwd: "/workspace",
@@ -246,7 +246,7 @@ const makeTranscript = (outcome: Outcome) =>
         outbound({
           id: 3,
           method: "thread/start",
-          params: { config: CodexAdapterV2.CODEX_THREAD_CONFIG },
+          params: { config: CodexAdapter.CODEX_THREAD_CONFIG },
         }),
         inbound({
           id: 3,
@@ -427,7 +427,7 @@ describe("Codex pre-ACK item reader progress", () => {
         exists: () => Effect.succeed(false),
       });
       const idAllocator = yield* IdAllocator.IdAllocatorV2;
-      const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
+      const adapter = yield* CodexAdapter.makeCodexAdapter({
         instanceId: modelSelection.instanceId,
         settings: yield* decodeCodexSettings({}),
         environment: {},
@@ -516,9 +516,9 @@ describe("Codex pre-ACK item reader progress", () => {
         modelSelection,
         runtimePolicy,
       });
-      const events: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+      const events: Array<ProviderAdapter.ProviderAdapterEvent> = [];
       const reconciledTurnId = idAllocator.derive.providerTurn({
-        driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+        driver: CodexAdapter.CODEX_DRIVER_KIND,
         nativeTurnId: reconciledTurn,
       });
       yield* runtime.events.pipe(
@@ -545,7 +545,7 @@ describe("Codex pre-ACK item reader progress", () => {
         Effect.forkScoped,
       );
       const now = yield* DateTime.now;
-      const turnInput: ProviderAdapter.ProviderAdapterV2TurnInput = {
+      const turnInput: ProviderAdapter.ProviderAdapterTurnInput = {
         appThread: {
           createdBy: "user",
           creationSource: "web",
@@ -714,7 +714,7 @@ describe("Codex pre-ACK item reader progress", () => {
         assert.equal(
           terminal?.providerTurnId,
           idAllocator.derive.providerTurn({
-            driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+            driver: CodexAdapter.CODEX_DRIVER_KIND,
             nativeTurnId: successorTurn,
           }),
         );

@@ -1,17 +1,17 @@
-import * as RuntimeStop from "../../jones/runtime/RuntimeStop.ts";
-import * as AuthSessions from "../../persistence/AuthSessions.ts";
-import * as RestartPreparation from "../../jones/orchestration/RestartPreparation.ts";
-import * as ControlAdmission from "../../jones/orchestration/ControlAdmission.ts";
-import * as NativeStartAdmission from "../../jones/nativeCreation/NativeStartAdmission.ts";
-import * as StartRefusals from "../../jones/startRefusal/Store.ts";
-import * as StartRefusalProbe from "../../jones/startRefusal/Probe.ts";
-import * as GoalContinuityRuntime from "../../jones/goals/continuity/RuntimeIntegration.ts";
-import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
-import type * as CheckoutIntent from "../../jones/ordinaryCheckout/CheckoutIntent.ts";
-import * as RecoveryStartDenial from "../../jones/provider/RecoveryStartDenial.ts";
-import type { PreparedStartCheckout } from "../../jones/workspaceLifecycle/PreparedStartCheckout.ts";
-import * as RuntimeLayer from "../runtimeLayer.ts";
-import { resolveServerParallelismProfile } from "../../jones/serverParallelism/config.ts";
+import * as RuntimeStop from "../src/jones/runtime/RuntimeStop.ts";
+import * as AuthSessions from "../src/persistence/AuthSessions.ts";
+import * as RestartPreparation from "../src/jones/orchestration/RestartPreparation.ts";
+import * as ControlAdmission from "../src/jones/orchestration/ControlAdmission.ts";
+import * as NativeStartAdmission from "../src/jones/nativeCreation/NativeStartAdmission.ts";
+import * as StartRefusals from "../src/jones/startRefusal/Store.ts";
+import * as StartRefusalProbe from "../src/jones/startRefusal/Probe.ts";
+import * as GoalContinuityRuntime from "../src/jones/goals/continuity/RuntimeIntegration.ts";
+import * as ServerEnvironment from "../src/environment/ServerEnvironment.ts";
+import type * as CheckoutIntent from "../src/jones/ordinaryCheckout/CheckoutIntent.ts";
+import * as RecoveryStartDenial from "../src/jones/provider/RecoveryStartDenial.ts";
+import type { PreparedStartCheckout } from "../src/jones/workspaceLifecycle/PreparedStartCheckout.ts";
+import * as RuntimeLayer from "../src/orchestration-v2/runtimeLayer.ts";
+import { resolveServerParallelismProfile } from "../src/jones/serverParallelism/config.ts";
 import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
 import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -46,62 +46,66 @@ import type { MigrationError } from "effect/sql/Migrator";
 import type { SqlError } from "effect/sql/SqlError";
 
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
-import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
-import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
 import * as CheckpointStore from "../src/checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../src/config.ts";
-import * as McpSessionRegistryTestkit from "../src/mcp/McpSessionRegistry.testkit.ts";
 import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
-import * as ManagedPolicy from "../src/policy/ManagedPolicy.ts";
-import * as PreviewAgentActivity from "../src/preview/PreviewAgentActivity.ts";
-import * as ProjectSetupScriptRunner from "../src/project/ProjectSetupScriptRunner.ts";
-import * as WorktreeSetupTracker from "../src/project/WorktreeSetupTracker.ts";
-import * as ProviderInstallationGate from "../src/provider/ProviderInstallationGate.ts";
-import * as ProviderInstanceRegistry from "../src/provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../src/serverSettings.ts";
-import * as SourceControlProviderRegistry from "../src/sourceControl/SourceControlProviderRegistry.ts";
-import * as TextGeneration from "../src/textGeneration/TextGeneration.ts";
+import * as ManagedPolicy from "../src/policy/ManagedPolicy.ts";
+import * as ThreadManagementService from "../src/orchestration-v2/ThreadManagementService.ts";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as McpSessionRegistryTestkit from "../src/mcp/McpSessionRegistry.testkit.ts";
+import type * as McpSessionRegistry from "../src/mcp/McpSessionRegistry.ts";
 import * as VcsDriverRegistry from "../src/vcs/VcsDriverRegistry.ts";
+import * as GitVcsDriver from "../src/vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../src/vcs/VcsProcess.ts";
-import {
-  layerThreadWorktreeRestore,
-  ThreadWorktreeRestore,
-} from "../src/workspace/restoreMissingWorktree.ts";
+import * as CheckpointCaptureService from "../src/orchestration-v2/CheckpointCaptureService.ts";
+import * as CheckpointService from "../src/orchestration-v2/CheckpointService.ts";
+import * as CheckpointRollbackService from "../src/orchestration-v2/CheckpointRollbackService.ts";
+import * as CommandPolicy from "../src/orchestration-v2/CommandPolicy.ts";
+import * as CommandReceiptStore from "../src/orchestration-v2/CommandReceiptStore.ts";
+import * as ContextHandoffService from "../src/orchestration-v2/ContextHandoffService.ts";
 import * as EffectOutbox from "../src/orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../src/orchestration-v2/EffectWorker.ts";
-import type * as EventSink from "../src/orchestration-v2/EventSink.ts";
+import * as EventSink from "../src/orchestration-v2/EventSink.ts";
+import * as EventStore from "../src/orchestration-v2/EventStore.ts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Orchestrator from "../src/orchestration-v2/Orchestrator.ts";
+import * as ProjectionMaintenance from "../src/orchestration-v2/ProjectionMaintenance.ts";
 import * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
-import type * as ProviderAdapterRegistry from "../src/orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProjectStore from "../src/orchestration-v2/ProjectStore.ts";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderAdapterRegistry from "../src/orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderAuthService from "../src/provider/ProviderAuthService.ts";
+import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import * as ProviderContinuationService from "../src/orchestration-v2/ProviderContinuationService.ts";
+import * as ProviderEventIngestor from "../src/orchestration-v2/ProviderEventIngestor.ts";
+import * as ProviderInstallationGate from "../src/provider/ProviderInstallationGate.ts";
+import * as ProviderInstanceRegistry from "../src/provider/ProviderInstanceRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "../src/orchestration-v2/ProviderRuntimeRecoveryService.ts";
-import type * as ProviderSessionManager from "../src/orchestration-v2/ProviderSessionManager.ts";
-import * as ProviderTurnStartServiceTestkit from "./ProviderTurnStartFixtures.ts";
-import * as RuntimeLayer from "../src/orchestration-v2/runtimeLayer.ts";
-import * as RuntimePolicy from "../src/orchestration-v2/RuntimePolicy.ts";
-import * as ThreadCommandExecutor from "../src/orchestration-v2/ThreadCommandExecutor.ts";
+import * as ProviderSessionManager from "../src/orchestration-v2/ProviderSessionManager.ts";
+import * as CommandOutputHub from "../src/orchestration-v2/CommandOutputHub.ts";
 import * as CommandOutputRecorder from "./CommandOutputRecorder.ts";
-import * as ProviderSwitchService from "../ProviderSwitchService.ts";
-import * as ProviderTurnControlService from "../ProviderTurnControlService.ts";
-import * as ProviderTurnStartService from "../ProviderTurnStartService.ts";
-import * as ProviderTurnStartServiceTestkit from "../ProviderTurnStartService.testkit.ts";
-import * as McpAppModelContext from "../../mcpApps/McpAppModelContext.ts";
-import * as PreviewAgentActivity from "../../preview/PreviewAgentActivity.ts";
-import * as RunExecutionService from "../RunExecutionService.ts";
-import * as RunFinalizationService from "../RunFinalizationService.ts";
-import * as ThreadTitleRegenerationService from "../ThreadTitleRegenerationService.ts";
-import * as RuntimePolicy from "../RuntimePolicy.ts";
-import * as WorkspaceFolders from "../../workspace/WorkspaceFolders.ts";
-import * as TaskFolderStore from "../../workspace/TaskFolderStore.ts";
-import * as TurnItemPositionStore from "../TurnItemPositionStore.ts";
-import * as RuntimeRequestService from "../RuntimeRequestService.ts";
-import * as ThreadCommandExecutor from "../ThreadCommandExecutor.ts";
-import * as ThreadForkService from "../ThreadForkService.ts";
-import { ThreadWorktreeRestore } from "../../workspace/restoreMissingWorktree.ts";
+import * as ProviderSwitchService from "../src/orchestration-v2/ProviderSwitchService.ts";
+import * as ProviderTurnControlService from "../src/orchestration-v2/ProviderTurnControlService.ts";
+import * as ProviderTurnStartService from "../src/orchestration-v2/ProviderTurnStartService.ts";
+import * as ProviderTurnStartServiceTestkit from "../src/jones/orchestration/ProviderTurnStart.testkit.ts";
+import * as McpAppModelContext from "../src/mcpApps/McpAppModelContext.ts";
+import * as PreviewAgentActivity from "../src/preview/PreviewAgentActivity.ts";
+import * as RunExecutionService from "../src/orchestration-v2/RunExecutionService.ts";
+import * as RunFinalizationService from "../src/orchestration-v2/RunFinalizationService.ts";
+import * as ThreadTitleRegenerationService from "../src/orchestration-v2/ThreadTitleRegenerationService.ts";
+import * as RuntimePolicy from "../src/orchestration-v2/RuntimePolicy.ts";
+import * as WorkspaceFolders from "../src/workspace/WorkspaceFolders.ts";
+import * as TaskFolderStore from "../src/workspace/TaskFolderStore.ts";
+import * as TurnItemPositionStore from "../src/orchestration-v2/TurnItemPositionStore.ts";
+import * as RuntimeRequestService from "../src/orchestration-v2/RuntimeRequestService.ts";
+import * as ThreadCommandExecutor from "../src/orchestration-v2/ThreadCommandExecutor.ts";
+import * as ThreadForkService from "../src/orchestration-v2/ThreadForkService.ts";
+import { ThreadWorktreeRestore } from "../src/workspace/restoreMissingWorktree.ts";
 import {
   runOrchestratorV2Scenario,
   type OrchestratorV2ScenarioStepError,
-  type OrchestratorV2Scenario,
+  type OrchestratorScenario,
   type OrchestratorV2ScenarioResult,
 } from "./OrchestratorScenario.ts";
 import {
@@ -116,7 +120,7 @@ const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
 
 interface ReplayWriter {
   readonly binding: ProviderRuntimeBinding;
-  readonly pending: Set<Fiber.Fiber<void, ProviderAdapter.ProviderAdapterV2Error>>;
+  readonly pending: Set<Fiber.Fiber<void, ProviderAdapter.ProviderAdapterError>>;
   retirement?: Deferred.Deferred<ProviderAdapter.RuntimeRetirementReceipt>;
 }
 
@@ -126,8 +130,8 @@ const sameReplayBinding = Schema.toEquivalence(ProviderRuntimeBinding);
 export const withReplayThreadPublication = Effect.fn(
   "ProviderReplayHarness.withReplayThreadPublication",
 )(function* (
-  input: ProviderAdapter.ProviderAdapterV2OpenSessionInput,
-  runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
+  input: ProviderAdapter.ProviderAdapterOpenSessionInput,
+  runtime: ProviderAdapter.ProviderAdapterSessionRuntime,
 ) {
   const lifecycle = input.runtimeLifecycle;
   if (lifecycle === undefined) {
@@ -181,7 +185,7 @@ export const withReplayThreadPublication = Effect.fn(
       );
   const withWriter = (
     thread: OrchestrationV2ProviderThread,
-    action: Effect.Effect<void, ProviderAdapter.ProviderAdapterV2Error>,
+    action: Effect.Effect<void, ProviderAdapter.ProviderAdapterError>,
   ) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
@@ -214,7 +218,7 @@ export const withReplayThreadPublication = Effect.fn(
       }),
     );
   const retireThreadForTransfer: NonNullable<
-    ProviderAdapter.ProviderAdapterV2SessionRuntime["retireThreadForTransfer"]
+    ProviderAdapter.ProviderAdapterSessionRuntime["retireThreadForTransfer"]
   > = ({ providerThread, allowProducerRetirement }) =>
     Effect.gen(function* () {
       const writer = getWriter(providerThread);
@@ -252,7 +256,7 @@ export const withReplayThreadPublication = Effect.fn(
         type: "provider_session.updated",
         driver: runtime.driver,
         providerSession: { ...runtime.providerSession, status: "stopped", updatedAt },
-      } satisfies ProviderAdapter.ProviderAdapterV2Event);
+      } satisfies ProviderAdapter.ProviderAdapterEvent);
     }),
   );
   return {
@@ -265,18 +269,18 @@ export const withReplayThreadPublication = Effect.fn(
             Stream.concat(stoppedEvent),
           ),
           retireThreadForTransfer,
-          startTurn: (turn: ProviderAdapter.ProviderAdapterV2TurnInput) =>
+          startTurn: (turn: ProviderAdapter.ProviderAdapterTurnInput) =>
             withWriter(turn.providerThread, runtime.startTurn(turn)),
           ...(runtime.resumeTurn === undefined
             ? {}
             : {
-                resumeTurn: (turn: ProviderAdapter.ProviderAdapterV2ResumeTurnInput) =>
+                resumeTurn: (turn: ProviderAdapter.ProviderAdapterResumeTurnInput) =>
                   withWriter(turn.providerThread, runtime.resumeTurn!(turn)),
               }),
           ...(runtime.compactThread === undefined
             ? {}
             : {
-                compactThread: (turn: ProviderAdapter.ProviderAdapterV2TurnInput) =>
+                compactThread: (turn: ProviderAdapter.ProviderAdapterTurnInput) =>
                   withWriter(turn.providerThread, runtime.compactThread!(turn)),
               }),
         }
@@ -318,7 +322,7 @@ export const withReplayThreadPublication = Effect.fn(
         ),
       );
     },
-  } satisfies ProviderAdapter.ProviderAdapterV2SessionRuntime;
+  } satisfies ProviderAdapter.ProviderAdapterSessionRuntime;
 });
 
 /** A supplied database may be the real persistence open graph, including managed-open admission. */
@@ -422,7 +426,7 @@ export function makeReplayServerConfig(
 
 export interface OrchestratorV2ProviderReplayScenario<
   Transcript extends ProviderReplayTranscript = ProviderReplayTranscript,
-> extends OrchestratorV2Scenario {
+> extends OrchestratorScenario {
   readonly transcript: Transcript;
   readonly runtimePolicyOverride?: RuntimePolicy.RuntimePolicyV2Override;
 }
@@ -515,12 +519,15 @@ export function layerWithRegistry<Error>(
   | CommandOutputHub.CommandOutputHub
   | ThreadCommandExecutor.ThreadCommandExecutor
   | PreviewAgentActivity.PreviewAgentActivity
-  | ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService,
+  | ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService
+  | ProjectionStore.ProjectionStoreV2,
   Error | ReplayInfrastructureError
 > {
   // Narrow the runtime context too: leaked mocks override consumers' real services.
+  // Upstream tests read the real projection store from the replay runtime.
   return Layer.mergeAll(
     Layer.effect(Orchestrator.OrchestratorV2, Orchestrator.OrchestratorV2),
+    Layer.effect(ProjectionStore.ProjectionStoreV2, ProjectionStore.ProjectionStoreV2),
     Layer.effect(
       EffectWorker.OrchestrationEffectWorkerV2,
       EffectWorker.OrchestrationEffectWorkerV2,
@@ -733,90 +740,28 @@ export function layerWithRegistryAndServices<Error>(
     Layer.provide(
       Layer.mergeAll(layerContinuationRequests, McpProviderSessions.layer, layerEnvironment),
     ),
-    (options.textGeneration === undefined
-      ? TextGeneration.layer
-      : Layer.effect(
-          TextGeneration.TextGeneration,
-          Effect.map(TextGeneration.TextGeneration, (real) =>
-            TextGeneration.TextGeneration.of({ ...real, ...options.textGeneration }),
-          ),
-        ).pipe(Layer.provide(TextGeneration.layer))
-    ).pipe(
-      Layer.provide(
-        Layer.mergeAll(
-          ProviderInstanceRegistry.layerEmpty,
-          Layer.effect(
-            SourceControlProviderRegistry.SourceControlProviderRegistry,
-            SourceControlProviderRegistry.makeWithProviders([]),
-          ).pipe(
-            Layer.provide(
-              Layer.mergeAll(
-                VcsDriverRegistry.layer.pipe(Layer.provide(VcsProcess.layer)),
-                TestSourceControlHost.layer(),
-              ),
+  );
+  const layerAdmissionProbe =
+    options.startRefusalProbeLayer === false
+      ? Layer.empty
+      : (options.startRefusalProbeLayer ??
+        StartRefusalProbe.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              layerStores,
+              layerControlAdmission,
+              layerGoalContinuity,
+              layerEnvironment,
             ),
           ),
-          ProviderInstallationGate.layer,
-          FetchHttpClient.layer,
-        ),
-      ),
-    ),
-    options.worktreeSetup?.pending === undefined
-      ? layerThreadWorktreeRestore
-      : Layer.effect(
-          ThreadWorktreeRestore,
-          Effect.map(ThreadWorktreeRestore, (real) =>
-            ThreadWorktreeRestore.of({
-              ...real,
-              pendingSetup: options.worktreeSetup!.pending,
-              runSetupOnce: (_worktreePath, setup) => setup,
-            }),
-          ),
-        ).pipe(Layer.provide(layerThreadWorktreeRestore)),
-  );
-  const layerReplayRuntime = Layer.mergeAll(
-    RuntimeLayer.layerCore,
-    RuntimeLayer.layerEventSink,
-    EffectOutbox.layer,
-    // The same memoized instances the orchestrator and run execution service use.
-    PreviewAgentActivity.layer,
-    ThreadCommandExecutor.layer,
-    WorktreeSetupTracker.layer,
-  ).pipe(
-    Layer.provideMerge(layerLeaves),
-    Layer.provide(
-      CheckpointStore.layer.pipe(
-        Layer.provide(VcsDriverRegistry.layer),
-        Layer.provide(VcsProcess.layer),
-      ),
-    ),
-    Layer.provide(
-      Layer.succeed(
-        ProjectSetupScriptRunner.ProjectSetupScriptRunner,
-        ProjectSetupScriptRunner.ProjectSetupScriptRunner.of({
-          runForThread:
-            options.worktreeSetup?.run ?? (() => Effect.succeed({ status: "no-script" as const })),
-        }),
-      ),
-    ),
-    Layer.provide(ProviderTurnStartServiceTestkit.layer),
+        ));
+  const layerEventSink = EventSink.layerFromStores.pipe(
     Layer.provide(
       Layer.mergeAll(
-        options.providerInstances === undefined
-          ? ProviderInstanceRegistry.layerEmpty
-          : Layer.effect(
-              ProviderInstanceRegistry.ProviderInstanceRegistry,
-              Effect.map(ProviderInstanceRegistry.ProviderInstanceRegistry, (empty) =>
-                ProviderInstanceRegistry.ProviderInstanceRegistry.of({
-                  ...empty,
-                  ...options.providerInstances,
-                }),
-              ),
-            ).pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty)),
-        layerMcpProviderSessions,
-        McpSessionRegistryTestkit.layer,
-        layerServerSettings,
-        layerServerConfig,
+        layerStores,
+        layerStartRefusals,
+        options.checkoutIntentLayer ?? Layer.empty,
+        options.preparedStartCheckoutLayer ?? Layer.empty,
       ),
     ),
   );

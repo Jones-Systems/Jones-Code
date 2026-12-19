@@ -34,6 +34,13 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as GitManager from "../git/GitManager.ts";
+import {
+  asBackgroundGitWork,
+  dependencies as gitDependencies,
+  makeFixture as makeGitFixture,
+} from "../jones/git/backgroundGitAdmission.fixture.ts";
+import * as ThreadMetadataReads from "../jones/orchestration/threadMetadataReads.ts";
+import { unusedCorePorts } from "../jones/testing/UnusedCorePorts.testkit.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
@@ -160,11 +167,10 @@ describe("ThreadPullRequestServiceV2 reads", () => {
     readonly fileSystem?: Parameters<typeof FileSystem.layerNoop>[0];
     readonly activation?: Effect.Effect<void>;
     readonly beforePullRequestSnapshot?: Effect.Effect<void, never, SqlClient.SqlClient>;
-    readonly onPullRequestSnapshot?: (
-      snapshot: Effect.Success<
-        ReturnType<Orchestrator.OrchestratorV2Shape["getPullRequestSnapshot"]>
-      >,
-    ) => Effect.Effect<void>;
+    // Jones: the sweep reads ThreadMetadataReads, so these hooks wrap that read as well.
+    readonly onPullRequestSnapshot?: (snapshot: {
+      readonly threads: ReadonlyArray<unknown>;
+    }) => Effect.Effect<void>;
     readonly forwardDispatch?: boolean;
     readonly onDispatch?: (command: OrchestrationV2ServerCommand) => void;
   }
@@ -274,10 +280,35 @@ describe("ThreadPullRequestServiceV2 reads", () => {
       }),
     ).pipe(Layer.provide(Layer.mergeAll(baseRuntime, databaseLayer)));
 
+    const decoratedMetadataReads = Layer.effect(
+      ThreadMetadataReads.ThreadMetadataReads,
+      Effect.gen(function* () {
+        const reads = yield* ThreadMetadataReads.ThreadMetadataReads;
+        const sql = yield* SqlClient.SqlClient;
+        return ThreadMetadataReads.ThreadMetadataReads.of({
+          ...reads,
+          list: (query) =>
+            Effect.gen(function* () {
+              if (options.beforePullRequestSnapshot !== undefined) {
+                yield* options.beforePullRequestSnapshot.pipe(
+                  Effect.provideService(SqlClient.SqlClient, sql),
+                );
+              }
+              const snapshot = yield* reads.list(query);
+              if (options.onPullRequestSnapshot !== undefined) {
+                yield* options.onPullRequestSnapshot(snapshot);
+              }
+              return snapshot;
+            }),
+        });
+      }),
+    ).pipe(Layer.provide(ThreadMetadataReads.layer), Layer.provide(databaseLayer));
+
     return Layer.mergeAll(
       seedData,
       projectStoreLayer,
       decoratedOrchestrator,
+      decoratedMetadataReads,
       gitManagerTestLayer(options.gitManager),
       pullRequestServiceTestLayer(options.pullRequestService),
       repositoryIdentityResolverTestLayer(options.resolveRepositoryIdentity),
@@ -424,9 +455,9 @@ describe("ThreadPullRequestServiceV2 reads", () => {
 
   it.effect("looks up a finished turn's branch once for all its turn-end events", () =>
     Effect.gen(function* () {
-      const thread = { ...threadShell("turn-end-thread"), branch: "t3/turn-end" };
+      const thread = { ...makeThread("turn-end-thread"), branch: "t3/turn-end" };
       const otherThread = {
-        ...threadShell("other-turn-end-thread"),
+        ...makeThread("other-turn-end-thread"),
         branch: "t3/other-turn-end",
       };
       const project: OrchestrationProjectShell = {
@@ -735,12 +766,12 @@ describe("ThreadPullRequestServiceV2 reads", () => {
   it.effect("leaves delegated child threads to their own refresh instead of the sweep", () =>
     Effect.gen(function* () {
       const parent = {
-        ...threadShell("parent-thread"),
+        ...makeThread("parent-thread"),
         branch: "feature/parent",
         worktreePath: "/workspace/parent",
       };
-      const child: OrchestrationV2ThreadShell = {
-        ...threadShell("child-thread"),
+      const child: OrchestrationV2AppThread = {
+        ...makeThread("child-thread"),
         branch: "t3/reply-ok",
         worktreePath: "/workspace/child",
         lineage: {
@@ -861,14 +892,14 @@ describe("ThreadPullRequestServiceV2 reads", () => {
     Effect.gen(function* () {
       // Removed worktree folders all fall back to the project root, so they share one lookup.
       const shared = ["a", "b", "c", "d"].map((suffix) => ({
-        ...threadShell(`gone-worktree-${suffix}`),
+        ...makeThread(`gone-worktree-${suffix}`),
         branch: "feature/shared",
         worktreePath: `/workspace/worktrees/gone-${suffix}`,
         settledAt: NOW,
       }));
       // Every start repeats the backfill, so it reads only the most recently updated threads.
       const older = Array.from({ length: 100 }, (_, index) => ({
-        ...threadShell(`old-${index}`),
+        ...makeThread(`old-${index}`),
         branch: `t3/old-${index}`,
         worktreePath: `/workspace/worktrees/old-${index}`,
         settledAt: NOW,
@@ -1151,7 +1182,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
         url: "https://github.com/acme/project/pull/42",
       };
       const thread = {
-        ...threadShell("merged-branch-thread"),
+        ...makeThread("merged-branch-thread"),
         branch: "feature/merged",
         branchPullRequest: savedReference,
       };
@@ -1345,7 +1376,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
     (changedDuringConfirmation) =>
       Effect.scoped(
         Effect.gen(function* () {
-          const thread = { ...threadShell("discovery"), branch: "feature/discovery" };
+          const thread = { ...makeThread("discovery"), branch: "feature/discovery" };
           const project: OrchestrationProjectShell = {
             id: thread.projectId,
             title: "Project",
@@ -1458,7 +1489,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
   it.effect("admits initial discovery and fresh confirmation as background Git independently", () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const thread = { ...threadShell("background-discovery"), branch: "feature/discovery" };
+        const thread = { ...makeThread("background-discovery"), branch: "feature/discovery" };
         const project: OrchestrationProjectShell = {
           id: thread.projectId,
           title: "Project",
@@ -1635,7 +1666,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
   it.effect("folds a thread's queued requests together but not one arriving mid-lookup", () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const thread = { ...threadShell("turn-thread"), branch: "feature/turn" };
+        const thread = { ...makeThread("turn-thread"), branch: "feature/turn" };
         const project: OrchestrationProjectShell = {
           id: thread.projectId,
           title: "Project",

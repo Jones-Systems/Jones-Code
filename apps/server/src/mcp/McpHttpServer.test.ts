@@ -1,4 +1,7 @@
 import { expect, it } from "@effect/vitest";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProjectService from "../project/ProjectService.ts";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -233,7 +236,7 @@ const layerPullRequestsTest = McpHttpServer.layerPullRequestsToolkit.pipe(
     Layer.mergeAll(
       Layer.mock(ProjectService.ProjectService)({}),
       Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({}),
-      Layer.mock(PullRequestService.PullRequestService)({}),
+      Layer.mock(PullRequestService.PullRequestService)({ pollsChecks: () => false }),
       Layer.mock(Orchestrator.OrchestratorV2)(unusedCorePorts),
       Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
       Layer.mock(GitManager.GitManager)({}),
@@ -1519,7 +1522,7 @@ it.effect("offers agent feedback tools only while the setting is on, to every cl
             McpToolAccessTestkit.liveThreadsLayer,
             Layer.mock(ProjectService.ProjectService)({}),
             Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({}),
-            Layer.mock(PullRequestService.PullRequestService)({}),
+            Layer.mock(PullRequestService.PullRequestService)({ pollsChecks: () => false }),
             Layer.mock(Orchestrator.OrchestratorV2)(unusedCorePorts),
             Layer.mock(ProjectionStore.ProjectionStoreV2)({
               getThreadShell: () => Effect.succeed(null),

@@ -1,5 +1,4 @@
 import * as ProviderSessions from "../orchestration-v2/ProviderSessionManager.ts";
-import * as Option from "effect/Option";
 import type {
   ProjectionRecordField,
   ProjectionRecordFilter,

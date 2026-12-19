@@ -33,11 +33,11 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { TestClock } from "effect/testing";
 
 import packageJson from "../../../package.json" with { type: "json" };
-import * as CodexAdapterV2 from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as CodexAdapter from "../../orchestration-v2/Adapters/CodexAdapter.ts";
 import {
   makeCodexReplayClientFactory,
   makeReplayServerConfig,
-} from "../../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
+} from "../../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
 import { migrationManifest, runMigrations } from "../../persistence/Migrations.ts";
 import migration from "../persistence/Migrations/129_JonesCodexFailover.ts";
 import * as ControlAdmission from "../orchestration/ControlAdmission.ts";
@@ -47,10 +47,10 @@ import * as Evidence from "./CodexFailoverEvidence.ts";
 
 const DEFAULT_CODEX_SETTINGS = Schema.decodeSync(CodexSettings)({});
 const CODEX_TEST_MODEL_SELECTION = {
-  instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+  instanceId: CodexAdapter.CODEX_DEFAULT_INSTANCE_ID,
   model: "gpt-5.4",
 } satisfies ModelSelection;
-const CODEX_TEST_RUNTIME_POLICY = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+const CODEX_TEST_RUNTIME_POLICY = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
   runtimeMode: "full-access",
   interactionMode: "default",
   cwd: "/workspace",
@@ -67,7 +67,7 @@ function makeCodexTestAppThread(input: {
     id: input.threadId,
     projectId: ProjectId.make(`project-${input.threadId}`),
     title: "Codex continuation test",
-    providerInstanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+    providerInstanceId: CodexAdapter.CODEX_DEFAULT_INSTANCE_ID,
     modelSelection: CODEX_TEST_MODEL_SELECTION,
     runtimeMode: "full-access",
     interactionMode: "default",
@@ -96,7 +96,7 @@ function makeCodexTestTurnInput(input: {
   readonly now: DateTime.Utc;
   readonly attemptId: RunAttemptId;
   readonly text: string;
-}): ProviderAdapter.ProviderAdapterV2TurnInput {
+}): ProviderAdapter.ProviderAdapterTurnInput {
   return {
     appThread: makeCodexTestAppThread(input),
     threadId: input.threadId,
@@ -191,7 +191,7 @@ function codexReplayPreamble(input: {
       frame: {
         id: 3,
         method: "thread/start",
-        params: { config: CodexAdapterV2.CODEX_THREAD_CONFIG },
+        params: { config: CodexAdapter.CODEX_THREAD_CONFIG },
       },
     },
     {
@@ -385,8 +385,8 @@ const openHarness = Effect.fn("CodexFailoverEvidence.adapter.openHarness")(funct
   );
   const transcript = makeCodexReplayTranscript({ scenario: "failover-evidence", entries });
   const recorded: Array<Evidence.CodexFailoverEvidenceInput> = [];
-  const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
-    instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+  const adapter = yield* CodexAdapter.makeCodexAdapter({
+    instanceId: CodexAdapter.CODEX_DEFAULT_INSTANCE_ID,
     settings: DEFAULT_CODEX_SETTINGS,
     environment: {},
     clientFactory: makeCodexReplayClientFactory({ transcript }),
@@ -433,7 +433,7 @@ const openHarness = Effect.fn("CodexFailoverEvidence.adapter.openHarness")(funct
     VALUES (${turnInput.attemptId}, ${threadId}, ${turnInput.runId}, 1, ${turnInput.rootNodeId}, 'codex',
       ${providerThread.providerInstanceId}, ${providerThread.id}, 'running', '{}')`;
   const terminal = yield* Deferred.make<{
-    readonly event: Extract<ProviderAdapter.ProviderAdapterV2Event, { type: "turn.terminal" }>;
+    readonly event: Extract<ProviderAdapter.ProviderAdapterEvent, { type: "turn.terminal" }>;
     readonly rows: ReadonlyArray<Record<string, unknown>>;
   }>();
   const retryReady = yield* Queue.unbounded<void>();

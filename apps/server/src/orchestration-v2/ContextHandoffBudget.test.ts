@@ -896,7 +896,7 @@ describe("proved-unsent handoff restoration", () => {
             }),
         },
         {
-          input: {} as ProviderAdapter.ProviderAdapterV2TurnInput,
+          input: {} as ProviderAdapter.ProviderAdapterTurnInput,
           revalidate: Effect.suspend(() =>
             ++validations === 3 ? Effect.fail(refusal) : Effect.void,
           ),
@@ -1082,7 +1082,7 @@ describe("proved-unsent handoff restoration", () => {
             }),
         },
         {
-          input: {} as ProviderAdapter.ProviderAdapterV2TurnInput,
+          input: {} as ProviderAdapter.ProviderAdapterTurnInput,
           revalidate: Effect.suspend(() =>
             ++validations === 3 ? Effect.fail(refusal) : Effect.void,
           ),

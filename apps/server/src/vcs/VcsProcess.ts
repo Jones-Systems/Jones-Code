@@ -484,7 +484,12 @@ export const make = Effect.gen(function* () {
     if (input.command === "git" && (yield* CheckpointPreparation)) {
       return yield* runUnbounded(input);
     }
-    const bounded = vcsProcesses.withPermits(1)(runUnbounded(input));
+    // Clients start discovery on mount and reconnect, and each probe may wait out
+    // its timeout. Its own pool keeps a burst from holding the permits that
+    // checkpoint and status commands need.
+    const discovery = input.operation.startsWith(DISCOVERY_OPERATION_PREFIX);
+    const pool = discovery ? discoveryProcesses : vcsProcesses;
+    const bounded = pool.withPermits(1)(runUnbounded(input));
     if (
       input.command === "git" &&
       input.operation === CHECKPOINT_CAPTURE_OPERATION &&

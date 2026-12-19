@@ -608,7 +608,9 @@ effectIt.effect("tells the client why transcript cleanup failed", () =>
   Effect.gen(function* () {
     const detail = "OpenCode returned invalid structured output.";
     const failingCleanup = Layer.mergeAll(
-      dependencies,
+      baseDependencies,
+      Layer.mock(CloudSpeech.CloudSpeech)({}),
+      Layer.mock(SpeechSynthesisStreams.SpeechSynthesisStreams)({}),
       Layer.succeed(
         TextGeneration.TextGeneration,
         TextGeneration.TextGeneration.of({

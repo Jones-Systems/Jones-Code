@@ -192,6 +192,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     // Retain reports until the registry subscribes; end its listener on teardown.
     const workspaceRescans = yield* Queue.unbounded<string, Cause.Done>();
     yield* Effect.addFinalizer(() => Queue.end(workspaceRescans));
+    // The snapshot is built after the adapter that reports to it, so the recheck binds late.
+    let recheckAfterAuthChange: Effect.Effect<void> = Effect.void;
+    const authReadiness = yield* makeClaudeAuthReadiness({
+      recheck: Effect.suspend(() => recheckAfterAuthChange),
+    });
     const orchestrationAdapter = yield* makeLazyProviderAdapter({
       instanceId,
       driver: DRIVER_KIND,
@@ -212,6 +217,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
           {
             scopedLimitNames,
             onUsageLimits: (update) => snapshot.applyUsageLimits(update),
+            authReadiness,
             onSessionInit: (cwd) => Queue.offer(workspaceRescans, cwd).pipe(Effect.asVoid),
             modelCatalog,
             routeModelCatalog: modelRoutes.route,
@@ -431,14 +437,25 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       observe: Effect.fn("ClaudeDriver.observeAccount")(
         function* (cwd, runtimeMode) {
           if (runtimeMode === "auto" || runtimeMode === "full-access") {
-            const modes = yield* resolveClaudeModeAvailability({
-              settings: effectiveConfig,
-              homePath: configDir,
-              customHome,
-              cwd,
-              fileSystem,
-              path,
-            }).pipe(Effect.orElseSucceed(() => undefined));
+            // Jones: loaded lazily, as runtimeModeLimitsForCwd does, to keep it off the startup path.
+            const modes = yield* Effect.tryPromise({
+              try: () => import("../../orchestration-v2/Adapters/ClaudeModeAvailability.ts"),
+              catch: (cause) =>
+                new ClaudeAgentSdkQueryRunnerError({ cause, method: "resolveSettings" }),
+            }).pipe(
+              Effect.flatMap(({ resolveClaudeModeAvailability }) =>
+                resolveClaudeModeAvailability({
+                  settings: effectiveConfig,
+                  homePath: configDir,
+                  customHome,
+                  cwd,
+                  fileSystem,
+                  path,
+                }),
+              ),
+              Effect.provideService(HostProcess.HomeDirectory, homeDirectory),
+              Effect.orElseSucceed(() => undefined),
+            );
             if (!modes) return "probeError" as const;
             if (runtimeMode === "auto" ? modes.autoDisabled : modes.bypassDisabled)
               return "modeUnsupported" as const;

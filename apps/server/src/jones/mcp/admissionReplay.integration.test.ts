@@ -54,8 +54,8 @@ import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as Sessions from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import * as Launch from "../../orchestration-v2/ThreadLaunchService.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
-import * as Harness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import * as Harness from "../../../testkit/ProviderReplayHarness.ts";
 import * as Database from "../../persistence/Sqlite.ts";
 import * as Providers from "../../provider/ProviderRegistry.ts";
 import * as Projects from "../../project/ProjectService.ts";
@@ -145,9 +145,9 @@ const fixture = (queueOnly = false) =>
     const dispatchReached = yield* Deferred.make<void>();
     const releaseDispatch = yield* Deferred.make<void>();
     const capabilities = {
-      ...CodexProviderCapabilitiesV2,
+      ...CodexProviderCapabilities,
       turns: {
-        ...CodexProviderCapabilitiesV2.turns,
+        ...CodexProviderCapabilities.turns,
         supportsActiveSteering: !queueOnly,
         supportsQueuedMessages: true,
         supportsSteeringByInterruptRestart: true,
@@ -599,9 +599,9 @@ const attachRunningTurn = (cwd: string, queueOnly: boolean) =>
             cwd,
             model: "fixture",
             capabilities: {
-              ...CodexProviderCapabilitiesV2,
+              ...CodexProviderCapabilities,
               turns: {
-                ...CodexProviderCapabilitiesV2.turns,
+                ...CodexProviderCapabilities.turns,
                 supportsActiveSteering: !queueOnly,
                 supportsQueuedMessages: true,
                 supportsSteeringByInterruptRestart: true,

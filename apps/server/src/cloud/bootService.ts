@@ -1193,7 +1193,8 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
             sentinelPath: path.join(launcherDir, path.basename(runtimePaths.sentinelPath)),
           };
     const plan: BootServicePlan = {
-      program: [launcherPaths.entryPath, "__service-launcher"],
+      program: [launcherPointer?.program ?? launcherPaths.entryPath, "__service-launcher"],
+      ...(input.environment === undefined ? {} : { environment: input.environment }),
       baseDir: input.baseDir,
       logPath,
       unitPath,

@@ -206,7 +206,12 @@ function withText(
   event: ProviderAdapter.ProviderAdapterEvent,
   text: string,
 ): ProviderAdapter.ProviderAdapterEvent {
-  if (event.type === "message.updated") return { ...event, message: { ...event.message, text } };
+  // A rewritten snapshot keeps the provider origin of the event it was derived from.
+  if (event.type === "message.updated")
+    return ProviderEventOrigin.copyProviderEventOrigin(event, {
+      ...event,
+      message: { ...event.message, text },
+    });
   if (
     event.type === "turn_item.updated" &&
     (event.turnItem.type === "assistant_message" || event.turnItem.type === "reasoning")

@@ -32,24 +32,37 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
-import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
-import * as EventSink from "./EventSink.ts";
+import { LiveStreamBufferError } from "./LiveStreamBudget.ts";
+import { EventSinkStreamError } from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
-import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
-import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
+import * as ProviderContinuationService from "./ProviderContinuationService.ts";
+import * as ThreadManagementService from "./ThreadManagementService.ts";
 
 // Upstream's allocator draws ids from SecureRandom.
 const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
   Layer.provide(NodeCrypto.layerSecureRandom),
 );
 
-const idleAdapter: ProviderAdapter.ProviderAdapter["Service"] = {
-  instanceId,
+const threadId = ThreadId.make("thread-provider-continuation");
+const providerThreadId = ProviderThreadId.make("provider-thread-continuation");
+const driver = ProviderDriverKind.make("continuation-test");
+const parentRunId = RunId.make("run-provider-continuation-parent");
+const delegatedMessageId = MessageId.make("message-provider-continuation-delegated");
+const projection = {
+  thread: { archivedAt: null, deletedAt: null },
+  messages: [],
+} as unknown as OrchestrationV2ThreadProjection;
+
+const request = (
+  dispatchIfCurrent?: ProviderContinuationRequests.ProviderContinuationRequest["dispatchIfCurrent"],
+  detail: string | null = null,
+): ProviderContinuationRequests.ProviderContinuationRequest => ({
+  threadId,
+  providerThreadId,
   driver,
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
-  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
-  openSession: () => Effect.die("ProviderContinuationService tests do not run provider sessions."),
-};
+  detail,
+  ...(dispatchIfCurrent === undefined ? {} : { dispatchIfCurrent }),
+});
 
 const delegatedProjection = (disposition: "open" | "stopped" | "disposed" = "open") =>
   ({

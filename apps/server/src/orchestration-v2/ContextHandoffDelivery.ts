@@ -1,4 +1,6 @@
 import { isCompactionCommandMessage } from "@t3tools/contracts";
+import { makeHistoryDeliveryOutcome } from "../jones/provider/codex/HistoryDeliveryOutcome.ts";
+import { selectHandoffHistory } from "../jones/provider/codex/AuthoredHandoffHistory.ts";
 import type {
   OrchestrationV2ContextHandoff,
   OrchestrationV2ProviderThread,
@@ -37,7 +39,7 @@ export const scheduledResponseContext = (response: string): string => {
   ].join("\n");
 };
 
-/** Persist around injection; ambiguous delivery requires a fresh native thread. Call unsent if refused before prompt consumption. */
+/** Persist around injection; retain ambiguous delivery. Call unsent only on proof of no prompt consumption. */
 export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextHandoffs")(
   function* <InjectError = never, PersistError = never, BudgetError = never>(input: {
     readonly handoffs: ReadonlyArray<OrchestrationV2ContextHandoff>;

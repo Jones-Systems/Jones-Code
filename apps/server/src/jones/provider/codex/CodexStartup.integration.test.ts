@@ -16,7 +16,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import {
   hasUnknownRuntimeBinding,
   ProviderRuntimeBindingError,
-  type ProviderAdapterV2SessionRuntime,
+  type ProviderAdapterSessionRuntime,
 } from "@t3tools/provider-core/server/ProviderAdapter";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import type * as CodexClient from "effect-codex-app-server/client";
@@ -41,8 +41,8 @@ import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 
 import * as ServerConfig from "../../../config.ts";
-import * as Codex from "../../../orchestration-v2/Adapters/CodexAdapterV2.ts";
-import * as CodexTestkit from "../../../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
+import * as Codex from "../../../orchestration-v2/Adapters/CodexAdapter.ts";
+import * as CodexTestkit from "../../../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
 import * as CommandReceiptStore from "../../../orchestration-v2/CommandReceiptStore.ts";
 import * as EffectOutbox from "../../../orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../../../orchestration-v2/EffectWorker.ts";
@@ -51,7 +51,7 @@ import * as EventStore from "../../../orchestration-v2/EventStore.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "../../../orchestration-v2/ProviderSessionManager.ts";
-import * as Harness from "../../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as Harness from "../../../../testkit/ProviderReplayHarness.ts";
 import * as Sqlite from "../../../persistence/Sqlite.ts";
 import { buildCodexInitializeParams } from "../../../provider/CodexProvider.ts";
 import { withRuntimeUseClaim } from "../../cleanup/RuntimeUseClaim.ts";
@@ -546,7 +546,7 @@ it.effect.each(["ensure", "fork", "fork-rejected"] as const)(
               },
             ],
             ({ instanceId, clientFactory }) =>
-              Codex.makeCodexAdapterV2({
+              Codex.makeCodexAdapter({
                 digest,
                 instanceId,
                 clientFactory,
@@ -1084,7 +1084,7 @@ it.effect.each(["local-recovery", "unknown-steer", "cancelled-cache-handoff"] as
           admission = yield* ControlAdmission.ControlAdmission;
           const allocator = yield* IdAllocator.IdAllocatorV2;
           const settings = yield* decodeCodexSettingsEffect({ homePath: home });
-          const adapter = yield* Codex.makeCodexAdapterV2({
+          const adapter = yield* Codex.makeCodexAdapter({
             instanceId,
             settings,
             environment: { CODEX_HOME: home },
@@ -1120,7 +1120,7 @@ it.effect.each(["local-recovery", "unknown-steer", "cancelled-cache-handoff"] as
                       )(function* (
                         value: Parameters<
                           NonNullable<
-                            ProviderAdapterV2SessionRuntime["reconcileBindingPublication"]
+                            ProviderAdapterSessionRuntime["reconcileBindingPublication"]
                           >
                         >[0],
                       ) {

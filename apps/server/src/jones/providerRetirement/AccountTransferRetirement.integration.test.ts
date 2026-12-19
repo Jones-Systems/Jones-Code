@@ -33,14 +33,14 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../../config.ts";
-import * as Codex from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as Codex from "../../orchestration-v2/Adapters/CodexAdapter.ts";
 import * as Outbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as Sessions from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as Sink from "../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import type { ProjectionStoreV2Shape } from "../../orchestration-v2/ProjectionStore.ts";
 import * as Adapters from "../../orchestration-v2/ProviderAdapterRegistry.ts";
-import * as Harness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as Harness from "../../../testkit/ProviderReplayHarness.ts";
 import * as Catalog from "../../provider/ProviderRegistry.ts";
 import { resolveCodexHomeLayout } from "../../provider/Drivers/CodexHomeLayout.ts";
 import * as Settings from "../../serverSettings.ts";
@@ -271,7 +271,7 @@ const scenario = (
       Effect.gen(function* () {
         const adapters = yield* Effect.forEach(entries, ({ account, settings }) =>
           Effect.gen(function* () {
-            const adapter = yield* Codex.createCodexAdapterV2({
+            const adapter = yield* Codex.createCodexAdapter({
               instanceId: instanceId(account),
               displayName: undefined,
               enabled: true,
@@ -298,7 +298,7 @@ const scenario = (
                 driver: adapter.driver,
                 continuationKey,
                 enabled: true,
-                capabilities: Codex.CodexProviderCapabilitiesV2,
+                capabilities: Codex.CodexProviderCapabilities,
               })),
             ),
         });

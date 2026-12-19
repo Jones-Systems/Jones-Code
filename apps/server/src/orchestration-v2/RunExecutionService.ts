@@ -109,7 +109,7 @@ export interface ProviderEventRouteIdentity {
   readonly attemptId: RunAttemptId;
   readonly providerThreadId: ProviderThreadId;
   readonly runOrdinal?: number;
-  readonly driver?: ProviderAdapter.ProviderAdapterV2Event["driver"];
+  readonly driver?: ProviderAdapter.ProviderAdapterEvent["driver"];
 }
 
 export interface InheritedBackgroundTurnItemRoute {
@@ -1873,6 +1873,7 @@ export const layer: Layer.Layer<
           const terminal = yield* rootTerminalSnapshot(event);
           yield* Ref.set(terminalEvent, terminal);
           yield* Ref.set(rootTerminalSeen, true);
+          yield* launches.finish(input.attempt.id, event.status === "completed");
           // Jones capacity recovery closes one logical root after distinct
           // same-attempt native turns. Its validated aggregate snapshot must
           // not overwrite the earlier native terminal already committed.
@@ -2277,7 +2278,41 @@ export const layer: Layer.Layer<
                     },
                   }
               : {}),
-          });
+          } satisfies ProviderEventIngestor.ProviderEventPublishInput;
+          const ingest =
+            deliveredEvent.type === "turn.terminal"
+              ? (yield* providerEventIngestor.captureTerminal(ingestInput)).publish
+              : providerEventIngestor.ingestNormalized(ingestInput);
+          if (deliveredEvent.type === "turn.terminal") {
+            yield* Ref.set(acceptedRootTerminal, {
+              event: deliveredEvent,
+              completedAt: yield* DateTime.now,
+              ingest,
+            });
+          }
+          const storedEvents = yield* ingest;
+          const storedEventCount = storedEvents.length;
+          if (
+            storedEventCount > 0 &&
+            event.type === "provider_turn.updated" &&
+            event.providerTurn.providerThreadId === input.providerThread.id &&
+            event.providerTurn.runAttemptId === input.attempt.id &&
+            isTerminalProviderTurnStatus(event.providerTurn.status) &&
+            event.providerTurn.completedAt !== null
+          )
+            persistedNativeRootTerminals.add(event.providerTurn.id);
+          if (
+            event.type === "turn.terminal" ||
+            (event.type === "provider_turn.updated" &&
+              !isOrchestrationV2WorkActive(event.providerTurn.status)) ||
+            (event.type === "turn_item.updated" &&
+              !isOrchestrationV2WorkActive(event.turnItem.status)) ||
+            (event.type === "node.updated" && !isOrchestrationV2WorkActive(event.node.status)) ||
+            (event.type === "subagent.updated" &&
+              !isOrchestrationV2WorkActive(event.subagent.status))
+          ) {
+            confirmProviderControlTerminalIngested(event, storedEventCount);
+          }
           if (
             event.type === "turn.terminal" ||
             (event.type === "turn_item.updated" && event.turnItem.type === "error")
@@ -2586,9 +2621,7 @@ export const layer: Layer.Layer<
             );
           }
           if (event.type === "turn.terminal") {
-            yield* Ref.set(rootTerminalSeen, true);
-            yield* launches.finish(input.attempt.id, event.status === "completed");
-            yield* finalizeRootRun(event);
+            yield* completeRootTerminal(event);
           }
           if (event.type === "background_work.updated") {
             if (event.pending) {
@@ -2604,6 +2637,21 @@ export const layer: Layer.Layer<
           .consumeProviderEvents(
             // Image reads happen here, before an event can join the shared provider commit.
             eventSubscription.events.pipe(
+              Stream.filterEffect((event) =>
+                ProviderEventOrigin.revalidateProviderEventOrigin(event, input.session).pipe(
+                  Effect.result,
+                  Effect.tap((result) =>
+                    result._tag === "Failure"
+                      ? SupersededTerminalTrace.recordTerminalRejection(
+                          eventSink.supersededTerminalTrace,
+                          event,
+                          "origin",
+                        )
+                      : Effect.void,
+                  ),
+                  Effect.map((result) => result._tag === "Success"),
+                ),
+              ),
               Stream.mapEffect(withMessageMediaSizes),
               Stream.merge(Stream.fromQueue(idleFlushTicks), { haltStrategy: "left" }),
             ),
@@ -2710,6 +2758,10 @@ export const layer: Layer.Layer<
               (cause) =>
                 Effect.gen(function* () {
                   yield* launches.finish(input.attempt.id, false);
+                  const accepted = yield* Ref.get(acceptedRootTerminal);
+                  const acceptedTerminal =
+                    accepted === null ? null : yield* rootTerminalSnapshot(accepted.event);
+                  const failureCause = cause;
                   const completedAt = yield* DateTime.now;
                   const routing = yield* Ref.get(eventRouting);
                   const latestTurn = yield* Ref.get(latestRootProviderTurn);
@@ -3074,7 +3126,11 @@ export const layer: Layer.Layer<
                             ),
                     ),
                   );
-        yield* Effect.andThen(shouldStart, startTurn).pipe(
+        yield* Effect.andThen(
+          shouldStart,
+          Effect.andThen(input.checkContinuity?.() ?? Effect.void, startTurn),
+        ).pipe(
+          guardClaim,
           Effect.tap(() => launches.accepted(input.attempt.id)),
           // Wait for acceptance so abandoned startup cannot leave a refresher
           // on the already-detached ingestion fiber.

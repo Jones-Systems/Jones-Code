@@ -5,7 +5,7 @@ import type {
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
-import type { ProviderAdapterV2Event } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterEvent } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
 import * as ProviderEventOrigin from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
 
@@ -31,7 +31,7 @@ export interface Key {
   readonly interruptedAttemptId: RunAttemptId;
 }
 
-export function terminalKey(event: ProviderAdapterV2Event): Key | undefined {
+export function terminalKey(event: ProviderAdapterEvent): Key | undefined {
   const origin = ProviderEventOrigin.readProviderEventOrigin(event)?.turn;
   if (origin === undefined) return;
   if (
@@ -80,7 +80,7 @@ export function make(capacity = 4096) {
 // The enclosing consumer/ingestion operation owns this per-event diagnostic span.
 export const recordTerminalRejection = Effect.fnUntraced(function* (
   trace: ReturnType<typeof make> | undefined,
-  event: ProviderAdapterV2Event,
+  event: ProviderAdapterEvent,
   reason: Reason,
 ) {
   const key = terminalKey(event);

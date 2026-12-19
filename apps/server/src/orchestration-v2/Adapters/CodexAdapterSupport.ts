@@ -13,10 +13,12 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import type * as CodexClient from "effect-codex-app-server/client";
+import type * as CodexErrors from "effect-codex-app-server/errors";
 import * as Context from "effect/Context";
 import type * as Digest from "effect/crypto/Digest";
+import type * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
-import type * as FileSystem from "effect/FileSystem";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import type * as Path from "effect/Path";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -25,6 +27,9 @@ import type * as Scope from "effect/Scope";
 import type * as ServerSettings from "../../serverSettings.ts";
 import type { ServerConfig } from "../../config.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
+import type * as ControlAdmission from "../../jones/orchestration/ControlAdmission.ts";
+import type * as CodexCapturedLifetime from "../../jones/provider/codex/CodexCapturedLifetime.ts";
+import * as ProcessAttribution from "../../jones/resourceTelemetry/ProcessAttribution.ts";
 
 export const CODEX_DRIVER_KIND = ProviderDriverKind.make("codex");
 export const CODEX_DEFAULT_INSTANCE_ID = defaultInstanceIdForDriver(CODEX_DRIVER_KIND);
@@ -138,6 +143,17 @@ export interface CodexAppServerClientOpenInput {
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
   readonly settings: CodexSettings;
   readonly environment: NodeJS.ProcessEnv;
+  // Jones: process exit, reply and lifetime evidence for the opened app-server.
+  readonly onTermination?: CodexClient.CodexAppServerClientOptions["onTermination"];
+  readonly observeDecodedReply?: (reply: unknown) => void;
+  readonly captureProcessExit?: (
+    readback: Effect.Effect<void, CodexErrors.CodexAppServerError>,
+  ) => void;
+  readonly runtimeGeneration?: string;
+  readonly captureProducerLifetime?: (
+    receipt: CodexCapturedLifetime.CapturedCodexProducerLifetime,
+  ) => void;
+  readonly beforeSpawn?: Effect.Effect<void, ProviderAdapter.ProviderAdapterOpenSessionError>;
 }
 
 export interface CodexAppServerClientFactoryShape {
@@ -156,8 +172,10 @@ export class CodexAppServerClientFactory extends Context.Service<
 >()("t3/orchestration-v2/Adapters/CodexAdapterSupport/CodexAppServerClientFactory") {}
 
 export type CodexAdapterDriverEnv =
+  | ControlAdmission.ControlAdmission
   | CodexAppServerClientFactory
   | Digest.Digest
+  | SecureRandom.SecureRandom
   | FileSystem.FileSystem
   | IdAllocator.IdAllocatorV2
   | McpProviderSessions.McpProviderSessions
@@ -172,6 +190,8 @@ export const layerAppServerClientFactory: Layer.Layer<
   | ChildProcessSpawner.ChildProcessSpawner
   | PortScanner.PortDiscovery
   | ProviderEventLoggers.ProviderEventLoggers
+  | ProcessAttribution.ProcessAttribution
+  | FileSystem.FileSystem
 > = Layer.effect(
   CodexAppServerClientFactory,
   Effect.gen(function* () {
@@ -179,6 +199,8 @@ export const layerAppServerClientFactory: Layer.Layer<
     const eventLoggers = yield* ProviderEventLoggers.ProviderEventLoggers;
     const agentScope = yield* AgentScope;
     const portDiscovery = yield* PortScanner.PortDiscovery;
+    const processAttribution = yield* ProcessAttribution.ProcessAttribution;
+    const fileSystem = yield* FileSystem.FileSystem;
 
     return CodexAppServerClientFactory.of({
       // `openCodexAppServerClient` owns the `CodexAdapter.open` span.
@@ -197,6 +219,8 @@ export const layerAppServerClientFactory: Layer.Layer<
           Effect.provideService(ProviderEventLoggers.ProviderEventLoggers, eventLoggers),
           Effect.provideService(AgentScope, agentScope),
           Effect.provideService(PortScanner.PortDiscovery, portDiscovery),
+          Effect.provideService(ProcessAttribution.ProcessAttribution, processAttribution),
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
         );
       }),
     });

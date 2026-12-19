@@ -25,6 +25,14 @@ import { FetchHttpClient, HttpClient, HttpClientResponse, HttpServer } from "eff
 import { ChildProcessSpawner } from "effect/process";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import {
+  connectHttpEvidence,
+  probeConnectLoopback,
+  unexpectedConnectResponse,
+  type ConnectHttpEvidence,
+  type ConnectLocalEvidence,
+} from "../jones/cloud/connectProbeEvidence.ts";
 import { RuntimeConnectTunnel } from "../serverRuntimeState.ts";
 import { saveUptime } from "./alwaysOn.ts";
 import { CLOUD_ENDPOINT_RUNTIME_CONFIG } from "./config.ts";
@@ -309,6 +317,13 @@ const make = Effect.gen(function* () {
   const runtime = yield* ManagedEndpointRuntime.CloudManagedEndpointRuntime;
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const httpClient = yield* HttpClient.HttpClient;
+  const httpServer = yield* HttpServer.HttpServer;
+  const environment = yield* ServerEnvironment.ServerEnvironment;
+  const probeLocal = probeConnectLoopback().pipe(
+    Effect.provideService(HttpClient.HttpClient, httpClient),
+    Effect.provideService(HttpServer.HttpServer, httpServer),
+    Effect.provideService(ServerEnvironment.ServerEnvironment, environment),
+  );
   const openTcp = yield* TcpConnector;
   // `order` ranks checks by start, so a slow older one cannot replace a newer result.
   const latestRef = yield* SubscriptionRef.make(
@@ -480,10 +495,17 @@ const make = Effect.gen(function* () {
       endpoint?.kind === "timeout" ||
       endpoint?.kind === "network_error" ||
       (endpoint?.kind === "dns_failed" && endpoint.existsPublicly !== false);
+    const needsLocalProbe =
+      endpoint?.kind === "status" &&
+      status !== 502 &&
+      (status !== 530 ||
+        (endpoint.cloudflareError !== undefined &&
+          endpoint.cloudflareError !== "1033" &&
+          endpoint.cloudflareError !== "1016"));
     const probeEdge = Effect.forEach(TUNNEL_EDGE_HOSTS, (host) => openTcp(host, TUNNEL_EDGE_PORT), {
       concurrency: "unbounded",
     }).pipe(Effect.map((results) => results.some(Boolean)));
-    const [edgeReachable, exitNode] = yield* Effect.all(
+    const [edgeReachable, exitNode, local] = yield* Effect.all(
       [
         needsEdgeProbe ? probeEdge : Effect.succeed(null),
         endpointUsesExitNode ? readExitNode : Effect.succeed(null),
