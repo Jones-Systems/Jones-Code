@@ -1312,6 +1312,8 @@ describe("DesktopBackendManager", () => {
         const ready = yield* Deferred.make<void>();
         const reports = yield* Queue.unbounded<DesktopBackendManager.BackendStartupFailure>();
         const instance = yield* makeTestInstance({
+          // Jones admits one run per backend identity, and the earlier case's backend still runs.
+          id: DesktopBackendManager.BackendInstanceId(`wsl-deadline-${readyAt}`),
           config: { ...pollingConfig, httpBaseUrl: new URL("http://172.27.0.99:3774") },
           onReady: Deferred.succeed(ready, undefined).pipe(Effect.asVoid),
           onStartupFailure: (failure) => Queue.offer(reports, failure).pipe(Effect.asVoid),
