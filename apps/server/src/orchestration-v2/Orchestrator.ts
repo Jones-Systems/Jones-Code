@@ -20842,7 +20842,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
 
-      const modelSelection = projection.thread.modelSelection;
+      // Jones: a queued pick saved for a later run does not change the provider being rewound.
+      const modelSelection = executionProjection(projection).thread.modelSelection;
       const capabilities = yield* providerAdapters.get(modelSelection.instanceId).pipe(
         Effect.flatMap((adapter) => adapter.getCapabilities()),
         Effect.mapError(

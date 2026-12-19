@@ -6,6 +6,7 @@ import {
   readMissingInterruptRequests,
 } from "../jones/orchestration/historyPaging.ts";
 import { makeMemoryLayer } from "../jones/orchestration/MemoryProjectionStore.ts";
+import { rollbackProviderInstance } from "../jones/threadConfiguration/executionSelection.ts";
 import {
   makeDiscardedSteerBatchStore,
   processLossCancellation,
@@ -9299,7 +9300,8 @@ export const layer = Layer.effect(
               checkpoint.scopeId !== scope.id ||
               checkpoint.status === "stale" ||
               providerThread.id !== thread.activeProviderThreadId ||
-              providerThread.providerInstanceId !== thread.modelSelection.instanceId
+              // Jones: a queued pick saved for a later run is not the provider being rewound.
+              providerThread.providerInstanceId !== rollbackProviderInstance(thread, providerThread)
             )
               return context;
 

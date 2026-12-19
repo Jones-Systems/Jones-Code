@@ -45,6 +45,10 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 import { RuntimePolicyAboveCeilingError, RuntimePolicyV2 } from "./RuntimePolicy.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import {
+  rollbackProviderInstance,
+  rollbackSelection,
+} from "../jones/threadConfiguration/executionSelection.ts";
 
 export const ROLLBACK_FAILED_MESSAGE =
   "The provider could not roll back this conversation. Try again; if it keeps failing, check the provider and server logs.";
@@ -193,6 +197,8 @@ export const layer: Layer.Layer<
         );
       });
       const context = yield* projections.getCheckpointRollbackContext(input.threadId, input);
+      // Jones: the thread's selection may be a queued pick saved for a later run.
+      const executionSelection = rollbackSelection(context);
       if (context.thread.deletedAt !== null) return;
       if (context.hasActiveRun === true) {
         return yield* new CheckpointRollbackExecutionError({
@@ -252,7 +258,8 @@ export const layer: Layer.Layer<
       }
       if (
         providerThread.id !== context.thread.activeProviderThreadId ||
-        providerThread.providerInstanceId !== context.thread.modelSelection.instanceId
+        providerThread.providerInstanceId !==
+          rollbackProviderInstance(context.thread, providerThread)
       ) {
         return yield* new CheckpointRollbackExecutionError({
           reason: "active-provider-changed",
@@ -408,7 +415,7 @@ export const layer: Layer.Layer<
       // this thread (a retired adapter, or its instance id now another driver's) stops first.
       const ensureProviderCanOpen = sessions.checkCompatible({
         providerSessionId: providerThread.providerSessionId,
-        instanceId: context.thread.modelSelection.instanceId,
+        instanceId: executionSelection.instanceId,
         expectedDriver,
       });
 
@@ -582,7 +589,7 @@ export const layer: Layer.Layer<
         }
       }
 
-      const modelSelection = context.thread.modelSelection;
+      const modelSelection = executionSelection;
       const resolvedRuntimePolicy = yield* runtimePolicy.resolve({
         thread: context.thread,
         modelSelection,
