@@ -49,13 +49,20 @@ export function getThreadListRowAppearance(
   routedUnseen?: boolean,
   routedAccentColor?: string | null,
 ) {
-  const selectedBackgroundColor = theme["--color-thread-selected"];
-  const style: ViewStyle | undefined = sidebarPane
-    ? {
-        backgroundColor: selected ? selectedBackgroundColor : theme["--color-drawer"],
-        borderRadius: THREAD_LIST_SIDEBAR_ROW_STYLE.borderRadius,
-      }
-    : undefined;
+  const backgroundColor = theme[sidebarPane ? "--color-drawer" : "--color-screen"];
+  const rowSurfaceColor =
+    selected && sidebarPane
+      ? theme["--color-thread-selected"]
+      : routedUnseen
+        ? getRoutedThreadRowSurface(theme, sidebarPane, routedAccentColor)
+        : backgroundColor;
+  const style: ViewStyle | undefined =
+    sidebarPane || routedUnseen
+      ? {
+          backgroundColor: rowSurfaceColor,
+          ...(sidebarPane ? { borderRadius: THREAD_LIST_SIDEBAR_ROW_STYLE.borderRadius } : {}),
+        }
+      : undefined;
   const swipeContainerStyle: ViewStyle | undefined = sidebarPane
     ? THREAD_LIST_SIDEBAR_ROW_CONTAINER_STYLE
     : undefined;
@@ -78,7 +85,7 @@ export function getThreadListRowAppearance(
       ? "accent-drawer-foreground-muted"
       : "accent-foreground-tertiary",
     style,
-    cardStyle: sidebarPane ? { ...style, ...THREAD_LIST_SIDEBAR_ROW_STYLE } : undefined,
+    cardStyle: sidebarPane ? { ...style, ...THREAD_LIST_SIDEBAR_ROW_STYLE } : style,
     swipeContainerStyle,
     swipeBackgroundColor: backgroundColor,
     providerIconSurfaceColor: rowSurfaceColor,

@@ -53,8 +53,8 @@ import {
 } from "@t3tools/client-runtime/state/thread-list";
 import {
   hasUnseenCompletion,
-  resolveThreadListRowStatus,
-  resolveThreadListStatus,
+  resolveThreadListRowStatus as resolveUpstreamThreadListRowStatus,
+  resolveThreadListStatus as resolveUpstreamThreadListStatus,
   type ThreadListRowStatusInput,
   type ThreadListStatus,
   type ThreadListStatusInput,
@@ -243,7 +243,25 @@ export function resolveThreadListWokeAt(
     : null;
 }
 
-export { resolveThreadListStatus, resolveThreadListRowStatus };
+/**
+ * Jones: an idle runtime reads as waiting only while background work holds the completion.
+ * Without that hold it resolves as though it had no runtime, so the remote-working, failed and
+ * ready checks decide.
+ */
+function withoutIdleWaiting<T extends ThreadListStatusInput>(thread: T): T {
+  return thread.runtime?.status === "idle" &&
+    !backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])
+    ? { ...thread, runtime: null }
+    : thread;
+}
+
+export function resolveThreadListStatus(thread: ThreadListStatusInput): ThreadListStatus {
+  return resolveUpstreamThreadListStatus(withoutIdleWaiting(thread));
+}
+
+export function resolveThreadListRowStatus(thread: ThreadListRowStatusInput): ThreadListStatus {
+  return resolveUpstreamThreadListRowStatus(withoutIdleWaiting(thread));
+}
 
 export function threadListShowMoreAccessibilityLabel(
   hiddenCount: number,
@@ -416,7 +434,19 @@ export interface ThreadListSettledShelfListItem {
   readonly disabled: boolean;
 }
 
+export interface ThreadListWorkstreamListItem {
+  readonly type: "list-workstream";
+  readonly key: string;
+  readonly groupKey: string;
+  readonly name: string;
+  readonly color: string;
+  readonly borderColor?: string;
+  readonly count: number;
+  readonly expanded: boolean;
+}
+
 export type ThreadListRowItem =
+  | ThreadListWorkstreamListItem
   | ThreadListThreadRow
   | ThreadListGroupListItem
   | ThreadListPendingListItem
@@ -428,6 +458,7 @@ export type ThreadListRowItem =
 
 export function isThreadListRowItem(value: { readonly type: string }): value is ThreadListRowItem {
   return (
+    value.type === "list-workstream" ||
     value.type === "list-thread" ||
     value.type === "list-group" ||
     value.type === "list-pending" ||
@@ -445,6 +476,17 @@ export function threadListRowsAreEqual(
   item: ThreadListRowItem,
 ): boolean {
   switch (item.type) {
+    case "list-workstream":
+      return (
+        previous.type === "list-workstream" &&
+        previous.key === item.key &&
+        previous.groupKey === item.groupKey &&
+        previous.name === item.name &&
+        previous.color === item.color &&
+        previous.borderColor === item.borderColor &&
+        previous.count === item.count &&
+        previous.expanded === item.expanded
+      );
     case "list-thread":
       return (
         previous.type === "list-thread" &&
@@ -656,7 +698,7 @@ export function buildThreadListRowItems(input: {
     });
     result.push(
       ...section(workingShelfHeaderIndex, workingEnd, ["working"]).map((row) =>
-        row.type === "v2-thread" ? { ...row, inWorkingShelf: true as const } : row,
+        row.type === "list-thread" ? { ...row, inWorkingShelf: true as const } : row,
       ),
     );
   }
@@ -723,6 +765,11 @@ export function buildThreadListItems(input: {
   readonly unloadedSettledCount?: number;
   /** Groups toggled away from how their section starts (see threadGroupCollapseKey). */
   readonly toggledGroupKeys?: ReadonlySet<string>;
+  /**
+   * Jones: Workstreams own grouping. Thread-group collapse and adjacency then leave every row
+   * listed, so the Workstreams projection sees all rows before it groups them.
+   */
+  readonly threadGroupsDisabled?: boolean;
 }): ThreadListLayout {
   const now = input.now;
   const pending =

@@ -61,6 +61,7 @@ export function DescendantApprovalCard({
       >
         {view.kind === "actionable" ? (
           <PendingApprovalCard
+            environmentId={selected.ref.environmentId}
             canOperateThread
             approval={view.approval}
             respondingApprovalId={state.responding ? view.approval.requestId : null}

@@ -5,7 +5,6 @@ import {
 } from "@t3tools/client-runtime/jones/thread-read-dwell";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { claimThreadOpen } from "@t3tools/client-runtime/state/thread-search";
 import type { ThreadVisitTrackerOptions } from "@t3tools/client-runtime/state/thread-visits";
 import { AsyncResult, Atom } from "effect/reactivity";
 
@@ -18,7 +17,8 @@ export function createMobileThreadVisitTracker(options: ThreadVisitTrackerOption
       const dwell = createThreadReadDwell();
       const shellAtom = options.threadShellAtom(ref);
       const sessionGenerationAtom = options.sessionGenerationAtom(ref.environmentId);
-      let opened = claimThreadOpen(ref.environmentId, ref.threadId, Date.now());
+      let opened = options.threadOpens.claim(ref.environmentId, ref.threadId, Date.now());
+      // Jones keeps the open claimed after leaving, so a quick return stays deduplicated.
       get.addFinalizer(() => dwell.dispose());
       const sync = (shell: Atom.Type<typeof shellAtom>) => {
         // Read before any early return: a bare subscription never computes a derived atom.

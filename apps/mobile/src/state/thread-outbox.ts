@@ -1,5 +1,4 @@
-import { msg } from "gt-react-native";
-import { m } from "../i18n/messages";
+import { getMessages, msg } from "gt-react-native";
 import { cloudOutboxArchiveFencesAtom } from "../jones/accountRouting/cloudOutboxFence";
 import { appAtomRegistry } from "./atom-registry";
 import { createThreadOutboxManager } from "./thread-outbox-manager";
@@ -23,7 +22,7 @@ export async function enqueueThreadOutboxMessage(message: QueuedThreadMessage): 
   // Read the durable ordering floor before assigning a position after cold start.
   await threadOutboxManager.load();
   if (appAtomRegistry.get(cloudOutboxArchiveFencesAtom).has(message.environmentId)) {
-    throw new Error(m(msg("Could not preserve queued messages.")));
+    throw new Error((await getMessages())(msg("Could not preserve queued messages.")));
   }
   await threadOutboxManager.enqueue({
     ...message,

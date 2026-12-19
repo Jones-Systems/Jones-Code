@@ -288,7 +288,7 @@ function EnvironmentApprovalWatcher(props: {
   readonly environmentLabel: string;
 }) {
   const m = useMessages();
-  const access = useEnvironmentQuery(
+  const access = useEnvironmentSubscription(
     authEnvironment.accessChanges({ environmentId: props.environmentId, input: null }),
   );
   const approve = useAtomCommand(authEnvironment.approveConnectDevice, { reportFailure: false });

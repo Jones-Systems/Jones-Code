@@ -71,6 +71,9 @@ vi.mock("./use-thread-detail", () => ({
   useSelectedThreadProjection: () =>
     services.projection === null ? null : { projection: services.projection },
   useSelectedThreadVisibleTurnItems: () => [],
+  useSelectedQuietThreadStructure: () =>
+    services.projection === null ? null : { projection: services.projection },
+  useSelectedQuietVisibleTurnItems: () => [],
 }));
 vi.mock("./use-atom-command", () => ({ useAtomCommand: (command: unknown) => command }));
 vi.mock("./threads", async () => {

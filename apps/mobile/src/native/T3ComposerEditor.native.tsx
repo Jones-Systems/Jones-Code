@@ -48,6 +48,7 @@ type NativeEditorEvent = NativeSyntheticEvent<{
   readonly value: string;
   readonly selection: ComposerEditorSelection;
   readonly eventCount: number;
+  readonly resetGeneration: number;
 }>;
 
 type NativePasteImagesEvent = NativeSyntheticEvent<{
@@ -65,7 +66,6 @@ interface NativeComposerEditorRef {
   focus: () => Promise<void>;
   blur: () => Promise<void>;
   setSelection: (start: number, end: number) => Promise<void>;
-  readState: () => Promise<NativeEditorState & { readonly pasteEventCount: number }>;
 }
 
 interface NativeComposerEditorProps extends ViewProps {
@@ -226,10 +226,12 @@ export function ComposerEditor({
   // the native revision and rejected by the editor instead of re-applying a
   // stale caret or stale text mid-typing.
   /* oxlint-disable react/refs -- Native controlled edits must reconcile against the last acknowledged native event before sending the next payload. */
+  const resetGeneration = readResetGeneration();
+  // Native restarts its revision at a reset's stamp, so stamp it at the latest acknowledged event.
   // A rebase can produce the same text as a previously rejected update, at a newer caret revision.
   const dictationId = props.dictationEdit?.idFor(props.value);
   const controlledEventCount =
-    dictationId !== undefined
+    dictationId !== undefined || resetGeneration > nativeResetGenerationRef.current
       ? mostRecentEventCount
       : resolveComposerControlledEventCount(
           props.value,
@@ -290,9 +292,12 @@ export function ComposerEditor({
     const acknowledgedEventCount = acknowledgeComposerNativeEvent(
       mostRecentEventCountRef.current,
       event.eventCount,
+      readResetGeneration(),
+      event.resetGeneration,
     );
     if (acknowledgedEventCount === null) return;
     mostRecentEventCountRef.current = acknowledgedEventCount;
+    nativeResetGenerationRef.current = event.resetGeneration;
     // The revision describes what native actually showed, before adding any pending transcript.
     nativeEventSnapshotsRef.current.push({
       eventCount: acknowledgedEventCount,

@@ -223,6 +223,12 @@ const layerDesktopAppActivation = DesktopAppActivation.layer.pipe(
   Layer.provide(layerDesktopWindow),
 );
 
+// Only backend process consumers receive the local view; the uplink retains the shared host.
+const layerLocalBrowserHost = Layer.effect(
+  DesktopBrowserHost.DesktopBrowserHost,
+  Effect.map(DesktopBrowserHost.DesktopBrowserHost, localBrowserHost),
+);
+
 const layerDesktopShellEnvironment = DesktopShellEnvironment.layer.pipe(
   Layer.provide(
     Layer.succeed(

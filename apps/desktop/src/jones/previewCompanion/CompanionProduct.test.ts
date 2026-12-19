@@ -3,7 +3,6 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
-import * as Option from "effect/Option";
 import * as FileSystem from "effect/FileSystem";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as DesktopConfig from "../../app/DesktopConfig.ts";
@@ -11,6 +10,7 @@ import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
 import * as DesktopLinuxUrlHandler from "../../app/DesktopLinuxUrlHandler.ts";
 import { resolveEarlyLinuxElectronOptions } from "../../app/DesktopEarlyElectronStartup.ts";
 import * as DesktopClerk from "../../app/DesktopClerk.ts";
+import * as DesktopState from "../../app/DesktopState.ts";
 import * as DesktopWebLinks from "../../app/DesktopWebLinks.ts";
 import * as DesktopAssets from "../../app/DesktopAssets.ts";
 import * as ElectronApp from "../../electron/ElectronApp.ts";
@@ -107,7 +107,7 @@ describe("companion product boot", () => {
         stateDir: "/home/test/.jones-preview-companion/userdata",
         linuxWmClass: "jones-preview-companion",
       });
-      expect(Option.getOrThrow(environment.userDataDirectoryOverride)).toBe(
+      expect(environment.userDataDirectoryOverride).toBe(
         "/home/test/AppData/Jones Preview Companion",
       );
       expect(environment.desktopSettingsPath).toBe(
@@ -209,6 +209,7 @@ describe("companion product boot", () => {
           Layer.mock(ChildProcessSpawner.ChildProcessSpawner, {}),
           FileSystem.layerNoop({}),
           Path.layer,
+          DesktopState.layer,
         );
         yield* Effect.gen(function* () {
           const clerk = yield* DesktopClerk.make;

@@ -770,7 +770,6 @@ function OpenCommandPaletteContent() {
           item: (left, right) =>
             left.data.item.key === right.data.item.key &&
             left.data.item.title === right.data.item.title &&
-            left.data.index === right.data.index &&
             left.data.selected === right.data.selected &&
             left.data.detail === right.data.detail,
         },

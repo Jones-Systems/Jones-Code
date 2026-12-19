@@ -90,6 +90,7 @@ import { useQueuedThreadKeys } from "../../state/use-thread-outbox";
 import { showMoreOlderSettled } from "../../state/olderSettledShelf";
 import { useThreadRowLayout, useThreadSwipes } from "../threads/thread-row-layout";
 import {
+  ThreadListWorkstreamHeader,
   renderThreadListProjectFolderRow,
   ThreadListGroupHeader,
   ThreadListPendingRow,
@@ -550,12 +551,12 @@ export function HomeScreen(props: HomeScreenProps) {
         );
   const {
     layout: threadListLayout,
-    items: threadListItems,
+    items: nativeThreadListItems,
     contentOnlyThreadKeys,
     olderSettledShelf,
     olderSettledFailed,
   } = useThreadList({
-    threads: props.threads,
+    threads: listThreads,
     pendingTasks: props.pendingTasks,
     environmentId: props.selectedEnvironmentId,
     projectRefs: scopedProjectGroup === null ? null : scopedProjectGroup.projectRefs,
@@ -583,7 +584,7 @@ export function HomeScreen(props: HomeScreenProps) {
     toggledGroupKeys,
     workstreamsEnabled: workstreams.enabled,
   });
-  const threadListV2Items = projectMobileWorkstreamList(nativeThreadListV2Items, {
+  const threadListItems = projectMobileWorkstreamList(nativeThreadListItems, {
     enabled: workstreams.enabled,
     groups: workstreams.groups,
     collapsedKeys: workstreams.collapsedKeys,
@@ -607,6 +608,15 @@ export function HomeScreen(props: HomeScreenProps) {
       requestThreadMessageJump(scopedThreadKey(thread.environmentId, thread.id), messageId);
     }
     onSelectThread(thread);
+  };
+  const moveWithinWorkstream = (
+    thread: EnvironmentThreadShell,
+    direction: ThreadMoveDestination,
+  ) => {
+    const target = workstreams.enabled
+      ? mobileWorkstreamMoveDestination(threadListItems, thread, direction)
+      : direction;
+    if (target !== null) handleMoveThread(thread, target);
   };
   const visibleThreads = threadListItems.flatMap((item) =>
     item.type === "list-thread" ? [item.item.thread] : [],
@@ -687,7 +697,6 @@ export function HomeScreen(props: HomeScreenProps) {
     scopedProjectGroup?.key ?? null,
     () => listRef.current?.getState(),
   );
-  useThreadJumpShortcuts(threadListItems, selectThread, props.onSelectPendingTask);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reads the list's visible range after commit to enable swipe gestures on those rows
   useEffect(() => {
     if (swipeEnabled) activateVisibleRows(homeListItems);
@@ -706,6 +715,20 @@ export function HomeScreen(props: HomeScreenProps) {
   const renderItem = ({ item }: { readonly item: HomeListItem }) => {
     if (item.type === "list-shelf-spacer") {
       return <ThreadListShelfSpacer store={shelfAnchor.store} />;
+    }
+    if (item.type === "list-workstream") {
+      return (
+        <ThreadListWorkstreamHeader
+          {...item}
+          onToggle={() => {
+            if (!workstreams.collapsedKeys.has(item.groupKey)) {
+              void workstreams.acknowledgeWorkstreamRouted(item.groupKey);
+            }
+            workstreams.toggleGroup(item.groupKey);
+          }}
+          onOpen={() => workstreams.openGroup(item.groupKey)}
+        />
+      );
     }
     if (item.type === "list-pending") {
       const pendingScopeKey = scopedProjectKey(
@@ -1004,6 +1027,7 @@ export function HomeScreen(props: HomeScreenProps) {
               }}
             >
               <View className="w-full max-w-[430px]">
+                {workstreams.controls}
                 <EmptyState
                   title={emptyState.title}
                   detail={emptyState.detail}
@@ -1042,6 +1066,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const listHeader = (
     <>
       {topSpacer}
+      {workstreams.controls}
       {Platform.OS === "ios" && workspace ? (
         <ThreadListFilters
           gutter={sidebarSurface ? 8 : 0}

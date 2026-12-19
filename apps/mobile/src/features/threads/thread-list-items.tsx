@@ -47,7 +47,6 @@ import {
 } from "@t3tools/contracts";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
-import { canMarkThreadUnread } from "@t3tools/client-runtime/state/thread-selection";
 import { canSnooze, type SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
 import { shouldRecedeThreadListRow } from "@t3tools/client-runtime/state/thread-status";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
@@ -88,7 +87,6 @@ import type { ThreadListProvider } from "../../state/thread-list-environments";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Menu } from "../../components/ui/Menu";
-import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import { ThreadGroupIcon, ThreadGroupTint } from "./ThreadGroupEditSheet";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
@@ -582,7 +580,7 @@ export const ThreadListSettledShelfHeader = memo(function ThreadListSettledShelf
   return <ThreadListShelfHeader {...props} kind="settled" />;
 });
 
-export const ThreadListV2WorkstreamHeader = memo(function ThreadListV2WorkstreamHeader(props: {
+export const ThreadListWorkstreamHeader = memo(function ThreadListWorkstreamHeader(props: {
   readonly name: string;
   readonly color: string;
   readonly borderColor?: string;
@@ -591,6 +589,7 @@ export const ThreadListV2WorkstreamHeader = memo(function ThreadListV2Workstream
   readonly onToggle: () => void;
   readonly onOpen: () => void;
 }) {
+  const gt = useGT();
   return (
     <View
       className="flex-row items-center px-3 py-1"
@@ -598,7 +597,7 @@ export const ThreadListV2WorkstreamHeader = memo(function ThreadListV2Workstream
     >
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`${props.name}, ${props.count} threads`}
+        accessibilityLabel={gt`${plural({ count: props.count }, { one: part`${{ workstream: props.name }}, ${{ count: props.count }} thread`, other: part`${{ workstream: props.name }}, ${{ count: props.count }} threads` })}`}
         accessibilityState={{ expanded: props.expanded }}
         onPress={props.onToggle}
         className="min-h-[44px] flex-1 flex-row items-center gap-2 px-2"
@@ -613,7 +612,7 @@ export const ThreadListV2WorkstreamHeader = memo(function ThreadListV2Workstream
       </Pressable>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`Manage ${props.name}`}
+        accessibilityLabel={gt`Manage ${{ workstream: props.name }}`}
         onPress={props.onOpen}
         className="min-h-[44px] min-w-[44px] items-center justify-center"
       >
@@ -1273,7 +1272,7 @@ export const ThreadListPendingRow = memo(function ThreadListPendingRow(props: {
     <>
       {props.showPendingDivider ? (
         <ThreadListSectionDivider
-          label={gt({ context: "section of tasks not yet sent" })`Unsent`}
+          label={gt({ context: "section of tasks awaiting delivery or confirmation" })`Pending`}
           pane={props.pane}
         />
       ) : null}
@@ -1345,6 +1344,11 @@ export const ThreadListPendingRow = memo(function ThreadListPendingRow(props: {
 });
 
 export const ThreadListRow = memo(function ThreadListRow(props: {
+  readonly inWorkingShelf: boolean;
+  readonly secondaryWorkstreamLabel?: string;
+  readonly routedUnseen?: boolean;
+  readonly routedAccentColor?: string | null;
+  readonly onOpenWorkstreams?: (thread: EnvironmentThreadShell) => void;
   readonly outline?: ThreadGroupRow | undefined;
   /** The last row under its group's heading: the connector ends here. */
   readonly groupEnd?: boolean;
@@ -1494,7 +1498,13 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const sidebarPane = props.pane === "sidebar";
   const selected = props.selected === true;
   const grouped = props.outline !== undefined;
-  const rowAppearance = getThreadListRowAppearance(theme, sidebarPane, selected);
+  const rowAppearance = getThreadListRowAppearance(
+    theme,
+    sidebarPane,
+    selected,
+    props.routedUnseen,
+    props.routedAccentColor,
+  );
 
   const swipeContainerStyle =
     grouped && rowAppearance.swipeContainerStyle
@@ -1810,12 +1820,8 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       ...(grouped ? [{ id: "group:remove", title: gt`Remove from group`, image: "minus" }] : []),
     ];
   }, [gt, props.canGroupThreads, props.threadGroups, thread.group]);
-  const canMarkUnread = canMarkThreadUnread(thread);
   const secondaryMetaItems = useMemo<MenuAction[]>(
     () => [
-      ...(canMarkUnread
-        ? [{ id: "mark-unread", title: gt`Mark unread`, image: "envelope.badge" }]
-        : []),
       ...buildThreadTitleRegenerationMenuItems(
         {
           supported: props.titleRegenerationSupported,
@@ -1824,7 +1830,20 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         m,
       ),
     ],
-    [canMarkUnread, gt, m, props.titleRegenerationSupported, isRegeneratingTitle],
+    [m, props.titleRegenerationSupported, isRegeneratingTitle],
+  );
+  // Workstreams and Mark unread stay at the top level of the row menu; the rest of the upstream
+  // actions sit under More.
+  const topLevelItems = useMemo<MenuAction[]>(
+    () => [
+      ...(onOpenWorkstreams
+        ? [{ id: "workstreams", title: gt`Workstreams`, image: "folder" }]
+        : []),
+      ...(canMarkUnread
+        ? [{ id: "mark-unread", title: gt`Mark unread`, image: "envelope.badge" }]
+        : []),
+    ],
+    [canMarkUnread, gt, onOpenWorkstreams],
   );
   const menuActions = useMemo<MenuAction[]>(() => {
     const localized = (action: UnresolvedMenuAction): MenuAction => ({

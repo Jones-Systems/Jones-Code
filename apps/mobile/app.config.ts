@@ -301,15 +301,13 @@ const microphonePermission =
   "Allow T3 Code to use your microphone for voice input and video recording.";
 
 const config: ExpoConfig = {
-  name: variant.appName,
-  slug: "t3-code",
-  platforms: ["ios", "android"],
-  scheme: variant.scheme,
+  name: isJonesTestFlight ? "Jones Code TestFlight" : variant.appName,
+  slug: isJonesTestFlight ? "jones-code-testflight" : "t3-code",
+  platforms: isJonesTestFlight ? ["ios"] : ["ios", "android"],
+  scheme: isJonesTestFlight ? "jonescode-testflight" : variant.scheme,
   version: repoEnv.T3CODE_MOBILE_VERSION ?? "2.6.2",
-  runtimeVersion: {
-    // Skip costly fingerprinting on dev launches; preview and production OTAs require matching native projects.
-    policy: runtimeVersionPolicy,
-  },
+  // Skip costly fingerprinting on dev launches; preview and production OTAs require matching native projects.
+  runtimeVersion: isJonesTestFlight ? undefined : { policy: runtimeVersionPolicy },
   orientation: "portrait",
   icon: variant.assets.appIcon,
   userInterfaceStyle: "automatic",
