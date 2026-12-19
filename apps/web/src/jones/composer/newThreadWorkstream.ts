@@ -12,7 +12,7 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { personalWorkstreamsController } from "../../state/workstreamsPersonal";
 import { toastManager } from "../../components/ui/toast";
 import { stackedThreadToast } from "../../components/ui/toastHelpers";
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/messages";
 import { personalFailureMessage } from "../workstreams/personalNotifications";
 
 export function availableComposerWorkstreams(

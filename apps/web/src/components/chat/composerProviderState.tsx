@@ -187,6 +187,8 @@ export function getComposerReasoningStep(
   input: {
     provider: ProviderDriverKind;
     instanceId: ProviderInstanceId;
+    defaultModelSelection?: ModelSelection | null | undefined;
+    defaultDriverKind?: ProviderDriverKind | undefined;
     model: string;
     models: ReadonlyArray<ServerProviderModel>;
     modelOptions: ReadonlyArray<ProviderOptionSelection> | null | undefined;
@@ -203,13 +205,8 @@ export function getComposerReasoningStep(
   modelOptions: ReadonlyArray<ProviderOptionSelection>;
 } | null {
   const { prompt, cursor } = input;
-  const { selections } = resolveComposerOptionSelections(
-    input.models,
-    input.model,
-    input.provider,
-    input.modelOptions,
-    input.includePlanAgent,
-  );
+  const { modelOptions: selections, displayCapabilities } =
+    getComposerEffectiveTraitsOptions(input);
   const step = getReasoningTraitStep(
     {
       provider: input.provider,
@@ -217,6 +214,7 @@ export function getComposerReasoningStep(
       model: input.model,
       models: input.models,
       modelOptions: selections,
+      displayCapabilities,
       reportedModelSelection: input.reportedModelSelection,
       prompt,
       includePlanAgent: input.includePlanAgent,

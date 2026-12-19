@@ -20,7 +20,7 @@ import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
 } from "@t3tools/shared/composerContextClipboard";
 import { threadContextRecord, threadContextReference } from "../../lib/composerContextRecords";
-import { formatInlineContextReference } from "../../lib/composerContextReferences";
+import { formatInlineContextReference } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import {
   NO_QUESTION_ATTACHMENT_CAPABILITIES,
   type QuestionAnswerAttachmentCapabilities,

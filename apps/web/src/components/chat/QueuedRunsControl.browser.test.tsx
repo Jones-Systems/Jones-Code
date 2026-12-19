@@ -656,6 +656,7 @@ describe("QueuedRunsControl empty composer Enter", () => {
           context: {},
           platform: "Linux",
           isSoftwareKeyboardOpen: false,
+          hasSoftwareKeyboard: false,
           isDraftThread: false,
           isRunning: true,
           prompt: "",

@@ -1,6 +1,7 @@
-import { useMessages, msg } from "gt-react";
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-
+import { projectPendingUserInputAnswer as projectJonesAnswer } from "../../jones/questionAnswer/threadReferenceAnswer";
+import { DisplacedAnswerLedger } from "../../jones/questionAnswer/displacedAnswer";
+import { derivePendingUserInputProgress } from "../../jones/questionAnswer/answerProgress";
+import { supportsUserResponseAnswerNotes } from "@t3tools/contracts/jones/userResponseRequest";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import {
   AuthOrchestrationOperateScope,
@@ -68,8 +69,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { toastManager } from "../ui/toast";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { m } from "~/i18n/messages";
-import { msg } from "gt-react";
+import { useMessages, msg } from "gt-react";
 import { returnPreparingComposerImagesFromThread } from "./preparingComposerImages";
 import { notifyIfDraftWorkPending } from "./pendingDraftWork";
 

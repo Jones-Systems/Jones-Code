@@ -2,10 +2,10 @@
 import { Schema } from "@tiptap/pm/model";
 import { expect, it, vi } from "vite-plus/test";
 
-import { serializeEditorDoc } from "~/composer-rich-text-doc";
+import { serializeEditorDoc } from "@t3tools/client-runtime/composer-editor/rich-text-doc";
 import { createEditorSerializationCache } from "./editorSerializationCache";
 
-vi.mock(import("~/composer-rich-text-doc"), { spy: true });
+vi.mock(import("@t3tools/client-runtime/composer-editor/rich-text-doc"), { spy: true });
 
 const schema = new Schema({
   nodes: {

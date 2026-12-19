@@ -175,6 +175,7 @@ interface ComposerDraftWrite {
   /** This tab's own state as of the write; entries it still matches were not edited here. */
   readonly local: PersistedComposerDraftStoreState;
   readonly merged: PersistedComposerDraftStoreState;
+  readonly previous: PersistedComposerDraftStoreState | null;
   readonly cleared: ReadonlySet<string>;
 }
 let composerDraftLoadedState: PersistedComposerDraftStoreState | null = null;
@@ -306,7 +307,7 @@ function serializeComposerDraftState(value: StorageValue<ComposerPersistState>):
   const merged =
     stored && baseline ? mergeComposerDraftStates(stored, local, baseline, cleared) : local;
   const text = JSON.stringify({ state: merged, version: value.version });
-  composerDraftPendingWrite = { text, local, merged, cleared };
+  composerDraftPendingWrite = { text, local, merged, previous: stored, cleared };
   return text;
 }
 
@@ -314,7 +315,9 @@ function writeComposerDraftState(name: string, text: string) {
   composerDraftBaseStorage.setItem(name, text);
   if (composerDraftPendingWrite?.text !== text) return;
   composerDraftLastWrite = composerDraftPendingWrite;
-  const { previous, merged } = composerDraftLastWrite;
+  const { previous, merged, cleared } = composerDraftLastWrite;
+  for (const key of cleared) composerDraftClearedKeys.delete(key);
+  confirmWrittenAttachments(merged);
   const previousReferences = recoveredImageReferences(
     Object.values(previous?.draftsByThreadKey ?? {}).map((draft) => draft?.attachments),
   );
@@ -342,12 +345,7 @@ const composerDebouncedStorage = createDeferredStorage<StorageValue<ComposerPers
     },
     setItem: (name, text) => {
       try {
-        composerDraftBaseStorage.setItem(name, text);
-        if (composerDraftPendingWrite?.text === text) {
-          composerDraftLastWrite = composerDraftPendingWrite;
-          for (const key of composerDraftPendingWrite.cleared) composerDraftClearedKeys.delete(key);
-          confirmWrittenAttachments(composerDraftLastWrite.merged);
-        }
+        writeComposerDraftState(name, text);
       } catch {
         // Leave composerDraftLastWrite unchanged so attachment verification detects failed writes.
       }
@@ -748,6 +746,8 @@ interface ComposerDraftStoreState {
    * "Open draft" toast) after the draft is gone. In memory only, one small entry per sent draft.
    */
   promotedDraftRedirects: Record<string, ScopedThreadRef>;
+  /** Recordings can still complete for explicitly retained drafts after a renderer reload. */
+  promotedRetainedDrafts: Record<string, ScopedThreadRef>;
   /** Content cleared by a send that is still uploading, saved in place of an empty draft until then. */
   sendingDraftsByThreadKey: Record<string, ComposerThreadDraftState>;
   rewindingThreadKeys: ReadonlySet<string>;
@@ -2115,6 +2115,9 @@ function draftThreadsEqual(left: DraftThreadState | undefined, right: DraftThrea
     left.workspaceExplicit === right.workspaceExplicit &&
     checkoutPullRequestsEqual(left.checkoutPullRequest, right.checkoutPullRequest) &&
     worktreeRepositoriesEqual(left.worktreeRepositories, right.worktreeRepositories) &&
+    left.newThreadWorkstreamId === right.newThreadWorkstreamId &&
+    left.newThreadAlwaysShow === right.newThreadAlwaysShow &&
+    left.retained === right.retained &&
     sameThreadGroup(left.group, right.group) &&
     scopedThreadRefsEqual(left.promotedTo, right.promotedTo)
   );
@@ -3029,9 +3032,12 @@ function verifyPersistedAttachments(
     }
     const imageIdSet = new Set(current.images.map((image) => image.id));
     const savedUrls = new Map(saved.map(({ id, dataUrl }) => [id, dataUrl]));
-    const ownedAttachments = current.persistedAttachments.filter(({ id }) => imageIdSet.has(id));
+    const ownedAttachments = current.persistedAttachments.filter(
+      // Jones: an auto-launch recovery attachment persists without its bytes.
+      ({ id, autoLaunchRecovery }) => autoLaunchRecovery || imageIdSet.has(id),
+    );
     const confirmedAttachments = ownedAttachments.filter(
-      ({ id, dataUrl }) => savedUrls.get(id) === dataUrl,
+      ({ id, dataUrl, autoLaunchRecovery }) => autoLaunchRecovery || savedUrls.get(id) === dataUrl,
     );
     // A deferred write still carries the unconfirmed records; it clears their warning when it lands.
     const persistedAttachments = deferred ? ownedAttachments : confirmedAttachments;
@@ -3269,6 +3275,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
         logicalProjectDraftThreadKeyByLogicalProjectKey: {},
         backgroundSubmissionThreadKeys: {},
         promotedDraftRedirects: {},
+        promotedRetainedDrafts: {},
         sendingDraftsByThreadKey: {},
         rewindingThreadKeys: new Set<string>(),
         stickyModelSelectionByProvider: {},
@@ -3441,6 +3448,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                 previousThreadKeyForLogicalProject,
               ) &&
               !isDraftThreadPromoting(previousDraftThread) &&
+              previousDraftThread?.retained !== true &&
               !hasPendingKeys(previousThreadKeyForLogicalProject) &&
               !composerDraftHasUserContent(
                 state.draftsByThreadKey[previousThreadKeyForLogicalProject],
@@ -5129,25 +5137,17 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             return;
           }
           composerDraftClearedKeys.add(threadKey);
-          const nextDraft: ComposerThreadDraftState = {
-            ...current,
-            ...composerDraftContent(createEmptyThreadDraft()),
-          };
           set((state) => {
-            const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
-            if (shouldRemoveDraft(nextDraft)) {
-              delete nextDraftsByThreadKey[threadKey];
-            } else {
-              nextDraftsByThreadKey[threadKey] = nextDraft;
+            const draftsByThreadKey = clearedComposerDrafts(state, threadKey);
+            if (!options?.keepSavedUntil) {
+              return draftsByThreadKey === state.draftsByThreadKey ? state : { draftsByThreadKey };
             }
             return {
-              draftsByThreadKey: nextDraftsByThreadKey,
-              ...(options?.keepSavedUntil && {
-                sendingDraftsByThreadKey: {
-                  ...state.sendingDraftsByThreadKey,
-                  [threadKey]: current,
-                },
-              }),
+              draftsByThreadKey,
+              sendingDraftsByThreadKey: {
+                ...state.sendingDraftsByThreadKey,
+                [threadKey]: current,
+              },
             };
           });
           const release = () =>
@@ -5380,7 +5380,9 @@ export async function reserveAutoDraftLaunch(
         state: { capturedState: { ...state, ...patch } },
         version: COMPOSER_DRAFT_STORAGE_VERSION,
       });
+      // Upstream returns null when it cannot read other tabs' drafts to merge with.
       if (
+        text === null ||
         !Equal.equals(
           composerDraftPendingWrite?.merged.draftThreadsByThreadKey[draftId]?.pendingAutoLaunch,
           record,
@@ -5532,7 +5534,10 @@ export function settleAutoDraftLaunch(
         state: { capturedState: { ...state, ...patch } },
         version: COMPOSER_DRAFT_STORAGE_VERSION,
       });
-      if (composerDraftPendingWrite?.merged.draftThreadsByThreadKey[draftId]?.pendingAutoLaunch)
+      if (
+        text === null ||
+        composerDraftPendingWrite?.merged.draftThreadsByThreadKey[draftId]?.pendingAutoLaunch
+      )
         return;
       writeComposerDraftState(COMPOSER_DRAFT_STORAGE_KEY, text);
     } catch {
@@ -5739,6 +5744,11 @@ export function useComposerThreadDraft(threadRef: ComposerThreadTarget): Compose
   return useComposerDraftStore((state) => {
     return getComposerDraftState(state, threadRef) ?? EMPTY_THREAD_DRAFT;
   });
+}
+
+/** Persist a transcript before acknowledging its native delivery. */
+export function flushComposerDraftStorage(): void {
+  composerDebouncedStorage.flush();
 }
 
 function computeUnsentDraftKeys(

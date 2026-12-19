@@ -371,6 +371,10 @@ export function useQueuedRunEdit(input: {
         target,
         records.filter((record): record is ThreadContextRecord => record.kind === "thread"),
       );
+      store.setWorkstreamContexts(
+        target,
+        records.filter((record): record is WorkstreamContextRecord => record.kind === "workstream"),
+      );
       store.setEnvironmentContexts(
         target,
         records.filter(

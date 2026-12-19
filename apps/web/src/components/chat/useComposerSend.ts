@@ -1,7 +1,21 @@
-import * as Equal from "effect/Equal";
-import { type M, useMessages, msg } from "gt-react";
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-
+import { namedClipboardTarget, writeTextToClipboard } from "~/hooks/useCopyToClipboard";
+import { withMessageContext } from "../../jones/composer/messageContext";
+import {
+  acknowledgeAccountRouting,
+  canRouteAccountForSelection,
+} from "../../jones/accountRouting/composerAccountRouting";
+import {
+  captureAutoLaunch,
+  type AutoLaunchRecoveryRecord,
+} from "../../jones/accountRouting/autoLaunchRecovery";
+import {
+  resolveFirstSendWorktreePreparation,
+  usesVerifiedDefault,
+} from "../../jones/composer/firstSendWorktree";
+import type { EnvironmentContextRecord } from "@t3tools/contracts";
+import { pendingSends } from "../../jones/pendingSends/store";
+import { usePendingTurn } from "../../jones/pendingSends/usePendingTurn";
+import { createPendingComposerRecovery } from "../../jones/pendingSends/composerRecovery";
 import {
   isClearComposerCommand,
   isForkComposerCommand,
@@ -110,7 +124,7 @@ import {
 import { readThreadShell } from "../../state/entities";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { startComposerTurn, threadEnvironment } from "../../state/threads";
+import { threadEnvironment } from "../../state/threads";
 import { vcsEnvironment } from "../../state/vcs";
 import { runMobileComposerTransition } from "./draftHeroTransition";
 import { useClientSettingsHydrated } from "../../hooks/useSettings";
@@ -185,8 +199,7 @@ import type { useQueuedRunEdit } from "./useQueuedRunEdit";
 import type { useTimelineFollow } from "./useTimelineFollow";
 import type { useUsageLimitsPanel } from "./useUsageLimitsPanel";
 import type { useWorktreeSetup } from "./useWorktreeSetup";
-import { m } from "~/i18n/messages";
-import { msg } from "gt-react";
+import { type M, useMessages, msg } from "gt-react";
 import { restoreComposerDraft } from "./chatViewSend";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import * as Equal from "effect/Equal";
@@ -437,9 +450,7 @@ export function useComposerSend(input: ComposerSendInput) {
   const navigate = useNavigate();
   const router = useRouter();
   const clientSettingsHydrated = useClientSettingsHydrated();
-  const startThreadTurn = useOrchestrationCommand(startComposerTurn, {
-    reportFailure: false,
-  });
+  const startThreadTurn = usePendingTurn();
   const uploadThreadFeedback = useOrchestrationCommand(threadEnvironment.uploadFeedback, {
     reportFailure: false,
   });
@@ -1444,8 +1455,9 @@ export function useComposerSend(input: ComposerSendInput) {
       composerTerminalContextsRef.current = [];
       composerEnvironmentContextsRef.current = [];
     };
-    const clearSendingComposer = () => {
+    const clearSendingComposer = (keepSavedUntil?: Promise<unknown>) => {
       const cleared = clearSubmittedComposer({
+        ...(keepSavedUntil === undefined ? {} : { keepSavedUntil }),
         routeThreadKey,
         currentRouteThreadKeyRef,
         composerDraftTarget,
@@ -1867,14 +1879,173 @@ export function useComposerSend(input: ComposerSendInput) {
     const sentDraftThreadRef = isLocalDraftThread
       ? scopeThreadRef(environmentId, threadIdForSend)
       : null;
-    // Keep new-thread flows from reusing this draft while attachments and worktree setup settle.
-    if (sentDraftThreadRef) markPromotedDraftThreadByRef(sentDraftThreadRef);
-    clearComposerDraftContent(composerDraftTarget, { keepSavedUntil: turnAttachmentsPromise });
-    // The prompt ref and cursor belong to the thread on screen, which may no longer be this one.
-    if (currentRouteThreadKeyRef.current === routeThreadKey) {
-      promptRef.current = "";
-      composerRef.current?.resetCursorState();
-    }
+    // Auto drafts stay visible until their prepared launch is durably reserved.
+    if (sentDraftThreadRef && !accountRouting) markPromotedDraftThreadByRef(sentDraftThreadRef);
+    let clearedComposer = accountRouting ? null : clearSendingComposer(turnAttachmentsPromise);
+    let savedAutoLaunch: AutoLaunchRecoveryRecord | undefined;
+    let savedEditableAutoDraft: Parameters<typeof settleAutoDraftLaunch>[3];
+    let backgroundDraftOpened = false;
+    const recoveryTarget = () =>
+      draftId && !useComposerDraftStore.getState().draftThreadsByThreadKey[draftId]
+        ? scopeThreadRef(environmentId, threadIdForSend)
+        : composerDraftTarget;
+    const composerRecovery = createPendingComposerRecovery(() =>
+      clearedComposer
+        ? {
+            routeThreadKey,
+            currentRouteThreadKeyRef,
+            backgroundDraftOpened,
+            composerDraftTarget: recoveryTarget(),
+            promptRef,
+            composerImagesRef,
+            composerFilesRef,
+            composerTerminalContextsRef,
+            composerEnvironmentContextsRef,
+            expectedDraft: clearedComposer.draft,
+            isCurrentSend: isCurrentComposerSend,
+            snapshot: {
+              prompt: messageTextForSend,
+              images: sendSnapshot.images,
+              files: composerFilesSnapshot,
+              terminalContexts: composerTerminalContextsSnapshot,
+              previewAnnotations: composerPreviewAnnotationsSnapshot,
+              reviewComments: composerReviewCommentsSnapshot,
+              threadContexts: composerThreadContextsSnapshot,
+              workstreamContexts: composerWorkstreamContextsSnapshot,
+              environmentContexts: composerEnvironmentContextsSnapshot,
+            },
+            resetCursor: (options) => composerRef.current?.resetCursorState(options),
+          }
+        : null,
+    );
+    pendingSends.whenRejected(environmentId, threadIdForSend, messageIdForSend, (entry) => {
+      const creationAccepted =
+        entry.deliveryEvidence?.kind === "launch" &&
+        entry.deliveryEvidence.creation.status === "accepted";
+      if (
+        !creationAccepted &&
+        isLocalDraftThread &&
+        draftId &&
+        draftThread &&
+        (!accountRouting || savedAutoLaunch) &&
+        isCurrentComposerSend()
+      ) {
+        restoreFailedDraftThread(draftId, draftThread, threadIdForSend);
+        clearBackgroundDraftSubmissionByRef(scopeThreadRef(environmentId, threadIdForSend));
+      }
+      const draftInForeground =
+        !backgroundDraftOpened && currentRouteThreadKeyRef.current === routeThreadKey;
+      const recoverInForeground = draftInForeground && isCurrentComposerSend();
+      const restored = savedAutoLaunch ? false : composerRecovery.rejected();
+      if (draftId && savedAutoLaunch)
+        settleAutoDraftLaunch(draftId, savedAutoLaunch, creationAccepted, savedEditableAutoDraft);
+      if (
+        !restored &&
+        recoverInForeground &&
+        !isLocalDraftThread &&
+        entry.deliveryEvidence?.kind === "dispatch" &&
+        entry.deliveryEvidence.status === "rejected" &&
+        !entry.message.attachments?.length &&
+        !entry.message.context &&
+        sendSnapshot.draftText.trim().length > 0 &&
+        composerDraftHasUserContent(
+          useComposerDraftStore.getState().getComposerDraft(recoveryTarget()),
+        )
+      ) {
+        pendingSends.dismiss(entry.key);
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: "Message not sent",
+            description: "Your new draft was kept. Copy the failed message to send it again.",
+            timeout: 0,
+            data: { hideCopyButton: true },
+            actionProps: {
+              children: "Copy message",
+              onClick: () => {
+                void writeTextToClipboard(
+                  sendSnapshot.draftText,
+                  namedClipboardTarget("failed message"),
+                ).catch(() => undefined);
+              },
+            },
+          }),
+        );
+      }
+      if (
+        isLocalDraftThread &&
+        entry.deliveryEvidence?.kind === "launch" &&
+        entry.deliveryEvidence.creation.status === "accepted"
+      ) {
+        if (draftInForeground && !recoverInForeground) return;
+        const provenThreadRef = scopeThreadRef(
+          environmentId,
+          entry.deliveryEvidence.creation.threadId,
+        );
+        const draftSession = draftId
+          ? useComposerDraftStore.getState().getDraftSession(draftId)
+          : null;
+        const finalizeRecoveredDraft = () => {
+          const drafts = useComposerDraftStore.getState();
+          const destination = drafts.draftsByThreadKey[scopedThreadKey(provenThreadRef)];
+          if (destination && destination !== drafts.getComposerDraft(composerDraftTarget)) return;
+          if (recoverInForeground) {
+            if (!draftId || !draftSession || drafts.getDraftSession(draftId) !== draftSession)
+              return;
+            drafts.markDraftThreadPromoting(draftId, provenThreadRef);
+            drafts.finalizePromotedDraftThread(draftId);
+            clearBackgroundDraftSubmissionByRef(provenThreadRef);
+          } else {
+            finalizePromotedDraftThreadByRef(provenThreadRef);
+          }
+        };
+        if (recoverInForeground) {
+          // Keep the draft route renderable until the proven thread takes over. Navigation
+          // can resolve before React settles; component ownership refs can clear on takeover.
+          void navigate({
+            to: "/$environmentId/$threadId",
+            params: buildThreadRouteParams(provenThreadRef),
+          }).then(
+            () => {
+              const { location, resolvedLocation, status } = router.state;
+              if (
+                router.latestLocation !== location ||
+                !isThreadRoutePathname(location.pathname, provenThreadRef)
+              )
+                return;
+              const finalizeAfterTakeover = () => {
+                const { matches } = router.state;
+                if (
+                  router.latestLocation === location &&
+                  router.state.location === location &&
+                  matches.at(-1)?.routeId === "/_chat/$environmentId/$threadId" &&
+                  matches.every((match) => match.status === "success")
+                ) {
+                  finalizeRecoveredDraft();
+                }
+              };
+              if (status === "idle") {
+                if (resolvedLocation === location) finalizeAfterTakeover();
+              } else {
+                const unsubscribe = router.subscribe("onResolved", ({ toLocation }) => {
+                  unsubscribe();
+                  if (toLocation === location) finalizeAfterTakeover();
+                });
+              }
+            },
+            () => undefined,
+          );
+        } else {
+          finalizeRecoveredDraft();
+        }
+      }
+    });
+    pendingSends.whenAccepted(
+      environmentId,
+      threadIdForSend,
+      messageIdForSend,
+      composerRecovery.accepted,
+    );
 
     const title = deriveComposerSendTitle(sendSnapshot, m);
     const threadCreateModelSelection = createModelSelection(

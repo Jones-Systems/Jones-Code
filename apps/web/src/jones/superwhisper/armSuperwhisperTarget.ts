@@ -8,7 +8,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg } from "gt-react";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { stackedThreadToast, toastManager } from "../../components/ui/toast";
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/messages";
 import { notifySuperwhisperArmEnded } from "./superwhisperPresentation";
 import {
   getDesktopSuperwhisperBridge,

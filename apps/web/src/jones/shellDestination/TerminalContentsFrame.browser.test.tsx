@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vite-plus/test";
 import { render } from "../../../test/render";
-import { GhosttyTerminalSurface } from "../../terminal/ghostty/surface";
+import { GhosttyTerminalSurface } from "@t3tools/terminal-ghostty/surface";
 import { TerminalContentsFrame } from "./TerminalContentsFrame";
 import "../../index.css";
 

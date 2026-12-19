@@ -22,7 +22,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
-import { expect, it, vi } from "vite-plus/test";
+import { expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import { act, render } from "../../../test/render";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
@@ -156,7 +156,7 @@ vi.mock(import("../../lib/storage"), async (original) => {
     // This fixture seeds a routing draft in an origin shared by other browser suites.
     createDeferredStorage: <Value,>(
       _base: Parameters<typeof storage.createDeferredStorage<Value>>[0],
-      serialize: (value: Value) => string,
+      serialize: (value: Value) => string | null,
       debounceMs?: number,
     ) => storage.createDeferredStorage(storage.createMemoryStorage(), serialize, debounceMs),
   };

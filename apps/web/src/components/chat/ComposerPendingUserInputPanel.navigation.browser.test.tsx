@@ -227,7 +227,8 @@ function PanelProbe(props: ProbeProps) {
   );
 }
 
-it("keeps keyboard focus on the options when an answer moves to the next question", async () => {
+// Jones: an answer does not advance the card, so keyboard focus and the question on screen stay put.
+it("keeps keyboard focus and the question in place when an option is answered", async () => {
   await using screen = await render(
     <PanelProbe
       environmentId={EnvironmentId.make("focus-environment")}
@@ -239,17 +240,17 @@ it("keeps keyboard focus on the options when an answer moves to the next questio
   option.element().focus();
   await userEvent.keyboard("{Enter}");
   await act(() => vi.advanceTimersByTime(200));
-  await expect.element(screen.getByText("Choose for question 2")).toBeVisible();
+  await expect.element(screen.getByText("Choose for question 1")).toBeVisible();
   await expect.element(option).toHaveFocus();
   await expect
-    .element(screen.getByRole("group", { name: "Choose for question 2" }))
+    .element(screen.getByRole("group", { name: "Choose for question 1" }))
     .toContainElement(option.element() as HTMLElement);
 
   const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
   elsewhere.element().focus();
   await userEvent.keyboard("1");
   await act(() => vi.advanceTimersByTime(200));
-  await expect.element(screen.getByText("Choose for question 3")).toBeVisible();
+  await expect.element(screen.getByText("Choose for question 1")).toBeVisible();
   await expect.element(elsewhere).toHaveFocus();
 });
 
