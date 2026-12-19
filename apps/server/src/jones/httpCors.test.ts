@@ -12,18 +12,12 @@ const putPaths = [
   "/api/jones-fleet-updates/enrollment",
   "/api/jones-fleet-updates/leader",
   "/api/jones-fleet-updates/plan-directive",
-  "/api/jones/preview-companion/default",
-  "/api/jones/preview-companion/threads/thread-123",
   "/api/voice-review/settings",
 ] as const;
 const webhookPath = "/api/hooks/hook-123/synthetic-token";
 const unrelatedPaths = [
   "/api/environment",
   "/api/jones-fleet-updates/plan-directive/fence",
-  "/api/jones/preview-companion/hosts",
-  "/api/jones/preview-companion/default/extra",
-  "/api/jones/preview-companion/threads",
-  "/api/jones/preview-companion/threads/thread-123/extra",
   "/api/hooks/hook-123",
   "/api/hooks/hook-123/synthetic-token/extra",
   "/api/voice-review/settings/extra",

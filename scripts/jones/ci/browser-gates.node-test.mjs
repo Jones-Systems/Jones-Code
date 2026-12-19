@@ -11,9 +11,9 @@ function report() {
   return { testResults: [...modules.values()] };
 }
 
-NodeTest.test("browser gates accept five passing cases with their expected files", () => {
+NodeTest.test("browser gates accept four passing cases with their expected files", () => {
   const results = report();
-  results.testResults[1].assertionResults.push({
+  results.testResults[0].assertionResults.push({
     title: "unrelated platform skip",
     status: "pending",
   });
@@ -36,8 +36,12 @@ for (const [description, alter, expected] of [
   ],
   [
     "wrong-file",
-    (modules) => modules[1].assertionResults.push(modules[0].assertionResults.pop()),
-    /HtmlRender\.test\.ts \(passed\)/,
+    (modules) =>
+      modules.push({
+        name: "apps/server/src/other.test.ts",
+        assertionResults: [modules[0].assertionResults.pop()],
+      }),
+    /other\.test\.ts \(passed\)/,
   ],
 ]) {
   NodeTest.test(`browser gates reject a ${description} required case`, () => {

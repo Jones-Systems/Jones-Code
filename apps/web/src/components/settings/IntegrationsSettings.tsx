@@ -1,4 +1,3 @@
-import { BrowserHostsSettings } from "../../jones/previewCompanion/BrowserHostsSettings";
 import { DecisionSnapshotAccessSettings } from "../../jones/settings/DecisionSnapshotAccessSettings";
 import { DeviceHostUpdates } from "../device/DeviceHostUpdates";
 import { DeviceToolVersions } from "../device/DeviceToolVersions";
@@ -1683,8 +1682,7 @@ export function BrowserSettingsPanel() {
 
   return (
     <SettingsPageContainer>
-      <BrowserHostsSettings />
-      <SettingsSection id="browser-agent-access" title="Agent access">
+      <SettingsSection id="browser-agent-access" title={gt`Agent access`}>
         <AgentBrowserAccessSetting />
       </SettingsSection>
       <SettingsSection id="browser" title={gt`Browsing`}>

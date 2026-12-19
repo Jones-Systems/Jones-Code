@@ -122,11 +122,6 @@ const DEV_SUPERVISED_LAUNCH_FLAG = "--t3code-dev-supervised";
 /** @public */
 export const make = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
-  if (environment.previewCompanionProduct) {
-    return DesktopClerk.of({
-      configure: Effect.fn("desktop.clerk.configure.previewCompanion")(function* () {}),
-    });
-  }
   const electronApp = yield* ElectronApp.ElectronApp;
   const shell = yield* ElectronShell.ElectronShell;
   const path = yield* Path.Path;

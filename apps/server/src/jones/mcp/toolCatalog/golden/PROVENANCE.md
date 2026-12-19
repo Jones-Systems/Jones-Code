@@ -23,10 +23,10 @@ one tool, sorted by name:
 
 ## Provenance
 
-Generated on 2026-12-16 EST by the write mode of `ToolCatalog.golden.test.ts`
-on `feat/typed-device-mcp-actions`, based on `045b355240`.
-The catalog contains 192 tools. This update adds five typed device interactions
-with the same thread-only visibility as the existing device tools.
+Generated on 2026-12-19 EST by the write mode of `ToolCatalog.golden.test.ts`
+on `chore/restore-upstream-t3-browser`, based on `6752db5333`.
+The catalog contains 191 tools. This update removes the Jones
+`preview_recording_operation` tool, so the browser tools match upstream T3 Code.
 
 The catalog comes from the registrations of `McpHttpServer.layer`, which the
 test mirrors: `layerTools`, the workstream fleet peer tools, delegated launch

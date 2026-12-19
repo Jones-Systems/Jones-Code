@@ -9,7 +9,6 @@ import type {
   JonesInstallPlanState,
 } from "./jones/installPlan.ts";
 import * as Schema from "effect/Schema";
-import type { DesktopCompanionBridge } from "./jones/previewCompanion.ts";
 import type { PreviewCaptureFailureEncoded } from "./previewCapture.ts";
 
 import {
@@ -23,18 +22,6 @@ import type {
   DesktopDeviceMediaTunnelInput,
   DesktopDeviceMediaTunnel,
 } from "./jones/deviceMedia.ts";
-
-import {
-  PreviewAutomationClickInput,
-  PreviewAutomationEvaluateInput,
-  PreviewAutomationPressInput,
-  PreviewAutomationRuntimeIdentity,
-  PreviewAutomationScrollInput,
-  PreviewAutomationSnapshot,
-  PreviewAutomationStatus,
-  PreviewAutomationTypeInput,
-  PreviewAutomationWaitForInput,
-} from "./previewAutomation.ts";
 import { SnapShotSource } from "./chatAttachment.ts";
 import { EnvironmentId, PortSchema, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { BrowserProfileId } from "./browserProfile.ts";
@@ -688,12 +675,6 @@ export const DesktopPreviewTabIdSchema = Schema.String.check(Schema.isTrimmed())
   Schema.isNonEmpty(),
 );
 
-export const DesktopPreviewAutomationStatusSchema = Schema.Struct({
-  ...PreviewAutomationStatus.fields,
-  tabId: Schema.NullOr(DesktopPreviewTabIdSchema),
-});
-export type DesktopPreviewAutomationStatus = typeof DesktopPreviewAutomationStatusSchema.Type;
-
 export interface DesktopPreviewPointerEvent {
   tabId: string;
   phase: "move" | "click";
@@ -1023,7 +1004,6 @@ export const PreviewAnnotationSubmissionResultSchema: Schema.Codec<PreviewAnnota
 
 export const DesktopPreviewTabInputSchema = Schema.Struct({
   tabId: DesktopPreviewTabIdSchema,
-  deadlineMs: Schema.optional(Schema.Number),
 });
 
 /** Apply zoom and color scheme at creation to avoid flashing browser defaults. */
@@ -1172,47 +1152,10 @@ export const DesktopAppleSpeechTranscribeInputSchema = Schema.Struct({
   pcm: Schema.Uint8Array,
 });
 
-export const DesktopPreviewAutomationClickInputSchema = Schema.Struct({
-  tabId: DesktopPreviewTabIdSchema,
-  deadlineMs: Schema.optional(Schema.Number),
-  input: PreviewAutomationClickInput,
-});
-
-export const DesktopPreviewAutomationTypeInputSchema = Schema.Struct({
-  tabId: DesktopPreviewTabIdSchema,
-  deadlineMs: Schema.optional(Schema.Number),
-  input: PreviewAutomationTypeInput,
-});
-
-export const DesktopPreviewAutomationPressInputSchema = Schema.Struct({
-  tabId: DesktopPreviewTabIdSchema,
-  deadlineMs: Schema.optional(Schema.Number),
-  input: PreviewAutomationPressInput,
-});
-
-export const DesktopPreviewAutomationScrollInputSchema = Schema.Struct({
-  tabId: DesktopPreviewTabIdSchema,
-  deadlineMs: Schema.optional(Schema.Number),
-  input: PreviewAutomationScrollInput,
-});
-
-export const DesktopPreviewAutomationEvaluateInputSchema = Schema.Struct({
-  tabId: DesktopPreviewTabIdSchema,
-  deadlineMs: Schema.optional(Schema.Number),
-  input: PreviewAutomationEvaluateInput,
-});
-
-export const DesktopPreviewAutomationWaitForInputSchema = Schema.Struct({
-  tabId: DesktopPreviewTabIdSchema,
-  deadlineMs: Schema.optional(Schema.Number),
-  input: PreviewAutomationWaitForInput,
-});
-
 export const SystemSettingsPaneSchema = Schema.Literals(["full-disk-access"]);
 export type SystemSettingsPane = typeof SystemSettingsPaneSchema.Type;
 
 export interface DesktopBridge {
-  getPreviewAutomationRuntimeIdentity?: () => Promise<PreviewAutomationRuntimeIdentity>;
   getConnectionCatalogSnapshot?: () => Promise<string | null>;
   listConnectionCompatibilityHints?: () => Promise<
     ReadonlyArray<{
@@ -1228,7 +1171,6 @@ export interface DesktopBridge {
   }) => Promise<boolean>;
 
   threadMonitor?: DesktopThreadMonitorMainBridge;
-  previewCompanion?: DesktopCompanionBridge;
   superwhisper?: DesktopSuperwhisperBridge;
   jarvisStatus?: DesktopJarvisStatusBridge;
   uiVariations?: DesktopUiVariationsBridge;
@@ -1585,37 +1527,6 @@ export interface DesktopPreviewBridge {
       mimeType: string,
       data: Uint8Array,
     ) => Promise<DesktopPreviewRecordingArtifact>;
-  };
-  /** Legacy desktop builds expose this capability; current server-driven tabs omit it. */
-  automation?: {
-    status: (tabId: string) => Promise<DesktopPreviewAutomationStatus>;
-    snapshot: (tabId: string, deadlineMs?: number) => Promise<PreviewAutomationSnapshot>;
-    click: (
-      tabId: string,
-      input: PreviewAutomationClickInput,
-      deadlineMs?: number,
-    ) => Promise<void>;
-    type: (tabId: string, input: PreviewAutomationTypeInput, deadlineMs?: number) => Promise<void>;
-    press: (
-      tabId: string,
-      input: PreviewAutomationPressInput,
-      deadlineMs?: number,
-    ) => Promise<void>;
-    scroll: (
-      tabId: string,
-      input: PreviewAutomationScrollInput,
-      deadlineMs?: number,
-    ) => Promise<void>;
-    evaluate: (
-      tabId: string,
-      input: PreviewAutomationEvaluateInput,
-      deadlineMs?: number,
-    ) => Promise<unknown>;
-    waitFor: (
-      tabId: string,
-      input: PreviewAutomationWaitForInput,
-      deadlineMs?: number,
-    ) => Promise<void>;
   };
   onStateChange: (listener: (tabId: string, state: DesktopPreviewTabState) => void) => () => void;
   onPointerEvent: (listener: (event: DesktopPreviewPointerEvent) => void) => () => void;

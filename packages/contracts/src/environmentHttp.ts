@@ -984,7 +984,6 @@ const {
   EnvironmentRemoteAdmissionReviewHttpApi,
   EnvironmentRequestManagementHttpApi,
   EnvironmentPersonalWorkstreamsHttpApi,
-  EnvironmentPreviewCompanionHttpApi,
   EnvironmentImportedHistoryHttpApi,
   EnvironmentJonesUpdatesHttpApi,
   EnvironmentFleetUpdatesHttpApi,
@@ -1543,6 +1542,5 @@ export class EnvironmentHttpApi extends HttpApi.make("environment")
   .add(EnvironmentRequestManagementHttpApi)
   .add(EnvironmentPersonalWorkstreamsHttpApi)
   .add(EnvironmentImportedHistoryHttpApi)
-  .add(EnvironmentPreviewCompanionHttpApi)
   .add(EnvironmentWebhooksHttpApi)
   .add(EnvironmentPeerLinkHttpApi) {}

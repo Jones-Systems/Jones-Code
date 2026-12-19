@@ -10,7 +10,6 @@ import {
   JonesNativeStartupRefusal,
   type JonesNativeWriterAdmission,
 } from "@t3tools/shared/jones/nativeWriterFence";
-import { isCompanionPackage } from "@t3tools/shared/jones/previewCompanionProduct";
 import { holdJonesColdStartup } from "./jonesColdBackendCustody.ts";
 import { jonesNativeHelperSource } from "./jonesNativeHelperSource.ts";
 import { resolveDesktopUserDataOverride } from "../../app/DesktopUserDataOverride.ts";
@@ -201,6 +200,28 @@ export function reportJonesNativeStartupRefusal(
   output.exit(1);
 }
 
+/** CLI file launches may have no app-root manifest; packaged metadata must always be readable. */
+export function readDesktopPackageMetadata(input: {
+  readonly isPackaged: boolean;
+  readonly readPackage: () => string;
+}): unknown {
+  let raw: string;
+  try {
+    raw = input.readPackage();
+  } catch (error) {
+    if (
+      !input.isPackaged &&
+      error !== null &&
+      typeof error === "object" &&
+      "code" in error &&
+      (error.code === "ENOENT" || error.code === "ENOTDIR")
+    )
+      return {};
+    throw error;
+  }
+  return JSON.parse(raw);
+}
+
 export function holdJonesDesktopNativeWriterFence(input: {
   readonly platform: string;
   readonly env: Record<string, string | undefined>;
@@ -211,7 +232,7 @@ export function holdJonesDesktopNativeWriterFence(input: {
 }): void {
   desktopOwnerRegistry[desktopOwnerSlot] = undefined;
   holdJonesColdStartup(input.env);
-  if (input.platform !== "darwin" || isCompanionPackage(input.metadata)) return;
+  if (input.platform !== "darwin") return;
   const explicitHome = input.env.T3CODE_HOME?.trim();
   const home = explicitHome || NodePath.join(input.homeDirectory, ".t3");
   const development = Boolean(input.env.VITE_DEV_SERVER_URL?.trim());

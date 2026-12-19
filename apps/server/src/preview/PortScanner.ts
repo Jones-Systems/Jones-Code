@@ -1508,11 +1508,7 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
 
 export const layer = Layer.effect(PortDiscovery, make);
 
-/**
- * A scanner that tracks nothing, for tests that build provider runners without a host.
- *
- * @public Upstream test seam; Jones tests do not import it.
- */
+/** A scanner that tracks nothing, for tests that build provider runners without a host. */
 export const layerTestWith = (
   overrides?: Partial<Pick<PortDiscovery["Service"], "hasAgentServerForThreads">>,
 ) =>
