@@ -24,12 +24,14 @@ one tool, sorted by name:
 ## Provenance
 
 Generated on 2026-12-19 EST by the write mode of `ToolCatalog.golden.test.ts`
-on `chore/restore-upstream-t3-browser`, merged with `main` at `ac49c3c61f`.
-The catalog contains 191 tools. This update removes the Jones
-`preview_recording_operation` tool, so the browser tools match upstream T3 Code.
-It keeps the input schemas from `main` for `t3_thread_checklist_read` and
-`t3_thread_checklist_update`: both accept an optional `checklistId` and
-`showInChat`, and the update tool gains the `create_checklist` action.
+on `sync/t3-8f712c20-top-gates`, the top of the upstream T3 Code sync that
+merges upstream `15d46e5a8508` above `89409d4e5a`. The catalog contains 191
+tools. Upstream changed the input schemas of 16 tools: `ci_logs`, `ci_rerun`,
+the six `pull_request_*` tools, `request_secret`, `schedule_task`,
+`t3_theme_set`, `t3_thread_group`, `t3_thread_import`, `t3_thread_launch`,
+`t3_thread_list` and `t3_thread_send_attachments`. Their toolkit source changes
+match upstream's `597f909ce78f..15d46e5a8508` diff. No tool is added or
+dropped, and every Jones schema field from `main` is kept.
 
 The catalog comes from the registrations of `McpHttpServer.layer`, which the
 test mirrors: `layerTools`, the workstream fleet peer tools, delegated launch
