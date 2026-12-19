@@ -79,6 +79,10 @@
       "types": "./src/jones/fleetUpdates/index.ts",
       "import": "./src/jones/fleetUpdates/index.ts"
     },
+    "./jones/routingIndex": {
+      "types": "./src/jones/routingIndex.ts",
+      "import": "./src/jones/routingIndex.ts"
+    },
     "./jones/organizationMetadata": {
       "types": "./src/jones/organizationMetadata.ts",
       "import": "./src/jones/organizationMetadata.ts"

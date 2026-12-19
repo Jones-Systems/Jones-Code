@@ -4,6 +4,22 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "routing-index",
+      "tests": [
+        "apps/server/src/jones/mcp/routingIndex/RoutingIndexMcpService.test.ts",
+        "apps/server/src/jones/mcp/routingIndex/handlers.test.ts",
+        "apps/server/src/jones/mcp/routingIndex/ranking.test.ts",
+        "packages/contracts/src/jones/routingIndex.test.ts",
+        "apps/server/src/jones/mcp/registrationInventory.test.ts",
+        "apps/server/src/jones/ingressProvenance/IngressProvenanceService.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/draft.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/preambleCadence.test.ts",
+        "apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts",
+        "apps/server/src/provider/AgentContextBudget.test.ts"
+      ],
+      "scope": "Search eligible unsettled main threads by routing metadata and owner excerpts, hydrate the winning page, and guide Dispatcher turns to verify one target before sending."
+    },
+    {
       "id": "attachment-upload-recovery",
       "tests": [
         "packages/client-runtime/src/rpc/http.test.ts",
@@ -227,6 +243,9 @@
         "infra/relay/stories/AgentActivityAndPush.story.ts",
         "infra/relay/stories/jones/DispatcherDegradation.story.ts",
         "apps/server/src/jones/dispatcher/DispatcherSlotService.test.ts",
+        "apps/server/src/jones/dispatcher/DispatcherRunTelemetry.test.ts",
+        "apps/server/src/jones/dispatcher/rotationPolicy.test.ts",
+        "apps/server/src/jones/dispatcher/rotationSafety.test.ts",
         "apps/server/src/jones/dispatcher/failoverOrderStore.test.ts",
         "apps/web/src/jones/dispatcher/model.test.ts",
         "apps/web/src/jones/dispatcher/DispatcherNotificationCoordinator.browser.test.tsx",
@@ -249,7 +268,8 @@
         "apps/server/src/jones/persistence/Migrations.test.ts",
         "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
         "apps/server/src/jones/updates/migrationPlan.test.ts"
-      ]
+      ],
+      "scope": "Server-owned Dispatcher binding, read-only per-run MCP telemetry, and automatic rotation after a completed run when context or age reaches its threshold. EventSink revalidates the bound thread and its duties before accepting the replacement with the same project and model selection. Runtime startup owns one committed-event observer. MCP tool spans forward observations before result compaction."
     },
     {
       "id": "superwhisper-capture",

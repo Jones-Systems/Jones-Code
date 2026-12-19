@@ -17,6 +17,7 @@ import * as NodeSqlite from "node:sqlite";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { fixture, command } from "./Conformance.testkit.ts";
+import { recreate } from "../workspaceRecreation/Native.ts";
 import { Receipts, layer, RetirementError, RetirementReservationOwner } from "./Receipts.ts";
 import {
   REMOVAL_TIMEOUT_MS,
@@ -931,8 +932,38 @@ export const retirementCases: Record<string, () => Promise<void>> = {
             f.db.prepare("SELECT receipt_json FROM jones_workspace_retirement_receipts").get()!
               .receipt_json,
           );
-          await command(repo, ["worktree", "add", worktree, "task"]);
+          const retired = compiledMain3acaCodec14(old);
+          const oldIncarnationId = retired.incarnation;
+          await NodeAssert.rejects(
+            run(
+              Effect.gen(function* () {
+                const store = yield* Receipts;
+                yield* store.begin({ ...retired, id: "reuse", journal: "reuse", state: "intent" });
+              }),
+            ),
+            { reason: "retired_incarnation_reused", target: worktree },
+          );
+
+          // The filesystem can reuse both directory inodes. Native recreation records a fresh breadcrumb.
+          NodeAssert.ok(retired.qualification.head);
+          const recreated = await recreate({
+            cwd: repo,
+            owner: "new-owner",
+            alternatePath: NodePath.join(base, "alternate"),
+            source: {
+              id: retired.id,
+              incarnation: oldIncarnationId,
+              binding: retired.binding,
+              head: retired.qualification.head,
+              branch: retired.qualification.branch ?? null,
+            },
+          });
+          NodeAssert.equal(recreated.path, worktree);
+          NodeAssert.equal(recreated.branch, "refs/heads/task");
           input.expected = await binding(worktree);
+          NodeAssert.ok(input.expected.breadcrumb_id);
+          const newIncarnationId = incarnation(input.expected);
+          NodeAssert.notEqual(newIncarnationId, oldIncarnationId);
           await run(
             Effect.gen(function* () {
               const store = yield* Receipts;

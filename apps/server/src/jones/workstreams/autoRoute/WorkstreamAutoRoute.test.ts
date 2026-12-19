@@ -37,6 +37,7 @@ import nameIconMigration from "../../persistence/Migrations/161_JonesWorkstreamN
 import fleetMigration from "../../persistence/Migrations/168_JonesPersonalWorkstreamFleet.ts";
 import autoRouteMigration from "../../persistence/Migrations/158_JonesWorkstreamAutoRoute.ts";
 import routedUnseenMigration from "../../persistence/Migrations/182_JonesWorkstreamRoutedUnseen.ts";
+import descriptionsMigration from "../../persistence/Migrations/200_JonesWorkstreamDescriptions.ts";
 import * as Personal from "../personal/service.ts";
 import * as AutoRoute from "./WorkstreamAutoRoute.ts";
 import * as Model from "./WorkstreamClassifierModel.ts";
@@ -75,6 +76,7 @@ const makeFixture = () => {
       yield* fleetMigration;
       yield* autoRouteMigration;
       yield* routedUnseenMigration;
+      yield* descriptionsMigration;
     }),
   ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })));
   const base = Personal.layer.pipe(

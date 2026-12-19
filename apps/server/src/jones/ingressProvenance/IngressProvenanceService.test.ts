@@ -751,9 +751,15 @@ describe("Dispatcher routing note", () => {
           }),
           `${DISPATCHER_ROUTING_NOTE}\n\nClean up storage across every environment`,
         );
+        assert.include(DISPATCHER_ROUTING_NOTE, "t3_routing_index first");
+        assert.include(DISPATCHER_ROUTING_NOTE, "at most one targeted t3_thread_read");
+        assert.include(DISPATCHER_ROUTING_NOTE, "expectedThreadCreatedAt");
         assert.include(DISPATCHER_ROUTING_NOTE, "t3_thread_launch");
         assert.include(DISPATCHER_ROUTING_NOTE, "Workstream");
         assert.include(DISPATCHER_ROUTING_NOTE, "Always Show");
+        assert.include(DISPATCHER_ROUTING_NOTE, "Reuse the visible thread that owns the work");
+        assert.include(DISPATCHER_ROUTING_NOTE, "Do not use awaitResult");
+        assert.include(DISPATCHER_ROUTING_NOTE, "dedicated coordinator thread");
 
         // A Jarvis request keeps its origin marker ahead of the routing note.
         assert.equal(

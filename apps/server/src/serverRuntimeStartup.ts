@@ -760,12 +760,16 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
             .pipe(
               Effect.andThen(
                 Option.isSome(dispatcher)
-                  ? forkParked(
-                      serverEnvironment.getEnvironmentId.pipe(
-                        Effect.flatMap((environmentId) =>
-                          dispatcher.value.observeDegradation(
-                            environmentId,
-                            agentAwarenessRelay.publishDispatcherDegradation,
+                  ? forkParked(dispatcher.value.observeRuns).pipe(
+                      Effect.andThen(
+                        forkParked(
+                          serverEnvironment.getEnvironmentId.pipe(
+                            Effect.flatMap((environmentId) =>
+                              dispatcher.value.observeDegradation(
+                                environmentId,
+                                agentAwarenessRelay.publishDispatcherDegradation,
+                              ),
+                            ),
                           ),
                         ),
                       ),

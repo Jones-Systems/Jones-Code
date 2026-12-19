@@ -1,3 +1,8 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Invoke the standalone Node selector with isolated Actions output files.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import * as NodeZlib from "node:zlib";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -28,6 +33,8 @@ import {
 
 const REPO = "Jones-Systems/Jones-Code";
 const CURRENT = "9000";
+const REPOSITORY_ID = 1394424242;
+const ORACLE = ".github/workflows/jones-nightly-oracle.yml";
 
 /** A one-file zip archive, as upload-artifact produces for a single file. */
 function zip(entries: { name: string; content: string; method?: 0 | 8 }[]): Uint8Array {
@@ -80,8 +87,10 @@ function run(id: number, overrides: Partial<WorkflowRun> = {}): WorkflowRun {
     path: ".github/workflows/ci.yml",
     status: "completed",
     conclusion: "success",
-    repository: { full_name: REPO },
-    head_repository: { full_name: REPO },
+    repository: { id: REPOSITORY_ID, full_name: REPO },
+    head_repository: { id: REPOSITORY_ID, full_name: REPO },
+    run_started_at: "2026-11-28T10:00:00Z",
+    updated_at: "2026-11-28T10:30:00Z",
     ...overrides,
   };
 }
@@ -99,13 +108,13 @@ function weightsText(source: WorkflowRun, options: WeightsOptions = {}): string 
     semantics: "wall-seconds",
     source: {
       repository: REPO,
-      workflowRef: `${REPO}/.github/workflows/ci.yml@refs/heads/main`,
+      workflowRef: `${REPO}/${source.path}@refs/heads/main`,
       runId: String(source.id),
       runAttempt: attempt,
-      event: "push",
+      event: source.event,
       ref: "refs/heads/main",
       headSha: source.head_sha,
-      shardCount: 6,
+      shardCount: 8,
       fileCount: files.length,
       manifestDigest: manifestDigest(files),
       weightsInput: { mode: "checked-in" },
@@ -126,7 +135,12 @@ interface Published {
 /** An Actions API whose runs, artifacts and archives come from `published`. */
 function fakeClient(
   published: Published[],
-  failures: { list?: boolean; download?: boolean; originalAttempt?: boolean } = {},
+  failures: {
+    oracle?: boolean;
+    list?: boolean;
+    download?: boolean;
+    originalAttempt?: boolean;
+  } = {},
 ) {
   const calls: string[] = [];
   const archives = new Map<number, Uint8Array>();
@@ -142,17 +156,31 @@ function fakeClient(
           name: "server-shard-weights-a1",
           size_in_bytes: archive?.length ?? 0,
           expired: false,
-          workflow_run: { id: run.id, head_sha: run.head_sha },
+          created_at: run.updated_at!,
+          expires_at: "2099-01-01T00:00:00Z",
+          digest: `sha256:${sha256(archive ?? "")}`,
+          workflow_run: {
+            id: run.id,
+            head_sha: run.head_sha,
+            head_branch: "main",
+            repository_id: REPOSITORY_ID,
+            head_repository_id: REPOSITORY_ID,
+          },
           ...artifact,
         } satisfies RunArtifact;
       }),
     ]),
   );
   const client: ActionsClient = {
+    listOracleRuns: async () => {
+      calls.push("oracle");
+      if (failures.oracle) throw new Error("oracle returned 502");
+      return published.map(({ run }) => run).filter(({ path }) => path === ORACLE);
+    },
     listSourceRuns: async (limit, range) => {
       calls.push(range ? `history ${range.created}` : `list ${limit}`);
       if (failures.list) throw new Error("/actions/workflows/ci.yml/runs returned 502");
-      const runs = published.map(({ run }) => run);
+      const runs = published.map(({ run }) => run).filter(({ path }) => path !== ORACLE);
       if (!range) return runs;
       const [start = "", end = ""] = range.created.split("..");
       return runs.filter(
@@ -173,9 +201,9 @@ function fakeClient(
       return found.originalAttempt ?? found.run;
     },
     listArtifacts: async (runId, filter) => {
-      calls.push(filter ? `original artifacts ${runId}` : `artifacts ${runId}`);
+      calls.push(`artifacts ${runId}`);
       const artifacts = artifactsByRun.get(Number(runId)) ?? [];
-      return filter ? artifacts.filter(({ name }) => name === filter.name) : artifacts;
+      return artifacts.filter(({ name }) => name === filter.name);
     },
     downloadArtifact: async (artifactId) => {
       calls.push(`download ${artifactId}`);
@@ -200,6 +228,151 @@ const valid = (source: WorkflowRun, attempt = 1): Published => ({
 });
 const artifactOf = (source: WorkflowRun) => valid(source).artifacts![0]!;
 const options = { repository: REPO, currentRunId: CURRENT };
+
+function oracleRun(id: number, overrides: Partial<WorkflowRun> = {}) {
+  return run(id, { path: ORACLE, event: "schedule", ...overrides });
+}
+
+describe("nightly oracle weights", () => {
+  it.each(["schedule", "workflow_dispatch"])(
+    "prefers a complete %s attempt over main pushes and the PR anchor",
+    async (event) => {
+      const source = oracleRun(8003, { event, run_attempt: 2 });
+      const { client, calls } = fakeClient([valid(original), valid(source, 2)]);
+      const selection = await selectWeights(client, prOptions);
+      expect(selection).toMatchObject({
+        mode: "runtime",
+        sourceRunId: "8003",
+        artifactName: "server-shard-weights-a2",
+        digest: weightsDigest(weightsText(source, { attempt: 2 })),
+      });
+      expect(calls).toEqual(["oracle", "artifacts 8003", "download 2"]);
+    },
+  );
+
+  it.each<[string, Partial<WorkflowRun>]>([
+    ["push", { event: "push" }],
+    ["other branch", { head_branch: "dev" }],
+    ["fork", { head_repository: { id: 42, full_name: REPO } }],
+    ["other repository", { repository: { id: REPOSITORY_ID, full_name: "other/repo" } }],
+    ["failed run", { conclusion: "failure" }],
+    ["missing attempt", { run_attempt: 0 }],
+  ])("rejects a nightly %s before reading its artifacts", async (_, overrides) => {
+    const { client, calls } = fakeClient([valid(oracleRun(8003, overrides)), valid(run(8002))]);
+    expect(await selectWeights(client, options)).toMatchObject({ sourceRunId: "8002" });
+    expect(calls).not.toContain("artifacts 8003");
+  });
+
+  it.each<[string, Partial<WeightsSource>]>([
+    ["partial capture", { shardCount: 7 }],
+    ["wrong workflow", { workflowRef: `${REPO}/.github/workflows/ci.yml@refs/heads/main` }],
+    ["wrong event", { event: "workflow_dispatch" }],
+    ["wrong SHA", { headSha: "f".repeat(40) }],
+    ["wrong attempt", { runAttempt: 2 }],
+    ["different run", { runId: "1" }],
+    [
+      "unexpected input",
+      { weightsInput: { mode: "runtime", sourceRunId: "1", digest: "a".repeat(64) } },
+    ],
+  ])("skips a nightly envelope with %s", async (_, change) => {
+    const source = oracleRun(8003);
+    const archive = archiveOf(weightsText(source, { change }));
+    const { client } = fakeClient([
+      { run: source, artifacts: [{ archive }] },
+      valid(oracleRun(8001)),
+    ]);
+    expect(await selectWeights(client, options)).toMatchObject({
+      sourceRunId: "8001",
+      skipped: [expect.stringContaining("records a different")],
+    });
+  });
+
+  it("stops at five oracle runs and falls back to a serial push", async () => {
+    const source = oracleRun(8010);
+    const artifact = artifactOf(source);
+    const { client, calls } = fakeClient([
+      { run: source, artifacts: [{ ...artifact, digest: `sha256:${"0".repeat(64)}` }] },
+      { run: oracleRun(8009), artifacts: [{ ...artifactOf(oracleRun(8009)), size_in_bytes: 1 }] },
+      {
+        run: oracleRun(8008),
+        artifacts: [artifactOf(oracleRun(8008)), artifactOf(oracleRun(8008))],
+      },
+      {
+        run: oracleRun(8007),
+        artifacts: [{ archive: archiveOf(weightsText(oracleRun(8007)).trimEnd()) }],
+      },
+      { run: oracleRun(8006, { run_attempt: 2 }), artifacts: [artifactOf(oracleRun(8006))] },
+      valid(oracleRun(8005)),
+      valid(run(8004)),
+    ]);
+    const selection = await selectWeights(client, options);
+    expect(selection).toMatchObject({
+      sourceRunId: "8004",
+      skipped: [
+        expect.stringContaining("size or digest"),
+        expect.stringContaining("size or digest"),
+        expect.stringContaining("no unique"),
+        expect.stringContaining("newline"),
+        expect.stringContaining("no unique"),
+      ],
+    });
+    expect(calls).not.toContain("artifacts 8005");
+  });
+
+  it("continues to main pushes after an oracle API error", async () => {
+    const { client } = fakeClient([valid(run(8002))], { oracle: true });
+    expect(await selectWeights(client, options)).toMatchObject({
+      sourceRunId: "8002",
+      skipped: [expect.stringContaining("502")],
+    });
+  });
+
+  it("warns only beyond seven days from artifact creation", async () => {
+    const source = oracleRun(8003);
+    const { client } = fakeClient([valid(source)]);
+    const now = vi
+      .spyOn(Date, "now")
+      .mockReturnValue(Date.parse(source.updated_at!) + 7 * 86400000);
+    try {
+      const selected = await selectWeights(client, options);
+      expect(formatSummary(selected, 8)).not.toContain("Warning");
+      now.mockReturnValue(Date.parse(source.updated_at!) + 7 * 86400000 + 1);
+      expect(formatSummary(selected, 8)).toContain("more than 7 days old");
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("reports a warning and emits usable checked-in outputs when the CLI has no token", () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "weights-cli-"));
+    try {
+      const output = NodePath.join(root, "output");
+      const summary = NodePath.join(root, "summary");
+      const log = NodeChildProcess.execFileSync(
+        process.execPath,
+        [NodePath.join(import.meta.dirname, "select.ts")],
+        {
+          encoding: "utf8",
+          env: {
+            GITHUB_OUTPUT: output,
+            GITHUB_STEP_SUMMARY: summary,
+            GITHUB_REPOSITORY: REPO,
+            GITHUB_RUN_ID: CURRENT,
+          },
+        },
+      );
+      expect(log).toContain("::warning::Using checked-in server shard weights");
+      expect(NodeFS.readFileSync(summary, "utf8")).toContain("**Warning:** Using checked-in");
+      expect(readOutputs(NodeFS.readFileSync(output, "utf8"))).toMatchObject({
+        mode: "checked-in",
+        shards: "[1,2,3,4,5,6,7,8]",
+        weights: "",
+      });
+    } finally {
+      NodeFS.rmSync(root, { recursive: true });
+    }
+  });
+});
 
 describe("selectWeights", () => {
   it("uses the newest qualifying main push with valid weights", async () => {
@@ -347,7 +520,7 @@ describe("selectWeights", () => {
 
     expect(selection.mode).toBe("checked-in");
     expect(selection.skipped).toHaveLength(MAX_SOURCE_RUNS);
-    expect(calls[0]).toBe(`list ${MAX_SOURCE_RUNS}`);
+    expect(calls.slice(0, 2)).toEqual(["oracle", `list ${MAX_SOURCE_RUNS}`]);
     expect(calls).not.toContain("artifacts 8000");
   });
 
@@ -355,7 +528,7 @@ describe("selectWeights", () => {
     const { client } = fakeClient([]);
     expect(await selectWeights(client, options)).toEqual({
       mode: "checked-in",
-      reason: `no usable weights in the newest ${MAX_SOURCE_RUNS} successful main pushes`,
+      reason: `no usable weights from the nightly oracle or the newest ${MAX_SOURCE_RUNS} successful main pushes`,
       skipped: [],
     });
   });
@@ -369,7 +542,9 @@ describe("selectWeights", () => {
     const selection = await selectWeights(client, options);
 
     expect(selection.mode).toBe("checked-in");
-    expect(selection.reason).toMatch(/^Actions API: /);
+    expect([selection.reason, ...selection.skipped]).toContainEqual(
+      expect.stringContaining("Actions API: "),
+    );
   });
 
   it("uses exactly a pinned source", async () => {
@@ -404,7 +579,6 @@ describe("selectWeights", () => {
 
 const PR_CREATED_AT = "2026-11-30T17:18:27Z";
 const prOptions = { ...options, pullRequestCreatedAt: PR_CREATED_AT };
-const REPOSITORY_ID = 1394424242;
 const WORKFLOW_ID = 369837552;
 
 function mainPush(id: number, createdAt: string, completedAt: string): WorkflowRun {
@@ -475,10 +649,11 @@ describe("PR creation anchor", () => {
       skipped: [],
     });
     expect(calls).toEqual([
+      "oracle",
       "history 2026-11-23T17:18:27Z..2026-11-30T17:18:27Z",
       "attempt 1 of 8003",
       "attempt 1 of 8002",
-      "original artifacts 8002",
+      "artifacts 8002",
       "download 18002",
     ]);
   });
@@ -493,6 +668,7 @@ describe("PR creation anchor", () => {
     const { archive, ...artifact } = originalArtifact(original);
     const fetch = vi
       .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({ workflow_runs: [] }))
       .mockResolvedValueOnce(Response.json({ total_count: 1, workflow_runs: [rerun] }))
       .mockResolvedValueOnce(Response.json(original))
       .mockResolvedValueOnce(Response.json({ total_count: 1, artifacts: [artifact] }))
@@ -505,9 +681,15 @@ describe("PR creation anchor", () => {
       artifactName: "server-shard-weights-a1",
       digest: weightsDigest(weightsText(original)),
     });
-    const [list, attempt, artifacts, download] = fetch.mock.calls.map(
+    const [oracle, list, attempt, artifacts, download] = fetch.mock.calls.map(
       ([url]) => new URL(String(url)),
     );
+    expect(oracle?.pathname).toBe(`/repos/${REPO}/actions/workflows/jones-nightly-oracle.yml/runs`);
+    expect(Object.fromEntries(oracle!.searchParams)).toEqual({
+      branch: "main",
+      status: "success",
+      per_page: "5",
+    });
     expect(list?.pathname).toBe(`/repos/${REPO}/actions/workflows/ci.yml/runs`);
     expect(Object.fromEntries(list!.searchParams)).toMatchObject({
       created: "2026-11-23T17:18:27Z..2026-11-30T17:18:27Z",
@@ -550,7 +732,7 @@ describe("PR creation anchor", () => {
       expect.stringMatching(/^PR creation anchor: run 8002, attempt 1:/),
     ]);
     expect(calls).not.toContain("attempt 1 of 8001");
-    expect(calls).not.toContain("artifacts 8002");
+    expect(calls.filter((call) => call === "artifacts 8002")).toHaveLength(1);
   });
 
   it("falls back when the original attempt endpoint cannot prove the source", async () => {
@@ -597,6 +779,7 @@ describe("PR creation anchor", () => {
     const fetch = vi
       .spyOn(globalThis, "fetch")
       .mockRejectedValue(new Error("unexpected request"))
+      .mockResolvedValueOnce(Response.json(page(0, [])))
       .mockResolvedValueOnce(Response.json(page(155, fullPage)))
       .mockResolvedValueOnce(Response.json(page(155, [...history.slice(100), original])))
       .mockResolvedValueOnce(Response.json(original))
@@ -609,7 +792,7 @@ describe("PR creation anchor", () => {
       digest: weightsDigest(weightsText(original)),
       skipped: [],
     });
-    const [first, second] = fetch.mock.calls;
+    const [, first, second] = fetch.mock.calls;
     const next = new URL(String(first![0]));
     next.searchParams.set("page", "2");
     expect(second![0]).toBe(next.href);
@@ -625,6 +808,7 @@ describe("PR creation anchor", () => {
     ["a duplicate run", [page(101, fullPage), page(101, fullPage.slice(0, 1))], "duplicate"],
   ] as const)("falls back without probing an anchor for %s", async (_, pages, reason) => {
     const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("unexpected request"));
+    fetch.mockResolvedValueOnce(Response.json(page(0, [])));
     for (const response of pages) fetch.mockResolvedValueOnce(Response.json(response));
     fetch.mockResolvedValueOnce(Response.json(page(0, [])));
 
@@ -632,7 +816,7 @@ describe("PR creation anchor", () => {
       mode: "checked-in",
       skipped: [expect.stringContaining(`${reason} main runs`)],
     });
-    expect(fetch).toHaveBeenCalledTimes(pages.length + 1);
+    expect(fetch).toHaveBeenCalledTimes(pages.length + 2);
     expect(String(fetch.mock.calls.at(-1)?.[0])).toContain("status=success");
   });
 
@@ -643,7 +827,7 @@ describe("PR creation anchor", () => {
 
     expect(await selectWeights(client, prOptions)).toMatchObject({
       mode: "checked-in",
-      skipped: [expect.stringContaining("no unique original weights artifact")],
+      skipped: [expect.stringContaining("no unique weights artifact")],
     });
   });
 
@@ -653,7 +837,7 @@ describe("PR creation anchor", () => {
       const { client, calls } = fakeClient([valid(later), valid(original)]);
       const selection = await selectWeights(client, { ...options, pullRequestCreatedAt });
       expect(selection).toMatchObject({ mode: "runtime", sourceRunId: "8004" });
-      expect(calls[0]).toBe(`list ${MAX_SOURCE_RUNS}`);
+      expect(calls.slice(0, 2)).toEqual(["oracle", `list ${MAX_SOURCE_RUNS}`]);
     },
   );
 
@@ -693,6 +877,7 @@ describe("formatOutputs", () => {
     reason: "using server-shard-weights-a1 from run 8002",
     skipped: [],
     sourceRunId: "8002",
+    created: Date.parse(PR_CREATED_AT),
     artifactName: "server-shard-weights-a1",
     text,
     digest: weightsDigest(text),

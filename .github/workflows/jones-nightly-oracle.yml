@@ -2,7 +2,7 @@ name: Jones nightly server oracle
 
 on:
   schedule:
-    - cron: "41 3 * * *"
+    - cron: "17 6 * * *"
   workflow_dispatch:
 
 permissions:

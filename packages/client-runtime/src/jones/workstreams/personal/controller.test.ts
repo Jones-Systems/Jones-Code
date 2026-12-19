@@ -793,6 +793,40 @@ describe("laptop-authoritative personal Workstreams", () => {
 });
 
 describe("personal Workstreams controller", () => {
+  it("confirms a description clear on a capable server before repairing a legacy replica", async () => {
+    const h = harness();
+    try {
+      h.controller.setEnvironments([connection("a"), connection("b")]);
+      h.frames[0]!.emit(snapshot("a"));
+      expect(
+        await h.controller.create({ name: "Routing", description: "A description" }),
+      ).toMatchObject({
+        ok: false,
+        failure: { reason: "update_required" },
+      });
+      h.frames[1]!.emit({ ...snapshot("b"), supportsDescriptions: true });
+      expect(
+        await h.controller.create({ name: "Routing", description: "  A description  " }),
+      ).toMatchObject({
+        ok: true,
+        value: { description: "A description" },
+      });
+      await flush();
+      expect(h.puts[0]?.w.description).toBe("A description");
+      expect(h.puts[1]?.w).not.toHaveProperty("description");
+      expect(await h.controller.setDescription?.("new-group", "  ")).toMatchObject({
+        ok: true,
+        value: { description: null },
+      });
+      await flush();
+      expect(h.puts[2]?.w.description).toBeNull();
+      expect(h.puts[3]?.w).not.toHaveProperty("description");
+      expect(h.read().workstreams[0]?.description).toBeNull();
+    } finally {
+      h.close();
+    }
+  });
+
   it("confirms icon-aware creation before replicating a compatible definition to older servers", async () => {
     const h = harness();
     try {

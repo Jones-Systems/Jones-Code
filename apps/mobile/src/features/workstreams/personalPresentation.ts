@@ -1,4 +1,7 @@
 import type { PersonalWorkstreamsFailure } from "@t3tools/client-runtime/jones/workstreams/personal";
+import { msg } from "gt-react-native";
+import { m } from "../../i18n/messages";
+
 const actions = {
   create: "create the Workstream",
   rename: "rename the Workstream",
@@ -20,7 +23,8 @@ export function personalWorkstreamFailureText(
   failure: PersonalWorkstreamsFailure,
   environment: string,
 ) {
-  const action = actions[failure.action];
+  const action =
+    failure.action === "description" ? m(msg("change the description")) : actions[failure.action];
   switch (failure.reason) {
     case "offline":
       return `Couldn't ${action}. ${environment} is offline.`;

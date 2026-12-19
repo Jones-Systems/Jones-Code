@@ -56,6 +56,29 @@ function world(change = (w) => w) {
         head: { sha: HEAD, repo: { full_name: REPOSITORY, id: REPOSITORY_ID, fork: false } },
       },
     ],
+    oracleRuns: [
+      {
+        id: 700,
+        run_attempt: 2,
+        event: "schedule",
+        head_sha: BASE,
+        head_branch: "main",
+        path: ".github/workflows/jones-nightly-oracle.yml",
+        status: "completed",
+        conclusion: "success",
+        updated_at: "2026-12-17T06:40:00Z",
+        repository: { full_name: REPOSITORY, id: REPOSITORY_ID },
+        head_repository: { full_name: REPOSITORY, id: REPOSITORY_ID },
+      },
+    ],
+    oracleJobs: Array.from({ length: 8 }, (_, index) => ({
+      name: `Serial server oracle ${index + 1}`,
+      run_id: 700,
+      run_attempt: 2,
+      head_sha: BASE,
+      status: "completed",
+      conclusion: "success",
+    })),
     prRuns: [
       {
         id: 900,
@@ -126,6 +149,13 @@ function runner(w) {
     const path = args[1];
     if (path === `repos/${REPOSITORY}/commits/${MERGE}/pulls?per_page=100`)
       return JSON.stringify(w.pulls);
+    if (
+      path ===
+      `repos/${REPOSITORY}/actions/workflows/jones-nightly-oracle.yml/runs?branch=main&status=success&per_page=5`
+    )
+      return JSON.stringify({ workflow_runs: w.oracleRuns });
+    if (path === `repos/${REPOSITORY}/actions/runs/700/attempts/2/jobs?per_page=100`)
+      return JSON.stringify({ jobs: w.oracleJobs });
     if (path.includes("/actions/workflows/ci.yml/runs?event=pull_request&"))
       return JSON.stringify({ workflow_runs: w.prRuns });
     if (path.includes("/actions/workflows/ci.yml/runs?event=push&branch=main&"))
@@ -197,6 +227,77 @@ test("an exact tree a same-repository pull request fully qualified is replayed",
     calls.some((call) => call.includes("event=push")),
     false,
   );
+});
+
+test("a complete oracle on main qualifies through exactly 48 hours after success", () => {
+  for (const event of ["schedule", "workflow_dispatch"]) {
+    const { result } = decide((w) => {
+      Object.assign(w.oracleRuns[0], { event, updated_at: "2026-12-15T12:00:00Z" });
+      w.oracleRuns.unshift({ ...w.oracleRuns[0], id: 701, conclusion: "failure" });
+    });
+    assert.equal(result.replay, true, event);
+  }
+  const stale = (w) => (w.oracleRuns[0].updated_at = "2026-12-15T11:59:59Z");
+  const { result, calls } = refused(stale, /oracle.*48 hours/);
+  assert.ok(!calls.some((call) => call.includes("runs/700/")));
+  const selected = select(null, readWorkspace());
+  assert.deepEqual(applyMainTreeReplay(selected, result), {
+    ...selected,
+    main_tree_replay: "false",
+  });
+  refused(stale, /oracle.*48 hours/, push({ env: { GITHUB_EVENT_NAME: "workflow_dispatch" } }));
+});
+
+test("missing or untrusted oracle evidence keeps full qualification", () => {
+  for (const override of [
+    { updated_at: "2026-12-17T12:00:01Z" },
+    { updated_at: "invalid" },
+    { updated_at: undefined },
+    { event: "push" },
+    { head_branch: "other" },
+    { path: WORKFLOW },
+    { head_sha: "invalid" },
+    { repository: { full_name: REPOSITORY, id: 1 } },
+    { head_repository: { full_name: "fork/repo", id: REPOSITORY_ID } },
+    { run_attempt: 0 },
+    { id: null },
+    { conclusion: "failure" },
+    { status: "in_progress" },
+  ]) {
+    refused((w) => Object.assign(w.oracleRuns[0], override), /oracle.*48 hours/);
+  }
+  refused((w) => (w.oracleRuns = []), /oracle.*48 hours/);
+  refused((w) => w.oracleJobs.pop(), /oracle.*48 hours/);
+  for (const override of [
+    { head_sha: OTHER },
+    { run_id: 701 },
+    { run_attempt: 1 },
+    { name: "Serial server oracle 2" },
+    { status: "queued" },
+    { conclusion: "skipped" },
+  ]) {
+    refused((w) => Object.assign(w.oracleJobs[0], override), /oracle.*48 hours/);
+  }
+});
+
+test("an API outage or malformed oracle response refuses replay without failing the classifier", () => {
+  for (const path of ["jones-nightly-oracle.yml", "/runs/700/"]) {
+    for (const reply of [undefined, "not JSON", "null", "{}"]) {
+      const { run } = runner(world());
+      const result = evaluateMainTreeReplay({
+        ...push(),
+        now: NOW,
+        requiresFullQualification,
+        run: (command, args) => {
+          if (command !== "gh" || !args[1].includes(path)) return run(command, args);
+          if (reply === undefined) throw new Error("HTTP 503");
+          return reply;
+        },
+      });
+      assert.equal(result.replay, false);
+      assert.match(result.reason, /nightly oracle/);
+    }
+  }
 });
 
 test("a narrowed pull request run replays only on a base that already passed Check on main", () => {
