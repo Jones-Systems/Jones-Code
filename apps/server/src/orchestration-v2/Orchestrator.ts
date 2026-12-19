@@ -242,6 +242,7 @@ import * as StartRefusal from "../jones/startRefusal/Store.ts";
 import * as StartRefusalProbe from "../jones/startRefusal/Probe.ts";
 import { makeUnsentStartProof } from "../jones/provider/UnsentStartProof.ts";
 import {
+  isCurrentReplayOwner,
   makeWakeSteerOutcomes,
   provesDelegatedWakeStart,
   provesWakeSteerAdmission,
@@ -23785,6 +23786,31 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .pipe(mapDispatchError(command));
       }
       return yield* replayCommandReceipt(command, existingReceipt.value);
+    }
+    // Recheck under the parent dispatch lock, before delivery finalization or any receipt write.
+    // A stale replay is a read. Leave the key unclaimed and never offer a wake on its behalf.
+    if (
+      (command.type === "delegated_task.completion-delivery.acknowledge" ||
+        command.type === "delegated_task.wake-policy") &&
+      command.replayOwnerRunId !== undefined
+    ) {
+      const { parentThreadId, replayOwnerRunId } = command;
+      const shell = yield* projectionStore
+        .getThreadShell(parentThreadId)
+        .pipe(mapDispatchError(command));
+      if (
+        !isCurrentReplayOwner(shell, replayOwnerRunId) ||
+        (command.type === "delegated_task.completion-delivery.acknowledge" &&
+          command.observedByRunId !== replayOwnerRunId) ||
+        (yield* stopReachedRun(command, parentThreadId, replayOwnerRunId))
+      ) {
+        return {
+          sequence: yield* eventSink
+            .latestSequence({ threadId: parentThreadId })
+            .pipe(mapDispatchError(command)),
+          storedEvents: [],
+        };
+      }
     }
     const autoIntent = captured.autoLaunchIntent;
     let autoLaunch: AutoLaunchCommit | undefined;

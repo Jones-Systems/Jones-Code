@@ -57,7 +57,7 @@ export const localAccountRoutingRequired = () =>
       "Auto account routing is available for fresh launches in this environment. Omit environmentId or choose a concrete provider instance.",
   });
 
-const fromAutoAccountError = (error: AccountAutoRoutingError) =>
+export const fromAutoAccountError = (error: AccountAutoRoutingError) =>
   new OrchestratorMcpFailure({
     code:
       error.code === "unsupported_workspace" || error.code === "unsupported_provider"

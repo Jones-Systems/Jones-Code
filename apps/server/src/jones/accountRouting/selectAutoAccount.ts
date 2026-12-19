@@ -86,6 +86,18 @@ const fastModeDisallowed = () =>
       "Claude Auto cannot use Fast Mode because it spends usage credits even with subscription allowance remaining. Turn off Fast Mode or choose a specific account.",
   });
 
+/** A pre-upgrade claim already owns an instance. Check only that binding, never select again. */
+export const checkStoredAutoFastMode = Effect.fn("AccountRouting.checkStoredAutoFastMode")(
+  function* (selection: ModelSelection) {
+    if (!requestsFastMode(selection.options)) return;
+    const registry = yield* Effect.serviceOption(ProviderInstanceRegistry.ProviderInstanceRegistry);
+    if (Option.isNone(registry)) return yield* verificationUnavailable();
+    const instance = yield* registry.value.getInstance(selection.instanceId);
+    if (instance === undefined) return yield* verificationUnavailable();
+    if (instance.driverKind === "claudeAgent") return yield* fastModeDisallowed();
+  },
+);
+
 const resetDisplay = new Intl.DateTimeFormat("en-US", {
   timeZone: "America/New_York",
   month: "short",

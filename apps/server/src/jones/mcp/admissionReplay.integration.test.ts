@@ -126,7 +126,7 @@ const commandId = (operation: string, key: string, index?: number) =>
     ].join(":"),
   );
 
-const fixture = (queueOnly = false) =>
+const fixture = (queueOnly = false, endWaitStream = false) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const root = yield* fs.makeTempDirectoryScoped({ prefix: "jones-mcp-c4a-" });
@@ -141,7 +141,12 @@ const fixture = (queueOnly = false) =>
     const catalogReads = yield* Ref.make(0);
     const refreshes = yield* Ref.make(0);
     const failReceiptRead = yield* Ref.make<CommandId | undefined>(undefined);
-    const holdDispatch = yield* Ref.make<CommandId | undefined>(undefined);
+    const holdDispatch = yield* Ref.make<
+      | CommandId
+      | "delegated_task.completion-delivery.acknowledge"
+      | "delegated_task.wake-policy"
+      | undefined
+    >(undefined);
     const dispatchReached = yield* Deferred.make<void>();
     const releaseDispatch = yield* Deferred.make<void>();
     const capabilities = {
@@ -214,7 +219,7 @@ const fixture = (queueOnly = false) =>
           dispatch: (command) =>
             Ref.get(holdDispatch).pipe(
               Effect.flatMap((held) =>
-                command.commandId === held
+                command.commandId === held || command.type === held
                   ? Deferred.succeed(dispatchReached, undefined).pipe(
                       Effect.andThen(Deferred.await(releaseDispatch)),
                       Effect.andThen(service.dispatch(command)),
@@ -236,6 +241,7 @@ const fixture = (queueOnly = false) =>
       Effect.map(Threads.ThreadManagementService, (service) =>
         Threads.ThreadManagementService.of({
           ...service,
+          ...(endWaitStream ? { streamStoredEventsFrom: () => Stream.empty } : {}),
           getCommandReceipt: (id) =>
             Ref.get(failReceiptRead).pipe(
               Effect.flatMap((fail) =>
@@ -881,6 +887,148 @@ it.effect(
         }).pipe(Effect.provide(f.layer));
       }),
     ).pipe(Effect.provide(NodeServices.layer.pipe(Layer.provideMerge(NodeCrypto.layer)))),
+);
+
+it.effect.each([
+  ["receipt", "acknowledge"],
+  ["receipt", "wake"],
+  ["access", "wake"],
+  ["dispatch", "acknowledge"],
+  ["dispatch", "wake"],
+  ["stop", "acknowledge"],
+  ["stop", "wake"],
+  ["live", "acknowledge"],
+  ["live", "wake"],
+] as const)("accepted replay checks its owner at %s before it can %s", ([stage, mutation]) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      // Ending the stream deterministically exercises the nonterminal wait finalizer.
+      const f = yield* fixture(false, true);
+      yield* Effect.gen(function* () {
+        yield* startParent(f.root);
+        const service = yield* Mcp.OrchestratorMcpService;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* Sink.EventSinkV2;
+        const owner = yield* attachRunningTurn(f.root, false);
+        const key = "replay-race";
+        const id = commandId("delegate-task", key);
+        yield* orchestrator.dispatch({
+          type: "delegated_task.request",
+          commandId: id,
+          parentThreadId: parentId,
+          parentRunId: owner.id,
+          parentNodeId: owner.rootNodeId!,
+          task: "Original task",
+          modelSelection: selection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          createdBy: "agent",
+          creationSource: "mcp",
+          completionWake: "settled_only",
+        });
+        const projection = orchestrator.getThreadProjection(parentId);
+        const task = (yield* projection).subagents[0]!;
+        const now = yield* DateTime.now;
+        if (mutation === "acknowledge") {
+          yield* sink.write({
+            events: [
+              {
+                id: EventId.make("c4a:result"),
+                type: "subagent.updated",
+                threadId: parentId,
+                nodeId: task.id,
+                runId: owner.id,
+                occurredAt: now,
+                payload: { ...task, status: "completed", result: "Done", completedAt: now },
+              },
+            ],
+          });
+        }
+        yield* Ref.set(
+          f.holdDispatch,
+          stage === "receipt"
+            ? id
+            : mutation === "acknowledge"
+              ? "delegated_task.completion-delivery.acknowledge"
+              : "delegated_task.wake-policy",
+        );
+        const retry = yield* service
+          .delegateTask(
+            scope,
+            {
+              task: "Retry",
+              mode: stage === "dispatch" && mutation === "acknowledge" ? "async" : "wait",
+              clientRequestId: key,
+            },
+            stage === "access"
+              ? Deferred.succeed(f.dispatchReached, undefined).pipe(
+                  Effect.andThen(Deferred.await(f.releaseDispatch)),
+                )
+              : Effect.void,
+          )
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(f.dispatchReached);
+        if (stage === "stop") {
+          yield* orchestrator.dispatch({
+            type: "run.interrupt",
+            commandId: CommandId.make("parent:stop"),
+            threadId: parentId,
+            runId: owner.id,
+            holdQueue: true,
+          });
+          assert.equal((yield* orchestrator.getThreadShell(parentId))?.activeRunId, owner.id);
+        } else if (stage !== "live") {
+          yield* sink.write({
+            events: [
+              {
+                type: "run.updated",
+                id: EventId.make("parent:settled"),
+                threadId: parentId,
+                runId: owner.id,
+                occurredAt: now,
+                payload: { ...owner, status: "completed", completedAt: now },
+              },
+            ],
+          });
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("parent:next"),
+            threadId: parentId,
+            messageId: MessageId.make("parent:next"),
+            text: "Same provider, new run",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const current = Threads.latestActiveRun(yield* projection);
+          assert.equal(current?.providerInstanceId, owner.providerInstanceId);
+          assert.notEqual(current?.id, owner.id);
+        }
+        const before = (yield* projection).subagents[0]!;
+        const sequence = yield* orchestrator.getThreadEventSequence(parentId);
+        assert.equal(before.completionWake, "settled_only");
+        assert.notEqual(before.completionDelivery?.state, "acknowledged");
+        yield* Deferred.succeed(f.releaseDispatch, undefined);
+        const result = yield* Fiber.join(retry);
+        assert.equal(result.taskId, task.id);
+        if (mutation === "acknowledge") assert.equal(result.summary, "Done");
+        const after = (yield* projection).subagents;
+        if (stage === "live") {
+          if (mutation === "acknowledge")
+            assert.deepEqual(after[0]?.completionDelivery, {
+              state: "acknowledged",
+              observedByRunId: owner.id,
+            });
+          else assert.equal(after[0]?.completionWake, "always");
+          return;
+        }
+        assert.deepEqual(after, [before]);
+        assert.equal(yield* orchestrator.getThreadEventSequence(parentId), sequence);
+        if (stage === "receipt" || stage === "access") assert.isFalse(result.waitTimedOut);
+      }).pipe(Effect.provide(f.layer));
+    }),
+  ).pipe(Effect.provide(NodeServices.layer.pipe(Layer.provideMerge(NodeCrypto.layer)))),
 );
 
 it.effect(

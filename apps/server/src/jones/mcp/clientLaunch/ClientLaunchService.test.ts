@@ -33,7 +33,8 @@ import * as ServerConfig from "../../../config.ts";
 import * as McpInvocationContext from "../../../mcp/McpInvocationContext.ts";
 import * as OrchestrationMcp from "../../../mcp/OrchestratorMcpService.ts";
 import { launchThread } from "../../../mcp/toolkits/project/handlers.ts";
-import { clientLaunchIds } from "./ClientLaunchIdentity.ts";
+import { clientLaunchDigest, clientLaunchIds } from "./ClientLaunchIdentity.ts";
+import { readClaim } from "./ClientLaunchKeys.ts";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Ref from "effect/Ref";
@@ -55,6 +56,7 @@ import { claudeLaunchFixture } from "../../accountRouting/claudeLaunch.testkit.t
 import * as Selector from "../../accountRouting/selectAutoAccount.ts";
 import {
   AccountLaunchIntent,
+  withAccountLaunchBinding,
   type AccountLaunchAdmission,
 } from "../../accountRouting/accountBinding.ts";
 import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
@@ -258,6 +260,104 @@ const createAutoProject = (project: Project) =>
     });
     return projectCommand;
   });
+
+it.effect.each([true, "true"] as const)(
+  "an upgraded server refuses unfinished Claude Auto Fast Mode (%j) but reads completed launches",
+  (value) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "jones-claude-resume-" });
+      const project = autoProject(cwd);
+      const model = "claude-opus";
+      const fixture = claudeLaunchFixture(cwd, model);
+      const h = makeHarness({
+        projectRecord: project,
+        adapters: [
+          { ...clientLaunchTestAdapter, instanceId: fixture.instanceId, driver: fixture.driver },
+        ],
+        providers: [fixture.provider],
+      });
+      const workspace = {
+        projectRoot: cwd,
+        physicalRoot: yield* fs.realPath(cwd),
+        worktreePath: null,
+      };
+      yield* Effect.gen(function* () {
+        yield* createAutoProject(project);
+        const context = yield* caller;
+        const sql = yield* SqlClient.SqlClient;
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const launch = vi.fn(launches.launch);
+        using select = vi.spyOn(Selector, "selectAutoAccount");
+        const selection = {
+          instanceId: fixture.instanceId,
+          model,
+          options: [{ id: "fastMode", value }],
+        };
+        const binding = { instanceId: fixture.instanceId, digest: "original-account" };
+        // Seed the bytes an older server admitted, without using today's selection policy.
+        for (const step of ["complete", "claim", "thread"] as const) {
+          const request = {
+            ...input,
+            clientRequestId: step,
+            message: step === "complete" ? undefined : input.message,
+            accountRouting: { mode: "auto" as const },
+            modelSelection: selection,
+          };
+          const { commandId, threadId } = clientLaunchIds(namespace, step);
+          const stored = JSON.stringify({
+            ...workspace,
+            ...modes,
+            modelSelection: selection,
+            accountDigest: binding.digest,
+          });
+          yield* sql`INSERT INTO jones_mcp_client_launch_requests
+            (command_id, thread_id, request_digest, request_version, message_requested, recorded_at, auto_admission)
+            VALUES (${commandId}, ${threadId}, ${clientLaunchDigest(request, projectId)}, 1,
+              ${request.message === undefined ? 0 : 1}, ${project.createdAt}, ${stored})`;
+          if (step !== "claim") {
+            yield* withAccountLaunchBinding(
+              context.threads.dispatch({
+                type: "thread.create",
+                commandId,
+                threadId,
+                projectId,
+                title: request.title,
+                modelSelection: selection,
+                runtimeMode: modes.runtimeMode,
+                interactionMode: modes.interactionMode,
+                branch: null,
+                worktreePath: null,
+                createdBy: "agent",
+                creationSource: "mcp",
+              }),
+              commandId,
+              binding,
+              workspace,
+            );
+          }
+          const retry = ClientLaunch.launch(request, context, modes, gate).pipe(
+            Effect.provideService(ThreadLaunch.ThreadLaunchService, { ...launches, launch }),
+          );
+          if (step === "complete") {
+            const replay = yield* retry;
+            assert.isTrue(replay.replayed);
+            assert.deepEqual(replay.modelSelection, selection);
+            assert.equal((yield* ClientLaunch.lookupForCaller(context, step)).threadId, threadId);
+          } else {
+            const denied = yield* retry.pipe(Effect.flip);
+            assert.equal(denied.details?.accountRouting?.code, "fast_mode_disallowed");
+            const lookup = yield* ClientLaunch.lookupForCaller(context, step);
+            assert.equal(lookup.threadId, step === "claim" ? null : threadId);
+            assert.equal(lookup.initialMessage, "pending");
+          }
+          assert.equal((yield* readClaim(commandId))?.auto_admission, stored);
+          assert.lengthOf(launch.mock.calls, 0);
+          assert.lengthOf(select.mock.calls, 0);
+        }
+      }).pipe(Effect.provide(Layer.merge(h.layer, fixture.layer)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
 
 it.effect("Auto launches and local delegation bind a concrete account before replay", () =>
   Effect.gen(function* () {

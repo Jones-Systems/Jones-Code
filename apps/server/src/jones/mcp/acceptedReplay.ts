@@ -3,6 +3,7 @@ import {
   type OrchestrationV2ThreadProjection,
   type MessageId,
   type ProviderInstanceId,
+  type RunId,
   ThreadId,
   OrchestratorMcpFailure,
 } from "@t3tools/contracts";
@@ -13,6 +14,7 @@ import * as Hex from "effect/encoding/Hex";
 import * as Option from "effect/Option";
 import type * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import type * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
+import { isCurrentReplayOwner } from "../orchestration/DelegatedWakeDelivery.ts";
 
 type ReplayCommand = Extract<
   OrchestrationV2Command,
@@ -103,6 +105,15 @@ export const recordedCreation = Effect.fn("jones.mcp.recordedCreation")(function
   if (event?.type !== "thread.created" || event.payload.id !== threadId)
     return yield* invalidReplay();
   return event.payload;
+});
+
+export const canObserveReplay = Effect.fn("jones.mcp.canObserveReplay")(function* (
+  threads: Pick<ThreadManagement.ThreadManagementService["Service"], "getThreadShell">,
+  parentThreadId: ThreadId,
+  ownerRunId: RunId,
+) {
+  const shell = yield* threads.getThreadShell(parentThreadId).pipe(Effect.mapError(invalidReplay));
+  return isCurrentReplayOwner(shell, ownerRunId);
 });
 
 /** The task's provider identifies the child. Only the owning run proves the caller's identity. */
