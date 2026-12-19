@@ -8428,7 +8428,11 @@
           [
             "term",
             "select",
-            { "cr": "solicitud de cambios", "mr": "merge request", "other": "pull request" }
+            {
+              "cr": "solicitud de cambios",
+              "mr": "merge request",
+              "other": "pull request"
+            }
           ]
         ],
         "other": [
@@ -8437,7 +8441,11 @@
           [
             "term",
             "select",
-            { "cr": "solicitudes de cambios", "mr": "merge requests", "other": "pull requests" }
+            {
+              "cr": "solicitudes de cambios",
+              "mr": "merge requests",
+              "other": "pull requests"
+            }
           ]
         ]
       }
@@ -9849,8 +9857,6 @@
   "6df4c22a9ae17336": "Gestionar uso",
   "afdcf9a76edcdcff": [["additions"], " adiciones, ", ["deletions"], " eliminaciones"],
   "4c363d865e9f082e": "Elige un proyecto",
-  "985e9f1dac7c604e": "Buscar proyectos",
-  "c5411f9b4e5753a8": "Buscar proyectos...",
   "348af08b0abfeedd": "Añade un proyecto",
   "1bbfd30a652f7e0f": "o empieza sin proyecto",
   "f003a9f95602d5f5": [
@@ -13627,7 +13633,17 @@
   "ec4bf0bce12d6b9c": "Vinculando...",
   "3e42814d5a07cf27": "Vincular",
   "2fa87a620c5db1e0": "Vincular pull request",
-  "d623762e04508b76": [{ "i": 1, "v": "v" }, " quiere fusionar en ", { "i": 2, "v": "v" }],
+  "d623762e04508b76": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " quiere fusionar en ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "0c29d9cc83d6b7a4": "No se pudo guardar el acceso de los mantenedores",
   "0132728080519974": [
     "No se pudo copiar el enlace de la ",
@@ -15284,7 +15300,14 @@
   "90084d8fffa782d8": "Vinculada por ti",
   "d7ed527e069220cf": "Creada desde este hilo",
   "8f6d43742110dd63": "Vinculada por el agente",
-  "a3d03da7c8b9912e": ["vinculada", " ", { "i": 1, "v": "v" }],
+  "a3d03da7c8b9912e": [
+    "vinculada",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "3b86a20ad2f01d95": "Encontrada en la pila",
   "edd5611a96a67013": "Descartada",
   "3d6039f3e56f6448": "Esperando el estado del host",
@@ -15317,10 +15340,24 @@
   "5f029a6440de2840": "Elementos vinculados no disponibles",
   "f4c3f09d10b451b3": "El entorno del hilo no está disponible.",
   "d2645d42c8609ac7": [
-    ["count", "plural", { "one": [["count"], " vinculada"], "other": [["count"], " vinculadas"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " vinculada"],
+        "other": [["count"], " vinculadas"]
+      }
+    ]
   ],
   "5b244ccb8a5d771e": [
-    ["count", "plural", { "one": [["count"], " abierta"], "other": [["count"], " abiertas"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " abierta"],
+        "other": [["count"], " abiertas"]
+      }
+    ]
   ],
   "106c1bf3308a8c33": "Siguiendo: el agente se activa cuando terminan las comprobaciones, alguien comenta o la rama tiene conflictos",
   "15a560968264b0ed": "Abrir",
@@ -16012,7 +16049,16 @@
   "e05df18a60c4310e": "Política compartida",
   "1a242d5421628927": "Controla si el trabajo en segundo plano puede ejecutarse cuando vence un intervalo suscrito.",
   "77fdf9a4e5c0285d": "Actualiza en segundo plano el estado de las ramas remotas.",
-  "f611fca39aa67e8f": [["count", "plural", { "one": "segundo", "other": "segundos" }]],
+  "f611fca39aa67e8f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "segundo",
+        "other": "segundos"
+      }
+    ]
+  ],
   "ec045fc4902f8611": "Intervalo de estado de los proveedores",
   "4105164e21ea3baf": "Monitor de energía del host",
   "c0885aae4883a1ae": "Consulta el estado de energía del host mientras hay clientes activos.",
@@ -24787,8 +24833,21 @@
   "a0a40e4f3b7652dd": ["Entradas del ", ["label"]],
   "6bfbb7478e35f0f6": "diccionario",
   "08af79b31299d04c": [
-    { "i": 1, "v": "v" },
-    { "t": "span", "i": 2, "c": [" a través de ", { "i": 3, "v": "v" }] }
+    {
+      "i": 1,
+      "v": "v"
+    },
+    {
+      "t": "span",
+      "i": 2,
+      "c": [
+        " a través de ",
+        {
+          "i": 3,
+          "v": "v"
+        }
+      ]
+    }
   ],
   "1d39176684bf17b3": "No se pudieron insertar las instrucciones de la habilidad. Elige un archivo de habilidad local completo y legible.",
   "c626556267b04869": "No se envió el dictado. Guarda de forma segura o elimina las claves del borrador original y vuelve a enviarlo.",
@@ -24812,11 +24871,21 @@
     " en la configuración de Control de versiones."
   ],
   "a21254b9f28477f8": ["Cuenta de ", ["label"], " para ", ["repository"]],
-  "ee6b90e6f14ca6b5": ["Predeterminada (", { "t": "RedactedLogin", "i": 1 }, ")"],
+  "ee6b90e6f14ca6b5": [
+    "Predeterminada (",
+    {
+      "t": "RedactedLogin",
+      "i": 1
+    },
+    ")"
+  ],
   "affaa9baf4210546": "Predeterminada",
   "9074ac3bf0bf490a": [
     "Este inicio de sesión ya no está activo, así que ",
-    { "i": 1, "v": "v" },
+    {
+      "i": 1,
+      "v": "v"
+    },
     " usa la cuenta predeterminada."
   ],
   "4e1b110c75783939": "Quitar anulación",
@@ -24832,5 +24901,299 @@
   "4b0d04596075e4c8": "Todos los repositorios usan la cuenta predeterminada. Añade una anulación para usar otro inicio de sesión en un propietario o repositorio.",
   "1c62629150f90c20": "Todos los repositorios de este propietario",
   "d474542c17ada902": "Añadir anulación",
-  "8077d6efcae6cf94": "Cargando issues"
+  "8077d6efcae6cf94": "Cargando issues",
+  "ae183d0f5f35342f": "Ruta",
+  "bb65b41e1b95fb8b": "Directo",
+  "d9f6965d342cec70": "Versión de la app",
+  "575601234743a0b1": "Versión del host",
+  "7ce5c72d71db3d27": "Error",
+  "66185fb44d236449": "ID de traza",
+  "e76a38e390ab5ba8": "finalizada",
+  "ed84bc1fcb047d58": "Iniciar el worktree desde el remoto",
+  "24f207ab3dee1a15": "Iniciar desde el remoto",
+  "4cc01e8063a057e9": "Usa el último commit de la rama remota a la que sigue la rama base, aunque su nombre sea distinto. Si no, usa la rama con el mismo nombre en origin. Usa tu rama local si falta esa rama remota.",
+  "a1ebe663f55465b5": "Ejecutar en",
+  "3ee53199085cd423": ["Contexto de ejecución: ", ["context"]],
+  "5fe8a6634a3529f6": "Enviando comentarios",
+  "67a503b54c93e830": "Cargando mensajes",
+  "9f8126ae246984b2": "La sesión del agente se reiniciará",
+  "d9bbb9ad8b910a4f": "Tu próximo mensaje reinicia el agente. Esta conversación se conserva.",
+  "0b2f3c24621a97aa": "Elige cuándo vuelven los hilos pospuestos a tu bandeja de entrada.",
+  "f5e82c05eb031bff": [["provider"], " aún necesita una actualización"],
+  "b3ed76a98fa8e927": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " proveedor aún necesita actualizarse"],
+        "other": [["count"], " proveedores aún necesitan actualizarse"]
+      }
+    ]
+  ],
+  "c7dc53543ebb1c74": [
+    ["providers"],
+    " aún parece desactualizado. Revisa los ajustes del proveedor para ver los detalles."
+  ],
+  "91bfb9996047cceb": [
+    ["providers"],
+    " aún parecen desactualizados. Revisa los ajustes de los proveedores para ver los detalles."
+  ],
+  "048a22fa4de22f96": "Actualiza la app de escritorio en esa máquina para actualizar este servidor.",
+  "652b166e9c350086": "Aprobación pendiente",
+  "1fa6718f54a57470": "Esperando respuesta",
+  "058666c8064ee0d4": "Solicitud de invitado",
+  "6268469827bc3657": "Plan listo",
+  "1c8202dc72ed807c": "Fijados",
+  "3b9253caa570fffe": "Activos",
+  "abfca5724188e907": "En curso",
+  "738ac7479292dfc6": "Pospuestos",
+  "663f4b255cfd45d7": "Resueltos",
+  "b655b62eded46c1a": "No se pudieron cargar los hilos anteriores. Reintentar",
+  "6392f9e0f61ae70c": "Aún no hay proyectos",
+  "84fa7d3765db7e84": "Aún no hay hilos",
+  "c14ef1651db95d7f": "Abrir hilo",
+  "e1d1f5b504ae072f": ["Worktree: ", ["path"], " (", ["branch"], ")"],
+  "391fcf82f628f2a0": ["Worktree: ", ["path"]],
+  "58403ab5a809153d": [
+    "No se aplicó la actualización ",
+    ["version"],
+    ". Haz clic para reintentarlo."
+  ],
+  "5bfbd8914c1139f8": ["Falló la descarga de ", ["version"], ". Haz clic para reintentarlo."],
+  "2e6c772c4d4be938": "Actualización disponible lista para descargar",
+  "0e1c64e5095b181a": ["Actualización ", ["version"], " lista para descargar"],
+  "9592253e7bd2bc04": "Reinicia la app desde el botón de actualización para instalarla.",
+  "b0ee53f27b5d15c8": ["Nuevo hilo en ", ["branch"]],
+  "b4ed06cfd051c3f4": "Reactivar hilo",
+  "e250dd3ecc9f364a": ["Abrir el hilo principal: ", ["title"]],
+  "618698958b0620de": [
+    "Iniciado por un agente en ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " a través de un entorno vinculado."
+  ],
+  "c68470373c7ae380": "Ejecutar en la terminal",
+  "660cc8dae49b790d": "No se pudo enviar el mensaje en cola",
+  "6c0182b471cc57c5": ["Iniciar un turno con este mensaje (", ["shortcut"], ")"],
+  "26b4f468ec940d81": ["Omitir la compactación y enviar este mensaje (", ["shortcut"], ")"],
+  "bba3fea528c14d4f": ["Mover este comando al principio de la cola (", ["shortcut"], ")"],
+  "a2ec16acb81847b5": ["Enviar al turno actual (", ["shortcut"], ")"],
+  "d506b798402041ab": "Enviar ahora",
+  "0a390286be34ef82": "Guardando",
+  "658f0fb266dfb29d": "No se pudo abrir el hilo principal",
+  "7e2cba596d81ca14": "El hilo principal se eliminó",
+  "d31763024acacb68": ["Delegado desde ", ["label"], ". Conéctate para abrir el hilo principal."],
+  "31c8f30f37ec949b": "Delegado desde un entorno vinculado. Conéctate a él para abrir el hilo principal.",
+  "a11ac76703e592b9": ["Abrir el agente principal en ", ["label"]],
+  "eb06160a98c4dd18": [
+    "Trabajando durante ",
+    {
+      "t": "WorkingTimer",
+      "i": 1
+    }
+  ],
+  "90e4f528f3f30fc2": "Trabajando...",
+  "ca5397d714dca11e": [["name"], ", imagen ampliable"],
+  "a94e7cc3467cdfec": "Haz clic para acercar o volver a ajustar. Pellizca o usa Ctrl+desplazamiento para hacer zoom; desplázate o arrastra para moverte. Usa Enter para alternar el zoom, más o menos para hacer zoom y 0 para ajustar.",
+  "2fc7da2ccaeffac9": "Puede que el mensaje no se haya enviado",
+  "28846ef77c2a6f87": "Mensaje no enviado",
+  "8ffd6203ffaceda4": "Se conservó tu borrador nuevo. Copia el mensaje fallido para volver a enviarlo.",
+  "c069c56a37d2e044": "Se conservó tu borrador nuevo.",
+  "39ca71ea767d048c": "La API del portapapeles no está disponible al copiar el mensaje fallido.",
+  "9c010b165435c01c": "No se pudo copiar el mensaje fallido al portapapeles.",
+  "c88afa0588d3f7a7": "Abrir borrador",
+  "2b998f08a74ca924": "Falló la transmisión.",
+  "a9c9ac8d192e9ac8": "Conectando el vídeo…",
+  "b2c0f3e7631946a4": "Cargando la imagen…",
+  "d97b3b273277772c": "Ajustar imagen",
+  "ad44ecf88755e999": "Tamaño real de la imagen",
+  "e45372c7581bd054": ["Zoom de ", ["name"]],
+  "18040c4f55f3b533": "Versión",
+  "bae66b38e31db722": "Actualiza la disponibilidad, las versiones y el estado de autenticación de los proveedores. Las actualizaciones del catálogo de modelos siguen a las comprobaciones de actualización de proveedores.",
+  "49811d498a77ce28": "Entorno principal",
+  "72dea87608e4858d": ["Actualizar a ", ["version"]],
+  "0b6c86f601844b68": "No hay entornos vinculados",
+  "d50466100b38d76a": "Vincula otra máquina que ejecute T3 Code, como un VPS, para que los agentes de aquí puedan iniciar y controlar hilos allí.",
+  "0f9de8001f153304": "Automático (mixto)",
+  "5e0da5abb10c02b6": "Apagado",
+  "9d9a2dbc8c0ad072": ["Actualización disponible: ", ["serverVersion"], " → ", ["clientVersion"]],
+  "b0c86b3130480d20": ["Apagar ", ["label"]],
+  "84cc62623bcaa084": ["Encender ", ["label"]],
+  "9e36adf4dc5897ed": "Apagar",
+  "257f2edb4e1d924d": "Encender",
+  "5a3f881a6bc1c4ff": "Crear un worktree nuevo",
+  "3b91d2c532294f88": "Usar el checkout del proyecto",
+  "08dfe6dcf5ae8c40": "Usar un checkout concreto",
+  "83690272e2be1308": "Último mensaje",
+  "a5c1aee697204304": "Fecha de creación",
+  "68898ceffcc969e0": "Actualización disponible.",
+  "c509b1f3f867965e": "Busca versiones más recientes de las CLI de proveedores instaladas y descarga las actualizaciones del catálogo de modelos. Si está desactivado, puede que no aparezcan modelos nuevos.",
+  "609da998ca13521e": "Orden de los proyectos en el selector de la barra lateral y en la paleta de comandos.",
+  "6b24800eb19dce6d": "Registros rotados",
+  "d2ec244eb75fd586": "Artefactos del navegador",
+  "13e7faef464f6529": [
+    [
+      "omitted",
+      "plural",
+      {
+        "one": [["environment"], ": ", ["count"], " resultado más."],
+        "other": [["environment"], ": ", ["count"], " resultados más."]
+      }
+    ]
+  ],
+  "6281b40ab653c771": [
+    ["removed"],
+    " quitados, ",
+    ["kept"],
+    " conservados, ",
+    ["failed"],
+    " fallidos"
+  ],
+  "4892f236ea587340": [["removed"], " quitados, ", ["kept"], " conservados"],
+  "a34c210fdd0ac8e8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          "Última ejecución ",
+          ["when"],
+          ". ",
+          ["bytes"],
+          " recuperados. No se pudo quitar ",
+          ["count"],
+          " elemento."
+        ],
+        "other": [
+          "Última ejecución ",
+          ["when"],
+          ". ",
+          ["bytes"],
+          " recuperados. No se pudieron quitar ",
+          ["count"],
+          " elementos."
+        ]
+      }
+    ]
+  ],
+  "25e962f28e8be4fb": ["Última ejecución ", ["when"], ". ", ["bytes"], " recuperados."],
+  "04c843c8b869cb4d": "No se pudo cargar la última ejecución.",
+  "1225c4b6cfbd1c9c": "Cargando la última ejecución…",
+  "6614c00a9291c96a": "La limpieza aún no se ha ejecutado.",
+  "85d436536bd80295": ["Falló la limpieza en ", ["label"]],
+  "f6c8a58623c3a00c": ["No se pudo ejecutar la limpieza en ", ["label"]],
+  "412ef0a0a8c7d228": "Activa una regla de limpieza para usar esto.",
+  "78b926809086135f": "Eliminando…",
+  "658e08b27c9e0eeb": "Última ejecución",
+  "3d0e295b86d9e213": "Quita los worktrees este número de días después de que se resuelva su hilo. Pon 0 días para quitarlos en la siguiente limpieza. Se conservan las ramas y el historial de los hilos.",
+  "3a8efe91af5691da": "Incluye los archivos ignorados, excepto node_modules.",
+  "57b6da999c6ba69d": "Elimina los archivos sin seguimiento e ignorados, incluido .env.",
+  "1076a32182269155": "Conserva las ediciones y los archivos sin seguimiento. Elimina los archivos ignorados, incluido .env.",
+  "80d58a3fd4e4212a": "Proyecto",
+  "de770505be25f1ff": "Carpeta",
+  "ada7b9a4d96959d2": "Hilo",
+  "3c0300c97b7abfeb": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ": no había nada que limpiar."
+  ],
+  "2cd5344147152fed": "Conecta los checkouts seleccionados, o actualiza sus entornos, para guardar una anulación del proyecto.",
+  "7adfab5b775b2fbe": ["Conecta ", ["environment"], " para guardar este ajuste."],
+  "12036a935185b94f": "Conecta un entorno para guardar este ajuste.",
+  "12c1de79bb31a6e0": "almacenamiento limpieza ejecutar ahora resultados informe eliminados conservados fallidos",
+  "39194bef4bf64ce3": "ocultar mostrar barra lateral pestañas solicitudes de incorporación incidencias uso",
+  "097214df6550b5b2": "ordenar proyectos barra lateral manual creados recientes",
+  "8c7ca771b5379228": "No se pudo actualizar todo",
+  "9e415f0ae5ad30e1": "Actualización del proveedor interrumpida",
+  "f144193ca84271f5": "Coste",
+  "fc41173bcd7495a4": "Proporción",
+  "0a492183a4c7bb3d": "Sin precio",
+  "fc5d76f09105e34d": "Show the Workstream control next to Attach as a pill or plain inline button.",
+  "03751ebe949bf003": "Always show thread: on",
+  "d25f2f7526409d19": "Always show thread: off",
+  "94b795f5659f51ad": "Always show: on. Keeps this thread visible even when the Workstream is collapsed.",
+  "f9473dae765debc1": "Always show: off. Click to keep this thread visible even when the Workstream is collapsed.",
+  "c65a9fd7d6faa469": "Thread started, but Always show failed",
+  "3ecf62d4a3fbb6d6": [["description"], " Use Always show on the thread to recover."],
+  "62787dfc0d7753b7": "Always show is unavailable in this environment.",
+  "51193c00b6c7443c": "This environment",
+  "e3ba2b12a7b6d7a7": "Couldn't confirm Always show. Check the thread's current setting.",
+  "8822be9126a985da": "Última comprobación de incorporación",
+  "42ffac30ebf527b9": [["code"], " · Activo desde ", ["time"]],
+  "18660cf4b86c562f": [["code"], " · Resuelto a las ", ["time"]],
+  "9971ae2cae1008af": "Comprobando estado",
+  "65cc15382cc0ff4a": "Comprobando acceso",
+  "7cbdaa5e5b82439a": "Estado desactualizado",
+  "312fd14abb741b80": "No se puede verificar",
+  "f6df6fd9b0976840": ["Actualiza desde Conexiones después de verificar el portátil: ", ["reason"]],
+  "76d72ecebc92e91f": "Acerca del límite de migración del portátil",
+  "7f077a6f7a5a8548": [
+    "Prepara el contexto mientras el agente trabaja con ",
+    ["providers"],
+    ". En pruebas con Codex, las pausas pasaron de 7–8 segundos a unos 20 ms. Codex necesita compactación remota v2 y aplica los cambios en el siguiente turno."
+  ],
+  "b587ba15d20394a8": [["count"], " ejecuciones en curso"],
+  "b3b574a4fc90cc14": [["items"], " y ", ["last"]],
+  "e383e5fef833243b": "Cambiar nombre del grupo",
+  "917a4fde1c0f4874": "Actualiza los servidores antiguos para guardar este ajuste.",
+  "16dc67f5429d8bae": "Trabajo en segundo plano",
+  "b0f0eb1ac68d5dc8": "La API del portapapeles no está disponible.",
+  "d4f75b155683fe16": "Cargando turnos omitidos…",
+  "d97ed11658559960": "Cargar turnos omitidos",
+  "84abaaf04253aea5": "El trabajo espera una CPU libre o el disco, así que los agentes van lentos.",
+  "cbe29abb29b7b6e7": "Entorno y worktree",
+  "1fdf38562bbcf86e": "Muestra un mensaje siguiente previsto en el cuadro de mensaje vacío tras un turno de Claude o Codex. Tab lo usa. Cada uno es una solicitud extra en caché de tu plan. Requiere Codex 0.165+. Los hilos de Claude se actualizan al reiniciar.",
+  "cdeb60d92a16086a": "Llega a todos los repositorios a los que llega tu cuenta de Atlassian. Dale acceso de lectura y escritura a repositorios y pull requests, además de read:user:bitbucket y read:workspace:bitbucket.",
+  "88466f5a03be2419": "Ajuste de todo el entorno. Selecciona un entorno para cambiarlo.",
+  "c5f83d20a9dc96d6": "Los servidores MCP se aplican a todo el entorno. Selecciona Todos los proyectos para cambiarlos.",
+  "2e31de228d8d4aa6": "Ajuste de todo el entorno. Selecciona un entorno para cambiarlo.",
+  "79c1175191d93fb9": "El trabajo espera una CPU libre la mayor parte del tiempo, así que los agentes y las compilaciones van lentos.",
+  "a6932d527b6e3772": "El trabajo espera la mayor parte del tiempo a lecturas y escrituras del disco, así que los agentes van lentos.",
+  "9061c9db0c7c9863": "Cambiar nombre del grupo",
+  "6bf3499c98fc67f2": "Reactivado",
+  "b6ce3d3b43671157": "Cuenta",
+  "b3f11f03195b5d6b": "Semanal",
+  "9cdef6d684681d39": "Mensual",
+  "bc16681dd895f297": [["ready"], " de ", ["total"], " disponibles ahora"],
+  "1d3c43da6f19c73b": "Actualizar datos",
+  "e3850871b1b234e2": "Lectura incompleta",
+  "fc18083961f52b71": "Algunos modelos disponibles",
+  "2b6ecc8373491465": ["Límite de ", ["limit"], " alcanzado"],
+  "9977241166f6d901": "Disponible ahora",
+  "8d5e528dbc9f8bd6": [["percent"], " % bloqueado"],
+  "6fbe3421e2527dd8": "Hora de reinicio desconocida",
+  "c869bd16674a6906": [["ready"], " disponibles · ", ["blocked"], " bloqueadas"],
+  "c56ece1ac6850be6": [["current"], " de ", ["accounts"], " con datos"],
+  "ee67c737bd70c2ea": [["ready"], "/", ["accounts"], " disponibles"],
+  "c89b3fb569acc63f": [["current"], " de ", ["accounts"], " al día"],
+  "d6139ba34dc6f626": [["percent"], " % disponible"],
+  "ccef55b7b4072319": [["amount"], " de ", ["capacity"], " cuentas ", ["plan"], " equivalentes"],
+  "de16fd676666f667": [["amount"], "× la cuota de una cuenta"],
+  "306dd5e42c1a131d": "Ponderado por plan",
+  "3072c40642c7d8b0": [["current"], "/", ["accounts"], " al día"],
+  "97c571f70aed6998": "Última lectura",
+  "0f0acb687c7477c6": ["Se desbloquea ", ["time"]],
+  "5fa0a44d11531c75": "Hora de desbloqueo desconocida",
+  "4bf6211e5871f29b": ["Se repone ", ["time"]],
+  "bb6aa9672acc773d": "Reinicio más tarde de lo habitual",
+  "864a3c4e018e6a72": "Queda poco",
+  "ee52e0a89639448b": "Consumo excesivo",
+  "5cbeab7bc06cd98b": "Se desbloquea",
+  "8f9fffc1bb483d73": [["count"], " equipos"],
+  "194095a54a185d97": ["Última lectura de ", ["machine"]],
+  "70fa821e7d835c51": "Créditos de reinicio",
+  "079c938b15263152": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["shown"], " hilo con pull request"],
+        "other": [["shown"], " hilos con pull request"]
+      }
+    ]
+  ]
 }
