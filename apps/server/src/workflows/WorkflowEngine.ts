@@ -619,87 +619,105 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         const at = DateTime.toEpochMillis(now);
         if (last !== undefined && at - last < Duration.toMillis(LOOK_EVERY)) continue;
         const sinceMillis = millisOf(since) ?? at;
-        const found =
-          trigger.kind === "issues"
-            ? forge.issues
-                .list({
-                  project: trigger.project,
-                  // Closed ones too: an item can open and close between two looks.
-                  state: "all",
-                  sort: "created",
-                  limit: LOOK_AT_MOST,
-                  labels: trigger.labels,
-                  query: trigger.query,
-                })
-                .pipe(Effect.map((entries) => ({ entries, incomplete: false })))
-            : pullRequestsUpdatedSince(trigger, sinceMillis);
-        yield* found.pipe(
-          Effect.flatMap(
-            Effect.fnUntraced(function* ({
-              entries,
-              incomplete,
-            }: {
-              entries: ReadonlyArray<Issue | PullRequest>;
-              incomplete: boolean;
-            }) {
-              // From the mark on, not after it: two items can share a moment. As times, since a
-              // host writes them in its own format and the mark is ours.
-              const fresh = entries
-                .flatMap((entry) => {
-                  const created = millisOf(entry.createdAt);
-                  return created === undefined || created < sinceMillis ? [] : [{ entry, created }];
-                })
-                .toSorted((a, b) => a.created - b.created);
-              if (
-                trigger.kind === "issues" &&
-                entries.length >= LOOK_AT_MOST &&
-                fresh.length === entries.length
-              ) {
-                yield* Effect.logWarning(
-                  "More new items than one look reads; older ones among them start no run",
-                  { trigger: id, read: entries.length },
-                );
-              }
-              for (const { entry, created } of fresh) {
-                // The key is the address, so an issue seen twice is still one run. One the
-                // workflow turns down is passed over, so it does not hold back the ones after it.
-                const key = `trigger:${id}:${entry.url}`;
-                if (!turnedDown.has(key) && !(yield* store.runSeen(definition.name, key))) {
-                  yield* start(definition.name, entry, { idempotencyKey: key }).pipe(
-                    // What started the run is the first thing it touched.
-                    Effect.flatMap(({ runId }) =>
-                      noteFor(
-                        store,
-                        runId,
-                        null,
-                        "tracker" in entry
-                          ? issueReference(entry, entry)
-                          : pullRequestReferenceOf(entry, entry),
-                      ),
-                    ),
-                    Effect.catchTags({
-                      WorkflowInputError: (error) =>
-                        Effect.andThen(
-                          Effect.sync(() => turnedDown.add(key)),
-                          Effect.logWarning("A workflow turned down an item it was started on", {
-                            trigger: id,
-                            item: entry.url,
-                            error,
-                          }),
-                        ),
-                    }),
+        const found: Effect.Effect<
+          { readonly entries: ReadonlyArray<Issue | PullRequest>; readonly incomplete: boolean },
+          WorkflowForgeError
+        > = trigger.kind === "issues"
+          ? forge.issues
+              .list({
+                project: trigger.project,
+                // Closed ones too: an item can open and close between two looks.
+                state: "all",
+                sort: "created",
+                limit: LOOK_AT_MOST,
+                labels: trigger.labels,
+                query: trigger.query,
+              })
+              .pipe(Effect.map((entries) => ({ entries, incomplete: false })))
+          : pullRequestsUpdatedSince(trigger, sinceMillis);
+        yield* admission
+          .run(
+            Effect.andThen(
+              Effect.sync(() => lookedAt.set(id, at)),
+              found,
+            ),
+          )
+          .pipe(
+            Effect.flatMap(
+              Effect.fnUntraced(function* ({
+                entries,
+                incomplete,
+              }: {
+                readonly entries: ReadonlyArray<Issue | PullRequest>;
+                readonly incomplete: boolean;
+              }) {
+                // From the mark on, not after it: two items can share a moment. As times, since a
+                // host writes them in its own format and the mark is ours.
+                const fresh = entries
+                  .flatMap((entry) => {
+                    const created = millisOf(entry.createdAt);
+                    return created === undefined || created < sinceMillis
+                      ? []
+                      : [{ entry, created }];
+                  })
+                  .toSorted((a, b) => a.created - b.created);
+                if (
+                  trigger.kind === "issues" &&
+                  entries.length >= LOOK_AT_MOST &&
+                  fresh.length === entries.length
+                ) {
+                  yield* Effect.logWarning(
+                    "More new items than one look reads; older ones among them start no run",
+                    { trigger: id, read: entries.length },
                   );
                 }
-                // A failed repository read may hide an earlier opening until the next poll.
-                if (!incomplete)
-                  yield* store.triggerSet(id, DateTime.formatIso(DateTime.makeUnsafe(created)));
-              }
-            }),
-          ),
-          Effect.catch((error) =>
-            Effect.logWarning("A workflow could not look for new work", { trigger: id, error }),
-          ),
-        );
+                for (const { entry, created } of fresh) {
+                  // The key is the address, so an issue seen twice is still one run. One the
+                  // workflow turns down is passed over, so it does not hold back the ones after it.
+                  const key = `trigger:${id}:${entry.url}`;
+                  if (!turnedDown.has(key) && !(yield* store.runSeen(definition.name, key))) {
+                    yield* admission
+                      .run(start(definition.name, entry, { idempotencyKey: key }))
+                      .pipe(
+                        // What started the run is the first thing it touched.
+                        Effect.flatMap(({ runId }) =>
+                          noteFor(
+                            store,
+                            runId,
+                            null,
+                            "tracker" in entry
+                              ? issueReference(entry, entry)
+                              : pullRequestReferenceOf(entry, entry),
+                          ),
+                        ),
+                        Effect.catchTags({
+                          WorkflowInputError: (error) =>
+                            Effect.andThen(
+                              Effect.sync(() => turnedDown.add(key)),
+                              Effect.logWarning(
+                                "A workflow turned down an item it was started on",
+                                {
+                                  trigger: id,
+                                  item: entry.url,
+                                  error,
+                                },
+                              ),
+                            ),
+                        }),
+                      );
+                  }
+                  // A failed repository read may hide an earlier opening until the next poll.
+                  if (!incomplete)
+                    yield* store.triggerSet(id, DateTime.formatIso(DateTime.makeUnsafe(created)));
+                }
+              }),
+            ),
+            Effect.catchIf(
+              (error) => error._tag !== "UpdateAdmissionRefused",
+              (error) =>
+                Effect.logWarning("A workflow could not look for new work", { trigger: id, error }),
+            ),
+          );
       }
     }
   }).pipe(openedPoll.withPermits(1), Effect.withSpan("Workflows.fireOpened"));

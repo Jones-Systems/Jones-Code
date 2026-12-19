@@ -67,13 +67,15 @@ export const reconcileV2PreviewMigration = Effect.fn("reconcileV2PreviewMigratio
         const pullRequestFilesViewed = yield* Effect.promise(
           () => import("./Migrations/053_PullRequestFilesViewed.ts"),
         );
-        yield* pullRequestFilesViewed.default;
+        yield* timing?.measure("upstream", 53, pullRequestFilesViewed.default) ??
+          pullRequestFilesViewed.default;
         executed.push([53, "PullRequestFilesViewed"]);
       }
       const autoSettleDisabledAt = yield* Effect.promise(
         () => import("./Migrations/054_ProjectionThreadsAutoSettleDisabledAt.ts"),
       );
-      yield* autoSettleDisabledAt.default;
+      yield* timing?.measure("upstream", 54, autoSettleDisabledAt.default) ??
+        autoSettleDisabledAt.default;
       executed.push([54, "ProjectionThreadsAutoSettleDisabledAt"]);
       // Move the later entry first to avoid a primary-key collision.
       yield* sql`UPDATE effect_sql_migrations SET migration_id = 56 WHERE migration_id = 55 AND name = 'RemoveRedundantProjectionIndexes'`;

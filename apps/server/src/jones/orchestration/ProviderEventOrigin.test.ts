@@ -12,7 +12,7 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Queue from "effect/Queue";
-import { ProviderAdapterV2Event } from "@t3tools/provider-core/server/ProviderAdapter";
+import { ProviderAdapterEvent } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderEventOrigin from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
 import { MessageId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -57,7 +57,7 @@ const event = () =>
     status: "completed",
     failure: null,
     threadDisposition: "reusable",
-  }) as const satisfies ProviderAdapterV2Event;
+  }) as const satisfies ProviderAdapterEvent;
 
 describe("provider event origin", () => {
   const runtime = {
@@ -162,10 +162,10 @@ describe("provider event origin", () => {
             itemId: TurnItemId.make("command-item"),
             chunk: "command output\n",
             runtimeEvidence: turn.binding,
-          } satisfies ProviderAdapterV2Event,
+          } satisfies ProviderAdapterEvent,
           { producer: producer.origin, turn },
         );
-        const queue = yield* Queue.unbounded<ProviderAdapterV2Event>();
+        const queue = yield* Queue.unbounded<ProviderAdapterEvent>();
         yield* ProviderEventOrigin.revalidateProviderEventOrigin(output, runtime);
         yield* Queue.offer(queue, output);
         producer.retire();
@@ -191,7 +191,7 @@ describe("provider event origin", () => {
           itemId: TurnItemId.make("command-item"),
           chunk: "stale command output\n",
           runtimeEvidence: { ...captured.turn.binding, runtimeGeneration: "replacement" },
-        } satisfies ProviderAdapterV2Event,
+        } satisfies ProviderAdapterEvent,
         captured,
       );
       assert.equal(
@@ -418,8 +418,8 @@ describe("provider event origin", () => {
 
   it.effect("retains one event object and captured source across independent fanout queues", () =>
     Effect.gen(function* () {
-      const first = yield* Queue.unbounded<ProviderAdapterV2Event>();
-      const second = yield* Queue.unbounded<ProviderAdapterV2Event>();
+      const first = yield* Queue.unbounded<ProviderAdapterEvent>();
+      const second = yield* Queue.unbounded<ProviderAdapterEvent>();
       const terminal = ProviderEventOrigin.stampProviderEvent(event(), origin());
       yield* Queue.offer(first, terminal);
       yield* Queue.offer(second, terminal);
@@ -438,8 +438,8 @@ describe("provider event origin", () => {
     "rejects an old event queued across two boundaries after actual source supersession",
     () =>
       Effect.gen(function* () {
-        const adapterQueue = yield* Queue.unbounded<ProviderAdapterV2Event>();
-        const managerQueue = yield* Queue.unbounded<ProviderAdapterV2Event>();
+        const adapterQueue = yield* Queue.unbounded<ProviderAdapterEvent>();
+        const managerQueue = yield* Queue.unbounded<ProviderAdapterEvent>();
         const old = origin();
         let currentSource: object = old.producer.token;
         old.producer.revalidateCurrent = Effect.suspend(() =>
@@ -514,9 +514,9 @@ describe("assistant streaming origin", () => {
   const messageId = MessageId.make("message:origin-streaming");
   const now = DateTime.makeUnsafe("2026-10-07T00:00:00Z");
   const text = "Ready paragraph\n\nStill arriving";
-  const encodeProviderEvent = Schema.encodeEffect(Schema.fromJsonString(ProviderAdapterV2Event));
+  const encodeProviderEvent = Schema.encodeEffect(Schema.fromJsonString(ProviderAdapterEvent));
 
-  const samples: ReadonlyArray<ProviderAdapterV2Event> = [
+  const samples: ReadonlyArray<ProviderAdapterEvent> = [
     {
       type: "message.updated",
       driver,

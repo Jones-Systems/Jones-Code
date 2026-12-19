@@ -56,6 +56,8 @@ function scheduledTaskLookupLayer(tasks: ReadonlyMap<ScheduledTaskId, ScheduledT
     ScheduledTaskService.ScheduledTaskService,
     ScheduledTaskService.ScheduledTaskService.of({
       list: unsupported,
+      // Jones service member.
+      setModelSelection: unsupported,
       find: (id) => Effect.succeed(tasks.get(id) ?? null),
       findSettled: (id) => Effect.succeed(tasks.get(id) ?? null),
       subscribeList: () => Stream.empty,

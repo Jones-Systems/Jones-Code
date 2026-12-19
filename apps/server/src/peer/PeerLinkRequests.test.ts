@@ -145,6 +145,8 @@ const makeLaptop = Effect.gen(function* () {
     Layer.provideMerge(Layer.merge(layerOrchestrator, ServerSettings.layerTest())),
   );
   const layerHere = McpHttpServer.layerOrchestratorToolkit.pipe(
+    // Jones: its continuity, task, goal and dependency stores read this orchestrator's threads.
+    Layer.provide(layerDatabase),
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provideMerge(PeerLinkRequests.layer),
     Layer.provide(McpToolkitSupport.layerMcpToolkitSupport),
@@ -164,6 +166,7 @@ const makeLaptop = Effect.gen(function* () {
   const server = Context.get(here, McpServer.McpServer);
   return {
     links: Context.get(linking, PeerLinks.PeerLinks),
+    linksSql: Context.get(linking, SqlClient.SqlClient),
     requests: Context.get(here, PeerLinkRequests.PeerLinkRequests),
     threads: Context.get(here, ThreadManagement.ThreadManagementService),
     orchestrator: Context.get(here, Orchestrator.OrchestratorV2),
@@ -892,6 +895,19 @@ it.effect("a link that expired goes through the card, so the user can link it ag
         .pipe(afterLinksExpire);
       expect(yield* cardOf(a)).toMatchObject({ linkStatus: "failed" });
       expect((yield* outcomeMessages(a)).messages[0]!.text).toContain("expired");
+    }),
+  ),
+);
+
+it.live("a link made before links were fenced goes through the card, as an expired one", () =>
+  withBoth((a, b) =>
+    Effect.gen(function* () {
+      yield* seedThread(a);
+      yield* linkTo(a.links, b);
+      yield* a.linksSql`UPDATE ${a.linksSql(peerEnvironmentLinksTable)} SET fenced = 0`;
+      const asked = yield* a.call({ environmentId: box.environmentId });
+      expect(asked.structuredContent).toMatchObject({ status: "pending" });
+      yield* pendingCard(a);
     }),
   ),
 );

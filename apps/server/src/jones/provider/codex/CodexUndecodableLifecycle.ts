@@ -11,9 +11,7 @@ import * as Schema from "effect/Schema";
  */
 export const CODEX_EVENT_UNDECODABLE = "codex_event_undecodable";
 
-const KNOWN_TURN_STATUSES: ReadonlySet<string> = new Set(
-  CodexSchema.V2TurnCompletedNotification__TurnStatus.literals,
-);
+const isKnownTurnStatus = Schema.is(CodexSchema.V2TurnCompletedNotification__TurnStatus);
 
 interface TurnErrorGuards {
   readonly codexErrorInfo: (value: unknown) => boolean;
@@ -91,7 +89,7 @@ function recoverTurnCompleted(params: unknown): unknown {
   const turn = params.turn;
   if (!Predicate.isObject(turn) || typeof turn.id !== "string") return undefined;
   const error = recoverTurnError(turn.error, turnCompletedErrorGuards);
-  const statusKnown = typeof turn.status === "string" && KNOWN_TURN_STATUSES.has(turn.status);
+  const statusKnown = isKnownTurnStatus(turn.status);
   return {
     threadId: params.threadId,
     turn: {

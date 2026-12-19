@@ -396,6 +396,7 @@ export const revalidatePortableHandoffs = Effect.fn(
           turnItemTypes: ["user_message"],
         });
   const boundary = contextBoundaryOrdinal({ runs: freshRuns, turnItems });
+  const sideChat = current.thread.lineage.sideChat === true;
   const eligibleRuns = new Map(
     current.runs
       .filter(({ status, ordinal }) => status !== "rolled_back" && ordinal >= boundary)
@@ -433,6 +434,8 @@ export const revalidatePortableHandoffs = Effect.fn(
       const { authoredSummary, ...history } = handoff.history;
       const messages = history.messages.filter((message) => {
         const row = visible.get(message.itemId);
+        // A side chat keeps its parent's rows out of its timeline; they were read at preparation.
+        if (row === undefined && sideChat && message.threadId !== run.threadId) return true;
         if (row?.sourceThreadId !== message.threadId) return false;
         if (row.visibility === "inherited") return true;
         const live = historicalMessage(row.item);

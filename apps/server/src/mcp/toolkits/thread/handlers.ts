@@ -1,3 +1,12 @@
+import { isRetirementQuestion } from "../../../jones/workspaceRetirement/AgentProposal.ts";
+import { toMcpFailure } from "../../../jones/threadConfiguration/tools.ts";
+import * as JonesPinPlacement from "../../../jones/mcp/pinPlacement/pinPlacement.ts";
+import * as SelfSettlementCaller from "../../../jones/mcp/SelfSettlementCaller.ts";
+import { selectionWithBooleanOptionValues } from "../../../jones/mcp/booleanOptionValues.ts";
+import {
+  LinkedQuestionAnswerCommand,
+  questionAnswerCommandId,
+} from "../../../jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts";
 import { graphemeSegmenter } from "../../../utils/graphemePrefix.ts";
 
 import {
@@ -603,38 +612,17 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       }),
     ),
   ),
-  t3_thread_organize: writesThread((input) =>
-    Effect.gen(function* () {
-      const { threads, projection, caller } = yield* readThread(input.threadId);
-      const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
-      if (input.action === "settle") {
-        return yield* threads
-          .settleThread({ ...common, byOwnAgent: caller?.id === projection.thread.id })
-          .pipe(Effect.mapError(dispatchFailure));
-      }
-      let command: OrchestrationV2Command;
-      switch (input.action) {
-        case "snooze":
-          command = {
-            ...common,
-            type: "thread.snooze",
-            snoozedUntil: input.snoozedUntil ?? INDEFINITE_SNOOZE_UNTIL,
-          };
-          break;
-        case "unsnooze":
-        case "unsettle":
-          command = { ...common, type: `thread.${input.action}`, reason: "user" };
-          break;
-        case "mark_unread":
-          command = { ...common, type: "thread.mark-unread" };
-          break;
-        case "pin": {
-          // Always send a key, as the client does: the reducer ignores it for a
-          // thread that is already pinned, and a projection read before this
-          // command can be stale if an unpin commits in between.
-          const orderKey = yield* topOfPinnedRunKey(threads);
-          command = { ...common, type: "thread.pin", ...(orderKey ? { orderKey } : {}) };
-          break;
+  t3_thread_organize: writesThread(
+    (input) =>
+      Effect.gen(function* () {
+        const { threads, projection, caller } = yield* readThread(input.threadId);
+        if (input.placement !== undefined) {
+          return yield* JonesPinPlacement.pinWithPlacement({
+            threads,
+            action: input.action,
+            placement: input.placement,
+            target: projection.thread,
+          });
         }
         const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
         if (input.action === "settle") {
@@ -651,13 +639,11 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         let command: OrchestrationV2Command;
         switch (input.action) {
           case "snooze":
-            if (input.snoozedUntil === undefined) {
-              return yield* new OrchestratorMcpFailure({
-                code: "invalid_request",
-                message: "snooze requires snoozedUntil.",
-              });
-            }
-            command = { ...common, type: "thread.snooze", snoozedUntil: input.snoozedUntil };
+            command = {
+              ...common,
+              type: "thread.snooze",
+              snoozedUntil: input.snoozedUntil ?? INDEFINITE_SNOOZE_UNTIL,
+            };
             break;
           case "unsnooze":
           case "unsettle":

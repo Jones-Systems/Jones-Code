@@ -71,7 +71,7 @@ function deadSessionRecord(
 }
 
 function layerTest(
-  metadata: Readonly<Record<string, { continuationKey: string }>>,
+  metadata: Readonly<Record<string, { continuationKey: string; driver?: ProviderDriverKind }>>,
   planSelectionTransition: ProviderAdapter.ProviderAdapter["Service"]["planSelectionTransition"] = () =>
     Effect.succeed({ type: "restart_session" }),
 ) {
@@ -220,7 +220,7 @@ it.effect.each(["stopped", "error"] as const)(
     Effect.gen(function* () {
       const service = yield* ProviderSwitch.ProviderSwitchServiceV2;
       const result = yield* service.plan({
-        projection: deadNativeThreadProjection(deadStatus, CodexProviderCapabilitiesV2),
+        projection: deadNativeThreadProjection(deadStatus, CodexProviderCapabilities),
         targetModelSelection: { instanceId: currentInstanceId, model: "gpt-5.2-codex" },
       });
       assert.equal(result.transition.type, "switch_model_in_session");

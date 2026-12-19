@@ -18,7 +18,8 @@ import { HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
 
 import * as ServerConfig from "./config.ts";
-import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
+import { formatHeadlessStartupOutput } from "./jones/startupAccessLogging.ts";
+import * as Clock from "effect/Clock";
 import { hostShellWord } from "./cli/invocation.ts";
 import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
 import { resolveBaseDir } from "./os-jank.ts";
@@ -304,22 +305,17 @@ export const headlessServeOutput = Effect.fn("headlessServeOutput")(function* (o
   /** Ends with whether Tailscale Serve setup published this server. */
   readonly awaitTailscaleServePublished?: Effect.Effect<boolean>;
 }) {
-  if (!options.serviceManaged) {
-    return formatHeadlessServeOutput(
-      yield* issueHeadlessServeAccessInfo(
-        options.awaitTailscaleServePublished ?? Effect.succeed(true),
-      ),
-    );
-  }
+  // Jones: startup output never carries a pairing credential; only the address is upstream's.
+  const connectionString =
+    (options.serviceManaged
+      ? undefined
+      : yield* resolveTailscaleServeConnectionString(
+          options.awaitTailscaleServePublished ?? Effect.succeed(true),
+        )) ?? (yield* resolveServeConnectionString);
   const { baseDir } = yield* ServerConfig.ServerConfig;
   const pairCommand =
     baseDir === (yield* resolveBaseDir(undefined))
       ? "t3 pair"
       : `t3 pair --base-dir ${hostShellWord(yield* HostProcess.Platform, baseDir)}`;
-  return [
-    "T3 Code server is ready.",
-    `Connection string: ${yield* resolveServeConnectionString}`,
-    `Run \`${pairCommand}\` on this machine to connect a device.`,
-    "",
-  ].join("\n");
+  return formatHeadlessStartupOutput(connectionString, { ...options, pairCommand });
 });

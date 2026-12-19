@@ -18,14 +18,14 @@ function limitNumber(text: string): number | null {
 }
 
 /**
- * The server's cgroup and every ancestor below the cgroup root, nearest first. The host root has
+ * The server's cgroup and every ancestor below the cgroup v2 mount root, nearest first. The host root has
  * no memory.max, but a container's own cgroup is the mount root and does, so it stays listed.
  */
-export function memoryCgroupChain(cgroup: string): ReadonlyArray<string> {
-  if (cgroup !== CGROUP_ROOT && !cgroup.startsWith(`${CGROUP_ROOT}/`)) return [];
-  if (cgroup === CGROUP_ROOT) return [cgroup];
+export function memoryCgroupChain(cgroup: string, root = CGROUP_ROOT): ReadonlyArray<string> {
+  if (cgroup !== root && !cgroup.startsWith(`${root}/`)) return [];
+  if (cgroup === root) return [cgroup];
   const chain: string[] = [];
-  for (let dir = cgroup; dir.length > CGROUP_ROOT.length; dir = dir.slice(0, dir.lastIndexOf("/")))
+  for (let dir = cgroup; dir.length > root.length; dir = dir.slice(0, dir.lastIndexOf("/")))
     chain.push(dir);
   return chain;
 }
@@ -55,9 +55,10 @@ export const boundByCgroupMemory = Effect.fnUntraced(function* (
   readFile: (path: string) => Effect.Effect<string>,
   cgroup: string,
   host: MemoryBounds,
+  root = CGROUP_ROOT,
 ) {
   let { totalMemoryBytes, availableMemoryBytes } = host;
-  for (const dir of memoryCgroupChain(cgroup)) {
+  for (const dir of memoryCgroupChain(cgroup, root)) {
     const memoryMax = limitNumber(yield* readFile(`${dir}/memory.max`));
     if (memoryMax === null) continue;
     const memoryCurrent = limitNumber(yield* readFile(`${dir}/memory.current`));

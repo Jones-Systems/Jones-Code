@@ -23,6 +23,7 @@ import {
   CheckpointId,
   CheckpointRef,
   CommandId,
+  ContextTransferId,
   ComposerContextId,
   EnvironmentId,
   EventId,
@@ -100,6 +101,8 @@ import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryServic
 import * as EventStore from "./EventStore.ts";
 import * as ProjectionReplay from "../../testkit/ProjectionReplay.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as PullRequestWatchReactor from "./PullRequestWatchReactor.ts";
+import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { resolveAutoSettlementAt } from "./ThreadSettlementService.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -392,7 +395,7 @@ const layerTest = Layer.mergeAll(
   Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provide(layerCheckpointStoreTest),
   Layer.provide(layerServerConfig),
-  Layer.provide(ServerSettings.layerTest()),
+  Layer.provideMerge(ServerSettings.layerTest()),
   Layer.provide(layerTestProviderInstanceRegistry),
   Layer.provide(layerGitWorkflowTest),
   Layer.provide(layerProjectServiceTest),
@@ -481,51 +484,8 @@ const bootedSimulatorHost = DeviceHost.DeviceHost.of({
   stopAgent: Effect.void,
   stop: Effect.void,
 });
-const layerThreadLaunchBase = ThreadLaunchService.layer.pipe(
-  Layer.provide(
-    Layer.mergeAll(
-      layerProjectSetupScriptRunnerNoScript,
-      ManagedProjectFolders.layer,
-      CommandReceiptStore.layer,
-      RuntimeLayer.layerEventSink,
-      IdAllocator.layer,
-    ),
-  ),
-);
-
-const layerBaseRuntime = Layer.mergeAll(
-  RuntimeLayer.layer,
-  RuntimeLayer.layerEventSink,
-  RuntimeLayer.layerEventInfrastructure,
-  EffectOutbox.layer,
-  ProjectionStore.layer,
-  ThreadCommandExecutor.layer,
-);
-
-const layerScheduledTasksForCleanup = RuntimeLayer.layerScheduledTask.pipe(
-  Layer.provide(
-    Layer.mergeAll(
-      ManagedPolicy.layerTest(),
-      ServerSecretStore.layer,
-      SecretResolver.layer,
-      Scheduler.layer,
-      layerTerminalManagerTest,
-      ProviderRegistry.layerEmpty,
-    ),
-  ),
-);
-
-const layerProjectDeletionTest = Layer.mergeAll(
-  layerBaseRuntime,
-  layerScheduledTasksForCleanup,
-).pipe(
-  Layer.provideMerge(
-    ResourceCleanupService.layer.pipe(
-      Layer.provide(layerScheduledTasksForCleanup),
-      Layer.provide(PreviewManager.layer),
-      Layer.provide(layerTerminalManagerTest),
-    ),
-  ),
+const layerResourceCleanupTest = ResourceCleanupService.layer.pipe(
+  Layer.provideMerge(layerScheduledTasksTest),
   Layer.provideMerge(
     Layer.effect(
       DeviceService.DeviceService,
@@ -1848,7 +1808,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         status: "running" as const,
         cwd: process.cwd(),
         model: modelSelection.model,
-        capabilities: CodexProviderCapabilitiesV2,
+        capabilities: CodexProviderCapabilities,
         createdAt: now,
         updatedAt: now,
         lastError: null,
@@ -1895,7 +1855,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       const sessionSpy = vi.spyOn(sessions, "get").mockReturnValue(
         Effect.succeedSome({
           providerSession,
-        } as ProviderAdapter.ProviderAdapterV2SessionRuntime),
+        } as ProviderAdapter.ProviderAdapterSessionRuntime),
       );
       yield* Effect.addFinalizer(() => Effect.sync(() => sessionSpy.mockRestore()));
 
@@ -2960,7 +2920,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         status: "running" as const,
         cwd: process.cwd(),
         model: modelSelection.model,
-        capabilities: CodexProviderCapabilitiesV2,
+        capabilities: CodexProviderCapabilities,
         createdAt: now,
         updatedAt: now,
         lastError: null,
@@ -5223,6 +5183,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
               NodeServices.layer,
               NodeCrypto.layer,
               Layer.mock(PullRequestService.PullRequestService)({
+                pollsChecks: () => false,
+                withSharedProjectReads: (effect) => effect,
                 watchFingerprint: () => Effect.succeed(null),
                 detail: () =>
                   genericFailure
@@ -5364,6 +5326,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             NodeServices.layer,
             NodeCrypto.layer,
             Layer.mock(PullRequestService.PullRequestService)({
+              pollsChecks: () => false,
+              withSharedProjectReads: (effect) => effect,
               detail: () =>
                 Effect.succeed({
                   ...watchedPullRequestDetail({
@@ -5466,6 +5430,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           NodeServices.layer,
           NodeCrypto.layer,
           Layer.mock(PullRequestService.PullRequestService)({
+            pollsChecks: () => false,
+            withSharedProjectReads: (effect) => effect,
             detail: (input) =>
               Effect.sync(() => states.get(input.number)!).pipe(
                 Effect.tap(() => Queue.offer(detailReads, input.number)),
@@ -5491,7 +5457,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             // A fingerprint that never changes, so only a forced read sees an end.
             watchFingerprint: () => Effect.succeed({ status: "steady", remarks: "" }),
             invalidate: () => Effect.void,
-            changes: () => Stream.never,
+            changes: () => Effect.succeed(Stream.never),
           }),
           Layer.succeed(Orchestrator.OrchestratorV2, {
             ...orchestrator,
@@ -5613,6 +5579,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         NodeServices.layer,
         NodeCrypto.layer,
         Layer.mock(PullRequestService.PullRequestService)({
+          pollsChecks: () => false,
+          withSharedProjectReads: (effect) => effect,
           detail: () =>
             Effect.sync(() => ({
               ...watchedPullRequestDetail({
@@ -5772,6 +5740,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           NodeServices.layer,
           NodeCrypto.layer,
           Layer.mock(PullRequestService.PullRequestService)({
+            pollsChecks: () => false,
+            withSharedProjectReads: (effect) => effect,
             detail: () =>
               Effect.sync(() => ({
                 ...watchedPullRequestDetail({
@@ -5868,6 +5838,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         NodeServices.layer,
         NodeCrypto.layer,
         Layer.mock(PullRequestService.PullRequestService)({
+          pollsChecks: () => false,
+          withSharedProjectReads: (effect) => effect,
           detail: () =>
             Effect.sync(() => ({
               ...watchedPullRequestDetail({
@@ -5998,6 +5970,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           NodeServices.layer,
           NodeCrypto.layer,
           Layer.mock(PullRequestService.PullRequestService)({
+            pollsChecks: () => false,
+            withSharedProjectReads: (effect) => effect,
             detail: (input) =>
               Effect.sync(() => ({
                 ...watchedPullRequestDetail({
@@ -6112,6 +6086,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         NodeServices.layer,
         NodeCrypto.layer,
         Layer.mock(PullRequestService.PullRequestService)({
+          pollsChecks: () => false,
+          withSharedProjectReads: (effect) => effect,
           detail: () =>
             Effect.sync(() => ({
               ...watchedPullRequestDetail({
@@ -6242,6 +6218,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         NodeServices.layer,
         NodeCrypto.layer,
         Layer.mock(PullRequestService.PullRequestService)({
+          pollsChecks: () => false,
+          withSharedProjectReads: (effect) => effect,
           detail: () =>
             Effect.sync(() => ({
               ...watchedPullRequestDetail({
@@ -6353,6 +6331,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           NodeServices.layer,
           NodeCrypto.layer,
           Layer.mock(PullRequestService.PullRequestService)({
+            pollsChecks: () => false,
+            withSharedProjectReads: (effect) => effect,
             detail: () =>
               Queue.offer(detailReads, undefined).pipe(
                 Effect.as({
@@ -6378,8 +6358,10 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
               Effect.sync(() => ({ status: String(++fingerprints), remarks: "" })),
             invalidate: () => Effect.void,
             changes: () =>
-              Stream.fromEffectDrain(Deferred.succeed(following, undefined)).pipe(
-                Stream.concat(Stream.fromQueue(events)),
+              Effect.succeed(
+                Stream.fromEffectDrain(Deferred.succeed(following, undefined)).pipe(
+                  Stream.concat(Stream.fromQueue(events)),
+                ),
               ),
           }),
         );
@@ -6463,6 +6445,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           NodeServices.layer,
           NodeCrypto.layer,
           Layer.mock(PullRequestService.PullRequestService)({
+            pollsChecks: () => false,
+            withSharedProjectReads: (effect) => effect,
             // Earlier tests can leave watches in other projects; only this one's reads count.
             detail: (input) =>
               (input.projectId === projectId
@@ -6488,7 +6472,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
                 commits: [],
               }),
             invalidate: () => Effect.void,
-            changes: () => Stream.never,
+            changes: () => Effect.succeed(Stream.never),
           }),
           // Each subscriber reads every event, as each event sink stream does, and replay means one
           // that subscribes late misses none.
@@ -6599,6 +6583,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           NodeServices.layer,
           NodeCrypto.layer,
           Layer.mock(PullRequestService.PullRequestService)({
+            pollsChecks: () => false,
+            withSharedProjectReads: (effect) => effect,
             // The host reports the same fingerprint throughout, so only the deadline can prompt a read.
             watchFingerprint: () =>
               Effect.succeed(fingerprinted ? { status: "quiet", remarks: "none" } : null),
@@ -6706,6 +6692,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         NodeServices.layer,
         NodeCrypto.layer,
         Layer.mock(PullRequestService.PullRequestService)({
+          pollsChecks: () => false,
+          withSharedProjectReads: (effect) => effect,
           watchFingerprint: () =>
             Effect.succeed({ status: removal?.id ?? "green", remarks: "none" }),
           invalidate: () => Effect.void,
@@ -6846,6 +6834,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             NodeServices.layer,
             NodeCrypto.layer,
             Layer.mock(PullRequestService.PullRequestService)({
+              pollsChecks: () => false,
+              withSharedProjectReads: (effect) => effect,
               detail: () => Effect.succeed(detail),
               activity: () =>
                 Effect.succeed({
@@ -7065,6 +7055,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           Layer.mergeAll(
             NodeCrypto.layer,
             Layer.mock(PullRequestService.PullRequestService)({
+              pollsChecks: () => false,
+              withSharedProjectReads: (effect) => effect,
               watchFingerprint: () => Effect.succeed(null),
               detail: () =>
                 Effect.sync(() => ({
@@ -9349,7 +9341,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
               status: "error",
               cwd: process.cwd(),
               model: queuedSelection.model,
-              capabilities: CodexProviderCapabilitiesV2,
+              capabilities: CodexProviderCapabilities,
               createdAt: now,
               updatedAt: now,
               lastError: "Unrelated session error on the other provider",

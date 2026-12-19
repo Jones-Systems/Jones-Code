@@ -162,7 +162,6 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
   >;
 }) {
   const fs = yield* FileSystem.FileSystem;
-  const digest = yield* Digest.Digest;
   const path = yield* Path.Path;
   const digest = yield* Digest.Digest;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -175,6 +174,8 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
   const allowUnified = ["", "1", "true", "on"].includes(
     (input.environment.AGY_UNIFIED_LOGIN ?? "").trim().toLowerCase(),
   );
+  const accountQuota =
+    input.auth.authMethod === "oauth-personal" || input.auth.authMethod === "oauth-business";
   // agy 1.5.30 can keep both accounts. Only the session marker selects the unified one.
   const activeToken = Effect.gen(function* () {
     if (allowUnified && (yield* fs.exists(path.join(profile, marker)))) return unified;
@@ -188,7 +189,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     );
     const email =
       Option.getOrUndefined(decodeTokenEmail(text))?.id_token_email?.trim() || undefined;
-    return { email, fingerprint };
+    return { text, email, fingerprint };
   });
   let lastRead:
     | {
@@ -208,26 +209,26 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
   const read = Effect.gen(function* () {
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
     // API-key and Agent Platform sign-ins have no account quota.
-    if (input.authMethod !== "oauth-personal" && input.authMethod !== "oauth-business") {
+    if (!accountQuota) {
       return makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
     }
+    const signInRequired = makeUnavailableUsageLimits({
+      checkedAt,
+      reason: "unsupported",
+      message: SIGN_IN_MESSAGE,
+    });
     yield* removeOldCopy;
     const token = yield* activeToken;
     // Sessions force profile-local file token storage, so a missing profile token must not fall
     // through to the host Keychain or a terminal login.
     if (!token || (token === unified && !(yield* fs.exists(path.join(profile, token))))) {
       lastRead = undefined;
-      return makeUnavailableUsageLimits({
-        checkedAt,
-        reason: "unsupported",
-        message: SIGN_IN_MESSAGE,
-      });
+      return signInRequired;
     }
     const executable = yield* input.executable;
     if (
-      /please sign in|\binvalid_grant\b|token (?:has been )?(?:expired or )?revoked/i.test(
-        stderr.text,
-      )
+      executable.version !== null &&
+      compareSemverVersions(executable.version, ANTIGRAVITY_USAGE_MIN_VERSION) < 0
     ) {
       return makeUnavailableUsageLimits({
         checkedAt,
@@ -244,6 +245,8 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     yield* fs.chmod(copy, 0o600);
     if (token === unified) yield* fs.writeFileString(path.join(dir, marker), "");
     const stored = yield* tokenIdentity(copy);
+    // Jones: usage limits group by the verified Google account behind the copied credential.
+    const credentialFingerprint = yield* antigravityUsageFingerprint(stored.text, input.auth);
     const env = antigravityUsageEnvironment(platform, input.environment, usageHome, caBundlePath);
     const args = ["--log-file", logFile, "usage", "--json"];
     const resolved = yield* resolveSpawnCommand(executable.executablePath, args, { env });
@@ -266,13 +269,28 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     );
 
     // The CLI used a private copy. A session may have replaced the original while it ran,
-    // even when neither credential carries an email.
+    // even when neither credential carries an email. A renewal of the same verified account
+    // (Jones: same credential fingerprint) still describes this read.
+    if ((yield* activeToken) !== token) {
+      lastRead = undefined;
+      return yield* Effect.fail("credentialChanged" as const);
+    }
+    const current = yield* tokenIdentity(path.join(profile, token));
     if (
-      (yield* activeToken) !== token ||
-      (yield* tokenIdentity(path.join(profile, token))).fingerprint !== stored.fingerprint
+      current.fingerprint !== stored.fingerprint &&
+      (!credentialFingerprint ||
+        credentialFingerprint !== (yield* antigravityUsageFingerprint(current.text, input.auth)))
     ) {
       lastRead = undefined;
       return yield* Effect.fail("credentialChanged" as const);
+    }
+    if (
+      /please sign in|\binvalid_grant\b|token (?:has been )?(?:expired or )?revoked/i.test(
+        stderr.text,
+      )
+    ) {
+      lastRead = undefined;
+      return signInRequired;
     }
     if (Number(exitCode) === 0) {
       const limits = antigravityUsageOutputToLimits(stdout.text, checkedAt);
@@ -287,17 +305,12 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
           /server_oauth\.go:\d+\] applyAuthResult: email=([^,\s@]+@[^,\s@]+), authMethod=/u,
         )?.[1] ?? stored.email;
       lastRead = { token, fingerprint: stored.fingerprint, email };
-      return { ...limits, cliEmail: email };
+      return {
+        ...limits,
+        cliEmail: email,
+        ...(credentialFingerprint ? { credentialFingerprint } : {}),
+      };
     }
-    if (/please sign in/i.test(stderr.text)) {
-      lastRead = undefined;
-      return makeUnavailableUsageLimits({
-        checkedAt,
-        reason: "unsupported",
-        message: SIGN_IN_MESSAGE,
-      });
-    }
-    if (Number(exitCode) === 0) return antigravityUsageOutputToLimits(stdout.text, checkedAt);
     // An unversioned custom or PATH executable has no known version until it rejects the subcommand.
     if (/unexpected argument "usage"/.test(stderr.text)) {
       return makeUnavailableUsageLimits({
@@ -313,86 +326,6 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed", message: FAILED_MESSAGE }),
       ),
     );
-  });
-
-  const read = Effect.gen(function* () {
-    const started = yield* DateTime.now;
-    const checkedAt = DateTime.formatIso(started);
-    const signInRequired = makeUnavailableUsageLimits({
-      checkedAt,
-      reason: "unsupported",
-      message: SIGN_IN_MESSAGE,
-    });
-    const failed = makeUnavailableUsageLimits({
-      checkedAt,
-      reason: "probeFailed",
-      message: FAILED_MESSAGE,
-    });
-    if (input.auth.authMethod !== "oauth-personal" && input.auth.authMethod !== "oauth-business") {
-      return makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
-    }
-    yield* clear;
-    const hasToken = yield* fs.exists(tokenPath);
-    // Personal sign-ins only: for Gemini Enterprise, agy reports buckets that ignore the shared quota pool.
-    if (!hasToken && input.auth.authMethod !== "oauth-personal") return signInRequired;
-    const executable = yield* input.executable;
-    if (
-      executable.version !== null &&
-      compareSemverVersions(executable.version, ANTIGRAVITY_USAGE_MIN_VERSION) < 0
-    ) {
-      return makeUnavailableUsageLimits({
-        checkedAt,
-        reason: "unsupported",
-        message: UPDATE_MESSAGE,
-      });
-    }
-    yield* fs.makeDirectory(usageHome, { recursive: true, mode: 0o700 });
-    // No token file means the CLI keeps the sign-in itself (the 1.5 CLI prefers an unlocked macOS
-    // Keychain), so it reads from the real home. A signed-out CLI answers "Please sign in". The
-    // app cannot see that credential, so the read carries no credential fingerprint.
-    if (!hasToken) {
-      const before = yield* statusEmail(executable.executablePath);
-      const limits = yield* runUsage(executable.executablePath, undefined, checkedAt).pipe(
-        Effect.orElseSucceed(() => failed),
-      );
-      if (limits.unavailable?.message === SIGN_IN_MESSAGE) cliEmail = undefined;
-      if (limits.unavailable !== undefined || !limits.windows.length) return limits;
-      // A shared Keychain login can change outside T3 during the quota read. Only name the
-      // account when both checks agree, and never let the last check time out the quota.
-      const elapsed = DateTime.toEpochMillis(yield* DateTime.now) - DateTime.toEpochMillis(started);
-      cliEmail =
-        before &&
-        elapsed + STATUS_TIMEOUT_MS < PROBE_TIMEOUT_MS &&
-        (yield* statusEmail(executable.executablePath)) === before
-          ? before
-          : undefined;
-      return { ...limits, cliEmail };
-    }
-    cliEmail = undefined;
-    // Each CLI gets a private copy that it may refresh without changing the account sampled by another probe.
-    const home = yield* fs.makeTempDirectoryScoped({ directory: usageHome, prefix: "probe-" });
-    const copyPath = usageTokenPath(home);
-    yield* fs.makeDirectory(path.dirname(copyPath), { recursive: true, mode: 0o700 });
-    yield* fs.copyFile(tokenPath, copyPath);
-    yield* fs.chmod(copyPath, 0o600);
-    const snapshot = yield* fs.readFileString(copyPath);
-    const credentialFingerprint = yield* antigravityUsageFingerprint(snapshot, input.auth);
-    const limits = yield* runUsage(executable.executablePath, home, checkedAt).pipe(
-      Effect.orElseSucceed(() => failed),
-    );
-    if (limits.unavailable?.reason === "unsupported") return limits;
-
-    // A sign-in may also change outside the app. A renewal of the same verified account is safe.
-    if (!(yield* fs.exists(tokenPath))) return signInRequired;
-    const current = yield* fs.readFileString(tokenPath);
-    if (
-      current !== snapshot &&
-      (!credentialFingerprint ||
-        credentialFingerprint !== (yield* antigravityUsageFingerprint(current, input.auth)))
-    ) {
-      return failed;
-    }
-    return credentialFingerprint ? { ...limits, credentialFingerprint } : limits;
   });
 
   return {
@@ -413,8 +346,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     ),
     // A health check can detect a profile switch before the next quota read.
     accountEmail: Effect.gen(function* () {
-      if (input.authMethod !== "oauth-personal" && input.authMethod !== "oauth-business")
-        return undefined;
+      if (!accountQuota) return undefined;
       const token = yield* activeToken;
       const stored = token ? yield* tokenIdentity(path.join(profile, token)) : undefined;
       return lastRead && lastRead.token === token && lastRead.fingerprint === stored?.fingerprint

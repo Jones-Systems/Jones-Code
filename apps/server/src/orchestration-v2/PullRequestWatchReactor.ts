@@ -899,7 +899,10 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
           ? (threadTails.get(group.key)?.fetchedAt ?? now)
           : last.at,
       fingerprint: group.fingerprint,
-      inFlight: detail.mergeability === "unknown" || running,
+      inFlight:
+        observationInFlight(detail.jonesCheckObservation) ||
+        detail.mergeability === "unknown" ||
+        running,
       ...(running &&
         pullRequests.pollsChecks(detail.provider) && {
           pendingChecks: checksFingerprint(detail.checks),
@@ -911,35 +914,45 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       status: fingerprint?.status ?? null,
       remarks: fingerprint?.remarks ?? null,
     });
-    yield* eachTarget({ ...group, targets }, (target) => {
-      const report = evaluatePullRequestWatch(target.watch, detail, remarks, now);
-      if (report.changes.length > 0) {
-        const wake = {
-          ...pullRequestWatchMessage({
-            number: target.link.number,
-            url: target.link.url,
-            baseBranch: detail.baseBranch,
-            headSha: report.next.headSha,
-            report,
-          }),
-          includesRemarks: report.changes.some((change) => change.kind === "remarks"),
-        };
-        // An ending watch keeps what this pass saw, so watching again starts from it.
-        return hold(
-          report.exhausted
-            ? {
-                groupKey: group.key,
-                target,
-                next: null,
-                endedWatch: report.next,
-                wake,
-                reason: "comment-limit",
-              }
-            : { groupKey: group.key, target, next: report.next, wake },
-        );
-      }
-      return watchesEqual(report.next, target.watch) ? Effect.void : record(target, report.next);
-    });
+    yield* eachTarget(
+      { ...group, targets },
+      Effect.fnUntraced(function* (target) {
+        const evaluated = evaluatePullRequestWatch(target.watch, detail, remarks, now);
+        // A baseline or an inconclusive terminal snapshot can release a CI wait without check news.
+        const report =
+          evaluated.changes.length === 0 &&
+          evaluated.next.checksPending === false &&
+          (yield* checkWaitMayEnd(target, now))
+            ? { ...evaluated, changes: [{ kind: "checks-settled" as const }] }
+            : evaluated;
+        if (report.changes.length > 0) {
+          const wake = {
+            ...pullRequestWatchMessage({
+              number: target.link.number,
+              url: target.link.url,
+              baseBranch: detail.baseBranch,
+              headSha: report.next.headSha,
+              report,
+            }),
+            includesRemarks: report.changes.some((change) => change.kind === "remarks"),
+          };
+          // An ending watch keeps what this pass saw, so watching again starts from it.
+          return yield* hold(
+            report.exhausted
+              ? {
+                  groupKey: group.key,
+                  target,
+                  next: null,
+                  endedWatch: report.next,
+                  wake,
+                  reason: "comment-limit",
+                }
+              : { groupKey: group.key, target, next: report.next, wake },
+          );
+        }
+        if (!watchesEqual(report.next, target.watch)) yield* record(target, report.next);
+      }),
+    );
   });
 
   const pollChecks = Effect.fn("PullRequestWatchReactor.pollChecks")(function* (group: WatchGroup) {

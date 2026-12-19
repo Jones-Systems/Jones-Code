@@ -7,8 +7,10 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import * as LegacyStorage from "../src/jones/legacyBootstrap/Storage.ts";
 import * as EventStore from "../src/orchestration-v2/EventStore.ts";
 import * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
+import { isPublicStoredOrchestrationEvent } from "../src/orchestration-v2/WireProjection.ts";
 
 export interface ProjectionReplayVerification {
   readonly valid: boolean;

@@ -89,11 +89,21 @@ const handlers = {
       };
     }),
   ),
-  t3_worktree_handoff: McpToolAccess.actsAsCaller((input, activeRunId) =>
+  t3_worktree_handoff: McpToolAccess.actsAsCallerWithReceipt((input, beforeWrite, activeRunId) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const service = yield* WorktreeMcpService.WorktreeMcpService;
-      return yield* service.handoff(scope, input, activeRunId);
+      return yield* service.handoff(
+        scope,
+        input,
+        activeRunId,
+        beforeWrite.pipe(
+          Effect.mapError(
+            (cause) =>
+              new WorktreeMcpFailure({ code: "capability_denied", message: cause.message }),
+          ),
+        ),
+      );
     }),
   ),
   t3_worktree_status: McpToolAccess.readsAsCaller(() =>

@@ -50,8 +50,6 @@ import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
 import { subscribeOrchestrationV2Thread } from "../ws.ts";
 import * as OrchestrationHttp from "./http.ts";
-import * as EventSink from "./EventSink.ts";
-import * as SupersededTerminalTrace from "../jones/orchestration/SupersededTerminalTrace.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
@@ -84,7 +82,8 @@ const databaseLayer = SqlitePersistence.layerMemory;
 const baseRuntime = ProviderReplayHarness.layerWithRegistry(
   { name: "bounded-snapshot-transport" },
   ProviderAdapterRegistry.layerFromAdapters([]),
-  { databaseLayer, runEffectWorker: false },
+  // Jones hook: upstream's harness serves the production thread management these reads use.
+  { databaseLayer, runEffectWorker: false, useProductionThreadManagement: true },
 );
 const management = Layer.effect(
   ThreadManagementService.ThreadManagementService,

@@ -41,6 +41,7 @@ import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import { ServerConfig } from "../../config.ts";
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../../project/RepositoryIdentityResolver.ts";
@@ -561,6 +562,18 @@ const make = Effect.gen(function* () {
       readonly snapshot?: string;
     },
   ) {
+    const resolved = yield* links
+      .resolve(environmentId)
+      .pipe(
+        Effect.mapError(
+          (error) => new ThreadHandoffError({ reason: "failed", message: error.message }),
+        ),
+      );
+    if (resolved.link.access !== "full-access")
+      return yield* new ThreadHandoffError({
+        reason: "refused",
+        message: "Moving a checkout requires a full-access environment link.",
+      });
     const mimeType =
       packed.snapshot === undefined ? "application/x-tar" : "application/x-git-bundle";
     const prepared = yield* forwarding
@@ -730,7 +743,11 @@ const make = Effect.gen(function* () {
         message: "The checkout this move sent before the server restarted can no longer be resent.",
       });
       const orSentBundle = <E>(error: E) =>
-        handoff.sentBundle === undefined ? Effect.fail(error) : Effect.undefined;
+        handoff.sentBundle === undefined
+          ? Effect.fail(error)
+          : resendable === undefined
+            ? Effect.fail(unsendable)
+            : Effect.undefined;
       let scratch = handoff.sentScratch;
       if (projectId === undefined && scratch === undefined) {
         if (!project) {
@@ -747,7 +764,8 @@ const make = Effect.gen(function* () {
           Effect.provideService(FileSystem.FileSystem, fileSystem),
           Effect.provideService(Path.Path, path),
         );
-        scratch = yield* upload(scope, handoff.environmentId, archive);
+        // Jones: upload also returns the signed token, which the scratch import does not take.
+        scratch = (yield* upload(scope, handoff.environmentId, archive)).attachmentId;
       }
       const packed =
         projectId === undefined || cwd === undefined
@@ -837,7 +855,16 @@ const make = Effect.gen(function* () {
           {
             ...handoff,
             confirmingImport: true,
-            ...(bundle === undefined ? {} : { sentBundle: bundle }),
+            ...(bundle === undefined
+              ? {}
+              : {
+                  sentBundle: {
+                    attachmentId: bundle.attachmentId,
+                    branch: bundle.branch,
+                    tip: bundle.tip,
+                    snapshot: bundle.snapshot,
+                  },
+                }),
             ...(scratch === undefined ? {} : { sentScratch: scratch }),
           },
           "confirming-import",

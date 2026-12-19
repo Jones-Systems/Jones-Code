@@ -4,6 +4,7 @@ import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import { Command, Flag } from "effect/cli";
 
+import { readJonesStartupGateProtocol } from "../jones/updates/trialStartup.ts";
 import packageJson from "../../package.json" with { type: "json" };
 import { runServicePreflight } from "../cloud/servicePreflight.ts";
 import { QUALIFIED_RECOVERY_PROTOCOL } from "../jones/cloud/qualifiedRuntime.ts";

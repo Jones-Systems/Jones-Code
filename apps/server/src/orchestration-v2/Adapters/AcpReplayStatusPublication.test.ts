@@ -14,7 +14,7 @@ import { publishAcpReplayStatus } from "../../../scripts/acpReplayStatusPublicat
 import {
   makeAcpReplayCompletenessAssertion,
   type AcpReplayTranscript,
-} from "./AcpAdapterV2.testkit.ts";
+} from "./AcpAdapter.testkit.ts";
 
 const encodeJsonString = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const decodeCheckpoint = Schema.decodeUnknownSync(

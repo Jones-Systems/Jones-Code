@@ -16,17 +16,17 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Predicate from "effect/Predicate";
 
-import { ClaudeOrchestratorReplayHarness } from "../../orchestration-v2/Adapters/ClaudeAdapterV2.testkit.ts";
-import { CodexOrchestratorReplayHarness } from "../../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
+import { ClaudeOrchestratorReplayHarness } from "../../orchestration-v2/Adapters/ClaudeAdapter.testkit.ts";
+import { CodexOrchestratorReplayHarness } from "../../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { provideDeterministicTestRuntime } from "../../orchestration-v2/testkit/DeterministicRuntime.ts";
+import { provideDeterministicTestRuntime } from "../../../testkit/DeterministicRuntime.ts";
 import {
   THREAD_FORK_NATIVE_SOURCE_PROMPT,
   THREAD_FORK_NATIVE_TARGET_PROMPT,
-} from "../../orchestration-v2/testkit/fixtures/shared.ts";
-import { runOrchestratorV2ProviderReplayScenario } from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+} from "../../../testkit/fixtures/shared.ts";
+import { runOrchestratorV2ProviderReplayScenario } from "../../../testkit/ProviderReplayHarness.ts";
 import { makeCheckpointWorkspace as createCheckpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import {
   decodeProviderReplayNdjson,
@@ -44,7 +44,7 @@ const CLAUDE_MODEL_SELECTION = {
   instanceId: ProviderInstanceId.make("claudeAgent"),
   model: "claude-sonnet-4-6",
 } as const;
-const CLAUDE_TRANSCRIPT_PATH = `${import.meta.dirname}/../../orchestration-v2/testkit/fixtures/thread_fork_native/claude_transcript.ndjson`;
+const CLAUDE_TRANSCRIPT_PATH = `${import.meta.dirname}/../../../testkit/fixtures/thread_fork_native/claude_transcript.ndjson`;
 
 const makeCheckpointWorkspace = Effect.promise(() =>
   createCheckpointWorkspace("thread-fork", { "README.md": "# thread fork\n" }),

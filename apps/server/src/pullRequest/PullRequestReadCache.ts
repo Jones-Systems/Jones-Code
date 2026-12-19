@@ -1,4 +1,3 @@
-import { makePullRequestScopeLocks } from "../jones/pullRequest/pullRequestScopeLocks.ts";
 import * as Cache from "effect/Cache";
 import * as Clock from "effect/Clock";
 import * as Equal from "effect/Equal";
@@ -160,6 +159,8 @@ export const make = Effect.gen(function* () {
       if (!enabled) return yield* lookup;
       const read = yield* Effect.cached(lookup);
       return yield* Effect.gen(function* () {
+        // An invalidation may disable caching while this read waited for a permit.
+        if (!enabled) return yield* read;
         // Snapshot between invalidations, so an entry never outlives a revision published after
         // its read began.
         const { now, current } = yield* revisionWrites.withPermits(1)(
@@ -204,7 +205,7 @@ export const make = Effect.gen(function* () {
           Object.entries(current).filter(([, value]) => value.expiresAt > now),
         );
         next[scope] = { revision: yield* random.uuidV4(), expiresAt: now + ENTRY_TTL_MILLIS };
-        const encoded = yield* Schema.encodeEffect(revisionCodec)(next);
+        const encoded = yield* encodeEffectRevisionCodec(next);
         yield* backing.set("revisions", encoded);
         yield* Cache.set(revisions, undefined, next);
       },

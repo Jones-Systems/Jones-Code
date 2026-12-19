@@ -267,23 +267,6 @@ describe("headlessServeOutput", () => {
     );
   };
 
-  const expectIssuedCredentialInOutput = (
-    text: string,
-    expectedOrigin: string,
-    issuedCredentials: ReadonlyArray<string>,
-  ) => {
-    expect(issuedCredentials).toHaveLength(1);
-    const credential = issuedCredentials[0]!;
-    const tokenMatch = /^Token: (.+)$/m.exec(text);
-    const pairingUrlMatch = /^Pairing URL: (\S+)$/m.exec(text);
-    expect(tokenMatch?.[1]).toBe(credential);
-    expect(pairingUrlMatch?.[1]).toBeDefined();
-    const pairingUrl = new URL(pairingUrlMatch![1]!);
-    expect(pairingUrl.origin).toBe(expectedOrigin);
-    expect(pairingUrl.pathname).toBe("/pair");
-    expect(new URLSearchParams(pairingUrl.hash.slice(1)).get("token")).toBe(credential);
-  };
-
   const output = (
     serviceManaged: boolean,
     configOverrides: Partial<ServerConfig.ServerConfig["Service"]> = {},
@@ -307,8 +290,12 @@ describe("headlessServeOutput", () => {
   it.effect("prints the foreground pairing command without issuing a credential", () =>
     Effect.gen(function* () {
       const { text, issued, issuedCredentials } = yield* output(false);
-      expect(issued).toBe(1);
-      expectIssuedCredentialInOutput(text, "http://127.0.0.1:3773", issuedCredentials);
+      expect(issued).toBe(0);
+      expect(issuedCredentials).toEqual([]);
+      expect(text).toContain("T3 Code server is ready.");
+      expect(text).toContain("Run `t3 pair` on this host");
+      expect(text).not.toContain("FIXTURECODE1");
+      expect(text).not.toContain("#token=");
     }),
   );
 
@@ -325,7 +312,11 @@ describe("headlessServeOutput", () => {
           }),
         ),
       );
-      expectIssuedCredentialInOutput(text, servedUrl, issuedCredentials);
+      // Jones: startup output names the Serve address but never carries a pairing credential.
+      expect(text).toContain(`Connection string: ${servedUrl}\n`);
+      expect(issuedCredentials).toEqual([]);
+      expect(text).not.toContain("FIXTURECODE1");
+      expect(text).not.toContain("#token=");
     }),
   );
 
@@ -366,11 +357,8 @@ describe("headlessServeOutput", () => {
       yield* Deferred.succeed(published, true);
       const text = yield* Fiber.join(fiber);
       expect(text).toContain("Connection string: https://devbox.tail1234.ts.net:8443\n");
-      expectIssuedCredentialInOutput(
-        text,
-        "https://devbox.tail1234.ts.net:8443",
-        issuedCredentials,
-      );
+      expect(issuedCredentials).toEqual([]);
+      expect(text).not.toContain("#token=");
       expect(text).not.toContain("plain HTTP");
     }),
   );
@@ -380,7 +368,9 @@ describe("headlessServeOutput", () => {
       const { fiber, resolved, issuedCredentials } = yield* serveOutput(Effect.succeed(false));
       const text = yield* Fiber.join(fiber);
       expect(resolved()).toBe(0);
-      expectIssuedCredentialInOutput(text, "http://127.0.0.1:3773", issuedCredentials);
+      expect(text).toContain("Connection string: http://127.0.0.1:3773\n");
+      expect(issuedCredentials).toEqual([]);
+      expect(text).not.toContain("FIXTURECODE1");
     }),
   );
 

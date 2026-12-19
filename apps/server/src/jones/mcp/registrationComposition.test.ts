@@ -15,11 +15,11 @@ import * as Invocation from "../../mcp/McpInvocationContext.ts";
 import { OrchestratorToolkit } from "../../mcp/toolkits/orchestrator/tools.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
-import type { ProviderAdapterV2Shape } from "@t3tools/provider-core/server/ProviderAdapter";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import type { ProviderAdapterShape } from "@t3tools/provider-core/server/ProviderAdapter";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
-import * as Replay from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as Replay from "../../../testkit/ProviderReplayHarness.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import * as ProviderRegistry from "../../provider/testUtils/providerRegistryMock.ts";
@@ -31,7 +31,7 @@ import * as PeerForwarding from "../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
 import * as RemoteDelegation from "../../peer/RemoteDelegation.ts";
-import * as HandoffTestkit from "../../peer/handoff/ThreadHandoff.testkit.ts";
+import * as HandoffTestkit from "./handoffUnused.testkit.ts";
 import * as Continuity from "../goals/continuity/GoalContinuity.ts";
 import * as ContinuityRuntime from "../goals/continuity/RuntimeIntegration.ts";
 
@@ -70,10 +70,10 @@ const database = Sqlite.layerMemory;
 const adapter = {
   instanceId,
   driver: owner.driver,
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("Registration tests never start a provider"),
-} as ProviderAdapterV2Shape;
+} as ProviderAdapterShape;
 const adapters = Registry.layerFromAdapters([adapter]);
 const runtime = Replay.layerWithRegistryAndServices(
   { name: "mcp-registration-composition" },

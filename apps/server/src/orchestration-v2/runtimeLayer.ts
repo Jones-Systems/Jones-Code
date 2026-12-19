@@ -359,6 +359,7 @@ const layerProviderTurnStartServiceProvided = layerCapturedProviderTurnStart.pip
       layerContextHandoffServiceProvided,
       layerEventSink,
       IdAllocator.layer,
+      ProjectionStore.layer,
       ProjectStore.layer,
       layerProviderSessionManagerProvided,
       layerProviderAuthServiceProvided,
@@ -620,9 +621,23 @@ const layerProviderRuntimeRecoveryProvided = ProviderRuntimeRecoveryService.laye
     Layer.mergeAll(
       DelegateLaunches.layer,
       layerEffectWorkerProvided,
+      layerOrchestratorProvided,
       layerStores,
       layerEventSink,
+      UnattendedStartAdmission.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            ControlAdmission.layer,
+            layerRestartPreparationProvided,
+            layerGoalContinuity,
+            ServerEnvironment.layerIdentity,
+            StartRefusal.layer,
+          ),
+        ),
+      ),
       IdAllocator.layer,
+      ProjectionStore.layer,
+      OrphanedRunRecords.layer.pipe(Layer.provide(Layer.merge(layerEventSink, IdAllocator.layer))),
     ),
   ),
 );
@@ -651,13 +666,7 @@ const layerMcpSignInProvided = McpSignIn.layer.pipe(
   ),
 );
 
-/**
- * The orchestration graph over the services it reads and drives but does not own: provider
- * adapters and their continuation queue, runtime policy, projections, command output, text
- * generation, and worktree restore.
- * Production provides them with `layerLeaves`; tests provide their own, so both run this graph.
- */
-export const layerCore = Layer.mergeAll(
+export const layer = Layer.mergeAll(
   DelegateLaunches.layer,
   BackgroundCompactionService.layer,
   layerGoalContinuity,

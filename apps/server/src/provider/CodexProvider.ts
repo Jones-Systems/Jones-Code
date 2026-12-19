@@ -39,6 +39,8 @@ import {
   PREFERRED_DEFAULT_CODEX_MODELS,
   RuntimeMode,
   ServerSettingsError,
+  defaultInstanceIdForDriver,
+  ProviderDriverKind,
 } from "@t3tools/contracts";
 
 import { codexModelFamily, createModelCapabilities } from "@t3tools/shared/model";
@@ -937,6 +939,25 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
 
   // Optional discovery must finish before the outer timeout can discard the account result.
   const deadlineMs = spawnedAtMs + input.probeTimeoutMs - CODEX_DISCOVERY_MARGIN_MS;
+  const readConfig = (cwd?: string) =>
+    withCodexDiscoveryDeadline(
+      client.request("config/read", {
+        includeLayers: false,
+        ...(cwd === undefined ? {} : { cwd }),
+      }),
+      deadlineMs,
+      CODEX_CONFIG_PROBE_TIMEOUT_MS,
+    ).pipe(
+      Effect.catch(() => Effect.logDebug("Codex config read failed.").pipe(Effect.as(undefined))),
+    );
+  const autoRouting = input.routingCwd !== undefined;
+  const probeConfig = readConfig(input.routingCwd).pipe(
+    Effect.flatMap((config) =>
+      autoRouting && input.routingCwd !== input.cwd
+        ? readConfig(input.cwd).pipe(Effect.map((startup) => ({ config, startup })))
+        : Effect.succeed({ config, startup: config }),
+    ),
+  );
   const discovery = yield* Effect.all(
     [
       // Only account, config and model RPCs are issued by Auto. Opening a thread or
@@ -994,7 +1015,8 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
     ],
     { concurrency: "unbounded" },
   );
-  const [skillsResponse, models, { config, nativeUsage, rateLimits }, requirements] = discovery;
+  const [skillsResponse, discoveredModels, { config, nativeUsage, rateLimits }, requirements] =
+    discovery;
 
   // Auto uses a post-refresh model list on the same native connection that observed the quota.
   const models =

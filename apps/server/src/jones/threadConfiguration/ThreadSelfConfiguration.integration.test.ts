@@ -43,10 +43,10 @@ import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as Worker from "../../orchestration-v2/EffectWorker.ts";
 import * as Outbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as Sink from "../../orchestration-v2/EventSink.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
-import { ClaudeProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import { ClaudeProviderCapabilities } from "../../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
-import * as Harness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as Harness from "../../../testkit/ProviderReplayHarness.ts";
 import * as Catalog from "../../provider/ProviderRegistry.ts";
 import * as ThreadSearch from "../../orchestration-v2/ThreadSearch.ts";
 import * as Scheduled from "../../scheduledTasks/ScheduledTaskService.ts";
@@ -242,7 +242,7 @@ function scenario<E>(
       const adapters = [
         makeRestartAdapter(
           state,
-          source?.capabilities ?? (pooled ? CodexProviderCapabilitiesV2 : undefined),
+          source?.capabilities ?? (pooled ? CodexProviderCapabilities : undefined),
           providerInstanceId,
           restartRequired,
           source === undefined ? driver : ProviderDriverKind.make(source.driver),
@@ -928,7 +928,7 @@ it.live("owner provider selection can leave an active Claude run on the next sen
     { driver: "codex", compatible: false },
     undefined,
     false,
-    { driver: "claude-code", capabilities: ClaudeProviderCapabilitiesV2 },
+    { driver: "claude-code", capabilities: ClaudeProviderCapabilities },
   ),
 );
 
@@ -1592,7 +1592,7 @@ it.live.each(["codex", "claude-code"] as const)(
       {
         driver: sourceDriver,
         capabilities:
-          sourceDriver === "codex" ? CodexProviderCapabilitiesV2 : ClaudeProviderCapabilitiesV2,
+          sourceDriver === "codex" ? CodexProviderCapabilities : ClaudeProviderCapabilities,
       },
     ),
 );
@@ -2034,9 +2034,9 @@ it.live.each(["interrupt", "plan"] as const)(
       {
         driver: "codex",
         capabilities: {
-          ...CodexProviderCapabilitiesV2,
+          ...CodexProviderCapabilities,
           turns: {
-            ...CodexProviderCapabilitiesV2.turns,
+            ...CodexProviderCapabilities.turns,
             supportsInterrupt: refusal !== "interrupt",
           },
         },
@@ -2232,7 +2232,7 @@ it.live.each(["codex", "claude-code"] as const)(
       {
         driver: preparingDriver,
         capabilities:
-          preparingDriver === "codex" ? CodexProviderCapabilitiesV2 : ClaudeProviderCapabilitiesV2,
+          preparingDriver === "codex" ? CodexProviderCapabilities : ClaudeProviderCapabilities,
       },
       true,
     ),
@@ -2311,7 +2311,7 @@ it.live.each(["codex", "claude-code"] as const)(
       {
         driver: preparingDriver,
         capabilities:
-          preparingDriver === "codex" ? CodexProviderCapabilitiesV2 : ClaudeProviderCapabilitiesV2,
+          preparingDriver === "codex" ? CodexProviderCapabilities : ClaudeProviderCapabilities,
       },
       true,
     ),
@@ -2496,7 +2496,7 @@ it.live.each(["starting", "running"] as const)(
       { driver: "codex", compatible: false },
       undefined,
       false,
-      { driver: "claude-code", capabilities: ClaudeProviderCapabilitiesV2 },
+      { driver: "claude-code", capabilities: ClaudeProviderCapabilities },
       true,
     ),
 );
@@ -2867,7 +2867,7 @@ it.live("owner unchanged Claude restart intent stops the old turn and queues a n
     undefined,
     undefined,
     false,
-    { driver: "claude-code", capabilities: ClaudeProviderCapabilitiesV2 },
+    { driver: "claude-code", capabilities: ClaudeProviderCapabilities },
   ),
 );
 

@@ -106,7 +106,7 @@ export type OrchestratorV2ScenarioStep =
       readonly shellSnapshotKeyWhilePending?: string;
     };
 
-export interface OrchestratorV2Scenario {
+export interface OrchestratorScenario {
   readonly name: string;
   readonly commands: ReadonlyArray<OrchestrationV2Command>;
   readonly steps?: ReadonlyArray<OrchestratorV2ScenarioStep>;
@@ -206,7 +206,7 @@ function commandThreadIds(command: OrchestrationV2Command): ReadonlyArray<Thread
 }
 
 function scenarioSteps(
-  scenario: OrchestratorV2Scenario,
+  scenario: OrchestratorScenario,
 ): ReadonlyArray<OrchestratorV2ScenarioStep> {
   return (
     scenario.steps ??
@@ -218,7 +218,7 @@ function scenarioSteps(
   );
 }
 
-function scenarioCommands(scenario: OrchestratorV2Scenario): ReadonlyArray<OrchestrationV2Command> {
+function scenarioCommands(scenario: OrchestratorScenario): ReadonlyArray<OrchestrationV2Command> {
   return scenarioSteps(scenario).flatMap((step) =>
     step.type === "dispatch" ? [step.command] : [],
   );
@@ -262,7 +262,7 @@ const yieldToRuntime = Effect.yieldNow.pipe(
   ),
 );
 
-function collectProjectionThreadIds(scenario: OrchestratorV2Scenario): ReadonlyArray<ThreadId> {
+function collectProjectionThreadIds(scenario: OrchestratorScenario): ReadonlyArray<ThreadId> {
   if (scenario.projectionThreadIds) {
     return scenario.projectionThreadIds;
   }
@@ -277,7 +277,7 @@ function collectProjectionThreadIds(scenario: OrchestratorV2Scenario): ReadonlyA
 }
 
 export function runOrchestratorV2Scenario(
-  scenario: OrchestratorV2Scenario,
+  scenario: OrchestratorScenario,
   options: {
     readonly replayGate?: ProviderReplayGate;
     readonly afterSteps?: Effect.Effect<void>;

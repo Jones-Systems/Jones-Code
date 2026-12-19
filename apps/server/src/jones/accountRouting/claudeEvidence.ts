@@ -20,7 +20,7 @@ import {
   resolveClaudeReportedModelSlug,
   type ClaudeModelCatalog,
 } from "../../provider/ClaudeModelCatalog.ts";
-import { windowLimitsModel } from "../../provider/claudeUsageLimits.ts";
+import { windowLimitsModel } from "@t3tools/shared/usageLimits";
 import {
   claudeLocalSettingsDirectory,
   resolveClaudeAccountFiles,

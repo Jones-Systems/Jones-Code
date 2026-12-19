@@ -139,7 +139,6 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as OpenCodeRuntime from "@t3tools/provider-opencode/server/OpenCodeRuntime";
 import * as OpenCodeServerLedger from "@t3tools/provider-opencode/server/OpenCodeServerLedger";
 import * as ProviderHostLive from "./provider/ProviderHostLive.ts";
-import * as ProviderAutoUpdate from "./provider/ProviderAutoUpdate.ts";
 import * as ProviderMaintenanceRunner from "./provider/providerMaintenanceRunner.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
@@ -1011,8 +1010,11 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.provideMerge(layerGit),
   Layer.provideMerge(layerVcs),
   Layer.provideMerge(Layer.mergeAll(layerTerminal, layerPreview, layerDevice)),
+  Layer.provideMerge(DeviceDirectGrants.layer),
+  Layer.provideMerge(layerPersistence),
   Layer.provideMerge(HistoryReads.layer.pipe(Layer.provideMerge(layerPersistence))),
   Layer.provideMerge(Layer.mergeAll(Keybindings.layer, UsageLimitSources.layer)),
+).pipe(
   Layer.provideMerge(ProviderRegistry.layer),
   Layer.provideMerge(
     ProviderInstanceRegistryHydration.layer.pipe(
@@ -1140,6 +1142,7 @@ const layerMakeRoutes = Layer.mergeAll(
       ),
       Layer.provide(providerQueueHttpApiLayer),
       Layer.provide(queueCompatibilityHttpApiLayer),
+    ).pipe(
       JonesHttp.provideConversationAndVoiceReview,
       Layer.provide(Layer.merge(PersonalHttp.layer, JonesHttp.hostStatusHttpApiLayer)),
       Layer.provide(JonesHttp.previewCompanionHttpApiLayer),
@@ -1195,58 +1198,13 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.effectDiscard(
     RemoteDelegation.RemoteDelegation.pipe(Effect.flatMap((remote) => remote.start())),
   ),
-  // Runs moves that waited for a turn to end, and settles any a restart cut short.
-  Layer.effectDiscard(
-    ThreadHandoff.ThreadHandoff.pipe(Effect.flatMap((handoff) => handoff.start_())),
-  ),
-  // Shares the WebSocket's ProviderMaintenanceRunner, so its updates queue behind manual ones.
-  ProviderAutoUpdate.layer,
-).pipe(
-  Layer.provide(
-    PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
-  ),
-  // delegate_task to a linked environment, from /mcp and the follower above.
-  Layer.provide(RemoteDelegation.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
-  // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.
-  Layer.provide(PeerLinkRequests.layer),
-  // Moving a thread to a linked environment, from Settings, menus and agents,
-  // and applying one moved here (t3_thread_import).
-  Layer.provide(
-    Layer.merge(
-      ThreadHandoff.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
-      HandoffImport.layer,
-    ).pipe(Layer.provideMerge(HandoffGit.layer)),
-  ),
-  // Share the service so HTTP/WS clients single-flight reads and invalidate each other's cached patches.
-  Layer.provide(layerPullRequestService),
-  Layer.provide(layerThreadIssueService),
-  Layer.provide(layerIssueService),
-  // The same activity instance RunExecutionService reports to, by layer memoization.
-  Layer.provide(
-    ServerBrowser.layer.pipe(
-      Layer.provide(Layer.merge(DesktopBrowserChannel.layer, PreviewAgentActivity.layer)),
-    ),
-  ),
-  Layer.provide(PreviewBrowser.layer),
-  // Links to other environments, shared by clients (WebSocket) and agents (/mcp).
-  Layer.provide(
-    Layer.mergeAll(PeerForwarding.layer, PeerThreadRelay.layer, PeerClientPairing.layer).pipe(
-      Layer.provideMerge(PeerMcpClient.layer),
-      Layer.provideMerge(PeerLinks.layer),
-    ),
-  ),
-  // Grouped because `.pipe` is only typed up to 20 steps.
-  Layer.provide(
-    SpeechSynthesisStreams.layer.pipe(
-      Layer.provideMerge(
-        Layer.mergeAll(
-          SpeechService.layer.pipe(
-            Layer.provide(layerServerSettings),
-            Layer.provide(SpeechCleanupTagger.layer),
-          ),
-          SpeechAligner.layer.pipe(Layer.provideMerge(LocalSpeechSynthesis.layer)),
-          MathSpeech.layer,
-        ).pipe(Layer.provide(SpeechModelStore.layer)),
+  SlotPoolRuntime.layerWorker,
+  Layer.effectDiscard(ThreadMove.ThreadHandoff.pipe(Effect.flatMap((move) => move.start_()))),
+)
+  .pipe(
+    Layer.provide(
+      ReceiverRegistration.runtimeLayer.pipe(
+        Layer.provide(TextGeneration.layer.pipe(Layer.provide(layerSourceControlProviderRegistry))),
       ),
     ),
     Layer.provide(layerThreadResultDependencies),
@@ -1330,6 +1288,8 @@ const layerMakeRoutes = Layer.mergeAll(
     Layer.provide(PreviewAutomationBroker.layer),
     Layer.provide(FleetUpdates.layer.pipe(Layer.provide(JonesSourceRelation.layer))),
     Layer.provide(layerJonesUpdates),
+    // Jones's updater owns `autoUpdateProviders`; upstream's ProviderAutoUpdate.layer is not also
+    // wired, so one sweep (behind the update admission fence) installs each release.
     Layer.provide(ProviderAutoUpdater.layer.pipe(Layer.provide(layerServerSettings))),
     Layer.provide(Layer.merge(layerServerSelfUpdate, ProviderMaintenanceRunner.layer)),
     Layer.provide(layerCommandReadiness),
@@ -1413,7 +1373,8 @@ const layerMakeServer = Layer.unwrap(
         const publish = Effect.fn("Server.publishRuntimeState")(
           function* (next: typeof state) {
             if (Equal.equals(published, next)) return;
-            yield* ownership.publish(next);
+            // Jones: the published state carries this runtime process's start time.
+            yield* withRuntimeProcessStartTime(next).pipe(Effect.flatMap(ownership.publish));
             published = next;
           },
           Effect.catchCause((cause) =>
@@ -1739,34 +1700,42 @@ const layerMakeServer = Layer.unwrap(
       HeapSnapshot.layer,
     );
 
-    return layerServerApplication.pipe(
-      Layer.provide(CloudLink.layer.pipe(Layer.provideMerge(ConnectReachability.layer))),
-      Layer.provideMerge(layerRuntimeServices),
-      // Serve and session recovery can shut down together while the HTTP listener still owns its port.
-      Layer.merge(layerTailscaleServe),
-      // One gateway for the sessions that route through it and the /mcp/up route that serves them.
-      Layer.provideMerge(
-        McpGateway.layer.pipe(
-          Layer.provideMerge(McpClientOAuth.layer.pipe(Layer.provide(ServerSecretStore.layer))),
+    return layerServerApplication
+      .pipe(
+        Layer.provide(CloudLink.layer.pipe(Layer.provideMerge(ConnectReachability.layer))),
+        Layer.provideMerge(layerRuntimeServices),
+        // Serve and session recovery can shut down together while the HTTP listener still owns its port.
+        Layer.merge(layerTailscaleServe),
+        // One gateway for the sessions that route through it and the /mcp/up route that serves them.
+        Layer.provideMerge(
+          McpGateway.layer.pipe(
+            Layer.provideMerge(McpClientOAuth.layer.pipe(Layer.provide(ServerSecretStore.layer))),
+          ),
         ),
-      ),
-      Layer.provideMerge(AgentMcpServers.layer.pipe(Layer.provide(layerServerSettings))),
-      Layer.provideMerge(McpServerIcons.layer),
-      Layer.provideMerge(McpSessionRegistry.layer.pipe(Layer.provide(layerServerEnvironment))),
-      Layer.provide(layerActivation),
-      Layer.provideMerge(
-        RelayTracing.layerServerRelayBroker.pipe(Layer.provide(ManagedPolicy.layer)),
-      ),
-      Layer.provideMerge(layerHttpServer),
-      Layer.provide(DatabaseMigrationProgress.layer),
-      Layer.provide(layerApplicationObservability),
-      Layer.provideMerge(FetchHttpClient.layer),
-      Layer.provide(VcsProcess.layer),
-      Layer.provideMerge(AgentScopeLive.layer),
-      Layer.provideMerge(layerPlatformServices),
-      Layer.provideMerge(FeatureFlags.layer),
-      Layer.provide(Layer.succeed(HostProcess.InvokedAs, invokedAs)),
-    );
+        Layer.provideMerge(AgentMcpServers.layer.pipe(Layer.provide(layerServerSettings))),
+        Layer.provideMerge(McpServerIcons.layer),
+        Layer.provide(layerUpdateAdmission),
+        Layer.provide(Layer.succeed(ServerOwnership.ServerOwnershipLifetime, ownership.lifetime)),
+        Layer.provide(DependencyChanges.layer),
+        Layer.provideMerge(McpSessionRegistry.layer.pipe(Layer.provide(layerServerEnvironment))),
+        Layer.provide(layerActivation),
+        Layer.provideMerge(
+          RelayTracing.layerServerRelayBroker.pipe(Layer.provide(ManagedPolicy.layer)),
+        ),
+        Layer.provideMerge(layerHttpServer),
+      )
+      .pipe(
+        Layer.provide(DatabaseMigrationProgress.layer),
+        Layer.provide(layerApplicationObservability),
+        Layer.provideMerge(FetchHttpClient.layer),
+        Layer.provide(VcsProcess.layer),
+        Layer.provide(ProcessRunner.layer),
+        Layer.provideMerge(ProcessPlacementRuntime.layer),
+        Layer.provideMerge(Layer.merge(layerPlatformServices, FeatureFlags.layer)),
+        Layer.provide(NetService.layer),
+        Layer.provide(Layer.succeed(HeldRuntimeOwner, { token: ownership.heldRuntimeOwner })),
+        Layer.provide(Layer.succeed(HostProcess.InvokedAs, invokedAs)),
+      );
   }),
 ).pipe(Layer.provide(ProcessRunner.layer));
 

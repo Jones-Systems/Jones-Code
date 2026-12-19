@@ -553,15 +553,19 @@ export const runRuntimeShutdown = Effect.fn("serverRuntimeStartup.runRuntimeShut
   readonly continuationWritesAllowed: boolean;
   readonly prepareForShutdown: Effect.Effect<void, PrepareError, R>;
   readonly shutdownSessions: Effect.Effect<void, never, R>;
+  /** Local cleanup once provider sessions are gone, run alongside reconciliation. */
+  readonly afterSessions?: Effect.Effect<void, never, R>;
   readonly reconcile: Effect.Effect<void, ReconcileError, R>;
 }) {
+  const afterSessions = input.afterSessions ?? Effect.void;
   // An unactivated native trial owns local cleanup but must preserve paired continuation state.
   if (!input.continuationWritesAllowed) {
     yield* input.shutdownSessions;
+    yield* afterSessions;
     return;
   }
   yield* input.prepareForShutdown.pipe(Effect.ensuring(input.shutdownSessions));
-  yield* input.reconcile;
+  yield* Effect.all([input.reconcile, afterSessions], { concurrency: 2, discard: true });
 });
 
 const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: StartupOptions) {
@@ -618,21 +622,23 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       if (workerFiber !== null) {
         yield* Fiber.interrupt(workerFiber).pipe(Effect.ignore);
       }
-      yield* providerRuntimeRecovery.prepareForShutdown.pipe(
-        Effect.ensuring(providerSessions.shutdown),
-      );
-      // Provider sessions no longer need the device helpers. Keep the database alive for reconciliation.
-      const [reconciliation] = yield* Effect.all(
-        [
-          providerRuntimeRecovery.reconcile("shutdown"),
-          devices.stopLocalHelpers.pipe(
-            Effect.withSpan("server.shutdown.deviceHelpers"),
-            Effect.ignoreCause({ log: true }),
+      yield* runRuntimeShutdown({
+        continuationWritesAllowed: !nativeTrial || (yield* Ref.get(trialActivated)),
+        prepareForShutdown: providerRuntimeRecovery.prepareForShutdown,
+        shutdownSessions: providerSessions.shutdown,
+        // Provider sessions no longer need the device helpers. Keep the database alive for reconciliation.
+        afterSessions: devices.stopLocalHelpers.pipe(
+          Effect.withSpan("server.shutdown.deviceHelpers"),
+          Effect.ignoreCause({ log: true }),
+        ),
+        reconcile: providerRuntimeRecovery
+          .reconcile("shutdown")
+          .pipe(
+            Effect.flatMap((reconciliation) =>
+              Effect.logInfo("V2 orchestration shutdown reconciliation completed", reconciliation),
+            ),
           ),
-        ],
-        { concurrency: 2 },
-      );
-      yield* Effect.logInfo("V2 orchestration shutdown reconciliation completed", reconciliation);
+      });
     }).pipe(
       Effect.withSpan("server.shutdown"),
       Effect.catchCause((cause) =>

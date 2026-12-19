@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
@@ -36,6 +37,7 @@ import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ThreadManagement from "./ThreadManagementService.ts";
 import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
 import {
   makeRun,
@@ -46,6 +48,8 @@ import {
 } from "../../testkit/PersistenceFixtures.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
+import * as Ref from "effect/Ref";
+import { unusedCorePorts } from "../jones/testing/UnusedCorePorts.testkit.ts";
 
 it.effect("idle sweeps skip SQL until the next wake time or a relevant event", () =>
   Effect.gen(function* () {
@@ -62,7 +66,8 @@ it.effect("idle sweeps skip SQL until the next wake time or a relevant event", (
     const baseRuntime = ProviderReplayHarness.layerWithRegistry(
       { name: "usage-limit-recovery-worker" },
       ProviderAdapterRegistry.layerFromAdapters([]),
-      { databaseLayer, runEffectWorker: false, settings },
+      // Jones hook: upstream's harness serves the production thread management these reads use.
+      { databaseLayer, runEffectWorker: false, settings, useProductionThreadManagement: true },
     );
     const observedProjectionStore = Layer.effect(
       ProjectionStore.ProjectionStoreV2,
@@ -471,7 +476,7 @@ const declinedResumeSweep = (dispatch: () => Effect.Effect<unknown, unknown>) =>
             getLimitRecoveryCandidates: () =>
               Clock.currentTimeMillis.pipe(
                 Effect.flatMap((ms) => Queue.offer(queries, ms - nowMs)),
-                Effect.as([candidate]),
+                Effect.as([{ ...candidate, latestRunModel: "gpt-5.4" }]),
               ),
             getLimitRecoveryWakeAt: () => Effect.succeed(null),
           }),

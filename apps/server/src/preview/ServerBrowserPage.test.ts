@@ -716,10 +716,21 @@ describe("server browser evaluate", () => {
 
 describe("server browser type", () => {
   // As on a desktop tab whose Playwright utility world never answers.
+  // The focused field and its typing guard, as handles from the main world.
+  const focusedField = {
+    asElement: () => ({}),
+    evaluateHandle: async () => ({
+      evaluate: async (read: (guard: unknown) => unknown) =>
+        read({ lost: new Promise(() => {}), ready: () => true, stop: () => false }),
+      [Symbol.asyncDispose]: async () => {},
+    }),
+    [Symbol.asyncDispose]: async () => {},
+  };
   const stalledPage = (focusAnswer: () => Promise<unknown>, typed: string[]) =>
     ({
       locator: () => ({ last: () => ({ count: () => new Promise<number>(() => {}) }) }),
-      evaluate: focusAnswer,
+      evaluateHandle: focusAnswer,
+      frames: () => [{}],
       keyboard: { type: async (text: string) => void typed.push(text) },
     }) as unknown as Page;
 
@@ -728,14 +739,15 @@ describe("server browser type", () => {
     try {
       const typed: string[] = [];
       let outcome: unknown = "pending";
-      const page = stalledPage(async () => true, typed);
+      const page = stalledPage(async () => focusedField, typed);
       void ServerBrowserPage.type(page, { text: "hello", timeoutMs: 300 }).then(
         () => (outcome = "typed"),
         (error: unknown) => (outcome = error),
       );
       await vi.advanceTimersByTimeAsync(300);
       expect(outcome).toBe("typed");
-      expect(typed).toEqual(["hello"]);
+      // Keys go one at a time so a focus change can stop them.
+      expect(typed.join("")).toBe("hello");
     } finally {
       vi.useRealTimers();
     }
@@ -761,7 +773,7 @@ describe("server browser type", () => {
       // A target whose element is found but whose page then stops answering.
       const fill = vi.fn(async () => {});
       const hung = {
-        locator: () => ({ evaluate: () => new Promise(() => {}), fill }),
+        locator: () => ({ evaluateHandle: () => new Promise(() => {}), fill }),
         keyboard: { type: async (text: string) => void typed.push(text) },
       } as unknown as Page;
       void ServerBrowserPage.type(hung, {

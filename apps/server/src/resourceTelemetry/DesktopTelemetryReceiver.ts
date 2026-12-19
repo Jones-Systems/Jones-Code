@@ -193,7 +193,14 @@ export class DesktopTelemetryReceiver extends Context.Service<
     readonly announceServerReady: Effect.Effect<void, DesktopTelemetryControlError>;
     readonly requestDesktopUpdate: (
       requestId: string,
-      target?: DesktopUpdateTarget,
+      // Jones: a Check or fixed-artifact Download action travels in the same request.
+      target?:
+        | DesktopUpdateTarget
+        | {
+            readonly action: "check" | "download";
+            readonly artifactId?: number;
+            readonly sourceSha?: string;
+          },
     ) => Effect.Effect<void, DesktopTelemetryControlError>;
     readonly commitDesktopUpdate: (
       requestId: string,

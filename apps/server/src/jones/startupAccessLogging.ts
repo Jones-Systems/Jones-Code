@@ -15,7 +15,7 @@ export const logStartupPairingIssued = Effect.logInfo(pairingIssuedMessage, {
 
 export const formatHeadlessStartupOutput = (
   connectionString: string,
-  options?: { readonly serviceManaged: boolean },
+  options?: { readonly serviceManaged: boolean; readonly pairCommand?: string },
 ): string => {
   let origin = "unavailable";
   try {
@@ -26,7 +26,9 @@ export const formatHeadlessStartupOutput = (
   return [
     "T3 Code server is ready.",
     `Connection string: ${origin}`,
-    options?.serviceManaged ? "Run `t3 pair` on this machine to connect a device." : pairingHint,
+    options?.serviceManaged
+      ? `Run \`${options.pairCommand ?? "t3 pair"}\` on this machine to connect a device.`
+      : pairingHint,
     "",
   ].join("\n");
 };

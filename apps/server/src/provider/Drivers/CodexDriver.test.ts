@@ -1,3 +1,5 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
+// oxlint-disable effecttsgo/node-builtin-import -- Jones cases build fixture paths synchronously inside layer setup
 import * as ControlAdmission from "../../jones/orchestration/ControlAdmission.ts";
 import * as CodexInstallation from "../CodexInstallation.ts";
 import * as CodexManagedTokenBroker from "../CodexManagedTokenBroker.ts";
@@ -5,7 +7,9 @@ import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodePath from "node:path";
 import { expect, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import { EnvironmentId, ProviderInstanceId, ProviderSessionId, ThreadId } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
@@ -29,6 +33,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
+import * as ProcessAttribution from "../../jones/resourceTelemetry/ProcessAttribution.ts";
 import * as HostPowerMonitor from "../../background/HostPowerMonitor.ts";
 import * as ServerConfig from "../../config.ts";
 import * as ServerSettings from "../../serverSettings.ts";
@@ -44,6 +49,7 @@ import {
 import { codexAppServerArgs } from "../codexLaunchArgs.ts";
 import { CodexDriver, CodexHomeParentWatcher } from "./CodexDriver.ts";
 import * as CodexAdapterSupport from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import type * as CodexAdapter from "../../orchestration-v2/Adapters/CodexAdapter.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as PortScanner from "../../preview/PortScanner.ts";
@@ -51,15 +57,15 @@ import * as ProviderCredentialStore from "../ProviderCredentialStore.ts";
 import * as ProviderHostLive from "../ProviderHostLive.ts";
 
 // Record the hooks each driver hands the orchestration adapter; the real adapter is still built.
-type CodexAdapterHooks = NonNullable<Parameters<typeof CodexAdapterV2.createCodexAdapterV2>[1]>;
+type CodexAdapterHooks = NonNullable<Parameters<typeof CodexAdapter.createCodexAdapter>[1]>;
 const adapterHooks = vi.hoisted((): Array<CodexAdapterHooks> => []);
-vi.mock("../../orchestration-v2/Adapters/CodexAdapterV2.ts", async (importOriginal) => {
-  const actual = await importOriginal<typeof CodexAdapterV2>();
-  const createCodexAdapterV2: typeof actual.createCodexAdapterV2 = (input, hooks) => {
+vi.mock("../../orchestration-v2/Adapters/CodexAdapter.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof CodexAdapter>();
+  const createCodexAdapter: typeof actual.createCodexAdapter = (input, hooks) => {
     adapterHooks.push({ ...hooks });
-    return actual.createCodexAdapterV2(input, hooks);
+    return actual.createCodexAdapter(input, hooks);
   };
-  return { ...actual, createCodexAdapterV2 };
+  return { ...actual, createCodexAdapter };
 });
 
 const layerDeps = ServerConfig.layerTest(process.cwd(), {
@@ -147,6 +153,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
   const checkManagedAccount = (replacementTiming: "unchanged" | "during-probe") =>
     Effect.gen(function* () {
       const instanceId = ProviderInstanceId.make("restored-managed-account");
+      let evaluationRequests = 0;
       const catalogTokens: Array<string | undefined> = [];
       const probeEntered = yield* Deferred.make<void>();
       const resumeProbe = yield* Deferred.make<void>();
@@ -525,6 +532,19 @@ it.layer(layerTest)("CodexDriver", (it) => {
             ),
           ),
         );
+        // The adapter is built on first use; the unavailable app-server fails the open afterwards.
+        yield* instance.orchestrationAdapter
+          .openSession({
+            threadId: ThreadId.make("managed-catalog-thread"),
+            providerSessionId: ProviderSessionId.make("managed-catalog-session"),
+            modelSelection: { instanceId, model: "gpt-5.4" },
+            runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy.make({
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              cwd: sharedHome,
+            }),
+          })
+          .pipe(Effect.scoped, Effect.exit);
         expect(adapterHooks).toHaveLength(hooksBefore + 1);
         // The adapter's `models` hook is the one catalog read; dispatch uses it for effort.
         const models = adapterHooks[hooksBefore]?.models;

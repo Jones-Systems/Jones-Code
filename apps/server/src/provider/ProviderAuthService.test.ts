@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, describe, it } from "@effect/vitest";
 import {
@@ -15,6 +16,8 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
@@ -154,6 +157,9 @@ const makeHarness = Effect.fn("ProviderAuthService.test.makeHarness")(function* 
   input: {
     threads?: ReadonlyArray<OrchestrationV2AppThread>;
     sessions?: ReadonlyMap<ThreadId, ReadonlyArray<OrchestrationV2ProviderSession>>;
+    capturedBindings?: ReadonlyMap<ProviderSessionId, CredentialBinding | null>;
+    beforeStop?: Effect.Effect<void>;
+    beforeListSessions?: Effect.Effect<void>;
     stopError?: boolean;
     sharedCredentials?: boolean;
     sharedBusy?: boolean;
@@ -247,6 +253,23 @@ const makeHarness = Effect.fn("ProviderAuthService.test.makeHarness")(function* 
         ]
       : []),
   ];
+  const credentialOwners = new Map(
+    [...sessions.values()].flat().map((session) => {
+      const binding = input.capturedBindings?.get(session.id);
+      return [
+        session.id,
+        binding === null
+          ? undefined
+          : {
+              instanceId: session.providerInstanceId,
+              credentialBinding:
+                binding ??
+                instances.find((instance) => instance.instanceId === session.providerInstanceId)
+                  ?.auth?.credentialBinding,
+            },
+      ] as const;
+    }),
+  );
   const projectionsLayer = Layer.effect(
     ProjectionStore.ProjectionStoreV2,
     Effect.gen(function* () {
@@ -281,6 +304,7 @@ const makeHarness = Effect.fn("ProviderAuthService.test.makeHarness")(function* 
           Effect.gen(function* () {
             assert.isTrue(gateClosed);
             actions.push("list-threads");
+            yield* input.beforeListSessions ?? Effect.void;
             return yield* real.getRecoveryThreadIds(kind, projects);
           }),
         getThreadRecords: (threadId, fields, filter) =>
@@ -294,10 +318,17 @@ const makeHarness = Effect.fn("ProviderAuthService.test.makeHarness")(function* 
   const context = yield* Layer.build(
     Layer.effect(
       ProviderAuthService.ProviderAuthService,
-      ProviderAuthService.makeWithRelease(({ providerSessionId, reason }) =>
+      ProviderAuthService.makeWithRelease(({ providerSessionId, reason, credentialOwner }) =>
         Effect.gen(function* () {
           assert.isTrue(gateClosed);
+          const owner = credentialOwners.get(providerSessionId);
+          if (
+            credentialOwner !== undefined &&
+            (owner === undefined || !matchesProviderSessionCredentials(owner, credentialOwner))
+          )
+            return;
           actions.push(`stop:${providerSessionId}`);
+          yield* input.beforeStop ?? Effect.void;
           if (input.stopError) {
             return yield* new ProviderSessionManager.ProviderSessionReleaseError({
               providerSessionId,
@@ -319,6 +350,7 @@ const makeHarness = Effect.fn("ProviderAuthService.test.makeHarness")(function* 
           Layer.succeed(
             ProviderInstanceRegistry.ProviderInstanceRegistry,
             ProviderInstanceRegistry.ProviderInstanceRegistry.of({
+              getCatalogSource: (id) => instances.find((instance) => instance.instanceId === id),
               getInstance: (id) =>
                 Effect.sync(() => instances.find((instance) => instance.instanceId === id)),
               listInstances: Effect.succeed(instances),
@@ -328,6 +360,8 @@ const makeHarness = Effect.fn("ProviderAuthService.test.makeHarness")(function* 
             }),
           ),
           projectionsLayer,
+          // Jones sign-out awaits the session manager; this controller never asks it to.
+          Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
         ),
       ),
     ),
@@ -340,6 +374,14 @@ const makeHarness = Effect.fn("ProviderAuthService.test.makeHarness")(function* 
     actions,
     released,
     sessions,
+    auth,
+    replaceInstance: (replacement: ProviderInstance) => {
+      const index = instances.findIndex(
+        (instance) => instance.instanceId === replacement.instanceId,
+      );
+      assert.isAtLeast(index, 0);
+      instances[index] = replacement;
+    },
   };
 });
 
@@ -381,6 +423,7 @@ const makeSubscriptionHarness = Effect.fn("ProviderAuthService.test.makeSubscrip
             Layer.succeed(
               ProviderInstanceRegistry.ProviderInstanceRegistry,
               ProviderInstanceRegistry.ProviderInstanceRegistry.of({
+                getCatalogSource: (id) => (current?.instanceId === id ? current : undefined),
                 subscribeChanges: PubSub.subscribe(changes),
                 streamChanges: Stream.fromPubSub(changes),
                 listInstances: Effect.sync(() => (current ? [current] : [])),
@@ -389,6 +432,7 @@ const makeSubscriptionHarness = Effect.fn("ProviderAuthService.test.makeSubscrip
               }),
             ),
             makeProjectionStoreLayer(),
+            Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
           ),
         ),
       ),

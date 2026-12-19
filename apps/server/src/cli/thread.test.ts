@@ -1,13 +1,15 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 // oxlint-disable effecttsgo/node-builtin-import -- Junction fixtures work without symlink privileges on Windows.
 import * as NodeFSP from "node:fs/promises";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { ProjectId, RunId, ThreadId } from "@t3tools/contracts";
+import { AuthSessionId, ProjectId, RunId, ThreadId } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import * as ConfigProvider from "effect/ConfigProvider";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -21,7 +23,8 @@ import * as TestConsole from "effect/testing/TestConsole";
 import { Command } from "effect/cli";
 import { vi } from "vite-plus/test";
 
-import type { McpToolSession } from "../mcp/AcpMcpStdioBridge.ts";
+import { routingCommand } from "../jones/cli/accountRouting.ts";
+import * as McpBridge from "../mcp/AcpMcpStdioBridge.ts";
 import {
   makePersistedServerRuntimeState,
   persistServerRuntimeState,
@@ -43,7 +46,32 @@ const authCalls = vi.hoisted(() => {
   return { issued, revoked };
 });
 
-const provideToolSession = (call: McpToolSession["call"]) =>
+vi.mock("../auth/EnvironmentAuth.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../auth/EnvironmentAuth.ts")>();
+  return {
+    ...actual,
+    layerRuntime: Layer.mock(actual.EnvironmentAuth)({
+      issueMcpClientSession: (input) =>
+        Effect.map(DateTime.now, (expiresAt) => {
+          authCalls.issued.push(input);
+          return {
+            sessionId: AuthSessionId.make("test-session"),
+            token: "synthetic-token",
+            expiresAt,
+          };
+        }),
+      revokeSession: (sessionId) =>
+        Effect.sync(() => {
+          authCalls.revoked.push(sessionId);
+          return true;
+        }),
+    }),
+  };
+});
+// Jones: these cases spy on McpBridge, so their connector looks the bridge up at each call.
+const spiedToolSession: typeof McpBridge.mcpToolSession = (...args) =>
+  McpBridge.mcpToolSession(...args);
+const provideToolSession = (call: McpBridge.McpToolSession["call"]) =>
   Effect.provideService(ThreadToolSessionConnector, () => Effect.succeed({ call }));
 
 const threadId = ThreadId.make("thread-1");
@@ -741,6 +769,7 @@ it.effect(
           NodeCrypto.layer,
           NetService.layer,
           ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+          Layer.succeed(ThreadToolSessionConnector, spiedToolSession),
         ),
       ),
     ),
@@ -846,6 +875,7 @@ it.effect("workstream failures and interruption revoke the issued session withou
         NodeCrypto.layer,
         NetService.layer,
         ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+        Layer.succeed(ThreadToolSessionConnector, spiedToolSession),
       ),
     ),
   ),
@@ -1105,6 +1135,7 @@ it.effect.each([
           NodeCrypto.layer,
           NetService.layer,
           ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+          Layer.succeed(ThreadToolSessionConnector, spiedToolSession),
         ),
       ),
     ),
@@ -1171,6 +1202,7 @@ it.effect("passes the policy revision and burn-down rule through the running ser
         NodeCrypto.layer,
         NetService.layer,
         ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+        Layer.succeed(ThreadToolSessionConnector, spiedToolSession),
       ),
     ),
   ),
@@ -1234,6 +1266,7 @@ it.effect("does not sign in to whatever took over a dead server's port", () =>
         NodeCrypto.layer,
         NetService.layer,
         ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+        Layer.succeed(ThreadToolSessionConnector, spiedToolSession),
       ),
     ),
   ),

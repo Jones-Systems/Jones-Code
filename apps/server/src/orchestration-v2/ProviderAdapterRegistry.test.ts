@@ -71,6 +71,8 @@ const providerInstanceRegistryLayer = (
   list: ReadonlyArray<ProviderInstance>,
 ): Layer.Layer<ProviderInstanceRegistry.ProviderInstanceRegistry> =>
   Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+    // Jones: the adapter registry resolves catalog sources for account-gated instances.
+    getCatalogSource: (id) => list.find((instance) => instance.instanceId === id),
     getInstance: (id) => Effect.succeed(list.find((instance) => instance.instanceId === id)),
     listInstances: Effect.succeed(list),
     listUnavailable: Effect.succeed([]),
@@ -167,7 +169,7 @@ it.effect("interrupts admitted session startup when a shared peer signs out", ()
       authenticate: () => Effect.void,
       logout: Effect.void,
     });
-    const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+    const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
       ...workAdapter,
       openSession: () =>
         Effect.gen(function* () {

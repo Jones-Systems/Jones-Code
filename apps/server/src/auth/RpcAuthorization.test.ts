@@ -23,7 +23,6 @@ import {
   AuthTerminalReadScope,
   AuthTerminalOperateScope,
   CommandId,
-  mcpClientScopes,
   MessageId,
   RunId,
   WS_METHODS,

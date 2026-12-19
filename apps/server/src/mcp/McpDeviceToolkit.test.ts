@@ -24,6 +24,9 @@ import { McpSchema, McpServer } from "effect/ai";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as DeviceService from "../device/DeviceService.ts";
+import * as DeviceDirectGrants from "../jones/device/DeviceDirectGrants.ts";
+import * as SessionStore from "../auth/SessionStore.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
@@ -223,6 +226,17 @@ const makeToolkitLayer = <SeedError = never>(
       DeviceService.layer.pipe(
         Layer.provide(NetService.layer),
         Layer.provide(FetchHttpClient.layer),
+        // Jones: device sessions issue direct grants over the real session store.
+        Layer.provide(
+          DeviceDirectGrants.layer.pipe(
+            Layer.provide(SessionStore.layer),
+            Layer.provide(
+              Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+                getEnvironmentId: Effect.succeed(environmentId),
+              }),
+            ),
+          ),
+        ),
       ),
     ),
   );
@@ -404,6 +418,57 @@ it.effect("registers the device tools and returns the screenshot as image conten
       ]);
     }),
   ).pipe(Effect.provide(layerTest)),
+);
+
+const otherThreadId = ThreadId.make("other-thread");
+
+it.effect("denies typed input from another thread and hides it from outside clients", () =>
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const call = server
+      .callTool({
+        name: "device_fill",
+        arguments: { hostId: "local", deviceId: "UDID-1", ref: "@e1", text: "hello" },
+      })
+      .pipe(Effect.provideService(McpSchema.McpServerClient, client));
+    const scope = invocation(["device"]);
+    const foreign = yield* call.pipe(
+      Effect.provideService(McpInvocationContext.McpInvocationContext, {
+        ...scope,
+        thread: { ...scope.thread, threadId: otherThreadId },
+      }),
+    );
+    expect(foreign.isError).toBe(true);
+    expect(foreign.content).toEqual([
+      { type: "text", text: "Device UDID-1 is not open in this thread. Call device_open first." },
+    ]);
+    const denied = yield* call.pipe(
+      Effect.provideService(McpInvocationContext.McpInvocationContext, invocation([])),
+    );
+    expect(denied.isError).toBe(true);
+    expect(denied.content[0]).toMatchObject({
+      text: expect.stringContaining("Agent device access is turned off"),
+    });
+    const outside = yield* call.pipe(
+      Effect.provideService(McpInvocationContext.McpInvocationContext, {
+        ...scope,
+        thread: undefined,
+        client: { sessionId: "outside", label: "External", access: "full-access" },
+      }),
+      Effect.flip,
+    );
+    expect(outside.message).toContain("Tool 'device_fill' not found");
+  }).pipe(
+    // Jones: the tool now resolves the calling thread first, so the foreign caller must exist.
+    Effect.provide(
+      makeToolkitLayer(
+        defaultDeviceOverrides,
+        Effect.flatMap(ProjectionStore.ProjectionStoreV2, (projections) =>
+          seedThread(projections, otherThreadId, otherThreadId, "running"),
+        ),
+      ),
+    ),
+  ),
 );
 
 it.effect("rejects unavailable agent access before booting or opening a device", () =>
@@ -665,7 +730,7 @@ describe("device targeting across hosts", () => {
           const result = yield* call("device_open", { platform: "android", hostId: "local" });
           const { quickStart } = result.structuredContent as { quickStart: string };
           expect(quickStart).toContain(
-            "  & 'C:\\Users\\O''Neil\\T3 Code\\O’’Brien\\agent-device.cmd' snapshot -i  #",
+            "  & 'C:\\Users\\O''Neil\\T3 Code\\O’’Brien\\agent-device.cmd' alert accept",
           );
         }),
       {

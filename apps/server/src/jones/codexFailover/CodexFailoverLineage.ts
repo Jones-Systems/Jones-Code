@@ -21,7 +21,7 @@ const nativeProvider = (provider: Provider | undefined): provider is Provider =>
   provider.nativeThreadRef.strength === "strong" &&
   !!provider.nativeThreadRef.nativeId?.trim();
 
-// CodexAdapterV2 records all three links; lineage alone also describes app-owned tasks.
+// CodexAdapter records all three links; lineage alone also describes app-owned tasks.
 const owns = (
   parent: OwnershipRecords,
   provider: Provider | undefined,

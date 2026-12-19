@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
@@ -68,6 +69,8 @@ it.effect.each([
       rebuildMissingAndRefresh: unused(),
       applySecretAndRefresh: unused,
       prepareUpdate: () => Effect.void,
+      preloadAdapter: unused,
+      rescanWorkspace: unused,
       refreshAfterUpdate: () => Effect.succeed([{ ...codex, version: "0.177.4" }]),
       refreshWorkspaceSnapshot: unused,
       runtimeModeLimits: unused,

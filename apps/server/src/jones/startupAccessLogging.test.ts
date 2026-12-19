@@ -109,6 +109,8 @@ it.effect("prints foreground readiness even when pairing credential creation wou
           Layer.succeed(HostProcess.Platform, "darwin"),
           // Serve is off here, so no tailnet endpoint is read.
           Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+          // The pair hint compares the configured base directory with the default one.
+          Path.layer,
         ),
       ),
     );

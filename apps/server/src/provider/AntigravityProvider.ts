@@ -392,10 +392,12 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   // Session starts whose account change has not yet published its cleared limits. A read that
   // fails before then would keep the previous account's windows, so reads wait for it.
   let pendingAccountClears = 0;
-  const refreshUsage = Effect.fn("AntigravityProvider.refreshUsage")(function* (throttled = false) {
-    if (!options.probeUsage) return;
-    if (!(yield* usageAccess)) return yield* denyUsage;
-    if (pendingAccountClears > 0) return;
+  const readUsage = Effect.fn("AntigravityProvider.readUsage")(function* (
+    throttled: boolean,
+    probeUsage: NonNullable<AntigravityProviderOptions["probeUsage"]>,
+  ) {
+    const started = yield* SubscriptionRef.get(metadata);
+    if (started.draft.auth.status === "unauthenticated") return;
     const now = yield* Clock.currentTimeMillis;
     if (
       throttled &&
@@ -453,7 +455,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   const refreshUsage = Effect.fn("AntigravityProvider.refreshUsage")(function* (
     throttled: boolean,
   ) {
-    if (!options.probeUsage || (yield* PublishingUsage)) return;
+    if (!options.probeUsage) return;
     if (!(yield* usageAccess)) return yield* denyUsage;
     if (pendingAccountClears > 0) return;
     yield* readUsage(throttled, options.probeUsage);
@@ -622,10 +624,21 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       accountChanged &&
       before.draft.usageLimits?.windows.length &&
       next.draft.auth.status !== "unauthenticated";
-    if (initialized && (discarded || !(yield* PublishingUsage))) {
+    if (initialized !== undefined && (discarded || !(yield* PublishingUsage))) {
       yield* refreshUsage(!accountChanged);
     }
-    return yield* options.stampIdentity(next.draft);
+    return {
+      snapshot: yield* options.stampIdentity(next.draft),
+      // The Antigravity draft already decides whether the previous observation belongs to this login.
+      usageScope: null,
+      accept: SubscriptionRef.get(metadata).pipe(
+        Effect.map(
+          (state) =>
+            state.usageGeneration === next.usageGeneration &&
+            state.draft.usageLimits === next.draft.usageLimits,
+        ),
+      ),
+    };
   });
 
   const resolveMaintenance =
@@ -643,7 +656,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     haveSettingsChanged: () => false,
     initialSnapshot: () => getSnapshot,
     checkProvider: checkProvider(),
-    enrichSnapshot: ({ getSnapshot: getPublished, publishSnapshot }) =>
+    enrichSnapshot: ({ getSnapshot: getPublishedSnapshot, publishSnapshot }) =>
       Stream.merge(
         SubscriptionRef.changes(metadata),
         Stream.mapEffect(options.snapshotInputChanges ?? Stream.empty, () =>
@@ -652,12 +665,22 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       ).pipe(
         // Enrichment retains the published windows. Let the health check publish a new
         // identity and its windows together.
-        Stream.runForEach(
-          Effect.fnUntraced(function* ({ draft }) {
-            const published = yield* getPublished;
-            if (published.usageLimits?.windows.length && published.auth.email !== draft.auth.email)
+        Stream.runForEach((state) =>
+          Effect.gen(function* () {
+            const published = yield* getPublishedSnapshot;
+            if (
+              published.usageLimits?.windows.length &&
+              published.auth.email !== state.draft.auth.email
+            )
               return;
-            yield* publishSnapshot(yield* options.stampIdentity(draft));
+            const next = yield* options.stampIdentity(state.draft);
+            const current = yield* SubscriptionRef.get(metadata);
+            // Auth enrichment must not publish a cleared or switched login alongside old limits.
+            if (
+              current.usageGeneration === state.usageGeneration &&
+              published.usageLimits === next.usageLimits
+            )
+              yield* publishSnapshot(next);
           }),
         ),
       ),
@@ -685,7 +708,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     const supportedRuntimeModes = antigravityRuntimeModes(started.sessionSetupResult);
     const sessionEmail = yield* readAccountEmail;
     const accountChanged = isOtherAccount(before.draft, sessionEmail);
-    if (accountChanged) yield* resetUsage;
+    if (accountChanged) yield* abandonUsageRead;
     const storeSession = SubscriptionRef.modify(metadata, (state) => {
       if (
         state.authRevision !== before.authRevision &&
@@ -919,7 +942,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
         if (!fresh) return yield* managed.refreshUsage?.() ?? Effect.void;
         // The managed refresh skips unsupported or missing limits, including after CLI logout.
         const { draft } = yield* SubscriptionRef.get(metadata);
-        if (draft.installed && draft.auth.status !== "unauthenticated") yield* refreshUsage();
+        if (draft.installed && draft.auth.status !== "unauthenticated") yield* refreshUsage(false);
       }),
     } satisfies ManagedServerProvider,
     onSessionStarted,

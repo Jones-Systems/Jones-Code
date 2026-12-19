@@ -288,7 +288,7 @@ it.effect.each(
                     driver: adapter.driver,
                     continuationKey: "codex:test:shared-sessions",
                     enabled: true,
-                    capabilities: CodexProviderCapabilitiesV2,
+                    capabilities: CodexProviderCapabilities,
                   })
                 : Effect.fail(
                     new ProviderAdapterRegistry.ProviderAdapterRegistryLookupError({

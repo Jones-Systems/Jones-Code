@@ -12,7 +12,7 @@ import { CodexFailoverError } from "../jones/codexFailover/CodexFailover.ts";
 import * as Titles from "../jones/threadTitle/store.ts";
 import { withRuntimeUseAttachmentPublication } from "../jones/cleanup/RuntimeUseAttachment.ts";
 import { RuntimeUseError } from "../jones/cleanup/RuntimeUseProtocol.ts";
-import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as Admission from "../jones/updates/UpdateAdmissionFence.ts";
 
 // Reuse the synthetic core persistence harness. These cases never start a provider or worker.
@@ -242,7 +242,7 @@ it.effect(
         status: "ready",
         cwd: "/synthetic-core",
         model: "test",
-        capabilities: CodexProviderCapabilitiesV2,
+        capabilities: CodexProviderCapabilities,
         createdAt: Fixture.time,
         updatedAt: Fixture.time,
         lastError: null,

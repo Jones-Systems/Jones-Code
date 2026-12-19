@@ -111,6 +111,7 @@ function makeTestWorkflowService(
     resolvePrimaryRemoteName: () => unimplemented("resolvePrimaryRemoteName"),
     resolvePublishedBranchRef: () => unimplemented("resolvePublishedBranchRef"),
     resolveRemoteTrackingCommit: () => unimplemented("resolveRemoteTrackingCommit"),
+    resolveRemoteTrackingCommitIfExists: () => unimplemented("resolveRemoteTrackingCommitIfExists"),
     resolveWorktreeBaseRemote: () => unimplemented("resolveWorktreeBaseRemote"),
     fetchWorktreeBaseCommit: () => unimplemented("fetchWorktreeBaseCommit"),
     resolveDefaultBranchName: () => unimplemented("resolveDefaultBranchName"),
@@ -349,6 +350,9 @@ function layerBackgroundPolicy(shouldRunScopeWork: (scope: BackgroundScope) => b
         shouldRunOpportunisticWork: false,
         updatedAt: TEST_EPOCH,
       }),
+      // Jones service members.
+      subscribe: Effect.die("unused in VcsStatusBroadcaster tests"),
+      streamChanges: Stream.empty,
       shouldRunScopeWork: (scope) => Effect.sync(() => shouldRunScopeWork(scope)),
       shouldRunOpportunisticWork: Effect.succeed(true),
       shouldRunHostWork: Effect.succeed(true),

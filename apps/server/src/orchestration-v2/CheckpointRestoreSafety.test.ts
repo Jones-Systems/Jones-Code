@@ -493,13 +493,16 @@ it.effect.each([
       const service = yield* CheckpointRollbackService.CheckpointRollbackServiceV2;
       if (rejected) {
         const error = yield* service
-          .execute({ threadId, providerThreadId, checkpointId, scopeId, restoreFiles })
+          .execute({ threadId, providerThreadId, checkpointId, scopeId, restoreFiles }, Effect.void)
           .pipe(Effect.flip);
         assert.equal(error.reason, "shared-workspace");
         assert.equal(providerRollbackCalls, 0);
         assert.equal(yield* fs.readFileString(otherFile), "other thread's uncommitted work");
       } else {
-        yield* service.execute({ threadId, providerThreadId, checkpointId, scopeId, restoreFiles });
+        yield* service.execute(
+          { threadId, providerThreadId, checkpointId, scopeId, restoreFiles },
+          Effect.void,
+        );
         assert.equal(providerRollbackCalls, 1);
         assert.equal(yield* fs.exists(otherFile), !restoreFiles);
       }
@@ -909,15 +912,28 @@ it.effect(
         yield* fs.writeFileString(path.join(worktreePath, ".env.local"), "SECRET=1\n");
 
         const service = yield* CheckpointRollbackService.CheckpointRollbackServiceV2;
-        yield* service.execute({
-          threadId,
-          providerThreadId,
-          checkpointId,
-          scopeId,
-          restoreFiles: true,
-        });
+        yield* service.execute(
+          {
+            threadId,
+            providerThreadId,
+            checkpointId,
+            scopeId,
+            restoreFiles: true,
+          },
+          Effect.void,
+        );
         assert.isTrue(yield* fs.exists(path.join(worktreePath, ".git")));
-        assert.equal(yield* fs.readFileString(path.join(worktreePath, ".env.local")), "SECRET=1\n");
+        // Jones keeps the original folder set aside beside the new checkout instead of merging it.
+        const asides = (yield* fs.readDirectory(path.dirname(worktreePath))).filter((entry) =>
+          entry.startsWith(".t3-replaced-"),
+        );
+        assert.lengthOf(asides, 1);
+        assert.equal(
+          yield* fs.readFileString(
+            path.join(path.dirname(worktreePath), asides[0]!, "folder", ".env.local"),
+          ),
+          "SECRET=1\n",
+        );
         assert.equal(
           yield* fs.readFileString(path.join(worktreePath, "README.md")),
           "checkpoint\n",

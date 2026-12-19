@@ -53,6 +53,8 @@ export interface StoryOptions extends Pick<
   | "continueThreadsAfterServerUpdate"
   | "responseStreamingMode"
   | "wrapProjectionStore"
+  | "startRefusalProbeLayer"
+  | "useProductionThreadManagement"
 > {
   /** Stop at this event's durable receipt, before claiming its outbox effects. */
   readonly deferEffectsAfter?: Extract<Step, { _tag: "Emit" }>["event"];

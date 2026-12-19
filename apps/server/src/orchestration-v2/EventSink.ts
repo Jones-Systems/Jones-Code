@@ -3107,7 +3107,11 @@ const layerBase: Layer.Layer<
             )
               yield* legacyCleanup.value.wake;
             yield* effectOutbox.signalCancellations(result.cancelledEffectIds);
-            if (result.committed && input.effects.length > 0) {
+            if (
+              result.committed &&
+              result.receipt.status === "accepted" &&
+              input.effects.length > 0
+            ) {
               yield* effectOutbox.notifyAvailable(
                 EffectOutbox.lanesForEffects(input.effects),
                 input.effects.length,

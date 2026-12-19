@@ -54,6 +54,7 @@ import * as ServerEnvironment from "../src/environment/ServerEnvironment.ts";
 import * as ServerSettings from "../src/serverSettings.ts";
 import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
 import * as OrchestrationCommandReceipts from "../src/persistence/OrchestrationCommandReceipts.ts";
+import * as ShellMaterialization from "../src/jones/orchestration/shellMaterialization.ts";
 import * as OrchestrationEventStore from "../src/persistence/OrchestrationEventStore.ts";
 import * as CommandReceiptStore from "../src/orchestration-v2/CommandReceiptStore.ts";
 import * as EventSink from "../src/orchestration-v2/EventSink.ts";
@@ -148,6 +149,7 @@ const CLIENT_THREAD_SUBSCRIPTION = {
   acceptCompactItemBodies: true,
   acceptPrunedOffWindowMessages: true,
   acceptHistoryGap: true,
+  acceptCompactThreadVisits: true,
 } satisfies Required<Omit<OrchestrationV2SubscribeThreadInput, "threadId" | "afterSequence">>;
 type ShellResumeField = "afterSequence" | "httpSnapshotFallback" | "knownProjectIdentities";
 const CLIENT_SHELL_SUBSCRIPTION = {
@@ -238,19 +240,24 @@ const makeLayerServices = (provider: ProviderDriverKind) => {
       ),
     ),
   );
-  return Layer.mergeAll(
-    layerManagement,
-    layerProjectService,
-    layerEnrichment,
-    layerRuntime,
-    ProjectStore.layer,
-    OrchestrationEventStore.layer,
-    Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
-      getEnvironmentId: Effect.succeed(EnvironmentId.make("transfer-test")),
-    }),
-  ).pipe(
-    Layer.provideMerge(layerDb),
-    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  // Jones: shell subscriptions materialize through the Jones shell cache.
+  return ShellMaterialization.layer.pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(
+        layerManagement,
+        layerProjectService,
+        layerEnrichment,
+        layerRuntime,
+        ProjectStore.layer,
+        OrchestrationEventStore.layer,
+        Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+          getEnvironmentId: Effect.succeed(EnvironmentId.make("transfer-test")),
+        }),
+      ).pipe(
+        Layer.provideMerge(layerDb),
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
   );
 };
 class TransferApi extends HttpApi.make("environment").add(

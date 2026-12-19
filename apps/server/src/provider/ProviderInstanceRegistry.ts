@@ -572,11 +572,15 @@ const makeReconcile = <R>(input: {
         }
       }
       // Keep the published catalog available until its replacement is ready.
-      const retiredIds = [...removedIds, ...replacedIds].filter((id) => !catalogChanges.has(id));
-      if (retiredIds.length > 0) {
-        const remaining = new Map(previousEntries);
-        for (const id of retiredIds) remaining.delete(id);
-        yield* Ref.set(state.entries, remaining);
+      const retiredIds = new Set(
+        [...removedIds, ...replacedIds].filter((id) => !catalogChanges.has(id)),
+      );
+      // Withdraw publication authority before a finalizer can await an old source's work.
+      if (retiredIds.size > 0) {
+        yield* Ref.update(
+          state.entries,
+          (entries) => new Map([...entries].filter(([id]) => !retiredIds.has(id))),
+        );
       }
       for (const id of retiredIds) {
         const live = previousEntries.get(id);

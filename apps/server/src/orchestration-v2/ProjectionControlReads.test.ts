@@ -29,7 +29,6 @@ import * as Tracer from "effect/Tracer";
 
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as EventSink from "./EventSink.ts";
-import * as SupersededTerminalTrace from "../jones/orchestration/SupersededTerminalTrace.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
@@ -369,6 +368,7 @@ it.effect("controls and replies read only their exact durable targets", () =>
         forgetLoadedProviderThread: () => Effect.void,
         holdForTurnStart: (_input, effect) => effect,
         subscribePromptSuggestion: () => Stream.empty,
+        isMcpCallerAttached: () => Effect.succeed(false),
       }),
     );
     // Each pull is announced, so a second pull proves Stop evaluated the first event and kept waiting.

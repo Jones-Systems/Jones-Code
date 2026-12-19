@@ -52,7 +52,8 @@ export function makePersistenceLayers() {
   const layerEventSink = EventSink.layer.pipe(Layer.provide(layerStores));
   const layerEffectOutbox = EffectOutbox.layer.pipe(Layer.provide(layerDatabase));
   const layerCommandReceiptStore = CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase));
-  const layerProjectionMaintenance = ProjectionMaintenance.layer.pipe(Layer.provide(layerDatabase));
+  // Jones maintenance also reads the event and projection stores.
+  const layerProjectionMaintenance = ProjectionMaintenance.layer.pipe(Layer.provide(layerStores));
   const layerProjectionReplay = ProjectionReplay.layer.pipe(Layer.provide(layerStores));
 
   const layerAll = Layer.mergeAll(

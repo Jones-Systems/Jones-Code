@@ -65,6 +65,7 @@ import * as PeerMcpClient from "../PeerMcpClient.ts";
 import * as HandoffGit from "./HandoffGit.ts";
 import * as HandoffImport from "./HandoffImport.ts";
 import * as ThreadHandoff from "./ThreadHandoff.ts";
+import * as Tracer from "effect/Tracer";
 
 // A thread on the laptop moves to the box: both are real orchestrators, the
 // box behind its real /mcp, OAuth and upload route, the laptop linked to it,
@@ -459,6 +460,11 @@ const createThread = (
   laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
   laptopRepo: string,
   id = threadId,
+  // Jones: a limited-link move seeds a conversation-only thread in its own project.
+  where: { readonly projectId: string; readonly worktreePath: string | null } = {
+    projectId: "project:laptop",
+    worktreePath: laptopRepo,
+  },
 ) =>
   laptopEnv.orchestrator.dispatch({
     type: "thread.create",
@@ -466,13 +472,13 @@ const createThread = (
     creationSource: "web",
     commandId: CommandId.make(`command:create:${id}`),
     threadId: id,
-    projectId: ProjectId.make("project:laptop"),
+    projectId: ProjectId.make(where.projectId),
     title: "Flaky login test",
     modelSelection,
     runtimeMode: "full-access",
     interactionMode: "default",
     branch: null,
-    worktreePath: laptopRepo,
+    worktreePath: where.worktreePath,
   });
 
 const seedThread = (
@@ -484,7 +490,7 @@ const seedThread = (
   },
 ) =>
   Effect.gen(function* () {
-    yield* createThread(laptopEnv, laptopRepo);
+    yield* createThread(laptopEnv, laptopRepo, threadId, where);
     yield* laptopEnv.orchestrator.dispatch({
       type: "message.dispatch",
       createdBy: "user",
@@ -859,7 +865,8 @@ it.live("moves only this No project folder and resumes once after a lost reply",
       const checkoutId = ThreadId.make("thread:checkout");
       yield* createThread(a, checkout, checkoutId);
       expect((yield* a.handoff.options(checkoutId)).scratch).toBe(false);
-      yield* linkTo(a.links, b, "auto");
+      // Jones: files move only over a full-access link.
+      yield* linkTo(a.links, b, "full-access");
       expect((yield* a.handoff.options(threadId)).options).toEqual([
         { environmentId: box.environmentId, label: "Box", projectId: null, reason: null },
       ]);
@@ -880,7 +887,8 @@ it.live("moves only this No project folder and resumes once after a lost reply",
       expect(moved?.state).toBe("departed");
       if (moved?.state !== "departed") return;
       const there = yield* idle(b.orchestrator, moved.threadId);
-      expect(there.thread.runtimeMode).toBe("auto");
+      // The thread keeps the access its full-access link allows.
+      expect(there.thread.runtimeMode).toBe("full-access");
       expect(there.messages.some((message) => message.text.includes("LAPTOP_QUESTION"))).toBe(true);
       const cwd = there.thread.worktreePath!;
       const destination = path.join(boxState, "scratch");

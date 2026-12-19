@@ -1,4 +1,8 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 import { expect, it } from "@effect/vitest";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProjectService from "../project/ProjectService.ts";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -40,6 +44,7 @@ import * as McpOAuth from "../auth/McpOAuth.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as DeviceService from "../device/DeviceService.ts";
+import * as DeviceDirectGrants from "../jones/device/DeviceDirectGrants.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { FEEDBACK_CLI_CLIENT_LABEL } from "../feedback/FeedbackReport.ts";
 import * as Feedback from "../feedback/FeedbackService.ts";
@@ -233,10 +238,11 @@ const layerPullRequestsTest = McpHttpServer.layerPullRequestsToolkit.pipe(
     Layer.mergeAll(
       Layer.mock(ProjectService.ProjectService)({}),
       Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({}),
-      Layer.mock(PullRequestService.PullRequestService)({}),
+      Layer.mock(PullRequestService.PullRequestService)({ pollsChecks: () => false }),
       Layer.mock(Orchestrator.OrchestratorV2)(unusedCorePorts),
       Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
       Layer.mock(GitManager.GitManager)({}),
+      Layer.mock(PullRequestSyncReactor.PullRequestSyncReactor)({}),
       Layer.mock(WorkspaceFolders.WorkspaceFolders)({}),
       ServerSettings.layerTest(),
       NodeServices.layer,
@@ -1519,7 +1525,7 @@ it.effect("offers agent feedback tools only while the setting is on, to every cl
             McpToolAccessTestkit.liveThreadsLayer,
             Layer.mock(ProjectService.ProjectService)({}),
             Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({}),
-            Layer.mock(PullRequestService.PullRequestService)({}),
+            Layer.mock(PullRequestService.PullRequestService)({ pollsChecks: () => false }),
             Layer.mock(Orchestrator.OrchestratorV2)(unusedCorePorts),
             Layer.mock(ProjectionStore.ProjectionStoreV2)({
               getThreadShell: () => Effect.succeed(null),
@@ -2045,7 +2051,20 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
               }),
           }),
         ),
-      ).pipe(Layer.provide(DeviceService.layer.pipe(Layer.provide(NetService.layer))));
+      ).pipe(
+        Layer.provide(
+          DeviceService.layer.pipe(
+            Layer.provide(NetService.layer),
+            // Jones: direct device grants serve only remote device hubs, which this test never reaches.
+            Layer.provide(
+              Layer.succeed(DeviceDirectGrants.DeviceDirectGrants, {
+                issue: () => Effect.die("Listing tools must not issue a direct grant"),
+                admit: () => Effect.die("Listing tools must not admit a direct connection"),
+              }),
+            ),
+          ),
+        ),
+      );
       const serverLayer = McpHttpServer.layerMcpTransport(
         Layer.mergeAll(
           McpHttpServer.toolkitRegistration(

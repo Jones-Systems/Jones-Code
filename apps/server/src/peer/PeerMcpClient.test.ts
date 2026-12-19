@@ -1,5 +1,6 @@
 import { NodeHttpServer } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
+import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -34,6 +35,12 @@ const toolkit = Toolkit.make(
     success: Result,
     dependencies: [McpInvocationContext.McpInvocationContext],
   }),
+  Tool.make("refuse", {
+    description: "Refuses the call.",
+    success: Result,
+    failure: OrchestratorMcpFailure,
+    failureMode: "return",
+  }),
 );
 
 const hereDescriptor = descriptorOf("environment-a", "A");
@@ -52,8 +59,12 @@ const layerFixedPeerLink = (
   Layer.succeed(
     PeerLinks.PeerLinks,
     PeerLinks.PeerLinks.of({
+      enabled: Effect.succeed(true),
       link: () => Effect.die("unused"),
       linkUnlessLinked: () => Effect.die("unused"),
+      describe: () => Effect.succeedNone,
+      // Jones: every call checks that the link it resolved is still the current one.
+      currentGeneration: () => Effect.succeedSome("fixture-generation"),
       list: Effect.succeed([]),
       names: Effect.succeed([]),
       get: () => Effect.succeedNone,
@@ -72,6 +83,7 @@ const layerFixedPeerLink = (
           },
           url: "https://peer.example",
           token: "fixture",
+          generation: "fixture-generation",
           capabilities: box.capabilities,
         }),
       recordOutcome: () => Effect.void,
@@ -121,60 +133,69 @@ const answerTo = (id: number, method: "initialize" | "tools/call") =>
         : { content: [{ type: "text", text: '{"modes":"approval-required/plan"}' }] },
   });
 
-it.effect("reuses an initialized session before its first call finishes", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const entered = yield* Deferred.make<void>();
-      const release = yield* Deferred.make<void>();
-      const modes = McpInvocationContext.McpInvocationContext.pipe(
-        Effect.map((scope) => {
-          const ceiling = McpInvocationContext.clientModeCeiling(scope.client);
-          return { modes: `${ceiling.runtimeMode}/${ceiling.interactionMode}` };
-        }),
-      );
-      const handlers = McpToolAccess.toLayer(toolkit, {
-        probe: McpToolAccess.reads(() => modes),
-        hold: McpToolAccess.reads(() =>
-          Deferred.succeed(entered, undefined).pipe(
-            Effect.andThen(Deferred.await(release)),
-            Effect.andThen(modes),
+const refusal = new OrchestratorMcpFailure({
+  code: "thread_not_found",
+  message: "Thread thread-gone was not found.",
+});
+
+it.effect.each([false])(
+  "reuses an initialized session before its first call finishes (cancelled: %s)",
+  (cancelFirst) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const entered = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const modes = McpInvocationContext.McpInvocationContext.pipe(
+          Effect.map((scope) => {
+            const ceiling = McpInvocationContext.clientModeCeiling(scope.client);
+            return { modes: `${ceiling.runtimeMode}/${ceiling.interactionMode}` };
+          }),
+        );
+        const handlers = McpToolAccess.toLayer(toolkit, {
+          probe: McpToolAccess.reads(() => modes),
+          refuse: McpToolAccess.reads(() => Effect.fail(refusal)),
+          hold: McpToolAccess.reads(() =>
+            Deferred.succeed(entered, undefined).pipe(
+              Effect.andThen(Deferred.await(release)),
+              Effect.andThen(modes),
+            ),
           ),
-        ),
-      });
-      const box = descriptorOf("environment-box", "Box");
-      const b = yield* servePeer(box, McpHttpServer.toolkitRegistration(toolkit, handlers));
-      const context = yield* Layer.build(
-        layerLinkingEnvironment(descriptorOf("environment-a", "A")),
-      );
-      const links = Context.get(context, PeerLinks.PeerLinks);
-      const client = Context.get(context, PeerMcpClient.PeerMcpClient);
-      yield* linkTo(links, b);
-      const held = yield* client
-        .call({
-          environmentId: box.environmentId,
-          tool: "hold",
-          arguments: {},
-          limits: { runtimeMode: "full-access", interactionMode: "default" },
-          success: Result,
-        })
-        .pipe(Effect.forkScoped);
-      yield* Deferred.await(entered);
-      const before = (yield* Ref.get(b.bearers)).length;
-      expect(
-        yield* client.call({
-          environmentId: box.environmentId,
-          tool: "probe",
-          arguments: {},
-          limits: { runtimeMode: "approval-required", interactionMode: "plan" },
-          success: Result,
-        }),
-      ).toEqual({ modes: "approval-required/plan" });
-      // One tool POST; no second initialize or initialized notification.
-      expect((yield* Ref.get(b.bearers)).length - before).toBe(1);
-      yield* Deferred.succeed(release, undefined);
-      expect(yield* Fiber.join(held)).toEqual({ modes: "auto/default" });
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+        });
+        const box = descriptorOf("environment-box", "Box");
+        const b = yield* servePeer(box, McpHttpServer.toolkitRegistration(toolkit, handlers));
+        const context = yield* Layer.build(
+          layerLinkingEnvironment(descriptorOf("environment-a", "A")),
+        );
+        const links = Context.get(context, PeerLinks.PeerLinks);
+        const client = Context.get(context, PeerMcpClient.PeerMcpClient);
+        yield* linkTo(links, b);
+        const held = yield* client
+          .call({
+            environmentId: box.environmentId,
+            tool: "hold",
+            arguments: {},
+            limits: { runtimeMode: "full-access", interactionMode: "default" },
+            success: Result,
+          })
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(entered);
+        if (cancelFirst) yield* Fiber.interrupt(held);
+        const before = (yield* Ref.get(b.bearers)).length;
+        expect(
+          yield* client.call({
+            environmentId: box.environmentId,
+            tool: "probe",
+            arguments: {},
+            limits: { runtimeMode: "approval-required", interactionMode: "plan" },
+            success: Result,
+          }),
+        ).toEqual({ modes: "approval-required/plan" });
+        // One tool POST; no second initialize or initialized notification.
+        expect((yield* Ref.get(b.bearers)).length - before).toBe(1);
+        yield* Deferred.succeed(release, undefined);
+        if (!cancelFirst) expect(yield* Fiber.join(held)).toEqual({ modes: "auto/default" });
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("keeps a link healthy when the peer refuses a call", () =>
@@ -183,6 +204,7 @@ it.effect("keeps a link healthy when the peer refuses a call", () =>
       const handlers = McpToolAccess.toLayer(toolkit, {
         probe: McpToolAccess.reads(() => Effect.succeed({ modes: "" })),
         hold: McpToolAccess.reads(() => Effect.succeed({ modes: "" })),
+        refuse: McpToolAccess.reads(() => Effect.fail(refusal)),
       });
       const box = descriptorOf("environment-box", "Box");
       const b = yield* servePeer(box, McpHttpServer.toolkitRegistration(toolkit, handlers));
@@ -254,35 +276,83 @@ it.effect(
                   : index === 3
                     ? { "mcp-session-id": "renewed" }
                     : {},
-            },
+            }),
+          );
+        }),
+      );
+      const box = descriptorOf("environment-box", "Box");
+      const context = yield* Layer.build(
+        PeerMcpClient.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              layerHere,
+              Layer.succeed(HttpClient.HttpClient, http),
+              layerFixedPeerLink(box, {
+                recordOutcome: (_environmentId, generation, outcome) =>
+                  Effect.sync(() => {
+                    outcomes.push({ generation, error: outcome.error });
+                  }),
+              }),
+            ),
           ),
-        );
-      }),
-    );
-    const probe = yield* probeThrough(http, {
-      recordOutcome: (_, outcome) => Effect.sync(() => outcomes.push(outcome.error)),
-      recordExpiry: (_, expiresAt) =>
-        Effect.sync(() => expiries.push(DateTime.formatIso(expiresAt))),
-    });
-    for (let call = 0; call < 2; call++) {
-      expect(yield* probe).toEqual({ modes: "approval-required/plan" });
-    }
-    // An answer with neither a result nor an error is the link's problem, not the call's.
-    const empty = yield* probe.pipe(Effect.flip);
-    expect(outcomes).toEqual([null, null, empty.message]);
-    // Only the handshake answered with an expiry, and it is kept.
-    expect(expiries).toEqual(["1970-01-02T00:00:00.000Z"]);
-    expect(sessionHeaders).toEqual([
-      undefined,
-      "old",
-      "old",
-      undefined,
-      "renewed",
-      "renewed",
-      "renewed",
-      "renewed",
-    ]);
-  }),
+        ),
+      );
+      const client = Context.get(context, PeerMcpClient.PeerMcpClient);
+      const failed = yield* client
+        .call({
+          environmentId: box.environmentId,
+          tool: "probe",
+          arguments: {},
+          limits: { runtimeMode: "approval-required", interactionMode: "plan" },
+          success: Result,
+        })
+        .pipe(Effect.flip);
+      expect(failed.code).toBe("orchestration_error");
+      expect(failed.message).toContain("not replayed");
+      expect(failed.message).toContain("Reconcile its outcome");
+      // Initialization, notification, and exactly one possibly applied tools/call POST.
+      expect(sessionHeaders).toEqual([undefined, "old", "old"]);
+      for (let call = 0; call < 2; call++) {
+        expect(
+          yield* client.call({
+            environmentId: box.environmentId,
+            tool: "probe",
+            arguments: {},
+            limits: { runtimeMode: "approval-required", interactionMode: "plan" },
+            success: Result,
+          }),
+        ).toEqual({ modes: "approval-required/plan" });
+      }
+      // An answer with neither a result nor an error is the link's problem, not the call's.
+      const empty = yield* client
+        .call({
+          environmentId: box.environmentId,
+          tool: "probe",
+          arguments: {},
+          limits: { runtimeMode: "approval-required", interactionMode: "plan" },
+          success: Result,
+        })
+        .pipe(Effect.flip);
+      expect(empty.message).toBe("The linked environment answered in an unexpected shape.");
+      // The lost session and the empty answer mark the link failing for the generation the
+      // call resolved; each answered call clears it.
+      expect(outcomes).toEqual([
+        { generation: "fixture-generation", error: failed.message },
+        { generation: "fixture-generation", error: null },
+        { generation: "fixture-generation", error: null },
+        { generation: "fixture-generation", error: empty.message },
+      ]);
+      expect(sessionHeaders).toEqual([
+        undefined,
+        "old",
+        "old",
+        undefined,
+        "renewed",
+        "renewed",
+        "renewed",
+        "renewed",
+      ]);
+    }).pipe(Effect.scoped),
 );
 
 it.effect("bounds the session handshake, not a tool call that waits longer", () =>

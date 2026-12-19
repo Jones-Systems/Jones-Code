@@ -2,6 +2,10 @@ import * as NodeWorkerThreads from "node:worker_threads";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as CommandReceipts from "./CommandReceiptStore.ts";
+import { ThreadSelfConfigurationError } from "../jones/threadConfiguration/ThreadSelfConfiguration.ts";
+import { TaskContinuationError } from "../jones/taskContinuation/sourceBinding.ts";
+import { ThreadTitleStateError } from "../jones/threadTitle/store.ts";
 import { assert, describe, it } from "@effect/vitest";
 import {
   CheckpointId,
@@ -16,13 +20,12 @@ import {
   ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
-  ProviderTurnId,
   RunAttemptId,
   RunId,
   ThreadId,
+  TurnItemId,
   type OrchestrationV2AppThread,
   type OrchestrationV2ProviderThread,
-  ProviderThreadId,
   type OrchestrationV2DomainEvent,
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -88,10 +91,10 @@ const layer = EventSink.layer.pipe(
   Layer.provideMerge(
     Layer.mergeAll(EventStore.layer, ProjectionStore.layer, CommandReceipts.layer),
   ),
-  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
 );
 
-const makeThread = (
+const makeInstanceThread = (
   threadId: ThreadId,
   providerInstanceId: ProviderInstanceId,
   now: DateTime.Utc,
@@ -131,7 +134,7 @@ it.effect("rejects a planned fork whose source was deleted before it committed",
     const sourceId = ThreadId.make("fork-source");
     const targetId = ThreadId.make("fork-target");
     const providerInstanceId = ProviderInstanceId.make("codex");
-    const source = makeThread(sourceId, providerInstanceId, now);
+    const source = makeInstanceThread(sourceId, providerInstanceId, now);
     yield* sink.write({
       events: [
         {
@@ -387,7 +390,7 @@ it.effect.each(["configuration_changed", "execution_changed"] as const)(
       const now = yield* DateTime.now;
       const threadId = ThreadId.make("self-configuration-transaction:" + reason);
       const commandId = CommandId.make("self-configure:" + reason);
-      const thread = makeThread(threadId, ProviderInstanceId.make("codex"), now);
+      const thread = makeInstanceThread(threadId, ProviderInstanceId.make("codex"), now);
       yield* sink.write({
         events: [
           {
@@ -497,7 +500,7 @@ it.effect.each(["binding_lost", "later_write_failed"] as const)(
       const projections = yield* ProjectionStore.ProjectionStoreV2;
       const now = yield* DateTime.now;
       const threadId = ThreadId.make("continuation-tx:" + failure);
-      const thread = makeThread(threadId, ProviderInstanceId.make("claude"), now);
+      const thread = makeInstanceThread(threadId, ProviderInstanceId.make("claude"), now);
       yield* sink.write({
         events: [
           {
@@ -609,7 +612,7 @@ it.effect("refuses an unowned outer transaction before invoking commit hooks or 
               type: "thread.created",
               threadId,
               occurredAt: now,
-              payload: makeThread(threadId, ProviderInstanceId.make("codex"), now),
+              payload: makeInstanceThread(threadId, ProviderInstanceId.make("codex"), now),
             },
           ],
           taskContinuation: {
@@ -630,6 +633,120 @@ it.effect("refuses an unowned outer transaction before invoking commit hooks or 
     );
     assert.equal(nestedBatch._tag, "Failure");
   }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "binds a recreated checkout only while the projection still records the expected checkout",
+  () =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("checkout-recreation");
+      const runId = RunId.make("checkout-recreation:run");
+      const activeAttemptId = RunAttemptId.make("checkout-recreation:attempt");
+      const providerInstanceId = ProviderInstanceId.make("codex");
+      const expected = { worktreePath: "/managed/checkout", branch: "feature/restore" };
+      // The snapshot each recreation read before it rebuilt the checkout.
+      const stale = { ...makeInstanceThread(threadId, providerInstanceId, now), ...expected };
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("checkout-recreation:birth"),
+            type: "thread.created",
+            threadId,
+            occurredAt: now,
+            payload: stale,
+          },
+          {
+            id: EventId.make("checkout-recreation:run"),
+            type: "run.created",
+            threadId,
+            runId,
+            occurredAt: now,
+            payload: {
+              id: runId,
+              threadId,
+              ordinal: 1,
+              providerInstanceId,
+              modelSelection: stale.modelSelection,
+              providerThreadId: null,
+              userMessageId: MessageId.make("checkout-recreation:message"),
+              rootNodeId: null,
+              activeAttemptId,
+              status: "starting",
+              requestedAt: now,
+              startedAt: null,
+              completedAt: null,
+              checkpointId: null,
+              contextHandoffId: null,
+            },
+          },
+        ],
+      });
+      // An owner edits the thread after the recreations read their snapshot.
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("checkout-recreation:owner-edit"),
+            type: "thread.metadata-updated",
+            threadId,
+            occurredAt: now,
+            payload: { ...stale, title: "Owner title" },
+          },
+        ],
+      });
+      const bind = (key: string, worktreePath: string, checkout: typeof expected) =>
+        sink.writeIfRunCurrent({
+          commandId: CommandId.make(`checkout-recreation:${key}`),
+          threadId,
+          runId,
+          activeAttemptId,
+          expectedStatus: "starting",
+          checkoutRecreation: checkout,
+          events: [
+            {
+              id: EventId.make(`checkout-recreation:${key}`),
+              type: "thread.metadata-updated",
+              threadId,
+              occurredAt: now,
+              payload: { ...stale, worktreePath },
+            },
+          ],
+        });
+
+      // Two recreations race for one expected checkout on the same database.
+      const [first, second] = yield* Effect.all(
+        [bind("first", "/managed/first", expected), bind("second", "/managed/second", expected)],
+        { concurrency: "unbounded" },
+      );
+      assert.deepEqual([first.committed, second.committed].toSorted(), [false, true]);
+      const winner = first.committed ? "/managed/first" : "/managed/second";
+      const loser = first.committed ? "second" : "first";
+      const bound = yield* projections.getThread(threadId);
+      assert.equal(bound.worktreePath, winner);
+      assert.equal(bound.branch, expected.branch);
+      // The bind replaces only the checkout fields; the owner's later edit survives.
+      assert.equal(bound.title, "Owner title");
+      assert.isEmpty(
+        yield* sink
+          .readByCommandId({ commandId: CommandId.make(`checkout-recreation:${loser}`) })
+          .pipe(Stream.runCollect),
+      );
+
+      // A recreation still expecting the replaced checkout commits nothing.
+      const before = yield* sink.latestSequence({ threadId });
+      const staleBind = yield* bind("stale", "/managed/stale", expected);
+      assert.isFalse(staleBind.committed);
+      assert.isEmpty(staleBind.storedEvents);
+      assert.equal(yield* sink.latestSequence({ threadId }), before);
+      assert.equal((yield* projections.getThread(threadId)).worktreePath, winner);
+      assert.isEmpty(
+        yield* sink
+          .readByCommandId({ commandId: CommandId.make("checkout-recreation:stale") })
+          .pipe(Stream.runCollect),
+      );
+    }).pipe(Effect.provide(layer)),
 );
 
 const isLiveStreamBufferError = Schema.is(LiveStreamBufferError);
@@ -787,8 +904,9 @@ describe("EventSinkV2 batching and isolation", () => {
             id: EventId.make("repeat"),
             occurredAt: DateTime.add(now, { minutes: 1 }),
           };
+          // Jones names upstream's skipUnchangedNode skipUnchangedProviderNodes.
           const writeProgress = (event: typeof first) =>
-            sink.write({ events: [event], skipUnchangedNode: true });
+            sink.write({ events: [event], skipUnchangedProviderNodes: true });
           assert.deepEqual(yield* writeProgress(repeat), []);
 
           const acquired = yield* Deferred.make<void>();

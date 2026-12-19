@@ -24,7 +24,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import { OrchestratorToolkit } from "../../mcp/toolkits/orchestrator/tools.ts";
-import { layerWorkspace } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
+import { layerWorkspace } from "../orchestration/ProviderTurnStart.testkit.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import { OrchestratorProjectionError } from "../../orchestration-v2/Orchestrator.ts";
 import * as Links from "../../peer/PeerLinks.ts";

@@ -8,7 +8,6 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-
 import * as Schema from "effect/Schema";
 
 import type {
@@ -223,9 +222,8 @@ export const make = Effect.gen(function* () {
         variant: WorkspaceSearchIndex.WorkspaceSearchIndexVariant,
       ) {
         const indexKey = WorkspaceSearchIndex.workspaceSearchIndexKey(normalizedCwd, variant);
-        if (!(yield* RcMap.has(workspaceSearchIndexes.rcMap, indexKey))) {
-          continue;
-        }
+        // Jones: contextEffectOption never creates a missing index, and invalidating an absent key
+        // is a no-op, so no presence check is needed before retiring an idle variant.
         const searchedAt = lastSearchedAt.get(indexKey);
         const idleLimitMillis = mode === "passive" ? passiveRefreshActiveMillis : indexIdleMillis;
         if (

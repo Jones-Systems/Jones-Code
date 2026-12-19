@@ -4,6 +4,8 @@ import {
   awaitingWakeSkipReason,
   queuedWakeSkipReason,
   readQueuedWake,
+  steeredWakeSkipReason,
+  unreadSteerSkipReason,
 } from "../jones/scheduledTasks/queuedWake.ts";
 import {
   CurrentScheduleScan,
@@ -62,6 +64,7 @@ import {
   type ScheduledTaskThreadMode,
   type ScheduledTaskUpsertInput,
   managedPolicyDeniedMessage,
+  scheduledTaskModelSelectionsEqual,
   scheduledTaskEffectiveSendMode,
   scheduledTaskThreadMode,
   managedRuntimeModeDenial,
@@ -637,6 +640,7 @@ export const layer = Layer.effect(
     const readWebhookOrigin = yield* ScheduledTaskWebhookOrigin;
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
     const processRunner = yield* Effect.serviceOption(ProcessRunner.ProcessRunner);
+    const withScheduledGate = yield* makeScheduledGate;
     // Scratch, and a plain folder holding no repository, cannot hold a worktree; a plain
     // folder that holds repositories gets a task folder, as a hand-started thread does.
     // Checked at fire time too: rows saved before this fallback, or whose folder has
@@ -888,8 +892,8 @@ export const layer = Layer.effect(
           ${task.threadId},
           ${scheduledTaskThreadMode(task)},
           ${task.sendMode},
-          ${JSON.stringify(task.workspaceStrategy)},
-          ${JSON.stringify(task.modelSelection)},
+          ${yield* compiledMain3acaCodec24(task.workspaceStrategy)},
+          ${yield* compiledMain3acaCodec25(task.modelSelection)},
           ${task.runtimeMode},
           ${task.interactionMode},
           ${task.createdBy},
@@ -1147,23 +1151,6 @@ export const layer = Layer.effect(
         taskId: task.id,
         dueAt: task.nextRunAt,
       });
-      const taskMessages = new Map(
-        messages
-          .filter((message) => message.scheduledTaskId === taskId)
-          .map((message) => [message.id, message] as const),
-      );
-      const occurrences = queued
-        .filter((run) => taskMessages.has(run.userMessageId))
-        .toSorted((left, right) => left.ordinal - right.ordinal);
-      const [firstQueued] = occurrences;
-      const message = firstQueued && taskMessages.get(firstQueued.userMessageId);
-      return occurrences.some((run) => run.queueHeld === true)
-        ? { state: "held" as const }
-        : firstQueued !== undefined && message !== undefined
-          ? { state: "queued" as const, runId: firstQueued.id, message }
-          : awaiting.some((run) => taskMessages.has(run.userMessageId))
-            ? { state: "awaiting" as const }
-            : null;
     });
 
     // A timed run that failed before dispatch (reading the queue, the target check, a timeout)
@@ -1571,6 +1558,7 @@ export const layer = Layer.effect(
         // An unreadable queue fails closed, including for one-shot schedules.
         const checksQueuedRun = trigger === "scheduled" && active.threadId !== null;
         if (checksQueuedRun && active.threadId !== null) {
+          yield* stage.mark("queued-wake");
           const threadId = ThreadId.make(active.threadId);
           // A promoted message has left the queue. Check delivery first so a declined steer
           // that moves back to the queue is covered by the lookup below.
@@ -1586,10 +1574,13 @@ export const layer = Layer.effect(
               ),
             ))
           ) {
-            yield* rescheduleMissedRun(active, startedAt, "previous steer still unread");
+            yield* rescheduleMissedRun(active, startedAt, {
+              type: "skipped",
+              message: unreadSteerSkipReason,
+            });
             return { task: active, threadId: null, dispatchFailed: false };
           }
-          const occurrence = yield* unfinishedOccurrence(
+          const occurrence = yield* readQueuedWake(
             active.id,
             threadId,
             scheduledTaskThreadMode(active) === "fresh_session",
@@ -1632,16 +1623,17 @@ export const layer = Layer.effect(
                     }).pipe(Effect.as(false)),
                   ),
                 ));
-            yield* rescheduleMissedRun(
-              active,
-              startedAt,
-              steered
-                ? "previous occurrence steered into the running turn"
-                : occurrence.state === "awaiting"
-                  ? "previous occurrence still awaiting background work"
-                  : "previous occurrence still queued",
-              occurrence.state === "held" ? HELD_OCCURRENCE_ERROR : undefined,
-            );
+            yield* rescheduleMissedRun(active, startedAt, {
+              type: occurrence.state === "held" ? "held" : "skipped",
+              message:
+                occurrence.state === "held"
+                  ? HELD_OCCURRENCE_ERROR
+                  : steered
+                    ? steeredWakeSkipReason
+                    : occurrence.state === "awaiting"
+                      ? awaitingWakeSkipReason
+                      : queuedWakeSkipReason,
+            });
             return { task: active, threadId: null, dispatchFailed: false };
           }
         }
@@ -1794,16 +1786,19 @@ export const layer = Layer.effect(
                     threadMode === "new_thread" ? Effect.void : bindThread(active, threadId),
                   ),
                   Effect.map((threadId) => ({ threadId, queued: false })),
+                  Effect.provideService(ScheduledDispatchRefusal, refusalPolicy),
                 ),
               )
             : yield* Effect.exit(
                 // The stored selection only seeds fresh threads. A bound run
                 // follows the thread's current provider, so it passes none.
                 sendBound(boundThreadId, active.projectId, 2).pipe(
+                  Effect.tap(() => receipt?.accepted(active) ?? Effect.void),
                   Effect.map((sent) => ({
                     threadId: boundThreadId,
                     queued: sent.delivery === "queued",
                   })),
+                  Effect.provideService(ScheduledDispatchRefusal, refusalPolicy),
                 ),
               );
 
@@ -1921,13 +1916,17 @@ export const layer = Layer.effect(
       const bounded = trigger === "scheduled" ? withDispatchTimeout(stage, run) : run;
       const guarded = bounded.pipe(
         Effect.onError((cause) =>
-          releaseStuckRun(
-            task,
-            startedAtIso,
-            errorMessage(cause),
-            trigger === "scheduled",
-            webhook?.deliveryId,
-          ),
+          trigger === "scheduled" && !markedRunning
+            ? Cause.hasInterruptsOnly(cause)
+              ? Effect.void
+              : recordPreDispatchFailure(task, errorMessage(cause))
+            : releaseStuckRun(
+                task,
+                startedAtIso,
+                errorMessage(cause),
+                trigger === "scheduled",
+                webhook?.deliveryId,
+              ),
         ),
       );
 
@@ -2057,13 +2056,23 @@ export const layer = Layer.effect(
           const slot = task.enabled ? currentFixedTimeSlot(task.schedule, recoveryTime) : null;
           const scheduledNext =
             task.nextRunAt === null ? Option.none() : DateTime.make(task.nextRunAt);
-          // A slot still on time that came after the interrupted run started was never sent.
+          // A slot still on time that came after the interrupted run started was never sent,
+          // unless an edit or re-enable during the run already saved a later occurrence. A
+          // stored time between the two (another host zone's today) still means today's slot.
+          const laterOccurrence = slot === null ? null : nextScheduledRunAt(task.schedule, slot);
           const next =
             slot !== null &&
             Option.isSome(startedAt) &&
-            DateTime.toEpochMillis(startedAt.value) < DateTime.toEpochMillis(slot)
+            DateTime.toEpochMillis(startedAt.value) < DateTime.toEpochMillis(slot) &&
+            !(
+              laterOccurrence !== null &&
+              Option.isSome(scheduledNext) &&
+              DateTime.toEpochMillis(scheduledNext.value) >= DateTime.toEpochMillis(laterOccurrence)
+            )
               ? iso(slot)
               : nextRunAfterRun(task, now);
+          const hasIntervalSlot =
+            task.enabled && task.schedule.type === "interval" && Option.isSome(scheduledNext);
           // A one-time run, a still-due fixed-time slot inside its grace period, or an interval
           // run that was due when it started (not a Run now ahead of it) commits its dispatch
           // with an accepted receipt; without one, run it again.
@@ -2076,8 +2085,7 @@ export const layer = Layer.effect(
                   Option.isSome(scheduledNext) &&
                   DateTime.toEpochMillis(scheduledNext.value) <= DateTime.toEpochMillis(slot)
                 ? Option.some(slot)
-                : task.enabled &&
-                    task.schedule.type === "interval" &&
+                : hasIntervalSlot &&
                     Option.isSome(startedAt) &&
                     Option.isSome(scheduledNext) &&
                     DateTime.toEpochMillis(scheduledNext.value) <=
@@ -2102,22 +2110,30 @@ export const layer = Layer.effect(
                   : []),
               ]
             : [];
-          const retry =
-            Option.isSome(retryAt) &&
+          // An edit during dispatch can move the interval slot into the future. Its receipt
+          // still determines cadence even though that slot cannot be retried.
+          const accepted =
+            (Option.isSome(retryAt) || hasIntervalSlot) &&
             Option.isSome(startedAt) &&
-            (yield* sql`
-              SELECT 1 FROM orchestration_command_receipts
+            (yield* sql<{ readonly command_id: string }>`
+              SELECT command_id FROM orchestration_command_receipts
               WHERE status = 'accepted' AND command_id IN ${sql.in(receiptIds)}
             `.pipe(
               NodeSqliteClient.readOnly,
-              Effect.map((rows) => rows.length === 0),
-              Effect.orElseSucceed(() => false),
+              Effect.map((rows) => rows.map((receipt) => receipt.command_id)),
+              Effect.orElseSucceed(() => false as const),
             ));
+          const retry = Option.isSome(retryAt) && accepted !== false && accepted.length === 0;
+          // A dispatched scheduled run keeps the cadence of its slot, as when it finishes. Jones
+          // keys a timed occurrence by its due time (`:due:`), older runs by `:scheduled`.
+          const keepCadence =
+            accepted !== false &&
+            accepted.some((id) => id.endsWith(":scheduled") || id.includes(":due:"));
           yield* sql`
             UPDATE scheduled_tasks
             SET last_run_status = 'failed',
                 last_run_error = ${message},
-                next_run_at = ${retry && Option.isSome(retryAt) ? iso(retryAt.value) : next},
+                next_run_at = ${retry && Option.isSome(retryAt) ? iso(retryAt.value) : keepCadence ? nextRunAfterRun(task, now, task.nextRunAt) : next},
                 updated_at = ${iso(now)},
                 run_count = run_count + CASE WHEN ${retry ? 1 : 0} = 1 THEN 0 WHEN EXISTS (
                   SELECT 1 FROM scheduled_task_webhook_pending
@@ -2239,111 +2255,7 @@ export const layer = Layer.effect(
       const now = yield* localNow;
       yield* Effect.forEach(
         stuck,
-        (row) =>
-          Effect.gen(function* () {
-            const decoded = yield* Effect.result(decodeRow(row));
-            if (Result.isSuccess(decoded)) {
-              const task = decoded.success;
-              const startedAt =
-                task.lastRunAt === null ? Option.none() : DateTime.make(task.lastRunAt);
-              // A clock step back across the interrupted slot must not hide it from the receipt check.
-              const recoveryTime = Option.isSome(startedAt)
-                ? DateTime.max(DateTime.setZone(startedAt.value, now.zone), now)
-                : now;
-              const slot = task.enabled ? currentFixedTimeSlot(task.schedule, recoveryTime) : null;
-              const scheduledNext =
-                task.nextRunAt === null ? Option.none() : DateTime.make(task.nextRunAt);
-              // A slot still on time that came after the interrupted run started was never sent,
-              // unless an edit or re-enable during the run already saved a later occurrence. A
-              // stored time between the two (another host zone's today) still means today's slot.
-              const laterOccurrence =
-                slot === null ? null : nextScheduledRunAt(task.schedule, slot);
-              const next =
-                slot !== null &&
-                Option.isSome(startedAt) &&
-                DateTime.toEpochMillis(startedAt.value) < DateTime.toEpochMillis(slot) &&
-                !(
-                  laterOccurrence !== null &&
-                  Option.isSome(scheduledNext) &&
-                  DateTime.toEpochMillis(scheduledNext.value) >=
-                    DateTime.toEpochMillis(laterOccurrence)
-                )
-                  ? iso(slot)
-                  : nextRunAfterRun(task, now);
-              const hasIntervalSlot =
-                task.enabled && task.schedule.type === "interval" && Option.isSome(scheduledNext);
-              // A one-time run, a still-due fixed-time slot inside its grace period, or an interval
-              // run that was due when it started (not a Run now ahead of it) commits its dispatch
-              // with an accepted receipt; without one, run it again.
-              const retryAt =
-                next === null && task.enabled && task.schedule.type === "once"
-                  ? DateTime.make(task.schedule.runAt)
-                  : slot !== null &&
-                      Option.isSome(startedAt) &&
-                      DateTime.toEpochMillis(startedAt.value) >= DateTime.toEpochMillis(slot) &&
-                      Option.isSome(scheduledNext) &&
-                      DateTime.toEpochMillis(scheduledNext.value) <= DateTime.toEpochMillis(slot)
-                    ? Option.some(slot)
-                    : hasIntervalSlot &&
-                        Option.isSome(startedAt) &&
-                        DateTime.toEpochMillis(scheduledNext.value) <=
-                          DateTime.toEpochMillis(startedAt.value)
-                      ? scheduledNext
-                      : Option.none();
-              // An edit during dispatch can move the interval slot into the future. Its receipt
-              // still determines cadence even though that slot cannot be retried.
-              const accepted =
-                (Option.isSome(retryAt) || hasIntervalSlot) &&
-                Option.isSome(startedAt) &&
-                (yield* sql<{ readonly command_id: string }>`
-                  SELECT command_id FROM orchestration_command_receipts
-                  WHERE status = 'accepted' AND command_id IN ${sql.in(
-                    ["scheduled", "manual"].map(
-                      (trigger) =>
-                        `scheduled-task:${directRunFireKey(task.id, startedAt.value, trigger)}`,
-                    ),
-                  )}
-                `.pipe(
-                  NodeSqliteClient.readOnly,
-                  Effect.map((rows) => rows.map((row) => row.command_id)),
-                  Effect.orElseSucceed(() => false as const),
-                ));
-              const retry = Option.isSome(retryAt) && accepted !== false && accepted.length === 0;
-              // A dispatched scheduled run keeps the cadence of its slot, as when it finishes.
-              const keepCadence =
-                accepted !== false && accepted.some((id) => id.endsWith(":scheduled"));
-              yield* sql`
-                UPDATE scheduled_tasks
-                SET last_run_status = 'failed',
-                    last_run_error = 'Run was interrupted by a server restart.',
-                    next_run_at = ${retry ? iso(retryAt.value) : keepCadence ? nextRunAfterRun(task, now, task.nextRunAt) : next},
-                    updated_at = ${iso(now)},
-                    run_count = run_count + CASE WHEN ${retry ? 1 : 0} = 1 THEN 0 WHEN EXISTS (
-                      SELECT 1 FROM scheduled_task_webhook_pending
-                      WHERE task_id IS ${row.task_id} AND state = 'running'
-                        AND delivery_id = scheduled_tasks.last_run_webhook_delivery_id
-                    ) THEN 0 ELSE 1 END
-                WHERE task_id IS ${row.task_id} AND last_run_status = 'running'
-              `;
-              return;
-            }
-            yield* Effect.logWarning(
-              "Recovering undecodable schedule task row without rescheduling",
-              { taskId: row.task_id, cause: decoded.failure },
-            );
-            yield* sql`
-              UPDATE scheduled_tasks
-              SET last_run_status = 'failed',
-                  last_run_error = 'Run was interrupted by a server restart.',
-                  updated_at = ${iso(now)},
-                  run_count = run_count + CASE WHEN EXISTS (
-                    SELECT 1 FROM scheduled_task_webhook_pending
-                    WHERE task_id IS ${row.task_id} AND state = 'running'
-                        AND delivery_id = scheduled_tasks.last_run_webhook_delivery_id
-                  ) THEN 0 ELSE 1 END
-              WHERE task_id IS ${row.task_id} AND last_run_status = 'running'
-            `;
-          }),
+        (row) => recoverInterruptedRun(row, now, "Run was interrupted by a server restart."),
         { concurrency: 1, discard: true },
       );
       yield* notifyChanged;

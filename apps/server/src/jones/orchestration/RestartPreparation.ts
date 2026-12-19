@@ -12,7 +12,7 @@ import { runtimeBinding } from "@t3tools/provider-core/server/ProviderAdapter";
 import type {
   CapturedRuntimeStop,
   CapturedRuntimeRetirement,
-  ProviderAdapterV2Error,
+  ProviderAdapterError,
 } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -179,7 +179,7 @@ export class RestartPreparation extends Context.Service<
         providerThread: OrchestrationV2ProviderThread,
       ) => Effect.Effect<
         CapturedRuntimeStop | null,
-        ProviderAdapterV2Error | ProviderSessionManagerV2Error
+        ProviderAdapterError | ProviderSessionManagerV2Error
       >;
       readonly captureRetirement?: (
         binding: ProviderRuntimeBinding,

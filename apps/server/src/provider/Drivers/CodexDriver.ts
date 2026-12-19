@@ -322,6 +322,8 @@ export const CodexDriver: ProviderDriver<
           {
             onUsageLimits: (update) => snapshot.applyUsageLimits(update),
             usageLogin: () => login,
+            // The picker shows each model's catalog default effort; dispatch reads the same
+            // catalog so a turn without an explicit effort sends the effort that was shown.
             models: Effect.suspend(() => snapshot.getSnapshot).pipe(
               Effect.map((value) => value.models),
             ),

@@ -2,7 +2,7 @@ import type { ProviderDriverKind, ProviderReplayTranscript } from "@t3tools/cont
 
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 
-import { APP_IDENTITY } from "../../jones/runtimeIdentity/AppIdentity.ts";
+import { APP_IDENTITY } from "../src/jones/runtimeIdentity/AppIdentity.ts";
 
 export function materializeReplayTranscriptRuntimeInstructions(
   transcript: ProviderReplayTranscript,

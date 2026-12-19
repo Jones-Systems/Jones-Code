@@ -94,9 +94,9 @@ export interface ProviderTurnControlServiceV2Shape {
     readonly modelSelection?: ModelSelection;
     readonly messageIds?: ReadonlyArray<MessageId>;
     readonly onBatchDiscarded?: (nativeOfferId: string) => Effect.Effect<void>;
-    readonly onNativeSteerOutcome?: ProviderAdapter.ProviderAdapterV2SteerOutcomeCallback;
+    readonly onNativeSteerOutcome?: ProviderAdapter.ProviderAdapterSteerOutcomeCallback;
   }) => Effect.Effect<
-    void | ProviderAdapter.ProviderAdapterV2SteerResult,
+    void | ProviderAdapter.ProviderAdapterSteerResult,
     ProviderTurnControlError
   >;
   /** Best effort: a turn that ended or moved sessions picks the selection up when it next starts. */
@@ -629,6 +629,60 @@ export const layer: Layer.Layer<
             });
           }
           const message = withMessageReferences(storedMessage, loaded.session.value, false);
+          let batchPayload: { text: string; attachments: typeof message.attachments } | undefined;
+          // Persistence checks compare the stored rows; provider text uses message references.
+          let capturedMessages: ReadonlyArray<typeof storedMessage> = [storedMessage];
+          if (input.messageIds !== undefined) {
+            const records = yield* projections.getThreadRecords(input.threadId, ["messages"], {
+              messageIds: input.messageIds,
+            });
+            const messages = input.messageIds.map((id) =>
+              records.messages.find((row) => row.id === id),
+            );
+            if (
+              messages.length === 0 ||
+              input.messageIds[0] !== input.messageId ||
+              new Set(input.messageIds).size !== input.messageIds.length ||
+              messages.some(
+                (row) =>
+                  row === undefined || row.runId !== run.id || row.threadId !== input.threadId,
+              )
+            )
+              return yield* new ProviderTurnControlError({
+                threadId: input.threadId,
+                operation: "steer",
+                providerTurnId: input.providerTurnId,
+                cause: "The persisted batch membership changed.",
+              });
+            const batchCandidates: Array<{
+              readonly message: QueuedSteerBatchMessage;
+              readonly eligible: boolean;
+            }> = [];
+            for (const row of messages) {
+              const originNote = yield* resolveMessageOriginNote({
+                message: row!,
+                ingressProvenance: Option.getOrUndefined(ingressProvenance),
+              });
+              batchCandidates.push({
+                message: withMessageReferences(
+                  originNote === undefined ? row! : { ...row!, originNote },
+                  loaded.session.value,
+                  false,
+                ),
+                eligible: true,
+              });
+            }
+            const plan = planQueuedSteerBatch(batchCandidates);
+            if (plan.count !== messages.length)
+              return yield* new ProviderTurnControlError({
+                threadId: input.threadId,
+                operation: "steer",
+                providerTurnId: input.providerTurnId,
+                cause: "The persisted batch exceeds the steering budget.",
+              });
+            batchPayload = plan;
+            capturedMessages = messages.map((row) => row!);
+          }
           const appContext = yield* McpAppModelContext.forProvider(
             mcpAppModelContext,
             input.threadId,

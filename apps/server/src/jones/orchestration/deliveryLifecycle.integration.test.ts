@@ -37,18 +37,19 @@ import * as Stream from "effect/Stream";
 import * as Checkpoints from "../../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../../config.ts";
 import * as Git from "../../git/GitWorkflowService.ts";
-import * as Codex from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
-import * as CodexTestkit from "../../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
+import * as Codex from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import * as CodexAdapterSupport from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as CodexTestkit from "../../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
 import * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as Outbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as EventStore from "../../orchestration-v2/EventStore.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
-import { layerNoTaskFolders } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
+import { layerNoTaskFolders } from "./ProviderTurnStart.testkit.ts";
 import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as Launch from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import * as Intake from "../../orchestration-v2/ThreadMessageIntake.ts";
-import * as Harness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as Harness from "../../../testkit/ProviderReplayHarness.ts";
 import * as Database from "../../persistence/Sqlite.ts";
 import * as Folders from "../../project/ManagedProjectFolders.ts";
 import * as Clones from "../../project/ProjectCloneTracker.ts";
@@ -67,8 +68,9 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import * as DateTime from "effect/DateTime";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import { dispatchDeliveryEvidence } from "./deliveryEvidence.ts";
+import * as CodexAdapterFixture from "../testing/CodexAdapterConstruction.testkit.ts";
 
 // Upstream's allocator draws ids from SecureRandom.
 const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
@@ -394,7 +396,7 @@ const fixture = (runEffectWorker: boolean) =>
           ],
           ({ instanceId, transcript, driver }) => {
             const factory = CodexTestkit.makeCodexReplayClientFactory({ transcript, driver });
-            return Codex.makeCodexAdapterV2({
+            return CodexAdapterFixture.makeCodexAdapter({
               digest,
               instanceId,
               settings: decodeCodexSettings({ homePath: home }),
@@ -444,7 +446,7 @@ const fixture = (runEffectWorker: boolean) =>
             original.get(instanceId).pipe(
               Effect.flatMap((adapter) => adapter.getCapabilities()),
               Effect.map((capabilities) => ({
-                driver: Codex.CODEX_DRIVER_KIND,
+                driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
                 continuationKey: `codex:home:${home}`,
                 enabled: true,
                 capabilities,
@@ -492,8 +494,8 @@ const fixture = (runEffectWorker: boolean) =>
     ).pipe(Layer.provide(baseReceipts));
     const baseSettings = Settings.layerTest({
       providerInstances: {
-        [instanceA]: { driver: Codex.CODEX_DRIVER_KIND, enabled: true },
-        [instanceB]: { driver: Codex.CODEX_DRIVER_KIND, enabled: true },
+        [instanceA]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: true },
+        [instanceB]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: true },
       },
     });
     const settings = Layer.effect(
@@ -711,8 +713,8 @@ it.effect(
           yield* Ref.set(f.projectAvailable, false);
           yield* settings.updateSettings({
             providerInstances: {
-              [instanceA]: { driver: Codex.CODEX_DRIVER_KIND, enabled: false },
-              [instanceB]: { driver: Codex.CODEX_DRIVER_KIND, enabled: true },
+              [instanceA]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: false },
+              [instanceB]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: true },
             },
           });
           const readsBeforeRetry = [
@@ -738,8 +740,8 @@ it.effect(
           yield* Ref.set(f.projectAvailable, true);
           yield* settings.updateSettings({
             providerInstances: {
-              [instanceA]: { driver: Codex.CODEX_DRIVER_KIND, enabled: true },
-              [instanceB]: { driver: Codex.CODEX_DRIVER_KIND, enabled: true },
+              [instanceA]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: true },
+              [instanceB]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: true },
             },
           });
           yield* Deferred.succeed(f.firstComplete, undefined);
@@ -807,8 +809,8 @@ it.effect(
           assert.equal((yield* threads.getDispatchDeliveryEvidence(third)).status, "accepted");
           yield* settings.updateSettings({
             providerInstances: {
-              [instanceA]: { driver: Codex.CODEX_DRIVER_KIND, enabled: false },
-              [instanceB]: { driver: Codex.CODEX_DRIVER_KIND, enabled: false },
+              [instanceA]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: false },
+              [instanceB]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: false },
             },
           });
           assert.isTrue((yield* Intake.dispatchCommand(third, owner)).replayed);
@@ -1019,8 +1021,8 @@ it.effect(
           );
           yield* settings.updateSettings({
             providerInstances: {
-              [instanceA]: { driver: Codex.CODEX_DRIVER_KIND, enabled: false },
-              [instanceB]: { driver: Codex.CODEX_DRIVER_KIND, enabled: true },
+              [instanceA]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: false },
+              [instanceB]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: true },
             },
           });
           assert.equal(
@@ -1034,8 +1036,8 @@ it.effect(
           );
           yield* settings.updateSettings({
             providerInstances: {
-              [instanceA]: { driver: Codex.CODEX_DRIVER_KIND, enabled: true },
-              [instanceB]: { driver: Codex.CODEX_DRIVER_KIND, enabled: true },
+              [instanceA]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: true },
+              [instanceB]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: true },
             },
           });
           yield* Intake.launchThread(shellOnly);
@@ -1127,7 +1129,7 @@ describe("plan creation replay", () => {
           const selection = { instanceId, model: "gpt-6.1-sol" };
           let catalogAvailable = true;
           let catalogReads = 0;
-          const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+          const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
             instanceId,
             driver: ProviderDriverKind.make("codex"),
             getCapabilities: () =>
@@ -1135,7 +1137,7 @@ describe("plan creation replay", () => {
                 catalogReads++;
                 if (!catalogAvailable)
                   throw new Error("Receipt replay must precede catalog validation");
-                return CodexProviderCapabilitiesV2;
+                return CodexProviderCapabilities;
               }),
             planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
             openSession: () => Effect.die("This receipt fixture never starts a native provider"),
