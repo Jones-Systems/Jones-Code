@@ -7,6 +7,8 @@ const CANONICAL_REPOSITORY = "Jones-Systems/Jones-Code";
 const WORKFLOW_PATH = ".github/workflows/ci.yml";
 const MARKER_PREFIX = "jones-tested-tree-v1-";
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const ORACLE_MAX_AGE_MS = 48 * 60 * 60 * 1000;
+const ORACLE_WORKFLOW = "jones-nightly-oracle.yml";
 const CLOCK_SKEW_MS = 5 * 60 * 1000;
 const MAX_CANDIDATE_RUNS = 5;
 const MAX_BASE_RUNS = 3;
@@ -136,6 +138,70 @@ function checkJobPassed(run, repository, runId, attempt, head) {
     checks[0].conclusion === "success" &&
     checks[0].head_sha === head
   );
+}
+
+// A successful partial rerun can leave the weights job ineligible. Verify the eight
+// serial jobs belong to the same attempt before trusting its completion time.
+function requireFreshOracle(run, repository, repositoryId, now) {
+  let runs;
+  try {
+    runs = api(
+      run,
+      `repos/${repository}/actions/workflows/${ORACLE_WORKFLOW}/runs?branch=main&status=success&per_page=${MAX_CANDIDATE_RUNS}`,
+    ).workflow_runs;
+  } catch {
+    refuse("nightly oracle history unavailable");
+  }
+  for (const candidate of Array.isArray(runs) ? runs.slice(0, MAX_CANDIDATE_RUNS) : []) {
+    const timestamp = candidate?.updated_at;
+    const completed = Date.parse(timestamp);
+    if (
+      candidate?.path !== `.github/workflows/${ORACLE_WORKFLOW}` ||
+      !["schedule", "workflow_dispatch"].includes(candidate.event) ||
+      candidate.head_branch !== "main" ||
+      candidate.repository?.full_name !== repository ||
+      candidate.repository.id !== repositoryId ||
+      candidate.head_repository?.full_name !== repository ||
+      candidate.head_repository.id !== repositoryId ||
+      typeof candidate.head_sha !== "string" ||
+      !SHA.test(candidate.head_sha) ||
+      !Number.isSafeInteger(candidate.id) ||
+      candidate.id < 1 ||
+      !Number.isSafeInteger(candidate.run_attempt) ||
+      candidate.run_attempt < 1 ||
+      candidate.status !== "completed" ||
+      candidate.conclusion !== "success" ||
+      !(completed <= now && now - completed <= ORACLE_MAX_AGE_MS) ||
+      new Date(completed).toISOString().replace(".000Z", "Z") !== timestamp
+    )
+      continue;
+
+    let jobs;
+    try {
+      jobs = api(
+        run,
+        `repos/${repository}/actions/runs/${candidate.id}/attempts/${candidate.run_attempt}/jobs?per_page=100`,
+      ).jobs;
+    } catch {
+      refuse("nightly oracle jobs unavailable");
+    }
+    if (!Array.isArray(jobs)) continue;
+    const shards = jobs.filter((job) => /^Serial server oracle [1-8]$/.test(job?.name));
+    if (
+      shards.length === 8 &&
+      new Set(shards.map((job) => job.name)).size === 8 &&
+      shards.every(
+        (job) =>
+          job.run_id === candidate.id &&
+          job.run_attempt === candidate.run_attempt &&
+          job.head_sha === candidate.head_sha &&
+          job.status === "completed" &&
+          job.conclusion === "success",
+      )
+    )
+      return;
+  }
+  refuse("no verified nightly oracle success on main within 48 hours");
 }
 
 // A main commit that passed Check is a qualified base. An unfinished, cancelled or failed run, or
@@ -269,6 +335,8 @@ function evaluate({ env, event, run, now, requiresFullQualification, dryRun }) {
   // A narrowed pull request run left suites unselected because the base already passed them.
   if (found.scope !== "full" && !baseQualified(run, repository, repositoryId, base))
     refuse("the pull request run skipped suites and its base commit is not qualified on main");
+
+  requireFreshOracle(run, repository, repositoryId, now);
 
   return {
     replay: true,

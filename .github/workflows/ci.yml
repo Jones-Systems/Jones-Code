@@ -153,12 +153,9 @@ jobs:
           HAS_TASK_CACHE_READ_TOKEN: ${{ secrets.T3_TASK_CACHE_READ_TOKEN != '' && 'true' || 'false' }}
         run: printf 'enabled=%s\n' "$HAS_TASK_CACHE_READ_TOKEN" >> "$GITHUB_OUTPUT"
 
-      # Picks the server shard weights once for the whole run, so every shard
-      # splits the same file list the same way. Cache-eligible PRs prefer the
-      # original main push completed by PR creation. Otherwise this uses the
-      # newest usable main weights, then the checked-in map. Manual pins still
-      # require their source. Choosing here rather than in a separate job lets
-      # the server shards start as soon as this job finishes.
+      # Select one map for every shard before the matrix starts. Prefer the serial
+      # oracle, then verified serial main pushes (PR creation anchor first for
+      # cache-eligible PRs). Unavailable sources or pins use the checked-in map.
       - name: Setup Node.js
         if: steps.detect.outputs.test_server != 'false'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -172,8 +169,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           # Default to 8 shards across PR, main, and self-hosted runs while
-          # preserving the workflow_dispatch override; main and manual controls
-          # retain serial timing measurements in test_server.
+          # preserving the workflow_dispatch override.
           INPUT_SERVER_SHARDS: ${{ inputs.server_shards || '8' }}
           INPUT_WEIGHTS_SOURCE_RUN_ID: ${{ inputs.weights_source_run_id }}
           PR_WEIGHTS_CREATED_AT: >-
