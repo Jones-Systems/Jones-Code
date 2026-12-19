@@ -21,7 +21,7 @@ import { connectionAtomRuntime } from "../connection/runtime";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentSession } from "./session";
 import type * as Cause from "effect/Cause";
-import { useEnvironmentQuery } from "./query";
+import { useEnvironmentSubscription } from "./query";
 
 export const deviceEnvironment = createDeviceEnvironmentAtoms(connectionAtomRuntime);
 

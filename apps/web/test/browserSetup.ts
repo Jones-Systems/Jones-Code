@@ -1,6 +1,10 @@
 import { beforeEach } from "vite-plus/test";
 import { commands } from "vite-plus/test/browser";
 
+import { syntheticDiscoveryLog } from "../src/jones/testing/syntheticDiscoveryLog";
+
+console.log = syntheticDiscoveryLog(console.log.bind(console), window.location.origin);
+
 declare module "vite-plus/test/browser" {
   interface BrowserCommands {
     /** Defined in vite.config.ts. Moves Playwright's mouse off the page. */

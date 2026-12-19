@@ -78,13 +78,15 @@ export function useEnvironmentQuery<A, E>(
 }
 
 /**
- * For an open subscription stream that never completes. Each value it emits arrives as a
+ * Jones: for an open subscription stream that never completes. Each value it emits arrives as a
  * success that is still `waiting`, so `isPending` holds only until the first value or failure.
  */
 export function useEnvironmentSubscription<A, E>(
   atom: Atom.Atom<AsyncResult.AsyncResult<A, E>> | null,
-  resolve: MessageResolver = m,
+  providedResolve?: MessageResolver,
 ): EnvironmentQueryView<A, E> {
+  const currentMessages = useMessages();
+  const resolve = providedResolve ?? currentMessages;
   const selectedAtom = atom ?? EMPTY_ASYNC_RESULT_ATOM;
   const result = useAtomValue(selectedAtom);
   const refresh = useAtomRefresh(selectedAtom);

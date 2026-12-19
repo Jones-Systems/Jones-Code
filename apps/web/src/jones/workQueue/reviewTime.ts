@@ -7,7 +7,7 @@ import {
 } from "@t3tools/contracts";
 import { msg } from "gt-react";
 import { createContext, useContext, useSyncExternalStore } from "react";
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/messages";
 
 /**
  * Review time is how long a new voice prompt waits in Pending before its source sends it.
