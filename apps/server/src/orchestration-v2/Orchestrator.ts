@@ -106,7 +106,10 @@ import {
   TASK_FOLDER_RECONCILIATION_MESSAGE,
 } from "../jones/orchestration/WorkspacePreparationRead.ts";
 import { buildUserInputRequestRecord } from "../jones/orchestration/userInputRequestRecord.ts";
-import { questionId as checkoutRecoveryQuestionId } from "../jones/workspaceRecreation/Recovery.ts";
+import {
+  ownerAnswerContext,
+  questionId as checkoutRecoveryQuestionId,
+} from "../jones/workspaceRecreation/Recovery.ts";
 import { IncomingLinkedMessage } from "../jones/peerTransport/LinkedMessageOrigin.ts";
 import * as CapturedRuntimeStop from "../jones/runtime/RuntimeStop.ts";
 import * as RuntimeStopStore from "../jones/runtime/RuntimeStopSqlite.ts";
@@ -15827,6 +15830,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           messageId: MessageId.make(`async-answer:${command.requestId}`),
           text: replies.join("\n\n"),
           attachments: Object.values(command.attachmentsByQuestionId ?? {}).flat(),
+          // Jones: marks the owner's own answer so a missing checkout asks how to recover.
+          ...ownerAnswerContext(command),
           createdBy: "user" as const,
           creationSource: "server" as const,
           dispatchMode,
