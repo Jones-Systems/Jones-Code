@@ -144,11 +144,14 @@ export function createNewThreadHandler(router: AnyRouter) {
     } = useComposerDraftStore.getState();
     const hasContent = (id: DraftId) =>
       hasPendingKeys(id) || composerDraftHasUserContent(getComposerDraft(id));
-    // Never over text the user wrote: a draft can gain some while this awaits.
-    const seedPrompt = (draftId: DraftId) => {
-      if (options?.prompt === undefined) return;
-      if (hasContent(draftId)) return;
-      setPrompt(draftId, options.prompt);
+    const seedDraft = (draftId: DraftId) => {
+      if (options?.workstreamId !== undefined) {
+        setNewThreadWorkstream(draftId, options.workstreamId);
+      }
+      // Never over text the user wrote: a draft can gain some while this awaits.
+      if (options?.prompt !== undefined && !hasContent(draftId)) {
+        setPrompt(draftId, options.prompt);
+      }
     };
     const currentRouteTarget = getCurrentRouteTarget();
     const carrySourceShell =
@@ -318,7 +321,9 @@ export function createNewThreadHandler(router: AnyRouter) {
       markPromotedDraftThreadByRef(storedDraftThreadRef);
     }
     const emptyStoredDraftThread =
-      reusableStoredDraftThread && !hasContent(reusableStoredDraftThread.draftId)
+      reusableStoredDraftThread &&
+      reusableStoredDraftThread.retained !== true &&
+      !hasContent(reusableStoredDraftThread.draftId)
         ? reusableStoredDraftThread
         : null;
     const latestActiveDraftThread: DraftThreadState | null = currentRouteTarget
@@ -412,6 +417,7 @@ export function createNewThreadHandler(router: AnyRouter) {
       // An open group draft stays that group's draft; an ordinary draft does not become one.
       latestActiveDraftThread.group?.id === group?.id &&
       latestActiveDraftThread.promotedTo == null &&
+      latestActiveDraftThread.retained !== true &&
       !hasContent(currentRouteTarget.draftId)
     ) {
       if (

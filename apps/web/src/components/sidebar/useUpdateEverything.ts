@@ -1,3 +1,10 @@
+import { supportsServerUpdateThreadContinuation } from "~/versionSkew";
+import { useJonesBulkUpdates } from "../../jones/installStatus/bulkUpdates";
+import type { JonesBulkInstallOptions } from "../../jones/installStatus/entrypoints";
+import {
+  jonesMachineProviderFailure,
+  jonesProviderRunOutcomes,
+} from "../../jones/updates/providerRunOutcomes";
 import { getMessages, useMessages } from "gt-react";
 import { useAtomValue } from "@effect/atom-react";
 import { connectionErrorText } from "@t3tools/client-runtime/connection";
@@ -15,10 +22,7 @@ import { npmReleaseAtom } from "~/state/npmRelease";
 import { environmentUpdateStatesAtom, serverEnvironment } from "~/state/server";
 import { environmentSessionStatesAtom } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
-import {
-  getProviderUpdateRunOutcome,
-  type ProviderUpdateRunOutcome,
-} from "../ProviderUpdateLaunchNotification.logic";
+import type { ProviderUpdateRunOutcome } from "../ProviderUpdateLaunchNotification.logic";
 import { useProviderUpdates } from "../ProviderUpdatesAction";
 import { canUpdateServer, type ServerUpdateOutcome, useServerUpdate } from "../ServerUpdateAction";
 import {
@@ -30,7 +34,6 @@ import {
   collectUpdateEverythingResult,
   describeUpdateEverything,
   finishMachineProviders,
-  machineProviderFailure,
   resolveFleetTargetVersion,
   runUpdateEverything,
   type UpdateRunMachine,
@@ -44,7 +47,6 @@ import {
   waitForServerUpdateHandoff,
   waitForUpdateRestart,
 } from "./updateEverythingRun";
-import { useMessages } from "gt-react";
 
 const UPDATE_RESTART_DELAY_MS = 5_000;
 
@@ -168,6 +170,8 @@ export function useUpdateEverything(
       downloadLocal?: (reportError: ReportLocalUpdateError) => Promise<string | null>;
       resolveInstallVersion?: (reportError: ReportLocalUpdateError) => Promise<string | null>;
       installLocal?: (reportError: ReportLocalUpdateError, version: string) => Promise<boolean>;
+      reviewedBuild?: JonesUpdateProvenance;
+      installOptions?: JonesBulkInstallOptions;
     }) => {
       const reviewedHandoff =
         reviewedBuild === undefined
@@ -231,14 +235,17 @@ export function useUpdateEverything(
       try {
         const outcome = await runUpdateEverything({
           prepareLocal: () =>
-            downloadLocal ? downloadLocal(reportLocalError) : Promise.resolve(localVersion),
+            !jones.managesLocal && downloadLocal
+              ? downloadLocal(reportLocalError)
+              : Promise.resolve(localVersion),
           providerMachineIds,
           updateProviders: async (notifyMachineFinished) => {
             await providers.updateAll({
               quiet: true,
               onMachineFinished(environmentId, completed) {
-                const batch = completed.map((run) => getProviderUpdateRunOutcome(run, resolve));
-                const failure = machineProviderFailure(batch, resolve);
+                // Jones reports unverified and interrupted installs, one line per provider.
+                const batch = jonesProviderRunOutcomes(completed, resolve);
+                const failure = jonesMachineProviderFailure(batch);
                 providerResults.set(environmentId, { outcomes: batch, failure });
                 setUpdateEverythingRun(
                   (run) =>
@@ -303,8 +310,11 @@ export function useUpdateEverything(
           waitForServerHandoff: (server, finished) =>
             waitForServerUpdateHandoff(server.environmentId, finished),
         });
-        const result = (finished: ReadonlyArray<{ label: string; outcome: ServerUpdateOutcome }>) =>
-          collectUpdateEverythingResult(
+        const jonesResults = await jonesResultsPromise;
+        const result = (
+          finished: ReadonlyArray<{ label: string; outcome: ServerUpdateOutcome }>,
+        ) => ({
+          ...collectUpdateEverythingResult(
             {
               localVersion: null,
               localFailures,
@@ -312,8 +322,11 @@ export function useUpdateEverything(
               providers: outcome.providers,
             },
             resolve,
-          );
+          ),
+          jones: jonesResults,
+        });
         if (
+          !jones.managesLocal &&
           outcome.localVersion !== null &&
           installLocal &&
           (await waitForUpdateRestart(UPDATE_RESTART_DELAY_MS))

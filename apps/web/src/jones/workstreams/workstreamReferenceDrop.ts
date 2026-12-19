@@ -1,7 +1,7 @@
 import { workstreamContextRecord } from "@t3tools/shared/composerContextReferences";
 import type { DragEvent } from "react";
 import { useComposerDraftStore, type ComposerThreadTarget } from "../../composerDraftStore";
-import { formatInlineContextReference } from "../../lib/composerContextReferences";
+import { formatInlineContextReference } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { workstreamContextReference } from "../../lib/composerContextRecords";
 
 export const workstreamDragType = "application/x-jones-workstream";

@@ -13,7 +13,7 @@ import {
   sameDirectiveBinding,
   validateReceipt,
 } from "@t3tools/client-runtime/jones/install-plan";
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/messages";
 import {
   authorizedUpdateStatus,
   currentAuthorizedUpdateStatus,

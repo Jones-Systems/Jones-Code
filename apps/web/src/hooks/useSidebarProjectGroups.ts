@@ -1,25 +1,23 @@
 import { useAtomValue } from "@effect/atom-react";
-import {
-  getProjectOrderKey,
-  selectProjectGroupingSettings,
-} from "@t3tools/client-runtime/state/project-grouping";
+import { selectProjectGroupingSettings } from "@t3tools/client-runtime/state/project-grouping";
 import { filterVisibleThreadListThreads } from "@t3tools/client-runtime/state/thread-list";
-import {
-  getThreadSortTimestamp,
-  toSortableTimestamp,
-} from "@t3tools/client-runtime/state/thread-sort";
+import { getThreadSortTimestamp } from "@t3tools/client-runtime/state/thread-sort";
+import { toSortableTimestamp } from "@t3tools/shared/jones/pinOrder";
 import type { EnvironmentId, ProjectId, ScopedProjectRef } from "@t3tools/contracts";
 import type { SidebarProjectSortOrder } from "@t3tools/contracts/settings";
 import { Atom } from "effect/reactivity";
 import { useMessages } from "gt-react";
 
-import { orderItemsByPreferredIds } from "../components/Sidebar.logic";
+import {
+  orderProjectGroups,
+  projectOrderBaselineSortOrder,
+} from "../jones/presentationOrder/projectOrder";
 import { buildSidebarProjectSnapshots } from "../sidebarProjectGrouping";
 import { useEnvironmentIdentities, usePrimaryEnvironmentId } from "../state/environments";
 import { useProjects } from "../state/entities";
 import { environmentProjects } from "../state/projects";
 import { environmentThreadShells } from "../state/threads";
-import { legacyProjectCwdPreferenceKey, useUiStateStore } from "../uiStateStore";
+import { useUiStateStore } from "../uiStateStore";
 import { useClientSettings } from "./useSettings";
 
 interface ProjectSortRankEntry {
@@ -169,16 +167,17 @@ export function useSidebarProjectGroups(excludedEnvironmentIds?: ReadonlySet<Env
   const projects = useProjects();
   const projectOrder = useUiStateStore((store) => store.projectOrder);
   const sortOrder = useClientSettings((s) => s.sidebarProjectSortOrder);
-  const ranks = useProjectSortRanks(sortOrder, "visible");
+  const ranks = useProjectSortRanks(projectOrderBaselineSortOrder(sortOrder), "visible");
   const groupingSettings = useClientSettings(selectProjectGroupingSettings);
   const environments = useEnvironmentIdentities();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const resolve = useMessages();
   const labels = new Map(
     environments.map((environment) => [environment.environmentId, environment.label] as const),
   );
   const unsortedGroups = buildSidebarProjectSnapshots(
     {
-      projects: sortOrder === "manual" ? orderedProjects : projects,
+      projects: projects.filter((project) => typeof project.workspaceRoot === "string"),
       excludedEnvironmentIds,
       groupScratchProjects: true,
       settings: groupingSettings,
@@ -187,5 +186,10 @@ export function useSidebarProjectGroups(excludedEnvironmentIds?: ReadonlySet<Env
     },
     resolve,
   );
-  return sortLogicalProjectsByRanks(unsortedGroups, ranks);
+  // Jones presentation order replaces upstream's preferred-id manual ordering.
+  return orderProjectGroups({
+    groups: sortLogicalProjectsByRanks(unsortedGroups, ranks),
+    sortOrder,
+    projectOrder,
+  });
 }

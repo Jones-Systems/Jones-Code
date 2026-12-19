@@ -10,8 +10,8 @@ import { ThreadHoverCard, ThreadHoverCardTrigger } from "../ThreadHoverCard";
 import { ThreadTerminalStatusButton, ThreadWorktreeIndicator } from "../ThreadStatusIndicators";
 import { discardComposerDraft } from "../../lib/discardComposerDraft";
 import { formatWorktreePathForDisplay } from "../../worktreeCleanup";
+import { contextMenuSourceOf, openContextMenuFromKeyboard } from "../../contextMenuSource";
 import { projectIconTintClassName } from "../../projectIconColors";
-import { contextMenuSourceOf } from "../../contextMenuSource";
 import { requestCustomSnooze } from "../customSnoozeDialogStore";
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
 import { useDeadlinePassed } from "~/hooks/useDeadline";
@@ -521,6 +521,7 @@ function SnoozeMenuButton(props: {
               <button
                 type="button"
                 aria-label={onDismissWoke ? gt`Woke from snooze` : gt`Snooze thread`}
+                onPointerDown={(event) => event.stopPropagation()}
                 onClick={(event) => event.stopPropagation()}
                 onDoubleClick={(event) => event.stopPropagation()}
                 className={cn(
@@ -541,7 +542,8 @@ function SnoozeMenuButton(props: {
           <ClockIcon className="size-3" />
         )}
       </SharedTooltipTrigger>
-      <MenuPopup side="bottom" align="end">
+      {/* The popup is portaled but its pointer events still bubble to the sortable row in React. */}
+      <MenuPopup side="bottom" align="end" onPointerDown={(event) => event.stopPropagation()}>
         {onDismissWoke ? (
           <>
             <MenuItem
@@ -677,7 +679,9 @@ export function SortableThreadRow(
 // Workstream rows belong to the Workstream drag surface, not the native sidebar sorter.
 // Keep their streaming subscription in this leaf as for sortable native rows.
 export function NonSortableThreadRow(props: Omit<SidebarThreadRowProps, "sortable">) {
-  const liveThread = useThreadShell(scopeThreadRef(props.thread.environmentId, props.thread.id));
+  const liveThread = useQuietThreadShell(
+    scopeThreadRef(props.thread.environmentId, props.thread.id),
+  );
   const projectedThread =
     liveThread === null
       ? props.thread
@@ -908,7 +912,8 @@ type SidebarThreadRowProps = {
   activeGroup?: boolean | undefined;
   /** Outline rows: the group's color, drawn behind the row. */
   groupTint?: ProjectIconColor | undefined;
-  layout: SidebarRowLayout;
+  layout?: SidebarRowLayout | undefined;
+  preview?: boolean | undefined;
   navigationParent?: string | undefined;
   /** Read by the list motion, which fades a row that moves into or out of Working. */
   section?: SidebarSection | undefined;
@@ -1405,7 +1410,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       ? status === "failed" && !isUnread && !isWoke
         ? "failed-read"
         : "primary"
-      : props.isActive || isWoke || status === "input" || status === "request"
+      : props.isActive ||
+          isWoke ||
+          status === "input" ||
+          status === "action" ||
+          status === "request"
         ? "primary"
         : isUnread
           ? "unread"
@@ -1463,11 +1472,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 "truncate group-focus-within/sidebar-row:text-foreground group-hover/sidebar-row:text-foreground",
                 titleTone === "receded"
                   ? "text-secondary-label"
-                  : props.isActive ||
-                      isWoke ||
-                      status === "input" ||
-                      status === "action" ||
-                      status === "request"
+                  : titleTone === "primary"
                     ? "text-foreground"
                     : titleTone === "unread"
                       ? "text-muted-foreground"
@@ -1867,24 +1872,48 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           token.id !== "time" &&
           !endsOutline(token),
       );
+    const outlineEnd = (["pullRequest", "agents"] as const).flatMap((id) =>
+      [...layout.top, ...layout.middle, ...layout.bottom].filter(
+        (token) => endsOutline(token) && token.id === id,
+      ),
+    );
+    const joinedLine = withoutStraySpacers(
+      (["top", "middle", "bottom"] as const)
+        .filter((line) => line !== titleLine)
+        .flatMap((line) => withoutFolderItems(layout[line]))
+        .concat(outlineEnd),
+    );
+    // In the row layout an end sits right after a spacer, or after a title stretching on a line
+    // without one. The joined line has no title, and may have lost its spacers, so it adds one back.
+    const sitsRight = (token: SidebarRowToken) => {
+      const line =
+        (["top", "middle", "bottom"] as const)
+          .map((name) => layout[name])
+          .find((tokens) => tokens.includes(token)) ?? [];
+      const before = line.slice(0, line.indexOf(token));
+      return (
+        before.some((item) => item.id === "spacer") ||
+        (before.some((item) => item.id === "title") && !line.some((item) => item.id === "spacer"))
+      );
+    };
+    // The provider icon decides, or the pull request when it is the only end item that draws.
+    const endLead = outlineEnd.filter((token) => nodeFor(token) !== null).at(-1);
+    const endSitsRight = endLead !== undefined && sitsRight(endLead);
+    const underTitleLine =
+      endSitsRight && !joinedLine.some((token) => token.id === "spacer")
+        ? [
+            ...joinedLine.slice(0, -outlineEnd.length),
+            { id: "spacer", form: null, key: "outline-end-spacer" } satisfies SidebarRowToken,
+            ...outlineEnd,
+          ]
+        : joinedLine;
     const resolvedLines = resolveSidebarRowLines(
       inFolderVariant
         ? {
             lines: {
               top: [],
               middle: withoutFolderItems(layout[titleLine]),
-              bottom: withoutStraySpacers(
-                (["top", "middle", "bottom"] as const)
-                  .filter((line) => line !== titleLine)
-                  .flatMap((line) => withoutFolderItems(layout[line]))
-                  .concat(
-                    (["pullRequest", "agents"] as const).flatMap((id) =>
-                      [...layout.top, ...layout.middle, ...layout.bottom].filter(
-                        (token) => endsOutline(token) && token.id === id,
-                      ),
-                    ),
-                  ),
-              ),
+              bottom: underTitleLine,
             },
             titleLine: "middle",
             // The merged line keeps whenever any of the card's lines is kept. Outline rows always
@@ -1999,128 +2028,29 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               </span>
             ) : null}
           </>
-        );
-    }
-  };
-  // Each item is built once per render, though line folding asks for it before the line draws it.
-  const builtNodes = new Map<string, ReactNode>();
-  const nodeFor = (token: SidebarRowToken) => {
-    if (!builtNodes.has(token.key)) builtNodes.set(token.key, itemNode(token));
-    return builtNodes.get(token.key) ?? null;
-  };
-  const renderLine = (
-    line: Exclude<SidebarRowLine, "hidden">,
-    tokens: ReadonlyArray<SidebarRowToken>,
-  ) => {
-    return tokens
-      .map((token) => ({ token, node: nodeFor(token) }))
-      .filter((item) => item.node !== null)
-      .map((item) => <Fragment key={item.token.key}>{item.node}</Fragment>);
-  };
-  const titleLine =
-    (["top", "middle", "bottom"] as const).find((line) =>
-      props.layout[line].some((token) => token.id === "title"),
-    ) ?? "middle";
-  // Under Fit, a wrapped title takes a second line only when it needs one. Same height reserves it,
-  // and so does the top line, where hover controls narrow the title and would make it rewrap.
-  const titleGrows = titleWraps && titleLine !== "top" && props.layout.keepLines.length === 0;
-  const inFolderVariant = variant !== "card" && variant !== "slim";
-  // Folder and outline rows sit under a heading and draw the title themselves: the title's line
-  // keeps its other items, and every other line joins one line under it.
-  // An outline row ends the line under its title with its pull request and provider icon.
-  const endsOutline = (token: SidebarRowToken) =>
-    variant === "outline" && (token.id === "pullRequest" || token.id === "agents");
-  const withoutFolderItems = (tokens: ReadonlyArray<SidebarRowToken>) =>
-    tokens.filter(
-      // Folder rows show the time in their own slot.
-      (token) =>
-        token.id !== "projectIcon" &&
-        token.id !== "projectName" &&
-        token.id !== "title" &&
-        token.id !== "time" &&
-        !endsOutline(token),
-    );
-  const outlineEnd = (["pullRequest", "agents"] as const).flatMap((id) =>
-    [...props.layout.top, ...props.layout.middle, ...props.layout.bottom].filter(
-      (token) => endsOutline(token) && token.id === id,
-    ),
-  );
-  const joinedLine = withoutStraySpacers(
-    (["top", "middle", "bottom"] as const)
-      .filter((line) => line !== titleLine)
-      .flatMap((line) => withoutFolderItems(props.layout[line]))
-      .concat(outlineEnd),
-  );
-  // In the row layout an end sits right after a spacer, or after a title stretching on a line
-  // without one. The joined line has no title, and may have lost its spacers, so it adds one back.
-  const sitsRight = (token: SidebarRowToken) => {
-    const line =
-      (["top", "middle", "bottom"] as const)
-        .map((name) => props.layout[name])
-        .find((tokens) => tokens.includes(token)) ?? [];
-    const before = line.slice(0, line.indexOf(token));
-    return (
-      before.some((item) => item.id === "spacer") ||
-      (before.some((item) => item.id === "title") && !line.some((item) => item.id === "spacer"))
-    );
-  };
-  // The provider icon decides, or the pull request when it is the only end item that draws.
-  const endLead = outlineEnd.filter((token) => nodeFor(token) !== null).at(-1);
-  const endSitsRight = endLead !== undefined && sitsRight(endLead);
-  const underTitleLine =
-    endSitsRight && !joinedLine.some((token) => token.id === "spacer")
-      ? [
-          ...joinedLine.slice(0, -outlineEnd.length),
-          { id: "spacer", form: null, key: "outline-end-spacer" } satisfies SidebarRowToken,
-          ...outlineEnd,
-        ]
-      : joinedLine;
-  const resolvedLines = resolveSidebarRowLines(
-    inFolderVariant
-      ? {
-          lines: {
-            top: [],
-            middle: withoutFolderItems(props.layout[titleLine]),
-            bottom: underTitleLine,
-          },
-          titleLine: "middle",
-          // The merged line keeps whenever any of the card's lines is kept. Outline rows always keep
-          // it, so the provider icon stays under the title.
-          keepLines: props.layout.keepLines.length > 0 || variant === "outline" ? ["bottom"] : [],
-          hasContent: (token) => nodeFor(token) !== null,
-        }
-      : {
-          lines: props.layout,
-          titleLine,
-          keepLines: props.layout.keepLines,
-          hasContent: (token) => nodeFor(token) !== null,
-        },
-  );
-  const middleFolds = resolvedLines.middle === null;
-  const bottomFolds = resolvedLines.bottom === null;
-  const tokensFor = (line: "top" | "middle" | "bottom") => resolvedLines[line] ?? [];
-  // A time that ends the top line sits in the status slot, where hover swaps it for row controls.
-  // Read from the layout: agents folded in from another line join after it.
-  const slotTime = props.layout.top.at(-1)?.id === "time" ? props.layout.top.at(-1) : undefined;
-  const timeInStatusSlot = slotTime !== undefined;
-  // A hidden time leaves the status in the corner, so a status never goes missing.
-  const statusInSlot = timeInStatusSlot || props.layout.hidden.some((token) => token.id === "time");
-  const topTokens = tokensFor("top").filter((token) => token !== slotTime);
-  // The pin sits after a leading project icon, where it sat before the line could be arranged.
-  const leadingTopTokens = topTokens[0]?.id === "projectIcon" ? 1 : 0;
-  const metaLine = bottomFolds ? null : (
-    <div
-      className={cn(
-        // A kept line holds its height with nothing on it.
-        "mt-0.5 flex min-h-4 min-w-0 items-center gap-1.5 overflow-x-clip text-secondary-label text-xs",
-        // Clipped across only: the line can be shorter than the badge's reach below the icon.
-        LINE_BADGE_ROOM_CLASS_NAME,
-        titleLine === "bottom" &&
-          !inFolderVariant &&
-          (titleWraps ? (titleGrows ? "min-h-5 items-start" : "h-10 items-start") : "h-5"),
-      )}
-    >
-      {renderLine("bottom", tokensFor("bottom"))}
+        ) : null}
+        {routedPill}
+      </span>
+      {terminalStatusIcon}
+      {subagentsBadge}
+      <ThreadWorktreeIndicator thread={checkoutThread} />
+      {prBadge}
+      {issueBadge}
+      {diff ? (
+        <span className="shrink-0 font-mono">
+          <span className="text-diff-addition-foreground">+{formatDiffCount(diff.insertions)}</span>{" "}
+          <span className="text-diff-deletion-foreground">−{formatDiffCount(diff.deletions)}</span>
+        </span>
+      ) : null}
+      <span
+        aria-hidden
+        className="pointer-events-none ml-auto inline-flex shrink-0 items-center gap-1"
+      >
+        <SidebarProviderStack
+          thread={thread}
+          providerEntryByInstanceId={props.providerEntryByInstanceId}
+        />
+      </span>
     </div>
   );
   const titleLineIcons = metaLineEmpty ? (
@@ -2712,9 +2642,16 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
   onFileDropThreads: (threadRef: ScopedThreadRef, files: File[]) => void;
 }) {
   const messages = useMessages();
-  const thread =
-    useQuietThreadShell(scopeThreadRef(props.thread.environmentId, props.thread.id)) ??
-    props.thread;
+  const liveThread = useQuietThreadShell(
+    scopeThreadRef(props.thread.environmentId, props.thread.id),
+  );
+  const projectedThread =
+    liveThread === null
+      ? props.thread
+      : props.thread.runtime !== null
+        ? asLaunchingThread(liveThread)
+        : liveThread;
+  const thread = usePendingSidebarThread(projectedThread);
   const accessibility = resolveSidebarRowAccessibility({
     title: thread.title,
     statusLabel: null,

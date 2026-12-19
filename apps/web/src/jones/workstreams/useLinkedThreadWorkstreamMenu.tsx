@@ -37,7 +37,12 @@ export function useLinkedThreadWorkstreamMenu(thread: PersonalThreadRef | null) 
         : { x: event.clientX, y: event.clientY };
     const source = contextMenuSourceOf(event);
     const selection = window.getSelection()?.toString() ?? "";
-    const isDesktop = Boolean(window.desktopBridge);
+    // Upstream (5be1af763f) shows the in-app menu on macOS desktop too; only a native menu can
+    // offer the platform Copy role for a text selection.
+    const nativeBridge =
+      window.desktopBridge && window.desktopBridge.getClientPlatform() !== "darwin"
+        ? window.desktopBridge
+        : null;
     const { environmentId, id: threadId } = thread;
 
     void (async () => {
@@ -56,25 +61,23 @@ export function useLinkedThreadWorkstreamMenu(thread: PersonalThreadRef | null) 
         openPicker: () => setPickerThread(thread),
         iconImages,
       });
-      const action = await api.contextMenu.show(
-        [
-          {
-            id: "assign-thread",
-            label: "Assign thread",
-            icon: "folder",
-            children: assignment.items,
-          },
-          ...(isDesktop
-            ? []
-            : ([
-                ...(selection ? [{ id: "copy-selection", label: "Copy" } as const] : []),
-                { id: "copy-link", label: "Copy Link", icon: "copy" },
-              ] as const)),
-        ],
-        position,
-        source,
-        isDesktop ? Boolean(selection) : undefined,
-      );
+      const items = [
+        {
+          id: "assign-thread",
+          label: "Assign thread",
+          icon: "folder",
+          children: assignment.items,
+        },
+        ...(nativeBridge
+          ? []
+          : ([
+              ...(selection ? [{ id: "copy-selection", label: "Copy" } as const] : []),
+              { id: "copy-link", label: "Copy Link", icon: "copy" },
+            ] as const)),
+      ] as const;
+      const action = nativeBridge
+        ? await nativeBridge.showContextMenu(items, position, source, Boolean(selection))
+        : await api.contextMenu.show(items, position, source);
       if (action === "copy-link" || action === "copy-selection") {
         await navigator.clipboard.writeText(action === "copy-link" ? href : selection);
       } else if (action !== null) {

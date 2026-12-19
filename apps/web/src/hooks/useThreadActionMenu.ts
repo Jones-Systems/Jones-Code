@@ -58,6 +58,10 @@ import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orc
 import { readEnvironmentScope } from "../state/session";
 import {
   readEnvironmentSupportsAutoSettleOptOut,
+  readEnvironmentSupportsPinning,
+  readEnvironmentSupportsSettlement,
+  readEnvironmentSupportsSnooze,
+  readEnvironmentSupportsTitleRegeneration,
   readProjects,
   readThreadShell,
 } from "../state/entities";
@@ -76,6 +80,8 @@ import { useCopyToClipboard } from "./useCopyToClipboard";
 import { useNewThreadHandler } from "./useHandleNewThread";
 import { useClientSettings } from "./useSettings";
 import { canTurnThreadIntoProject, useThreadActions } from "./useThreadActions";
+
+export type ThreadActionMenuSelection = ThreadActionMenuId | typeof SETTLEMENT_RESTORE_MENU_ID;
 
 function failureToast(title: string, error: unknown, m: M) {
   toastManager.add(
@@ -99,7 +105,15 @@ export function useThreadActionMenu(input: {
   readonly shortcutAccelerator?: ThreadActionMenuState["shortcutAccelerator"];
 }) {
   const m = useMessages();
-  const { threadRef, projectCwd, onStartRename, onFind, canShareWithGuest, shortcutLabel } = input;
+  const {
+    threadRef,
+    projectCwd,
+    onStartRename,
+    onFind,
+    canShareWithGuest,
+    shortcutLabel,
+    shortcutAccelerator,
+  } = input;
   const router = useRouter();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
@@ -178,6 +192,7 @@ export function useThreadActionMenu(input: {
         ...(groups ? { grouped: !!thread.group, groups } : {}),
         branch: thread.branch ?? null,
         isPinned: thread.pinnedAt != null,
+        isAlwaysShow: alwaysShowState.isAlwaysShow,
         isSettled: supports.settlement && thread.settledOverride === "settled",
         autoSettleEnabled: thread.autoSettleDisabledAt == null,
         isSnoozed: supports.snooze && effectiveSnoozed(thread, { now: now.toISOString() }),
@@ -196,22 +211,27 @@ export function useThreadActionMenu(input: {
           threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
         canTurnIntoProject: canTurnThreadIntoProject(threadRef),
         ...(shortcutLabel ? { shortcutLabel } : {}),
+        ...(shortcutAccelerator ? { shortcutAccelerator } : {}),
       },
       m,
     );
-    const run = async (action: ThreadActionMenuId) => {
+    const run = async (action: ThreadActionMenuSelection) => {
       const api = readLocalApi();
       if (!api) return;
       const thread = readThreadShell(threadRef);
       if (!thread) {
-        failureToast("Thread actions unavailable", new Error("This thread has not loaded yet."));
+        failureToast(
+          m(msg("Thread actions unavailable")),
+          new Error(m(msg("This thread has not loaded yet."))),
+          m,
+        );
         return;
       }
       const now = new Date();
-      const snoozePresets = resolveSnoozePresets(now, timestampFormat, threadRef.environmentId);
+      const snoozePresets = resolveSnoozePresets(now, timestampFormat, threadRef.environmentId, m);
       if (action === SETTLEMENT_RESTORE_MENU_ID) {
         await undoSettleFromMenu(threadRef, (error) =>
-          failureToast("Failed to undo settle", error),
+          failureToast(m(msg("Failed to undo settle")), error, m),
         );
         return;
       }

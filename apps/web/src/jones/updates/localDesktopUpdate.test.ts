@@ -1,4 +1,5 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
+import { mSource } from "gt-react";
 import { FleetDesktopState } from "@t3tools/contracts/jones/fleet-updates";
 import * as Schema from "effect/Schema";
 import type { DesktopUpdateActionResult, DesktopUpdateState } from "@t3tools/contracts";
@@ -512,6 +513,7 @@ describe("Jones local desktop update UI", () => {
           message: "Automatic installation requires setup on this Mac.",
         },
       },
+      mSource,
     );
     const html = renderToStaticMarkup(toast.add.mock.calls[0]![0].description);
     expect(html).toContain("Automatic installation requires setup on this Mac.");

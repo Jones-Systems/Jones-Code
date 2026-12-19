@@ -76,6 +76,7 @@ export class SidebarPointerSensor {
 
   private move = (event: PointerEvent) => {
     if (this.phase === "finished" || !isPressMove(this.pointer, event)) return;
+    if (this.outsideViewport(event)) return this.cancel();
     const coordinates = { x: event.clientX, y: event.clientY };
     // Desktop can report release on the final move. A missed release must not apply a sweep.
     if ((event.buttons & 1) === 0) {
