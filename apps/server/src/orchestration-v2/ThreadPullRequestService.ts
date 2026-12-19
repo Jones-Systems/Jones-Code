@@ -9,11 +9,14 @@ import {
 } from "@t3tools/contracts";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -24,6 +27,11 @@ import * as Stream from "effect/Stream";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as GitManager from "../git/GitManager.ts";
+import {
+  branchLookupBackoffKey,
+  classifyBranchLookupFailure,
+  makeBranchLookupBackoff,
+} from "../jones/pullRequestDiscovery/branchLookupBackoff.ts";
 import * as ThreadMetadataReads from "../jones/orchestration/threadMetadataReads.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -134,6 +142,8 @@ export const make = Effect.gen(function* () {
   const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
   const pendingBackfill = new Map<ThreadId, number>();
   const noPullRequestRechecks = makeNoPullRequestRechecks();
+  // Jones: holds back repositories the host refuses or rate limits; see branchLookupBackoff.ts.
+  const branchLookupBackoff = makeBranchLookupBackoff();
 
   const finishBackfill = (threads: ReadonlyArray<Pick<OrchestrationV2ThreadShell, "id">>) => {
     for (const thread of threads) pendingBackfill.delete(thread.id);
@@ -354,14 +364,58 @@ export const make = Effect.gen(function* () {
             });
           if (first.branch !== null && repository === null) return finishBackfill(group);
           const cwd = lookupCwds.get(first.id) ?? project.workspaceRoot;
-          // A detected PR is confirmed against fresh git state before it is saved.
-          const detected =
-            first.branch === null
+          // Jones: a repository the host refused or rate limited is not asked again until its
+          // window ends. Background discovery runs under no observed credential scope, so its
+          // entries are per repository.
+          const backoffKey =
+            resolvedProject.repositoryIdentity == null
               ? null
-              : yield* git.branchPullRequest(
-                  { cwd, branch: first.branch },
-                  { refresh: request.refresh, confirmTerminal: false },
+              : branchLookupBackoffKey(
+                  sourceControlDefinitions.canonicalRepositoryKey(
+                    resolvedProject.repositoryIdentity.canonicalKey,
+                  ),
+                  yield* SourceControlRateLimit.CredentialScope,
                 );
+          if (
+            first.branch !== null &&
+            backoffKey !== null &&
+            branchLookupBackoff.heldUntil(backoffKey, yield* Clock.currentTimeMillis) !== undefined
+          ) {
+            return;
+          }
+          // A detected PR is confirmed against fresh git state before it is saved.
+          let detected: GitManager.GitBranchPullRequest | null = null;
+          if (first.branch !== null) {
+            const lookup = yield* Effect.exit(
+              git.branchPullRequest(
+                { cwd, branch: first.branch },
+                { refresh: request.refresh, confirmTerminal: false },
+              ),
+            );
+            if (Exit.isFailure(lookup)) {
+              const held =
+                backoffKey === null || Cause.hasInterruptsOnly(lookup.cause)
+                  ? undefined
+                  : branchLookupBackoff.failed(
+                      backoffKey,
+                      classifyBranchLookupFailure(lookup.cause),
+                      yield* Clock.currentTimeMillis,
+                    );
+              // Other failures are logged by the group's handler and retried on the next event.
+              if (held === undefined) return yield* Effect.failCause(lookup.cause);
+              failBackfill(group);
+              const details = {
+                threadIds: group.map((thread) => thread.id),
+                retryAfter: DateTime.formatIso(DateTime.makeUnsafe(held.until)),
+                cause: Cause.pretty(lookup.cause),
+              };
+              return yield* held.report
+                ? Effect.logWarning("thread branch pull request lookup failed", details)
+                : Effect.logDebug("thread branch pull request lookup failed", details);
+            }
+            detected = lookup.value;
+            if (backoffKey !== null) branchLookupBackoff.succeeded(backoffKey);
+          }
           if (first.branch !== null) noPullRequestRechecks.record(key, nowMs, detected !== null);
           if (detected !== null && !pullRequestMatchesProject(detected, resolvedProject)) {
             return finishBackfill(group);

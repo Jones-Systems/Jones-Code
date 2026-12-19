@@ -1,5 +1,6 @@
 import {
   CheckpointId,
+  GitManagerError,
   CheckpointRef,
   CheckpointScopeId,
   MessageId,
@@ -7,6 +8,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   RunId,
+  SourceControlProviderError,
   SourceControlProviderKind,
   ThreadId,
   type OrchestrationProjectShell,
@@ -15,9 +17,12 @@ import {
   type OrchestrationV2ServerCommand,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
+import { SourceControlRateLimitPausedError } from "@t3tools/source-control-core/server/SourceControlRateLimit";
+import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -1908,4 +1913,207 @@ describe("ThreadPullRequestServiceV2 reads", () => {
       }),
     ),
   );
+
+  // Jones: a repository the host refuses must not be asked again on every turn-end event.
+  describe("branch lookup backoff", () => {
+    const backoffThread = { ...threadShell("backoff-thread"), branch: "t3/backoff" };
+    const backoffProject: OrchestrationProjectShell = {
+      id: backoffThread.projectId,
+      title: "Project",
+      workspaceRoot: "/workspace/project",
+      defaultModelSelection: null,
+      scripts: [],
+      createdAt: "2026-08-01T00:00:00.000Z",
+      updatedAt: "2026-08-01T00:00:00.000Z",
+    };
+    const turnEnd = {
+      type: "run.updated",
+      threadId: backoffThread.id,
+      payload: { status: "completed" },
+    } as unknown as OrchestrationV2DomainEvent;
+    const providerError = (
+      reason: SourceControlProviderError["reason"],
+      detail: string,
+    ): SourceControlProviderError =>
+      new SourceControlProviderError({
+        provider: SourceControlProviderKind.make("github"),
+        operation: "listChangeRequests",
+        cwd: backoffProject.workspaceRoot,
+        ...(reason === undefined ? {} : { reason }),
+        detail,
+      });
+    type Step = OrchestrationV2DomainEvent | { readonly advance: Duration.Input };
+
+    // Each step waits for the lookups already queued, so no two events fold into one request.
+    const runSteps = (
+      steps: ReadonlyArray<Step>,
+      lookup: (
+        attempt: number,
+      ) => ReturnType<GitManager.GitManager["Service"]["branchPullRequest"]>,
+    ) =>
+      Effect.gen(function* () {
+        const activation = yield* Deferred.make<void>();
+        const finished = yield* Deferred.make<void>();
+        const lookups: Array<{ readonly atMs: number; readonly refresh: boolean }> = [];
+        let drain: Effect.Effect<void> = Effect.void;
+        const dependencies = Layer.mergeAll(
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            ...unusedCorePorts(),
+            streamDomainEvents: Stream.fromIterable(steps).pipe(
+              Stream.mapEffect((step) =>
+                Effect.suspend(() => drain).pipe(
+                  Effect.andThen(
+                    "advance" in step
+                      ? TestClock.adjust(step.advance).pipe(Effect.as(null))
+                      : Effect.succeed(step),
+                  ),
+                ),
+              ),
+              Stream.filter((step): step is OrchestrationV2DomainEvent => step !== null),
+              Stream.concat(
+                Stream.fromEffect(
+                  Effect.suspend(() => drain).pipe(
+                    Effect.andThen(Deferred.succeed(finished, undefined)),
+                  ),
+                ).pipe(Stream.drain),
+              ),
+              Stream.concat(Stream.never),
+            ),
+            getThreadEventSequence: () => Effect.succeed(1),
+          }),
+          Layer.mock(ThreadMetadataReads.ThreadMetadataReads)({
+            list: () => Effect.succeed({ snapshotSequence: 1, threads: [backoffThread] }),
+          }),
+          Layer.mock(ProjectStore.ProjectStoreV2)({
+            listShells: () => Effect.succeed([backoffProject]),
+            getShell: () => Effect.succeedSome(backoffProject),
+          }),
+          Layer.mock(GitManager.GitManager)({
+            branchPullRequest: (_input, options) =>
+              Effect.suspend(() =>
+                Clock.currentTimeMillis.pipe(
+                  Effect.andThen((atMs) => {
+                    lookups.push({ atMs, refresh: options?.refresh ?? false });
+                    return lookup(lookups.length);
+                  }),
+                ),
+              ),
+          }),
+          Layer.mock(PullRequestService.PullRequestService)({
+            notifyLinkedThreadsChanged: Effect.void,
+          }),
+          Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
+            resolve: () =>
+              Effect.succeed({
+                canonicalKey: "github.com/acme/project",
+                locator: {
+                  source: "git-remote" as const,
+                  remoteName: "origin",
+                  remoteUrl: "git@github.com:acme/project.git",
+                },
+                provider: SourceControlProviderKind.make("github"),
+                owner: "acme",
+                name: "project",
+              }),
+          }),
+          Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+            shouldRunScopeWork: () => Effect.succeed(false),
+            shouldRunOpportunisticWork: Effect.succeed(false),
+          }),
+          Layer.succeed(ServerActivation.ServerActivation, Deferred.await(activation)),
+          Layer.succeed(
+            SecureRandom.SecureRandom,
+            SecureRandom.make((size) => new Uint8Array(size).fill(1)),
+          ),
+          FileSystem.layerNoop({}),
+          Path.layer,
+        );
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadPullRequestService.make;
+          drain = service.drain;
+          yield* service.start();
+          yield* Deferred.succeed(activation, undefined);
+          yield* Deferred.await(finished);
+          yield* service.drain;
+        }).pipe(Effect.provide(dependencies));
+        return lookups;
+      });
+
+    it.effect.each([
+      { name: "not found", error: () => providerError("not-found", "HTTP 404: Not Found") },
+      {
+        name: "an organization policy rejection",
+        error: () =>
+          new GitManagerError({
+            operation: "branchPullRequest",
+            cwd: backoffProject.workspaceRoot,
+            detail: "Pull request lookup failed.",
+            cause: providerError(
+              undefined,
+              "GraphQL: The organization forbids access via a fine-grained personal access token if the token's lifetime is greater than 366 days.",
+            ),
+          }),
+      },
+    ])("asks the host once while a refused repository's window lasts: $name", ({ error }) =>
+      Effect.gen(function* () {
+        const lookups = yield* runSteps(
+          Array.from({ length: 6 }, () => turnEnd),
+          () => Effect.fail(error()),
+        );
+        expect(lookups).toHaveLength(1);
+      }),
+    );
+
+    it.effect("asks a refused repository again once its window ends", () =>
+      Effect.gen(function* () {
+        const lookups = yield* runSteps(
+          [turnEnd, turnEnd, { advance: "4 minutes" }, turnEnd, { advance: "2 minutes" }, turnEnd],
+          () => Effect.fail(providerError("forbidden", "HTTP 403: Forbidden")),
+        );
+        expect(lookups).toHaveLength(2);
+        expect(lookups[1]!.atMs - lookups[0]!.atMs).toBeGreaterThanOrEqual(5 * 60_000);
+      }),
+    );
+
+    it.effect("waits for a rate limit's stated reset before asking again", () =>
+      Effect.gen(function* () {
+        let retryAt = 0;
+        const lookups = yield* runSteps(
+          [turnEnd, turnEnd, { advance: "9 minutes" }, turnEnd, { advance: "2 minutes" }, turnEnd],
+          (attempt) =>
+            attempt > 1
+              ? Effect.succeed(null)
+              : Clock.currentTimeMillis.pipe(
+                  Effect.andThen((now) => {
+                    retryAt = now + 10 * 60_000;
+                    return Effect.fail(
+                      new GitManagerError({
+                        operation: "branchPullRequest",
+                        cwd: backoffProject.workspaceRoot,
+                        detail: "Pull request lookup failed.",
+                        cause: new SourceControlRateLimitPausedError({
+                          provider: SourceControlProviderKind.make("github"),
+                          host: "github.com",
+                          retryAt,
+                        }),
+                      }),
+                    );
+                  }),
+                ),
+        );
+        expect(lookups).toHaveLength(2);
+        expect(lookups[1]!.atMs).toBeGreaterThanOrEqual(retryAt);
+      }),
+    );
+
+    it.effect("retries a transient failure on the next event as before", () =>
+      Effect.gen(function* () {
+        const lookups = yield* runSteps(
+          Array.from({ length: 4 }, () => turnEnd),
+          () => Effect.fail(providerError("unreachable", "connect ETIMEDOUT")),
+        );
+        expect(lookups.filter((lookup) => lookup.refresh)).toHaveLength(4);
+      }),
+    );
+  });
 });
