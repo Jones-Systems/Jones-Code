@@ -174,6 +174,7 @@ NodeTest.describe("privilege boundary", () => {
     for (const file of [
       ".github/actions/jones-setup-vp/action.yml",
       ".github/workflows/jones-node-modules-image.yml",
+      ".github/workflows/jones-squashfs-canary.yml",
     ]) {
       NodeAssert.doesNotMatch(readRepository(file).replace(/^\s*#.*$/gm, ""), /\bsudo\b/, file);
     }
@@ -1067,6 +1068,7 @@ NodeTest.describe("retention", () => {
 
 const action = readRepository(".github/actions/jones-setup-vp/action.yml");
 const builder = readRepository(".github/workflows/jones-node-modules-image.yml");
+const canary = readRepository(".github/workflows/jones-squashfs-canary.yml");
 const ci = readRepository(".github/workflows/ci.yml");
 const SETUP_VP = "voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb";
 
@@ -1081,15 +1083,17 @@ NodeTest.describe("workflow contract", () => {
         "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
         "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
         SETUP_VP,
+        "./.github/actions/jones-setup-vp",
       ]);
       for (const [name, text] of [
         ["action", action],
         ["builder", builder],
+        ["canary", canary],
       ]) {
         for (const reference of usesOf(text))
           NodeAssert.ok(allowed.has(reference), `${name}: ${reference}`);
       }
-      for (const text of [action, builder]) {
+      for (const text of [action, builder, canary]) {
         NodeAssert.doesNotMatch(
           text.replace(/^\s*#.*$/gm, ""),
           /curl|wget|add-apt-repository|ppa:|apt-key/,
@@ -1143,15 +1147,15 @@ NodeTest.describe("workflow contract", () => {
   );
 
   NodeTest.test(
-    "one Node.js version across the action, the builder, package.json and ci.yml",
+    "one Node.js version across the action, the builder, the canary, package.json and ci.yml",
     () => {
       const engines = JSON.parse(readRepository("package.json")).engines.node;
-      NodeAssert.match(action, new RegExp(`default: "${engines.replace(/\./g, "\\.")}"`));
-      NodeAssert.match(
-        builder,
-        new RegExp(`JONES_NM_NODE_VERSION: "${engines.replace(/\./g, "\\.")}"`),
-      );
-      NodeAssert.match(builder, new RegExp(`node-version: ${engines.replace(/\./g, "\\.")}`));
+      const escaped = engines.replace(/\./g, "\\.");
+      NodeAssert.match(action, new RegExp(`default: "${escaped}"`));
+      NodeAssert.match(builder, new RegExp(`JONES_NM_NODE_VERSION: "${escaped}"`));
+      NodeAssert.match(builder, new RegExp(`node-version: ${escaped}`));
+      NodeAssert.match(canary, new RegExp(`JONES_NM_NODE_VERSION: "${escaped}"`));
+      NodeAssert.match(canary, new RegExp(`node-version: "${escaped}"`));
       for (const match of ci.matchAll(/node-version: (\d+\.\d+\.\d+)/g))
         NodeAssert.equal(match[1], engines);
     },
@@ -1227,6 +1231,92 @@ NodeTest.describe("workflow contract", () => {
       NodeAssert.ok(builder.includes(path), path);
     }
   });
+
+  NodeTest.test(
+    "the mounted SquashFS canary is path-filtered, fork-guarded, cache-write-free and proves mount, Qualification.test.ts and teardown",
+    () => {
+      const code = canary.replace(/^\s*#.*$/gm, "");
+      const triggerBlock = code.split(/^on:\n/m)[1].split(/^\S/m)[0];
+      NodeAssert.match(triggerBlock, /^ {2}pull_request:\n/m);
+      for (const forbidden of [
+        /^ {2}push:/m,
+        /^ {2}schedule:/m,
+        /^ {2}workflow_dispatch:/m,
+        /^ {2}pull_request_target:/m,
+        /^ {2}workflow_run:/m,
+      ]) {
+        NodeAssert.doesNotMatch(triggerBlock, forbidden);
+      }
+      for (const path of [
+        "scripts/jones/ci/squashfs-node-modules.mjs",
+        "scripts/jones/ci/squashfs-node-modules.node-test.mjs",
+        ".github/actions/jones-setup-vp/**",
+        ".github/workflows/jones-node-modules-image.yml",
+        ".github/workflows/jones-squashfs-canary.yml",
+      ]) {
+        NodeAssert.match(
+          triggerBlock,
+          new RegExp(`^ {6}- ${path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "m"),
+          path,
+        );
+      }
+
+      NodeAssert.match(code, /^permissions:\n {2}contents: read\n/m);
+      NodeAssert.doesNotMatch(
+        code,
+        /\b(?:actions|contents|id-token|packages|pull-requests): write\b/,
+      );
+      NodeAssert.doesNotMatch(code, /secrets\./);
+      NodeAssert.doesNotMatch(code, /uses: actions\/cache(?:\/save)?@/);
+      NodeAssert.doesNotMatch(code, /\bcache:\s*true\b/);
+      NodeAssert.deepEqual(usesOf(code), ["./.github/actions/jones-setup-vp"]);
+      NodeAssert.match(code, /runs-on: ubuntu-24\.04/);
+      NodeAssert.match(code, /github\.repository == 'Jones-Systems\/Jones-Code'/);
+      NodeAssert.match(code, /github\.event_name == 'pull_request'/);
+      NodeAssert.match(
+        code,
+        /github\.event\.pull_request\.head\.repo\.full_name == github\.repository/,
+      );
+      NodeAssert.match(
+        code,
+        /github\.event\.pull_request\.head\.repo\.id == github\.event\.repository\.id/,
+      );
+      NodeAssert.match(code, /github\.event\.pull_request\.head\.repo\.fork == false/);
+
+      const qualificationTest = "apps/server/src/jones/workspaceRetirement/Qualification.test.ts";
+      NodeAssert.ok(
+        NodeFS.existsSync(NodePath.join(repository, qualificationTest)),
+        `canary target test must exist: ${qualificationTest}`,
+      );
+      NodeAssert.match(code, /apt-setup\.mjs --no-install-recommends squashfs-tools/);
+      NodeAssert.match(code, /JONES_CI_SQUASHFS_NM: off/);
+      NodeAssert.match(code, /node scripts\/jones\/ci\/squashfs-node-modules\.mjs key/);
+      NodeAssert.match(code, /node scripts\/jones\/ci\/squashfs-node-modules\.mjs build/);
+      NodeAssert.match(
+        code,
+        /JONES_NM_CACHE_HIT: "true"\n {8}run: node scripts\/jones\/ci\/squashfs-node-modules\.mjs mount/,
+      );
+      NodeAssert.match(code, /\/proc\/self\/mountinfo/);
+      NodeAssert.match(code, /"squashfs"/);
+      NodeAssert.match(code, /"overlay"/);
+      NodeAssert.match(code, /st_dev/);
+      NodeAssert.match(code, new RegExp(`vp test run ${qualificationTest.replace(/\./g, "\\.")}`));
+      NodeAssert.match(code, /if: always\(\) && steps\.mount\.outputs\.mounted == 'true'/);
+      NodeAssert.match(code, /\["scripts\/jones\/ci\/squashfs-node-modules\.mjs", "teardown"\]/);
+
+      const order = [
+        "squashfs-node-modules.mjs key",
+        "squashfs-node-modules.mjs build",
+        "squashfs-node-modules.mjs mount",
+        qualificationTest,
+        '"teardown"',
+      ].map((marker) => code.indexOf(marker));
+      for (let i = 0; i < order.length; i++) {
+        NodeAssert.ok(order[i] >= 0, `missing marker at index ${i}`);
+        if (i > 0) NodeAssert.ok(order[i - 1] < order[i], `wrong order at index ${i}`);
+      }
+    },
+  );
 });
 
 const hasTool = (name) =>
