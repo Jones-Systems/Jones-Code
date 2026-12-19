@@ -26,7 +26,11 @@ import {
   type AutoLaunchWorkspace,
 } from "../jones/accountRouting/accountBinding.ts";
 import { autoLaunchDeliveryEvidence } from "../jones/accountRouting/launchIngress.ts";
-import { checkoutMatches, readPreparedCheckout } from "../jones/orchestration/PreparedCheckout.ts";
+import {
+  checkoutMatches,
+  readPreparedCheckout,
+  type PreparedCheckout,
+} from "../jones/orchestration/PreparedCheckout.ts";
 import {
   preparationItemFor,
   preparationMatches,
@@ -1039,7 +1043,7 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
     const verifyWorktree = Effect.fn("ThreadLaunchService.verifyWorktree")(function* (
       worktreePath: string | null,
       branch: string | null,
-      stage: "provision-worktree" | "release-run",
+      stage: "provision-worktree" | "run-setup-script" | "release-run",
     ) {
       const fail = mapError(input, stage, threadId);
       if (
@@ -1509,10 +1513,13 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
           : setupTracker.stageStatus(threadId, "checkout", "warning", leftOutDetail);
       }
 
+      const folder =
+        worktreePath === null
+          ? null
+          : yield* taskFolders
+              .find(worktreePath)
+              .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
       if (worktreePath !== null) {
-        const folder = yield* taskFolders
-          .find(worktreePath)
-          .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
         if (createdTaskFolder !== null && folder?.root !== createdTaskFolder)
           return yield* mapError(
             input,
@@ -1539,16 +1546,13 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
 
       // Do not rewrite reused worktrees; that could undo the original branch rename.
       if (reused === undefined) {
-        const recordedBranch =
-          branch ??
-          (worktreePath === null
-            ? null
-            : yield* git.currentBranch(worktreePath).pipe(Effect.orElseSucceed(() => null)));
+        if (branch === null && worktreePath !== null)
+          branch = yield* git.currentBranch(worktreePath).pipe(Effect.orElseSucceed(() => null));
         const workspaceCommand = {
           type: "thread.metadata.update" as const,
           commandId: CommandId.make(`${input.commandId}:workspace`),
           threadId,
-          branch: recordedBranch,
+          branch,
           worktreePath,
         };
         workspaceWriteIssued = true;
@@ -1757,20 +1761,51 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
         strategy.type !== "auto" &&
         (yield* projectCommandsNow) === "permitted";
       if (reused !== undefined) yield* verifyWorktree(worktreePath, branch, "provision-worktree");
+      const failSetup = mapError(input, "run-setup-script", threadId);
       if (
         runsSetup &&
         runId !== null &&
         !(yield* isPreparing(threadId, runId, input.retryStartedAt))
       )
-        return yield* mapError(
-          input,
-          "run-setup-script",
-          threadId,
-        )("Workspace preparation was superseded.");
+        return yield* failSetup("Workspace preparation was superseded.");
       if (idle !== undefined && runsSetup)
-        yield* idle.store
-          .issueSetup(idle.identity)
-          .pipe(Effect.mapError(mapError(input, "run-setup-script", threadId)));
+        yield* idle.store.issueSetup(idle.identity).pipe(Effect.mapError(failSetup));
+
+      // The terminal can wait for a startup prompt or a paste. Recheck on every write attempt.
+      let deniedWrite: ThreadLaunchError | undefined;
+      const canWriteCommand = Effect.gen(function* () {
+        const checkout = { worktreePath, branch: createdBranch ?? branch };
+        if (folder !== null && checkout.branch !== null)
+          yield* taskFolders.assertReady({ taskFolder: folder, branch: checkout.branch });
+        else if (worktreePath !== null)
+          yield* verifyWorktree(checkout.worktreePath, checkout.branch, "run-setup-script");
+        else if ((yield* git.currentBranch(setupCwd)) !== checkout.branch)
+          return yield* failSetup("The checkout changed before setup could run.");
+        const policy = yield* projectCommandsNow;
+        if (idle !== undefined) {
+          const current = yield* idle.store.read(threadId);
+          if (
+            current?.phase !== "setup_issued" ||
+            current.worktreePath !== worktreePath ||
+            !IdleWorktreeAdmission.sameIdentity(current, idle.identity)
+          )
+            return yield* failSetup("Idle workspace preparation was superseded.");
+        }
+        if (
+          runId !== null &&
+          !(yield* isPreparing(threadId, runId, input.retryStartedAt, checkout))
+        )
+          return yield* failSetup("Workspace preparation was superseded.");
+        return policy === "permitted";
+      }).pipe(
+        // A policy change can skip setup. Lost checkout custody must also fail preparation.
+        Effect.catch((error) =>
+          Effect.sync(() => {
+            deniedWrite = isThreadLaunchError(error) ? error : failSetup(error);
+            return false;
+          }),
+        ),
+      );
       const setup = !runsSetup
         ? ({ status: "no-script" } as const)
         : yield* runSetup({
@@ -1778,9 +1813,7 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
             projectId: input.projectId,
             projectCwd: project.workspaceRoot,
             worktreePath: setupCwd,
-            canWriteCommand: projectCommandsNow.pipe(
-              Effect.map((policy) => policy === "permitted"),
-            ),
+            canWriteCommand,
             ...(tracked
               ? {
                   observeCompletion: {
@@ -1796,22 +1829,11 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
               workspaceRoot: project.workspaceRoot,
               scripts: project.scripts,
             },
-          }).pipe(Effect.mapError(mapError(input, "run-setup-script", threadId)));
+          }).pipe(Effect.mapError(failSetup));
 
       let awaitAsyncSetup = Effect.void;
       if (setup.status === "started") {
         setupTerminalId = setup.terminalId;
-        if (createdTaskFolder !== null) {
-          yield* setup.writeCompletion.pipe(
-            Effect.mapError(mapError(input, "run-setup-script", threadId)),
-          );
-          if (!setup.async && setup.completion === undefined)
-            return yield* mapError(
-              input,
-              "run-setup-script",
-              threadId,
-            )("The task folder's synchronous setup did not provide a completion receipt.");
-        }
         yield* setupTracker.update(threadId, (snapshot) => ({
           ...snapshot,
           setupScript: {
@@ -1820,6 +1842,13 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
             terminalId: setup.terminalId,
           },
         }));
+        // Even asynchronous setup needs its write authorized while this generation is preparing.
+        if (operation === undefined) yield* setup.writeCompletion.pipe(Effect.mapError(failSetup));
+        if (deniedWrite !== undefined) return yield* deniedWrite;
+        if (createdTaskFolder !== null && !setup.async && setup.completion === undefined)
+          return yield* failSetup(
+            "The task folder's synchronous setup did not provide a completion receipt.",
+          );
         if (setup.completion) {
           const awaitCompletion = Effect.gen(function* () {
             const completion = yield* setup.completion!;
@@ -2031,7 +2060,12 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
     );
   });
 
-  const isPreparing = (threadId: ThreadId, runId: RunId, retryStartedAt: number | undefined) =>
+  const isPreparing = (
+    threadId: ThreadId,
+    runId: RunId,
+    retryStartedAt: number | undefined,
+    checkout?: PreparedCheckout,
+  ) =>
     threads
       .getThreadRecords(threadId, ["runs", "turnItems"], {
         runIds: [runId],
@@ -2039,13 +2073,15 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
         turnItemRunId: runId,
       })
       .pipe(
-        Effect.map(({ runs, turnItems }) =>
-          runs.some(
-            (run) =>
-              run.id === runId &&
-              run.status === "preparing" &&
-              preparationMatches(run, preparationItemFor(turnItems, runId), retryStartedAt),
-          ),
+        Effect.map(
+          ({ thread, runs, turnItems }) =>
+            (checkout === undefined || checkoutMatches(thread, checkout)) &&
+            runs.some(
+              (run) =>
+                run.id === runId &&
+                run.status === "preparing" &&
+                preparationMatches(run, preparationItemFor(turnItems, runId), retryStartedAt),
+            ),
         ),
       );
 
