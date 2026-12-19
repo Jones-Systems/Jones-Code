@@ -43,7 +43,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type { ProviderUsageLimitsReport } from "@t3tools/provider-core/server/snapshot";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
-import { makeMuseAdapterV2, type MuseAdapterV2Options } from "../server/adapter.ts";
+import { makeMuseAdapter, type MuseAdapterOptions } from "../server/adapter.ts";
 
 const testLayer = Layer.mergeAll(
   IdAllocator.layer,
@@ -55,7 +55,7 @@ const INSTANCE_ID = ProviderInstanceId.make("muse_work");
 const THREAD_ID = ThreadId.make("thread-muse-test");
 const MODEL = "muse-spark-1.3-contributor";
 const museSettings = Schema.decodeSync(MuseSettings)({ enabled: true });
-const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
   runtimeMode: "full-access",
   interactionMode: "default",
   cwd: null,
@@ -206,13 +206,13 @@ const makeHarness = Effect.fnUntraced(function* (
   existingProviderThread?: OrchestrationV2ProviderThread,
   policy = runtimePolicy,
   overrides: Pick<
-    MuseAdapterV2Options,
+    MuseAdapterOptions,
     "createHost" | "nativeEventLogger" | "modelCatalog" | "continuationRequests" | "onUsageLimits"
   > = {},
   runtimeLifecycle?: ProviderAdapter.ProviderRuntimeLifecycle,
 ) {
   let hostCount = 0;
-  const adapter = yield* makeMuseAdapterV2({
+  const adapter = yield* makeMuseAdapter({
     instanceId,
     settings: museSettings,
     environment: { PATH: "/fake/bin" },
@@ -231,8 +231,8 @@ const makeHarness = Effect.fnUntraced(function* (
     ...(runtimeLifecycle ? { runtimeLifecycle } : {}),
     ...(initialNativeThreadId ? { initialNativeThreadId } : {}),
   });
-  const emitted = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
-  const allEvents: ProviderAdapter.ProviderAdapterV2Event[] = [];
+  const emitted = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
+  const allEvents: ProviderAdapter.ProviderAdapterEvent[] = [];
   const eventsEnded = yield* Deferred.make<Exit.Exit<void, Stream.Error<typeof runtime.events>>>();
   yield* runtime.events.pipe(
     Stream.runForEach((event) =>
@@ -252,20 +252,20 @@ const makeHarness = Effect.fnUntraced(function* (
     ...(existingProviderThread ? { existingProviderThread } : {}),
   });
   const takeEvent = Effect.fnUntraced(function* <
-    T extends ProviderAdapter.ProviderAdapterV2Event["type"],
+    T extends ProviderAdapter.ProviderAdapterEvent["type"],
   >(
     type: T,
     predicate: (
-      event: Extract<ProviderAdapter.ProviderAdapterV2Event, { type: T }>,
+      event: Extract<ProviderAdapter.ProviderAdapterEvent, { type: T }>,
     ) => boolean = () => true,
   ) {
     while (true) {
       const event = yield* Queue.take(emitted);
       if (
         event.type === type &&
-        predicate(event as Extract<ProviderAdapter.ProviderAdapterV2Event, { type: T }>)
+        predicate(event as Extract<ProviderAdapter.ProviderAdapterEvent, { type: T }>)
       ) {
-        return event as Extract<ProviderAdapter.ProviderAdapterV2Event, { type: T }>;
+        return event as Extract<ProviderAdapter.ProviderAdapterEvent, { type: T }>;
       }
     }
   });
@@ -297,7 +297,7 @@ const turnInput = Effect.fnUntraced(function* (
   providerThread: OrchestrationV2ProviderThread,
   runOrdinal = 1,
   policy = runtimePolicy,
-): Effect.fn.Return<ProviderAdapter.ProviderAdapterV2TurnInput> {
+): Effect.fn.Return<ProviderAdapter.ProviderAdapterTurnInput> {
   const now = yield* DateTime.now;
   const threadId = providerThread.appThreadId ?? THREAD_ID;
   const selection = modelSelection(providerThread.providerInstanceId);
@@ -383,7 +383,7 @@ const approval = (turnId: string) => ({
 
 vi.mock("node:fs/promises", { spy: true });
 
-describe("MuseAdapterV2", () => {
+describe("MuseAdapter", () => {
   it.effect("connects the thread's MCP credential on native start and resume", () =>
     Effect.gen(function* () {
       const sessions = yield* McpProviderSessions.McpProviderSessions;
@@ -435,7 +435,7 @@ describe("MuseAdapterV2", () => {
         ["auto", ":auto-review", "promptUnmatched"],
         ["full-access", ":unrestricted", "allowAll"],
       ] as const) {
-        const policy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        const policy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
           ...runtimePolicy,
           runtimeMode,
         });
@@ -573,7 +573,7 @@ describe("MuseAdapterV2", () => {
     Effect.gen(function* () {
       const fake = yield* makeFakeMuse();
       const allocated = yield* preallocatedProviderThread();
-      const adapter = yield* makeMuseAdapterV2({
+      const adapter = yield* makeMuseAdapter({
         instanceId: INSTANCE_ID,
         settings: museSettings,
         environment: { PATH: "/fake/bin" },
@@ -638,7 +638,7 @@ describe("MuseAdapterV2", () => {
       for (const kind of ["sessionNotFound", "notFound"] as const) {
         const fake = yield* makeFakeMuse();
         const allocated = yield* preallocatedProviderThread();
-        const adapter = yield* makeMuseAdapterV2({
+        const adapter = yield* makeMuseAdapter({
           instanceId: INSTANCE_ID,
           settings: museSettings,
           environment: { PATH: "/fake/bin" },
@@ -696,7 +696,7 @@ describe("MuseAdapterV2", () => {
     Effect.gen(function* () {
       const fake = yield* makeFakeMuse();
       let hostCwd: string | undefined;
-      const policy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      const policy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
         ...runtimePolicy,
         cwd: "C:\\work\\repo",
         workspace: { folders: [], extraRoots: ["C:\\work\\api"] },
@@ -1254,7 +1254,7 @@ describe("MuseAdapterV2", () => {
   it.effect("keeps a workflow child's approval pending for the user past the turn's end", () =>
     Effect.gen(function* () {
       const fake = yield* makeFakeMuse();
-      const policy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      const policy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
         ...runtimePolicy,
         runtimeMode: "approval-required",
       });

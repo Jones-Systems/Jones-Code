@@ -28,7 +28,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as Origin from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
 import * as AcpSessionRuntime from "../server/AcpSessionRuntime.ts";
-import { AcpProviderCapabilitiesV2, makeAcpAdapterV2 } from "../server/adapter.ts";
+import { AcpProviderCapabilities, makeAcpAdapter } from "../server/adapter.ts";
 
 const cwd = "/synthetic/acp-origin";
 const host = ProviderHost.ProviderHost.of({
@@ -78,7 +78,7 @@ describe("ACP adapter origin composition", () => {
         const driver = ProviderDriverKind.make("acp-origin");
         const threadId = ThreadId.make("acp-origin-thread");
         const modelSelection = { instanceId, model: "default" };
-        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
           runtimeMode: "full-access",
           interactionMode: "default",
           cwd,
@@ -89,12 +89,12 @@ describe("ACP adapter origin composition", () => {
         const prompts: AcpSchema.PromptRequest["prompt"][] = [];
         const terminations: Array<() => Effect.Effect<void>> = [];
         let opens = 0;
-        const adapter = yield* makeAcpAdapterV2({
+        const adapter = yield* makeAcpAdapter({
           instanceId,
           selfInvocation: { command: "/synthetic/node", entrypoint: undefined },
           flavor: {
             driver,
-            capabilities: AcpProviderCapabilitiesV2,
+            capabilities: AcpProviderCapabilities,
             makeRuntime: (runtimeInput) =>
               Effect.sync(() => {
                 const ordinal = ++opens;
@@ -211,7 +211,7 @@ describe("ACP adapter origin composition", () => {
           runtimePolicy,
         });
         const now = yield* DateTime.now;
-        const turn: ProviderAdapter.ProviderAdapterV2TurnInput = {
+        const turn: ProviderAdapter.ProviderAdapterTurnInput = {
           threadId,
           providerThread,
           modelSelection,

@@ -50,12 +50,7 @@ import { handoffBudget } from "@t3tools/provider-core/server/handoffBudget";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import { toolOutputImages, compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
-import {
-  makePiAdapterV2,
-  PiAdapterV2Driver,
-  PI_PROVIDER,
-  type PiAdapterV2Options,
-} from "../adapter.ts";
+import { makePiAdapter, PiAdapterDriver, PI_PROVIDER, type PiAdapterOptions } from "../adapter.ts";
 import { makePiRpcConnection, type PiRpcRecord } from "../rpc.ts";
 import { loadMcpBridge } from "../mcpBridge.testkit.ts";
 import { testPiPromptAcknowledgmentSettlement } from "./promptAcknowledgmentSettlement.testkit.ts";
@@ -148,7 +143,7 @@ function uncapturedTurns(
   ];
 }
 
-const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
   runtimeMode: "full-access",
   interactionMode: "default",
   cwd: null,
@@ -558,7 +553,7 @@ const makeAdapter = Effect.fnUntraced(function* (
   fake: FakePi,
   launchArgs = "",
   forkFake?: FakePi,
-  continuationRequests?: PiAdapterV2Options["continuationRequests"],
+  continuationRequests?: PiAdapterOptions["continuationRequests"],
 ) {
   const spawner =
     forkFake === undefined
@@ -569,7 +564,7 @@ const makeAdapter = Effect.fnUntraced(function* (
             : fake.spawner.spawn(command),
         );
   if (continuationRequests !== undefined) {
-    return yield* PiAdapterV2Driver.create({
+    return yield* PiAdapterDriver.create({
       instanceId: PI_INSTANCE_ID,
       displayName: undefined,
       enabled: true,
@@ -584,7 +579,7 @@ const makeAdapter = Effect.fnUntraced(function* (
       }),
     );
   }
-  return yield* makePiAdapterV2({
+  return yield* makePiAdapter({
     instanceId: PI_INSTANCE_ID,
     settings: { enabled: true, binaryPath: "pi", launchArgs, customModels: [] },
     environment: {},
@@ -597,7 +592,7 @@ const openRuntime = Effect.fnUntraced(function* (
   threadId = THREAD_ID,
   providerSessionId = SESSION_ID,
   forkFake?: FakePi,
-  continuationRequests?: PiAdapterV2Options["continuationRequests"],
+  continuationRequests?: PiAdapterOptions["continuationRequests"],
   initialNativeThreadId?: string,
 ) {
   const adapter = yield* makeAdapter(fake, "", forkFake, continuationRequests);
@@ -608,10 +603,9 @@ const openRuntime = Effect.fnUntraced(function* (
     runtimePolicy,
     ...(initialNativeThreadId === undefined ? {} : { initialNativeThreadId }),
   });
-  const emitted = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
-  const terminals: Array<
-    Extract<ProviderAdapter.ProviderAdapterV2Event, { type: "turn.terminal" }>
-  > = [];
+  const emitted = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
+  const terminals: Array<Extract<ProviderAdapter.ProviderAdapterEvent, { type: "turn.terminal" }>> =
+    [];
   yield* runtime.events.pipe(
     Stream.runForEach((event) => {
       if (event.type === "turn.terminal") terminals.push(event);
@@ -619,7 +613,7 @@ const openRuntime = Effect.fnUntraced(function* (
     }),
     Effect.forkScoped,
   );
-  const takeEvent = (predicate: (event: ProviderAdapter.ProviderAdapterV2Event) => boolean) =>
+  const takeEvent = (predicate: (event: ProviderAdapter.ProviderAdapterEvent) => boolean) =>
     Effect.gen(function* () {
       while (true) {
         const event = yield* Queue.take(emitted);
@@ -657,7 +651,7 @@ const makeAppThread = Effect.fnUntraced(function* (model: string, threadId = THR
 });
 
 const startTurn = Effect.fnUntraced(function* (
-  runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
+  runtime: ProviderAdapter.ProviderAdapterSessionRuntime,
   providerThread: OrchestrationV2ProviderThread,
   model = "default",
   attachments: ReadonlyArray<ChatAttachment> = [],
@@ -701,12 +695,12 @@ export type PiPromptAcknowledgmentTestHarness = {
   readonly layerTest: typeof layerTest;
 };
 
-describe("PiAdapterV2", () => {
+describe("PiAdapter", () => {
   it.effect("rejects unsupported Plan mode before opening a session or starting a turn", () =>
     Effect.gen(function* () {
       const fake = yield* makeFakePi;
       const adapter = yield* makeAdapter(fake);
-      const planPolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      const planPolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
         ...runtimePolicy,
         interactionMode: "plan",
       });
@@ -781,7 +775,7 @@ describe("PiAdapterV2", () => {
           method: "input",
           title: "Continue?",
         });
-        const observed: ProviderAdapter.ProviderAdapterV2Event[] = [];
+        const observed: ProviderAdapter.ProviderAdapterEvent[] = [];
         yield* takeEvent((event) => {
           observed.push(event);
           return event.type === "runtime_request.updated";
@@ -3420,7 +3414,7 @@ describe("PiAdapterV2", () => {
 
   const settleAsyncRunAfterTurn = Effect.fnUntraced(function* (
     fake: FakePi,
-    continuationRequests?: PiAdapterV2Options["continuationRequests"],
+    continuationRequests?: PiAdapterOptions["continuationRequests"],
   ) {
     const { runtime, takeEvent } = yield* openRuntime(
       fake,
@@ -4714,7 +4708,7 @@ describe("PiAdapterV2", () => {
           },
         });
         const chunks: Array<string> = [];
-        let completed: ProviderAdapter.ProviderAdapterV2Event;
+        let completed: ProviderAdapter.ProviderAdapterEvent;
         while (true) {
           completed = yield* takeEvent(
             (event) =>
@@ -6192,7 +6186,7 @@ describe("PiAdapterV2", () => {
             createdBy: "user",
             creationSource: "web",
           },
-        } satisfies ProviderAdapter.ProviderAdapterV2SteerInput;
+        } satisfies ProviderAdapter.ProviderAdapterSteerInput;
         yield* runtime.steerTurn(steerInput);
         const steeredPrompt = yield* fake.takeRequest(compact ? "compact" : "prompt");
         yield* fake.resolveDeferredState({

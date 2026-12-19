@@ -57,7 +57,6 @@ import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
-import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
@@ -940,6 +939,7 @@ interface ActiveCursorTextStream {
 }
 
 interface ActiveCursorTurn {
+  readonly agent: CursorLiveAgent;
   readonly input: ProviderAdapter.ProviderAdapterTurnInput;
   readonly run: CursorAgentSdk.CursorAgentSdkRun;
   readonly providerTurnId: OrchestrationV2ProviderTurn["id"];
@@ -1022,6 +1022,10 @@ interface CursorLiveAgent {
   };
 }
 
+class CursorEventProducerContext extends Context.Reference<
+  ProviderEventOrigin.ProviderEventProducerOrigin | undefined
+>("t3/CursorAdapter/EventProducerContext", { defaultValue: () => undefined }) {}
+
 export interface CursorAdapterOptions {
   readonly instanceId: ProviderInstanceId;
   readonly environment: NodeJS.ProcessEnv;
@@ -1055,7 +1059,9 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
     }),
     openSession: Effect.fn("CursorAdapter.openSession")(
       function* (input: ProviderAdapter.ProviderAdapterOpenSessionInput) {
-        const sessionScope = yield* Effect.scope;
+        // Retirement joins projected completion before these workers may be interrupted.
+        // One finalizer owns both steps, including when the caller closes a parallel scope.
+        const turnScope = yield* Scope.make();
         const createdAt = yield* DateTime.now;
         const session = providerSession({
           providerSessionId: input.providerSessionId,
@@ -1065,6 +1071,11 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           now: createdAt,
         });
         const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
+        const sessionEventProducer = ProviderEventOrigin.makeProviderEventProducer({
+          driver: CursorAgentSdk.CURSOR_PROVIDER,
+          instanceId: adapterOptions.instanceId,
+          providerSessionId: input.providerSessionId,
+        });
         const liveAgent = yield* Ref.make<CursorLiveAgent | null>(null);
         // What the native conversation was told since it started or was last compacted.
         const told = yield* Ref.make<{
@@ -1097,6 +1108,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             readonly agent: CursorLiveAgent;
             readonly providerThreadId: OrchestrationV2ProviderThread["id"];
             readonly runId: ProviderAdapter.ProviderAdapterTurnInput["runId"];
+            readonly attemptId: ProviderAdapter.ProviderAdapterTurnInput["attemptId"];
             readonly pid: number | undefined;
             readonly command: string;
             readonly stop: () => void;
@@ -1136,7 +1148,9 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
         };
         // Runs a Stop ended; a shell they started that is reported only afterwards is stopped too.
         const stoppedRuns = new Set<ProviderAdapter.ProviderAdapterTurnInput["runId"]>();
-        let latestRunId: ProviderAdapter.ProviderAdapterTurnInput["runId"] | undefined;
+        const stoppedAttempts = new Set<ProviderAdapter.ProviderAdapterTurnInput["attemptId"]>();
+        // A sealed send with remaining shells becomes quiescent only after their witnessed exits.
+        const closedShellRosters = new Set<ProviderAdapter.ProviderAdapterTurnInput["attemptId"]>();
         // A Stop or rollback bumps this, which drops wakes still queued behind another run.
         let wakeGeneration = 0;
         const publishedProviderThread = yield* Ref.make<OrchestrationV2ProviderThread | null>(null);
@@ -1155,8 +1169,24 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
         });
         const planIds = yield* Ref.make(new Map<string, OrchestrationV2PlanArtifact["id"]>());
 
-        const emitProviderEvent = (event: ProviderAdapter.ProviderAdapterEvent) =>
-          Queue.offer(events, event).pipe(Effect.asVoid);
+        const emitProviderEvent = Effect.fn("CursorAdapter.emitProviderEvent")(
+          (
+            event: ProviderAdapter.ProviderAdapterEvent,
+            captured?: ProviderEventOrigin.ProviderEventProducerOrigin,
+            turn?: ProviderEventOrigin.ProviderEventTurnOrigin,
+          ) =>
+            Effect.gen(function* () {
+              const producer =
+                captured ?? (yield* CursorEventProducerContext) ?? sessionEventProducer.origin;
+              yield* Queue.offer(
+                events,
+                ProviderEventOrigin.stampProviderEvent(event, {
+                  producer,
+                  ...(turn === undefined ? {} : { turn }),
+                }),
+              );
+            }).pipe(Effect.asVoid),
+        );
 
         const withBackgroundShells = (
           providerThread: OrchestrationV2ProviderThread,
@@ -1223,7 +1253,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           providerThread: OrchestrationV2ProviderThread,
           sessionScoped = false,
           producer?: ProviderEventOrigin.ProviderEventProducerOrigin,
-          backgroundShellRosterClosedFor?: ProviderAdapter.ProviderAdapterV2TurnInput["attemptId"],
+          backgroundShellRosterClosedFor?: ProviderAdapter.ProviderAdapterTurnInput["attemptId"],
           runtimeEvidence?: ProviderRuntimeEvidenceCapture,
         ) {
           const listed = withBackgroundShells(providerThread);
@@ -1244,7 +1274,13 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
         });
 
         const publishBackgroundShells = Effect.fn("CursorAdapter.publishBackgroundShells")(
-          function* (providerThreadId: OrchestrationV2ProviderThread["id"]) {
+          function* (
+            providerThreadId: OrchestrationV2ProviderThread["id"],
+            capturedAgent?: CursorLiveAgent,
+            quiescentAttempt?: ProviderAdapter.ProviderAdapterTurnInput["attemptId"],
+          ) {
+            const agent = yield* Ref.get(liveAgent);
+            if (agent === null || (capturedAgent !== undefined && capturedAgent !== agent)) return;
             const published = yield* Ref.get(publishedProviderThread);
             if (published?.id !== providerThreadId) return;
             const turn = yield* Ref.get(activeTurn);
@@ -1401,7 +1437,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             }
           });
 
-        const stopCapturedRunShells = Effect.fn("CursorAdapterV2.stopCapturedRunShells")(function* (
+        const stopCapturedRunShells = Effect.fn("CursorAdapter.stopCapturedRunShells")(function* (
           agent: CursorLiveAgent,
           providerThreadId: OrchestrationV2ProviderThread["id"],
         ) {
@@ -2844,7 +2880,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                   },
                 };
           const ownedByTurn = (shell: {
-            readonly attemptId: ProviderAdapter.ProviderAdapterV2TurnInput["attemptId"];
+            readonly attemptId: ProviderAdapter.ProviderAdapterTurnInput["attemptId"];
             readonly providerThreadId: OrchestrationV2ProviderThread["id"];
           }) =>
             shell.attemptId === context.input.attemptId &&
@@ -2854,7 +2890,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           const rosterQuiescent =
             rosterClosed && !hasOpenShells && ![...unconfirmedShells.values()].some(ownedByTurn);
           const terminalTurnEvent: Extract<
-            ProviderAdapter.ProviderAdapterV2Event,
+            ProviderAdapter.ProviderAdapterEvent,
             { readonly type: "provider_turn.updated" }
           > = {
             type: "provider_turn.updated",
@@ -2909,7 +2945,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           if (rosterClosed) stoppedAttempts.delete(input.context.input.attemptId);
           const threadDisposition = input.threadDisposition ?? "reusable";
           const terminalEvent: Extract<
-            ProviderAdapter.ProviderAdapterV2Event,
+            ProviderAdapter.ProviderAdapterEvent,
             { readonly type: "turn.terminal" }
           > =
             input.status === "failed"
@@ -3022,55 +3058,12 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               );
         };
 
-        const openAgent = Effect.fnUntraced(function* (openInput: {
-          readonly operation: "create" | "resume";
-          readonly threadId: ThreadId;
-          readonly modelSelection: ModelSelection;
-          readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
-          readonly agentId?: string;
-          readonly storeCwd?: string | undefined;
-          readonly reportLaunch?: boolean;
-        }) {
-          const existing = yield* Ref.get(liveAgent);
-          const cwd = openInput.runtimePolicy.cwd ?? process.cwd();
-          const storeCwd =
-            openInput.storeCwd ??
-            (openInput.operation === "resume"
-              ? existing !== null && existing.nativeThreadId === openInput.agentId
-                ? existing.storeCwd
-                : input.resumeFromSession?.cwd
-              : undefined) ??
-            cwd;
-          if (
-            existing !== null &&
-            openInput.operation === "resume" &&
-            existing.nativeThreadId === openInput.agentId &&
-            existing.session.isAlive?.() !== false
-          ) {
-            return existing;
-          }
-          if (existing !== null) {
-            yield* existing.session.close.pipe(Effect.ignore);
-            yield* Ref.set(liveAgent, null);
-          }
-          const options = makeCursorAgentOptions({
-            ...(apiKey === undefined ? {} : { apiKey }),
-            modelSelection: openInput.modelSelection,
-            models: adapterOptions.getModels?.() ?? [],
-            sdkModels: adapterOptions.getSdkModels?.() ?? [],
-            runtimePolicy: openInput.runtimePolicy,
-            platform,
-            threadId: openInput.threadId,
-          });
-          if (
-            platform === "win32" &&
-            openInput.runtimePolicy.sandboxPolicy === undefined &&
-            openInput.runtimePolicy.runtimeMode !== "full-access" &&
-            options.local?.sandboxOptions?.enabled === false &&
-            !(yield* Ref.getAndSet(warnedUnsupportedSandbox, true))
-          ) {
-            yield* Effect.logWarning(
-              "Grok Build cannot sandbox the filesystem on Windows; this thread runs without filesystem isolation.",
+        const retireAgent = Effect.fn("CursorAdapter.retireAgent")(
+          function* (agent: CursorLiveAgent, cancel = false) {
+            const inheritedDeadline = yield* ProviderControlDeadline;
+            const deadline = Math.min(
+              (yield* Clock.currentTimeMillis) + 10_000,
+              inheritedDeadline ?? Infinity,
             );
             if (agent.retirement === undefined) {
               const captured = agent.lastTurn;
@@ -3230,7 +3223,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             readonly operation: "create" | "resume";
             readonly threadId: ThreadId;
             readonly modelSelection: ModelSelection;
-            readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
+            readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
             readonly agentId?: string;
             readonly storeCwd?: string | undefined;
             readonly providerThread?: OrchestrationV2ProviderThread | undefined;
@@ -3286,13 +3279,140 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               runtimePolicy: openInput.runtimePolicy,
               platform,
               threadId: openInput.threadId,
-              providerSessionId: input.providerSessionId,
-            })
-            .pipe(
-              // The SDK session lives until this session closes it, not until the caller's scope ends.
-              Scope.provide(sessionScope),
-              Effect.mapError(classifyCursorModelRejection(openInput.modelSelection)),
-              Effect.onError(() => emitStartupPhase(undefined)),
+            });
+            if (
+              platform === "win32" &&
+              openInput.runtimePolicy.sandboxPolicy === undefined &&
+              openInput.runtimePolicy.runtimeMode !== "full-access" &&
+              options.local?.sandboxOptions?.enabled === false &&
+              !(yield* Ref.getAndSet(warnedUnsupportedSandbox, true))
+            ) {
+              yield* Effect.logWarning(
+                "Grok Build cannot sandbox the filesystem on Windows; this thread runs without filesystem isolation.",
+              );
+            }
+            if (openInput.reportLaunch === true) yield* emitStartupPhase("launch");
+            const nativeOpen = runner
+              .open({
+                operation: openInput.operation,
+                ...(openInput.agentId === undefined ? {} : { agentId: openInput.agentId }),
+                storeCwd,
+                options,
+                threadId: openInput.threadId,
+                providerSessionId: input.providerSessionId,
+              })
+              .pipe(
+                // The SDK session lives until this session closes it, not until the caller's scope ends.
+                Scope.provide(turnScope),
+                Effect.mapError(classifyCursorModelRejection(openInput.modelSelection)),
+                Effect.onError(() => emitStartupPhase(undefined)),
+              );
+            const captureAgent = Effect.fn("CursorAdapter.captureAgent")(function* (
+              sdkSession: CursorAgentSdk.CursorAgentSdkSession,
+              runtimeGeneration?: string,
+            ) {
+              const agent: CursorLiveAgent = {
+                ...(runtimeGeneration === undefined ? {} : { runtimeGeneration }),
+                eventProducer: ProviderEventOrigin.makeProviderEventProducer({
+                  driver: CursorAgentSdk.CURSOR_PROVIDER,
+                  instanceId: adapterOptions.instanceId,
+                  providerSessionId: input.providerSessionId,
+                  ...(runtimeGeneration === undefined ? {} : { runtimeGeneration }),
+                }),
+                terminalDrain: makeProviderControlTerminalDrain(),
+                openedForResume: openInput.operation === "resume",
+                lastTurn: null,
+                pendingSend: false,
+                nativeThreadId: sdkSession.agentId,
+                storeCwd,
+                session: sdkSession,
+              };
+              yield* Ref.set(liveAgent, agent);
+              if (sdkSession.ended !== undefined) {
+                yield* sdkSession.ended.pipe(
+                  Effect.andThen(
+                    Effect.suspend(() =>
+                      Ref.getUnsafe(liveAgent) === agent ? reportAgentGone : Effect.void,
+                    ),
+                  ),
+                  Effect.forkIn(turnScope),
+                );
+              }
+              return agent;
+            });
+            const agent =
+              lifecycle === undefined
+                ? yield* nativeOpen.pipe(Effect.flatMap((session) => captureAgent(session)))
+                : yield* Effect.uninterruptibleMask((restore) =>
+                    Effect.gen(function* () {
+                      const runtimeGeneration = yield* lifecycle.reserve(openInput.threadId);
+                      const admission = yield* restore(
+                        lifecycle.admit({ runtimeGeneration, threadId: openInput.threadId }),
+                      ).pipe(Effect.exit);
+                      if (Exit.isFailure(admission)) {
+                        yield* lifecycle.abandon(runtimeGeneration);
+                        return yield* Effect.failCause(admission.cause);
+                      }
+                      const opened = yield* restore(nativeOpen).pipe(Effect.exit);
+                      if (Exit.isSuccess(opened)) {
+                        return yield* captureAgent(opened.value, runtimeGeneration);
+                      }
+                      const cause = Cause.squash(opened.cause);
+                      if (isCursorModelUnavailableError(cause)) {
+                        yield* lifecycle.abandon(runtimeGeneration);
+                        return yield* cause;
+                      }
+                      openUnknown = new ProviderAdapter.ProviderRuntimeBindingError({
+                        driver: CursorAgentSdk.CURSOR_PROVIDER,
+                        detail: "The admitted Cursor SDK open did not return a native agent.",
+                        cause,
+                      });
+                      if (Cause.hasInterruptsOnly(opened.cause)) {
+                        return yield* Effect.failCause(opened.cause);
+                      }
+                      return yield* openUnknown;
+                    }),
+                  );
+            if (
+              agent.nativeThreadId.length === 0 ||
+              (openInput.operation === "resume" && agent.nativeThreadId !== openInput.agentId)
+            ) {
+              openUnknown = new ProviderAdapter.ProviderRuntimeBindingError({
+                driver: CursorAgentSdk.CURSOR_PROVIDER,
+                detail: "The Cursor SDK returned an unexpected native agent ID.",
+              });
+              return yield* openUnknown;
+            }
+            const now = yield* DateTime.now;
+            const providerThread = withBackgroundShells(
+              openInput.providerThread === undefined
+                ? makeProviderThread({
+                    idAllocator,
+                    providerInstanceId: adapterOptions.instanceId,
+                    appThreadId: openInput.threadId,
+                    providerSessionId: input.providerSessionId,
+                    nativeThreadId: agent.nativeThreadId,
+                    storeCwd,
+                    now,
+                  })
+                : {
+                    ...openInput.providerThread,
+                    providerSessionId: input.providerSessionId,
+                    nativeThreadRef: {
+                      driver: CursorAgentSdk.CURSOR_PROVIDER,
+                      nativeId: agent.nativeThreadId,
+                      strength: "strong",
+                    },
+                    ...(openInput.operation === "create"
+                      ? { nativeConversationHeadRef: null }
+                      : {}),
+                    nativeMetadata: {
+                      ...openInput.providerThread.nativeMetadata,
+                      cursorStoreCwd: storeCwd,
+                    },
+                    status: "idle",
+                    updatedAt: now,
+                  },
             );
             if (lifecycle === undefined || agent.runtimeGeneration === undefined) {
               return { agent, providerThread };
@@ -3446,7 +3566,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
         });
 
         const startTurn = Effect.fn("CursorAdapter.startTurn")(
-          function* (turnInput: ProviderAdapter.ProviderAdapterTurnInput) {
+          function* (requestedTurn: ProviderAdapter.ProviderAdapterTurnInput) {
             const current = yield* Ref.get(activeTurn);
             if (current !== null) {
               return yield* new ProviderAdapter.ProviderAdapterProtocolError({
@@ -3920,7 +4040,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             ),
           ensureThread: Effect.fn("CursorAdapter.ensureThread")(
             function* (threadInput: ProviderAdapter.ProviderAdapterEnsureThreadInput) {
-              const opened = yield* openAgent({
+              const { providerThread } = yield* openAgent({
                 operation: "create",
                 threadId: threadInput.threadId,
                 modelSelection: threadInput.modelSelection,
@@ -3943,7 +4063,11 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               ),
           ),
           resumeThread: Effect.fn("CursorAdapter.resumeThread")(
-            function* (threadInput: { readonly providerThread: OrchestrationV2ProviderThread }) {
+            function* (
+              threadInput: Parameters<
+                ProviderAdapter.ProviderAdapterSessionRuntime["resumeThread"]
+              >[0],
+            ) {
               const agentId = nativeThreadId(threadInput.providerThread);
               const { agent, providerThread } = yield* openAgent({
                 operation: "resume",
@@ -4138,13 +4262,101 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               const shell = backgroundShells.get(taskId);
               if (shell?.providerThreadId === providerThread.id) shell.stop();
             }),
+          stopTaskAndConfirm: Effect.fn("CursorAdapter.stopTaskAndConfirm")(function* ({
+            providerThread,
+            runId,
+            attemptId,
+            taskId,
+          }) {
+            const unconfirmed = () =>
+              new ProviderAdapter.ProviderAdapterProtocolError({
+                driver: CursorAgentSdk.CURSOR_PROVIDER,
+                detail: "Cursor could not confirm that the captured background shell ended.",
+              });
+            if (
+              confirmedShellExits.has(
+                shellExitKey({ providerThreadId: providerThread.id, runId, attemptId }, taskId),
+              )
+            )
+              return;
+            const agent = yield* Ref.get(liveAgent);
+            const shell = backgroundShells.get(taskId);
+            if (
+              shell === undefined ||
+              shell.providerThreadId !== providerThread.id ||
+              shell.runId !== runId ||
+              shell.attemptId !== attemptId ||
+              shell.agent !== agent
+            )
+              return yield* unconfirmed();
+            shell.retiring = true;
+            yield* Effect.try({ try: shell.stop, catch: unconfirmed });
+            if (!(yield* Deferred.await(shell.completed))) return yield* unconfirmed();
+          }),
           interruptTurn: Effect.fn("CursorAdapter.interruptTurn")(
             function* (turnInput: ProviderAdapter.ProviderAdapterInterruptInput) {
+              const capturedAgent = yield* Ref.get(liveAgent);
+              const capturedTurn = yield* Ref.get(activeTurn);
+              if (turnInput.requireExactActiveTurn === true) {
+                if (
+                  capturedTurn === null ||
+                  capturedTurn.providerTurnId !== turnInput.providerTurnId ||
+                  capturedTurn.agent !== capturedAgent
+                ) {
+                  return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver: CursorAgentSdk.CURSOR_PROVIDER,
+                    detail: `Cursor provider turn ${turnInput.providerTurnId} is not active.`,
+                  });
+                }
+                capturedTurn.interrupted = true;
+                stoppedAttempts.add(capturedTurn.input.attemptId);
+                return yield* capturedTurn.run.cancel;
+              }
+              if (
+                capturedAgent !== null &&
+                capturedAgent.nativeThreadId ===
+                  turnInput.providerThread.nativeThreadRef?.nativeId &&
+                (capturedAgent.pendingSend ||
+                  (retirementUnknown !== undefined && capturedAgent.retirement === undefined))
+              ) {
+                // A pending send can still report a shell after this Stop.
+                if (turnInput.requestRuntimeRestart === true)
+                  yield* stopCapturedRunShells(capturedAgent, turnInput.providerThread.id);
+                // Even without a returned run handle, attempt this captured
+                // session's close once. Its missing witness remains unknown.
+                yield* retireAgent(capturedAgent, true);
+              }
+              if (retirementUnknown !== undefined) return yield* retirementUnknown;
+              if (
+                capturedAgent?.retirement !== undefined &&
+                capturedAgent.lastTurn?.providerTurnId === turnInput.providerTurnId &&
+                capturedAgent.nativeThreadId === turnInput.providerThread.nativeThreadRef?.nativeId
+              ) {
+                if (turnInput.requestRuntimeRestart === true)
+                  yield* stopCapturedRunShells(capturedAgent, turnInput.providerThread.id);
+                yield* retireAgent(capturedAgent, true);
+                return;
+              }
               const context = yield* Ref.get(activeTurn);
-              // A user Stop ends what the agent left running too; a steer leaves it alone.
-              if (turnInput.requestRuntimeRestart === true) {
-                if (latestRunId !== undefined) stoppedRuns.add(latestRunId);
-                yield* stopBackgroundShells(turnInput.providerThread.id);
+              if (context === null && turnInput.requestRuntimeRestart === true) {
+                if (
+                  capturedAgent !== null &&
+                  capturedAgent.nativeThreadId ===
+                    turnInput.providerThread.nativeThreadRef?.nativeId
+                ) {
+                  if (
+                    capturedAgent.lastTurn !== null &&
+                    capturedAgent.lastTurn.providerTurnId !== turnInput.providerTurnId
+                  ) {
+                    return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                      driver: CursorAgentSdk.CURSOR_PROVIDER,
+                      detail: `Cursor provider turn ${turnInput.providerTurnId} is not active.`,
+                    });
+                  }
+                  yield* stopCapturedRunShells(capturedAgent, turnInput.providerThread.id);
+                  yield* retireAgent(capturedAgent, true);
+                }
+                return;
               }
               if (context?.providerTurnId !== turnInput.providerTurnId) {
                 return yield* new ProviderAdapter.ProviderAdapterProtocolError({

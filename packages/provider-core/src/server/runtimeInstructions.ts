@@ -1,6 +1,7 @@
 import type { AgentFeedbackMode } from "@t3tools/contracts";
 import type { JonesAppIdentity } from "@t3tools/contracts/jones/organizationMetadata";
 
+import { buildAppIdentityInstructions } from "./jones/AppIdentity.ts";
 import type { ProviderAdapterRuntimePolicy } from "./ProviderAdapter.ts";
 
 /** Feedback guidance is present only when the environment has opted in. */

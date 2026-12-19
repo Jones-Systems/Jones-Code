@@ -564,7 +564,7 @@ export function signalLinuxCgroupRootTerm(input: {
   } catch {}
 }
 
-function observePosixOwnershipLedger(input: {
+export function observePosixOwnershipLedger(input: {
   readonly childQueues: Map<number, Array<number>>;
   readonly controller: AcpPosixProcessTreeController;
   readonly frontier: Map<number, AcpOwnedPosixProcess>;

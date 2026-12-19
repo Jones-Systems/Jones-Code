@@ -364,9 +364,7 @@ interface ActivePiTurn {
     readonly messageId: MessageId;
     readonly nativeOfferId: string;
     readonly text: string | undefined;
-    readonly onNativeSteerOutcome:
-      | ProviderAdapter.ProviderAdapterV2SteerOutcomeCallback
-      | undefined;
+    readonly onNativeSteerOutcome: ProviderAdapter.ProviderAdapterSteerOutcomeCallback | undefined;
   }>;
   stopTreeRefs?: PiTurnTreeRefs | null;
   /** The provider/model Pi reported on its latest assistant message. */
@@ -714,7 +712,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
         readonly binding: ProviderRuntimeBinding;
         readonly complete: Effect.Effect<
           OrchestrationV2ProviderThread,
-          ProviderAdapter.ProviderAdapterV2Error
+          ProviderAdapter.ProviderAdapterError
         >;
       } | null = null;
       let registrationAttempted = initialSessionPath !== undefined;
@@ -2386,8 +2384,18 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
         }
         const dialogWasOpen = pendingPrompts.size !== 0;
         yield* cancelPendingPrompts(completedAt);
+        if (abortStartedAt !== null) {
+          promptAcknowledgments.forgetOwedReads(turnId);
+          const now = yield* Clock.currentTimeMillis;
+          const delay = dialogWasOpen
+            ? PI_PROMPT_ACK_DEADLINE
+            : Duration.millis(
+                Math.max(0, abortStartedAt + Duration.toMillis(PI_PROMPT_ACK_DEADLINE) - now),
+              );
+          yield* scheduleInterruptedAckExpiry(turnId, delay);
+        }
         // Stop or process exit drops Pi's queue, so an unread steer was lost; otherwise Pi read it before settling.
-        for (const messageId of turn.unreadSteers.splice(0)) {
+        for (const { messageId } of turn.unreadSteers.splice(0)) {
           yield* emitSteerStatus(
             turn,
             messageId,
@@ -2399,24 +2407,26 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
         const tokenUsage = readUsage ? yield* readTokenUsage(turn, completedAt) : undefined;
         const failure = interrupted ? null : (turn.rejectedPromptFailure ?? turn.failure);
         const status = interrupted ? "interrupted" : failure !== null ? "failed" : "completed";
+        const settledProviderTurn: OrchestrationV2ProviderTurn = {
+          ...turn.providerTurn,
+          ...(treeRefs === null || treeRefs.nativeTurnRef === undefined
+            ? {}
+            : { nativeTurnRef: treeRefs.nativeTurnRef }),
+          status,
+          completedAt,
+          ...(tokenUsage === undefined ? {} : { tokenUsage }),
+          turnTokenUsage: turnTokenUsage(turn, status),
+          ...(turn.reportedModel === undefined ? {} : { model: turn.reportedModel }),
+        };
+        const terminalEvidence =
+          turn.interrupted && evidenceKind === "provider_result"
+            ? "attributed_abort"
+            : evidenceKind;
         yield* emit({
           type: "provider_turn.updated",
           driver: PI_PROVIDER,
           threadId: turn.turnInput.threadId,
-          providerTurn: {
-            ...turn.providerTurn,
-            ...(treeRefs === null || treeRefs.nativeTurnRef === undefined
-              ? {}
-              : { nativeTurnRef: treeRefs.nativeTurnRef }),
-            ...(state.providerThread.nativeThreadRef === null
-              ? {}
-              : { nativeThreadRef: state.providerThread.nativeThreadRef }),
-            status,
-            completedAt,
-            ...(tokenUsage === undefined ? {} : { tokenUsage }),
-            turnTokenUsage: turnTokenUsage(turn, status),
-            ...(turn.reportedModel === undefined ? {} : { model: turn.reportedModel }),
-          },
+          providerTurn: settledProviderTurn,
         });
         yield* updateProviderThread(
           state,
@@ -4043,13 +4053,113 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
         return yield* forkSessionIntoCwd(sessionFile, { type: "nothing" }, providerThreadCreatedAt);
       });
 
-      const registerThread = Effect.fnUntraced(
-        function* (threadInput: ProviderAdapter.ProviderAdapterEnsureThreadInput, publish = true) {
-          if (rollbackBarrier !== null)
-            return yield* protocolError("Cannot register a Pi thread during rollback");
-          if (threadState !== null && threadState.activeTurn !== null) {
-            return yield* protocolError("Cannot register a Pi thread while a turn is active");
-          }
+      const bindingError = (detail: string) =>
+        new ProviderAdapter.ProviderRuntimeBindingError({ driver: PI_PROVIDER, detail });
+      const admitThread = (threadId: ThreadId) =>
+        Effect.suspend(() => {
+          if (lifecycle === undefined) return Effect.void;
+          if (started.runtimeGeneration === undefined || started.hasExited() || closed)
+            return bindingError("The Pi runtime generation is no longer available.");
+          return lifecycle.admit({ runtimeGeneration: started.runtimeGeneration, threadId });
+        });
+      const completeThreadBinding = Effect.fnUntraced(function* (
+        pending: NonNullable<typeof pendingBinding>,
+      ) {
+        const assertCurrent = Effect.suspend(() =>
+          pendingBinding !== pending ||
+          started !== pending.producer ||
+          pending.producer.hasExited() ||
+          threadState !== pending.state ||
+          closed ||
+          stopRequested
+            ? bindingError("The original Pi runtime no longer owns the loaded conversation.")
+            : Effect.void,
+        );
+        yield* assertCurrent;
+        const committed = yield* pending.complete;
+        yield* assertCurrent;
+        const generation = committed.runtimeIdentity?.runtimeGeneration;
+        const binding =
+          generation === undefined
+            ? undefined
+            : ProviderAdapter.runtimeBinding(committed, generation);
+        if (binding === undefined || !equivalentRuntimeBinding(binding, pending.binding))
+          return yield* bindingError("Pi publication returned a different runtime binding.");
+        pending.state.providerThread = committed;
+        pendingBinding = null;
+        return committed;
+      });
+
+      const withRegistration = <A, E>(effect: Effect.Effect<A, E>) =>
+        Effect.acquireUseRelease(
+          Effect.suspend(() => {
+            if (registrationInProgress)
+              return protocolError("Cannot register a Pi thread during registration");
+            registrationInProgress = true;
+            return Effect.void;
+          }),
+          () => effect,
+          () =>
+            Effect.sync(() => {
+              registrationInProgress = false;
+            }),
+        );
+
+      const registerThread = Effect.fnUntraced(function* (
+        threadInput: ProviderAdapter.ProviderAdapterEnsureThreadInput,
+        publish = true,
+      ) {
+        if (rollbackBarrier !== null)
+          return yield* protocolError("Cannot register a Pi thread during rollback");
+        if (threadState !== null && threadState.activeTurn !== null) {
+          return yield* protocolError("Cannot register a Pi thread while a turn is active");
+        }
+        if (pendingWake !== null) {
+          const state = threadState;
+          if (
+            state !== null &&
+            state === pendingWake.state &&
+            state.providerThread.appThreadId === threadInput.threadId &&
+            (threadInput.existingProviderThread === undefined ||
+              threadInput.existingProviderThread.nativeThreadRef?.nativeId ===
+                state.providerThread.nativeThreadRef?.nativeId)
+          )
+            return state.providerThread;
+          return yield* protocolError(
+            "Cannot switch Pi threads while native work is awaiting a turn",
+          );
+        }
+        if (pendingBinding !== null)
+          return yield* bindingError(
+            "A Pi runtime binding still requires its original publication.",
+          );
+        if (publish && !initialActivationPending) yield* admitThread(threadInput.threadId);
+        const existing = threadInput.existingProviderThread;
+        const resumeId = existing?.nativeThreadRef?.nativeId;
+        if (
+          publish &&
+          lifecycle !== undefined &&
+          resumeId != null &&
+          !(yield* sessionHeaderNamesCwd(resumeId))
+        )
+          return yield* bindingError(
+            "Pi cannot publish a replacement for a native session in a different workspace.",
+          );
+        const needsNewSession = resumeId == null && registrationAttempted;
+        registrationAttempted = true;
+        // This probe replaces switch_session as a resume's first request, so it keeps the lifecycle deadline.
+        // It also recovers a failed spawn session before lifecycleRequest offers to its dead queue.
+        let stateData =
+          resumeId != null || initialActivationPending
+            ? yield* request({ type: "get_state" }, PI_SESSION_TIMEOUT_MS)
+            : undefined;
+        const liveSessionFile = stateSessionFile(stateData);
+        // Switching replaces the session and reloads extensions, so keep an already attached file.
+        const alreadyOnResumeFile =
+          resumeId != null &&
+          liveSessionFile !== undefined &&
+          liveSessionFile === path.resolve(cwd, resumeId);
+        if (!alreadyOnResumeFile && (resumeId != null || needsNewSession)) {
           if (pendingWake !== null) {
             return yield* protocolError(
               "Cannot switch Pi threads while native work is awaiting a turn",
@@ -4713,6 +4823,14 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
         ),
         steerTurn: Effect.fn("PiAdapter.steerTurn")(
           function* (steerInput: ProviderAdapter.ProviderAdapterSteerInput) {
+            const inactive = () =>
+              steerInput.onNativeSteerOutcome === undefined
+                ? protocolError(`Pi turn ${steerInput.providerTurnId} is not active`)
+                : new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                    driver: PI_PROVIDER,
+                    providerThreadId: steerInput.providerThread.id,
+                    providerTurnId: steerInput.providerTurnId,
+                  });
             const turn = threadState?.activeTurn ?? null;
             if (turn === null || turn.providerTurn.id !== steerInput.providerTurnId) {
               return yield* inactive();
