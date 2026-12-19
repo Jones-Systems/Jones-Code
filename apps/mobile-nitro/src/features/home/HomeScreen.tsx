@@ -130,7 +130,6 @@ import {
 } from "../../ui/NavigationBar.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { impactHaptic, isListScrolling, waitForScrollIdle } from "../../ui/uikit.ts";
-import { HostPressurePill } from "./HostPressurePill.tsx";
 import * as Actions from "./threadListActions.ts";
 import { ThreadListSelectionBar } from "./ThreadListSelectionBar.tsx";
 import {
@@ -138,7 +137,7 @@ import {
   openNewChatWithDraft,
   useSelectedSplitDetail,
 } from "../../navigation/rootNavigation.ts";
-import { selectSplitDetail, useIsSplitExpanded, useSplitRole } from "../../navigation/splitView.ts";
+import { useIsSplitExpanded, useSplitRole } from "../../navigation/splitView.ts";
 import {
   type HardwareKeyboardCommand,
   nextEnvironmentId,
@@ -1641,19 +1640,7 @@ function ChatsContent() {
           onDelete={handleBulkDelete}
           onClearanceChange={setNoticeClearance}
         />
-      ) : (
-        <HostPressurePill
-          onClearanceChange={setNoticeClearance}
-          onOpenThread={(target) =>
-            selectSplitDetail<DetailRoutes, "Thread">(stackNavigation, splitRole, "Thread", {
-              environmentId: target.environmentId,
-              threadId: target.threadId,
-              title: target.title ?? "",
-              subtitle: "",
-            })
-          }
-        />
-      )}
+      ) : null}
     </View>
   );
 }
