@@ -10,6 +10,7 @@ import {
   AutoRoutingFamily,
   type AccountRoutingPreview,
   type AccountRoutingPreviewInput,
+  type AccountRoutingProvenance,
   type AccountRoutingRearmInput,
   type AccountRoutingUpdateInput,
   type FamilyRoutingPolicy,
@@ -28,6 +29,7 @@ import { matchingLimit } from "./reactiveAccountLimits.ts";
 import {
   billingSnapshot,
   activeRoutingRule,
+  deduplicateCandidatesByAccount,
   isAccountInPreferredSet,
   reroutesAgentPins,
 } from "./routingPolicy.ts";
@@ -72,21 +74,28 @@ function boundAccountStaleness(
     evaluation,
     previewPolicy,
     previewLimits,
+    provenance,
   }: Effect.Success<ReturnType<typeof previewRoutingPolicy>>,
   boundKey: string,
   { instanceId, model }: ModelSelection,
+  stored: AccountRoutingProvenance | undefined,
 ): boolean | undefined {
   // Baseline preferences are built from completed probes. Only an explicit rule
   // can exclude a missing account by preferred-set membership alone.
   const member = evaluation.launchCandidates.find(
     (candidate) => candidate.accountIdentityDigest === boundKey,
   );
+  // Resolve the freshest compatible reading before billing filters out launchers.
+  const [observedAccount] = deduplicateCandidatesByAccount(
+    observed.members.filter((candidate) => candidate.accountIdentityDigest === boundKey),
+  );
   if (
     previewPolicy?.exclude.includes(boundKey) ||
     (evaluation.preferenceSource === "rule" && !isAccountInPreferredSet(evaluation, boundKey)) ||
     evaluation.billingSafety.some((row) => row.accountKey === boundKey && row.paidOnVeto) ||
     matchingLimit(previewLimits, { accountIdentityDigest: boundKey, allowanceKey: model }) ||
-    member?.allowance.status === "blocked"
+    member?.allowance.status === "blocked" ||
+    (observedAccount?.evidence?.zeroAllowance ?? observedAccount?.allowance)?.status === "blocked"
   )
     return true;
 
@@ -104,8 +113,28 @@ function boundAccountStaleness(
     const billing = evaluation.billingSafety.find((row) => row.instanceId === instanceId);
     return billing?.attestationAllowed ? true : undefined;
   }
-  if (!member || member.allowance.status === "unknown") return undefined;
-  return false;
+  // An alias can supply allowance for selection, but cannot complete the
+  // running instance's missing probe. Only a verified winner settles identity.
+  if (
+    !bound ||
+    bound.allowance.status === "unknown" ||
+    !member ||
+    member.allowance.status === "unknown"
+  )
+    return undefined;
+  const winner = evaluation.decision;
+  if ("instanceId" in winner && winner.allowanceVerified) {
+    const selected = evaluation.launchCandidates.find(
+      (candidate) => candidate.instanceId === winner.instanceId,
+    );
+    if (selected?.accountIdentityDigest !== undefined)
+      return selected.accountIdentityDigest !== boundKey;
+  }
+  return (
+    stored !== undefined &&
+    (stored.policyRevision !== provenance.policyRevision ||
+      stored.familyEpoch !== provenance.familyEpoch)
+  );
 }
 
 const make = Effect.gen(function* () {
@@ -437,7 +466,7 @@ const make = Effect.gen(function* () {
     const routingStale =
       result._tag === "None"
         ? undefined
-        : boundAccountStaleness(result.value, boundKey, thread.modelSelection);
+        : boundAccountStaleness(result.value, boundKey, thread.modelSelection, provenance);
     return {
       ...(provenance === undefined ? {} : { accountRoutingProvenance: provenance }),
       ...(routingStale === undefined ? {} : { routingStale }),

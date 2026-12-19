@@ -571,8 +571,9 @@ const probeClaudeCapabilities = Effect.fn("ClaudeProvider.probeCapabilities")(fu
   environment?: NodeJS.ProcessEnv,
   cwd?: string,
   includeStatus: boolean | "usageOnly" = true,
-  autoRouting = false,
+  autoRoutingAccess?: Effect.Effect<boolean>,
 ) {
+  const autoRouting = autoRoutingAccess !== undefined;
   const includeUsage = includeStatus !== false;
   const includeSettings = includeStatus === true;
   // oxlint-disable-next-line effecttsgo/abort-controller-in-effect -- SDK accepts a controller and its gateway grace can outlive this probe.
@@ -628,6 +629,11 @@ const probeClaudeCapabilities = Effect.fn("ClaudeProvider.probeCapabilities")(fu
         : platform === "linux"
           ? LaunchedChild.makeLaunch(yield* ChildProcessSpawner.ChildProcessSpawner)
           : undefined;
+    if (autoRoutingAccess && !(yield* autoRoutingAccess))
+      return yield* new ClaudeCapabilitiesProbeSdkError({
+        operation: "initialize",
+        cause: "Claude Auto requires Usage access.",
+      });
     return yield* Effect.tryPromise({
       try: async () => {
         const q = claudeQuery({
@@ -662,7 +668,9 @@ const probeClaudeCapabilities = Effect.fn("ClaudeProvider.probeCapabilities")(fu
         const { getSettings } = q as ClaudeSettingsQuery;
         const [usage, settingsResult] = yield* Effect.all(
           [
-            includeUsage ? readClaudeQueryUsage(q) : Effect.undefined,
+            includeUsage && (!autoRoutingAccess || (yield* autoRoutingAccess))
+              ? readClaudeQueryUsage(q)
+              : Effect.undefined,
             includeSettings && getSettings
               ? Effect.tryPromise({
                   try: () => getSettings.call(q),

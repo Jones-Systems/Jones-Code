@@ -1,16 +1,31 @@
-import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
+import {
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ThreadId,
+  type ServerProvider,
+} from "@t3tools/contracts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as ManagedFolders from "../../project/ManagedProjectFolders.ts";
 import * as Instances from "../../provider/ProviderInstanceRegistry.ts";
-import { registerFamilyAdapter } from "./accountObservation.ts";
+import * as ServerSettings from "../../serverSettings.ts";
+import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
+import clientLaunchMigration from "../persistence/Migrations/112_JonesClientLaunchRequests.ts";
+import bindingMigration from "../persistence/Migrations/176_JonesAutoAccountBindings.ts";
+import * as RoutingControl from "./AccountRoutingControlService.ts";
 import { accountIdentityDigest } from "./accountBinding.ts";
-import { layer as policyLayer, RoutingPolicyStore } from "./routingPolicyStore.ts";
+import { makeAccountBindingStore } from "./accountBindingStore.ts";
+import { registerFamilyAdapter } from "./accountObservation.ts";
 import type { AccountAllowance } from "./policy.ts";
+import { layer as policyLayer, RoutingPolicyStore } from "./routingPolicyStore.ts";
+import { selectAutoAccount } from "./selectAutoAccount.ts";
 
 export const claudeLaunchFixture = (
   workspaceRoot: string,
@@ -82,8 +97,16 @@ export const claudeLaunchFixture = (
     });
     return instance;
   });
+  const layer = claudeRegistry(workspaceRoot, instances);
+  const providerInstances = Object.fromEntries(
+    instances.map(({ instanceId, enabled }) => [instanceId, { driver, enabled }]),
+  );
+  return { provider, layer, instanceId, driver, providerInstances };
+};
+
+function claudeRegistry(workspaceRoot: string, instances: readonly ProviderInstance[]) {
   const find = (id: ProviderInstanceId) => instances.find((instance) => instance.instanceId === id);
-  const layer = Layer.mergeAll(
+  return Layer.mergeAll(
     Layer.succeed(Instances.ProviderInstanceRegistry, {
       getInstance: (id) => Effect.succeed(find(id)),
       getCatalogSource: find,
@@ -100,10 +123,55 @@ export const claudeLaunchFixture = (
       isScratchProject: () => Effect.succeed(false),
     }),
   );
-  const providerInstances = Object.fromEntries(
-    instances.map(({ instanceId, enabled }) => [instanceId, { driver, enabled }]),
+}
+
+/** Run the driver's registered observer through all three Auto lookup paths. */
+export const probeClaudeDriverRouting = (
+  home: string,
+  instance: ProviderInstance,
+  model: string,
+) => {
+  const { instanceId, driverKind } = instance;
+  const projectId = ProjectId.make("synthetic");
+  const modelSelection = { instanceId, model };
+  const thread = {
+    id: ThreadId.make("bound"),
+    projectId,
+    modelSelection,
+    runtimeMode: "approval-required" as const,
+    worktreePath: null,
+  };
+  const layer = RoutingControl.layer.pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(
+        claudeRegistry(home, [instance]),
+        ServerSettings.layerTest({
+          providerInstances: { [instanceId]: { driver: driverKind, enabled: true } },
+        }),
+        policyLayer,
+      ),
+    ),
+    Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
   );
-  return { provider, layer, instanceId, driver, providerInstances };
+  return Effect.gen(function* () {
+    yield* clientLaunchMigration;
+    yield* bindingMigration;
+    const sql = yield* SqlClient.SqlClient;
+    const digest = accountIdentityDigest(driverKind, "synthetic");
+    yield* makeAccountBindingStore(sql, makeJonesTablePresence(sql)).commit(
+      { instanceId, digest },
+      [{ threadId: thread.id, payload: thread }],
+    );
+    const control = yield* RoutingControl.AccountRoutingControlService;
+    const selection = yield* selectAutoAccount({
+      projectId,
+      modelSelection,
+      runtimeMode: thread.runtimeMode,
+    }).pipe(Effect.result);
+    const preview = yield* control.preview({ projectId, family: "claudeAgent", model });
+    const advisory = yield* control.advisory(thread);
+    return { selection, preview, advisory, digest };
+  }).pipe(Effect.provide(layer));
 };
 
 /** Exercise the production decision and error mapping with a single blocking phase. */

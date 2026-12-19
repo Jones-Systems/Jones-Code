@@ -63,6 +63,7 @@ import {
 import { recordCodexExhaustion } from "./codexEvidence.ts";
 import {
   claudeAutoAccountIdentity,
+  claudeObservedPaidSafety,
   claudeProbeAllowance,
   observeClaudeNativeAccount,
 } from "./claudeEvidence.ts";
@@ -773,16 +774,145 @@ it.effect("omits staleness only while the bound probe is incomplete, then recove
   }).pipe(Effect.provide(layer));
 });
 
-it.effect("distinguishes missing Claude usage from a paid veto on the bound account", () => {
+it.effect.each(["weekly reset", "ordered policy"] as const)(
+  "marks a healthy binding stale when a sibling wins by %s, but not for an equivalent alias",
+  (scenario) => {
+    let sibling: AccountAllowance = eligible;
+    let bound: AccountAllowance = eligible;
+    const layer = routingControlFixture(
+      [
+        { id: "codex_a", observe: Effect.succeed(observation("bound", eligible)) },
+        { id: "codex_alias", observe: Effect.sync(() => observation("bound", bound)) },
+        { id: "codex_b", observe: Effect.sync(() => observation("other", sibling)) },
+      ],
+      driver,
+      { allowUnknownInRules: true },
+    );
+    return Effect.gen(function* () {
+      const control = yield* RoutingControl.AccountRoutingControlService;
+      const sql = yield* SqlClient.SqlClient;
+      const order = (expectedRevision: number, accounts: string[]) =>
+        control.update({
+          family: "codex",
+          expectedRevision,
+          context: { projectId, model },
+          action: {
+            type: "phases",
+            label: "Ordered",
+            phases: [
+              {
+                id: "one",
+                accounts,
+                strategy: "ordered",
+                drainTo: "normal",
+                until: "allHitWeeklyZero",
+                whenStalled: "wait",
+              },
+            ],
+          },
+        });
+      if (scenario === "ordered policy") yield* order(0, ["codex_a", "codex_b"]);
+      const winner = yield* selectAutoAccount({
+        projectId,
+        modelSelection: { family: "codex", model },
+        runtimeMode: "full-access",
+        preferredInstanceId: ProviderInstanceId.make("codex_alias"),
+      });
+      assert.equal(winner.binding.instanceId, "codex_alias");
+      const thread = {
+        id: ThreadId.make("bound-alias"),
+        projectId,
+        modelSelection: winner.modelSelection,
+        runtimeMode: "full-access" as const,
+        worktreePath: null,
+      };
+      yield* makeAccountBindingStore(sql, makeJonesTablePresence(sql)).commit(winner.binding, [
+        { threadId: thread.id, payload: thread },
+      ]);
+      const preview = control.preview({ family: "codex", projectId, model });
+      assert.equal((yield* preview).selectedInstanceId, "codex_a");
+      assert.propertyVal(yield* control.advisory(thread), "routingStale", false);
+      if (scenario === "ordered policy") {
+        const updated = yield* order(1, ["codex_b", "codex_a"]);
+        assert.equal(updated.revision, 2);
+        assert.equal(updated.epoch, 2);
+      } else {
+        sibling = {
+          status: "eligible",
+          weekly: [{ usedPercent: 10, resetsAt: DAY_MS / 2, durationMs: 7 * DAY_MS }],
+        };
+      }
+      const next = yield* preview;
+      assert.include(next.preferredAccounts, winner.binding.digest);
+      assert.equal(next.selectedInstanceId, "codex_b");
+      assert.deepEqual(yield* control.advisory(thread), {
+        accountRoutingProvenance: winner.binding.provenance,
+        routingStale: true,
+      });
+      if (scenario === "ordered policy") {
+        // An unverified pick cannot establish a new identity. The saved policy
+        // has still changed, and the bound allowance is fully known.
+        sibling = { status: "unknown" };
+        assert.equal(
+          (yield* preview).candidates.find((row) => row.instanceId === "codex_b")?.reason,
+          "selectedUnverified",
+        );
+        assert.propertyVal(yield* control.advisory(thread), "routingStale", true);
+      }
+      bound = { status: "unknown" };
+      assert.notProperty(yield* control.advisory(thread), "routingStale");
+      if (scenario === "ordered policy") {
+        bound = eligible;
+        yield* order(2, ["codex_a", "codex_b"]);
+        assert.equal((yield* preview).selectedInstanceId, "codex_a");
+        assert.propertyVal(yield* control.advisory(thread), "routingStale", false);
+      }
+    }).pipe(Effect.provide(layer));
+  },
+);
+
+it.effect("distinguishes missing Claude usage from confirmed exhaustion or a paid veto", () => {
   const family = ProviderDriverKind.make("claudeAgent");
   let paid = false;
+  let exhausted = false;
+  const reset = DateTime.formatIso(DateTime.makeUnsafe(DAY_MS));
   const layer = routingControlFixture(
     [
       {
         id: "bound",
-        observe: Effect.succeed({
-          ...observation("same", { status: "unknown" }),
-          billingSafety: () => ({ status: "unknown" as const, attestationAllowed: false }),
+        observe: Effect.sync(() => {
+          const usage = exhausted
+            ? ({
+                rate_limits_available: true,
+                rate_limits: {
+                  five_hour: { utilization: 100, resets_at: reset },
+                  seven_day: null,
+                  seven_day_opus: null,
+                  extra_usage: null,
+                },
+              } as const)
+            : undefined;
+          return {
+            ...observation("same", { status: "unknown" }),
+            allowance: (requested, now) =>
+              claudeProbeAllowance(
+                {
+                  email: "synthetic@example.invalid",
+                  organization: "Test",
+                  subscriptionType: "pro",
+                  tokenSource: "oauth",
+                  apiKeySource: "none",
+                  apiProvider: "firstParty",
+                  slashCommands: [],
+                  usageCheckedAt: DateTime.formatIso(DateTime.makeUnsafe(now)),
+                  ...(usage === undefined ? {} : { usage }),
+                },
+                requested,
+                now,
+                now,
+              ),
+            billingSafety: () => claudeObservedPaidSafety(usage),
+          };
         }),
       },
       {
@@ -823,6 +953,9 @@ it.effect("distinguishes missing Claude usage from a paid veto on the bound acco
       [{ threadId: thread.id, payload: thread }],
     );
     assert.notProperty(yield* control.advisory(thread), "routingStale");
+    exhausted = true;
+    assert.propertyVal(yield* control.advisory(thread), "routingStale", true);
+    exhausted = false;
     paid = true;
     assert.propertyVal(yield* control.advisory(thread), "routingStale", true);
   }).pipe(Effect.provide(layer));
@@ -1282,6 +1415,7 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
           id: "a",
           observe: (_cwd, _mode, _snapshot, recordPaid) =>
             observeClaudeNativeAccount({
+              usageAccess: Effect.succeed(true),
               cwd: root,
               configDir: root,
               customHome: true,
