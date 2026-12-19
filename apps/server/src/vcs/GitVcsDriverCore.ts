@@ -10835,7 +10835,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
   const listWorktreePaths: GitVcsDriver.GitVcsDriver["Service"]["listWorktreePaths"] = Effect.fn(
     "GitVcsDriver.listWorktreePaths",
-  )(function* (cwd) {
+  )(function* (cwd, options) {
     const { stdout, stdoutTruncated, format } = yield* executeWorktreeListOutput(
       "GitVcsDriver.listWorktreePaths",
       cwd,
@@ -10845,11 +10845,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     if (stdoutTruncated) return [];
     const records = decodeWorktreePorcelain(stdout, format);
     if (records === null) return [];
-    const candidates = records.flatMap((record, index) =>
-      !record.bare && record.prunable === null && path.isAbsolute(record.path)
-        ? [{ worktree: path.normalize(record.path), main: index === 0 }]
-        : [],
-    );
+    const candidates = records.flatMap((record, index) => {
+      if (record.bare || record.prunable !== null || !path.isAbsolute(record.path)) return [];
+      const worktree = path.normalize(record.path);
+      // A launch needs one linked checkout. Avoid probing every sibling on each validation.
+      if (options && (index === 0 || worktree !== options.linkedPath)) return [];
+      return [{ worktree, main: index === 0 }];
+    });
     if (candidates.length === 0) return [];
     const commonDir = yield* readGitCommonDir(cwd);
     if (commonDir === null) return [];
@@ -10861,6 +10863,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           // Locked registrations can outlive their checkouts, and Git can list a separate metadata
           // directory as the main worktree. Probe the current directory before granting access.
           const physical = yield* fileSystem.realPath(worktree);
+          if (options && physical !== options.linkedPath) return false;
           const prefix = "false\ntrue\n";
           const readPaths = (...args: string[]) =>
             executeGit(

@@ -139,6 +139,7 @@ function makeHarness(options: HarnessOptions = {}) {
     Layer.provide(serverSettings),
   );
   const outbox = EffectOutbox.layer.pipe(Layer.provide(database));
+  const branches = new Map<string, string>();
   const createWorktree = vi.fn(
     options.createWorktree ??
       ((input) =>
@@ -199,14 +200,22 @@ function makeHarness(options: HarnessOptions = {}) {
     }),
     Layer.mock(GitWorkflow.GitWorkflowService)({
       repositoryRoot: options.repositoryRoot ?? (() => Effect.succeed(activeProject.workspaceRoot)),
-      currentBranch: () => Effect.succeed(null),
+      currentBranch: (cwd) => Effect.succeed(branches.get(cwd) ?? null),
       listLocalBranchNames: () => Effect.succeed([]),
-      createWorktree,
+      createWorktree: (input, options) =>
+        createWorktree(input, options).pipe(
+          Effect.tap(({ worktree }) =>
+            Effect.sync(() => branches.set(worktree.path, worktree.refName)),
+          ),
+        ),
       // Every named base exists in this repository; no local branch occupies a
       // generated branch's parent path, so neither the fallback base nor flattening applies.
       hasCommit:
         options.hasCommit ?? (({ refName }) => Effect.succeed(!refName.startsWith("refs/heads/"))),
-      renameBranch,
+      renameBranch: (input) =>
+        renameBranch(input).pipe(
+          Effect.tap(({ branch }) => Effect.sync(() => branches.set(input.cwd, branch))),
+        ),
       resolveWorktreeBaseRemote:
         options.resolveWorktreeBaseRemote ??
         (({ refName }) => Effect.succeed({ remoteName: "origin", branchName: refName })),

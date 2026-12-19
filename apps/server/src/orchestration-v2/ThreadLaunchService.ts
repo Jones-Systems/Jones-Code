@@ -1036,6 +1036,21 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
       dispatchAccepted(command, project.workspaceRoot);
     const reused = input.reusedWorktree;
     const tracked = input.workspaceStrategy.type === "worktree" || reused !== undefined;
+    const verifyWorktree = Effect.fn("ThreadLaunchService.verifyWorktree")(function* (
+      worktreePath: string | null,
+      branch: string | null,
+      stage: "provision-worktree" | "release-run",
+    ) {
+      const fail = mapError(input, stage, threadId);
+      if (
+        !worktreePath ||
+        !branch ||
+        (yield* git
+          .currentBranch(worktreePath, { linkedTo: project.workspaceRoot })
+          .pipe(Effect.mapError(fail))) !== branch
+      )
+        return yield* fail("The recorded worktree is no longer registered on its prepared branch.");
+    });
     let createdWorktreePath: string | null = null;
     let createdBranch: string | null = null;
     let createdTaskFolder: string | null = null;
@@ -1741,6 +1756,17 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
         input.runSetupScript !== false &&
         strategy.type !== "auto" &&
         (yield* projectCommandsNow) === "permitted";
+      if (reused !== undefined) yield* verifyWorktree(worktreePath, branch, "provision-worktree");
+      if (
+        runsSetup &&
+        runId !== null &&
+        !(yield* isPreparing(threadId, runId, input.retryStartedAt))
+      )
+        return yield* mapError(
+          input,
+          "run-setup-script",
+          threadId,
+        )("Workspace preparation was superseded.");
       if (idle !== undefined && runsSetup)
         yield* idle.store
           .issueSetup(idle.identity)
@@ -1893,6 +1919,8 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
           yield* launchPreparation.value
             .ready(operation)
             .pipe(Effect.mapError(mapError(input, "release-run", threadId)));
+        else if (tracked && createdTaskFolder === null)
+          yield* verifyWorktree(worktreePath, createdBranch ?? branch, "release-run");
         // Auto admitted a new checkout at its project root. Release must check the
         // checkout this preparation recorded, including on a resumed preparation.
         const preparedAccountWorkspace =
@@ -2201,17 +2229,15 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
               )
             : releaseWorkspace,
       );
-      if (
-        runId === null ||
-        (Option.isNone(launchPreparation) &&
-          input.workspaceStrategy.type !== "worktree" &&
-          input.reusedWorktree === undefined &&
-          !observeExistingSetup)
-      ) {
-        return yield* preparingWorkspace;
-      }
-      const afterSequence = yield* threads.getThreadEventSequence(threadId);
+      if (runId === null) return yield* preparingWorkspace;
+      const observeInterruption =
+        Option.isSome(launchPreparation) || holdsWorkspace || observeExistingSetup;
+      const afterSequence = observeInterruption
+        ? yield* threads.getThreadEventSequence(threadId)
+        : undefined;
+      // A replay can carry an earlier retry's receipt while the same run is preparing again.
       if (!(yield* isPreparing(threadId, runId, input.retryStartedAt))) return;
+      if (afterSequence === undefined) return yield* preparingWorkspace;
       const interruption = threads
         .streamStoredEventsFrom({ threadId, afterSequence, eventType: "run.updated" })
         .pipe(

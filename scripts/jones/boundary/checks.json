@@ -766,11 +766,16 @@
       "tests": [
         "apps/server/src/jones/orchestration/WorkspacePreparationRead.test.ts",
         "apps/server/src/jones/orchestration-sync-597f909c/ThreadLaunchService.test.ts",
+        "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts",
+        "apps/server/src/jones/orchestration/ThreadLaunchService.jones.test.ts",
+        "apps/server/src/jones/ordinaryCheckout/LaunchPreparation.test.ts",
+        "apps/server/src/jones/ordinaryCheckout/CheckoutPreparation.test.ts",
         "apps/server/src/orchestration-v2/LegacyBootstrapWireTransport.test.ts",
         "apps/server/src/jones/persistence/EventLogPruning.test.ts"
       ],
       "commands": [
         "vp test run apps/server/src/jones/orchestration-sync-597f909c/ThreadLaunchService.test.ts apps/server/src/orchestration-v2/LegacyBootstrapWireTransport.test.ts apps/server/src/jones/persistence/EventLogPruning.test.ts apps/server/src/jones/orchestration/WorkspacePreparationRead.test.ts apps/server/src/orchestration-v2/Orchestrator.control-reads.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/orchestration-v2/ThreadLaunchService.test.ts apps/server/src/jones/orchestration/ThreadLaunchService.jones.test.ts apps/server/src/jones/ordinaryCheckout/LaunchPreparation.test.ts apps/server/src/jones/ordinaryCheckout/CheckoutPreparation.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp lint apps/server/src/jones/orchestration/PreparedCheckout.ts apps/server/src/jones/orchestration/WorkspacePreparationRead.ts apps/server/src/jones/orchestration/WorkspacePreparationRead.test.ts apps/server/src/orchestration-v2/Orchestrator.ts",
         "vp run --filter t3 typecheck",
         "node scripts/jones/check-boundary.ts --strict",

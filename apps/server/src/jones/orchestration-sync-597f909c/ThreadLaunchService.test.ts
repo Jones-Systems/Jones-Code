@@ -228,6 +228,7 @@ function makeHarness(options: HarnessOptions = {}) {
     Layer.provide(layerDatabase),
   );
   const layerOutbox = EffectOutbox.layer.pipe(Layer.provide(layerDatabase));
+  const branches = new Map<string, string>();
   const createWorktree = vi.fn(
     options.createWorktree ??
       ((input) =>
@@ -311,13 +312,21 @@ function makeHarness(options: HarnessOptions = {}) {
     }),
     Layer.mock(GitWorkflow.GitWorkflowService)({
       repositoryRoot: () => Effect.succeed(project.workspaceRoot),
-      createWorktree,
-      renameBranch,
+      createWorktree: (input, options) =>
+        createWorktree(input, options).pipe(
+          Effect.tap(({ worktree }) =>
+            Effect.sync(() => branches.set(worktree.path, worktree.refName)),
+          ),
+        ),
+      renameBranch: (input) =>
+        renameBranch(input).pipe(
+          Effect.tap(({ branch }) => Effect.sync(() => branches.set(input.cwd, branch))),
+        ),
       fetchWorktreeBaseCommit:
         options.fetchWorktreeBaseCommit ??
         (() => Effect.succeed({ commitSha: "remote-main-sha", remoteRefName: "origin/main" })),
       hasCommit: options.hasCommit ?? (() => Effect.succeed(false)),
-      currentBranch: () => Effect.succeed(null),
+      currentBranch: (cwd) => Effect.succeed(branches.get(cwd) ?? null),
       resolveWorktreeBaseRemote: () => Effect.succeed({ remoteName: "origin", branchName: "main" }),
       resolvePrimaryRemoteName: () => Effect.succeed("origin"),
       resolveDefaultBranchName: () => Effect.succeed("main"),
@@ -1572,6 +1581,116 @@ it.effect.each(["path", "branch", "detached", "before setup", "pruned", "unchang
       );
     }).pipe(Effect.provide(harness.layer));
   },
+);
+
+it.effect("a delayed retry receipt cannot repeat project-root setup during the next retry", () =>
+  Effect.gen(function* () {
+    const replayHeld = yield* Deferred.make<void>();
+    const deliverReplay = yield* Deferred.make<void>();
+    const bStarted = yield* Deferred.make<void>();
+    const finishB = yield* Deferred.make<void>();
+    const a = CommandId.make("retry-a");
+    const b = CommandId.make("retry-b");
+    let setups = 0;
+    const harness = makeHarness({
+      dispatch: (command, dispatch) =>
+        dispatch(command).pipe(
+          Effect.tap((result) =>
+            command.commandId === a && result.replayed
+              ? Deferred.succeed(replayHeld, undefined).pipe(
+                  Effect.andThen(Deferred.await(deliverReplay)),
+                )
+              : Effect.void,
+          ),
+        ),
+      runSetup: (input) => {
+        if (++setups <= 2)
+          return Effect.fail(
+            new ProjectSetupScriptRunner.ProjectSetupScriptOperationError({
+              operation: "openTerminal",
+              threadId: input.threadId,
+              worktreePath: input.worktreePath,
+              cause: "Initial launch and retry A fail",
+            }),
+          );
+        return (
+          setups === 3
+            ? Deferred.succeed(bStarted, undefined).pipe(Effect.andThen(Deferred.await(finishB)))
+            : Effect.void
+        ).pipe(Effect.as({ status: "no-script" as const }));
+      },
+    });
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const { threadId } = yield* launches.launch(
+        launchInput({ command: "initial", thread: "root", message: "Start in project root" }),
+      );
+      const failed = yield* preparationSettled(threadId);
+      assert.equal(failed.runs[0]?.status, "failed");
+      const runId = failed.runs[0]!.id;
+      const retry = (commandId: CommandId) =>
+        launches.retryPreparation({ commandId, threadId, runId });
+      // Join only A's background preparation, including its reservation finalizer.
+      // B must remain blocked while every fiber started by the replay finishes.
+      const retryA = Effect.gen(function* () {
+        const active = new Set<Fiber.Fiber<unknown, unknown>>();
+        const receipt = yield* retry(a).pipe(
+          Effect.withSupervisor({
+            onStart: (fiber) => active.add(fiber),
+            onEnd: (fiber) => active.delete(fiber),
+            onBlock: () => {},
+            onUnblock: () => {},
+          }),
+        );
+        yield* Fiber.awaitAll([...active]);
+        assert.isFalse(yield* launches.preparationActive(a));
+        return receipt;
+      });
+      const accepted = yield* retryA;
+      assert.equal((yield* threads.getThreadProjection(threadId)).runs[0]?.status, "failed");
+      assert.equal(setups, 2);
+      const delayed = yield* retryA.pipe(Effect.forkChild);
+      yield* Deferred.await(replayHeld);
+      yield* retry(b);
+      yield* Deferred.await(bStarted);
+      yield* Deferred.succeed(deliverReplay, undefined);
+      const replay = yield* Fiber.join(delayed);
+      assert.deepEqual(replay.storedEvents, accepted.storedEvents);
+      assert.isNotEmpty(replay.storedEvents);
+      assert.equal((yield* threads.getThreadProjection(threadId)).runs[0]?.status, "preparing");
+      assert.equal(setups, 3);
+      const afterSequence = yield* threads.getThreadEventSequence(threadId);
+      yield* Deferred.succeed(finishB, undefined);
+      yield* threads.streamStoredEventsFrom({ threadId, afterSequence }).pipe(
+        Stream.filter(
+          ({ event }) => event.type === "run.updated" && event.payload.status !== "preparing",
+        ),
+        Stream.runHead,
+      );
+      assert.equal((yield* threads.getThreadProjection(threadId)).runs[0]?.status, "starting");
+      assert.deepEqual(
+        harness.runSetup.mock.calls.map(([input]) => input.worktreePath),
+        ["/repo", "/repo", "/repo"],
+      );
+      const starts = (yield* outbox.listByThreadId(threadId)).filter(
+        (effect) => effect.request.type === "provider-turn.start",
+      );
+      assert.deepEqual(
+        starts.map((effect) => effect.commandId),
+        ["retry-b:release"],
+      );
+    }).pipe(
+      Effect.ensuring(
+        Effect.andThen(
+          Deferred.succeed(deliverReplay, undefined),
+          Deferred.succeed(finishB, undefined),
+        ),
+      ),
+      Effect.provide(harness.layer),
+    );
+  }),
 );
 
 it.effect(
