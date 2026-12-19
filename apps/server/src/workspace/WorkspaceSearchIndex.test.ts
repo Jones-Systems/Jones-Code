@@ -16,7 +16,10 @@ import * as Deferred from "effect/Deferred";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Distinguishes the explicit synthetic finder fixture from task-owned temporary real workspaces.
 import * as NodeFS from "node:fs";
 import * as NativeRuntime from "../jones/workspace/nativeSearchRuntime.ts";
-import { nativeSearchProbeTestLayer } from "../jones/serverParallelism/nativeWorkspace.testkit.ts";
+import {
+  nativeSearchProbeTestLayer,
+  withFixtureContentSearch,
+} from "../jones/serverParallelism/nativeWorkspace.testkit.ts";
 import { WorkspaceSearchProbe } from "../jones/serverCompute/searchProbeClient.ts";
 
 const WorkspaceSearchIndex = {
@@ -43,6 +46,7 @@ const WorkspaceSearchIndex = {
               }),
             }),
       ),
+      Effect.map(withFixtureContentSearch),
     ),
 };
 
