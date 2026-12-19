@@ -108,7 +108,11 @@ import { buildThreadRouteParams } from "../../threadRoutes";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { environmentAtomList, environmentIdsKey } from "../../state/environmentAtomList";
 import { usePaginatedBranches, useThreadSearch } from "../../state/queries";
-import { formatEnvironmentQueryError, useEnvironmentQuery } from "../../state/query";
+import {
+  formatEnvironmentQueryError,
+  useEnvironmentQuery,
+  useEnvironmentSubscription,
+} from "../../state/query";
 import { providersIgnoringCheckedAtAtom, serverEnvironment } from "../../state/server";
 import { threadFamilies } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -234,7 +238,7 @@ const EMPTY_DRAFT: DraftState = {
   savedThreadId: "",
   threadMode: "new_thread",
   sendMode: "queue",
-  workspaceMode: "worktree",
+  workspaceMode: "auto",
   baseRef: "",
   startFromOrigin: true,
   existingWorktreePath: "",

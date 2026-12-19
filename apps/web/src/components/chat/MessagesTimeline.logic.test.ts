@@ -1,3 +1,4 @@
+import { mSource } from "gt-react";
 import { ThreadId, type WorktreeSetupSnapshot } from "@t3tools/contracts";
 import {
   CheckpointRef,
@@ -66,7 +67,7 @@ describe("deriveMessagesTimelineRows", () => {
         toolCallVisibility,
       };
       expect(deriveMessagesTimelineRows(input)).toEqual([]);
-      expect(timelineTurnFoldRunIdsByEntryId(input).size).toBe(0);
+      expect(timelineTurnFoldRunIdsByEntryId(input, mSource).size).toBe(0);
     },
   );
 

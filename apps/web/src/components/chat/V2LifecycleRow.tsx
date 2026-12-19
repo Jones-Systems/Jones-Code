@@ -1,4 +1,7 @@
-import { T, Var, msg, useGT, useMessages, type Msg } from "gt-react";
+import { ProviderAccountGlyph } from "../../jones/composer/ProviderShortcutIcon";
+import { SubagentEnvironmentBadge } from "../../jones/remoteAgentLineage/SubagentEnvironmentBadge";
+import { SubagentHoverTooltip } from "../../jones/remoteAgentLineage/SubagentHoverTooltip";
+import { ThreadHoverCardPopup } from "../ThreadHoverCard";
 import { textDirection } from "~/textDirection";
 import { runStopReasonLabel } from "@t3tools/client-runtime/contract-labels";
 import { subagentAccountDisplayName } from "../../jones/subagents/accountDisplayName";
@@ -67,6 +70,7 @@ import {
 
 import { Spinner } from "../ui/spinner";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { Tooltip, TooltipTrigger } from "../ui/tooltip";
 import {
   applyProviderInstanceSettings,
   brandProviderInstanceEntries,
@@ -276,16 +280,18 @@ function SubagentAvatar({
   status?: OrchestrationV2TurnItem["status"] | undefined;
   plain?: boolean | undefined;
 }) {
+  // Jones's account glyph carries the account itself, so only the upstream icon shows a tab.
+  const instanceTab = showBadge && accountDisplayName === undefined;
   return (
     <span
       aria-hidden
       className={cn(
         "relative inline-flex shrink-0 items-center justify-center",
         // The inset keeps the logo where a centered 16px icon sits in the 24px timeline column.
-        plain && showBadge ? "h-6 min-w-6 pl-1" : "size-6",
+        plain && instanceTab ? "h-6 min-w-6 pl-1" : "size-6",
         !plain && "rounded-full border border-border/70 bg-muted ring-2 ring-background",
         // Room for the account tab, so the next stacked avatar does not cover it.
-        driver && showBadge && !plain && "mr-5",
+        driver && instanceTab && !plain && "mr-5",
       )}
     >
       {driver && accountDisplayName !== undefined ? (
@@ -743,18 +749,8 @@ function SubagentTimelineLink(props: {
         )
       }
     >
-      <SubagentTimelineTooltip
-        {...props}
-        remote={remote}
-        elapsed={agent ? <AgentElapsed agent={projectedSubagentsToRuntime([agent])[0]!} /> : null}
-        model={agent?.model ?? null}
-        modelSelection={agent?.modelSelection}
-        status={liveStatus}
-        result={agent?.result ?? props.result}
-        progress={agent?.progress ?? props.progress}
-      />
-      <ThreadHoverCardPopup>{tooltip}</ThreadHoverCardPopup>
-    </Tooltip>
+      {tooltip}
+    </SubagentHoverTooltip>
   );
 }
 

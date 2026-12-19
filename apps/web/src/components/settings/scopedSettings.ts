@@ -339,7 +339,8 @@ export function planScopedSettingsPatch(
   scope: ResolvedSettingsScope,
   environments: readonly ScopedSettingsEnvironment[],
   patch: ScopedSettingsPatch,
-  options?: { readonly deviceOnly?: boolean },
+  optionsOrResolver?: { readonly deviceOnly?: boolean } | ScopedDestinationResolver,
+  destinationResolver?: ScopedDestinationResolver,
   m: M = mSource,
 ) {
   const options = typeof optionsOrResolver === "function" ? undefined : optionsOrResolver;

@@ -237,21 +237,21 @@ export function keybindingSearchAnchorId<Command extends KeybindingCommand>(comm
 
 const untranslated = ((message) => message) as MessageResolver;
 
-const KEYBINDING_SEARCH_ITEMS = STATIC_KEYBINDING_COMMANDS.toSorted((left, right) =>
-  commandLabel(left).localeCompare(commandLabel(right)),
-).map((command) => {
-  const defaultKeys = DEFAULT_KEYBINDINGS.filter((binding) => binding.command === command).map(
-    (binding) => binding.key,
-  );
-  return {
-    id: keybindingSearchAnchorId(command),
-    title: commandLabel(command, untranslated),
-    to: "/settings/keybindings" as const,
-    keybindingCommand: command,
-    searchTerms: [command, ...defaultKeys],
-    secondary: true,
-  };
-});
+const KEYBINDING_SEARCH_ITEMS = filterThreadJumpCommands(STATIC_KEYBINDING_COMMANDS)
+  .toSorted((left, right) => commandLabel(left).localeCompare(commandLabel(right)))
+  .map((command) => {
+    const defaultKeys = DEFAULT_KEYBINDINGS.filter((binding) => binding.command === command).map(
+      (binding) => binding.key,
+    );
+    return {
+      id: keybindingSearchAnchorId(command),
+      title: commandLabel(command, untranslated),
+      to: "/settings/keybindings" as const,
+      keybindingCommand: command,
+      searchTerms: [command, ...defaultKeys],
+      secondary: true,
+    };
+  });
 
 export function sourceControlHostSettingsSearchId(kind: string) {
   return `source-control-host-${kind}` as const;
@@ -657,23 +657,6 @@ const SETTINGS_SEARCH_ITEMS = [
     title: msg("Boring sidebar (group by project)"),
     to: "/settings/labs",
     searchTerms: [msg("beta folders project tree classic sidebar")],
-  },
-  {
-    id: "thread-groups",
-    title: msg("Thread groups"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    searchTerms: [
-      msg(
-        "beta group related threads sidebar machines add to group move to group organize by topic projects forks subagents",
-      ),
-    ],
-  },
-  {
-    id: "thread-group-tint",
-    title: msg("Group color background"),
-    to: "/settings/labs",
-    searchTerms: [msg("beta thread group tint colour background highlight sidebar")],
   },
   {
     id: "boring-sidebar-multiline",
@@ -2071,8 +2054,15 @@ export function searchSettings(
       const fields = [
         title,
         displayedTitle,
-        normalizeSearchText(translate(SETTINGS_SECTION_LABELS[item.to])),
-        normalizeSearchText(displayedNavLabel),
+        ...[...sectionLabels].flatMap((label) => {
+          const sourceLabel = mSource(label);
+          const translated = translate(label);
+          const source = normalizeSearchText(sourceLabel);
+          return translated === sourceLabel ? [source] : [source, normalizeSearchText(translated)];
+        }),
+        ...(category
+          ? [normalizeSearchText(category), normalizeSearchText(translate(category))]
+          : []),
         ...(item.searchTerms ?? []).map((term) => normalizeSearchText(mSource(term))),
         ...(item.searchTerms ?? []).map((term) => normalizeSearchText(translate(term))),
       ];

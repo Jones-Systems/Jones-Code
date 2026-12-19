@@ -133,12 +133,22 @@ export function AssistantSelectionToolbar({
     // an earlier position near the right edge would wrap them sooner.
     toolbar.style.left = "0px";
     toolbar.style.maxWidth = `${resolveSelectionToolbarMaxWidth({ bounds: selection.placement.bounds, viewport })}px`;
-    const position = resolveSelectionToolbarPosition({
-      ...selection.placement,
-      release: onCite ? (selection.placement.release ?? null) : null,
-      size: { width: toolbar.offsetWidth, height: toolbar.offsetHeight },
-      viewport,
-    });
+    const size = { width: toolbar.offsetWidth, height: toolbar.offsetHeight };
+    // Jones anchors the actions beside the selected text, nearest the pointer that made it; a
+    // selection with no room beside it falls back to the column above or below it.
+    const position =
+      resolveCitationPlacement({
+        rects: selection.rects,
+        pointer: selection.pointer,
+        toolbar: size,
+        viewport,
+      }) ??
+      resolveSelectionToolbarPosition({
+        ...selection.placement,
+        release: onCite ? (selection.placement.release ?? null) : null,
+        size,
+        viewport,
+      });
     toolbar.style.left = `${position.x}px`;
     toolbar.style.top = `${position.y}px`;
     toolbar.style.visibility = "visible";

@@ -1,6 +1,7 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import type { DeviceStreamClient, DeviceStreamEvents } from "@t3tools/client-runtime/device/stream";
 import { EnvironmentId } from "@t3tools/contracts";
+import { mSource } from "gt-react";
 import { AtomRegistry } from "effect/reactivity";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { deviceStreamScreenAtom } from "../../components/device/deviceStreamScreen";
@@ -51,6 +52,7 @@ it("fences callbacks immediately when a route report retires an atom-owned strea
       unauthorized,
     };
     const atom = deviceStreamSessionAtom({
+      resolve: mSource,
       environmentId: EnvironmentId.make("test"),
       hostId: "host",
       platform: "ios",
@@ -109,6 +111,7 @@ it("disposes a live stream registry without recreating cleared screen atoms", ()
   const registry = AtomRegistry.make();
   try {
     const atom = deviceStreamSessionAtom({
+      resolve: mSource,
       environmentId: EnvironmentId.make("test"),
       hostId: "host",
       platform: "ios",

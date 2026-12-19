@@ -131,10 +131,16 @@ vi.mock(import("~/components/settings/ProjectDefaultsSettings"), () => ({
 vi.mock(import("~/components/settings/ProjectActionsSettings"), () => ({
   ProjectActionsSettings: () => <></>,
 }));
-vi.mock(import("~/state/assets"), async (original) => ({
-  ...(await original()),
-  projectFaviconUrlAtom: () => emptyFavicon,
-}));
+vi.mock(import("~/state/assets"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    // The family carries a `refresh` command; keep it and stub only the URL atom.
+    projectFaviconUrlAtom: Object.assign(() => emptyFavicon, {
+      refresh: actual.projectFaviconUrlAtom.refresh,
+    }),
+  };
+});
 vi.mock(import("~/assets/assetUrls"), async (original) => ({
   ...(await original()),
   useAssetUrlState: () => ({ _tag: "Loading" as const }),

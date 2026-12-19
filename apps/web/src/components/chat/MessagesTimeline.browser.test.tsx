@@ -64,7 +64,6 @@ import { collectThreadFindRanges } from "./threadFindHighlights";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { readTimelinePosition, rememberTimelinePosition } from "./timelineScrollAnchoring";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
-import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { serverEnvironment } from "../../state/server";
 
 const environmentQuery = vi.hoisted(() => ({

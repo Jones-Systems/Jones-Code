@@ -1,3 +1,4 @@
+import type { threadActivityLabel } from "@t3tools/client-runtime/jones/thread-activity-label";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
 import type { ToolCallDiffTarget } from "../../diffPanelStore";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";

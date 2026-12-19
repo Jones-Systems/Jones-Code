@@ -90,10 +90,11 @@ const fixture = vi.hoisted(() => ({
 }));
 
 // Every other surface method is a no-op; `then` stays undefined so awaiting the surface resolves to it.
-const createFakeSurface = (options: GhosttyTerminalSurfaceOptions): object =>
+const createFakeSurface = (options: GhosttyTerminalSurfaceOptions, getText: () => string): object =>
   new Proxy(
     {
       input: document.createElement("textarea"),
+      getText,
       focus: () => {
         if (fixture.emitFocusInput) options.onData("\u001b[I");
       },
@@ -122,7 +123,7 @@ vi.mock("@t3tools/terminal-ghostty/surface", () => ({
         fixture.pendingSurfaces.push(() => {
           fixture.typeIntoSurface = options.onData;
           fixture.pressKey = options.beforeKey ?? null;
-          resolve(createFakeSurface(options));
+          resolve(createFakeSurface(options, () => fixture.surfaceText[surfaceIndex] ?? ""));
         });
       }),
   },
@@ -412,6 +413,32 @@ function setup(originalStatus: "starting" | "running" | "exited" = "exited") {
   useTerminalUiStateStore.setState(useTerminalUiStateStore.getInitialState());
   return { original, other };
 }
+
+it("copies output from the active terminal in both toolbar layouts", async () => {
+  const { other: threadRef } = setup();
+  const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  const writeText = vi.fn(async (_text: string) => {});
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  const drawer = { threadRef, onCloseTerminal: () => {} };
+  try {
+    await using screen = await render(<Drawer {...drawer} />);
+    await act(async () => fixture.pendingSurfaces.shift()?.());
+    fixture.surfaceText[0] = "First terminal output";
+    await screen.getByRole("button", { name: "Copy terminal contents" }).click();
+    await expect.poll(() => writeText.mock.lastCall?.[0]).toBe("First terminal output");
+
+    await screen.rerender(
+      <Drawer {...drawer} terminalIds={["term-1", "term-2"]} activeTerminalId="term-2" />,
+    );
+    await act(async () => fixture.pendingSurfaces.shift()?.());
+    fixture.surfaceText[1] = "Second terminal output";
+    await screen.getByRole("button", { name: "Copy terminal contents" }).click();
+    await expect.poll(() => writeText.mock.lastCall?.[0]).toBe("Second terminal output");
+  } finally {
+    if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  }
+});
 
 it("accepts focus reports when a terminal finishes loading while focused", async () => {
   const { other: threadRef } = setup();

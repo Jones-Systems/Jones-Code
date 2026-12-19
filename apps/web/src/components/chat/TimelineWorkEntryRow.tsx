@@ -887,7 +887,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       {(expanded || ctx.findActive) && workEntry.questionAnswer ? (
         <QuestionAnswerHistory
           answer={workEntry.questionAnswer}
-          questions={userInputRequestQuestions(workEntry.structuredPayload)}
+          questions={questionDefinitions}
           hidden={!expanded}
           revealRef={findRevealRef(() => {
             if (!expanded) toggleExpanded();

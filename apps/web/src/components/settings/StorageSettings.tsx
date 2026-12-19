@@ -33,9 +33,8 @@ import { useNowMinute } from "../../hooks/useNowMinute";
 import { useDebouncedValue } from "../../state/queries";
 import { AnimatedHeight } from "../AnimatedHeight";
 import { Button } from "../ui/button";
-import { toastManager } from "../ui/toast";
-import { getMessages, mSource, msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
-import { useFormattingLocale } from "../../i18n/I18nProvider";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { getMessages, mSource, msg, T, useGT, useMessages, plural } from "gt-react";
 import type { MessageResolver } from "../../i18n/messages";
 
 import { Input } from "../ui/input";
@@ -489,7 +488,7 @@ function CleanupSection() {
         return unconfirmed(
           isAtomCommandInterrupted(result)
             ? "The request was interrupted; check the retained report before trying again."
-            : String(squashAtomCommandFailure(result)),
+            : atomCommandFailureMessage(result, await getMessages()),
         );
       if (operation === "propose" || operation === "retire")
         setArrivedReportKey(
@@ -606,24 +605,7 @@ function CleanupSection() {
         .filter((environment) =>
           state.some((entry) => entry.environmentId === environment.environmentId && entry.allowed),
         )
-        .map(async (environment) => {
-          const result = await run({ environmentId: environment.environmentId, input: {} });
-          if (result._tag === "Success") {
-            const failures = result.value.entries.filter((entry) => entry.outcome === "failed");
-            if (failures.length > 0)
-              toastManager.add({
-                type: "error",
-                title: gt`Cleanup failed on ${{ label: environment.label }}`,
-                description: failures[0]!.reason,
-              });
-          } else if (!isAtomCommandInterrupted(result)) {
-            toastManager.add({
-              type: "error",
-              title: gt`Could not run cleanup on ${{ label: environment.label }}`,
-              description: atomCommandFailureMessage(result, await getMessages()),
-            });
-          }
-        }),
+        .map((environment) => execute(environment, "cleanup", {})),
     ).finally(() => setPending(false));
   };
   return (
