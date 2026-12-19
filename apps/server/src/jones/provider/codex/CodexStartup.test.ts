@@ -23,6 +23,54 @@ const makeProducer = Effect.fn("CodexStartup.test.makeProducer")(function* (
 });
 
 describe("Codex startup caller budget", () => {
+  it.effect("closes a stalled queue offer at expiry and leaves an enqueued ACK independent", () =>
+    Effect.gen(function* () {
+      const startup = makeCodexStartup(100);
+      const issued = yield* Deferred.make<() => boolean>();
+      const blocked = yield* startup
+        .run(
+          "start",
+          startup.withinPermit(
+            Effect.gen(function* () {
+              const dispatch = yield* startup.dispatch;
+              assert.isDefined(dispatch);
+              yield* Deferred.succeed(issued, dispatch.canEnqueue);
+              return yield* Effect.never;
+            }),
+          ),
+        )
+        .pipe(Effect.flip, Effect.forkChild);
+      const canEnqueue = yield* Deferred.await(issued);
+      assert.isTrue(canEnqueue());
+      yield* TestClock.adjust(100);
+      assert.isFalse(canEnqueue());
+      assert.nestedPropertyVal(yield* Fiber.join(blocked), "cause.stage", "outgoing queue");
+
+      const sent = yield* Deferred.make<void>();
+      const ack = yield* Deferred.make<void>();
+      const accepted = yield* startup
+        .run(
+          "start",
+          startup.withinPermit(
+            Effect.gen(function* () {
+              const dispatch = yield* startup.dispatch;
+              assert.isDefined(dispatch);
+              assert.isTrue(dispatch.canEnqueue());
+              dispatch.enqueued();
+              yield* Deferred.succeed(sent, undefined);
+              yield* Deferred.await(ack);
+            }),
+          ),
+        )
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(sent);
+      yield* TestClock.adjust(600_000);
+      assert.isUndefined(accepted.pollUnsafe());
+      yield* Deferred.succeed(ack, undefined);
+      yield* Fiber.join(accepted);
+    }),
+  );
+
   it.effect.each(["ensure", "fork"] as const)(
     "expires a %s permit waiter without issuing or fencing a request",
     (operation) =>

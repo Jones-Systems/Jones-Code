@@ -50,6 +50,7 @@ import {
   type FamilyRoutingTraits,
   type ObservedPaidSafety,
 } from "./policy.ts";
+import { recordCodexExhaustion } from "./codexEvidence.ts";
 import { recordReactiveAccountLimit } from "./reactiveAccountLimits.ts";
 import { RoutingPolicyStore, makeRoutingPolicyStore } from "./routingPolicyStore.ts";
 import { makeAccountRoutingRpcHandlers } from "./rpcHandlers.ts";
@@ -202,7 +203,10 @@ it("keeps the registered family adapter across registry wrapping and checks the 
 
 const run = (
   candidates: ReadonlyArray<Candidate>,
-  options?: Pick<SelectAutoAccountInput, "routingPolicyStore" | "preferredInstanceId">,
+  options?: Pick<
+    SelectAutoAccountInput,
+    "routingPolicyStore" | "preferredInstanceId" | "excludedAccountDigest"
+  >,
   family = driver,
   traits?: FamilyRoutingTraits,
 ) => {
@@ -226,6 +230,41 @@ it.effect("launches a deterministic representative of a single verified account"
     const preferred = yield* run(members, { preferredInstanceId: alias });
     assert.deepEqual(preferred.binding, { ...standard.binding, instanceId: alias });
   }),
+);
+
+it.effect(
+  "excludes failed Codex aliases for one selection and learns only verified limits until reset",
+  () =>
+    Effect.gen(function* () {
+      const identity = "synthetic-codex-exhausted";
+      const digest = accountIdentityDigest("codex", identity);
+      const aliases = ["codex", "codex_malcolm_codex"].map((id) => ({
+        id,
+        observe: Effect.succeed(observation(identity, eligible)),
+      }));
+      const members = [
+        ...aliases,
+        fast("codex_other", {
+          status: "eligible",
+          weekly: [{ usedPercent: 84, resetsAt: 3 * DAY_MS, durationMs: 7 * DAY_MS }],
+        }),
+      ];
+      assert.equal((yield* run(members)).binding.digest, digest);
+      assert.equal(
+        (yield* run(members, { excludedAccountDigest: digest })).binding.instanceId,
+        "codex_other",
+      );
+      assert.equal((yield* run(members)).binding.digest, digest);
+      recordCodexExhaustion(digest, "1970-01-01T00:00:10.000Z", 0);
+      assert.equal((yield* run(members)).binding.instanceId, "codex_other");
+      yield* TestClock.adjust("10 seconds");
+      assert.equal((yield* run(members)).binding.digest, digest);
+      recordCodexExhaustion(digest, undefined, 10_000);
+      yield* TestClock.adjust("299 seconds");
+      assert.equal((yield* run(members)).binding.instanceId, "codex_other");
+      yield* TestClock.adjust("1 second");
+      assert.equal((yield* run(members)).binding.digest, digest);
+    }),
 );
 
 it.effect("admits a boolean option sent as text and routes it as a boolean", () =>

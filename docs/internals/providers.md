@@ -51,6 +51,15 @@ and removal must respect those leases instead of replacing executables under a r
 
 ## Codex account failover
 
+Codex Auto can replace the first account once when a fresh launch proves
+the prompt never reached the outgoing queue. The queue offer ends the
+60-second start budget and starts the independent 600-second acknowledgement
+wait. Even an explicit rejection after that offer cannot authorize resending
+the prompt. The replacement keeps the same run and records a new attempt,
+provider thread and Auto binding together under the original start claim.
+A verified subscription limit applies to every alias until reset, or for
+five minutes when the reset is unknown.
+
 An attributed native usage-limit or availability failure can continue on another enabled,
 compatible Codex instance. Compatibility must prove shared native history; a matching driver
 alone is insufficient. Saved thread defaults and the failed run's captured model/options have

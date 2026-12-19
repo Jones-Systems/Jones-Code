@@ -667,6 +667,7 @@ const openCodexHarness = Effect.fn("CodexAdapterV2.test.openCodexHarness")(funct
   options: {
     readonly scenario?: string;
     readonly client?: FakeCodexClientOptions;
+    readonly startupBudgetMs?: number;
     readonly compatibility?: CodexAdapterV2.CodexAdapterV2Options["compatibility"];
     readonly onUsageLimits?: CodexAdapterV2.CodexAdapterV2Options["onUsageLimits"];
     readonly models?: CodexAdapterV2.CodexAdapterV2Options["models"];
@@ -694,6 +695,7 @@ const openCodexHarness = Effect.fn("CodexAdapterV2.test.openCodexHarness")(funct
     settings: DEFAULT_CODEX_SETTINGS,
     environment: {},
     clientFactory: { open: () => Effect.succeed(fake.client) },
+    ...(options.startupBudgetMs === undefined ? {} : { startupBudgetMs: options.startupBudgetMs }),
     ...(options.compatibility === undefined ? {} : { compatibility: options.compatibility }),
     ...(options.onUsageLimits === undefined ? {} : { onUsageLimits: options.onUsageLimits }),
     ...(options.models === undefined ? {} : { models: options.models }),
@@ -904,6 +906,8 @@ describe("CodexAdapterV2 session lifecycle & initialize", () => {
         let configReadCount = 0;
         const { thread } = yield* openCodexHarness({
           scenario: `turn-start-unanswered-${hungMethod}`,
+          // Exercise the independent 120s config watchdog beyond the normal 60s caller budget.
+          ...(hungMethod === "config/read" ? { startupBudgetMs: 130_000 } : {}),
           client: {
             onRequest: (method, _params, _ctrl, fallback) => {
               if (method === "config/read") {
