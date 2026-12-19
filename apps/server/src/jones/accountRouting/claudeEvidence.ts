@@ -37,6 +37,7 @@ import {
 } from "./policy.ts";
 
 import { accountIdentityDigest } from "./accountBinding.ts";
+import type { PaidUsageEvidence } from "./accountObservation.ts";
 import { claudeFleetLauncherAlias, readClaudeFleetIdentity } from "./claudeFleetIdentity.ts";
 
 const SUBSCRIPTION_TYPES = new Set([
@@ -414,6 +415,7 @@ export const observeClaudeNativeAccount = Effect.fn("AccountRouting.observeClaud
     readonly settings: ClaudeSettings;
     readonly environment: NodeJS.ProcessEnv;
     readonly catalog: ClaudeModelCatalog;
+    readonly recordPaid?: (evidence: PaidUsageEvidence) => void;
   }) {
     if (!input.settings.enabled) return "providerUnavailable" as const;
     const args = classifyClaudeEvaluatorLaunchArgs(input.settings);
@@ -462,6 +464,15 @@ export const observeClaudeNativeAccount = Effect.fn("AccountRouting.observeClaud
         )
     )
       return "identityUnverified" as const;
+    // A failed or stalled --version check disqualifies this launcher, but cannot
+    // erase fresh paid usage already bound to its verified subscription.
+    const nativeBilling = (now: number): ObservedPaidSafety =>
+      currentObservation(observedAt, now) &&
+      currentObservation(Date.parse(verified.usageCheckedAt ?? ""), now)
+        ? claudeObservedPaidSafety(verified.usage)
+        : { status: "unknown", attestationAllowed: false };
+    if (nativeBilling(yield* Clock.currentTimeMillis).status === "on")
+      input.recordPaid?.({ accountIdentity, billingSafety: nativeBilling });
     const { effortCapSources: managedCaps, ...uncapped } = verified;
     const draft = yield* checkClaudeProviderStatus(
       input.settings,
@@ -494,10 +505,7 @@ export const observeClaudeNativeAccount = Effect.fn("AccountRouting.observeClaud
         )
           return { status: "on" };
         // The running wrapper still has to pass its own pre-prompt billing check.
-        return currentObservation(observedAt, now) &&
-          currentObservation(Date.parse(verified.usageCheckedAt ?? ""), now)
-          ? claudeObservedPaidSafety(verified.usage)
-          : { status: "unknown", attestationAllowed: false };
+        return nativeBilling(now);
       },
       models: claudeAutoModels(input.catalog, draft.models, {
         ...verified,

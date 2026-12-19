@@ -1,9 +1,12 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+import * as ClaudeSdk from "@anthropic-ai/claude-agent-sdk";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodePath from "@effect/platform-node/NodePath";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   AccountRoutingDropReason,
+  ClaudeSettings,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -12,6 +15,7 @@ import {
 } from "@t3tools/contracts";
 import type { ServerProvider } from "@t3tools/contracts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { createModelCapabilities } from "@t3tools/shared/model";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Deferred from "effect/Deferred";
@@ -20,14 +24,17 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
+import { vi } from "vite-plus/test";
 
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
+import { BUNDLED_CLAUDE_MODEL_CATALOG } from "../../provider/ClaudeModelCatalog.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
@@ -44,6 +51,7 @@ import {
   familyAdapterFor,
   registerFamilyAdapter,
   type AccountObservation,
+  type FamilyAdapter,
 } from "./accountObservation.ts";
 import { observeAntigravityAccount } from "./antigravityEvidence.ts";
 import {
@@ -53,7 +61,11 @@ import {
   type ObservedPaidSafety,
 } from "./policy.ts";
 import { recordCodexExhaustion } from "./codexEvidence.ts";
-import { claudeProbeAllowance } from "./claudeEvidence.ts";
+import {
+  claudeAutoAccountIdentity,
+  claudeProbeAllowance,
+  observeClaudeNativeAccount,
+} from "./claudeEvidence.ts";
 import { rejection } from "./reactiveAccountLimits.ts";
 import { RoutingPolicyStore, makeRoutingPolicyStore } from "./routingPolicyStore.ts";
 import { makeAccountRoutingRpcHandlers } from "./rpcHandlers.ts";
@@ -63,6 +75,9 @@ import {
   type SelectAutoAccountInput,
 } from "./selectAutoAccount.ts";
 
+vi.mock("@anthropic-ai/claude-agent-sdk", { spy: true });
+
+const decodeClaudeSettings = Schema.decodeEffect(ClaudeSettings);
 const DAY_MS = 24 * 60 * 60 * 1000;
 const projectId = ProjectId.make("auto-project");
 const projectRoot = "/checkouts/root";
@@ -77,7 +92,9 @@ const eligible: AccountAllowance = {
 interface Candidate {
   readonly approvalOnly?: boolean;
   readonly id: string;
-  readonly observe: Effect.Effect<AccountObservation | AccountRoutingDropReason | undefined>;
+  readonly observe:
+    | Effect.Effect<AccountObservation | AccountRoutingDropReason | undefined>
+    | FamilyAdapter["observe"];
 }
 
 const observation = (
@@ -97,7 +114,7 @@ const observation = (
 });
 
 /** A candidate that answers at once. */
-const fast = (id: string, allowance: AccountAllowance | undefined): Candidate => ({
+const fast = (id: string, allowance: AccountAllowance | undefined) => ({
   id,
   observe: Effect.succeed(observation(`${id}-identity`, allowance)),
 });
@@ -146,10 +163,12 @@ const makeInstance = (
   registerFamilyAdapter(instance.orchestrationAdapter, {
     driverKind: family,
     ...traits,
-    observe: (_cwd, mode) =>
+    observe: (cwd, mode, snapshot, recordPaid) =>
       candidate.approvalOnly && mode !== "approval-required"
         ? Effect.succeed("modeUnsupported" as const)
-        : candidate.observe,
+        : typeof candidate.observe === "function"
+          ? candidate.observe(cwd, mode, snapshot, recordPaid)
+          : candidate.observe,
   });
   return instance;
 };
@@ -1009,6 +1028,130 @@ it.effect(
       const unavailable = yield* fail(select([excluded, signedOut, apiKey]));
       assert.equal(unavailable.code, "no_verified_account");
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
+
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "keeps a verified paid veto across preview, Auto and attestation when --version exits nonzero",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped();
+      const binaryPath = path.join(root, "claude-synthetic");
+      yield* fs.writeFileString(binaryPath, '#!/bin/sh\nprintf "%s" "$1" > version-arg\nexit 23\n');
+      yield* fs.chmod(binaryPath, 0o700);
+      const settings = yield* decodeClaudeSettings({ binaryPath, homePath: root });
+      const account = {
+        email: "paid@example.invalid",
+        organization: "Synthetic",
+        subscriptionType: "pro",
+        tokenSource: "oauth",
+        apiProvider: "firstParty",
+      };
+      const identity = claudeAutoAccountIdentity("shared", account.email, account.organization)!;
+      yield* fs.writeFileString(
+        path.join(root, ".claude.json"),
+        JSON.stringify({
+          oauthAccount: {
+            organizationUuid: "shared",
+            organizationName: account.organization,
+            emailAddress: account.email,
+          },
+        }),
+      );
+      let paid = true;
+      const query = vi.spyOn(ClaudeSdk, "query").mockImplementation(
+        () =>
+          ({
+            initializationResult: async () => ({ account, commands: [], models: [] }),
+            getSettings: async () => ({ effective: {}, sources: [] }),
+            usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => ({
+              rate_limits_available: true,
+              rate_limits: { extra_usage: { is_enabled: paid } },
+            }),
+          }) as unknown as ReturnType<typeof ClaudeSdk.query>,
+      );
+      const resolveSettings = vi.spyOn(ClaudeSdk, "resolveSettings").mockResolvedValue({
+        effective: {},
+        sources: [],
+        provenance: {},
+      });
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          query.mockRestore();
+          resolveSettings.mockRestore();
+        }),
+      );
+      const family = ProviderDriverKind.make("claudeAgent");
+      const traits = { requiresPaidSafety: true };
+      let sibling: ObservedPaidSafety = { status: "verified_off" };
+      const candidates: Candidate[] = [
+        {
+          id: "a",
+          observe: (_cwd, _mode, _snapshot, recordPaid) =>
+            observeClaudeNativeAccount({
+              cwd: root,
+              configDir: root,
+              customHome: true,
+              settings,
+              environment: { HOME: root, PATH: "/usr/bin:/bin" },
+              catalog: BUNDLED_CLAUDE_MODEL_CATALOG,
+              recordPaid,
+            }).pipe(Effect.provide(NodeServices.layer)),
+        },
+        {
+          id: "b",
+          observe: Effect.succeed({
+            ...observation(identity, eligible),
+            billingSafety: () => sibling,
+          }),
+        },
+        {
+          id: "c",
+          observe: Effect.succeed({
+            ...observation("distinct", eligible),
+            billingSafety: () => ({ status: "verified_off" as const }),
+          }),
+        },
+      ];
+      yield* Effect.gen(function* () {
+        const control = yield* RoutingControl.AccountRoutingControlService;
+        const context = { projectId, model };
+        const preview = yield* control.preview({ family: "claudeAgent", ...context });
+        assert.equal(yield* fs.readFileString(path.join(root, "version-arg")), "--version");
+        assert.includeDeepMembers(preview.candidateDrops ?? [], [
+          { instanceId: ProviderInstanceId.make("a"), reason: "identityUnverified" },
+          { instanceId: ProviderInstanceId.make("b"), reason: "paidUsageEnabled" },
+        ]);
+        assert.deepEqual(
+          preview.billingSafety?.map((row) => [row.instanceId, row.status, row.paidOnVeto]),
+          [
+            ["a", "on", true],
+            ["b", "verified_off", true],
+            ["c", "verified_off", false],
+          ],
+        );
+        assert.equal(preview.selectedInstanceId, "c");
+        const launch = () =>
+          run(candidates, { preferredInstanceId: ProviderInstanceId.make("b") }, family, traits);
+        assert.equal((yield* launch()).binding.instanceId, "c");
+        sibling = { status: "unknown", attestationAllowed: true };
+        const request = {
+          family: "claudeAgent",
+          context,
+          expectedRevision: 0,
+          action: {
+            type: "attest",
+            accountKey: accountIdentityDigest(family, identity),
+            expiresAt: DateTime.formatIso(DateTime.add(yield* DateTime.now, { days: 1 })),
+          },
+        } as const;
+        assert.equal((yield* Effect.flip(control.update(request))).code, "invalid_request");
+        paid = false;
+        assert.equal((yield* control.update(request)).revision, 1);
+        assert.equal((yield* launch()).binding.instanceId, "b");
+      }).pipe(Effect.provide(routingControlFixture(candidates, family, traits)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 it.effect.each(["modeUnsupported", "modelUnsupported"] as const)(

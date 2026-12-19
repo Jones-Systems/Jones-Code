@@ -202,6 +202,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         accentColor,
         environment,
         enabled,
+        usageAccess,
         config,
       },
       {
@@ -434,7 +435,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       allowUnknownInRules: true,
       shortResetSessionDetour: true,
       observe: Effect.fn("ClaudeDriver.observeAccount")(
-        function* (cwd, runtimeMode) {
+        function* (cwd, runtimeMode, _snapshot, recordPaid) {
           if (runtimeMode === "auto" || runtimeMode === "full-access") {
             const modes = yield* resolveClaudeModeAvailability({
               settings: effectiveConfig,
@@ -450,6 +451,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
           }
           return yield* observeClaudeNativeAccount({
             cwd,
+            recordPaid,
             configDir,
             customHome,
             settings: effectiveConfig,

@@ -17,12 +17,17 @@ export interface AccountObservation {
   readonly allowance: (model: string, now: number) => AccountAllowance | undefined;
 }
 
+export type PaidUsageEvidence = Required<
+  Pick<AccountObservation, "accountIdentity" | "billingSafety">
+>;
+
 export interface FamilyAdapter extends FamilyRoutingTraits {
   readonly driverKind: ProviderDriverKind;
   readonly observe: (
     cwd: string,
     runtimeMode: RuntimeMode,
     snapshot: ServerProvider,
+    recordPaid: (evidence: PaidUsageEvidence) => void,
   ) => Effect.Effect<AccountObservation | AccountRoutingDropReason | undefined>;
 }
 

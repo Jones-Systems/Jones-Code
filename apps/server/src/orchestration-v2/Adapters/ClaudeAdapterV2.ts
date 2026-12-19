@@ -6997,6 +6997,7 @@ export interface ClaudeAdapterV2Options {
   readonly idAllocator: IdAllocator.IdAllocatorV2["Service"];
   readonly queryRunner: ClaudeAgentSdkQueryRunnerShape;
   readonly scopedLimitNames?: Ref.Ref<ClaudeScopedLimitNames>;
+  readonly usageAccess?: Effect.Effect<boolean>;
   readonly onUsageLimits?: ManagedServerProvider["applyUsageLimits"];
   /** Told how each turn ended, so the instance's readiness follows an authentication failure. */
   readonly authReadiness?: Pick<ClaudeAuthReadiness, "report">;
@@ -7169,10 +7170,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
     resetAt: string | null,
     now: number,
   ) {
+    const { usageAccess } = adapterOptions;
+    if (!usageAccess || !(yield* usageAccess)) return;
     const digest =
       context.input.runtimePolicy.autoAccountDigest ??
       (yield* verifyRejectedAccount(live, context));
-    if (!digest) return;
+    // The registry can revoke access while saved sign-in or fleet identity is being verified.
+    if (!digest || !(yield* usageAccess)) return;
     yield* recordReactiveAccountLimit(
       routingPolicyStore?.limits,
       rejection(
@@ -19839,6 +19843,7 @@ export const createClaudeAdapterV2 = Effect.fn("ClaudeAdapterV2Driver.create")(
     );
     return yield* makeClaudeAdapterV2({
       instanceId,
+      ...(input.usageAccess === undefined ? {} : { usageAccess: input.usageAccess }),
       settings: { ...config, enabled, binaryPath },
       environment: claudeEnvironment,
       attachmentsDir: serverConfig.attachmentsDir,
