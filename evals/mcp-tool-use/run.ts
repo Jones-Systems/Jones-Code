@@ -97,7 +97,7 @@ import {
   CLAUDE_PROVIDER,
   makeClaudeQueryOptions,
 } from "../../apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts";
-import { transportFailure } from "../../apps/server/src/peer/PeerMcpClient.ts";
+import { peerTransportFailures } from "../../apps/server/src/jones/peerTransport/PeerMcpTransport.ts";
 import { proxyConfig } from "../shared/proxy.ts";
 import { changeRequestsCreatedBy } from "../../apps/server/src/orchestration-v2/PullRequestSyncReactor.ts";
 import { type BackgroundWait, makeBackgroundWait } from "./backgroundWait.ts";
