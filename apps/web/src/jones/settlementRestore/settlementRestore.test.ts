@@ -49,6 +49,11 @@ vi.mock("react", async (original) => ({
   useMemo: (create: () => unknown) => create(),
   useRef: (value: unknown) => ({ current: value }),
 }));
+// The hooks run outside React here, so the message resolver is the source-English one.
+vi.mock("gt-react", async (original) => {
+  const gt = await original<typeof import("gt-react")>();
+  return { ...gt, useMessages: () => gt.mSource };
+});
 vi.mock("@tanstack/react-router", () => ({
   useRouter: () => ({ navigate: vi.fn(), state: { matches: [{ params: {} }] } }),
 }));
