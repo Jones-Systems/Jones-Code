@@ -51,6 +51,7 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SourceControlRepositoryService from "../sourceControl/SourceControlRepositoryService.ts";
+import { acceptingSendReceipts } from "../jones/remoteDelegation/RemoteDelegation.testkit.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
@@ -138,6 +139,9 @@ const wrapBoxThreads = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
     ThreadManagement.ThreadManagementService,
     Effect.gen(function* () {
       const real = yield* ThreadManagement.ThreadManagementService;
+      // Jones: a linked send is accepted as the box's orchestrator accepts one, with its
+      // durable receipt kept in the box's own database.
+      const receipts = acceptingSendReceipts(yield* SqlClient.SqlClient);
       const attachLinkOrigin = <T extends { readonly id: ThreadId }>(thread: T): Effect.Effect<T> =>
         thread.id !== boxThread
           ? Effect.succeed(thread)
@@ -197,6 +201,14 @@ const wrapBoxThreads = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
           ),
         sendToThread: (input) =>
           Ref.update(seen, (current) => ({ ...current, sends: [...current.sends, input] })).pipe(
+            Effect.andThen(real.getThreadShell(input.threadId)),
+            Effect.flatMap((shell) =>
+              receipts.accept(
+                shell?.createdAt ?? DateTime.makeUnsafe(0),
+                { runId: boxRun, status: "running", delivery: "started" },
+                Effect.void,
+              ),
+            ),
             Effect.as({
               dispatch: { sequence: 1, storedEvents: [] },
               message: {
