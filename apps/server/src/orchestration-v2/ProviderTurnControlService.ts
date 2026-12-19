@@ -38,6 +38,7 @@ import * as Stream from "effect/Stream";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { ProviderControlDeadline } from "@t3tools/provider-core/server/jones/providerControlOutcome";
 import * as EventSink from "./EventSink.ts";
+import { withMessageReferences } from "./NotificationMailbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import { capturedTurnEnded } from "../jones/remoteDelegation/StopScope.ts";
@@ -81,7 +82,7 @@ export interface ProviderTurnControlServiceV2Shape {
     readonly providerThreadId: ProviderThreadId;
     readonly providerTurnId: ProviderTurnId;
   }) => Effect.Effect<
-    void | ProviderAdapter.ProviderAdapterV2SubagentOutcome,
+    void | ProviderAdapter.ProviderAdapterSubagentOutcome,
     ProviderTurnControlError
   >;
   readonly steer: (input: {
@@ -108,7 +109,7 @@ export interface ProviderTurnControlServiceV2Shape {
     void,
     | ProjectionStore.ProjectionStoreV2Error
     | ProviderSessionManager.ProviderSessionManagerV2Error
-    | ProviderAdapter.ProviderAdapterV2Error
+    | ProviderAdapter.ProviderAdapterError
   >;
   /** Best effort: a provider thread that is no longer live picks the title up when its next turn starts. */
   readonly applyThreadTitle: (input: {
@@ -118,7 +119,7 @@ export interface ProviderTurnControlServiceV2Shape {
     void,
     | ProjectionStore.ProjectionStoreV2Error
     | ProviderSessionManager.ProviderSessionManagerV2Error
-    | ProviderAdapter.ProviderAdapterV2Error
+    | ProviderAdapter.ProviderAdapterError
   >;
   readonly interruptAndAwaitTerminal: (input: {
     readonly threadId: ThreadId;
@@ -618,8 +619,8 @@ export const layer: Layer.Layer<
           }
           const loaded = yield* load({ ...input, operation: "steer" });
           if (Option.isNone(loaded.session)) return;
-          const { message, run } = loaded.context;
-          if (message === undefined || run === undefined) {
+          const { message: storedMessage, run } = loaded.context;
+          if (storedMessage === undefined || run === undefined) {
             return yield* new ProviderTurnControlError({
               threadId: input.threadId,
               operation: "steer",
@@ -627,55 +628,7 @@ export const layer: Layer.Layer<
               cause: "The persisted steering message or target run is missing.",
             });
           }
-          let batchPayload: { text: string; attachments: typeof message.attachments } | undefined;
-          let capturedMessages: ReadonlyArray<typeof message> = [message];
-          if (input.messageIds !== undefined) {
-            const records = yield* projections.getThreadRecords(input.threadId, ["messages"], {
-              messageIds: input.messageIds,
-            });
-            const messages = input.messageIds.map((id) =>
-              records.messages.find((row) => row.id === id),
-            );
-            if (
-              messages.length === 0 ||
-              input.messageIds[0] !== input.messageId ||
-              new Set(input.messageIds).size !== input.messageIds.length ||
-              messages.some(
-                (row) =>
-                  row === undefined || row.runId !== run.id || row.threadId !== input.threadId,
-              )
-            )
-              return yield* new ProviderTurnControlError({
-                threadId: input.threadId,
-                operation: "steer",
-                providerTurnId: input.providerTurnId,
-                cause: "The persisted batch membership changed.",
-              });
-            const batchCandidates: Array<{
-              readonly message: QueuedSteerBatchMessage;
-              readonly eligible: boolean;
-            }> = [];
-            for (const row of messages) {
-              const originNote = yield* resolveMessageOriginNote({
-                message: row!,
-                ingressProvenance: Option.getOrUndefined(ingressProvenance),
-              });
-              batchCandidates.push({
-                message: originNote === undefined ? row! : { ...row!, originNote },
-                eligible: true,
-              });
-            }
-            const plan = planQueuedSteerBatch(batchCandidates);
-            if (plan.count !== messages.length)
-              return yield* new ProviderTurnControlError({
-                threadId: input.threadId,
-                operation: "steer",
-                providerTurnId: input.providerTurnId,
-                cause: "The persisted batch exceeds the steering budget.",
-              });
-            batchPayload = plan;
-            capturedMessages = messages.map((row) => row!);
-          }
+          const message = withMessageReferences(storedMessage, loaded.session.value, false);
           const appContext = yield* McpAppModelContext.forProvider(
             mcpAppModelContext,
             input.threadId,

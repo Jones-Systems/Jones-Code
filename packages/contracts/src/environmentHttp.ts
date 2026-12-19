@@ -20,6 +20,7 @@ import {
   SpeechSynthesisTimings,
   SpeechSynthesisTimingsRequest,
 } from "./readAloud.ts";
+import { BrowserLinkTarget } from "./settings.ts";
 import * as Context from "effect/Context";
 import type * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
@@ -202,8 +203,7 @@ export const EnvironmentInternalErrorReason = Schema.Literals([
   "orchestration_thread_snapshot_failed",
   "orchestration_thread_bounded_snapshot_failed",
   "orchestration_thread_history_failed",
-  "orchestration_dispatch_failed",
-  "orchestration_command_observation_failed",
+  "preview_open_failed",
   "internal_error",
 ]);
 export type EnvironmentInternalErrorReason = typeof EnvironmentInternalErrorReason.Type;
@@ -814,6 +814,8 @@ export const EnvironmentOrchestrationThreadBoundedSnapshotQuery = Schema.Struct(
   compactItemBodies: Schema.optionalKey(Schema.String),
   /** Omit off-window completed assistant messages from running turns. */
   pruneOffWindowMessages: Schema.optionalKey(Schema.String),
+  /** "1" when the client draws history gaps; see `historyGapCursor`. */
+  historyGap: Schema.optionalKey(Schema.String),
 });
 
 export const EnvironmentOrchestrationThreadHistoryQuery = Schema.Struct({
@@ -979,140 +981,37 @@ class EnvironmentPullRequestsHttpApi extends HttpApiGroup.make("pullRequests").a
   }).middleware(EnvironmentAuthenticatedAuth),
 ) {}
 
-const {
-  EnvironmentRemoteAdmissionHttpApi,
-  EnvironmentRemoteAdmissionReviewHttpApi,
-  EnvironmentRequestManagementHttpApi,
-  EnvironmentPersonalWorkstreamsHttpApi,
-  EnvironmentPreviewCompanionHttpApi,
-  EnvironmentImportedHistoryHttpApi,
-  EnvironmentJonesUpdatesHttpApi,
-  EnvironmentFleetUpdatesHttpApi,
-  EnvironmentVoiceReviewHttpApi,
-  EnvironmentHostStatusHttpApi,
-  EnvironmentWorkQueueMetadataHttpApi: WorkQueueMetadataHttpApi,
-  EnvironmentSettlementOriginsHttpApi: SettlementOriginsHttpApi,
-  EnvironmentSettlementRestoreHttpApi: SettlementRestoreHttpApi,
-  EnvironmentWorkstreamAppearanceHttpApi,
-} = makeJonesHttpGroups({
-  OptionalBearerHeaders,
-  EnvironmentAuthenticatedAuth,
-  EnvironmentScopeRequiredError,
-  EnvironmentInternalError,
-  EnvironmentHttpBadRequestError,
-  EnvironmentHttpConflictError,
-});
+/** A page the thread's browser can show: only http(s), never a scheme that launches an app. */
+export const EnvironmentPreviewOpenUrl = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(2048),
+  Schema.makeFilter((value) => {
+    try {
+      const { protocol } = new URL(value);
+      return protocol === "http:" || protocol === "https:";
+    } catch {
+      return false;
+    }
+  }),
+);
 
-// Exact retired routes are kept for independently upgraded clients.
-class EnvironmentWorkstreamsHttpApi extends EnvironmentWorkstreamAppearanceHttpApi.add(
-  HttpApiEndpoint.post("threadPlacements", "/api/workstreams/thread-placements", {
+export const EnvironmentPreviewOpenRequest = Schema.Struct({
+  threadId: ThreadId,
+  url: EnvironmentPreviewOpenUrl,
+});
+export type EnvironmentPreviewOpenRequest = typeof EnvironmentPreviewOpenRequest.Type;
+
+/** `"app"`: the page opened as a tab in the thread. `"system"`: no tab, so open it on the host. */
+export const EnvironmentPreviewOpenResult = Schema.Struct({ target: BrowserLinkTarget });
+export type EnvironmentPreviewOpenResult = typeof EnvironmentPreviewOpenResult.Type;
+
+class EnvironmentPreviewHttpApi extends HttpApiGroup.make("preview").add(
+  HttpApiEndpoint.post("open", "/api/preview/open", {
     headers: OptionalBearerHeaders,
-    payload: Schema.Unknown,
-    success: Schema.Never,
-    error: EnvironmentWorkstreamSnapshotErrors,
+    payload: EnvironmentPreviewOpenRequest,
+    success: EnvironmentPreviewOpenResult,
+    error: [EnvironmentScopeRequiredError, EnvironmentInternalError],
   }).middleware(EnvironmentAuthenticatedAuth),
-)
-  .add(
-    HttpApiEndpoint.post("nativeRead", "/api/workstreams/native/v1/read", {
-      headers: OptionalBearerHeaders,
-      payload: Schema.Unknown,
-      success: Schema.Never,
-      error: EnvironmentWorkstreamSnapshotErrors,
-    }).middleware(EnvironmentAuthenticatedAuth),
-  )
-  .add(
-    HttpApiEndpoint.get("nativeExport", "/api/workstreams/native/v1/export", {
-      headers: OptionalBearerHeaders,
-      success: Schema.Never,
-      error: EnvironmentWorkstreamSnapshotErrors,
-    }).middleware(EnvironmentAuthenticatedAuth),
-  )
-  .add(
-    HttpApiEndpoint.post("legacyReceiptLookup", "/api/workstreams/legacy-receipts/v1/lookup", {
-      headers: OptionalBearerHeaders,
-      payload: Schema.Unknown,
-      success: Schema.Never,
-      error: EnvironmentWorkstreamSnapshotErrors,
-    }).middleware(EnvironmentAuthenticatedAuth),
-  )
-  .add(
-    HttpApiEndpoint.get("list", "/api/workstreams", {
-      headers: OptionalBearerHeaders,
-      success: Schema.Never,
-      error: EnvironmentWorkstreamSnapshotErrors,
-    }).middleware(EnvironmentAuthenticatedAuth),
-  )
-  .add(
-    HttpApiEndpoint.get("references", "/api/workstreams/references", {
-      headers: OptionalBearerHeaders,
-      success: Schema.Never,
-      error: EnvironmentWorkstreamSnapshotErrors,
-    }).middleware(EnvironmentAuthenticatedAuth),
-  )
-  .add(
-    HttpApiEndpoint.get("reference", "/api/workstreams/references/:nativeReferenceId", {
-      headers: OptionalBearerHeaders,
-      params: Schema.Struct({ nativeReferenceId: Schema.String }),
-      success: Schema.Never,
-      error: EnvironmentWorkstreamSnapshotErrors,
-    }).middleware(EnvironmentAuthenticatedAuth),
-  )
-  .add(
-    HttpApiEndpoint.get("detail", "/api/workstreams/:workstreamId", {
-      headers: OptionalBearerHeaders,
-      params: Schema.Struct({ workstreamId: Schema.String }),
-      success: Schema.Never,
-      error: EnvironmentWorkstreamSnapshotErrors,
-    }).middleware(EnvironmentAuthenticatedAuth),
-  )
-  .add(
-    HttpApiEndpoint.get("memberships", "/api/workstreams/:workstreamId/memberships", {
-      headers: OptionalBearerHeaders,
-      params: Schema.Struct({ workstreamId: Schema.String }),
-      success: Schema.Never,
-      error: EnvironmentWorkstreamSnapshotErrors,
-    }).middleware(EnvironmentAuthenticatedAuth),
-  )
-  .add(
-    HttpApiEndpoint.get("declarations", "/api/workstreams/:workstreamId/declarations", {
-      headers: OptionalBearerHeaders,
-      params: Schema.Struct({ workstreamId: Schema.String }),
-      success: Schema.Never,
-      error: EnvironmentWorkstreamSnapshotErrors,
-    }).middleware(EnvironmentAuthenticatedAuth),
-  )
-  .add(
-    HttpApiEndpoint.get("edges", "/api/workstreams/:workstreamId/edges", {
-      headers: OptionalBearerHeaders,
-      params: Schema.Struct({ workstreamId: Schema.String }),
-      success: Schema.Never,
-      error: EnvironmentWorkstreamSnapshotErrors,
-    }).middleware(EnvironmentAuthenticatedAuth),
-  )
-  .add(
-    HttpApiEndpoint.get("history", "/api/workstreams/:workstreamId/history", {
-      headers: OptionalBearerHeaders,
-      params: Schema.Struct({ workstreamId: Schema.String }),
-      success: Schema.Never,
-      error: EnvironmentWorkstreamSnapshotErrors,
-    }).middleware(EnvironmentAuthenticatedAuth),
-  )
-  .add(
-    HttpApiEndpoint.get("command", "/api/workstreams/commands/:commandId", {
-      headers: OptionalBearerHeaders,
-      params: Schema.Struct({ commandId: Schema.String }),
-      success: Schema.Never,
-      error: EnvironmentWorkstreamSnapshotErrors,
-    }).middleware(EnvironmentAuthenticatedAuth),
-  )
-  .add(
-    HttpApiEndpoint.post("submit", "/api/workstreams/commands", {
-      headers: OptionalBearerHeaders,
-      payload: Schema.Unknown,
-      success: Schema.Never,
-      error: EnvironmentWorkstreamSnapshotErrors,
-    }).middleware(EnvironmentAuthenticatedAuth),
-  ) {}
+) {}
 
 export class EnvironmentVoiceBodyLimit extends HttpApiMiddleware.Service<EnvironmentVoiceBodyLimit>()(
   "EnvironmentVoiceBodyLimit",
@@ -1201,6 +1100,9 @@ export class EnvironmentVoiceHttpApi extends HttpApiGroup.make("voice")
   .add(
     HttpApiEndpoint.get("cloudKeys", "/api/voice/cloud/keys", {
       headers: OptionalBearerHeaders,
+      query: Schema.Struct({
+        warm: Schema.optionalKey(CloudSpeechProvider),
+      }),
       success: CloudSpeechKeys,
       error: EnvironmentScopedOperationErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
@@ -1532,7 +1434,7 @@ export class EnvironmentHttpApi extends HttpApi.make("environment")
   .add(EnvironmentMcpOAuthHttpApi)
   .add(EnvironmentOrchestrationHttpApi)
   .add(EnvironmentPullRequestsHttpApi)
-  .add(EnvironmentWorkstreamsHttpApi)
+  .add(EnvironmentPreviewHttpApi)
   .add(EnvironmentProjectsHttpApi)
   .add(EnvironmentVoiceHttpApi)
   .add(EnvironmentConnectHttpApi)

@@ -1,17 +1,5 @@
-import { derivePendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
-import { derivePendingUserInputs } from "../../session-logic";
-import { pendingQuestionBlocksSteering } from "../../jones/questionAnswer/questionAnswerCard";
-import { useAtomValue } from "@effect/atom-react";
-import { serverEnvironment } from "../../state/server";
-import { GripVerticalIcon, ListOrderedIcon } from "lucide-react";
-import { PendingSendStatus } from "../../jones/pendingSends/PendingSendStatus";
-import { QueuedClearAction } from "../../jones/queue/QueuedClearAction";
-import { useQueuedRunRemoval } from "../../jones/queue/useQueuedRunRemoval";
-import { canDispatchQueuedRun } from "../../jones/queue/queuedRunAdmission";
-import { QueuedSteerBatchAction } from "../../jones/queue/QueuedSteerBatchAction";
-import { useQueuedSteerBatch } from "../../jones/queue/useQueuedSteerBatch";
-import { importedHistoryCommands } from "../../jones/importedHistory/commands";
-import type { PreparedImportedHistoryChoice } from "../../jones/importedHistory/ContinuationChoiceBanner";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
   importedHistoryContinuationEligible,
   resolveImportedHistoryReview,
@@ -65,7 +53,7 @@ import {
 
 import { useAssetUrls } from "../../assets/assetUrls";
 import { threadEnvironment } from "../../state/threads";
-import { useQuietThreadProjection, useQuietThreadShell } from "../../state/entities";
+import { useQuietThreadProjection, useQuietThreadShellSelector } from "../../state/entities";
 import { useEnvironment } from "../../state/environments";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { isImageAttachment, type ChatImageAttachment, type ChatMessage } from "../../types";
@@ -76,6 +64,8 @@ import { formatShortcutKeyParts, formatShortcutLabel } from "../../keybindings";
 import { Button, InlineButton } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { Kbd, KbdGroup } from "../ui/kbd";
+import { toastManager } from "../ui/toast";
+
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { AssistantCitationChip } from "./AssistantCitationChip";
@@ -94,7 +84,8 @@ export interface EditQueuedRunRequest {
 
 // A longer queue shows its first messages and a button that shows the rest.
 const QUEUE_VISIBLE_ROWS = 3;
-const QUEUED_RUN_DRAG_TYPE = "application/x-t3code-queued-run";
+const selectShellTitle = (shell: EnvironmentThreadShell | null) =>
+  shell === null ? null : shell.title.trim();
 
 export interface QueuedRunsControlHandle {
   steerNext: (repeat: boolean) => boolean;
@@ -400,17 +391,26 @@ export function QueuedRunsControl({
         await resume({
           environmentId: props.environmentId,
           input: { threadId: props.threadId, runId: queuedRunId },
-        });
-      } else if (activeRun !== null) {
-        await promote({
-          environmentId: props.environmentId,
-          input: { threadId: props.threadId, queuedRunId, targetRunId: activeRun.id },
-        });
-      }
-    })().finally(() => {
-      steerInFlightRef.current = false;
-      setBusyRunId(null);
-    });
+        })
+      : activeRun !== null
+        ? await promote({
+            environmentId: props.environmentId,
+            input: { threadId: props.threadId, queuedRunId, targetRunId: activeRun.id },
+          })
+        : null;
+    steerInFlightRef.current = false;
+    setBusyRunId(null);
+    if (result?._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: messages(msg("Could not send queued message")),
+        description:
+          error instanceof Error
+            ? (thrownErrorMessage(error, messages) ?? error.message)
+            : messages(msg("An error occurred.")),
+      });
+    }
   };
 
   useImperativeHandle(ref, () => ({
@@ -459,6 +459,24 @@ export function QueuedRunsControl({
 
   const collapsible = items.length > QUEUE_VISIBLE_ROWS;
   const visibleItems = collapsible && !showAll ? items.slice(0, QUEUE_VISIBLE_ROWS - 1) : items;
+
+  const move = async (runId: RunId, beforeRunId: RunId | null, expand: boolean) => {
+    if (expand) setShowAll(true);
+    setBusyRunId(runId);
+    const result = await reorder({
+      environmentId: props.environmentId,
+      input: { threadId: props.threadId, runId, beforeRunId },
+    });
+    setBusyRunId(null);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      toastManager.add({
+        type: "error",
+        title:
+          errorDisplayMessage(squashAtomCommandFailure(result), messages) ??
+          messages(msg("An error occurred.")),
+      });
+    }
+  };
 
   return (
     <section
@@ -858,11 +876,14 @@ function QueuedMessage(props: {
     (senderThreadId === undefined ? null : scopeThreadRef(props.environmentId, senderThreadId));
   const [expanded, setExpanded] = useState(false);
   const taskTitle = useScheduledTaskTitle(props.environmentId, scheduledTaskId);
-  const senderShell = useQuietThreadShell(attribution === "agent" ? senderRef : null);
+  const senderShellTitle = useQuietThreadShellSelector(
+    attribution === "agent" ? senderRef : null,
+    selectShellTitle,
+  );
   const linkedSenderEnvironment = useEnvironment(
     props.message?.linkedSender?.environmentId ?? null,
   );
-  const senderTitle = senderShell?.title.trim() || props.message?.linkedSender?.title.trim();
+  const senderTitle = senderShellTitle || props.message?.linkedSender?.title.trim();
   const summaryText =
     attribution === "automation" || attribution === "agent"
       ? assistantCitationsToPlainText(props.previewText).trim()

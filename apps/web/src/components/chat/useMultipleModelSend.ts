@@ -1,6 +1,6 @@
-import { msg, plural, part } from "gt-react";
+import { useMessages, msg, plural, part } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { m } from "~/i18n/messages";
+
 import {
   resolveFirstSendWorktreePreparation,
   usesVerifiedDefault,
@@ -83,6 +83,7 @@ interface MultipleModelSendInput {
  * user has moved on, through a "Restore prompt" toast.
  */
 export function useMultipleModelSend(input: MultipleModelSendInput) {
+  const m = useMessages();
   const {
     environmentId,
     routeThreadKey,
@@ -197,20 +198,13 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
       const context = buildOutgoingMessageContext(
         boundAttachmentIds(attachments, attachmentsSnapshot),
       );
-      const title = deriveThreadTitleSeed({
-        text: messageText,
-        attachments: attachmentsSnapshot,
-      });
-      clearedDraft =
-        clearSubmittedComposer({
-          routeThreadKey,
-          currentRouteThreadKeyRef,
-          composerDraftTarget,
-          promptRef,
-          expectedDraft: submittedComposerDraft,
-          isCurrentSend,
-          resetCursor: () => composerRef.current?.resetCursorState(),
-        }) !== null;
+      const title = deriveComposerSendTitle(sendSnapshot, m);
+      clearComposerDraftContent(composerDraftTarget);
+      if (currentRouteThreadKeyRef.current === routeThreadKey) {
+        promptRef.current = "";
+        composerRef.current?.resetCursorState();
+      }
+      clearedDraft = true;
       const clearedDraftSnapshot = useComposerDraftStore
         .getState()
         .getComposerDraft(composerDraftTarget);

@@ -366,8 +366,11 @@ export interface BackendInstanceSpec {
   readonly onReady?: (httpBaseUrl: URL, pid: number) => Effect.Effect<void>;
   readonly onShutdown?: () => Effect.Effect<void>;
   readonly onPreflightFailed?: (failure: PreflightFailure) => Effect.Effect<boolean>;
-  readonly onStateDirOwned?: () => Effect.Effect<void>;
-  /** Reports refusals immediately, as well as repeated crashes, readiness timeouts and stalled migrations until a run stays ready. */
+  /** Receives the refused run's WSL fields: a WSL backend's home is the distro's, not the desktop's. */
+  readonly onStateDirOwned?: (
+    run: Pick<DesktopBackendStartConfig, "runningDistro" | "wslT3Home">,
+  ) => Effect.Effect<void>;
+  /** Reports refusals immediately, as well as repeated crashes and readiness timeouts. */
   readonly onStartupFailure?: (failure: BackendStartupFailure) => Effect.Effect<void>;
   readonly onMigrationProgress?: (
     progress: DatabaseMigrationProgress | null,
@@ -1363,19 +1366,57 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
                     if ((stateDirOwned || incompatibleDatabase) && !stopRequested) {
                       yield* SubscriptionRef.update(state, (latest) => ({
                         ...latest,
-                        desiredRunning: false,
-                      }));
-                      if (stateDirOwned) {
-                        yield* (spec.onStateDirOwned?.() ?? Effect.void).pipe(Effect.ignore);
-                      } else {
-                        yield* logInstanceError("backend refused incompatible database", {
-                          reason,
-                        });
-                        yield* reportStartupFailure(
-                          m(
-                            msg(
-                              "This version of T3 Code does not support the database’s migration history. Use the build that last wrote to the database or install a compatible update.",
-                            ),
+                        active: Option.none<ActiveBackendRun>(),
+                        ready: false,
+                      };
+                      return [
+                        {
+                          isCurrentRun: true,
+                          nextState: next,
+                          pid: currentRun.pid,
+                          exitObserved: currentRun.exitObserved,
+                          stopRequested: currentRun.stopRequested,
+                          wasReady: latest.ready,
+                        },
+                        next,
+                      ] as const;
+                    },
+                  );
+
+                if (isCurrentRun) {
+                  yield* Ref.set(migrationProgress, null);
+                  yield* spec.onMigrationProgress?.(null) ?? Effect.void;
+                  yield* desktopTelemetryPublisher.removeControlSource(spec.id);
+                  if (Option.isSome(pid)) {
+                    if (exitObserved && !stopRequested) {
+                      yield* backendOutputLog.persistFailure({
+                        details: `pid=${pid.value} ${reason}`,
+                      });
+                    } else {
+                      yield* backendOutputLog.discardSession;
+                    }
+                  }
+                  if (wasReady) {
+                    yield* spec.onShutdown?.() ?? Effect.void;
+                  }
+                }
+
+                if (isCurrentRun && nextState.desiredRunning) {
+                  if ((stateDirOwned || incompatibleDatabase) && !stopRequested) {
+                    yield* SubscriptionRef.update(state, (latest) => ({
+                      ...latest,
+                      desiredRunning: false,
+                    }));
+                    if (stateDirOwned) {
+                      yield* (spec.onStateDirOwned?.(config.value) ?? Effect.void).pipe(
+                        Effect.ignore,
+                      );
+                    } else {
+                      yield* logInstanceError("backend refused incompatible database", { reason });
+                      yield* reportStartupFailure(
+                        m(
+                          msg(
+                            "This version of T3 Code does not support the database’s migration history. Use the build that last wrote to the database or install a compatible update.",
                           ),
                           "incompatible-database",
                         );

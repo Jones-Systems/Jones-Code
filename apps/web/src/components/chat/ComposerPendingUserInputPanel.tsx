@@ -14,11 +14,13 @@ import {
   use,
   useEffect,
   useEffectEvent,
+  useId,
   useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { flushSync } from "react-dom";
 import { BackgroundThreadContext } from "./backgroundThread";
 import { type PendingUserInput } from "../../session-logic";
 import type { PendingUserInputDraftAnswer } from "@t3tools/client-runtime/state/pending-user-input";
@@ -154,6 +156,14 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   // Message-mode requests remain answerable after their provider turn ends.
   const canRespond = prompt.responseCapability !== "not_resumable";
   const responseDisabled = disabled || isResponding || !canRespond;
+  const autoAdvanceTimerRef = useRef<number | null>(null);
+  const optionsRef = useRef<HTMLDivElement>(null);
+  const questionTextId = useId();
+  const advance = useStableCallback(onAdvance);
+  const [optimisticSingleSelect, setOptimisticSingleSelect] = useState<{
+    questionId: string;
+    optionValue: string;
+  } | null>(null);
   const [collapsedQuestionId, setCollapsedQuestionId] = useState<string | null>(null);
   // Keep question identity stable for its shortcut listener.
   const notes = supportsUserResponseAnswerNotes(prompt.responseCapability);
@@ -173,8 +183,32 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   // Option previews the user unfolded, by question and option.
   const [expandedPreviews, setExpandedPreviews] = useState<ReadonlySet<string>>(() => new Set());
 
+  // The panel's own window: a thread pop-out has its own keys and focus.
+  const ownerDocument = useOwnerWindow().document;
+
   const handleOptionSelection = (questionId: string, optionValue: string) => {
-    if (!responseDisabled) onToggleOption(questionId, optionValue);
+    if (disabled || isResponding) return;
+    if (activeQuestion?.multiSelect) {
+      onToggleOption(questionId, optionValue);
+      return;
+    }
+    if (!onToggleOption(questionId, optionValue)) return;
+    setOptimisticSingleSelect({ questionId, optionValue });
+    if (autoAdvanceTimerRef.current !== null) {
+      window.clearTimeout(autoAdvanceTimerRef.current);
+    }
+    autoAdvanceTimerRef.current = window.setTimeout(() => {
+      autoAdvanceTimerRef.current = null;
+      const hadFocus = optionsRef.current?.contains(ownerDocument.activeElement) ?? false;
+      flushSync(advance);
+      // The next question's options replace the focused one, so focus would fall to <body>.
+      const options = optionsRef.current;
+      if (!hadFocus || !options || options.contains(ownerDocument.activeElement)) return;
+      (
+        options.querySelector<HTMLElement>('[aria-pressed="true"]') ??
+        options.querySelector<HTMLElement>("button")
+      )?.focus();
+    }, 200);
   };
 
   const selectOptionFromShortcut = useEffectEvent(handleOptionSelection);
@@ -202,8 +236,6 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
     activeQuestion && !responseDisabled && !isCollapsed && !backgroundThread && shortcutsEnabled
       ? Math.min(activeQuestion.options.length, 9)
       : 0;
-  // The panel's own window: a thread pop-out has its own keys and focus.
-  const ownerDocument = useOwnerWindow().document;
   const answerBoxFocused = useSyncExternalStore(
     (onChange) => subscribeToDocumentFocus(ownerDocument, onChange),
     () => isComposerEditorElement(ownerDocument.activeElement),
@@ -269,38 +301,111 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   const dismissLabel = gt`Dismiss question without answering`;
 
   return (
-    <div ref={cardRef} {...navigation.cardProps}>
-      <ComposerBanner.Scroll>
-        <Collapsible
-          dir={promptDirection}
-          open={!isCollapsed}
-          data-pending-user-input-options={
-            shortcutOptionCount > 0 ? shortcutOptionCount : undefined
-          }
-          onOpenChange={(open) => {
-            setCollapsedQuestionId(open ? null : activeQuestion.id);
-          }}
-        >
-          <ComposerBanner.Row className="flex flex-wrap items-center gap-2 px-4 pt-1.5 @max-[18rem]:px-2">
-            <CollapsibleTrigger
-              render={<button type="button" />}
-              disabled={!collapsible}
-              title={
-                isCollapsed
-                  ? gt`Show the question and its options`
-                  : gt`Hide the question and its options`
-              }
-              data-pending-user-input-toggle={isCollapsed ? "collapsed" : "expanded"}
-              className="flex min-w-0 flex-1 basis-32 items-center gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+    <Collapsible
+      dir={promptDirection}
+      open={!isCollapsed}
+      data-pending-user-input-options={shortcutOptionCount > 0 ? shortcutOptionCount : undefined}
+      onOpenChange={(open) => {
+        setCollapsedQuestionId(open ? null : activeQuestion.id);
+      }}
+    >
+      <CollapsibleTrigger
+        render={<ComposerBanner.Row render={<button type="button" />} />}
+        title={
+          isCollapsed
+            ? gt`Show the question and its options`
+            : gt`Hide the question and its options`
+        }
+        data-pending-user-input-toggle={isCollapsed ? "collapsed" : "expanded"}
+        className="px-4 py-1.5"
+      >
+        <ComposerBanner.Content>
+          <span
+            className={cn(
+              "min-w-0 text-muted-foreground",
+              isCollapsed ? "max-w-1/2 truncate" : "wrap-anywhere",
+            )}
+            dir={textDirection(activeQuestion.header)}
+          >
+            {activeQuestion.header}
+          </span>
+          {isCollapsed ? (
+            <>
+              <ComposerBanner.Separator />
+              <span
+                className={cn("min-w-0 flex-1 truncate text-secondary-label", questionTextAlign)}
+                dir={markdownProseDirection(activeQuestion.question)}
+              >
+                {activeQuestion.question}
+              </span>
+            </>
+          ) : null}
+        </ComposerBanner.Content>
+        <ComposerBanner.Actions className="gap-0">
+          {prompt.questions.length > 1 ? (
+            <ComposerBanner.Count>
+              {questionIndex + 1}/{prompt.questions.length}
+            </ComposerBanner.Count>
+          ) : null}
+          <ComposerBanner.ToggleIcon expanded={!isCollapsed} />
+          {prompt.dismissible ? (
+            <ComposerBanner.Dismiss
+              render={<span role="button" tabIndex={0} />}
+              aria-label={gt`Dismiss question without answering`}
+              title={gt`Dismiss question without answering`}
+              disabled={isResponding}
+              data-pending-user-input-dismiss
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                onDismiss(prompt.requestId);
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" && event.key !== " ") return;
+                event.preventDefault();
+                event.stopPropagation();
+                onDismiss(prompt.requestId);
+              }}
+            />
+          ) : null}
+        </ComposerBanner.Actions>
+      </CollapsibleTrigger>
+      <CollapsiblePanel>
+        {/* A new question starts at the top, not at the previous question's scroll offset. */}
+        <ComposerBanner.Scroll key={activeQuestion.id}>
+          <ComposerBanner.Body className="ps-6 pe-4 pb-1 wrap-anywhere sm:ps-5.5">
+            <div id={questionTextId}>
+              <ChatMarkdown
+                text={activeQuestion.question}
+                cwd={cwd}
+                threadRef={threadRef}
+                lineBreaks
+                className={cn("pt-0.5 text-foreground/85", questionTextAlign)}
+              />
+            </div>
+            {/* Rows span the header row's width so the radios align with the question text and the shortcut column sits under the dismiss button. */}
+            <div
+              ref={optionsRef}
+              role="group"
+              aria-labelledby={questionTextId}
+              className="-ms-2 mt-1.5 sm:-ms-1.5"
             >
-              <ComposerBanner.Content>
-                <span
-                  className="min-w-0 truncate text-muted-foreground"
-                  dir={textDirection(activeQuestion.header)}
-                >
-                  {activeQuestion.header}
-                </span>
-                {isCollapsed ? (
+              {activeQuestion.options.map((option, index) => {
+                const optionValue = option.value ?? option.label;
+                const isOptimisticallySelected =
+                  optimisticSingleSelect?.questionId === activeQuestion.id &&
+                  optimisticSingleSelect.optionValue === optionValue;
+                const isSelected =
+                  isOptimisticallySelected || draftSelectedOptions?.[index] === true;
+                const className = cn(
+                  questionTextAlign,
+                  "group flex w-full items-start gap-2.5 rounded-md bg-transparent py-1.5 ps-2 sm:ps-1.5 outline-none transition-colors duration-150 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/25",
+                  isSelected ? "text-foreground" : "text-foreground/70 hover:bg-muted/30",
+                  (disabled || isResponding) && "opacity-50 cursor-not-allowed",
+                  !disabled && !isResponding && "cursor-pointer",
+                );
+                // The h-5 slots match the label's line box, so the indicator and shortcut stay on its first line.
+                const content = (
                   <>
                     <ComposerBanner.Separator />
                     <span

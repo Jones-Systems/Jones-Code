@@ -35,7 +35,7 @@ import type {
   ThreadId,
   WorkstreamContextRecord,
 } from "@t3tools/contracts";
-import { mFallback, msg, plural as gtPlural, part, select } from "gt-react";
+import { mSource, msg, plural as gtPlural, part, select } from "gt-react";
 import { upgradeLegacyContextMessage } from "@t3tools/shared/composerContextLegacy";
 import { graphemeCutIndex, trimCutPrefix } from "@t3tools/shared/String";
 import { encodeComposerContextFragment } from "@t3tools/shared/composerContextClipboard";
@@ -54,7 +54,7 @@ import {
 import {
   type ComposerContextReference,
   producerIdFromComposerContextId,
-} from "./composerContextReferences";
+} from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import type { ComposerFileAttachment, ComposerImageAttachment } from "~/composerDraftStore";
 import type { AttachmentUploadState } from "./attachmentUploadState";
 import {
@@ -70,7 +70,7 @@ import {
   type TerminalContextDraft,
 } from "./terminalContext";
 import type { ReviewCommentContext } from "~/reviewCommentContext";
-import { m, type MessageResolver } from "~/i18n/messages";
+import type { MessageResolver } from "~/i18n/messages";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { changeRequestTermKind } from "~/components/pullRequest/changeRequestTerm";
 
@@ -344,7 +344,7 @@ export function previewAnnotationContextLabel(
     return `${trimCutPrefix(characters.slice(0, end).join(""), characters[end] ?? "")}…`;
   }
   const fallback = msg("Preview annotation");
-  return annotation.pageTitle?.trim() || (resolve ?? mFallback)(fallback);
+  return annotation.pageTitle?.trim() || (resolve ?? mSource)(fallback);
 }
 
 export function terminalContextReference(context: TerminalContextDraft): ComposerContextReference {
@@ -437,26 +437,6 @@ export function environmentContextReference(
   record: EnvironmentContextRecord,
 ): ComposerContextReference {
   return { kind: "environment", contextId: record.contextId, label: record.label };
-}
-
-/** One record per workstream: dropping the same workstream twice reuses the chip. */
-export function workstreamContextReference(
-  record: WorkstreamContextRecord,
-): ComposerContextReference {
-  return { kind: "workstream", contextId: record.contextId, label: record.label };
-}
-
-export function environmentContextRecord(
-  environmentId: EnvironmentId,
-  label: string,
-): EnvironmentContextRecord {
-  return {
-    version: 1,
-    kind: "environment",
-    contextId: toKindScopedComposerContextId("environment", environmentId),
-    label: sanitizeComposerContextLabel(label, "environment"),
-    environmentId,
-  };
 }
 
 export function terminalContextRecord(context: TerminalContextDraft): TerminalContextRecord {
@@ -579,7 +559,7 @@ export function fileContextReference(file: ComposerFileAttachment): ComposerCont
   return {
     kind: "file",
     contextId: toKindScopedComposerContextId("file", file.id),
-    label: voiceMessageDuration(file) === null ? file.name : m(msg("Voice")),
+    label: voiceMessageDuration(file) === null ? file.name : mSource(msg("Voice")),
   };
 }
 

@@ -22,84 +22,9 @@ import { EventSinkStreamError } from "./EventSink.ts";
 import { LiveStreamBufferError } from "./LiveStreamBudget.ts";
 import type * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
-import { isSettledMailboxSteer } from "./NotificationMailbox.ts";
-import {
-  wakeSteerRedeliveryId,
-  wakeSteerSettlementId,
-  wakeSteerUnconfirmedId,
-} from "../jones/orchestration/DelegatedWakeDelivery.ts";
+import { delegatedCompletionText, isUndeliveredMailboxSteer } from "./NotificationMailbox.ts";
 
 const CONTINUATION_MESSAGE_TEXT = "Background task completed.";
-
-export function isAcceptedQueuedCancellation(
-  receipt: Option.Option<CommandReceiptV2>,
-  threadId: ThreadId,
-  commandId: CommandId,
-  eventSequence: number,
-): boolean {
-  return (
-    Option.isSome(receipt) &&
-    receipt.value.commandId === commandId &&
-    (receipt.value.commandType === "queued-run.cancel" ||
-      receipt.value.commandType === "thread.stop" ||
-      receipt.value.commandType === "run.interrupt") &&
-    receipt.value.status === "accepted" &&
-    receipt.value.threadId === threadId &&
-    receipt.value.resultSequence >= eventSequence
-  );
-}
-
-const isSinkStreamError = Schema.is(EventSinkStreamError);
-const isBufferOverflow = Schema.is(LiveStreamBufferError);
-
-export const readContinuationTerminal = Effect.fn(
-  "ProviderContinuationService.readContinuationTerminal",
-)(function* (
-  streamEvents: ThreadManagementService.ThreadManagementService["Service"]["streamStoredEventsFrom"],
-  created: OrchestrationV2Run,
-  creationSequence: number,
-) {
-  let afterSequence = creationSequence;
-  let continuouslyQueued = created.status === "queued" && created.startedAt === null;
-  const ended = yield* Effect.suspend(() =>
-    streamEvents({ threadId: created.threadId, afterSequence, eventType: "run.updated" }).pipe(
-      Stream.dropWhile(({ event, sequence }) => {
-        afterSequence = sequence;
-        if (
-          event.type !== "run.updated" ||
-          event.threadId !== created.threadId ||
-          event.payload.id !== created.id
-        )
-          return true;
-        if (ThreadManagementService.isTerminalRunStatus(event.payload.status)) return false;
-        continuouslyQueued &&=
-          event.payload.status === "queued" &&
-          event.payload.startedAt === null &&
-          event.payload.activeAttemptId === created.activeAttemptId &&
-          event.payload.userMessageId === created.userMessageId;
-        return true;
-      }),
-      Stream.runHead,
-    ),
-  ).pipe(
-    // oxlint-disable-next-line t3code/no-unbounded-retry -- legacy Jones retry is bounded by its caller's lifetime
-    Effect.retry({
-      schedule: Schedule.spaced("100 millis"),
-      while: (error) =>
-        error._tag === "OrchestratorDomainEventStreamError" &&
-        isSinkStreamError(error.cause) &&
-        isBufferOverflow(error.cause.cause),
-    }),
-  );
-  return { ended, continuouslyQueued };
-});
-
-function delegatedCompletionText(taskIds: ReadonlyArray<string>): string {
-  const taskList = taskIds.join(", ");
-  return taskIds.length === 1
-    ? `Delegated task ${taskList} reached a terminal state. Use task_status with taskId ${taskList} to read the result.`
-    : `Delegated tasks ${taskList} reached terminal states. Use task_status with each taskId to read the results.`;
-}
 
 function currentDelegatedCompletionDelivery(
   projection: Pick<OrchestrationV2ThreadProjection, "messages" | "runs" | "providerTurns">,
@@ -143,6 +68,7 @@ export const layer = Layer.effectDiscard(
     const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
     const threads = yield* ThreadManagementService.ThreadManagementService;
     const retryAttempts = yield* Ref.make(new Map<string, number>());
+    const delayedRetryKeys = yield* Ref.make(new Set<string>());
     const continuations = yield* KeyedLock.makeRunner<ThreadId>();
 
     const clearRetryAttempt = (key: string) =>
@@ -261,47 +187,45 @@ export const layer = Layer.effectDiscard(
           return;
         }
         if (request.delegatedCompletion !== undefined) {
-          const retryKey = delegatedCompletionRetryKey(request, request.delegatedCompletion);
-          const delivery = currentDelegatedCompletionDelivery(
-            projection,
-            request.delegatedCompletion,
-          );
+          const completion = request.delegatedCompletion;
+          const retryKey = delegatedCompletionRetryKey(request, completion);
+          const delivery = currentDelegatedCompletionDelivery(projection, completion);
           if (delivery === undefined) {
             yield* clearRetryAttempt(retryKey);
             return;
           }
-          const recovery = request.delegatedCompletion.steerRecovery;
-          if (recovery !== undefined && recovery.type !== "redeliver") {
-            yield* threads.dispatch({
-              type: "notification.delivery.record",
-              commandId:
-                recovery.type === "accepted"
-                  ? wakeSteerSettlementId(recovery.effectId)
-                  : wakeSteerUnconfirmedId(
-                      request.delegatedCompletion.parentRunId,
-                      delivery.generation,
-                      recovery.stopped,
-                    ),
-              threadId: request.threadId,
-              messageId: delivery.messageId,
-              ...(recovery.type === "accepted"
-                ? { steerEffectId: recovery.effectId }
-                : { unconfirmed: true as const }),
+          const delayMs = request.delayMs;
+          if (delayMs !== undefined && delayMs > 0) {
+            const scheduled = yield* Ref.modify(delayedRetryKeys, (current) => {
+              if (current.has(retryKey)) return [false, current] as const;
+              const updated = new Set(current);
+              updated.add(retryKey);
+              return [true, updated] as const;
             });
-            yield* clearRetryAttempt(retryKey);
+            if (!scheduled) return;
+            const { delayMs: _delay, ...readyRequest } = request;
+            const clearDelayedRetry = Ref.update(delayedRetryKeys, (current) => {
+              if (!current.has(retryKey)) return current;
+              const updated = new Set(current);
+              updated.delete(retryKey);
+              return updated;
+            });
+            // dispatchContinuation re-checks the delivery when the request comes back.
+            yield* Effect.sleep(`${delayMs} millis`).pipe(
+              Effect.andThen(clearDelayedRetry),
+              Effect.andThen(requests.offer(readyRequest)),
+              Effect.ensuring(clearDelayedRetry),
+              Effect.forkScoped,
+            );
             return;
           }
-          const commandId =
-            recovery?.type === "redeliver"
-              ? wakeSteerRedeliveryId(recovery.effectId)
-              : yield* ids.allocate.command({
-                  fixtureName: "delegated-completion",
-                  commandName: "dispatch",
-                });
-          const restoreSource =
-            recovery?.type === "redeliver"
-              ? projection.messages.find((message) => message.id === delivery.messageId)?.runId
-              : undefined;
+          if ((yield* Ref.get(delayedRetryKeys)).has(retryKey)) {
+            return;
+          }
+          const commandId = yield* ids.allocate.command({
+            fixtureName: "delegated-completion",
+            commandName: "dispatch",
+          });
           yield* threads
             .dispatch({
               type: "message.dispatch",

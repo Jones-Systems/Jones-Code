@@ -413,17 +413,9 @@ with no existing state has no existing-data backup to claim.
 
 ## Update everything at once
 
-The sidebar update action lists the connected machines and providers it can
-update, with a reason for anything skipped. In **Review updates**, choose a
-build and include the Jones machines you want. Laptop goes first. Auto-install
-starts on for every eligible machine; clear the master checkbox or individual
-machines to review those installs manually. The button reads **Download and
-auto-install** while any machine will install automatically, otherwise
-**Download selected build**. Selecting a different build, or a change in the
-listed machines, starts the choices again with auto-install on. Set the Laptop
-migration limit in Laptop's view of Install status; Review updates keeps a
-limit set from the CLI. Track the plan in **Install status**. Provider updates and other supported server
-updates keep their existing flow.
+The desktop app and servers running as a T3 Code background service download updates for their current track in advance. Preparing an update leaves the app and server running. Choose when to install it, since restarting can interrupt work. Nightly builds can download several times a day.
+
+Click the **Update** button at the bottom of the sidebar (web or desktop) to update outdated providers, behind servers, and the desktop app in one step.
 
 Server updates can interrupt running threads. The confirmation counts the
 threads a restart will interrupt and how many can resume afterwards. See
@@ -617,6 +609,8 @@ use a separate home directory when a separate server is intended.
 ## Update providers
 
 Open **Settings → Providers** and click **Update now** on individual providers or **Update all** across connected environments. Running chats keep using their current CLI until they end; new sessions refresh automatically. (Provider update checks in **Settings → Maintenance** must be enabled to find newer CLI versions. Jones Code takes its model catalog and provider compatibility rules from the build, not from a download, so new models arrive with a Jones update.)
+
+Turn on **Automatically update provider CLIs** in **Settings → Providers → Advanced** to install compatible updates per environment when no agent is working or waiting for your approval. A new release is installed once it has been out for a day, and a failed update is retried once a day later (requires provider update checks).
 
 ## Mobile updates
 

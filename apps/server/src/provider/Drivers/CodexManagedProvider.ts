@@ -26,7 +26,12 @@ import { chatGptModels } from "../CodexChatGptModels.ts";
 import { makeCodexManagedRuntime } from "../CodexManagedRuntime.ts";
 import { CodexInstallationError, type CodexExecutable } from "../CodexInstallation.ts";
 import { ProviderDriverError } from "../Errors.ts";
-import { createCodexAdapterV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { makeLazyProviderAdapter } from "@t3tools/provider-core/server/lazyAdapter";
+import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
+import {
+  codexViewedIdlePolicy,
+  CodexProviderCapabilities,
+} from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import {
   checkCodexProviderStatus,
   makePendingCodexProvider,
@@ -118,7 +123,9 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
           latestVersion: state.version,
           managedUpdate: { lockKey: `${DRIVER}-managed`, run: updateManagedRuntime },
         }
-      : manualMaintenance;
+      : state.source === "local" && state.executablePath
+        ? { ...manualMaintenance, installPath: state.executablePath }
+        : manualMaintenance;
   const withVersionAdvisory =
     (executable: CodexExecutable) =>
     (snapshot: ServerProvider): Effect.Effect<ServerProvider> =>
@@ -345,45 +352,22 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
   // The picker shows each model's catalog default effort; dispatch reads the same
   // catalog so a turn without an explicit effort sends the effort that was shown.
   const models = snapshot.getSnapshot.pipe(Effect.map((value) => value.models));
-  let handoffEnabled = enabled;
-  yield* Effect.addFinalizer(() =>
-    Effect.sync(() => {
-      handoffEnabled = false;
-    }),
-  );
-  const isHandoffEnabled = () => handoffEnabled && input.isRegistered?.() === true;
-  const orchestrationAdapter = yield* createCodexAdapterV2(input, {
-    onUsageLimits: (update) => snapshot.applyUsageLimits(update),
-    models,
-    resolveRuntime: runtime.resolve,
-    managedHandoffAccess: {
-      http: handoffHttp,
-      fetch: handoffFetch,
-      isEnabled: isHandoffEnabled,
-      withProfileAccess: runtime.auth.withVerifiedHandoffAccess,
-      profileIsCurrent: Effect.fn("CodexManagedProvider.handoffProfileIsCurrent")(
-        function* (key) {
-          if (
-            !isHandoffEnabled() ||
-            (yield* runtime.auth.controller.isChangingCredentials ?? Effect.succeed(false))
-          )
-            return false;
-          return (yield* runtime.auth.currentHandoffProfileKey) === key;
-        },
-        Effect.orElseSucceed(() => false),
-      ),
-    },
-  }).pipe(
-    Effect.mapError(
-      (cause) =>
-        new ProviderDriverError({
-          driver: DRIVER,
-          instanceId,
-          detail: "Failed to build Codex orchestration adapter.",
-          cause,
-        }),
-    ),
-  );
+  const orchestrationAdapter = yield* makeLazyProviderAdapter({
+    instanceId,
+    driver: DRIVER,
+    checksVersionAtHandshake: false,
+    requiresInstallationWhileRunning: true,
+    viewedIdlePolicy: codexViewedIdlePolicy,
+    getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+    planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
+    loadModule: () => import("../../orchestration-v2/Adapters/CodexAdapter.ts"),
+    create: ({ createCodexAdapter }) =>
+      createCodexAdapter(input, {
+        onUsageLimits: (update) => snapshot.applyUsageLimits(update),
+        models,
+        resolveRuntime: runtime.resolve,
+      }),
+  });
   const nativeGeneration = yield* makeCodexTextGeneration(
     config,
     undefined,

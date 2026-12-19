@@ -23,33 +23,38 @@ import {
   windowControlsOverlayHeight,
 } from "../../lib/windowControlsOverlay";
 
+import { useOwnerWindow } from "~/lib/ownerWindow";
+import { cn } from "~/lib/utils";
 import { AttachmentImage } from "../media/AttachmentImage";
 import { useGT } from "gt-react";
 import { cancelDetachedImage } from "../media/cancelDetachedImage";
+import { isPressMove } from "~/lib/pressPointer";
 
 const MIN_ZOOM = 0.6;
 const MAX_ZOOM = 8;
 
 // Subtract the caption strip, matching dialog CSS's --native-titlebar-height.
-function readViewerSize() {
-  return { width: window.innerWidth, height: window.innerHeight - windowControlsOverlayHeight() };
+function readViewerSize(view: Window) {
+  return { width: view.innerWidth, height: view.innerHeight - windowControlsOverlayHeight(view) };
 }
 
-let viewerSize: ReturnType<typeof readViewerSize> | null = null;
+const viewerSizes = new WeakMap<Window, ReturnType<typeof readViewerSize>>();
 
 // Cached so an unchanged size keeps its identity: a new one resets the zoom.
-function getViewerSize() {
-  const next = readViewerSize();
-  if (next.width !== viewerSize?.width || next.height !== viewerSize.height) viewerSize = next;
-  return viewerSize;
+function getViewerSize(view: Window) {
+  const next = readViewerSize(view);
+  const viewerSize = viewerSizes.get(view);
+  if (next.width === viewerSize?.width && next.height === viewerSize.height) return viewerSize;
+  viewerSizes.set(view, next);
+  return next;
 }
 
-function subscribeViewerSize(onChange: () => void) {
-  window.addEventListener("resize", onChange);
+function subscribeViewerSize(view: Window, onChange: () => void) {
+  view.addEventListener("resize", onChange);
   // Fullscreen caption-strip changes may not emit resize.
-  const stopOverlayListener = onWindowControlsOverlayGeometryChange(onChange);
+  const stopOverlayListener = onWindowControlsOverlayGeometryChange(onChange, view);
   return () => {
-    window.removeEventListener("resize", onChange);
+    view.removeEventListener("resize", onChange);
     stopOverlayListener();
   };
 }
@@ -97,25 +102,22 @@ export function ZoomableImage({
   const viewportRef = useRef<HTMLDivElement>(null);
   const [mounted, setMounted] = useState(false);
   const [naturalSize, setNaturalSize] = useState({ width: 0, height: 0 });
-  const viewerSize = useSyncExternalStore(subscribeViewerSize, getViewerSize);
-  const [panelSize, setPanelSize] = useState({ width: 0, height: 0 });
-  const [zoom, setZoom] = useState(1);
-  const [percentInput, setPercentInput] = useState("100");
-  const [zoomSize, setZoomSize] = useState({ viewerSize, panelSize, layout });
-  if (
-    zoomSize.viewerSize !== viewerSize ||
-    zoomSize.panelSize !== panelSize ||
-    zoomSize.layout !== layout
-  ) {
-    const nextZoomSize = { viewerSize, panelSize, layout };
-    setZoomSize(nextZoomSize);
-    if (shouldResetImageZoom(zoomSize, nextZoomSize)) {
-      setZoom(1);
-      setPercentInput("100");
-    }
+  const view = useOwnerWindow();
+  const viewerSize = useSyncExternalStore(
+    (onChange) => subscribeViewerSize(view, onChange),
+    () => getViewerSize(view),
+  );
+  const [zoomState, setZoom] = useState(1);
+  const zoom = overlay ? 1 : zoomState;
+  // A resized viewer refits the image.
+  const [zoomViewerSize, setZoomViewerSize] = useState(viewerSize);
+  if (zoomViewerSize !== viewerSize) {
+    setZoomViewerSize(viewerSize);
+    setZoom(1);
   }
   const dragRef = useRef<{
     pointerId: number;
+    pointerType: string;
     x: number;
     y: number;
     left: number;
@@ -324,8 +326,83 @@ export function ZoomableImage({
         </div>
       )}
       <div
-        ref={attachSizing}
-        className={layout === "panel" ? "relative min-h-0 min-w-0 flex-1" : undefined}
+        ref={attachViewport}
+        role="region"
+        aria-label={gt`${{ name }}, zoomable image`}
+        aria-description={gt`Click to zoom in or return to fit. Pinch or Ctrl+scroll to zoom, scroll or drag to pan. Use Enter to toggle zoom, plus or minus to zoom, and 0 to fit.`}
+        tabIndex={0}
+        className="max-w-[var(--media-width)] overflow-auto overscroll-contain rounded-lg bg-background shadow-2xl ring-1 ring-border/70 outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-ring"
+        style={{
+          width: width || undefined,
+          height: height || undefined,
+          maxHeight,
+          cursor: zoom > 1 ? (dragging ? "grabbing" : "grab") : "zoom-in",
+        }}
+        onClick={(event) => {
+          // Pointer capture emits a click after dragging; preserve zoom.
+          if (suppressClickRef.current || event.detail > 1) return;
+          changeZoom(zoom > 1 ? 1 : 2, { x: event.clientX, y: event.clientY });
+        }}
+        onKeyDown={(event) => {
+          if (event.ctrlKey || event.metaKey || event.altKey) return;
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            if (!event.repeat) changeZoom(zoom > 1 ? 1 : 2);
+          } else if (event.key === "+" || event.key === "=") {
+            event.preventDefault();
+            changeZoom(zoom * 1.5);
+          } else if (event.key === "-") {
+            event.preventDefault();
+            changeZoom(zoom / 1.5);
+          } else if (event.key === "0") {
+            event.preventDefault();
+            changeZoom(1);
+          }
+        }}
+        onPointerDown={(event) => {
+          if (dragRef.current) return;
+          suppressClickRef.current = false;
+          if (event.pointerType !== "mouse" || event.button !== 0 || zoom <= 1) return;
+          const viewport = event.currentTarget;
+          const bounds = viewport.getBoundingClientRect();
+          if (
+            event.clientX - bounds.left >= viewport.clientWidth ||
+            event.clientY - bounds.top >= viewport.clientHeight
+          )
+            return;
+          dragRef.current = {
+            pointerId: event.pointerId,
+            pointerType: event.pointerType,
+            x: event.clientX,
+            y: event.clientY,
+            left: viewport.scrollLeft,
+            top: viewport.scrollTop,
+          };
+          viewport.setPointerCapture(event.pointerId);
+          setDragging(true);
+        }}
+        onPointerMove={(event) => {
+          const drag = dragRef.current;
+          if (!drag || !isPressMove(drag, event)) return;
+          if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 4) {
+            suppressClickRef.current = true;
+          }
+          event.currentTarget.scrollLeft = drag.left - (event.clientX - drag.x);
+          event.currentTarget.scrollTop = drag.top - (event.clientY - drag.y);
+        }}
+        onPointerUp={(event) => {
+          if (dragRef.current?.pointerId !== event.pointerId) return;
+          if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+            event.currentTarget.releasePointerCapture(event.pointerId);
+          }
+          dragRef.current = null;
+          setDragging(false);
+        }}
+        onLostPointerCapture={(event) => {
+          if (dragRef.current?.pointerId !== event.pointerId) return;
+          dragRef.current = null;
+          setDragging(false);
+        }}
       >
         <div
           ref={attachViewport}

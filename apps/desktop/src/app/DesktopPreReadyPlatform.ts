@@ -60,6 +60,7 @@ export class DesktopPreReadyElectronOptions extends Context.Service<
 
 const LinuxDesktopEntryConfig = Config.all({
   xdgDataHome: trimmedString("XDG_DATA_HOME"),
+  t3Home: trimmedString("T3CODE_HOME"),
   launcherPath: trimmedString("T3CODE_DESKTOP_LAUNCHER_PATH"),
   appImagePath: trimmedString("APPIMAGE"),
   // electron-updater sets this on the AppImage it relaunches after installing an update.
@@ -143,12 +144,12 @@ export const make = Effect.gen(function* () {
               const replacedPath = replacedVersionedAppImagePath({
                 previousEntry: NodeFS.readFileSync(desktopEntryPath, "utf8"),
                 appImagePath: appImagePath.value,
-              });
-              // Relative, so the pair survives a moved folder; symlink never overwrites a file.
-              if (replacedPath !== null) {
-                NodeFS.symlinkSync(NodePath.posix.basename(appImagePath.value), replacedPath);
-              }
-            } catch {}
+                executablePath: process.execPath,
+                pid: process.pid,
+                t3Home: Option.map(linuxDesktopEntryConfig.t3Home, NodePath.posix.resolve),
+              }),
+              { encoding: "utf8", mode: 0o755 },
+            );
           }
           let execTarget =
             Option.getOrUndefined(linuxDesktopEntryConfig.launcherPath) ?? process.execPath;

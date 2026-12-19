@@ -11,6 +11,7 @@ import * as PendingUploadOwners from "../../assets/PendingUploadOwners.ts";
 import { createPendingAttachmentId } from "../../attachmentStore.ts";
 import * as ServerConfig from "../../config.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import * as HandoffGit from "./HandoffGit.ts";
 import * as HandoffImport from "./HandoffImport.ts";
 
@@ -40,8 +41,7 @@ it.effect("checks bundle ownership before looking up the upload", () =>
   }).pipe(
     Effect.provide(
       Layer.merge(HandoffImport.layer, PendingUploadOwners.layer).pipe(
-        Layer.provide(Layer.mock(HandoffGit.HandoffGit)({})),
-        Layer.provide(AssetSigner.layer.pipe(Layer.provide(ServerSecretStore.layer))),
+        Layer.provide(HandoffGit.layer.pipe(Layer.provide(VcsProcess.layer))),
         Layer.provide(ServerSettings.layerTest()),
         Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-handoff-import-" })),
         Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),

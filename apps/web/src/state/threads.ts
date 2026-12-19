@@ -21,14 +21,13 @@ import {
   createThreadEnvironmentAtoms,
   createThreadFamilyAtoms,
 } from "@t3tools/client-runtime/state/threads";
-import type {
-  EnvironmentId,
-  OrchestrationV2ThreadShell,
-  ScopedThreadRef,
-  ThreadId,
-} from "@t3tools/contracts";
+import { isBranchPullRequestLinkedElsewhere } from "@t3tools/client-runtime/thread-pull-requests";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom } from "effect/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as Stream from "effect/Stream";
 
 import { environmentCatalog } from "../connection/catalog";
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
@@ -49,7 +48,6 @@ export const olderSettledThreads = createOlderSettledThreadAtoms(
 export const threadEnvironment = createThreadEnvironmentAtoms(
   connectionAtomRuntime,
   threadFamilies.snapshotAtom,
-  environmentShell.statusAtom,
   environmentShell.commandHistoryAtom,
 );
 const environmentThreads = createEnvironmentThreadStateAtoms(connectionAtomRuntime);
@@ -57,6 +55,38 @@ export const environmentThreadStateAtom = environmentThreads.stateAtom;
 export const environmentThreadDetails = createEnvironmentThreadDetailAtoms(
   environmentThreads.stateAtom,
 );
+
+// The host can finish a message's run before its dispatch reply arrives. An ended run proves the
+// host took the message, so the send settles instead of holding the composer and the thread's queue.
+export const startComposerTurn: typeof threadEnvironment.startTurn = {
+  label: threadEnvironment.startTurn.label,
+  run: (registry, target) => {
+    const dispatch = threadEnvironment.startTurn.run(registry, target);
+    const { environmentId, input } = target;
+    if (input.bootstrap) return dispatch;
+    const runEnded = AtomRegistry.toStream(
+      registry,
+      environmentThreadDetails.stateAtom({ environmentId, threadId: input.threadId }),
+    ).pipe(
+      Stream.filter((state) =>
+        Option.exists(state.data, (thread) =>
+          thread.runs.some(
+            (run) => run.userMessageId === input.message.messageId && run.completedAt !== null,
+          ),
+        ),
+      ),
+      Stream.runHead,
+      Effect.flatMap(
+        Option.match({
+          onNone: () => Effect.never,
+          onSome: ({ sequence }) => Effect.succeed({ sequence }),
+        }),
+      ),
+    );
+    return Effect.raceFirst(dispatch, runEnded);
+  },
+};
+
 export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   connectionPhaseAtom: environmentPresentations.connectionPhaseAtom,
@@ -88,42 +118,20 @@ export function useEnvironmentThread(
   return state;
 }
 
-const EMPTY_BACKGROUND_WORK_FRESHNESS = {
-  detailAppliedSequence: null as number | null,
-  shellSnapshotSequence: null as number | null,
-  shell: null as OrchestrationV2ThreadShell | null,
-};
-const EMPTY_BACKGROUND_WORK_FRESHNESS_ATOM = Atom.make(EMPTY_BACKGROUND_WORK_FRESHNESS);
-const backgroundWorkFreshnessAtom = Atom.family((key: string) =>
-  Atom.make((get) => {
-    const ref = parseThreadKey(key);
-    const state = Option.getOrNull(
-      AsyncResult.value(get(environmentThreads.stateAtom(ref.environmentId, ref.threadId))),
-    );
-    const snapshot = get(environmentSnapshotAtom(ref.environmentId));
-    return {
-      detailAppliedSequence: state?.appliedSequence ?? null,
-      shellSnapshotSequence: snapshot?.snapshotSequence ?? null,
-      shell: snapshot?.threads.find((thread) => thread.id === ref.threadId) ?? null,
-    };
-  }),
-);
-
-export function useThreadBackgroundWorkFreshness(
-  ref: ScopedThreadRef | null,
-  shell: OrchestrationV2ThreadShell | null,
-) {
-  const freshness = useAtomValue(
-    ref === null
-      ? EMPTY_BACKGROUND_WORK_FRESHNESS_ATOM
-      : backgroundWorkFreshnessAtom(threadKey(ref)),
+/** Whether another thread on this thread's shared checkout linked the branch pull request. */
+export function useBranchPullRequestLinkedElsewhere(
+  environmentId: EnvironmentId,
+  thread: Pick<EnvironmentThreadShell, "projectId" | "worktreePath" | "pullRequests"> | null,
+  pr: { readonly url: string; readonly number: number } | null | undefined,
+): boolean {
+  return useAtomValue(
+    threadEnvironment.snapshotAtom(environmentId),
+    (snapshot) =>
+      snapshot !== null &&
+      thread !== null &&
+      pr != null &&
+      isBranchPullRequestLinkedElsewhere(snapshot.threads, thread, pr),
   );
-  return {
-    detailAppliedSequence: freshness.detailAppliedSequence,
-    // Family/search rows have separate watermarks; the enclosing live shell cannot date them.
-    shellSnapshotSequence:
-      shell !== null && freshness.shell === shell ? freshness.shellSnapshotSequence : null,
-  };
 }
 
 const isRunning = (status: string) =>

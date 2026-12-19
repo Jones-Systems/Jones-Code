@@ -22,8 +22,8 @@ import { cn } from "../../lib/utils";
 import { providersIgnoringCheckedAtAtom } from "../../state/server";
 import ChatMarkdown from "../ChatMarkdown";
 import { Button } from "../ui/button";
-import { SubagentHoverTooltip } from "../../jones/remoteAgentLineage/SubagentHoverTooltip";
-import { AgentElapsed } from "./AgentElapsed";
+import { Tooltip, TooltipTrigger } from "../ui/tooltip";
+import { WorkflowMemberElapsed } from "./AgentElapsed";
 import { findRevealRef } from "./markdownFindContext";
 import { useTallEnoughToFold } from "./useTallEnoughToFold";
 import { SubagentTooltipContent } from "./SubagentTooltipContent";
@@ -167,46 +167,78 @@ function WorkflowMemberRow(props: {
   );
   return (
     <li>
-      <SubagentHoverTooltip
-        triggerKey={threadId === null ? "static" : "interactive"}
-        trigger={
-          threadId === null ? (
-            <div aria-description={member.status} className={className}>
-              {content}
-            </div>
-          ) : (
-            <button
-              type="button"
-              aria-label={gt`Open ${{ title: member.title }}`}
-              aria-description={member.status}
-              {...trigger((intent) => props.onOpenThread(threadId, intent))}
-              className={cn(
-                className,
-                "cursor-pointer transition-colors hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
-              )}
-            >
-              {content}
-            </button>
-          )
-        }
-      >
-        <SubagentTooltipContent
-          title={member.title}
-          model={member.model}
-          providerInstanceId={props.providerInstanceId}
-          origin="provider_native"
-          modelSelection={workflowMemberModelSelection(member, props.providerInstanceId)}
-          provider={props.providers.find(
-            (provider) => provider.instanceId === props.providerInstanceId,
-          )}
-          providers={props.providers}
-          driver={props.driver}
-          elapsed={<AgentElapsed agent={member} />}
-          status={member.status}
-          result={member.result ?? member.error}
-          progress={member.progress}
-        />
-      </SubagentHoverTooltip>
+      <Tooltip>
+        <TooltipTrigger
+          delay={200}
+          render={
+            threadId === null ? (
+              <div aria-description={member.status} className={className} />
+            ) : (
+              <button
+                type="button"
+                aria-label={gt`Open ${{ title: member.title }}`}
+                aria-description={member.status}
+                {...trigger((intent) => props.onOpenThread(threadId, intent))}
+                className={cn(
+                  className,
+                  "cursor-pointer transition-colors hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
+                )}
+              />
+            )
+          }
+        >
+          <EnvironmentSubagentAvatar
+            environmentId={props.environmentId}
+            providerInstanceId={props.providerInstanceId}
+            driver={props.driver}
+            status={member.status}
+          />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-xs font-medium text-foreground">
+              {member.title}
+            </span>
+            {detail ? (
+              <span
+                className={cn(
+                  "block truncate text-2xs leading-relaxed",
+                  failed ? "text-destructive" : "text-muted-foreground",
+                )}
+              >
+                {detail}
+              </span>
+            ) : null}
+          </span>
+          {member.cached || member.startedAt ? (
+            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+              <WorkflowMemberElapsed member={member} />
+            </span>
+          ) : null}
+          {threadId !== null ? (
+            <ChevronRightIcon
+              aria-hidden
+              className="size-3.5 shrink-0 text-muted-foreground/60 transition-colors group-hover/subagent:text-foreground"
+            />
+          ) : null}
+        </TooltipTrigger>
+        <ThreadHoverCardPopup>
+          <SubagentTooltipContent
+            title={member.title}
+            model={member.model}
+            providerInstanceId={props.providerInstanceId}
+            origin="provider_native"
+            modelSelection={workflowMemberModelSelection(member, props.providerInstanceId)}
+            provider={props.providers.find(
+              (provider) => provider.instanceId === props.providerInstanceId,
+            )}
+            providers={props.providers}
+            driver={props.driver}
+            elapsed={<WorkflowMemberElapsed member={member} />}
+            status={member.status}
+            result={member.result ?? member.error}
+            progress={member.progress}
+          />
+        </ThreadHoverCardPopup>
+      </Tooltip>
     </li>
   );
 }

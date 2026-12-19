@@ -7,6 +7,7 @@ import {
   type ProviderInstanceId,
   type RuntimeMode,
   type ScheduledTask,
+  type ScheduledTaskSendMode,
   type ScheduledTaskThreadMode,
   type ServerConfig,
   type ServerProviderModel,
@@ -39,6 +40,7 @@ export type ScheduledTaskDraft = {
   readonly modelSelectionIsExplicit: boolean;
   readonly schedule: ScheduleDraft;
   readonly threadMode: ScheduledTaskThreadMode;
+  readonly sendMode: ScheduledTaskSendMode;
   readonly workspace: ScheduledTaskWorkspace;
   readonly baseRef: string;
   readonly checkoutPath: string;
@@ -155,6 +157,7 @@ function draftSignature(draft: ScheduledTaskDraft): string {
     draft.schedule.coalesceWindowSeconds,
     draft.schedule.filters.map(({ path, op, value }) => [path, op, value]),
     draft.threadMode,
+    draft.sendMode,
     draft.workspace,
     draft.baseRef,
     draft.checkoutPath,
@@ -170,18 +173,6 @@ export function hasScheduledTaskDraftChanges(
   current: ScheduledTaskDraft,
 ): boolean {
   return draftSignature(initial) !== draftSignature(current);
-}
-
-export function moveDraftToThread(
-  draft: ScheduledTaskDraft,
-  thread: { readonly id: ThreadId; readonly projectId: ProjectId },
-): ScheduledTaskDraft {
-  return {
-    ...draft,
-    threadId: thread.id,
-    projectId: thread.projectId,
-    threadMode: draft.threadMode === "new_thread" ? "continue" : draft.threadMode,
-  };
 }
 
 /** Leaves the thread but keeps the mode. Matches MCP: new threads stay out of the shared checkout. */
@@ -239,6 +230,7 @@ export function createDraft(
     modelSelectionIsExplicit: false,
     schedule: DEFAULT_SCHEDULE,
     threadMode: "new_thread",
+    sendMode: "queue",
     workspace: "worktree",
     baseRef: "",
     checkoutPath: "",
@@ -260,6 +252,7 @@ export function editDraft(task: ScheduledTask): ScheduledTaskDraft {
     modelSelectionIsExplicit: true,
     schedule: scheduleDraftForTask(task),
     threadMode: scheduledTaskThreadMode(task),
+    sendMode: task.sendMode,
     ...workspaceDraft(task.workspaceStrategy),
     enabled: task.enabled,
     runtimeMode: task.runtimeMode,
@@ -274,6 +267,7 @@ const DRAFT_FIELD_GROUPS: FieldGroups<ScheduledTaskDraft> = [
   ["prompt"],
   ["enabled"],
   ["runtimeMode"],
+  ["sendMode"],
   ["gateScript"],
   ["modelSelection", "modelSelectionIsExplicit"],
 ];
@@ -287,9 +281,9 @@ const SCHEDULE_FIELD_GROUPS: FieldGroups<ScheduleDraft> = [
   ["intervalMinutes"],
   ["signature"],
   ["maxDeliveryAgeMinutes"],
-  ["replayKey"],
-  ["coalesceKey"],
-  ["coalesceWindowSeconds"],
+  ["replayKey", "savedReplayKey"],
+  ["coalesceKey", "savedCoalesceKey"],
+  ["coalesceWindowSeconds", "savedCoalesceWindowSeconds"],
   ["filters", "savedFilters"],
 ];
 
@@ -300,6 +294,7 @@ type Rebased<T> = { readonly base: T; readonly local: T };
 /**
  * A group follows the server until the user changes one of its fields. Its base stays behind from
  * then on, so a later server value that happens to match the user's does not release the group.
+ * A kept group's `saved*` field still follows the server: it decides what the save sends.
  */
 function rebaseFields<T extends object>(
   groups: FieldGroups<T>,
@@ -309,7 +304,13 @@ function rebaseFields<T extends object>(
 ): Rebased<T> {
   let rebased = { base, local };
   for (const keys of groups) {
-    if (keys.some((key) => !sameValue(base[key], local[key]))) continue;
+    if (keys.some((key) => !sameValue(base[key], local[key]))) {
+      const baseline = keys.find((key) => String(key).startsWith("saved"));
+      if (baseline !== undefined) {
+        rebased = { base: rebased.base, local: { ...rebased.local, [baseline]: remote[baseline] } };
+      }
+      continue;
+    }
     if (keys.every((key) => sameValue(base[key], remote[key]))) continue;
     for (const key of keys) {
       rebased = {

@@ -84,7 +84,7 @@ export class PeerForwarding extends Context.Service<
       scope: Scope,
       environmentId: EnvironmentId,
       input: OrchestratorMcpThreadWaitInput,
-      options?: { readonly namedSettlementOnly: true; readonly expectedGeneration?: string },
+      questionCursor?: string,
     ) => Effect.Effect<OrchestratorMcpThreadWaitResult, OrchestratorMcpFailure>;
     /** The environments this one links to, as an agent sees them. */
     readonly links: (
@@ -140,12 +140,75 @@ const make = Effect.gen(function* () {
 
   const { forward, lookupSendReceipt } = yield* JonesForwarding.make;
 
-  const readThread: PeerForwarding["Service"]["readThread"] = (
-    scope,
-    environmentId,
-    input,
-    expectedGeneration,
-  ) =>
+  /**
+   * The linked environment refuses a mode above the link's access too, but as
+   * "broader than parent mode", which misleads when the parent here is broader.
+   * A read-only link refuses the launch there with its own capability error,
+   * and an expired one is left to say it expired.
+   */
+  const assertWithinLinkAccess = Effect.fn("PeerForwarding.assertWithinLinkAccess")(function* (
+    environmentId: EnvironmentId,
+    requested: unknown,
+  ) {
+    if (!isRuntimeMode(requested)) return;
+    const link = yield* links.get(environmentId).pipe(Effect.mapError(linkStorageFailure));
+    if (Option.isNone(link)) return;
+    if (DateTime.isLessThanOrEqualTo(link.value.expiresAt, yield* DateTime.now)) return;
+    const { label, access } = link.value;
+    if (access === "read-only" || runtimeModeRank(requested) <= runtimeModeRank(access)) return;
+    return yield* new OrchestratorMcpFailure({
+      code: "runtime_mode_escalation_denied",
+      message: `Linked environment "${label}" was linked with ${access} access, so work there cannot run in ${requested}. Omit runtimeMode to run it at a mode up to ${access}, or link it again with broader access.`,
+    });
+  });
+
+  /** Tool and contract schemas are plain data: they encode and decode without services. */
+  const forward = Effect.fn("PeerForwarding.forward")(function* <A>(
+    scope: Scope,
+    toolName: string,
+    parameters: Schema.Top,
+    success: Schema.Top,
+    environmentId: EnvironmentId,
+    params: unknown,
+    questionCursor?: string,
+  ) {
+    const { caller, limits } = yield* forwardingCaller(scope);
+    const encoded = (yield* Schema.encodeUnknownEffect(parameters as Schema.Encoder<unknown>)(
+      params,
+    ).pipe(Effect.mapError(unavailable))) as Record<string, unknown>;
+    const { environmentId: _target, ...args } = encoded;
+    yield* assertWithinLinkAccess(environmentId, args.runtimeMode);
+    // A pending upload lives here, so it cannot go with the call.
+    if (Array.isArray(args.attachments) && args.attachments.length > 0) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: "A launch in a linked environment cannot carry attachments yet.",
+      });
+    }
+    if (typeof args.clientRequestId === "string") {
+      args.clientRequestId = yield* scopedRequestId(scope.requestNamespace, args.clientRequestId);
+    }
+    // So a message sent there names the thread that sent it, even to a client that cannot reach here.
+    const sender =
+      caller === undefined
+        ? undefined
+        : {
+            environmentId: scope.environmentId,
+            threadId: caller.id,
+            title: caller.title,
+          };
+    return yield* peers.call({
+      environmentId,
+      tool: toolName,
+      questionCursor,
+      arguments: args,
+      limits,
+      ...(sender === undefined ? {} : { sender }),
+      success: success as Schema.Decoder<A>,
+    });
+  });
+
+  const readThread: PeerForwarding["Service"]["readThread"] = (scope, environmentId, input) =>
     forward<OrchestratorMcpThreadReadResult>(
       scope,
       "t3_thread_read",
@@ -172,39 +235,26 @@ const make = Effect.gen(function* () {
       false,
     );
 
-  const waitForThread: PeerForwarding["Service"]["waitForThread"] = Effect.fn(
-    "PeerForwarding.waitForThread",
-  )(function* (scope, environmentId, input, options) {
-    let untilDelegatedWorkSettled = input.untilDelegatedWorkSettled;
-    const generation = options?.expectedGeneration;
-    if (options?.namedSettlementOnly && untilDelegatedWorkSettled === true) {
-      // Existing followers keep polling even when new linked work is disabled.
-      const { features } = yield* forward<OrchestratorMcpCapabilitiesResult>(
-        scope,
-        "orchestrator_capabilities",
-        OrchestratorMcpCapabilitiesInput,
-        OrchestratorMcpCapabilitiesResult,
-        environmentId,
-        {},
-        true,
-        generation,
-      );
-      if (
-        input.remoteTaskSend !== undefined &&
-        features.remoteTaskSendSettlementVersion !== REMOTE_TASK_SEND_SETTLEMENT_VERSION
-      )
-        return yield* new OrchestratorMcpFailure({
-          code: "orchestration_error",
-          message: "The linked peer cannot confirm an exact restart result.",
-        });
-      // Older peers apply this flag to the whole thread. Their explicit-run
-      // wait still follows the original run's restart chain.
-      if (features.remoteTaskNamedSettlementVersion !== REMOTE_TASK_NAMED_SETTLEMENT_VERSION)
-        untilDelegatedWorkSettled = undefined;
-    }
-    let remaining = Math.min(
-      MAX_WAIT_TIMEOUT_MS,
-      Math.max(1, input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS),
+  const waitForThread: PeerForwarding["Service"]["waitForThread"] = (
+    scope,
+    environmentId,
+    input,
+    questionCursor,
+  ) =>
+    forward<OrchestratorMcpThreadWaitResult>(
+      scope,
+      "t3_thread_wait",
+      OrchestratorMcpThreadWaitInput,
+      OrchestratorMcpThreadWaitResult,
+      environmentId,
+      {
+        ...input,
+        timeoutMs: Math.min(
+          MAX_WAIT_TIMEOUT_MS,
+          Math.max(1, input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS),
+        ),
+      },
+      questionCursor,
     );
     let runId = input.runId;
     while (true) {

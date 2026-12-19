@@ -5,6 +5,7 @@ import * as NodeOS from "node:os";
 
 import {
   formatHostForUrl,
+  isBenchmarkingAddressHost,
   isPrivateNetworkHost,
   isSharedAddressSpaceHost,
   isWildcardHost,
@@ -17,9 +18,10 @@ import { HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
 
 import * as ServerConfig from "./config.ts";
-import { formatHeadlessStartupOutput } from "./jones/startupAccessLogging.ts";
-import * as Clock from "effect/Clock";
+import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
+import { hostShellWord } from "./cli/invocation.ts";
 import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
+import { resolveBaseDir } from "./os-jank.ts";
 
 type NetworkInterfacesMap = ReturnType<typeof NodeOS.networkInterfaces>;
 
@@ -162,7 +164,7 @@ const resolveHeadlessConnectionHost = (
     .flatMap(([name, entries]) =>
       privateNetworkOnly && isVirtualInterface(name, platform) ? [] : (entries ?? []),
     );
-  const externalIpv4Entries = interfaceEntries.filter(
+  const eligibleIpv4Entries = interfaceEntries.filter(
     (entry) =>
       !entry.internal &&
       isIpv4Family(entry.family) &&
@@ -170,6 +172,13 @@ const resolveHeadlessConnectionHost = (
         (isPrivateNetworkAddress(entry.address) &&
           !(platform === "win32" && WINDOWS_HOST_ADAPTER_MAC.test(entry.mac)))),
   );
+  // Proxy TUN adapters use 198.18.0.0/15 for fake-IP routing; use one only when nothing else is
+  // external, since falling back to loopback would point the scanning device at itself.
+  const routableIpv4Entries = eligibleIpv4Entries.filter(
+    (entry) => !isBenchmarkingAddressHost(entry.address),
+  );
+  const externalIpv4Entries =
+    routableIpv4Entries.length > 0 ? routableIpv4Entries : eligibleIpv4Entries;
   // A tailnet or other CGNAT address reaches fewer devices than the LAN one.
   const externalIpv4 = privateNetworkOnly
     ? (externalIpv4Entries.find((entry) => !isSharedAddressSpaceHost(entry.address)) ??
@@ -295,12 +304,22 @@ export const headlessServeOutput = Effect.fn("headlessServeOutput")(function* (o
   /** Ends with whether Tailscale Serve setup published this server. */
   readonly awaitTailscaleServePublished?: Effect.Effect<boolean>;
 }) {
-  // Jones: startup output never carries a pairing credential; only the address is upstream's.
-  const connectionString =
-    (options.serviceManaged
-      ? undefined
-      : yield* resolveTailscaleServeConnectionString(
-          options.awaitTailscaleServePublished ?? Effect.succeed(true),
-        )) ?? (yield* resolveServeConnectionString);
-  return formatHeadlessStartupOutput(connectionString, options);
+  if (!options.serviceManaged) {
+    return formatHeadlessServeOutput(
+      yield* issueHeadlessServeAccessInfo(
+        options.awaitTailscaleServePublished ?? Effect.succeed(true),
+      ),
+    );
+  }
+  const { baseDir } = yield* ServerConfig.ServerConfig;
+  const pairCommand =
+    baseDir === (yield* resolveBaseDir(undefined))
+      ? "t3 pair"
+      : `t3 pair --base-dir ${hostShellWord(yield* HostProcess.Platform, baseDir)}`;
+  return [
+    "T3 Code server is ready.",
+    `Connection string: ${yield* resolveServeConnectionString}`,
+    `Run \`${pairCommand}\` on this machine to connect a device.`,
+    "",
+  ].join("\n");
 });

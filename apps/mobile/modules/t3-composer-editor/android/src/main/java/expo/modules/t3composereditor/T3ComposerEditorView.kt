@@ -94,7 +94,7 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
   private var autoCorrect = true
   private var spellCheck = true
   private var nativeEventCount = 0
-  private var resetGeneration = 0
+  private var dictationId = 0
   private var lastPasteEventCount = 0
 
   init {
@@ -126,7 +126,14 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
     editor.pasteContextListener = { payload ->
       nativeEventCount += 1
       lastPasteEventCount = nativeEventCount
-      onComposerPasteContext(payload + editorEventPayload())
+      onComposerPasteContext(
+        payload + mapOf(
+          "value" to editor.text.toString(),
+          "dictationId" to dictationId,
+          "eventCount" to nativeEventCount,
+          "selection" to currentSelectionPayload(),
+        )
+      )
     }
     val contextGestures =
       GestureDetector(
@@ -166,7 +173,15 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
     editor.pasteTextListener = { text, start, end ->
       nativeEventCount += 1
       lastPasteEventCount = nativeEventCount
-      onComposerPasteText(editorEventPayload(start, end) + ("text" to text))
+      onComposerPasteText(
+        mapOf(
+          "value" to editor.text.toString(),
+          "dictationId" to dictationId,
+          "eventCount" to nativeEventCount,
+          "text" to text,
+          "selection" to currentSelectionPayload(start, end),
+        ),
+      )
     }
     editor.submitListener = { alternate ->
       onComposerSubmit(mapOf("alternate" to alternate))
@@ -192,7 +207,14 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
         override fun afterTextChanged(editable: Editable?) {
           if (applyingNativeValue) return
           nativeEventCount += 1
-          onComposerChange(editorEventPayload())
+          onComposerChange(
+            mapOf(
+              "value" to nextValue,
+              "dictationId" to dictationId,
+              "selection" to selection,
+              "eventCount" to nativeEventCount,
+            ),
+          )
           emitContentSizeIfNeeded()
         }
       },
@@ -225,6 +247,7 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
     val value = document.optString("value")
     if (!isReset && document.optBoolean("isNativeEcho") && editor.text.toString() != value) return
 
+    dictationId = document.optInt("dictationId", 0)
     val nextTokensJson = document.optString("tokensJson", "[]")
     val nextTokens = if (nextTokensJson == tokensJson) tokens else parseTokens(nextTokensJson)
     val requestedSelection = document.optJSONObject("selection")
@@ -391,6 +414,15 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
     imm?.hideSoftInputFromWindow(editor.windowToken, 0)
   }
 
+  fun readState(): Map<String, Any> =
+    mapOf(
+      "value" to editor.text.toString(),
+      "dictationId" to dictationId,
+      "selection" to currentSelectionPayload(),
+      "eventCount" to nativeEventCount,
+      "pasteEventCount" to lastPasteEventCount,
+    )
+
   fun setSelection(start: Int, end: Int) {
     applySelection(start, end)
   }
@@ -467,7 +499,14 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
     // controlled payload computed before this move is stale and must fail the
     // revision guard instead of yanking the caret back mid-typing.
     nativeEventCount += 1
-    onComposerSelectionChange(editorEventPayload(start, end))
+    onComposerSelectionChange(
+      mapOf(
+        "value" to editor.text.toString(),
+        "dictationId" to dictationId,
+        "selection" to currentSelectionPayload(start, end),
+        "eventCount" to nativeEventCount,
+      ),
+    )
   }
 
   private fun emitContentSizeIfNeeded() {

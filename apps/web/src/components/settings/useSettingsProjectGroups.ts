@@ -1,3 +1,4 @@
+import { useMessages } from "gt-react";
 import { useClientSettings } from "../../hooks/useSettings";
 import { orderProjectGroups } from "../../jones/presentationOrder/projectOrder";
 import { buildSidebarProjectSnapshots } from "../../sidebarProjectGrouping";
@@ -21,20 +22,14 @@ export function useSettingsProjectGroups() {
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const { environments } = useEnvironments();
   const labels = new Map(environments.map((entry) => [entry.environmentId, entry.label]));
-  const ordered = orderProjectGroups({
-    groups: buildSidebarProjectSnapshots({
-      projects: projects.filter((project) => typeof project.workspaceRoot === "string"),
+  const m = useMessages();
+  return buildSidebarProjectSnapshots(
+    {
+      projects,
       settings: { sidebarProjectGroupingMode, sidebarProjectGroupingOverrides },
       primaryEnvironmentId,
       resolveEnvironmentLabel: (id) => labels.get(id) ?? null,
-    }),
-    threads,
-    sortOrder,
-    projectOrder,
-    delegatedUnderParent,
-  });
-  const pinned = ordered.filter((group) => !group.archived && group.pinned);
-  const openUnpinned = ordered.filter((group) => !group.archived && !group.pinned);
-  const archived = ordered.filter((group) => group.archived);
-  return [...pinned, ...openUnpinned, ...archived];
+    },
+    m,
+  ).sort((a, b) => a.displayName.localeCompare(b.displayName));
 }
