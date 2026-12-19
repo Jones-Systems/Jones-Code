@@ -6845,6 +6845,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             Layer.mock(PullRequestService.PullRequestService)({
               pollsChecks: () => false,
               withSharedProjectReads: (effect) => effect,
+              // A restarted read invalidates its cached pages first.
+              invalidate: () => Effect.void,
               detail: () => Effect.succeed(detail),
               activity: () =>
                 Effect.succeed({

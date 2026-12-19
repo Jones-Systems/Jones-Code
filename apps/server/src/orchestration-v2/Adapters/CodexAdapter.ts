@@ -5447,15 +5447,29 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         // A run checks pending work as soon as its final event arrives, but the process
         // must stay alive through delivery. Late results can reuse a settled item's id.
         const undeliveredResults = new Set<OrchestrationV2TurnItem>();
-        const queueToolCompletion = ({ node, turnItem, sessionScoped }: ToolCompletion) => {
+        // Jones: a completion skips emitProviderEvent, so it carries its producer's origin itself;
+        // the session manager drops an unstamped Codex event as stale.
+        const toolCompletionOrigin = Effect.gen(function* () {
+          return ((yield* CodexProducerContext) ?? currentProducer).eventProducer.origin;
+        });
+        const queueToolCompletion = (
+          { node, turnItem, sessionScoped }: ToolCompletion,
+          producer: ProviderEventOrigin.ProviderEventProducerOrigin,
+        ) => {
           const rejected = Queue.offerAllUnsafe(events, [
-            { type: "node.updated", driver: CODEX_PROVIDER, node },
-            {
-              type: "turn_item.updated",
-              driver: CODEX_PROVIDER,
-              turnItem,
-              ...(sessionScoped ? { sessionScoped: true } : {}),
-            },
+            ProviderEventOrigin.stampProviderEvent(
+              { type: "node.updated", driver: CODEX_PROVIDER, node },
+              { producer },
+            ),
+            ProviderEventOrigin.stampProviderEvent(
+              {
+                type: "turn_item.updated",
+                driver: CODEX_PROVIDER,
+                turnItem,
+                ...(sessionScoped ? { sessionScoped: true } : {}),
+              },
+              { producer },
+            ),
           ]);
           if (rejected.length === 0) undeliveredResults.add(turnItem);
         };
@@ -5465,22 +5479,24 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           nativeItemId: string,
           completion?: ToolCompletion,
         ) =>
-          Ref.modify(runningCommandItemsByTurn, (current) => {
-            if (completion) queueToolCompletion(completion);
-            const items = current.get(nativeTurnId);
-            if (items === undefined || !items.has(nativeItemId)) {
-              return [items === undefined || items.size === 0, current] as const;
-            }
-            const remaining = new Map(items);
-            remaining.delete(nativeItemId);
-            const updated = new Map(current);
-            if (remaining.size === 0) {
-              updated.delete(nativeTurnId);
-            } else {
-              updated.set(nativeTurnId, remaining);
-            }
-            return [remaining.size === 0, updated] as const;
-          });
+          Effect.flatMap(toolCompletionOrigin, (origin) =>
+            Ref.modify(runningCommandItemsByTurn, (current) => {
+              if (completion) queueToolCompletion(completion, origin);
+              const items = current.get(nativeTurnId);
+              if (items === undefined || !items.has(nativeItemId)) {
+                return [items === undefined || items.size === 0, current] as const;
+              }
+              const remaining = new Map(items);
+              remaining.delete(nativeItemId);
+              const updated = new Map(current);
+              if (remaining.size === 0) {
+                updated.delete(nativeTurnId);
+              } else {
+                updated.set(nativeTurnId, remaining);
+              }
+              return [remaining.size === 0, updated] as const;
+            }),
+          );
 
         interface PendingMcpAppCapture {
           readonly item: Extract<CodexDynamicToolItem, { readonly type: "mcpToolCall" }>;
@@ -5494,19 +5510,21 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           nativeItemId: string,
           completion?: ToolCompletion,
         ) =>
-          Ref.modify(pendingMcpAppCaptures, (current) => {
-            const captures = current.get(nativeTurnId);
-            if (captures === undefined || !captures.has(nativeItemId)) {
-              return [false, current] as const;
-            }
-            if (completion) queueToolCompletion(completion);
-            const remaining = new Map(captures);
-            remaining.delete(nativeItemId);
-            const updated = new Map(current);
-            if (remaining.size === 0) updated.delete(nativeTurnId);
-            else updated.set(nativeTurnId, remaining);
-            return [true, updated] as const;
-          });
+          Effect.flatMap(toolCompletionOrigin, (origin) =>
+            Ref.modify(pendingMcpAppCaptures, (current) => {
+              const captures = current.get(nativeTurnId);
+              if (captures === undefined || !captures.has(nativeItemId)) {
+                return [false, current] as const;
+              }
+              if (completion) queueToolCompletion(completion, origin);
+              const remaining = new Map(captures);
+              remaining.delete(nativeItemId);
+              const updated = new Map(current);
+              if (remaining.size === 0) updated.delete(nativeTurnId);
+              else updated.set(nativeTurnId, remaining);
+              return [true, updated] as const;
+            }),
+          );
 
         const trackRunningDynamicTool = (nativeTurnId: string, item: CodexDynamicToolItem) =>
           Ref.update(runningDynamicToolsByTurn, (current) => {
@@ -5522,22 +5540,24 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           nativeItemId: string,
           completion?: ToolCompletion,
         ) =>
-          Ref.update(runningDynamicToolsByTurn, (current) => {
-            if (completion) queueToolCompletion(completion);
-            const items = current.get(nativeTurnId);
-            if (items === undefined || !items.has(nativeItemId)) {
-              return current;
-            }
-            const remaining = new Map(items);
-            remaining.delete(nativeItemId);
-            const updated = new Map(current);
-            if (remaining.size === 0) {
-              updated.delete(nativeTurnId);
-            } else {
-              updated.set(nativeTurnId, remaining);
-            }
-            return updated;
-          });
+          Effect.flatMap(toolCompletionOrigin, (origin) =>
+            Ref.update(runningDynamicToolsByTurn, (current) => {
+              if (completion) queueToolCompletion(completion, origin);
+              const items = current.get(nativeTurnId);
+              if (items === undefined || !items.has(nativeItemId)) {
+                return current;
+              }
+              const remaining = new Map(items);
+              remaining.delete(nativeItemId);
+              const updated = new Map(current);
+              if (remaining.size === 0) {
+                updated.delete(nativeTurnId);
+              } else {
+                updated.set(nativeTurnId, remaining);
+              }
+              return updated;
+            }),
+          );
 
         const hasRetainedBackgroundWorkNow = (nativeTurnId: string) => {
           const commands = Ref.getUnsafe(runningCommandItemsByTurn).get(nativeTurnId);
