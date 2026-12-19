@@ -4417,7 +4417,9 @@
     "packages/provider-opencode/src/server/jones/adapterSuite.test.ts": "jones-owned",
     "packages/provider-pi/src/server/jones/adapterSuite.test.ts": "jones-owned",
     "apps/web/src/jones/remoteAgentLineage/SubagentHoverTooltip.browser.test.tsx": "jones-owned",
-    "packages/client-runtime/src/jones/threadShellTestInputs.ts": "jones-owned"
+    "packages/client-runtime/src/jones/threadShellTestInputs.ts": "jones-owned",
+    "apps/desktop/src/preview/LoopbackTunnel.ts": "accepted-shared",
+    "apps/desktop/src/preview/LoopbackTunnel.test.ts": "jones-tests-in-upstream"
   },
   "jonesOwnedPaths": [
     "apps/desktop/scripts/ui-evidence/",

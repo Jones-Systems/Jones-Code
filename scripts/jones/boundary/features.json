@@ -5283,6 +5283,15 @@
         "apps/mobile/src/jones/questionAnswer/requestSelection.test.ts"
       ],
       "scope": "Pending user-input requests are ordered by urgency before chronology on every client: checkout recovery (a requestId starting checkout-recovery: or a checkout-recovery question) first because it blocks the thread from starting, then live requests that pause a running turn, then message requests such as t3_request_user_response cards, then requests that can no longer resume; ties stay oldest first. packages/client-runtime/src/jones/pendingUserInputPriority.ts owns the rule. threadRequests.ts sorts derivePendingThreadRequests userInputs through it and re-exports it, so mobile-nitro and the web monitor, which show userInputs[0], follow it. The accepted-shared web session-logic derivePendingUserInputs uses the same sort instead of raw createdAt order. Mobile request selection jumps to a newly arrived request that outranks the open one and otherwise keeps manual paging. The server shell summary is unchanged: it already prefers the newest pending input request. No wire, schema or persisted event change."
+    },
+    {
+      "id": "port-forward-locality-probe",
+      "tests": [
+        "apps/web/src/jones/previewCompanion/inventory.test.ts",
+        "apps/desktop/src/preview/LoopbackTunnel.test.ts",
+        "apps/server/src/jones/composition/serverComposition.test.ts"
+      ],
+      "scope": "The desktop's port-forward locality probe stays bounded per established connection. apps/web/src/jones/previewCompanion/forwardLocality.ts owns the retry policy, tested in the sibling inventory.test.ts under the test-economy budget: exponential backoff capped at 30 seconds, at most 5 retries after the first probe, and none once the desktop reports LoopbackTunnelRouteRejectedError; apps/web/src/state/portForwards.ts calls it as a hook. The accepted-shared edit to apps/desktop/src/preview/LoopbackTunnel.ts reports a tunnel handshake answered without an upgrade and without the port-refused header as LoopbackTunnelRouteRejectedError (HTTP status below 500 other than 408 and 429), so an absent route, a refused ticket or a switched-off tunnel ends the probe while a gateway error stays retryable; its cases are Jones tests in the upstream LoopbackTunnel.test.ts. apps/server/src/server.ts mounts the upstream PreviewTunnel.routeLayer beside the preview companion route, which an upstream sync had replaced; serverComposition.test.ts pins that mount, and the resolutions.json anchor for server.ts carries its new hash. No wire, schema or persisted event change."
     }
   ]
 }

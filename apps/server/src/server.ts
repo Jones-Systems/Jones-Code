@@ -1146,6 +1146,7 @@ const layerMakeRoutes = Layer.mergeAll(
     LinkThreadHttp.layer,
     DeviceHubProxy.layer,
     ServerBrowserStream.routeLayer,
+    PreviewTunnel.routeLayer,
     JonesHttp.previewCompanionRouteLayer.pipe(Layer.provide(layerPreviewCompanionServices)),
     ServerHttp.layerStaticAndDevRoute,
     Ws.layer,
