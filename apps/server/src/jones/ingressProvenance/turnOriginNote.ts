@@ -122,7 +122,7 @@ export function formatMessageOriginNote(input: {
  * The Dispatcher routing note for an owner message in the bound Dispatcher thread. A mobile
  * routing request carries its own versioned preamble and contract, so it is left to that.
  */
-export function formatDispatcherRoutingNote(input: {
+function formatDispatcherRoutingNote(input: {
   readonly message: MessageOriginPromptMessage;
   readonly dispatcherThreadId: ThreadId | null | undefined;
 }): string | undefined {
