@@ -679,6 +679,9 @@ export function NewTaskDraftScreen(props: {
         mode: workspaceMode,
         pullRequestReference: workspaceSelection.pullRequestReference,
         scratch: flow.isScratchDraft,
+        supportsWorktreeAuto:
+          selectedEnvironmentServerConfig?.environment.capabilities.accountAutoRoutingWorktree ===
+          true,
       });
       if (workspaceError !== undefined) {
         Dialog.alert(gt`Choose an account`, workspaceError);

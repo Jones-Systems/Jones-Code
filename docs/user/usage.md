@@ -63,7 +63,7 @@ With multiple accounts for the same provider on your connected environment, open
 
 If a subscription runs out of usage or Codex cannot finish a startup check, Codex Auto can try one other verified subscription before sending your first message. It keeps your model, settings and workspace. If delivery is uncertain, Auto stops without resending the message.
 
-The thread shows the provider instance selected for its first run. Follow-up messages use the saved instance. If that instance's login changes, the server holds the turn until it can verify the original account. Codex's existing recovery rules still apply if it hits a limit. When a launch creates a worktree, Auto selects an account at the project root and checks the prepared checkout before the run starts. If Auto cannot admit an account, the composer shows the reason and keeps the draft available.
+The thread shows the provider instance selected for its first run. Follow-up messages use the saved instance. If that instance's login changes, the server holds the turn until it can verify the original account. Codex's existing recovery rules still apply if it hits a limit. An older server may offer Auto only for the project root and existing worktrees. When a launch creates a worktree, Auto selects an account at the project root and checks the prepared checkout before the run starts. If Auto cannot admit an account, the composer shows the reason and keeps the draft available.
 
 Claude Auto requires Fast Mode to be off because Fast Mode spends usage credits even when you have subscription allowance left. To use Fast Mode, select a specific Claude account.
 

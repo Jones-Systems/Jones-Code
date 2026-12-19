@@ -256,6 +256,10 @@ const delegatePrepared = Effect.fnUntraced(function* (fixture: {
     }),
     Layer.mock(GitWorkflow.GitWorkflowService)({
       repositoryRoot: (cwd) => Effect.succeed(cwd),
+      currentBranch: (cwd) =>
+        git
+          .execute({ operation: "fixture", cwd, args: ["branch", "--show-current"] })
+          .pipe(Effect.map(({ stdout }) => stdout.trim() || null)),
       hasCommit: ({ cwd, refName }) =>
         fixtureGit(cwd, "rev-parse", "--verify", refName).pipe(
           Effect.provide(NodeServices.layer),

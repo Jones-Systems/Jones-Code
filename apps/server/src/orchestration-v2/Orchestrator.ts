@@ -100,7 +100,11 @@ import {
   canSettleWaitingRun,
   type WaitingRunStopEvidence,
 } from "../jones/orchestration/WaitingRunSettlement.ts";
+import { checkoutMatches } from "../jones/orchestration/PreparedCheckout.ts";
 import {
+  nextPreparationStart,
+  preparationMatches,
+  preparationItemFor,
   retryWorkspacePreparationRead,
   taskFolderProgressId,
   TASK_FOLDER_RECONCILIATION_MESSAGE,
@@ -17412,19 +17416,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const providerThread = projection.providerThreads.find(
       (candidate) => candidate.id === run?.providerThreadId,
     );
-    const preparationItem = projection.turnItems.find(
-      (
-        candidate,
-      ): candidate is Extract<OrchestrationV2TurnItem, { readonly type: "command_execution" }> =>
-        candidate.runId === command.runId &&
-        candidate.type === "command_execution" &&
-        candidate.input === WORKSPACE_PREPARATION_INPUT,
-    );
+    const preparationItem = preparationItemFor(projection.turnItems, command.runId);
     if (
       run === undefined ||
       (command.type === "prepared-run.retry"
         ? run.status !== "failed" && run.status !== "interrupted"
-        : run.status !== "preparing") ||
+        : run.status !== "preparing" ||
+          !preparationMatches(run, preparationItem, command.retryStartedAt)) ||
       attempt === undefined ||
       rootNode === undefined ||
       providerThread === undefined ||
@@ -17591,6 +17589,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: `Run ${command.runId} is not awaiting workspace preparation.`,
         });
       }
+      if (command.preparedCheckout && !checkoutMatches(projection.thread, command.preparedCheckout))
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "The prepared checkout changed before setup.",
+        });
       const now = yield* DateTime.now;
       yield* emit(
         events,
@@ -17628,6 +17632,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandId: command.commandId,
           commandType: command.type,
           cause: `Run ${command.runId} is not awaiting workspace preparation.`,
+        });
+      }
+      const checkout = command.preparedCheckout;
+      if (
+        (state.run.legacyBootstrap !== undefined && checkout === undefined) ||
+        (checkout !== undefined && !checkoutMatches(projection.thread, checkout))
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "The prepared checkout changed before release.",
         });
       }
       if (state.run.legacyBootstrap !== undefined) {
@@ -18284,6 +18299,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       type: "turn-item.updated",
       payload: {
         ...withoutPreparationResult(state.preparationItem),
+        startedAt: nextPreparationStart(
+          now,
+          state.preparationItem.startedAt,
+          state.run.requestedAt,
+        ),
         status: "running",
         title: WORKSPACE_PREPARATION_INPUT,
         completedAt: null,

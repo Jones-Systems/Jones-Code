@@ -21,12 +21,17 @@ export function automaticAccountWorkspaceError(input: {
   readonly mode: "local" | "worktree";
   readonly pullRequestReference?: string | undefined;
   readonly scratch?: boolean;
+  readonly supportsWorktreeAuto: boolean;
 }): string | undefined {
-  if (input.mode === "local" && input.pullRequestReference === undefined && !input.scratch)
+  if (
+    (input.mode === "local" || input.supportsWorktreeAuto) &&
+    input.pullRequestReference === undefined &&
+    !input.scratch
+  )
     return undefined;
   return m(
     msg(
-      "Automatic account selection needs an existing project folder or worktree. Choose a specific account to create a workspace.",
+      "Automatic account selection is unavailable for this workspace. Choose a specific account.",
     ),
   );
 }

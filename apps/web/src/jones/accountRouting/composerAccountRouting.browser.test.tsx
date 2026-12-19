@@ -60,13 +60,35 @@ import { PendingSendsCoordinator } from "../pendingSends/PendingSendsCoordinator
 import { pendingSends } from "../pendingSends/store";
 import { AUTO_ACCOUNT_ROUTING } from "./composerAccountRouting";
 
+const dispatchSession = vi.hoisted(() => ({ legacyWorktree: false }));
 vi.mock("../../../../../packages/client-runtime/src/connection/driver.ts", async (original) => {
   const [actual, { fakeDriver }, Layer] = await Promise.all([
     original<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
     import("../../../test/fakeEnvironment"),
     import("effect/Layer"),
   ]);
-  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
+  const Effect = await import("effect/Effect");
+  const driver: FakeDriver = {
+    ...fakeDriver,
+    connect: (entry) =>
+      fakeDriver.connect(entry).pipe(
+        Effect.map((lease) => ({
+          ...lease,
+          session: {
+            ...lease.session,
+            initialConfig: lease.session.initialConfig.pipe(
+              Effect.map((config) => {
+                if (!dispatchSession.legacyWorktree) return config;
+                const { accountAutoRoutingWorktree: _worktree, ...capabilities } =
+                  config.environment.capabilities;
+                return { ...config, environment: { ...config.environment, capabilities } };
+              }),
+            ),
+          },
+        })),
+      ),
+  };
+  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, driver) };
 });
 
 vi.mock(import("~/jones/hostStatus/requestLatencyState"), async (original) => ({
@@ -201,7 +223,13 @@ function relaxAutoLaunchIdbDurability() {
   };
 }
 
-async function openAccountRoutingDraft({ auto = false, worktree = false } = {}) {
+async function openAccountRoutingDraft({
+  auto = false,
+  worktree = false,
+  scratch = false,
+  conversation = false,
+  supportsWorktree = false,
+} = {}) {
   vi.mocked(ensureWorktreeLayoutApproved).mockClear();
   const previousDrafts = useComposerDraftStore.getState();
   await using resources = new AsyncDisposableStack();
@@ -217,6 +245,7 @@ async function openAccountRoutingDraft({ auto = false, worktree = false } = {}) 
   const secondClaude = ProviderInstanceId.make("claude-second");
   resources.use(
     installFakeEnvironment([bound], {
+      ...(scratch ? { scratchWorkspaceRoot: "/workspace/render" } : {}),
       providers: [
         CODEX_PROVIDER,
         CLAUDE_PROVIDER,
@@ -254,7 +283,8 @@ async function openAccountRoutingDraft({ auto = false, worktree = false } = {}) 
       draftId,
       {
         threadId,
-        envMode: worktree ? "worktree" : "local",
+        envMode: conversation ? "auto" : worktree ? "worktree" : "local",
+        ...(conversation ? { workspaceExplicit: true } : {}),
         ...(worktree ? { branch: "main", workspaceExplicit: true } : {}),
         environmentSelection: "manual",
         runtimeMode: "full-access",
@@ -273,7 +303,12 @@ async function openAccountRoutingDraft({ auto = false, worktree = false } = {}) 
         ...config,
         environment: {
           ...config.environment,
-          capabilities: { ...config.environment.capabilities, accountAutoRouting: enabled },
+          capabilities: {
+            ...config.environment.capabilities,
+            accountAutoRouting: enabled,
+            ...(supportsWorktree ? { accountAutoRoutingWorktree: true } : {}),
+            ...(conversation ? { conversationWorkspace: true } : {}),
+          },
         },
         providers: config.providers.map((provider) =>
           provider.instanceId === secondClaude
@@ -363,21 +398,56 @@ it("keeps the Auto draft when the environment loses account routing", async () =
   });
 });
 
-it("keeps the Auto draft and skips layout approval when a new worktree is required", async () => {
-  await using fixture = await openAccountRoutingDraft({ auto: true, worktree: true });
-  const { delivery, draft } = fixture;
-  await vi.waitFor(() => expect(routingCapability()).toBe(true), WAIT_OPTIONS);
-  await accountRoutingEditor.fill(routingPrompt);
-  await userEvent.keyboard("{Enter}");
-  await expect
-    .element(page.getByText(/Automatic account selection needs an existing workspace/))
-    .toBeVisible();
-  expect(ensureWorktreeLayoutApproved).not.toHaveBeenCalled();
-  expect(delivery.requests).toHaveLength(0);
-  expect(draft()).toMatchObject({
-    prompt: routingPrompt,
-    accountRouting: { mode: "auto" },
+it.each(["older server", "Scratch", "conversation"])(
+  "keeps Auto and skips layout approval for %s",
+  async (scenario) => {
+    await using fixture = await openAccountRoutingDraft({
+      auto: true,
+      worktree: scenario === "older server",
+      scratch: scenario === "Scratch",
+      conversation: scenario === "conversation",
+      supportsWorktree: scenario !== "older server",
+    });
+    const { delivery, draft } = fixture;
+    await vi.waitFor(() => expect(routingCapability()).toBe(true), WAIT_OPTIONS);
+    await accountRoutingEditor.fill(routingPrompt);
+    await userEvent.keyboard("{Enter}");
+    await expect
+      .element(page.getByText(/Automatic account selection is unavailable here/))
+      .toBeVisible();
+    expect(ensureWorktreeLayoutApproved).not.toHaveBeenCalled();
+    expect(delivery.requests).toHaveLength(0);
+    expect(draft()).toMatchObject({
+      prompt: routingPrompt,
+      accountRouting: { mode: "auto" },
+    });
+  },
+);
+
+it("refuses a new Auto worktree if only the dispatch session lacks support", async () => {
+  await using fixture = await openAccountRoutingDraft({
+    auto: true,
+    worktree: true,
+    supportsWorktree: true,
   });
+  await vi.waitFor(() => expect(routingCapability()).toBe(true), WAIT_OPTIONS);
+  vi.mocked(ensureWorktreeLayoutApproved).mockResolvedValueOnce({ status: "proceed" });
+  await accountRoutingEditor.fill(routingPrompt);
+  dispatchSession.legacyWorktree = true;
+  try {
+    await userEvent.keyboard("{Enter}");
+    await expect
+      .element(page.getByText(/does not support automatic account selection/))
+      .toBeVisible();
+    expect(ensureWorktreeLayoutApproved).toHaveBeenCalledOnce();
+    expect(fixture.delivery.requests).toHaveLength(0);
+    expect(fixture.draft()).toMatchObject({
+      prompt: routingPrompt,
+      accountRouting: { mode: "auto" },
+    });
+  } finally {
+    dispatchSession.legacyWorktree = false;
+  }
 });
 
 it("promotes an Auto draft with edits and displays the server's concrete pick", async () => {
@@ -426,6 +496,7 @@ it("promotes an Auto draft with edits and displays the server's concrete pick", 
 // reload is its own case: only PendingSendsCoordinator settles that refusal, from a draft
 // whose newer text was persisted and rehydrated.
 const recoveryOutcomes = [
+  "accepted new worktree",
   "accepted with literal route syntax",
   "refused",
   "refused with ongoing image quota",
@@ -438,6 +509,10 @@ const recoveryImageBase64 =
 const recoveryPng = Uint8Array.from(atob(recoveryImageBase64), (byte) => byte.charCodeAt(0));
 
 it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (outcome) => {
+  const worktree = outcome === "accepted new worktree";
+  vi.mocked(ensureWorktreeLayoutApproved).mockClear();
+  if (worktree)
+    vi.mocked(ensureWorktreeLayoutApproved).mockResolvedValueOnce({ status: "proceed" });
   const ongoingImageQuota = outcome === "refused with ongoing image quota";
   const denyLocalImagePersistence = ongoingImageQuota;
   const sameWindowRefusal = outcome === "refused while the original draft has new text";
@@ -478,6 +553,13 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
       capabilities: {
         ...config.environment.capabilities,
         accountAutoRouting: true,
+        ...(worktree
+          ? {
+              accountAutoRoutingWorktree: true,
+              worktreeDefaultBase: true,
+              worktreeLaunchWithoutBaseRef: true,
+            }
+          : {}),
         inlineMessageContext: true,
       },
     },
@@ -522,7 +604,8 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
       draftId,
       {
         threadId,
-        envMode: "local",
+        envMode: worktree ? "worktree" : "local",
+        ...(worktree ? { workspaceExplicit: true } : {}),
         environmentSelection: "manual",
         runtimeMode: "full-access",
         interactionMode: "default",
@@ -673,6 +756,11 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
   const first = delivery.requests[0]!;
   expect(first.method).toBe(ORCHESTRATION_V2_WS_METHODS.launchThread);
   expect(first.payload).toMatchObject({ accountRouting: { mode: "auto" }, threadId });
+  if (worktree) {
+    expect(ensureWorktreeLayoutApproved).toHaveBeenCalledOnce();
+    expect(first.payload).toMatchObject({ workspaceStrategy: { type: "worktree" } });
+    expect(first.payload).not.toHaveProperty("workspaceStrategy.baseRef");
+  }
   if (outcome === "accepted with literal route syntax") {
     expect(first.payload).toMatchObject({ initialMessage: { text: prompt } });
   }
@@ -755,6 +843,7 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
   const retried = delivery.requests[1]!;
   expect(retried.method).toBe(first.method);
   expect(retried.payload).toEqual(first.payload);
+  if (worktree) expect(ensureWorktreeLayoutApproved).toHaveBeenCalledOnce();
   if (refusal) {
     await act(() => retried.reject(refusal));
     const recoveredDraft = () => {

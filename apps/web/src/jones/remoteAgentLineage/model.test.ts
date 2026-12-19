@@ -134,13 +134,14 @@ describe("combined lineage", () => {
       }
     },
   );
-  it.each(["pending", "running", "waiting"])(
+  it.each(["pending", "starting", "queued", "running", "waiting"])(
     "keeps %s current even with stoppedThere",
     (status) => {
       const grouped = groupLineageRows([local(status)], [remote(status, true)], threadId);
       expect(grouped.previous).toHaveLength(0);
       expect(grouped.active).toHaveLength(2);
       expect(grouped.runningCount).toBe(status === "running" ? 2 : 0);
+      expect(grouped.pendingCount).toBe(["pending", "starting", "queued"].includes(status) ? 2 : 0);
     },
   );
   it("counts remote childless tasks once and moves resumed history current", () => {

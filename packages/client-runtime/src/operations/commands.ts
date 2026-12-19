@@ -1208,7 +1208,9 @@ export const dispatchPreparedThreadTurn = Effect.fn(
         validateSession: (session) =>
           session.initialConfig.pipe(
             Effect.flatMap((config) =>
-              config.environment.capabilities.accountAutoRouting === true
+              config.environment.capabilities.accountAutoRouting === true &&
+              (prepared.payload.workspaceStrategy.type !== "worktree" ||
+                config.environment.capabilities.accountAutoRoutingWorktree === true)
                 ? Effect.void
                 : Effect.fail(
                     new AccountAutoRoutingSessionError(accountAutoRoutingUnavailableMessage()),

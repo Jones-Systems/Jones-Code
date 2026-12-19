@@ -4010,6 +4010,7 @@
     "apps/server/src/cloud/ConnectReachability.test.ts": "jones-tests-in-upstream",
     "packages/client-runtime/src/connection/diagnosis.test.ts": "jones-tests-in-upstream",
     "docs/user/t3-connect-troubleshooting.md": "policy",
+    "apps/server/src/jones/orchestration/PreparedCheckout.ts": "jones-owned",
     "apps/server/src/jones/orchestration/WorkspacePreparationRead.ts": "jones-owned",
     "apps/server/src/jones/orchestration/WorkspacePreparationRead.test.ts": "jones-owned",
     "packages/client-runtime/src/state/turnItemPresentation.test.ts": "jones-tests-in-upstream",

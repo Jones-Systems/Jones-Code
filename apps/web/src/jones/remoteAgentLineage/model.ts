@@ -86,6 +86,9 @@ export type LineageRow =
     }
   | { readonly kind: "remote"; readonly agent: RemoteAgent; readonly status: string };
 
+export const isPreviousAgent = (status: string | null) =>
+  ["completed", "failed", "error", "cancelled", "interrupted", "idle"].includes(status ?? "");
+
 export function groupLineageRows(
   local: readonly ThreadRelationshipWalkRow[],
   agents: readonly OrchestrationV2Subagent[],
@@ -119,21 +122,18 @@ export function groupLineageRows(
       (row.row.edge.kind !== "subagent" || isParentThreadRelationship(row.row.edge, threadId))
     )
       related.push(row);
-    else if (
-      ["completed", "failed", "error", "cancelled", "interrupted", "idle"].includes(
-        row.status ?? "",
-      )
-    )
-      previous.push(row);
+    else if (isPreviousAgent(row.status)) previous.push(row);
     else active.push(row);
   }
-  const runningCount =
-    active.filter((row) => row.status === "running").length +
-    agents.filter(
-      (agent) =>
-        agent.childThreadId === null &&
-        agent.remoteChild === undefined &&
-        agent.status === "running",
-    ).length;
-  return { related, active, previous, runningCount };
+  // Attached tasks already have one endpoint row, even after a retry or reconnect.
+  const unattached = agents.filter(
+    (agent) => agent.childThreadId === null && agent.remoteChild === undefined,
+  );
+  const pending = ({ status }: { readonly status: string | null }) =>
+    status === "pending" || status === "starting" || status === "queued";
+  const running = ({ status }: { readonly status: string | null }) => status === "running";
+  const runningCount = active.filter(running).length + unattached.filter(running).length;
+  const pendingCount = active.filter(pending).length + unattached.filter(pending).length;
+  const unattachedCount = unattached.filter((agent) => pending(agent) || running(agent)).length;
+  return { related, active, previous, runningCount, pendingCount, unattachedCount };
 }

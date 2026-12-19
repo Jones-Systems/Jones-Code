@@ -253,6 +253,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   modelCatalogRefresh: Schema.optionalKey(Schema.Boolean),
   /** Supports usage-aware native account selection on fresh launches. */
   accountAutoRouting: Schema.optionalKey(Schema.Boolean),
+  // Earlier Auto servers can admit a new worktree but cannot release its prepared run.
+  accountAutoRoutingWorktree: Schema.optionalKey(Schema.Boolean),
   usagePriceOverrides: Schema.optionalKey(Schema.Boolean),
   /** An enrolled adapter can explicitly read one configured, canonically validated saved report. */
   savedTokenAccounting: Schema.optionalKey(Schema.Boolean),

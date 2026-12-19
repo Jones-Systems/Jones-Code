@@ -894,9 +894,14 @@ export function useComposerSend(input: ComposerSendInput) {
       .getState()
       .getComposerDraft(composerDraftTarget);
     const accountRouting = isLocalDraftThread ? submittedComposerDraft?.accountRouting : undefined;
-    const serverSupportsAccountAutoRouting = () =>
-      appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.environment.capabilities
-        .accountAutoRouting === true;
+    const serverSupportsAccountAutoRouting = (newWorktree = false) => {
+      const capabilities = appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)
+        ?.environment.capabilities;
+      return (
+        capabilities?.accountAutoRouting === true &&
+        (!newWorktree || capabilities.accountAutoRoutingWorktree === true)
+      );
+    };
     const accountRoutingUnavailable = () =>
       m(
         msg(
@@ -1287,15 +1292,13 @@ export function useComposerSend(input: ComposerSendInput) {
     const isFirstMessage = !sendQueuesBehindSetup && (!isServerThread || activeMessageCount === 0);
     const shouldCreateWorktree =
       isFirstMessage && effectiveSendEnvMode === "worktree" && activeThread.worktreePath === null;
-    if (accountRouting && (shouldCreateWorktree || shouldStartConversation)) {
-      setThreadError(
-        threadIdForSend,
-        m(
-          msg(
-            "Automatic account selection needs an existing workspace. Choose the project root or an existing worktree, or select a specific account for a new workspace.",
-          ),
-        ),
-      );
+    if (
+      accountRouting &&
+      (activeProjectIsScratch ||
+        shouldStartConversation ||
+        !serverSupportsAccountAutoRouting(shouldCreateWorktree))
+    ) {
+      setThreadError(threadIdForSend, accountRoutingUnavailable());
       return;
     }
     if (
@@ -2077,7 +2080,7 @@ export function useComposerSend(input: ComposerSendInput) {
       if (liveFileBlockReason !== null) {
         throw new Error(liveFileBlockReason);
       }
-      if (accountRouting && !serverSupportsAccountAutoRouting()) {
+      if (accountRouting && !serverSupportsAccountAutoRouting(shouldCreateWorktree)) {
         throw new Error(accountRoutingUnavailable());
       }
       return turnAttachments;
@@ -2273,7 +2276,7 @@ export function useComposerSend(input: ComposerSendInput) {
                   captured,
                   sendSnapshot.images,
                   () => {
-                    if (!serverSupportsAccountAutoRouting())
+                    if (!serverSupportsAccountAutoRouting(shouldCreateWorktree))
                       throw new Error(accountRoutingUnavailable());
                     const drafts = useComposerDraftStore.getState();
                     const current = drafts.getDraftSession(draftId);
@@ -2336,7 +2339,8 @@ export function useComposerSend(input: ComposerSendInput) {
           ...(accountRouting
             ? {
                 accountRouting,
-                serverSupportsAccountAutoRouting: serverSupportsAccountAutoRouting(),
+                serverSupportsAccountAutoRouting:
+                  serverSupportsAccountAutoRouting(shouldCreateWorktree),
               }
             : {}),
           titleSeed: title,
