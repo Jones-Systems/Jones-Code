@@ -7,10 +7,10 @@ import {
 import * as Effect from "effect/Effect";
 
 /** Spans at least this slow also go to the slow-span log. */
-export const SLOW_SPAN_MIN_DURATION_MS = 1_000;
-export const SLOW_SPAN_LOG_FILE_NAME = "slow-spans.ndjson";
-export const SLOW_SPAN_LOG_MAX_BYTES = 2 * 1024 * 1024;
-export const SLOW_SPAN_LOG_MAX_FILES = 3;
+const SLOW_SPAN_MIN_DURATION_MS = 1_000;
+const SLOW_SPAN_LOG_FILE_NAME = "slow-spans.ndjson";
+const SLOW_SPAN_LOG_MAX_BYTES = 2 * 1024 * 1024;
+const SLOW_SPAN_LOG_MAX_FILES = 3;
 
 /** The slow-span log sits beside the server trace file. */
 export const slowSpanLogPath = (serverTracePath: string): string =>
@@ -19,7 +19,7 @@ export const slowSpanLogPath = (serverTracePath: string): string =>
     Math.max(serverTracePath.lastIndexOf("/"), serverTracePath.lastIndexOf("\\")) + 1,
   ) + SLOW_SPAN_LOG_FILE_NAME;
 
-export const isSlowOrFailedSpan = (record: TraceRecord): boolean => {
+const isSlowOrFailedSpan = (record: TraceRecord): boolean => {
   if (record.durationMs >= SLOW_SPAN_MIN_DURATION_MS) return true;
   if (record.type === "effect-span") return record.exit._tag === "Failure";
   const code = record.status?.code;
