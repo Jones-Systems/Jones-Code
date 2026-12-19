@@ -572,6 +572,10 @@ protection or ruleset enforces it today; this contract does.
 Every other check is advisory:
 
 - [Jones PR visuals](../../.github/workflows/jones-pr-visuals.yml);
+- [Jones SquashFS canary](../../.github/workflows/jones-squashfs-canary.yml) (path-filtered
+  same-repository PR canary that builds and mounts the SquashFS `node_modules` image in runner
+  temp space without saving caches, runs `Qualification.test.ts` on OverlayFS, and verifies clean
+  teardown);
 - `Jones update qualification`;
 - `Server parallel qualification` (serial Linux/macOS source, bundle, Electron Node
   and installed SEA measurements; failed or unknown evidence is not qualification);
@@ -762,7 +766,13 @@ without an image does, mounts the new image to prove it works on that
 kernel, saves it, and keeps the newest two on `main`. Pull requests read `main`'s
 entries through ordinary cache scoping and never save one, so a pull request that
 changes the lockfile or a manifest misses and installs the original way until
-its change lands.
+its change lands. Same-repository pull requests that touch the SquashFS helper,
+its tests, `jones-setup-vp`, the image publisher or the canary workflow itself
+also trigger [`jones-squashfs-canary.yml`](../../.github/workflows/jones-squashfs-canary.yml),
+which builds the image in runner temp space without publishing or saving any
+cache, mounts it through `squashfs-node-modules.mjs mount`, verifies live
+OverlayFS state, runs `apps/server/src/jones/workspaceRetirement/Qualification.test.ts`,
+and verifies clean unmount/teardown.
 
 The key in [`squashfs-node-modules.mjs`](../../scripts/jones/ci/squashfs-node-modules.mjs)
 names the runner OS, architecture and image, Node.js, pnpm and Electron download
