@@ -472,6 +472,9 @@ it.layer(NodeServices.layer)("server self update", (it) => {
         const release = yield* Deferred.make<void>();
         const transfers: string[] = [];
         const { selfUpdate, order } = yield* makeHarness({
+          // Jones: a background stage is a deferred install, which Jones refuses for an archive
+          // without Jones provenance ("refuses deferred installation…" above).
+          archiveProvenance: true,
           policy: {
             schemaVersion: 1,
             organization: "Example Corp",
