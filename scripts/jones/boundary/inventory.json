@@ -1460,7 +1460,7 @@
     "apps/server/src/orchestration-v2/ProviderTurnStartService.ts": "hook",
     "apps/server/src/orchestration-v2/PullRequestSyncReactor.ts": "hook",
     "apps/server/src/orchestration-v2/PullRequestWatchReactor.ts": "accepted-shared",
-    "apps/server/src/orchestration-v2/PullRequestWatchReactor.test.ts": "jones-tests-in-upstream",
+    "apps/server/src/orchestration-v2/PullRequestWatchReactor.test.ts": "accepted-shared",
     "apps/server/src/orchestration-v2/QueueCompatibility.test.ts": "jones-owned",
     "apps/server/src/orchestration-v2/QueueCompatibility.ts": "jones-owned",
     "apps/server/src/orchestration-v2/QueuedToolBoundary.ts": "jones-owned",
