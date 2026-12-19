@@ -53,6 +53,7 @@ export interface RoutingAllowanceEvidence {
   readonly headroom?: readonly string[];
   readonly observedAt: number;
   readonly windows: ReadonlyArray<AccountQuotaWindow>;
+  readonly expiringWeeklyAllowance?: AccountAllowance;
   readonly zeroAllowance?: AccountAllowance;
 }
 
@@ -107,6 +108,7 @@ export function claudeAllowance(input: {
   readonly weekly: ReadonlyArray<AllowanceWindow>;
   readonly hasOverallWeek: boolean;
   readonly hasUnreadableWindows?: boolean;
+  readonly relaxExpiringWeekly?: boolean;
   readonly drainToZero?: boolean;
   readonly now: number;
 }): AccountAllowance {
@@ -115,7 +117,12 @@ export function claudeAllowance(input: {
     ...(session && (input.drainToZero ? session.usedPercent >= 100 : session.usedPercent > 70)
       ? [session]
       : []),
-    ...weekly.filter((window) => window.usedPercent >= (input.drainToZero ? 100 : 90)),
+    ...weekly.filter((window) => {
+      const relax =
+        input.drainToZero ||
+        (input.relaxExpiringWeekly && isExpiringWeeklyReset(window.resetsAt, now));
+      return window.usedPercent >= (relax ? 100 : 90);
+    }),
   ].filter((window) => window.resetsAt === null || window.resetsAt > now);
   if (blockers.length > 0) {
     return {

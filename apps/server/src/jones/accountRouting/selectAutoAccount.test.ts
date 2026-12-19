@@ -376,6 +376,78 @@ it.effect("reads the policy clock after an in-flight probe crosses expiry", () =
   }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );
 
+it.effect("checks Claude Fast Mode before probing and after combining inherited options", () =>
+  Effect.gen(function* () {
+    const family = ProviderDriverKind.make("claudeAgent");
+    let probes = 0;
+    const candidate: Candidate = {
+      id: "claude",
+      observe: Effect.sync(() => {
+        probes++;
+        return {
+          ...observation("verified", eligible),
+          billingSafety: () => ({ status: "verified_off" as const }),
+          models: [
+            {
+              slug: model,
+              name: model,
+              isCustom: false,
+              capabilities: {
+                optionDescriptors: [
+                  { id: "fastMode", label: "Fast", type: "boolean" as const },
+                  { id: "ultracode", label: "Ultracode", type: "boolean" as const },
+                  {
+                    id: "effort",
+                    label: "Effort",
+                    type: "select" as const,
+                    options: [{ id: "high", label: "High" }],
+                  },
+                ],
+              },
+            },
+          ],
+        };
+      }),
+    };
+    type Options = NonNullable<SelectAutoAccountInput["modelSelection"]["options"]>;
+    const select = (options: Options | undefined, inherited?: Options) =>
+      selectAutoAccount({
+        projectId,
+        runtimeMode: "full-access",
+        modelSelection: {
+          family: "claudeAgent",
+          model,
+          ...(options === undefined ? {} : { options }),
+        },
+        inheritedOptionsForCandidate: () => inherited,
+      }).pipe(Effect.provide(routingFixture([candidate], family, { requiresPaidSafety: true })));
+    for (const value of [true, "true"]) {
+      const before = probes;
+      const fast = [{ id: "fastMode", value }];
+      assert.equal((yield* fail(select(fast))).code, "fast_mode_disallowed");
+      assert.equal(probes, before);
+      assert.equal((yield* fail(select(undefined, fast))).code, "fast_mode_disallowed");
+      assert.deepEqual((yield* select([], fast)).modelSelection.options, []);
+      assert.deepEqual(
+        (yield* select([{ id: "fastMode", value: "false" }], fast)).modelSelection.options,
+        [{ id: "fastMode", value: false }],
+      );
+    }
+    const legacy = [{ id: "effort", value: "ultracode" }];
+    assert.equal((yield* fail(select(legacy))).code, "no_verified_account");
+    assert.equal((yield* fail(select(undefined, legacy))).code, "no_verified_account");
+    assert.equal(
+      (yield* fail(
+        select([
+          { id: "effort", value: "high" },
+          { id: "effort", value: "high" },
+        ]),
+      )).code,
+      "no_verified_account",
+    );
+  }),
+);
+
 const isRoutingError = Schema.is(AccountAutoRoutingError);
 
 /** The routing error an effect fails with; any other failure fails the test. */
@@ -900,7 +972,9 @@ it.effect(
       const select = (candidates: ReadonlyArray<Candidate>) =>
         run(candidates, { routingPolicyStore: store }, family, traits);
       const paid = candidate("claude_paid", "paid", eligible, { status: "on" });
-      assert.include((yield* fail(select([paid]))).message, "paid extra usage is enabled");
+      const paidError = yield* fail(select([paid]));
+      assert.include(paidError.message, "paid extra usage is enabled");
+      assert.equal(paidError.reason, "paid_usage_enabled");
       assert.equal((yield* select([standard, fleet])).binding.instanceId, fleet.id);
       yield* store.limits.record(rejection(family, fleetKey, 5_000, 0, "five_hour")!);
       // A duplicate alias sees the same rejection and cannot win a zero-drain phase.
@@ -948,6 +1022,7 @@ it.effect(
       assert.isFalse(yield* store.hasClaudeBillingAttestation(fleetKey));
       const expired = yield* fail(select([fleet]));
       assert.equal(expired.code, "no_verified_account");
+      assert.equal(expired.reason, "billing_unverifiable");
       assert.include(expired.message, "current owner attestation");
       assert.notInclude(expired.message, "select an account explicitly");
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),

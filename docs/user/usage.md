@@ -54,6 +54,8 @@ If a subscription runs out of usage or Codex cannot finish a startup check, Code
 
 The thread shows the provider instance selected for its first run. Follow-up messages use the saved instance. If that instance's login changes, the server holds the turn until it can verify the original account. Codex's existing recovery rules still apply if it hits a limit. When a launch creates a worktree, Auto selects an account at the project root and checks the prepared checkout before the run starts. If Auto cannot admit an account, the composer shows the reason and keeps the draft available.
 
+Claude Auto requires Fast Mode to be off because Fast Mode spends usage credits even when you have subscription allowance left. To use Fast Mode, select a specific Claude account.
+
 Claude Auto checks that paid extra usage is off. A signed-in account can still fail this check. If a managed launcher explicitly reports that usage is unavailable, Auto requires a current [owner attestation](./providers-claude.md#check-extra-usage-for-automatic-routing) for that subscription. An account reporting paid extra usage is always excluded.
 
 If Claude reports an exhausted window during a turn, **Limits** can show it even when the full usage snapshot is unavailable. Auto remembers the rejection across restarts. Session and general weekly limits apply to all aliases of the account. A model-specific limit applies only to that model family.

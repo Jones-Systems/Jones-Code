@@ -83,12 +83,12 @@ export const handlers = {
       return yield* service.capabilities(scope, input);
     }),
   ),
-  delegate_task: McpToolAccess.actsAsCaller(
-    (input) =>
+  delegate_task: McpToolAccess.actsAsCallerWithReceipt(
+    (input, beforeWrite) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-        return yield* service.delegateTask(scope, input);
+        return yield* service.delegateTask(scope, input, beforeWrite);
       }),
     {
       // A new checkout cannot share the parent's pending worktree. Existing
