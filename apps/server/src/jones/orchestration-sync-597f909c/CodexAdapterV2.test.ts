@@ -2565,99 +2565,266 @@ describe("CodexAdapter session initialize", () => {
     ),
   );
 
-  it.effect("retires a producer after a silent pre-turn config read", () =>
-    Effect.gen(function* () {
-      const nativeThreadId = "silent-turn-config";
-      const threadId = ThreadId.make(`thread-${nativeThreadId}`);
-      const requestWritten = yield* Deferred.make<void>();
-      const scopeClosed = yield* Deferred.make<void>();
-      const physicalExit = yield* Deferred.make<void>();
-      const session = yield* openJonesReplaySession(
-        makeCodexReplayTranscript({
-          scenario: nativeThreadId,
-          entries: [
-            ...replayPreamble(nativeThreadId).slice(0, 5),
-            {
-              type: "expect_outbound",
-              frame: {
-                id: 3,
-                method: "thread/name/set",
-                params: { threadId: nativeThreadId, name: CODEX_TEST_THREAD_TITLE },
-              },
-            },
-            { type: "emit_inbound", frame: { id: 3, result: {} } },
+  it.effect.each(["get", "set", "after set", "admission loss after set"] as const)(
+    "bounds goal preparation at %s without losing native mutation uncertainty",
+    (stage) =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("thread-goal-budget");
+        const nativeId = "goal-budget";
+        const objective = "Ship the feature";
+        const sent = yield* Deferred.make<void>();
+        const entries: Array<CodexReplay.CodexAppServerReplayEntry> = [
+          ...replayPreamble(nativeId).slice(0, 5),
+          {
+            type: "expect_outbound",
+            frame: { id: 3, method: "thread/goal/get", params: { threadId: nativeId } },
+          },
+        ];
+        if (stage !== "get")
+          entries.push(
+            { type: "emit_inbound", frame: { id: 3, result: { goal: null } } },
             {
               type: "expect_outbound",
               frame: {
                 id: 4,
+                method: "thread/goal/set",
+                params: { threadId: nativeId, objective, status: "paused" },
+              },
+            },
+          );
+        if (stage === "after set" || stage === "admission loss after set")
+          entries.push(
+            {
+              type: "emit_inbound",
+              frame: {
+                id: 4,
+                result: {
+                  goal: {
+                    threadId: nativeId,
+                    objective,
+                    status: "paused",
+                    tokenBudget: null,
+                    tokensUsed: 0,
+                    timeUsedSeconds: 0,
+                    createdAt: 1782622440,
+                    updatedAt: 1782622450,
+                  },
+                },
+              },
+            },
+            {
+              type: "expect_outbound",
+              frame: {
+                id: 5,
+                method: "thread/name/set",
+                params: { threadId: nativeId, name: CODEX_TEST_THREAD_TITLE },
+              },
+            },
+            { type: "emit_inbound", frame: { id: 5, result: {} } },
+            {
+              type: "expect_outbound",
+              frame: {
+                id: 6,
                 method: "config/read",
                 params: { cwd: "/workspace", includeLayers: false },
               },
             },
-            {
-              type: "emit_inbound",
-              label: "config request written",
-              frame: { method: "t3/test/configRequestWritten", params: {} },
-            },
-          ],
-        }),
-        (entry) =>
-          entry.label === "config request written"
-            ? Deferred.succeed(requestWritten, undefined).pipe(Effect.asVoid)
-            : Effect.void,
-        {
-          processExit: Deferred.await(physicalExit),
-          onClose: Deferred.succeed(scopeClosed, undefined).pipe(Effect.asVoid),
-        },
-      );
-      yield* Effect.addFinalizer(() => Deferred.succeed(physicalExit, undefined));
-      const providerThread = yield* session.ensureThread(threadId);
-      const start = yield* session.runtime
-        .startTurn(
-          makeCodexTestTurnInput({
-            threadId,
-            providerThread,
-            now: yield* DateTime.now,
-            attemptId: RunAttemptId.make("silent-turn-config-attempt"),
-            text: "Work",
+          );
+        if (stage === "admission loss after set")
+          entries.push({
+            type: "emit_inbound",
+            frame: { id: 6, result: { config: {}, origins: {} } },
+          });
+        entries.push({
+          type: "emit_inbound",
+          label: "reached",
+          frame: { method: "t3/test/requestWritten", params: {} },
+        });
+        if (stage === "get")
+          entries.push(
+            ...replayPreamble("sibling")
+              .slice(3, 5)
+              .map((entry) => withReplayRequestId(entry, 4)),
+          );
+        const session = yield* openJonesReplaySession(
+          makeCodexReplayTranscript({ scenario: nativeId, entries }),
+          (entry) =>
+            entry.label === "reached"
+              ? Deferred.succeed(sent, undefined).pipe(Effect.asVoid)
+              : Effect.void,
+        );
+        const providerThread = yield* session.ensureThread(threadId);
+        const start = yield* session.runtime
+          .startTurn({
+            ...makeCodexTestTurnInput({
+              threadId,
+              providerThread,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make("goal-budget-attempt"),
+              text: stage === "get" ? "/goal resume" : `/goal ${objective}`,
+            }),
+            revalidateStartAdmission: Effect.suspend(() =>
+              stage === "admission loss after set" && session.requests.includes("thread/goal/set")
+                ? Effect.fail(
+                    new ProviderAdapter.ProviderAdapterProtocolError({
+                      driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
+                      detail: "Start admission changed after the goal mutation.",
+                    }),
+                  )
+                : Effect.void,
+            ),
+          })
+          .pipe(Effect.flip, Effect.forkChild);
+        yield* Deferred.await(sent);
+        if (stage !== "admission loss after set") yield* TestClock.adjust(CODEX_STARTUP_BUDGET_MS);
+        else yield* TestClock.adjust(0);
+        assert.isDefined(start.pollUnsafe(), "goal preparation must release the shared permit");
+        const failure = yield* Fiber.join(start);
+        if (stage === "get") {
+          assert.propertyVal(failure, "refusedBeforePrompt", true);
+          const sibling = yield* session.ensureThread("thread-sibling");
+          assert.equal(sibling.nativeThreadRef?.nativeId, "sibling");
+        } else {
+          assert.isTrue(ProviderAdapter.hasUnknownRuntimeBinding(failure));
+          assert.notProperty(failure, "refusedBeforePrompt");
+          assert.isFalse(promptWasNotApplied(failure));
+        }
+        assert.notInclude(session.requests, "turn/start");
+      }).pipe(Effect.scoped, Effect.provide(Layer.merge(layerAdapterTest, ControlAdmission.layer))),
+  );
+
+  it.effect.each(["dispatch deadline", "producer retirement"] as const)(
+    "bounds a silent pre-turn config read by %s",
+    (scenario) =>
+      Effect.gen(function* () {
+        const dispatchDeadline = scenario === "dispatch deadline";
+        const nativeThreadId = "silent-turn-config";
+        const threadId = ThreadId.make(`thread-${nativeThreadId}`);
+        const requestWritten = yield* Deferred.make<void>();
+        const scopeClosed = yield* Deferred.make<void>();
+        const physicalExit = yield* Deferred.make<void>();
+        const session = yield* openJonesReplaySession(
+          makeCodexReplayTranscript({
+            scenario: nativeThreadId,
+            entries: [
+              ...replayPreamble(nativeThreadId).slice(0, 5),
+              {
+                type: "expect_outbound",
+                frame: {
+                  id: 3,
+                  method: "thread/name/set",
+                  params: { threadId: nativeThreadId, name: CODEX_TEST_THREAD_TITLE },
+                },
+              },
+              { type: "emit_inbound", frame: { id: 3, result: {} } },
+              {
+                type: "expect_outbound",
+                frame: {
+                  id: 4,
+                  method: "config/read",
+                  params: { cwd: "/workspace", includeLayers: false },
+                },
+              },
+              {
+                type: "emit_inbound",
+                label: "config request written",
+                frame: { method: "t3/test/configRequestWritten", params: {} },
+              },
+              ...(dispatchDeadline
+                ? [
+                    {
+                      type: "expect_outbound" as const,
+                      frame: { id: 5, method: "config/read", params: { includeLayers: false } },
+                    },
+                    {
+                      type: "emit_inbound" as const,
+                      frame: { id: 5, result: { config: {}, origins: {} } },
+                    },
+                    ...replayPreamble("sibling")
+                      .slice(3, 5)
+                      .map((entry) => withReplayRequestId(entry, 6)),
+                  ]
+                : []),
+            ],
           }),
-        )
-        .pipe(Effect.flip, Effect.forkChild);
-      yield* Deferred.await(requestWritten);
-      yield* TestClock.adjust("2 minutes");
-      const error = yield* Fiber.join(start);
-      assert.nestedPropertyVal(error, "cause._tag", "PromptNotApplied");
-      assert.nestedPropertyVal(error, "cause.cause._tag", "CodexAppServerUnresponsiveError");
-      assert.nestedPropertyVal(error, "cause.cause.method", "config/read");
-      yield* Deferred.await(scopeClosed);
-      assert.isUndefined(session.eventPump.pollUnsafe(), "retirement waits for captured exit");
-      yield* Deferred.succeed(physicalExit, undefined);
-      const exit = yield* Fiber.await(session.eventPump);
-      if (Exit.isSuccess(exit)) return assert.fail("The unresponsive session must fail its stream");
-      const failure = Cause.squash(exit.cause);
-      assert.isTrue(isProviderAdapterEventStreamError(failure));
-      assert.nestedPropertyVal(failure, "cause._tag", "CodexAppServerUnresponsiveError");
-      const refused = yield* session
-        .ensureThread("thread-after-unresponsive-config")
-        .pipe(Effect.flip);
-      assert.nestedPropertyVal(refused, "cause._tag", "CodexAppServerRetiredError");
-      assert.deepEqual(session.requests, [
-        "initialize",
-        "config/read",
-        "thread/start",
-        "thread/name/set",
-        "config/read",
-      ]);
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          layerIdAllocatorWithRandom,
-          McpProviderSessions.layer,
-          layerNodeServicesWithCrypto,
+          (entry) =>
+            entry.label === "config request written"
+              ? Deferred.succeed(requestWritten, undefined).pipe(Effect.asVoid)
+              : Effect.void,
+          {
+            // Exercise the independent producer watchdog with a longer caller budget.
+            ...(dispatchDeadline ? {} : { startupBudgetMs: 130_000 }),
+            processExit: Deferred.await(physicalExit),
+            onClose: Deferred.succeed(scopeClosed, undefined).pipe(Effect.asVoid),
+          },
+        );
+        yield* Effect.addFinalizer(() => Deferred.succeed(physicalExit, undefined));
+        const providerThread = yield* session.ensureThread(threadId);
+        const start = yield* session.runtime
+          .startTurn(
+            makeCodexTestTurnInput({
+              threadId,
+              providerThread,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make("silent-turn-config-attempt"),
+              text: "Work",
+            }),
+          )
+          .pipe(Effect.flip, Effect.forkChild);
+        yield* Deferred.await(requestWritten);
+        if (dispatchDeadline) {
+          yield* TestClock.adjust(CODEX_STARTUP_BUDGET_MS);
+          assert.isDefined(
+            start.pollUnsafe(),
+            "the config read must not outlive the caller budget",
+          );
+          const refused = yield* Fiber.join(start);
+          assert.nestedPropertyVal(refused, "cause._tag", "PromptNotApplied");
+          assert.propertyVal(refused, "refusedBeforePrompt", true);
+          const message = makeProviderFailure({ cause: refused }).message;
+          assert.include(message, "configuration");
+          assert.include(message, "prompt was not sent");
+          assert.notInclude(message, "/workspace");
+          const sibling = yield* session.ensureThread("thread-sibling");
+          assert.equal(sibling.nativeThreadRef?.nativeId, "sibling");
+          assert.notInclude(session.requests, "turn/start");
+          return;
+        }
+        yield* TestClock.adjust("2 minutes");
+        const error = yield* Fiber.join(start);
+        assert.nestedPropertyVal(error, "cause._tag", "PromptNotApplied");
+        assert.nestedPropertyVal(error, "cause.cause._tag", "CodexAppServerUnresponsiveError");
+        assert.nestedPropertyVal(error, "cause.cause.method", "config/read");
+        yield* Deferred.await(scopeClosed);
+        assert.isUndefined(session.eventPump.pollUnsafe(), "retirement waits for captured exit");
+        yield* Deferred.succeed(physicalExit, undefined);
+        const exit = yield* Fiber.await(session.eventPump);
+        if (Exit.isSuccess(exit))
+          return assert.fail("The unresponsive session must fail its stream");
+        const failure = Cause.squash(exit.cause);
+        assert.isTrue(isProviderAdapterEventStreamError(failure));
+        assert.nestedPropertyVal(failure, "cause._tag", "CodexAppServerUnresponsiveError");
+        const refused = yield* session
+          .ensureThread("thread-after-unresponsive-config")
+          .pipe(Effect.flip);
+        assert.nestedPropertyVal(refused, "cause._tag", "CodexAppServerRetiredError");
+        assert.deepEqual(session.requests, [
+          "initialize",
+          "config/read",
+          "thread/start",
+          "thread/name/set",
+          "config/read",
+        ]);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            layerIdAllocatorWithRandom,
+            McpProviderSessions.layer,
+            layerNodeServicesWithCrypto,
+          ),
         ),
       ),
-    ),
   );
 
   it.effect("bounds a fork's silent initialize without issuing a fork after its late ACK", () =>
@@ -14959,6 +15126,88 @@ describe("CodexAdapter post-settle continuation", () => {
       events.flatMap((event) =>
         event.type === "provider_thread.updated" ? [event.providerThread.goal?.status ?? null] : [],
       );
+
+    it.effect.each(["clear", "pause", "set", "set after clear"] as const)(
+      "blocks late goal %s at the outgoing queue after logging stalls",
+      (stage) =>
+        Effect.gen(function* () {
+          const logging = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          const method = stage === "clear" ? "thread/goal/clear" : "thread/goal/set";
+          const cleared = stage === "set after clear";
+          const params = { threadId: nativeThreadId };
+          const transcript = makeCodexReplayTranscript({
+            scenario: "goal-queue-deadline",
+            entries: [
+              ...sessionStart,
+              ...request(3, "thread/goal/get", params, {
+                goal: stage === "set" ? null : codexGoal("active", 0),
+              }),
+              ...(cleared ? request(4, "thread/goal/clear", params, { cleared: true }) : []),
+              // The blocked mutation allocates a request ID but must never reach the wire.
+              ...withReplayRequestId(
+                codexReplayPreamble({
+                  nativeThreadId: "sibling",
+                  nativeTurnId: "unused",
+                  prompt: "unused",
+                }).slice(3, 5),
+                cleared ? 6 : 5,
+              ),
+            ],
+          });
+          const harness = yield* makeCodexReplayHarness(
+            transcript,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            {
+              onProtocolLog: (event) =>
+                event.direction === "outgoing" &&
+                event.stage === "decoded" &&
+                Predicate.isObject(event.payload) &&
+                event.payload.method === method
+                  ? Deferred.succeed(logging, undefined).pipe(
+                      Effect.andThen(Deferred.await(release)),
+                    )
+                  : Effect.void,
+            },
+          );
+          const command = stage === "clear" || stage === "pause" ? stage : "New objective";
+          const start = yield* harness.runtime
+            .startTurn(yield* goalTurnInput(harness, `/goal ${command}`))
+            .pipe(Effect.flip, Effect.forkChild);
+          yield* Deferred.await(logging);
+          yield* TestClock.adjust(CODEX_STARTUP_BUDGET_MS);
+          assert.isDefined(start.pollUnsafe());
+          const failure = yield* Fiber.join(start);
+          const before = yield* Ref.get(harness.replayState);
+          yield* Deferred.succeed(release, undefined);
+          yield* TestClock.adjust(0);
+          assert.deepEqual(yield* Ref.get(harness.replayState), before, "no late goal mutation");
+          const sibling = yield* harness.runtime.ensureThread({
+            threadId: ThreadId.make("thread-sibling"),
+            modelSelection: CODEX_TEST_MODEL_SELECTION,
+            runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+          });
+          assert.equal(sibling.nativeThreadRef?.nativeId, "sibling");
+          assert.deepEqual(yield* Ref.get(harness.replayState), {
+            cursor: harness.replayLength,
+            failure: null,
+          });
+          if (cleared) {
+            assert.isTrue(ProviderAdapter.hasUnknownRuntimeBinding(failure));
+            assert.notProperty(failure, "refusedBeforePrompt");
+            assert.isFalse(promptWasNotApplied(failure));
+          } else {
+            assert.propertyVal(failure, "refusedBeforePrompt", true);
+          }
+        }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+    );
 
     it.effect("keeps a /goal run open across the turns Codex continues on its own", () =>
       Effect.gen(function* () {

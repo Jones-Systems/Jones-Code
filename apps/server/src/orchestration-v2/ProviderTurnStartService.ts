@@ -1,6 +1,7 @@
 import { WORKSPACE_MISSING_ERROR_CODE, missingWorkspaceMessage } from "@t3tools/contracts";
 import { isWriterRetirementWaitExpired } from "../jones/providerRetirement/admissionWait.ts";
 import { withStartFailureDiagnostic } from "../jones/provider/startFailureDiagnostics.ts";
+import * as CodexAuto from "../jones/accountRouting/codexPrePromptFailover.ts";
 import { retryPrePromptStartRefusalOnce } from "../jones/provider/prePromptStartRetry.ts";
 import * as WorkspaceProvenance from "../jones/workspaceLifecycle/Provenance.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
@@ -605,8 +606,11 @@ export interface ProviderTurnStartServiceV2Shape {
 type RunStartInput = Parameters<ProviderTurnStartServiceV2Shape["start"]>[0] & {
   readonly nativeCreationGuard?: NativeProvider.NativeProviderExecutionGuard;
   readonly expectedAttemptId?: RunAttemptId;
+  readonly autoReplacement?: CodexAuto.Replacement;
 };
-type RunStart = (input: RunStartInput) => Effect.Effect<void, ProviderTurnStartError>;
+type RunStart = (
+  input: RunStartInput,
+) => Effect.Effect<CodexAuto.Replacement | undefined, ProviderTurnStartError>;
 
 export class ProviderTurnStartServiceV2 extends Context.Service<
   ProviderTurnStartServiceV2,
@@ -641,6 +645,7 @@ export const layer: Layer.Layer<
   ProviderTurnStartServiceV2,
   Effect.gen(function* () {
     const launches = yield* DelegateLaunches.DelegateLaunches;
+    const codexAuto = yield* CodexAuto.make;
     const eventSink = yield* EventSink.EventSinkV2;
     const turnAnalytics = yield* ProviderUsageAnalytics.ProviderTurnAnalytics;
     const contextHandoffService = yield* ContextHandoffService.ContextHandoffServiceV2;
@@ -1261,6 +1266,7 @@ export const layer: Layer.Layer<
       input: RunStartInput,
       captureStartingRun: (run: OrchestrationV2Run) => void,
       admissionValid: Effect.Effect<boolean> | undefined,
+      onRebound: (replacement: CodexAuto.Replacement) => void,
     ) {
       const { runId, threadId } = input;
       // Reassigned only after checkout recreation rebinds this thread's workspace.
@@ -1551,6 +1557,36 @@ export const layer: Layer.Layer<
           Effect.asVoid,
         );
       };
+      // The outbox owns the run, not the replacement's live admission. On retry or
+      // recovery, settle that exact attempt even if its binding has disappeared.
+      if (
+        input.autoReplacement === undefined &&
+        CodexAuto.isReplacement(run, attempt, providerThread)
+      ) {
+        yield* writeBeforeStart({
+          run,
+          rootNode,
+          attempt,
+          turnItems: projection.turnItems,
+          requireStartClaim: true,
+          signal: "codex-auto-replacement-unavailable",
+          status: "failed",
+          now: yield* DateTime.now,
+          providerInstanceId: run.providerInstanceId,
+          itemProviderThreadId: providerThread.id,
+          item: {
+            type: "error",
+            title: "Codex Auto replacement admission expired",
+            failure: makeProviderFailure({
+              class: "provider_error",
+              retryable: false,
+              message:
+                "The replacement account lost its original start admission. Check the conversation before retrying.",
+            }),
+          },
+        });
+        return;
+      }
       if (Option.isNone(restartPreparation) || Option.isNone(startRefusals))
         return yield* refuseAdmission(
           "restart_admission",
@@ -1725,6 +1761,11 @@ export const layer: Layer.Layer<
             yield* restartPreparation.value.assertThreadOpen(input.threadId);
             yield* eventSink.assertRuntimeStopStartAllowed({ threadId: input.threadId, runId });
             const fresh = yield* projectionStore.getTurnStartContext(input.threadId, runId);
+            if (
+              input.autoReplacement &&
+              !(yield* codexAuto.stillCurrent(input.autoReplacement, fresh.thread, run))
+            )
+              return yield* admissionError("Codex Auto replacement admission changed.");
             const currentRun = fresh.runs.find((candidate) => candidate.id === runId);
             const current = fresh.providerThreads.find((candidate) => candidate.id === expected.id);
             const publication = yield* StartAdmission.CurrentBindingPublication;
@@ -2937,6 +2978,60 @@ export const layer: Layer.Layer<
         ...(conversationTurn === null ? {} : { cwd: conversationTurn.binding.path }),
         ...(autoAccountDigest === undefined ? {} : { autoAccountDigest }),
       };
+      if (
+        input.autoReplacement &&
+        (resolvedRuntimePolicy.cwd !== input.autoReplacement.cwd ||
+          autoAccountDigest !== input.autoReplacement.binding.digest)
+      )
+        return yield* admissionError("The Codex Auto workspace or account changed.");
+      const replaceRefusal = (
+        error: unknown,
+        currentRun: OrchestrationV2Run,
+        currentAttempt: OrchestrationV2RunAttempt,
+        currentProvider: OrchestrationV2ProviderThread,
+      ) =>
+        autoAccountDigest === undefined ||
+        resolvedRuntimePolicy.cwd == null ||
+        guarded ||
+        continuityRequired ||
+        capturedAdmission.nativeCreationGuard !== undefined ||
+        selectedProviderThread.nativeThreadRef !== null ||
+        isSlashCommandMessage(providerMessage)
+          ? Effect.succeed(false)
+          : codexAuto
+              .replace(
+                {
+                  thread: projection.thread,
+                  run: currentRun,
+                  attempt: currentAttempt,
+                  provider: currentProvider,
+                  digest: autoAccountDigest,
+                  cwd: resolvedRuntimePolicy.cwd,
+                  revalidate: Effect.fn("ProviderTurnStartService.revalidateCodexRefusal")(
+                    function* (owner) {
+                      if (owner !== currentProvider) {
+                        capturedAdmission = yield* admissionService.value.capture({
+                          threadId,
+                          run: currentRun,
+                          attemptId: currentAttempt.id,
+                          providerThread: owner,
+                        });
+                      }
+                      yield* assertAdmission(owner);
+                      if (continuityRequired)
+                        return yield* admissionError("Goal continuity is held.");
+                    },
+                  ),
+                },
+                error,
+              )
+              .pipe(
+                Effect.map((replacement) => {
+                  if (replacement === undefined) return false;
+                  onRebound(replacement);
+                  return true;
+                }),
+              );
       const revalidatePreparedCheckout = () =>
         capturedAdmission.revalidateCheckout?.(resolvedRuntimePolicy.cwd) ?? Effect.void;
       yield* revalidatePreparedCheckout();
@@ -3227,12 +3322,17 @@ export const layer: Layer.Layer<
       ) {
         const loaded = yield* Effect.result(guardClaim(load));
         if (loaded._tag === "Success") return loaded.success;
+        if (yield* replaceRefusal(loaded.failure, run, attempt, providerThread)) {
+          yield* baseline;
+          return undefined;
+        }
         const uncertainHistoryDelivery =
           isProviderAdapterTurnStartError(loaded.failure) &&
           isContextHandoffDeliveryUncertain(loaded.failure.cause);
         if (
           input.willRetry === true &&
           !uncertainHistoryDelivery &&
+          !CodexAuto.refusedCodexVerification(loaded.failure) &&
           !outcomeUnknown(loaded.failure) &&
           !terminalStartFailure(loaded.failure) &&
           findSteerFailure(loaded.failure) === undefined &&
@@ -5743,6 +5843,8 @@ export const layer: Layer.Layer<
         appThread: projection.thread,
         providerSessionId,
         session: deliverySession,
+        replaceRefusal: (error) =>
+          replaceRefusal(error, runningRun, runningAttempt, runningProviderThread),
         run: runningRun,
         rootNode: runningRootNode,
         checkpointScope,
@@ -5812,11 +5914,15 @@ export const layer: Layer.Layer<
 
     const runStart: RunStart = Effect.fn("ProviderTurnStartService.start")(
       function* (input: RunStartInput) {
+        let replacement: CodexAuto.Replacement | undefined;
+        const onRebound = (target: CodexAuto.Replacement) => {
+          replacement = target;
+        };
         let startingRun: OrchestrationV2Run | undefined;
         const captureStartingRun = (run: OrchestrationV2Run) => {
           startingRun = run;
         };
-        return yield* Effect.gen(function* () {
+        yield* Effect.gen(function* () {
           // Storage cleanup removes worktrees under the same lease. Only startup
           // holds it; the provider turn runs after it is released.
           const { thread } = yield* projectionStore.getThreadRecords(input.threadId, []);
@@ -5875,9 +5981,15 @@ export const layer: Layer.Layer<
                             { ...startInput, expectedAttemptId },
                             captureStartingRun,
                             admission?.valid,
+                            onRebound,
                           );
                     });
-                  const startSettled = start(startInput, captureStartingRun, admission?.valid).pipe(
+                  const startSettled = start(
+                    startInput,
+                    captureStartingRun,
+                    admission?.valid,
+                    onRebound,
+                  ).pipe(
                     Effect.filterOrElse((started) => started !== CUT_TURN_SETTLED, restartSettled),
                     Effect.filterOrElse((started) => started !== CUT_TURN_SETTLED, restartSettled),
                     Effect.map((started) => (started === CUT_TURN_SETTLED ? undefined : started)),
@@ -5962,6 +6074,7 @@ export const layer: Layer.Layer<
             },
           ),
         );
+        return replacement;
       },
       (effect, input) =>
         effect.pipe(
@@ -6106,7 +6219,28 @@ export const layer: Layer.Layer<
     return ProviderTurnStartServiceV2.of({
       captureStartFailure,
       start: Effect.fn("ProviderTurnStartService.attestedStart")(function* (input) {
-        return yield* attestedStart(input, runStart(input));
+        const replacement = yield* attestedStart(input, runStart(input));
+        if (replacement === undefined) return;
+        // Session opening advanced the registry beyond the first :start. Keep the
+        // worker claim, but give the replacement its own :start and :resume records.
+        const parent = Option.getOrUndefined(
+          yield* Effect.serviceOption(WorkspaceLifecycle.OriginalNativeTransition),
+        );
+        const { runId, threadId } = input;
+        const { attemptId } = replacement;
+        yield* WorkspaceLifecycle.withOriginalTransition(
+          `${parent?.id ?? `turn-start:${runId}`}:attempt:${attemptId}`,
+          { parent, runId, threadId, attemptId },
+          attestedStart(
+            input,
+            runStart({
+              ...input,
+              expectedAttemptId: attemptId,
+              autoReplacement: replacement,
+              willRetry: false,
+            }),
+          ),
+        );
       }),
       startNative: Effect.fn("ProviderTurnStartService.startNative")(
         function* (input) {

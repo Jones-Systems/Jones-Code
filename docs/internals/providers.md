@@ -51,6 +51,15 @@ and removal must respect those leases instead of replacing executables under a r
 
 ## Codex account failover
 
+Codex Auto can replace the first account once when a fresh launch proves
+the prompt never reached the outgoing queue. The queue offer ends the
+60-second start budget and starts the independent 600-second acknowledgement
+wait. Even an explicit rejection after that offer cannot authorize resending
+the prompt. The replacement keeps the same run and records a new attempt,
+provider thread and Auto binding together under the original start claim.
+A verified subscription limit applies to every alias until reset, or for
+five minutes when the reset is unknown.
+
 An attributed native usage-limit or availability failure can continue on another enabled,
 compatible Codex instance. Compatibility must prove shared native history; a matching driver
 alone is insufficient. Saved thread defaults and the failed run's captured model/options have
@@ -196,7 +205,7 @@ before repeating them. Other providers keep their supported native continuation.
 
 Codex async questions arrive as notifications and are answered with a new user message. There is
 no pending RPC response to send. The
-[adapter](../../apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts) persists them as
+[adapter](../../apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts) persists them as
 `user_input_request` turn items and runtime requests with `responseCapability: { type: "message" }`.
 Their execution nodes do not block the run. Web, desktop, and mobile use their normal question
 panels, and requests remain pending after a turn finishes, a provider exits, or the server restarts.
@@ -238,7 +247,7 @@ in the same attempt. Never set the mark once a prompt offer may have begun.
 
 Native `/goal` state belongs to the provider and is mirrored on the provider thread. Codex starts
 the next goal turn on its own milliseconds after the last one completes, so the
-[adapter](../../apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts) keeps the run open
+[adapter](../../apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts) keeps the run open
 and adds that turn to it. One run can therefore own several native turns. `/goal` commands that
 start no Codex turn settle on a provider turn without a native ref, which native rollback must
 not count. Claude's SDK mode emits no goal events; its adapter reads goal state from the

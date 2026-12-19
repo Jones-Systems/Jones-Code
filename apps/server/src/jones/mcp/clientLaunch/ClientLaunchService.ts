@@ -90,15 +90,15 @@ const readAcceptedAutoLaunch = Effect.fn("ClientLaunchService.readAcceptedAutoLa
   const events = yield* sink
     .readByCommandId({ commandId: request.commandId })
     .pipe(Stream.runCollect, Effect.mapError(unavailable));
+  // EventSink checks the immutable keyed admission (including its digest) in
+  // the creation transaction. The live execution binding can already have
+  // changed by the time the launch response reads that receipt.
   const original = recordedLaunchClaim(request, receipt, events);
   if (
     original === undefined ||
+    claim.thread_id !== original.id ||
     original.worktreePath !== admission.worktreePath ||
-    !modelSelectionsEqual(original.modelSelection, admission.modelSelection) ||
-    (yield* (
-      sink.readAutoAccountBinding?.(original.id, original.modelSelection.instanceId) ??
-      Effect.undefined
-    ).pipe(Effect.mapError(unavailable))) !== admission.accountDigest
+    !modelSelectionsEqual(original.modelSelection, admission.modelSelection)
   )
     return yield* unavailable();
   return { original, admission };
@@ -508,6 +508,15 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
       const accepted =
         explicitAuto || claim.auto_admission !== null ? yield* readOriginal() : undefined;
       const admission = accepted?.admission;
+      // Resuming unfinished work still needs the originally admitted live account.
+      if (admission !== undefined) {
+        const sink = yield* EventSink.EventSinkV2;
+        const digest = yield* (
+          sink.readAutoAccountBinding?.(ids.threadId, admission.modelSelection.instanceId) ??
+          Effect.undefined
+        ).pipe(Effect.mapError(unavailable));
+        if (digest !== admission.accountDigest) return yield* unavailable();
+      }
       const request = {
         ...common,
         workspaceStrategy:
@@ -658,6 +667,7 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
               });
             if (proposal === undefined) return yield* unavailable();
             claim = {
+              thread_id: ids.threadId,
               request_digest: digest,
               message_requested: input.message === undefined ? 0 : 1,
               auto_admission:
