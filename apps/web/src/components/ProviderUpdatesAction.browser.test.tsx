@@ -35,6 +35,8 @@ vi.mock(import("~/state/environments"), async () => {
     await import("./ProviderUpdateLaunchNotification.logic");
   return {
     useEnvironments: (() => ({ environments: state.environments })) as never,
+    // Jones provider updates read every provider to propagate fleet versions.
+    useEnvironmentProviders: () => state.providers,
     useProviderUpdateCandidates: () =>
       new Map(
         [...state.providers].map(([environmentId, providers]) => [
@@ -82,7 +84,7 @@ vi.mock(import("~/state/use-atom-command"), () => ({
       if (command !== "refresh") {
         state.requests.push(environmentId);
         await state.pending.get(environmentId);
-        return AsyncResult.success(undefined);
+        return AsyncResult.success({ providers: state.providers.get(environmentId) ?? [] });
       }
       state.checks.push({ environmentId, input });
       return state.checkResult ?? AsyncResult.success(undefined);

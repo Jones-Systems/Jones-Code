@@ -12,6 +12,7 @@ import {
   pullRequestAuthenticationSettingsProvider,
   sourceControlClients,
 } from "@t3tools/client-runtime/source-control-clients";
+import { PullRequestCiStatusPopover } from "../../jones/pullRequestCi/PullRequestCiStatusPopover";
 import {
   applyPullRequestFilterChange,
   pullRequestMenuFilters,

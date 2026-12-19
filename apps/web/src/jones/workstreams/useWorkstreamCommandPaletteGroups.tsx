@@ -15,7 +15,8 @@ import {
 } from "../../components/CommandPalette.logic";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { isAppModalPage, useCloseAppModal } from "../../components/sidebar/mainAppLocation";
-import { m, type MessageResolver } from "../../i18n/messages";
+import { type MessageResolver } from "../../i18n/messages";
+import { m } from "../i18n/messages";
 import { requestWorkspaceFocus } from "../../lib/workspaceFocus";
 import { usePersonalWorkstreams } from "../../state/workstreamsPersonal";
 import { personalWorkstreamAutomaticColors, personalWorkstreamGroupColors } from "./personalRail";

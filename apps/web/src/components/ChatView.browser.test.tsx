@@ -1066,44 +1066,53 @@ it("Enter on an empty prompt resumes an interrupted thread", async () => {
   );
 });
 
-it("Escape in the empty composer shows Stop as Stopping, like a click", async () => {
-  const history = threadWithHistory("stopping", 1);
-  const runningRun = { ...history.runs[0]!, status: "running" as const, completedAt: null };
-  const thread = { ...history, runs: [runningRun] };
-  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+it("opening a thread or returning to the window on a touch tablet does not focus the composer", async () => {
+  await using _viewport = await chatViewport(1194, 834);
+  const realMatchMedia = window.matchMedia.bind(window);
+  using _touch = vi
+    .spyOn(window, "matchMedia")
+    .mockImplementation((query) => realMatchMedia(query === "(pointer: coarse)" ? "all" : query));
+  const first = threadWithHistory("thread-29469-a", 1);
+  const second = threadWithHistory("thread-29469-b", 1);
+  using _environment = installFakeEnvironment([first, second]);
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
   });
   const router = getRouter(
-    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${first.id}`] }),
   );
   await router.load();
   await using _app = await render(<AppRoot router={router} />, {
     // AppRoot brings its own router.
     router: false,
   });
-  await expect.element(page.getByRole("button", { name: "Stop generation" })).toBeVisible();
+  const composer = page.getByTestId("composer-editor");
+  await expect.element(page.getByText(`Answer 0 for ${first.id}.`)).toBeVisible();
 
-  await userEvent.click(page.getByTestId("composer-editor"));
-  await userEvent.keyboard("{Escape}");
-
-  await vi.waitFor(() =>
-    expect(dispatchedCommands()).toContainEqual(
-      expect.objectContaining({ type: expect.stringMatching(/^(thread\.stop|run\.interrupt)$/) }),
-    ),
+  // Fake frames hold the next thread entry's focus frame until the test advances it.
+  using _timers = fakeTimers();
+  await act(() =>
+    router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ENVIRONMENT_ID, threadId: second.id },
+    }),
   );
-  // The accepted interrupt's events never arrive, so the run stays active, as it does while
-  // the provider is still stopping.
-  await expect
-    .element(page.getByRole("button", { name: "Stopping" }), { timeout: 2_000 })
-    .toBeDisabled();
+  await expect.element(page.getByText(`Answer 0 for ${second.id}.`)).toBeVisible();
+  vi.advanceTimersToNextFrame();
+  // Focusing the editor raises the on-screen keyboard, which shrinks the page on iPadOS.
+  expect(document.activeElement).not.toBe(composer.element());
+
+  // ChatView waits two frames after window focus before refocusing the composer.
+  window.dispatchEvent(new FocusEvent("focus"));
+  vi.advanceTimersToNextFrame();
+  vi.advanceTimersToNextFrame();
+  expect(document.activeElement).not.toBe(composer.element());
 });
 
-it("/side sends the draft's attachments and context, and keeps them when it does not start", async () => {
-  await page.viewport(1400, 900);
-  const thread = threadWithHistory("side-attachments", 1);
-  let holdFork = false;
+it("a shortcut conditioned on rightPanelOpen sees the thread's open right panel", async () => {
+  await using _viewport = await chatViewport(1280, 800);
+  const thread = threadWithHistory("thread-panel-shortcut", 1);
   using _environment = installFakeEnvironment([thread], {
     keybindings: rightPanelKeybindings,
   });
@@ -1296,6 +1305,40 @@ it("starts an unsent side chat below the project actions and keeps the main draf
   await expect.element(editor).toHaveTextContent("main draft");
   expect(router.history.location.pathname).toBe(path);
   expect(dispatchedCommands().some((command) => command.type === "message.dispatch")).toBe(false);
+});
+
+it("Escape in the empty composer shows Stop as Stopping, like a click", async () => {
+  const history = threadWithHistory("stopping", 1);
+  const runningRun = { ...history.runs[0]!, status: "running" as const, completedAt: null };
+  const thread = { ...history, runs: [runningRun] };
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  await expect.element(page.getByRole("button", { name: "Stop generation" })).toBeVisible();
+
+  await userEvent.click(page.getByTestId("composer-editor"));
+  await userEvent.keyboard("{Escape}");
+
+  await vi.waitFor(() =>
+    expect(dispatchedCommands()).toContainEqual(
+      expect.objectContaining({ type: expect.stringMatching(/^(thread\.stop|run\.interrupt)$/) }),
+    ),
+  );
+  // The accepted interrupt's events never arrive, so the run stays active, as it does while
+  // the provider is still stopping.
+  await expect
+    .element(page.getByRole("button", { name: "Stopping" }), { timeout: 2_000 })
+    .toBeDisabled();
 });
 
 it("/side sends the draft's attachments and context, and keeps them when it does not start", async () => {

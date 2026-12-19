@@ -1,10 +1,45 @@
+import { createPortal } from "react-dom";
+import { resolveComposerProviderSelection } from "../jones/composer/providerSelection";
+import { useReportFocusRightPanel } from "../jones/focusMode/FocusModeLayoutContext";
+import { useThreadPaneDrop } from "../jones/popoutThreads/useThreadPaneDrop";
+import {
+  provenPendingThread,
+  canSendAfterInitialMessageRejection,
+} from "../jones/pendingSends/newThread";
+import { PanelFindScope, openFocusedPanelFind } from "../jones/panelFind/PanelFind";
+import type { EnvironmentContextRecord } from "@t3tools/contracts";
+import { InlinePendingUserInputPanel } from "../jones/attentionNotifications/InlinePendingUserInputPanel";
+import { usePendingUserInputDraft } from "./chat/usePendingThreadRequests";
+import {
+  INERT_QUESTION_COMPOSER_PROPS,
+  pendingQuestionBlocksSteering,
+} from "../jones/questionAnswer/questionAnswerCard";
+import { listenForWorkspaceFileDragEnd } from "../jones/questionAnswer/workspaceFileDragLifecycle";
+import { pendingSends } from "../jones/pendingSends/store";
+import { usePendingSends } from "../jones/pendingSends/hooks";
+import { usePendingTurn } from "../jones/pendingSends/usePendingTurn";
+import { ContinuationChoiceBanner } from "../jones/importedHistory/ContinuationChoiceBanner";
+import { importedHistoryContinuationEligible } from "@t3tools/client-runtime/jones/imported-history/continuation";
+import { supportsThreadChecklists } from "@t3tools/client-runtime/jones/thread-checklist";
+import {
+  ComposerLayout,
+  ComposerLayoutLane,
+  ComposerLayoutHeadline,
+  ComposerLayoutFooter,
+} from "../jones/composer/ComposerLayout";
+import {
+  NewThreadWorkstreamPicker,
+  ThreadWorkstreamPicker,
+} from "../jones/composer/NewThreadWorkstreamPicker";
+import {
+  applyNewThreadAlwaysShow,
+  assignNewThreadWorkstream,
+} from "../jones/composer/newThreadWorkstream";
 import {
   composerRequiresModifier,
   composerShortcutEmpty,
 } from "@t3tools/client-runtime/composer-shortcut-context";
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
 import {
   draftRuntimeModeLimitsInstance,
@@ -24,6 +59,7 @@ import {
 import {
   deriveAvailableRevertTurnCounts,
   hasThreadStartCheckpoint,
+  deriveThreadPendingBackgroundTasks,
   presentThreadShellFromProjection,
 } from "./ChatView.logic";
 import { usePullRequestDraftThread } from "./chat/usePullRequestDraftThread";
@@ -130,7 +166,6 @@ import {
   deriveLatestThreadRun,
   presentProviderStarting,
   pendingProviderStartup,
-  deriveThreadPendingBackgroundTasks,
   deriveThreadStructureRuntime,
   limitRecoveryOwnsSnooze,
 } from "@t3tools/client-runtime/state/thread-execution";
@@ -323,7 +358,11 @@ import {
 import { holdBrowserTraceUploads } from "../state/browserTraceUpload";
 import { hostEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { FORK_UNAVAILABLE } from "@t3tools/client-runtime/state/composer-dispatch";
-import { environmentThreadDetails, threadEnvironment } from "../state/threads";
+import {
+  environmentThreadDetails,
+  threadEnvironment,
+  useThreadBackgroundWorkFreshness,
+} from "../state/threads";
 import {
   resolveProviderMentionSkillsForCwd,
   resolveProvidersForCwd,
@@ -505,9 +544,8 @@ const ACTIVE_RUN_STATUSES: ReadonlySet<string> = new Set([
 const EMPTY_PROVIDER_MODELS: ServerProvider["models"] = [];
 const EMPTY_USAGE_LIMIT_SOURCES: UsageLimitSourceSnapshots = [];
 import type { CodexArtifactTemplate } from "@t3tools/shared/codexArtifactTemplates";
-import { useGT, useMessages, plural, part as gtPart } from "gt-react";
+import { msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { m } from "../i18n/messages";
 
 const EMPTY_FEEDBACK_SUBMISSIONS: ReadonlyArray<CodexFeedbackSubmission> = [];
 const EMPTY_PROVIDER_SKILLS: ServerProvider["skills"] = [];
@@ -2179,8 +2217,6 @@ export default function ChatView(props: ChatViewProps) {
   const composerEnvironmentConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const scriptKeybindings = composerEnvironmentConfig?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS;
   const ownerDocument = view.document;
-  const scriptKeybindings =
-    environmentById.get(environmentId)?.serverConfig?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS;
   const openInEnvironmentId = activeThread?.environmentId ?? environmentId;
   const availableEditors =
     environmentById.get(openInEnvironmentId)?.serverConfig?.availableEditors ?? [];
@@ -4144,6 +4180,14 @@ export default function ChatView(props: ChatViewProps) {
     (folders: Parameters<ChatComposerHandle["addDroppedFolders"]>[0]) =>
       composerRef.current?.addDroppedFolders(folders),
   );
+  const onDropWorkstream = useStableCallback((reference: WorkstreamReference) => {
+    if (composerRef.current?.addDroppedWorkstream(reference)) return;
+    toastManager.add({
+      type: "error",
+      title: "Unable to add Workstream",
+      description: "Try again when the message composer is available.",
+    });
+  });
   const handleUnreadyDroppedImages = () => {
     if (activeThreadId) {
       setThreadError(
@@ -5149,6 +5193,7 @@ export default function ChatView(props: ChatViewProps) {
       {rightPanelPresent && activeThreadRef && ownsPanels ? (
         <ChatRightPanel
           ref={rightPanelTabsRef}
+          contained={!!popout}
           threadRef={activeThreadRef}
           sheet={shouldUsePlanSidebarSheet}
           workspaceLayoutElement={workspaceLayoutElement}

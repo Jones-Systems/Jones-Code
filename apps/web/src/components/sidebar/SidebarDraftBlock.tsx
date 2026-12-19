@@ -132,6 +132,8 @@ export function draftTerminalLabel(
 const SidebarDraftRow = memo(function SidebarDraftRow(props: {
   draftId: DraftId;
   composer: ComposerThreadDraftState | null;
+  retained: boolean;
+  pendingAutoLaunch: boolean;
   fallbackLabel: string | null;
   project: ProjectFaviconProject | null;
   projectIconFallbacks: ReadonlyArray<ProjectFaviconProject>;
@@ -186,13 +188,17 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
       ? promptPreview
       : attachmentCount === 0 && props.fallbackLabel !== null
         ? props.fallbackLabel
-        : gt`${plural(
-            { count: attachmentCount },
-            {
-              one: part`${{ count: attachmentCount }} attachment`,
-              other: part`${{ count: attachmentCount }} attachments`,
-            },
-          )}`;
+        : attachmentCount === 0 && (props.retained || superwhisperLabel !== null)
+          ? arm?.state === "armed" || superwhisperStarting
+            ? gt`Waiting for Superwhisper`
+            : gt`New draft`
+          : gt`${plural(
+              { count: attachmentCount },
+              {
+                one: part`${{ count: attachmentCount }} attachment`,
+                other: part`${{ count: attachmentCount }} attachments`,
+              },
+            )}`;
   const accessibility = resolveSidebarRowAccessibility({
     title: preview,
     statusLabel: superwhisperLabel ?? (props.pendingAutoLaunch ? null : gt`Unsent draft`),
@@ -342,7 +348,14 @@ export function useSidebarDrafts(
   routeDraftId: string | null,
   terminalLabels: ReadonlyMap<string, string>,
   excludedEnvironmentIds?: ReadonlySet<string>,
-): { draftIds: readonly DraftId[]; routeDraftComposer: ComposerThreadDraftState | null } {
+): {
+  draftIds: readonly DraftId[];
+  routeDraftComposer: ComposerThreadDraftState | null;
+} {
+  const pending = usePendingSends();
+  const superwhisperDraftIds = useActiveSuperwhisperDraftIds();
+  const activeSuperwhisperDraftSet =
+    superwhisperDraftIds.length === 0 ? null : new Set(superwhisperDraftIds);
   const [frozenRoute, setFrozenRoute] = useState<{
     routeDraftId: string | null;
     composer: ComposerThreadDraftState | null;
@@ -357,16 +370,31 @@ export function useSidebarDrafts(
     useShallow((store) => {
       const listed: [string, DraftSessionState][] = [];
       for (const [draftKey, session] of Object.entries(store.draftThreadsByThreadKey)) {
-        if (session.promotedTo != null || excludedEnvironmentIds?.has(session.environmentId))
+        if (
+          excludedEnvironmentIds?.has(session.environmentId) ||
+          (!session.pendingAutoLaunch &&
+            (session.promotedTo != null ||
+              pending.some(
+                (entry) =>
+                  entry.sidebarThread &&
+                  entry.environmentId === session.environmentId &&
+                  entry.threadId === session.threadId,
+              )))
+        ) {
           continue;
+        }
         if (
           scopedProjectKeys !== null &&
           !scopedProjectKeys.has(`${session.environmentId}:${session.projectId}`)
         ) {
           continue;
         }
-        // Composer edits stay frozen while open; terminals and pending keys come and go live.
+        // Composer edits stay frozen while open. Terminals, pending keys, retention and active
+        // Superwhisper update live.
         const isListed =
+          session.pendingAutoLaunch !== undefined ||
+          session.retained === true ||
+          activeSuperwhisperDraftSet?.has(draftKey) === true ||
           pendingOwners.has(draftKey) ||
           draftTerminalLabel(session, terminalLabels) !== null ||
           (draftKey === routeDraftId
@@ -435,6 +463,8 @@ export const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
             key={draftId}
             draftId={draftId}
             composer={composer}
+            retained={session.retained === true}
+            pendingAutoLaunch={session.pendingAutoLaunch !== undefined}
             fallbackLabel={
               draftTerminalLabel(session, props.terminalLabels) ??
               (pendingOwners.has(draftId) ? gt`API key` : null)

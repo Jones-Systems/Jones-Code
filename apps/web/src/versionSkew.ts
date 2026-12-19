@@ -9,8 +9,16 @@ import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
 import * as Schema from "effect/Schema";
 import { mSource, msg } from "gt-react";
 
-import { APP_VERSION } from "./branding";
-import { getLocalStorageItem, setLocalStorageItem } from "./hooks/useLocalStorage";
+import { APP_BUILD_STARTED_AT, APP_SOURCE_SHA, APP_VERSION } from "./branding";
+import {
+  isJonesPreviewBuildPair,
+  resolveJonesClientUpdateNotice,
+} from "./jones/updates/versionSkew";
+import {
+  resolveJonesSourceCurrency,
+  type JonesSourceCurrency,
+} from "./jones/fleetUpdates/sourceCurrency";
+import { getLocalStorageItem, setLocalStorageItem, useLocalStorage } from "./hooks/useLocalStorage";
 import type { MessageResolver } from "./i18n/messages";
 
 export interface VersionMismatch {
@@ -65,6 +73,7 @@ const versionMismatchHint = msg(
 export function resolveVersionMismatch(
   serverVersion: string | null | undefined,
   clientVersion: string = APP_VERSION,
+  jonesCurrency: JonesSourceCurrency = "unknown",
   resolve: MessageResolver = mSource,
 ): VersionMismatch | null {
   const normalizedClientVersion = normalizeVersion(clientVersion);
@@ -102,7 +111,7 @@ export function resolveVersionMismatch(
   return {
     clientVersion: normalizedClientVersion,
     serverVersion: normalizedServerVersion,
-    hint: m(versionMismatchHint),
+    hint: resolve(versionMismatchHint),
   };
 }
 

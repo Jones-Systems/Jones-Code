@@ -1,3 +1,4 @@
+import { mSource } from "gt-react";
 import {
   EnvironmentId,
   ProviderDriverKind,
@@ -453,6 +454,7 @@ describe("runUpdateEverything", () => {
           ],
         },
         "0.1.0",
+        mSource,
       );
       expect(result?.description).toContain("VPS: Handed to Install status");
       expect(result?.description).toContain("Mini: Update from Connections");

@@ -1,3 +1,5 @@
+import { planCreation } from "../jones/pendingSends/planCreation";
+import { clearMonitorEnvironment } from "../jones/threadMonitor/store";
 import { getMessages, msg } from "gt-react";
 import {
   ClientCapabilities,
@@ -65,6 +67,8 @@ import * as ConnectionStorage from "./storage";
 import { browserThreadTriageOutboxStore } from "./threadTriageOutboxStore";
 import { clientPresentationMetadata } from "./clientMetadata";
 import { translatableDetail } from "@t3tools/client-runtime/errors";
+// Jones: slow-request warnings observe every environment RPC.
+import { layerSlowRpcRequestObserver } from "../jones/hostStatus/rpcRequestObserver";
 
 function currentNetworkStatus(): "unknown" | "offline" | "online" {
   if (typeof navigator === "undefined") {

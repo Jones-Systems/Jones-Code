@@ -131,6 +131,11 @@ const namesUnitTest = namedTestFiles?.some((file) => !/\.browser\.test\.tsx?$/.t
 // Stay below ephemeral ranges: Windows reserves Hyper-V/WSL blocks there and EACCES is not skipped.
 const browserTestApiPort = 20_000 + ((Hash.string(import.meta.dirname) >>> 0) % 4_000);
 
+// Chromium can leave hover media queries disabled after CDP touch emulation is
+// turned off. Give touch tests their own Playwright context from the start.
+const touchTestFiles = ["src/**/*.touch.browser.test.{ts,tsx}"];
+const maybeCollectChromiumGarbage = createPeriodicChromiumGc();
+
 // Requests under this path never answer, so a test can hold a download open without CDP Fetch
 // interception (Fetch.enable can reply before the test frame's requests pass through it).
 function pendingResponsePlugin(): Plugin {

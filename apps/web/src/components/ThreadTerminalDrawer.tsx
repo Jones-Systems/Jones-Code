@@ -123,6 +123,8 @@ import {
   resolveTerminalFontSizePreference,
   TYPOGRAPHY_ADVANCED_STORAGE_KEY,
 } from "../appearanceFonts";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { contextMenuSourceOf } from "../contextMenuSource";
 import { isPressMove } from "~/lib/pressPointer";
 
 const MIN_DRAWER_HEIGHT = 180;
@@ -1463,9 +1465,9 @@ function TerminalSessionViewport({
   };
   const findTotal = find.matches.length;
 
-  return (
+  const viewport = (
     <div
-      className="relative h-full w-full"
+      className={cn("relative h-full w-full", showCopyButton && "min-h-0 flex-1")}
       onKeyDown={(event) => {
         const native = event.nativeEvent;
         if (event.defaultPrevented || native.isComposing || native.keyCode === 229) return;
@@ -2192,6 +2194,8 @@ export default function ThreadTerminalDrawer({
 
       {!hasTerminalSidebar && (
         <FloatingTerminalToolbar>
+          {copyButton}
+          <div className="h-4 w-px bg-border/80" />
           <TerminalActionButton
             disabled={!canOperateTerminal}
             className={`p-1 text-foreground/90 transition-colors ${

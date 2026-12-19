@@ -258,7 +258,8 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
         latestDraft === originalDraft ||
         // The picker may fill an empty base while any of the routing reads are pending.
         // A local pick also switches to manual. Accept that only when staying on this machine.
-        (originalDraft.envMode === "worktree" &&
+        // Jones: an automatic-workspace draft fills its base the same way.
+        ((originalDraft.envMode === "worktree" || originalDraft.envMode === "auto") &&
           originalDraft.branch === null &&
           latestDraft?.branch != null &&
           shallow(latestDraft, {

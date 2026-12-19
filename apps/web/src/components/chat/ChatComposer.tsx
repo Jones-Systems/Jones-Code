@@ -1,4 +1,30 @@
-import { copySnapshot } from "./copySnapshot";
+import { useThreadReferenceCapture } from "../../jones/threadReferenceExcerpt/useThreadReferenceCapture";
+import {
+  insertWorkstreamReference,
+  type WorkstreamReference,
+} from "../../jones/workstreams/workstreamReferenceDrop";
+import type { ReactNode } from "react";
+import { requiredComposerProvider } from "../../jones/threadConfiguration/composerSelection";
+import {
+  accountRoutingChoices,
+  accountRoutingFamily,
+  AUTO_ACCOUNT_ROUTING,
+  type AccountRoutingModelSelectOptions,
+  type ComposerAccountRoutingPicker,
+} from "../../jones/accountRouting/composerAccountRouting";
+import { ComposerShortcutRails } from "../../jones/composer/ComposerShortcutPlate";
+import {
+  ComposerLayoutBody,
+  ComposerLayoutActions,
+  composerLayoutPromptClassName,
+  composerLayoutPlaceholderClassName,
+} from "../../jones/composer/ComposerLayout";
+import { ReasoningEffortShortcuts } from "../../jones/composer/ReasoningEffortShortcuts";
+import { ProviderInstanceShortcuts } from "../../jones/composer/ProviderInstanceShortcuts";
+import { useComposerShortcutRails } from "../../jones/composer/composerShortcutRails";
+import { useComposerCardViewport } from "../../jones/composer/useComposerCardViewport";
+import { getComposerEffectiveTraitsOptions } from "./composerProviderState";
+import type { ComposerModelSelectOptions } from "../../jones/composer/composerModelEffortShortcuts";
 import { composerRequiresModifier } from "@t3tools/client-runtime/composer-shortcut-context";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { recordingFile } from "../files/voiceWaveform";
@@ -66,12 +92,7 @@ import {
   PRIMARY_LOCAL_ENVIRONMENT_ID,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
 } from "@t3tools/contracts";
-import type { EnvironmentConnectionPresentation } from "@t3tools/client-runtime/connection";
-import {
-  executeAtomQuery,
-  settlePromise,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
+import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { projectEnvironment } from "../../state/projects";
 import * as Option from "effect/Option";
@@ -299,7 +320,6 @@ import {
 } from "./composerSubmission";
 import { ComposerPromptLengthValidation } from "./ComposerPromptLengthValidation";
 import { notifyIfDraftWorkPending, pendingDraftWork } from "./pendingDraftWork";
-import { importComposerThreadAttachment } from "./composerThreadImport";
 import { observeResize } from "~/lib/observeResize";
 
 import { toastManager } from "../ui/toast";
@@ -382,7 +402,6 @@ import {
   cancelHeldComposerSend,
   composerAttachmentCancelGeneration,
   countPreparingComposerImages,
-  invalidatePendingSubmit,
   useComposerSendHeld,
   usePreparingComposerImages,
   useSubmitAfterPreparingImages,
@@ -4338,72 +4357,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     },
   });
 
-  const attachDroppedThreadFile = useEffectEvent(
-    async (file: File) => (await stageComposerAttachments([file])).staged > 0,
-  );
-  const importDroppedThread = useEffectEvent(
-    async (ref: ScopedThreadRef, isActive: () => boolean) => {
-      const targetKey = attachmentTargetKey;
-      pendingDraftWork.begin(targetKey);
-      const loadingToast = toastManager.add({
-        type: "loading",
-        title: gt`Loading thread context…`,
-        timeout: 0,
-        data: { threadRef: routeThreadRef, hideCopyButton: true },
-      });
-      const importResult = await settlePromise(() =>
-        importComposerThreadAttachment({
-          targetKey,
-          pendingImports: pendingThreadImportsRef.current,
-          countReservedAttachments: countReservedAttachmentsStable,
-          load: async () => {
-            const result = await loadThreadTranscript({
-              environmentId: ref.environmentId,
-              input: { threadId: ref.threadId },
-            });
-            if (result._tag !== "Success") {
-              throw squashAtomCommandFailure(result);
-            }
-            return threadContextAttachment(ref.environmentId, result.value);
-          },
-          isActive,
-          attach: attachDroppedThreadFile,
-          onLimitReached: () => {
-            if (activeThreadId) {
-              setThreadError(
-                activeThreadId,
-                gt`${plural(
-                  { count: PROVIDER_SEND_TURN_MAX_ATTACHMENTS },
-                  {
-                    one: part`You can attach up to ${{ count: PROVIDER_SEND_TURN_MAX_ATTACHMENTS }} files per message.`,
-                    other: part`You can attach up to ${{ count: PROVIDER_SEND_TURN_MAX_ATTACHMENTS }} files per message.`,
-                  },
-                )}`,
-              );
-            }
-          },
-        }),
-      );
-      if (importResult._tag === "Failure" || !importResult.value)
-        invalidatePendingSubmit(targetKey);
-      if (importResult._tag === "Failure" && isActive()) {
-        const error = squashAtomCommandFailure(importResult);
-        toastManager.add({
-          type: "error",
-          title: gt`Unable to read the dropped thread`,
-          description:
-            isEnvironmentRequestInvalidError(error) &&
-            error.reason === "thread_transcript_too_large"
-              ? gt`This thread exceeds the attachment size limit. Try a shorter thread.`
-              : gt`Check that its environment is connected and up to date, then try again.`,
-        });
-      }
-      toastManager.close(loadingToast);
-      pendingDraftWork.end(targetKey);
-    },
-  );
-
-  useThreadContextDrop(composerFormRef, environmentId, attachmentTargetKey, (refs, isActive) => {
+  useThreadContextDrop(composerFormRef, environmentId, attachmentTargetKey, (refs) => {
     if (speechInput.freezesEditor) return;
     const records = refs.flatMap((ref) => {
       const record = droppedThreadContextRecord(ref, readThreadShell(ref));
@@ -4640,10 +4594,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           {
             provider: selectedProvider,
             instanceId: selectedInstanceId,
+            defaultModelSelection: activeProjectDefaultModelSelection,
+            defaultDriverKind: configuredDefaultDriverKind,
             model: selectedModel,
             models: selectedProviderModels,
             modelOptions: composerModelOptions?.[selectedInstanceId],
-            reportedModelSelection,
+            reportedModelSelection: undefined,
             prompt: promptRef.current,
             cursor: readComposerSnapshotStable().expandedCursor,
             direction,
@@ -4950,6 +4906,52 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onPickFolder={canPickLocalFolder ? pickComposerFolderStable : undefined}
       />
     ) : null;
+  const providerTraitsPickerInput = {
+    provider: selectedProvider,
+    instanceId: selectedInstanceId,
+    ...(routeKind === "server" ? { threadRef: routeThreadRef } : {}),
+    ...(routeKind === "draft" && draftId ? { draftId } : {}),
+    model: selectedModel,
+    models: selectedProviderModels,
+    modelOptions: composerModelOptions?.[selectedInstanceId],
+    reportedModelSelection: undefined,
+    promptUltrathink,
+    onPromptEdit: editPromptFromTraitsStable,
+  };
+  const effectiveTraitsOptions = getComposerEffectiveTraitsOptions({
+    ...providerTraitsPickerInput,
+    defaultModelSelection: activeProjectDefaultModelSelection,
+    defaultDriverKind: configuredDefaultDriverKind,
+  });
+  const shortcutRailsContentKey = [
+    modelOptionsByInstance,
+    selectedInstanceId,
+    selectedModel,
+    effectiveTraitsOptions,
+  ];
+  const attachedCardViewport = useComposerCardViewport(shortcutWorkspaceElement);
+  const shortcutRails = useComposerShortcutRails({
+    host: shortcutControlsHost,
+    workspace: shortcutWorkspaceElement,
+    formRef: composerFormRef,
+    bandRef: shortcutBandRef,
+    accountGroupRef: accountShortcutGroupRef,
+    effortGroupRef: effortShortcutGroupRef,
+    contentKey: shortcutRailsContentKey,
+    eligible:
+      !isComposerApprovalState &&
+      pendingUserInputs.length === 0 &&
+      multipleModelSelections === null &&
+      environmentUnavailable === null &&
+      !providerCatalogPending &&
+      !noProviderAvailable &&
+      !isSendBusy &&
+      !isPreparingWorktree &&
+      externalSendDisabledReason === null &&
+      !props.isRevertingCheckpoint &&
+      !projectSelectionRequired,
+  });
+
   // Resolved outside the footer's JSX: inline, the prompt becomes a dependency of the whole footer and every typed character rebuilds it.
   const alternateSendShortcutLabel = shortcutLabelForCommand(
     keybindings,
@@ -5053,6 +5055,50 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       data-chat-composer-form="true"
       {...threadContextDropTargetProps()}
     >
+      {shortcutControlsHost
+        ? createPortal(
+            <ComposerShortcutRails
+              bandRef={shortcutBandRef}
+              visible={shortcutRails.visible}
+              height={shortcutRails.height}
+              accounts={
+                <ProviderInstanceShortcuts
+                  instanceEntries={providerInstanceEntries}
+                  settings={settings}
+                  modelOptionsByInstance={modelOptionsByInstance}
+                  rememberedSelections={composerDraft.modelSelectionByProvider}
+                  activeInstanceId={selectedInstanceId}
+                  model={selectedModelForPickerWithCustomFallback}
+                  lockedProvider={lockedProvider}
+                  lockedContinuationGroupKey={lockedContinuationGroupKey ?? null}
+                  lockedInstanceId={
+                    activeThread?.runtime?.providerInstanceId ??
+                    activeThreadModelSelection?.instanceId ??
+                    null
+                  }
+                  disabled={isSendBusy}
+                  visible={shortcutRails.visible}
+                  groupRef={accountShortcutGroupRef}
+                  getModelDisabledReason={getModelDisabledReason}
+                  onSelect={onProviderModelSelect}
+                />
+              }
+              effort={
+                selectedModel !== "" ? (
+                  <ReasoningEffortShortcuts
+                    {...providerTraitsPickerInput}
+                    {...effectiveTraitsOptions}
+                    onProviderModelSelect={onProviderModelSelect}
+                    getModelDisabledReason={getModelDisabledReason}
+                    groupRef={effortShortcutGroupRef}
+                    visible={shortcutRails.visible}
+                  />
+                ) : null
+              }
+            />,
+            shortcutControlsHost,
+          )
+        : null}
       {dictationPill === null || composerSuggestionsVisible ? null : dictationPillHost ? (
         createPortal(dictationPill, dictationPillHost)
       ) : (
@@ -5127,6 +5173,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         />
       </ComposerBanner.Dock>
       {showComposerAttachAction && !speechInput.freezesEditor ? (
+        // Keep the picker mounted through collapse and bound to the draft that opened it.
         <ComposerAttachInput
           key={attachmentTargetKey}
           ref={composerAttachInputRef}
@@ -5351,7 +5398,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     buildContextClipboardFragment={buildContextClipboardFragmentStable}
                     importContextFragment={importContextFragmentStable}
                     skills={selectedProviderSkills}
-                    className={cn(showMobilePendingAnswerActions && "max-sm:pb-12")}
+                    className={cn(
+                      composerLayoutPromptClassName,
+                      showMobilePendingAnswerActions && "max-sm:pb-12",
+                    )}
+                    placeholderClassName={composerLayoutPlaceholderClassName}
                     onChange={onPromptChangeStable}
                     onCommandKeyDown={onComposerCommandKeyStable}
                     onPageScrollKeyDown={onPageScrollKeyDown}
@@ -5474,7 +5525,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     "hidden sm:flex",
                 )}
               >
-                {composerAttachButton ? <div className="me-2">{composerAttachButton}</div> : null}
+                {composerAttachButton ? (
+                  <div className="me-1.5 flex shrink-0 items-center">{composerAttachButton}</div>
+                ) : null}
+                {props.composerLeadingControl}
                 {keys.length > 0 ? (
                   <Button
                     type="button"

@@ -235,6 +235,9 @@ export function getDesktopUpdateActionError(
   expectedVersion?: string,
   resolve: MessageResolver = mSource,
 ): string | null {
+  if (isJonesDesktopUpdatePending(result)) return null;
+  const refusal = getJonesDesktopUpdateRefusal(result);
+  if (refusal) return refusal;
   if (!result.accepted) {
     return expectedVersion !== undefined && result.state.downloadedVersion !== expectedVersion
       ? getDesktopUpdateButtonTooltip(result.state, resolve)

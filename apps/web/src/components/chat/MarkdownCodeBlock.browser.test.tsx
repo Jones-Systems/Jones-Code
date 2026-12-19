@@ -31,13 +31,7 @@ it("copies a fenced command without the fence's closing newline", async () => {
 it("keeps line breaks and completed lines' DOM while streaming", async () => {
   const block = (code: string) => (
     <Suspense>
-      <SuspenseShikiCodeBlock
-        // oxlint-disable-next-line shadcn/no-unknown-classes -- the Markdown fence class that names the language
-        className="language-ts"
-        code={code}
-        themeName="pierre-light"
-        isStreaming
-      />
+      <SuspenseShikiCodeBlock language="ts" code={code} themeName="pierre-light" isStreaming />
     </Suspense>
   );
   await using screen = await render(block("const a = 1;\nconst b = 2;"), { router: false });

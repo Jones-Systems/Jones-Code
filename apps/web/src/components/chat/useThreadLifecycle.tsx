@@ -1,5 +1,9 @@
-import { type M, msg, useGT, useMessages } from "gt-react";
-import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { pendingSends } from "../../jones/pendingSends/store";
+import { usePendingTurn } from "../../jones/pendingSends/usePendingTurn";
+import {
+  acknowledgeComposerSelection,
+  composerSelectionForDispatch,
+} from "../../jones/threadConfiguration/composerSelection";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
@@ -94,8 +98,7 @@ import { useDescendantApprovalBanner } from "../../jones/descendantApproval/useD
 import { ComposerBannerStack } from "./ComposerBannerStack";
 import type { useLocalDispatchState } from "./useLocalDispatchState";
 import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { m } from "~/i18n/messages";
-import { useGT, useMessages, msg } from "gt-react";
+import { type M, useGT, useMessages, msg } from "gt-react";
 import { type SideThreadOpenIntent, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
 import { openSideThread } from "../../lib/sideChatPane";
 

@@ -1,12 +1,9 @@
-import { useAtomValue } from "@effect/atom-react";
-import { mSource, msg, T, useGT, useMessages } from "gt-react";
-import { contextMenuSourceOf } from "../contextMenuSource";
+import { remoteFileName } from "../jones/remoteFileLinks/remoteFileLink";
 import {
   preloadPullRequestDetailPanel,
   preloadRightPanelSurface,
   preloadThreadPullRequestsPanel,
 } from "./chat/rightPanelSurfacePreload";
-import type { MessageResolver } from "../i18n/messages";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   threadRuntimeIsActive,
@@ -133,8 +130,9 @@ import { isElementOfAnyWindow, useOwnerWindow } from "~/lib/ownerWindow";
 import { surfaceShortcutKey } from "~/lib/surfaceShortcutKey";
 import { textDirection } from "~/textDirection";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
-import { msg, useGT, useMessages, T } from "gt-react";
-import { type MessageResolver, m } from "../i18n/messages";
+import { useAtomValue } from "@effect/atom-react";
+import { mSource, msg, useGT, useMessages, T } from "gt-react";
+import type { MessageResolver } from "../i18n/messages";
 import { contextMenuSourceOf } from "../contextMenuSource";
 
 export interface RightPanelTabsHandle {

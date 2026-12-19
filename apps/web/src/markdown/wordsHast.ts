@@ -197,6 +197,7 @@ export function isMarkdownHardBreak(node: ElementContent | undefined): boolean {
 function tokenize(
   html: string,
   offsetOf: (byte: number) => number,
+  tagFilteredRawText: boolean,
   rawBreakTag?: string,
 ): Tokenized {
   const root: Root = { type: "root", children: [] };
@@ -253,6 +254,15 @@ function tokenize(
     last = match.index + match[0].length;
     const tagName = match[2]?.toLowerCase();
     if (!tagName) continue;
+    if (!match[1] && svgDepth === 0 && (tagName === "script" || tagName === "style")) {
+      // These elements are discarded by the sanitizer. Their raw text cannot close an anchor
+      // or open a comment that consumes an actual closing tag outside the element.
+      const close = tagName === "script" ? /<\/script\s*>/gi : /<\/style\s*>/gi;
+      close.lastIndex = last;
+      last = close.exec(html) === null ? html.length : close.lastIndex;
+      tags.lastIndex = last;
+      continue;
+    }
     // An HTML parser reads `</br>` as `<br>`, without its attributes.
     const endBreak = Boolean(match[1]) && tagName === "br" && svgDepth === 0;
     if (match[1] && !endBreak) {
@@ -468,6 +478,8 @@ function hasRawHeading(source: string, options: RenderOptions): boolean {
  */
 function parse(markdown: string, options: RenderOptions): Root {
   const offsetOf = utf16Offsets(markdown);
+  const tagFilteredRawText =
+    !options.escapeHtml && !options.skipHtml && /<(?:script|style)(?=[\s/>])/i.test(markdown);
   const render = (escapeHtml?: true) =>
     tokenize(
       decoder.decode(
@@ -478,10 +490,7 @@ function parse(markdown: string, options: RenderOptions): Root {
         }),
       ),
       offsetOf,
-      !escapeHtml &&
-        !options.escapeHtml &&
-        !options.skipHtml &&
-        /<(?:script|style)(?=[\s/>])/i.test(markdown),
+      !escapeHtml && tagFilteredRawText,
     );
   const { root, positioned, hardBreaks } = render();
   // Only alert detection asks which breaks are Markdown's, so skip the probe render without a marker.
@@ -499,6 +508,7 @@ function parse(markdown: string, options: RenderOptions): Root {
           ),
         ),
         offsetOf,
+        tagFilteredRawText,
         rawBreakTag,
       ).hardBreaks;
       for (let index = 0; index < hardBreaks.length; index++) {

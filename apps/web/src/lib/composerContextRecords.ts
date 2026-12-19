@@ -1,5 +1,3 @@
-import type { ScopedThreadRef } from "@t3tools/contracts";
-
 import {
   capitalizeTerm,
   sourceControlClients,
@@ -439,6 +437,13 @@ export function environmentContextReference(
   return { kind: "environment", contextId: record.contextId, label: record.label };
 }
 
+/** One record per workstream: dropping the same workstream twice reuses the chip. */
+export function workstreamContextReference(
+  record: WorkstreamContextRecord,
+): ComposerContextReference {
+  return { kind: "workstream", contextId: record.contextId, label: record.label };
+}
+
 export function terminalContextRecord(context: TerminalContextDraft): TerminalContextRecord {
   return {
     version: 1,
@@ -835,15 +840,8 @@ export function isSameComposerContextPayload(
   return stableKey(left) === stableKey(right);
 }
 
-export function threadContextRecord(ref: ScopedThreadRef, title: string): ThreadContextRecord {
-  const label = sanitizeComposerContextLabel(title, "thread");
-  return {
-    version: 1,
-    kind: "thread",
-    contextId: toKindScopedComposerContextId("thread", ref.threadId),
-    label,
-    environmentId: ref.environmentId,
-    threadId: ref.threadId,
-    title: label,
-  };
-}
+// Jones modules and tests build thread and environment records through this module.
+export {
+  environmentContextRecord,
+  threadContextRecord,
+} from "@t3tools/shared/composerContextReferences";

@@ -12,6 +12,8 @@ import {
 } from "@t3tools/client-runtime/issue-list";
 import { issueTrackerDetailText } from "@t3tools/client-runtime/state/issue-trackers";
 import { issueEntryKey } from "@t3tools/client-runtime/state/issues";
+import { sortProjectsByGroupOrder } from "@t3tools/client-runtime/state/project-grouping";
+import { useSidebarProjectGroups } from "../../hooks/useSidebarProjectGroups";
 import { leftOutEnvironmentIds } from "@t3tools/client-runtime/state/workspace";
 import type {
   EnvironmentId,

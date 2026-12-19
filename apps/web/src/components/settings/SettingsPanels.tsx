@@ -1,5 +1,4 @@
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-
+import { useUiStateStore } from "../../uiStateStore";
 import { useAtomValue } from "@effect/atom-react";
 import { NotificationSettings } from "./NotificationSettings";
 import { SidebarNavigationSettings } from "./SidebarNavigationSettings";
@@ -52,6 +51,7 @@ import { CopyManualUpdateHelpButton } from "../../jones/updates/ManualUpdateHelp
 import { MobileAppSettingsRow } from "./MobileAppSettingsRow";
 import {
   canCheckForUpdate,
+  getDesktopUpdateActionError,
   getDesktopUpdateButtonTooltip,
   getDesktopUpdateDisabledReason,
   isDesktopUpdateButtonDisabled,
@@ -60,7 +60,6 @@ import {
 } from "../../components/desktopUpdate.logic";
 import {
   getJonesDesktopUpdateBlockedMessage,
-  installLocalDesktopUpdate,
   downloadLocalDesktopUpdate,
   discardLocalDesktopUpdate,
   canDiscardLocalDesktopUpdate,
@@ -154,12 +153,11 @@ import { environmentIdsKey } from "~/state/environmentAtomList";
 import { environmentSessionStatesAtom } from "~/state/session";
 import { useCheckProviderUpdates } from "../ProviderUpdatesAction";
 import { canUpdateServer } from "../ServerUpdateAction";
-import { confirmAndInstallLocalUpdate, downloadLocalUpdate } from "../sidebar/SidebarUpdatePill";
+import { confirmAndInstallLocalUpdate, installLocalUpdate } from "../sidebar/SidebarUpdatePill";
 import { useUpdateEverythingRun } from "../sidebar/updateEverythingRun";
 import { awaitsTrackSwitch, channelSwitchLabel } from "../sidebar/updateEverything.logic";
 import { isHostedByThisApp } from "../sidebar/useUpdateEverything";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { m as resolveMessage } from "~/i18n/messages";
 
 const RESPONSE_STREAMING_MODE_LABELS: Record<ResponseStreamingMode, string> = {
   turn: msg("Wait for the full response"),
@@ -268,9 +266,12 @@ export function AboutVersionSection() {
     if (action === "install" && updateState) {
       if (isUpdateActionPending) return;
       setIsUpdateActionPending(true);
-      void confirmAndInstallLocalUpdate(bridge, updateState).finally(() =>
-        setIsUpdateActionPending(false),
-      );
+      // Jones: a native install plan performs its own fresh install review.
+      void (
+        bridge.installPlan !== undefined && updateState.jones !== undefined
+          ? installLocalUpdate(bridge, updateState.downloadedVersion ?? undefined)
+          : confirmAndInstallLocalUpdate(bridge, updateState)
+      ).finally(() => setIsUpdateActionPending(false));
       return;
     }
 
@@ -1043,23 +1044,8 @@ export function GeneralSettingsPanel() {
               size="sm"
               variant="outline"
             >
-              <SelectTrigger
-                size="sm"
-                className="w-full sm:w-auto sm:min-w-44!"
-                aria-label={gt`Project order`}
-              >
-                <SelectValue>
-                  {m(SIDEBAR_PROJECT_SORT_ORDER_LABELS[settings.sidebarProjectSortOrder])}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup align="end" alignItemWithTrigger={false}>
-                {SidebarProjectSortOrder.literals.map((sortOrder) => (
-                  <SelectItem hideIndicator key={sortOrder} value={sortOrder}>
-                    {m(SIDEBAR_PROJECT_SORT_ORDER_LABELS[sortOrder])}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
+              Manage order
+            </Button>
           }
         />
         <SettingsRow

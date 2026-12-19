@@ -840,6 +840,7 @@ export function getUpdateEverythingToastView(
     },
     m,
   );
+  const handoffs = (result.jones ?? []).map((entry) => `${entry.label}: ${entry.message}`);
   const machines = formatConjunctionList(result.restarting, getLocale(), m);
   const restarting =
     result.restarting.length === 0
@@ -1184,7 +1185,7 @@ export function describeUpdateEverything(
         ) ?? resolve(msg`Update ${{ items: "" }}`))
       : resolve(
           msg`Update ${{
-            items: joinList(
+            items: formatConjunctionList(
               [
                 plan.localVersion ? resolve(msg("this app")) : null,
                 serverCount > 0
@@ -1219,6 +1220,7 @@ export function describeUpdateEverything(
                     )
                   : null,
               ].filter((part) => part !== null),
+              getLocale(),
               resolve,
             ),
           }}`,

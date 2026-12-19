@@ -92,6 +92,15 @@ export function AppRouteModal({
         ) {
           return eventDetails.cancel();
         }
+        if (
+          eventDetails.reason === "escape-key" &&
+          ownsProviderReorderKey("Escape", eventDetails.event.target)
+        ) {
+          // Let the document-owned drag sensor cancel before a later Esc dismisses Settings.
+          eventDetails.cancel();
+          eventDetails.allowPropagation();
+          return;
+        }
         // Esc from a layer outside Base UI (Clerk's modals) is that layer's to handle.
         const target = eventDetails.event.target;
         if (

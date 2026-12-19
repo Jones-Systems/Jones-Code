@@ -239,7 +239,14 @@ function ToastExpandableSection({
         onToggle={() => setOpen((prev) => !prev)}
         open={open}
       />
-      {open ? <div className={toastExpandablePanelClassName}>{children}</div> : null}
+      {open ? (
+        <div
+          data-slot="toast-expandable-panel"
+          className={cn(toastExpandablePanelClassName, maxHeightClassName)}
+        >
+          {children}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -918,7 +925,14 @@ function AnchoredToasts() {
                   tooltipStyle ? "rounded-md" : "rounded-lg",
                 )}
                 data-slot="toast-popup"
-                onKeyDown={toast.transitionStatus === "ending" ? undefined : consumeToastEscape}
+                onKeyDown={(event) => {
+                  if (toast.data?.explicitDismissOnly && event.key === "Escape") {
+                    event.preventBaseUIHandler();
+                    return;
+                  }
+                  if (toast.transitionStatus !== "ending") consumeToastEscape(event);
+                }}
+                swipeDirection={toast.data?.explicitDismissOnly ? [] : undefined}
                 toast={toast}
               >
                 {tooltipStyle ? (

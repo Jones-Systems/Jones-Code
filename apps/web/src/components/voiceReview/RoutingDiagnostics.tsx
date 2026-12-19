@@ -1,7 +1,7 @@
 import type { VoiceReviewDiagnostics } from "@t3tools/contracts";
 import { msg, T, useGT, Var } from "gt-react";
 import { useEffect, useState } from "react";
-import { m } from "../../i18n/messages";
+import { m } from "../../jones/i18n/messages";
 import { Button } from "../ui/button";
 
 /** Readable copy for the server's withholding tokens; unknown tokens show as reported. */

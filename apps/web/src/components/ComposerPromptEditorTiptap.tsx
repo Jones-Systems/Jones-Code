@@ -2399,8 +2399,8 @@ function ComposerPromptEditorTiptapInner(
         },
       );
     }
-    selectMarkdownOffset(editor, value, start, end);
-    const map = serializeEditorDoc(editor.state.doc);
+    selectMarkdownOffset(editor, value, start, end, readEditorDoc);
+    const map = readEditorDoc(editor);
     if (isFocused) scrollTiptapCaretIntoView(editor);
     // A redraw later in this commit drops the editor's scroll offset, so reveal on the next frame.
     else if (initialSelection) {
@@ -2531,7 +2531,13 @@ function ComposerPromptEditorTiptapInner(
     );
     const expandedCursor =
       exactExpandedCursor ?? expandEditorCursor(snapshotRef.current.value, boundedCursor);
-    selectMarkdownOffset(editor, snapshotRef.current.value, expandedCursor, readEditorDoc);
+    selectMarkdownOffset(
+      editor,
+      snapshotRef.current.value,
+      expandedCursor,
+      expandedCursor,
+      readEditorDoc,
+    );
     scrollTiptapCaretIntoView(editor);
     if (boundedCursor === snapshotRef.current.cursor) return;
     snapshotRef.current = {
@@ -2830,9 +2836,13 @@ function selectMarkdownOffset(
   source: string,
   offset: number,
   end = offset,
+  // Jones: the editor's serialization cache spares a second full serialize per placement.
+  read: (current: TiptapEditor) => ReturnType<ReturnType<typeof createEditorSerializationCache>> = (
+    current,
+  ) => serializeEditorDoc(current.state.doc),
 ): void {
   for (let pass = 0; pass < 2; pass += 1) {
-    const map = serializeEditorDoc(editor.state.doc);
+    const map = read(editor);
     const position = (at: number) =>
       flatToPm(map, markdownToFlat(map, serializedMarkdownOffset(source, map.value, at)));
     const from = position(offset);

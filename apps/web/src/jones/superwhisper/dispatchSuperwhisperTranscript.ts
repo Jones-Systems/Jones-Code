@@ -26,7 +26,7 @@ import {
 import { restoreComposerDraft } from "../../components/chat/chatViewSend";
 import { composerDraftContentChanged } from "../../components/chat/composerSend.logic";
 import { stackedThreadToast, toastManager } from "../../components/ui/toast";
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/messages";
 import { releaseDraftAttachments } from "../../lib/attachmentUploadQueue";
 import { readPendingWorkspaceDefault } from "../../lib/draftWorkspaceDefaults";
 import { newThreadId } from "../../lib/utils";

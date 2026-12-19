@@ -206,7 +206,9 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   const triggerTitle = autoLabel ? `${autoLabel} · ${modelTitle}` : modelTitle;
   const triggerLabel = autoLabel ? `${autoLabel} · ${modelLabel}` : modelLabel;
   const showInstanceBadge =
-    activeEntry !== null && shouldShowInstanceBadge(activeEntry, props.instanceEntries);
+    autoLabel === null &&
+    activeEntry !== null &&
+    shouldShowInstanceBadge(activeEntry, props.instanceEntries);
   const instanceBadgeText =
     activeEntry !== null && showInstanceBadge
       ? resolveProviderInstanceInitials(activeEntry, props.instanceEntries)

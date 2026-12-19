@@ -4,7 +4,8 @@ import type {
   JoinBlockerCode,
 } from "@t3tools/client-runtime/jones/install-plan";
 import { msg, part, plural } from "gt-react";
-import { m, type MessageResolver } from "../../i18n/messages";
+import { type MessageResolver } from "../../i18n/messages";
+import { m } from "../i18n/messages";
 import { resolveJonesSourceCurrency } from "../fleetUpdates/sourceCurrency";
 
 /**

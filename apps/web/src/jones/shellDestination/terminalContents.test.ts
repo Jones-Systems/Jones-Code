@@ -1,12 +1,12 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { expect, it, vi } from "vite-plus/test";
-import { GhosttyTerminalCore } from "../../terminal/ghostty/core";
+import { GhosttyTerminalCore } from "@t3tools/terminal-ghostty/core";
 
-vi.mock("../../terminal/ghostty/vendor/ghostty-vt.wasm?url", async () => ({
-  default: (await import("../../terminal/ghostty/vendor/ghostty-vt.wasm?inline")).default,
+vi.mock("@t3tools/terminal-ghostty/vendor/ghostty-vt.wasm?url", async () => ({
+  default: (await import("@t3tools/terminal-ghostty/vendor/ghostty-vt.wasm?inline")).default,
 }));
-vi.mock("../../terminal/ghostty/vendor/ghostty-write-pty.wasm?url&no-inline", async () => ({
-  default: (await import("../../terminal/ghostty/vendor/ghostty-write-pty.wasm?inline")).default,
+vi.mock("@t3tools/terminal-ghostty/vendor/ghostty-write-pty.wasm?url&no-inline", async () => ({
+  default: (await import("@t3tools/terminal-ghostty/vendor/ghostty-write-pty.wasm?inline")).default,
 }));
 
 it("copies scrollback and unwrapped plain text without changing the active selection", async () => {

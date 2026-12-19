@@ -8289,7 +8289,11 @@
           [
             "term",
             "select",
-            { "cr": "change request", "mr": "merge request", "other": "pull request" }
+            {
+              "cr": "change request",
+              "mr": "merge request",
+              "other": "pull request"
+            }
           ]
         ],
         "other": [
@@ -8298,7 +8302,11 @@
           [
             "term",
             "select",
-            { "cr": "change requests", "mr": "merge requests", "other": "pull requests" }
+            {
+              "cr": "change requests",
+              "mr": "merge requests",
+              "other": "pull requests"
+            }
           ]
         ]
       }
@@ -9698,8 +9706,6 @@
   "6df4c22a9ae17336": "Manage usage",
   "afdcf9a76edcdcff": [["additions"], " additions, ", ["deletions"], " deletions"],
   "4c363d865e9f082e": "Choose a project",
-  "985e9f1dac7c604e": "Search projects",
-  "c5411f9b4e5753a8": "Search projects...",
   "348af08b0abfeedd": "Add a project",
   "1bbfd30a652f7e0f": "or start without a project",
   "f003a9f95602d5f5": [
@@ -13420,7 +13426,17 @@
   "ec4bf0bce12d6b9c": "Linking...",
   "3e42814d5a07cf27": "Link",
   "2fa87a620c5db1e0": "Link pull request",
-  "d623762e04508b76": [{ "i": 1, "v": "v" }, " wants to merge into ", { "i": 2, "v": "v" }],
+  "d623762e04508b76": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " wants to merge into ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "0c29d9cc83d6b7a4": "Could not save maintainer access",
   "0132728080519974": [
     "Failed to copy ",
@@ -15100,7 +15116,14 @@
   "90084d8fffa782d8": "Linked by you",
   "d7ed527e069220cf": "Created from this thread",
   "8f6d43742110dd63": "Linked by the agent",
-  "a3d03da7c8b9912e": ["linked", " ", { "i": 1, "v": "v" }],
+  "a3d03da7c8b9912e": [
+    "linked",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "3b86a20ad2f01d95": "Found in the stack",
   "edd5611a96a67013": "Dismissed",
   "3d6039f3e56f6448": "Waiting for host state",
@@ -15132,10 +15155,24 @@
   "5f029a6440de2840": "Linked items unavailable",
   "f4c3f09d10b451b3": "The thread's environment is not available.",
   "d2645d42c8609ac7": [
-    ["count", "plural", { "one": [["count"], " linked"], "other": [["count"], " linked"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " linked"],
+        "other": [["count"], " linked"]
+      }
+    ]
   ],
   "5b244ccb8a5d771e": [
-    ["count", "plural", { "one": [["count"], " open"], "other": [["count"], " open"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " open"],
+        "other": [["count"], " open"]
+      }
+    ]
   ],
   "106c1bf3308a8c33": "Watching: the agent wakes when checks finish, someone comments, or the branch conflicts",
   "15a560968264b0ed": "Open",
@@ -15825,7 +15862,16 @@
   "e05df18a60c4310e": "Shared policy",
   "1a242d5421628927": "Controls whether background work may run after a subscribed interval fires.",
   "77fdf9a4e5c0285d": "Refresh remote branch status in the background.",
-  "f611fca39aa67e8f": [["count", "plural", { "one": "second", "other": "seconds" }]],
+  "f611fca39aa67e8f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "second",
+        "other": "seconds"
+      }
+    ]
+  ],
   "ec045fc4902f8611": "Provider health interval",
   "4105164e21ea3baf": "Host power monitor",
   "c0885aae4883a1ae": "Poll host power state while clients are active.",
@@ -24490,8 +24536,23 @@
   "a0a40e4f3b7652dd": [["label"], " entries"],
   "6bfbb7478e35f0f6": "dictionary",
   "08af79b31299d04c": [
-    { "i": 1, "v": "v" },
-    { "t": "span", "i": 2, "c": [" ", "via", " ", { "i": 3, "v": "v" }] }
+    {
+      "i": 1,
+      "v": "v"
+    },
+    {
+      "t": "span",
+      "i": 2,
+      "c": [
+        " ",
+        "via",
+        " ",
+        {
+          "i": 3,
+          "v": "v"
+        }
+      ]
+    }
   ],
   "1d39176684bf17b3": "Couldn't insert skill instructions. Choose a complete, readable local skill file.",
   "c626556267b04869": "Dictation wasn’t sent. Secure or remove the keys in the original draft, then send again.",
@@ -24515,11 +24576,21 @@
     " owner in Source control settings."
   ],
   "a21254b9f28477f8": [["label"], " account for ", ["repository"]],
-  "ee6b90e6f14ca6b5": ["Default (", { "t": "RedactedLogin", "i": 1 }, ")"],
+  "ee6b90e6f14ca6b5": [
+    "Default (",
+    {
+      "t": "RedactedLogin",
+      "i": 1
+    },
+    ")"
+  ],
   "affaa9baf4210546": "Default",
   "9074ac3bf0bf490a": [
     "This login is no longer signed in, so ",
-    { "i": 1, "v": "v" },
+    {
+      "i": 1,
+      "v": "v"
+    },
     " uses the default account."
   ],
   "4e1b110c75783939": "Clear override",
@@ -24535,5 +24606,288 @@
   "4b0d04596075e4c8": "Every repository uses the default account. Add an override to use another login for one owner or repository.",
   "1c62629150f90c20": "All of this owner's repositories",
   "d474542c17ada902": "Add override",
-  "8077d6efcae6cf94": "Loading issues"
+  "8077d6efcae6cf94": "Loading issues",
+  "ae183d0f5f35342f": "Route",
+  "bb65b41e1b95fb8b": "Direct",
+  "d9f6965d342cec70": "App version",
+  "575601234743a0b1": "Host version",
+  "7ce5c72d71db3d27": "Error",
+  "66185fb44d236449": "Trace ID",
+  "e76a38e390ab5ba8": "ended",
+  "ed84bc1fcb047d58": "Start worktree from remote",
+  "24f207ab3dee1a15": "Start from remote",
+  "4cc01e8063a057e9": "Uses the latest commit of the base branch’s tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing.",
+  "a1ebe663f55465b5": "Run on",
+  "3ee53199085cd423": ["Run context: ", ["context"]],
+  "5fe8a6634a3529f6": "Sending feedback",
+  "67a503b54c93e830": "Messages loading",
+  "9f8126ae246984b2": "Agent session will restart",
+  "d9bbb9ad8b910a4f": "Your next message restarts the agent. This conversation is kept.",
+  "0b2f3c24621a97aa": "Choose when snoozed threads return to your inbox.",
+  "f5e82c05eb031bff": [["provider"], " still needs an update"],
+  "b3ed76a98fa8e927": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " providers still need updates"],
+        "other": [["count"], " providers still need updates"]
+      }
+    ]
+  ],
+  "c7dc53543ebb1c74": [
+    ["providers"],
+    " still appears outdated. Review provider settings for details."
+  ],
+  "91bfb9996047cceb": [
+    ["providers"],
+    " still appear outdated. Review provider settings for details."
+  ],
+  "048a22fa4de22f96": "Update the desktop app on that machine to update this server.",
+  "652b166e9c350086": "Pending Approval",
+  "1fa6718f54a57470": "Awaiting Input",
+  "058666c8064ee0d4": "Guest Request",
+  "6268469827bc3657": "Plan Ready",
+  "1c8202dc72ed807c": "Pinned",
+  "3b9253caa570fffe": "Active",
+  "abfca5724188e907": "Working",
+  "738ac7479292dfc6": "Snoozed",
+  "663f4b255cfd45d7": "Settled",
+  "b655b62eded46c1a": "Could not load older threads. Retry",
+  "6392f9e0f61ae70c": "No projects yet",
+  "84fa7d3765db7e84": "No threads yet",
+  "c14ef1651db95d7f": "Open thread",
+  "e1d1f5b504ae072f": ["Worktree: ", ["path"], " (", ["branch"], ")"],
+  "391fcf82f628f2a0": ["Worktree: ", ["path"]],
+  "58403ab5a809153d": ["Update ", ["version"], " did not apply. Click to retry."],
+  "5bfbd8914c1139f8": ["Download failed for ", ["version"], ". Click to retry."],
+  "2e6c772c4d4be938": "Update available ready to download",
+  "0e1c64e5095b181a": ["Update ", ["version"], " ready to download"],
+  "9592253e7bd2bc04": "Restart the app from the update button to install it.",
+  "b0ee53f27b5d15c8": ["New thread on ", ["branch"]],
+  "b4ed06cfd051c3f4": "Wake thread",
+  "e250dd3ecc9f364a": ["Open parent thread: ", ["title"]],
+  "618698958b0620de": [
+    "Started by an agent on ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " through a linked environment."
+  ],
+  "c68470373c7ae380": "Run in terminal",
+  "660cc8dae49b790d": "Could not send queued message",
+  "6c0182b471cc57c5": ["Start a turn with this message (", ["shortcut"], ")"],
+  "26b4f468ec940d81": ["Skip compaction and send this message (", ["shortcut"], ")"],
+  "bba3fea528c14d4f": ["Move this command to the front of the queue (", ["shortcut"], ")"],
+  "a2ec16acb81847b5": ["Send into the current turn (", ["shortcut"], ")"],
+  "d506b798402041ab": "Send now",
+  "0a390286be34ef82": "Saving",
+  "658f0fb266dfb29d": "Could not open the parent thread",
+  "7e2cba596d81ca14": "The parent thread was deleted",
+  "d31763024acacb68": ["Delegated from ", ["label"], ". Connect to it to open the parent thread."],
+  "31c8f30f37ec949b": "Delegated from a linked environment. Connect to it to open the parent thread.",
+  "a11ac76703e592b9": ["Open parent agent on ", ["label"]],
+  "eb06160a98c4dd18": [
+    "Working for ",
+    {
+      "t": "WorkingTimer",
+      "i": 1
+    }
+  ],
+  "90e4f528f3f30fc2": "Working...",
+  "ca5397d714dca11e": [["name"], ", zoomable image"],
+  "a94e7cc3467cdfec": "Click to zoom in or return to fit. Pinch or Ctrl+scroll to zoom, scroll or drag to pan. Use Enter to toggle zoom, plus or minus to zoom, and 0 to fit.",
+  "2fc7da2ccaeffac9": "Message may not have been sent",
+  "28846ef77c2a6f87": "Message not sent",
+  "8ffd6203ffaceda4": "Your new draft was kept. Copy the failed message to send it again.",
+  "c069c56a37d2e044": "Your new draft was kept.",
+  "39ca71ea767d048c": "Clipboard API is unavailable while copying failed message.",
+  "9c010b165435c01c": "Failed to copy failed message to the clipboard.",
+  "c88afa0588d3f7a7": "Open draft",
+  "2b998f08a74ca924": "Stream failed.",
+  "a9c9ac8d192e9ac8": "Connecting video…",
+  "b2c0f3e7631946a4": "Loading image…",
+  "d97b3b273277772c": "Fit image",
+  "ad44ecf88755e999": "Actual image size",
+  "e45372c7581bd054": ["Zoom ", ["name"]],
+  "18040c4f55f3b533": "Version",
+  "bae66b38e31db722": "Refresh provider availability, versions, and auth state. Model catalog updates follow Provider update checks.",
+  "49811d498a77ce28": "Primary environment",
+  "72dea87608e4858d": ["Update to ", ["version"]],
+  "0b6c86f601844b68": "No linked environments",
+  "d50466100b38d76a": "Link another machine running T3 Code, such as a VPS, so agents here can launch and drive threads there.",
+  "0f9de8001f153304": "Automatic (mixed)",
+  "5e0da5abb10c02b6": "Switched off",
+  "9d9a2dbc8c0ad072": ["Update available: ", ["serverVersion"], " → ", ["clientVersion"]],
+  "b0c86b3130480d20": ["Switch off ", ["label"]],
+  "84cc62623bcaa084": ["Switch on ", ["label"]],
+  "9e36adf4dc5897ed": "Switch off",
+  "257f2edb4e1d924d": "Switch on",
+  "5a3f881a6bc1c4ff": "Create a new worktree",
+  "3b91d2c532294f88": "Use the project checkout",
+  "08dfe6dcf5ae8c40": "Use a specific checkout",
+  "83690272e2be1308": "Last user message",
+  "a5c1aee697204304": "Created at",
+  "68898ceffcc969e0": "Update available.",
+  "c509b1f3f867965e": "Check installed provider CLIs for newer available versions and fetch model catalog updates. When off, new models may not appear.",
+  "609da998ca13521e": "Order of projects in the sidebar project picker and command palette.",
+  "6b24800eb19dce6d": "Rotated logs",
+  "d2ec244eb75fd586": "Browser artifacts",
+  "13e7faef464f6529": [
+    [
+      "omitted",
+      "plural",
+      {
+        "one": [["environment"], ": ", ["count"], " more result."],
+        "other": [["environment"], ": ", ["count"], " more results."]
+      }
+    ]
+  ],
+  "6281b40ab653c771": [["removed"], " removed, ", ["kept"], " kept, ", ["failed"], " failed"],
+  "4892f236ea587340": [["removed"], " removed, ", ["kept"], " kept"],
+  "a34c210fdd0ac8e8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          "Last run ",
+          ["when"],
+          ". ",
+          ["bytes"],
+          " recovered. ",
+          ["count"],
+          " item couldn't be removed."
+        ],
+        "other": [
+          "Last run ",
+          ["when"],
+          ". ",
+          ["bytes"],
+          " recovered. ",
+          ["count"],
+          " items couldn't be removed."
+        ]
+      }
+    ]
+  ],
+  "25e962f28e8be4fb": ["Last run ", ["when"], ". ", ["bytes"], " recovered."],
+  "04c843c8b869cb4d": "Could not load the last run.",
+  "1225c4b6cfbd1c9c": "Loading last run…",
+  "6614c00a9291c96a": "Cleanup hasn't run yet.",
+  "85d436536bd80295": ["Cleanup failed on ", ["label"]],
+  "f6c8a58623c3a00c": ["Could not run cleanup on ", ["label"]],
+  "412ef0a0a8c7d228": "Turn on a cleanup rule to use this.",
+  "78b926809086135f": "Deleting…",
+  "658e08b27c9e0eeb": "Last run",
+  "3d0e295b86d9e213": "Remove worktrees this many days after their thread settles. Set 0 days to remove them at the next cleanup. Branches and thread history are kept.",
+  "3a8efe91af5691da": "Includes ignored files, except node_modules.",
+  "57b6da999c6ba69d": "Deletes untracked and ignored files, including .env.",
+  "1076a32182269155": "Keeps edits and untracked files. Deletes ignored files, including .env.",
+  "80d58a3fd4e4212a": "Project",
+  "de770505be25f1ff": "Folder",
+  "ada7b9a4d96959d2": "Thread",
+  "3c0300c97b7abfeb": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ": Nothing needed cleanup."
+  ],
+  "2cd5344147152fed": "Connect the selected checkouts, or update their environments, to save a project override.",
+  "7adfab5b775b2fbe": ["Connect ", ["environment"], " to save this setting."],
+  "12036a935185b94f": "Connect an environment to save this setting.",
+  "12c1de79bb31a6e0": "storage cleanup run now results report removed kept failed",
+  "39194bef4bf64ce3": "hide show sidebar tabs pull requests issues usage",
+  "097214df6550b5b2": "sort projects sidebar manual created recent",
+  "8c7ca771b5379228": "Could not update everything",
+  "9e415f0ae5ad30e1": "Provider update interrupted",
+  "f144193ca84271f5": "Cost",
+  "fc41173bcd7495a4": "Share",
+  "0a492183a4c7bb3d": "Unpriced",
+  "fc5d76f09105e34d": "Show the Workstream control next to Attach as a pill or plain inline button.",
+  "03751ebe949bf003": "Always show thread: on",
+  "d25f2f7526409d19": "Always show thread: off",
+  "94b795f5659f51ad": "Always show: on. Keeps this thread visible even when the Workstream is collapsed.",
+  "f9473dae765debc1": "Always show: off. Click to keep this thread visible even when the Workstream is collapsed.",
+  "c65a9fd7d6faa469": "Thread started, but Always show failed",
+  "3ecf62d4a3fbb6d6": [["description"], " Use Always show on the thread to recover."],
+  "62787dfc0d7753b7": "Always show is unavailable in this environment.",
+  "51193c00b6c7443c": "This environment",
+  "e3ba2b12a7b6d7a7": "Couldn't confirm Always show. Check the thread's current setting.",
+  "8822be9126a985da": "Last join check",
+  "42ffac30ebf527b9": [["code"], " · Active since ", ["time"]],
+  "18660cf4b86c562f": [["code"], " · Cleared at ", ["time"]],
+  "9971ae2cae1008af": "Checking status",
+  "65cc15382cc0ff4a": "Checking access",
+  "7cbdaa5e5b82439a": "Status stale",
+  "312fd14abb741b80": "Can't verify",
+  "f6df6fd9b0976840": ["Update from Connections after Laptop is verified: ", ["reason"]],
+  "76d72ecebc92e91f": "About the Laptop migration limit",
+  "7f077a6f7a5a8548": [
+    "Prepare context while the agent works with ",
+    ["providers"],
+    ". In Codex tests, pauses fell from 7–8 seconds to about 20 ms. Codex requires remote compaction v2 and applies changes on the next turn."
+  ],
+  "b587ba15d20394a8": [["count"], " runs under way"],
+  "b3b574a4fc90cc14": [["items"], ", and ", ["last"]],
+  "e383e5fef833243b": "Rename group",
+  "917a4fde1c0f4874": "Update older servers to save this setting.",
+  "16dc67f5429d8bae": "Background work",
+  "b0f0eb1ac68d5dc8": "Clipboard API unavailable.",
+  "d4f75b155683fe16": "Loading skipped turns…",
+  "d97ed11658559960": "Load skipped turns",
+  "84abaaf04253aea5": "Work waits for a free CPU or for the disk, so agents run slowly.",
+  "cbe29abb29b7b6e7": "Environment and worktree",
+  "1fdf38562bbcf86e": "Show a predicted next message in the empty composer after a Claude or Codex turn. Tab uses it. Each is an extra cached request on your plan. Needs Codex 0.165+. Claude threads update on restart.",
+  "cdeb60d92a16086a": "Reaches every repository your Atlassian account can. Give it read and write access to repositories and pull requests, plus read:user:bitbucket and read:workspace:bitbucket.",
+  "88466f5a03be2419": "Environment-wide setting. Select an environment to change it.",
+  "c5f83d20a9dc96d6": "MCP servers apply to the whole environment. Select All projects to change them.",
+  "2e31de228d8d4aa6": "Environment-wide setting. Select an environment to change it.",
+  "79c1175191d93fb9": "Work waits for a free CPU most of the time, so agents and builds run slowly.",
+  "a6932d527b6e3772": "Work waits on disk reads and writes most of the time, so agents run slowly.",
+  "9061c9db0c7c9863": "Rename group",
+  "6bf3499c98fc67f2": "Woke",
+  "b6ce3d3b43671157": "Account",
+  "b3f11f03195b5d6b": "Weekly",
+  "9cdef6d684681d39": "Monthly",
+  "bc16681dd895f297": [["ready"], " of ", ["total"], " ready now"],
+  "1d3c43da6f19c73b": "Refresh needed",
+  "e3850871b1b234e2": "Incomplete reading",
+  "fc18083961f52b71": "Some models available",
+  "2b6ecc8373491465": [["limit"], " limit reached"],
+  "9977241166f6d901": "Ready now",
+  "8d5e528dbc9f8bd6": [["percent"], "% locked"],
+  "6fbe3421e2527dd8": "Reset time unknown",
+  "c869bd16674a6906": [["ready"], " ready · ", ["blocked"], " blocked"],
+  "c56ece1ac6850be6": [["current"], " of ", ["accounts"], " reporting"],
+  "ee67c737bd70c2ea": [["ready"], "/", ["accounts"], " ready"],
+  "c89b3fb569acc63f": [["current"], " of ", ["accounts"], " current"],
+  "d6139ba34dc6f626": [["percent"], "% available"],
+  "ccef55b7b4072319": [["amount"], " of ", ["capacity"], " ", ["plan"], " equivalents"],
+  "de16fd676666f667": [["amount"], "× a full account"],
+  "306dd5e42c1a131d": "Weighted by plan",
+  "3072c40642c7d8b0": [["current"], "/", ["accounts"], " current"],
+  "97c571f70aed6998": "Last reported",
+  "0f0acb687c7477c6": ["Unlocks ", ["time"]],
+  "5fa0a44d11531c75": "Unlock time unknown",
+  "4bf6211e5871f29b": ["Refills ", ["time"]],
+  "bb6aa9672acc773d": "Reset later than usual",
+  "864a3c4e018e6a72": "Low",
+  "ee52e0a89639448b": "Over pace",
+  "5cbeab7bc06cd98b": "Unlocks",
+  "8f9fffc1bb483d73": [["count"], " machines"],
+  "194095a54a185d97": ["Latest from ", ["machine"]],
+  "70fa821e7d835c51": "Reset credits",
+  "079c938b15263152": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["shown"], " thread with a pull request"],
+        "other": [["shown"], " threads with a pull request"]
+      }
+    ]
+  ]
 }

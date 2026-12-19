@@ -9,7 +9,7 @@ import { detectComposerTrigger as detectWebTrigger } from "../../composer-logic"
 import {
   collectComposerPromptInlineTokens,
   splitPromptIntoComposerSegments,
-} from "../../composer-editor-mentions";
+} from "@t3tools/client-runtime/composer-editor/mentions";
 
 it.each([
   "@Bones ",

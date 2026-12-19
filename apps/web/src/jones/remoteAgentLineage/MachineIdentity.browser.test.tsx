@@ -74,7 +74,7 @@ function render(props: Partial<ComponentProps<typeof BranchToolbar>>) {
     root.rerender(
       <BranchToolbar
         layout="panel"
-        panelSection="workspace"
+        panelSection="all"
         environmentId={EnvironmentId.make("local")}
         threadId={ThreadId.make("thread")}
         projectId={ProjectId.make("project")}

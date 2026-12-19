@@ -32,7 +32,7 @@ vi.mock(import("../../state/terminalSessions"), async (original) => ({
   attachedTerminalSessionAtom: (environmentId, terminal) =>
     Atom.make(state.attach({ environmentId, terminal })),
 }));
-vi.mock(import("../../terminal/ghostty/surface"), async (original) => ({
+vi.mock(import("@t3tools/terminal-ghostty/surface"), async (original) => ({
   ...(await original()),
   GhosttyTerminalSurface: { create: state.surface } as never,
 }));

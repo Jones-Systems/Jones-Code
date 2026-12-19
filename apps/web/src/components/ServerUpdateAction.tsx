@@ -138,6 +138,10 @@ export function useServerUpdate() {
     { quiet = false }: { readonly quiet?: boolean } = {},
   ): Promise<ServerUpdateOutcome> => {
     const { environmentId, serverLabel, selfUpdate, targetVersion } = target;
+    const config = appAtomRegistry
+      .get(environmentPresentations.serverConfigsAtom)
+      .get(environmentId);
+    if (config?.environment.jonesSource !== undefined) return { status: "skipped" };
     const denial = readUpdatesDenial(environmentId, m);
     if (denial !== undefined) {
       if (!quiet) {

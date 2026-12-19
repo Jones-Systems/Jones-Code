@@ -1,3 +1,4 @@
+import { useFocusGutterInlineSize } from "../../jones/focusMode/FocusModeLayoutContext";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { previewRuntimeTabId } from "../../browser/previewRuntimeTabId";
 import { usePreviewPanelInlineSize } from "../../hooks/usePreviewPanelInlineSize";
@@ -16,6 +17,7 @@ type ChatRightPanelProps = Omit<
   | "widthStorageKey"
 > & {
   readonly threadRef: ScopedThreadRef;
+  readonly contained?: boolean;
   readonly sheet: boolean;
   readonly maximized: boolean;
   readonly workspaceLayoutElement: HTMLElement | null;
@@ -31,6 +33,7 @@ type ChatRightPanelProps = Omit<
  */
 export function ChatRightPanel(props: ChatRightPanelProps) {
   const {
+    contained,
     threadRef,
     sheet,
     workspaceLayoutElement,
@@ -41,13 +44,31 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
     layoutControls,
     ...tabs
   } = props;
-  const inlineSize = usePreviewPanelInlineSize({
-    container: workspaceLayoutElement,
-    widthStorageKey,
-  });
+  // In Focus Mode the inline panel sits in the right gutter and takes its width from it.
+  const inlineSize = useFocusGutterInlineSize(
+    usePreviewPanelInlineSize({
+      container: workspaceLayoutElement,
+      widthStorageKey,
+    }),
+  );
   const previewState = useThreadPreviewState(threadRef);
   const resolvePreviewRuntimeTabId = (tabId: string) =>
     previewRuntimeTabId(threadRef, previewState.serverEpoch, tabId);
+  if (contained) {
+    // Use the tab strip without a window titlebar or a modal sheet over the other panes.
+    return tabs.open ? (
+      <div data-jones-popout-panel="">
+        <RightPanelTabs
+          {...tabs}
+          mode="sheet"
+          inlineSize={inlineSize}
+          previewSessions={previewState.sessions}
+          desktopByTabId={previewState.desktopByTabId}
+          previewRuntimeTabId={resolvePreviewRuntimeTabId}
+        />
+      </div>
+    ) : null;
+  }
   if (!sheet) {
     return (
       <RightPanelTabs

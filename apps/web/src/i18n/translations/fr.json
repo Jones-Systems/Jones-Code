@@ -8475,7 +8475,11 @@
           [
             "term",
             "select",
-            { "cr": "demande de modification", "mr": "merge request", "other": "pull request" }
+            {
+              "cr": "demande de modification",
+              "mr": "merge request",
+              "other": "pull request"
+            }
           ]
         ],
         "other": [
@@ -8484,7 +8488,11 @@
           [
             "term",
             "select",
-            { "cr": "demandes de modification", "mr": "merge requests", "other": "pull requests" }
+            {
+              "cr": "demandes de modification",
+              "mr": "merge requests",
+              "other": "pull requests"
+            }
           ]
         ]
       }
@@ -9919,8 +9927,6 @@
   "6df4c22a9ae17336": "Gérer l’utilisation",
   "afdcf9a76edcdcff": [["additions"], " ajouts, ", ["deletions"], " suppressions"],
   "4c363d865e9f082e": "Choisir un projet",
-  "985e9f1dac7c604e": "Rechercher des projets",
-  "c5411f9b4e5753a8": "Rechercher des projets...",
   "348af08b0abfeedd": "Ajouter un projet",
   "1bbfd30a652f7e0f": "ou commencer sans projet",
   "f003a9f95602d5f5": [
@@ -13699,7 +13705,17 @@
   "ec4bf0bce12d6b9c": "Association...",
   "3e42814d5a07cf27": "Associer",
   "2fa87a620c5db1e0": "Associer une pull request",
-  "d623762e04508b76": [{ "i": 1, "v": "v" }, " veut fusionner dans ", { "i": 2, "v": "v" }],
+  "d623762e04508b76": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " veut fusionner dans ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "0c29d9cc83d6b7a4": "Impossible d’enregistrer l’accès des mainteneurs",
   "0132728080519974": [
     "Impossible de copier le lien de la ",
@@ -15358,7 +15374,14 @@
   "90084d8fffa782d8": "Associée par vous",
   "d7ed527e069220cf": "Créée depuis ce fil",
   "8f6d43742110dd63": "Associée par l’agent",
-  "a3d03da7c8b9912e": ["associée", " ", { "i": 1, "v": "v" }],
+  "a3d03da7c8b9912e": [
+    "associée",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "3b86a20ad2f01d95": "Trouvée dans la pile",
   "edd5611a96a67013": "Écartée",
   "3d6039f3e56f6448": "En attente de l’état de l’hôte",
@@ -15391,10 +15414,24 @@
   "5f029a6440de2840": "Éléments associés indisponibles",
   "f4c3f09d10b451b3": "L’environnement du fil n’est pas disponible.",
   "d2645d42c8609ac7": [
-    ["count", "plural", { "one": [["count"], " associée"], "other": [["count"], " associées"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " associée"],
+        "other": [["count"], " associées"]
+      }
+    ]
   ],
   "5b244ccb8a5d771e": [
-    ["count", "plural", { "one": [["count"], " ouverte"], "other": [["count"], " ouvertes"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " ouverte"],
+        "other": [["count"], " ouvertes"]
+      }
+    ]
   ],
   "106c1bf3308a8c33": "Surveillance : l’agent se réveille quand les checks se terminent, que quelqu’un commente ou que la branche entre en conflit",
   "15a560968264b0ed": "Ouvrir",
@@ -16089,7 +16126,16 @@
   "e05df18a60c4310e": "Politique partagée",
   "1a242d5421628927": "Détermine si le travail en arrière-plan peut s’exécuter après le déclenchement d’un intervalle abonné.",
   "77fdf9a4e5c0285d": "Actualiser l’état des branches distantes en arrière-plan.",
-  "f611fca39aa67e8f": [["count", "plural", { "one": "seconde", "other": "secondes" }]],
+  "f611fca39aa67e8f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "seconde",
+        "other": "secondes"
+      }
+    ]
+  ],
   "ec045fc4902f8611": "Intervalle de santé des fournisseurs",
   "4105164e21ea3baf": "Moniteur d’alimentation de l’hôte",
   "c0885aae4883a1ae": "Interroger l’état d’alimentation de l’hôte quand des clients sont actifs.",
@@ -24891,8 +24937,21 @@
   "a0a40e4f3b7652dd": ["Entrées du ", ["label"]],
   "6bfbb7478e35f0f6": "dictionnaire",
   "08af79b31299d04c": [
-    { "i": 1, "v": "v" },
-    { "t": "span", "i": 2, "c": [" via ", { "i": 3, "v": "v" }] }
+    {
+      "i": 1,
+      "v": "v"
+    },
+    {
+      "t": "span",
+      "i": 2,
+      "c": [
+        " via ",
+        {
+          "i": 3,
+          "v": "v"
+        }
+      ]
+    }
   ],
   "1d39176684bf17b3": "Impossible d'insérer les instructions de la compétence. Choisissez un fichier de compétence local complet et lisible.",
   "c626556267b04869": "La dictée n’a pas été envoyée. Sécurisez ou retirez les clés du brouillon d’origine, puis renvoyez-le.",
@@ -24916,11 +24975,21 @@
     " dans les réglages de Gestion de versions."
   ],
   "a21254b9f28477f8": ["Compte ", ["label"], " pour ", ["repository"]],
-  "ee6b90e6f14ca6b5": ["Par défaut (", { "t": "RedactedLogin", "i": 1 }, ")"],
+  "ee6b90e6f14ca6b5": [
+    "Par défaut (",
+    {
+      "t": "RedactedLogin",
+      "i": 1
+    },
+    ")"
+  ],
   "affaa9baf4210546": "Par défaut",
   "9074ac3bf0bf490a": [
     "Cet identifiant n’est plus connecté, ",
-    { "i": 1, "v": "v" },
+    {
+      "i": 1,
+      "v": "v"
+    },
     " utilise donc le compte par défaut."
   ],
   "4e1b110c75783939": "Supprimer le remplacement",
@@ -24936,5 +25005,306 @@
   "4b0d04596075e4c8": "Chaque dépôt utilise le compte par défaut. Ajoutez un remplacement pour utiliser un autre identifiant pour un propriétaire ou un dépôt.",
   "1c62629150f90c20": "Tous les dépôts de ce propriétaire",
   "d474542c17ada902": "Ajouter un remplacement",
-  "8077d6efcae6cf94": "Chargement des tickets"
+  "8077d6efcae6cf94": "Chargement des tickets",
+  "ae183d0f5f35342f": "Route",
+  "bb65b41e1b95fb8b": "Directe",
+  "d9f6965d342cec70": "Version de l’app",
+  "575601234743a0b1": "Version de l’hôte",
+  "7ce5c72d71db3d27": "Erreur",
+  "66185fb44d236449": "ID de trace",
+  "e76a38e390ab5ba8": "terminé",
+  "ed84bc1fcb047d58": "Créer le worktree depuis le remote",
+  "24f207ab3dee1a15": "Partir du remote",
+  "4cc01e8063a057e9": "Utilise le dernier commit de la branche distante suivie par la branche de base, même si son nom diffère. Sinon, utilise la branche du même nom sur origin. Utilise votre branche locale si cette branche distante n’existe pas.",
+  "a1ebe663f55465b5": "Exécuter sur",
+  "3ee53199085cd423": ["Contexte d’exécution : ", ["context"]],
+  "5fe8a6634a3529f6": "Envoi des commentaires",
+  "67a503b54c93e830": "Chargement des messages",
+  "9f8126ae246984b2": "La session de l’agent va redémarrer",
+  "d9bbb9ad8b910a4f": "Votre prochain message redémarre l’agent. Cette conversation est conservée.",
+  "0b2f3c24621a97aa": "Choisissez quand les fils reportés reviennent dans votre boîte de réception.",
+  "f5e82c05eb031bff": [["provider"], " doit encore être mis à jour"],
+  "b3ed76a98fa8e927": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " fournisseur doit encore être mis à jour"],
+        "other": [["count"], " fournisseurs doivent encore être mis à jour"]
+      }
+    ]
+  ],
+  "c7dc53543ebb1c74": [
+    ["providers"],
+    " semble toujours obsolète. Consultez les paramètres des fournisseurs pour plus de détails."
+  ],
+  "91bfb9996047cceb": [
+    ["providers"],
+    " semblent toujours obsolètes. Consultez les paramètres des fournisseurs pour plus de détails."
+  ],
+  "048a22fa4de22f96": "Mettez à jour l’app desktop sur cette machine pour mettre à jour ce serveur.",
+  "652b166e9c350086": "Approbation en attente",
+  "1fa6718f54a57470": "Réponse attendue",
+  "058666c8064ee0d4": "Demande d’invité",
+  "6268469827bc3657": "Plan prêt",
+  "1c8202dc72ed807c": "Épinglés",
+  "3b9253caa570fffe": "Actifs",
+  "abfca5724188e907": "En cours",
+  "738ac7479292dfc6": "Reportés",
+  "663f4b255cfd45d7": "Clos",
+  "b655b62eded46c1a": "Impossible de charger les fils plus anciens. Réessayer",
+  "6392f9e0f61ae70c": "Pas encore de projet",
+  "84fa7d3765db7e84": "Aucun fil pour l’instant",
+  "c14ef1651db95d7f": "Ouvrir le fil",
+  "e1d1f5b504ae072f": ["Worktree : ", ["path"], " (", ["branch"], ")"],
+  "391fcf82f628f2a0": ["Worktree : ", ["path"]],
+  "58403ab5a809153d": [
+    "La mise à jour ",
+    ["version"],
+    " ne s’est pas appliquée. Cliquez pour réessayer."
+  ],
+  "5bfbd8914c1139f8": ["Échec du téléchargement de ", ["version"], ". Cliquez pour réessayer."],
+  "2e6c772c4d4be938": "Mise à jour disponible, prête à être téléchargée",
+  "0e1c64e5095b181a": ["Mise à jour ", ["version"], " prête à être téléchargée"],
+  "9592253e7bd2bc04": "Redémarrez l’app depuis le bouton de mise à jour pour l’installer.",
+  "b0ee53f27b5d15c8": ["Nouveau fil sur ", ["branch"]],
+  "b4ed06cfd051c3f4": "Réveiller le fil",
+  "e250dd3ecc9f364a": ["Ouvrir le fil parent : ", ["title"]],
+  "618698958b0620de": [
+    "Démarré par un agent sur ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " via un environnement associé."
+  ],
+  "c68470373c7ae380": "Exécuter dans le terminal",
+  "660cc8dae49b790d": "Impossible d’envoyer le message en file d’attente",
+  "6c0182b471cc57c5": ["Démarrer un tour avec ce message (", ["shortcut"], ")"],
+  "26b4f468ec940d81": ["Passer le compactage et envoyer ce message (", ["shortcut"], ")"],
+  "bba3fea528c14d4f": ["Placer cette commande en tête de la file d’attente (", ["shortcut"], ")"],
+  "a2ec16acb81847b5": ["Envoyer dans le tour en cours (", ["shortcut"], ")"],
+  "d506b798402041ab": "Envoyer maintenant",
+  "0a390286be34ef82": "Enregistrement",
+  "658f0fb266dfb29d": "Impossible d’ouvrir le fil parent",
+  "7e2cba596d81ca14": "Le fil parent a été supprimé",
+  "d31763024acacb68": [
+    "Délégué depuis ",
+    ["label"],
+    ". Connectez-vous-y pour ouvrir le fil parent."
+  ],
+  "31c8f30f37ec949b": "Délégué depuis un environnement associé. Connectez-vous-y pour ouvrir le fil parent.",
+  "a11ac76703e592b9": ["Ouvrir l’agent parent sur ", ["label"]],
+  "eb06160a98c4dd18": [
+    "Travaille depuis ",
+    {
+      "t": "WorkingTimer",
+      "i": 1
+    }
+  ],
+  "90e4f528f3f30fc2": "Travail en cours...",
+  "ca5397d714dca11e": [["name"], ", image zoomable"],
+  "a94e7cc3467cdfec": "Cliquez pour zoomer ou revenir à l’ajustement. Pincez ou utilisez Ctrl+molette pour zoomer, faites défiler ou glissez pour vous déplacer. Utilisez Enter pour basculer le zoom, plus ou moins pour zoomer, et 0 pour ajuster.",
+  "2fc7da2ccaeffac9": "Le message n’a peut-être pas été envoyé",
+  "28846ef77c2a6f87": "Message non envoyé",
+  "8ffd6203ffaceda4": "Votre nouveau brouillon a été conservé. Copiez le message en échec pour le renvoyer.",
+  "c069c56a37d2e044": "Votre nouveau brouillon a été conservé.",
+  "39ca71ea767d048c": "L’API Presse-papiers n’est pas disponible pour copier le message en échec.",
+  "9c010b165435c01c": "Impossible de copier le message en échec dans le presse-papiers.",
+  "c88afa0588d3f7a7": "Ouvrir le brouillon",
+  "2b998f08a74ca924": "Échec du flux.",
+  "a9c9ac8d192e9ac8": "Connexion de la vidéo…",
+  "b2c0f3e7631946a4": "Chargement de l’image…",
+  "d97b3b273277772c": "Ajuster l’image",
+  "ad44ecf88755e999": "Taille réelle de l’image",
+  "e45372c7581bd054": ["Zoomer sur ", ["name"]],
+  "18040c4f55f3b533": "Version",
+  "bae66b38e31db722": "Actualise la disponibilité, les versions et l’état d’authentification des fournisseurs. Les mises à jour du catalogue de modèles suivent les vérifications de mise à jour des fournisseurs.",
+  "49811d498a77ce28": "Environnement principal",
+  "72dea87608e4858d": ["Mettre à jour vers ", ["version"]],
+  "0b6c86f601844b68": "Aucun environnement associé",
+  "d50466100b38d76a": "Associez une autre machine qui exécute T3 Code, comme un VPS, pour que les agents d’ici puissent y lancer et piloter des fils.",
+  "0f9de8001f153304": "Automatique (mixte)",
+  "5e0da5abb10c02b6": "Éteint",
+  "9d9a2dbc8c0ad072": ["Mise à jour disponible : ", ["serverVersion"], " → ", ["clientVersion"]],
+  "b0c86b3130480d20": ["Éteindre ", ["label"]],
+  "84cc62623bcaa084": ["Allumer ", ["label"]],
+  "9e36adf4dc5897ed": "Éteindre",
+  "257f2edb4e1d924d": "Allumer",
+  "5a3f881a6bc1c4ff": "Créer un nouveau worktree",
+  "3b91d2c532294f88": "Utiliser le checkout du projet",
+  "08dfe6dcf5ae8c40": "Utiliser un checkout précis",
+  "83690272e2be1308": "Dernier message envoyé",
+  "a5c1aee697204304": "Date de création",
+  "68898ceffcc969e0": "Mise à jour disponible.",
+  "c509b1f3f867965e": "Vérifie si des versions plus récentes des CLI de fournisseurs installées sont disponibles et récupère les mises à jour du catalogue de modèles. Désactivé, les nouveaux modèles peuvent ne pas apparaître.",
+  "609da998ca13521e": "Ordre des projets dans le sélecteur de la barre latérale et dans la palette de commandes.",
+  "6b24800eb19dce6d": "Journaux archivés",
+  "d2ec244eb75fd586": "Artefacts du navigateur",
+  "13e7faef464f6529": [
+    [
+      "omitted",
+      "plural",
+      {
+        "one": [["environment"], " : ", ["count"], " autre résultat."],
+        "other": [["environment"], " : ", ["count"], " autres résultats."]
+      }
+    ]
+  ],
+  "6281b40ab653c771": [
+    ["removed"],
+    " supprimés, ",
+    ["kept"],
+    " conservés, ",
+    ["failed"],
+    " en échec"
+  ],
+  "4892f236ea587340": [["removed"], " supprimés, ", ["kept"], " conservés"],
+  "a34c210fdd0ac8e8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          "Dernière exécution ",
+          ["when"],
+          ". ",
+          ["bytes"],
+          " récupérés. ",
+          ["count"],
+          " élément n’a pas pu être supprimé."
+        ],
+        "other": [
+          "Dernière exécution ",
+          ["when"],
+          ". ",
+          ["bytes"],
+          " récupérés. ",
+          ["count"],
+          " éléments n’ont pas pu être supprimés."
+        ]
+      }
+    ]
+  ],
+  "25e962f28e8be4fb": ["Dernière exécution ", ["when"], ". ", ["bytes"], " récupérés."],
+  "04c843c8b869cb4d": "Impossible de charger la dernière exécution.",
+  "1225c4b6cfbd1c9c": "Chargement de la dernière exécution…",
+  "6614c00a9291c96a": "Le nettoyage n’a pas encore été exécuté.",
+  "85d436536bd80295": ["Échec du nettoyage sur ", ["label"]],
+  "f6c8a58623c3a00c": ["Impossible d’exécuter le nettoyage sur ", ["label"]],
+  "412ef0a0a8c7d228": "Activez une règle de nettoyage pour utiliser cette option.",
+  "78b926809086135f": "Suppression…",
+  "658e08b27c9e0eeb": "Dernière exécution",
+  "3d0e295b86d9e213": "Supprime les worktrees ce nombre de jours après la clôture de leur fil. Réglez sur 0 jour pour les supprimer au prochain nettoyage. Les branches et l’historique des fils sont conservés.",
+  "3a8efe91af5691da": "Inclut les fichiers ignorés, sauf node_modules.",
+  "57b6da999c6ba69d": "Supprime les fichiers non suivis et ignorés, y compris .env.",
+  "1076a32182269155": "Conserve les modifications et les fichiers non suivis. Supprime les fichiers ignorés, y compris .env.",
+  "80d58a3fd4e4212a": "Projet",
+  "de770505be25f1ff": "Dossier",
+  "ada7b9a4d96959d2": "Fil",
+  "3c0300c97b7abfeb": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " : rien à nettoyer."
+  ],
+  "2cd5344147152fed": "Connectez les checkouts sélectionnés, ou mettez à jour leurs environnements, pour enregistrer un remplacement pour le projet.",
+  "7adfab5b775b2fbe": ["Connectez ", ["environment"], " pour enregistrer ce paramètre."],
+  "12036a935185b94f": "Connectez un environnement pour enregistrer ce paramètre.",
+  "12c1de79bb31a6e0": "stockage nettoyage exécuter maintenant résultats rapport supprimés conservés échecs",
+  "39194bef4bf64ce3": "masquer afficher barre latérale onglets pull requests tickets utilisation",
+  "097214df6550b5b2": "trier projets barre latérale manuel créés récents",
+  "8c7ca771b5379228": "Impossible de tout mettre à jour",
+  "9e415f0ae5ad30e1": "Mise à jour du fournisseur interrompue",
+  "f144193ca84271f5": "Coût",
+  "fc41173bcd7495a4": "Part",
+  "0a492183a4c7bb3d": "Sans prix",
+  "fc5d76f09105e34d": "Show the Workstream control next to Attach as a pill or plain inline button.",
+  "03751ebe949bf003": "Always show thread: on",
+  "d25f2f7526409d19": "Always show thread: off",
+  "94b795f5659f51ad": "Always show: on. Keeps this thread visible even when the Workstream is collapsed.",
+  "f9473dae765debc1": "Always show: off. Click to keep this thread visible even when the Workstream is collapsed.",
+  "c65a9fd7d6faa469": "Thread started, but Always show failed",
+  "3ecf62d4a3fbb6d6": [["description"], " Use Always show on the thread to recover."],
+  "62787dfc0d7753b7": "Always show is unavailable in this environment.",
+  "51193c00b6c7443c": "This environment",
+  "e3ba2b12a7b6d7a7": "Couldn't confirm Always show. Check the thread's current setting.",
+  "8822be9126a985da": "Dernière vérification d’intégration",
+  "42ffac30ebf527b9": [["code"], " · Actif depuis ", ["time"]],
+  "18660cf4b86c562f": [["code"], " · Résolu à ", ["time"]],
+  "9971ae2cae1008af": "Vérification de l’état",
+  "65cc15382cc0ff4a": "Vérification de l’accès",
+  "7cbdaa5e5b82439a": "État obsolète",
+  "312fd14abb741b80": "Vérification impossible",
+  "f6df6fd9b0976840": [
+    "Effectuez la mise à jour depuis Connexions après la vérification de l’ordinateur portable : ",
+    ["reason"]
+  ],
+  "76d72ecebc92e91f": "À propos de la limite de migration de l’ordinateur portable",
+  "7f077a6f7a5a8548": [
+    "Prépare le contexte pendant que l’agent travaille avec ",
+    ["providers"],
+    ". Lors des tests avec Codex, les pauses sont passées de 7 à 8 secondes à environ 20 ms. Codex nécessite la compaction à distance v2 et applique les changements au tour suivant."
+  ],
+  "b587ba15d20394a8": [["count"], " exécutions en cours"],
+  "b3b574a4fc90cc14": [["items"], " et ", ["last"]],
+  "e383e5fef833243b": "Renommer le groupe",
+  "917a4fde1c0f4874": "Mettez à jour les anciens serveurs pour enregistrer ce paramètre.",
+  "16dc67f5429d8bae": "Travail en arrière-plan",
+  "b0f0eb1ac68d5dc8": "API Presse-papiers indisponible.",
+  "d4f75b155683fe16": "Chargement des tours ignorés…",
+  "d97ed11658559960": "Charger les tours ignorés",
+  "84abaaf04253aea5": "Le travail attend un processeur libre ou le disque, les agents sont donc lents.",
+  "cbe29abb29b7b6e7": "Environnement et worktree",
+  "1fdf38562bbcf86e": "Affiche un prochain message suggéré dans la zone de saisie vide après un tour Claude ou Codex. Tab l’utilise. Chaque suggestion est une requête en cache supplémentaire sur votre forfait. Nécessite Codex 0.165+. Les fils Claude se mettent à jour au redémarrage.",
+  "cdeb60d92a16086a": "Accède à tous les dépôts accessibles à votre compte Atlassian. Accordez-lui l’accès en lecture et en écriture aux dépôts et aux pull requests, ainsi que read:user:bitbucket et read:workspace:bitbucket.",
+  "88466f5a03be2419": "Paramètre propre à l’environnement. Sélectionnez un environnement pour le modifier.",
+  "c5f83d20a9dc96d6": "Les serveurs MCP s'appliquent à tout l'environnement. Sélectionnez Tous les projets pour les modifier.",
+  "2e31de228d8d4aa6": "Paramètre propre à l’environnement. Sélectionnez un environnement pour le modifier.",
+  "79c1175191d93fb9": "Le travail attend un processeur libre la plupart du temps, les agents et les builds sont donc lents.",
+  "a6932d527b6e3772": "Le travail attend la plupart du temps des lectures et écritures disque, les agents sont donc lents.",
+  "9061c9db0c7c9863": "Renommer le groupe",
+  "6bf3499c98fc67f2": "Réveillé",
+  "b6ce3d3b43671157": "Compte",
+  "b3f11f03195b5d6b": "Par semaine",
+  "9cdef6d684681d39": "Par mois",
+  "bc16681dd895f297": [["ready"], " sur ", ["total"], " disponibles"],
+  "1d3c43da6f19c73b": "Actualisation requise",
+  "e3850871b1b234e2": "Données incomplètes",
+  "fc18083961f52b71": "Certains modèles disponibles",
+  "2b6ecc8373491465": ["Limite de ", ["limit"], " atteinte"],
+  "9977241166f6d901": "Disponible",
+  "8d5e528dbc9f8bd6": [["percent"], " % bloqués"],
+  "6fbe3421e2527dd8": "Heure de réinitialisation inconnue",
+  "c869bd16674a6906": [["ready"], " disponibles · ", ["blocked"], " bloqués"],
+  "c56ece1ac6850be6": [["current"], " sur ", ["accounts"], " avec données"],
+  "ee67c737bd70c2ea": [["ready"], "/", ["accounts"], " disponibles"],
+  "c89b3fb569acc63f": [["current"], " sur ", ["accounts"], " à jour"],
+  "d6139ba34dc6f626": [["percent"], " % disponibles"],
+  "ccef55b7b4072319": [["amount"], " sur ", ["capacity"], " équivalents ", ["plan"]],
+  "de16fd676666f667": [["amount"], "× le quota d’un compte"],
+  "306dd5e42c1a131d": "Pondéré par forfait",
+  "3072c40642c7d8b0": [["current"], "/", ["accounts"], " à jour"],
+  "97c571f70aed6998": "Dernier relevé",
+  "0f0acb687c7477c6": ["Déblocage ", ["time"]],
+  "5fa0a44d11531c75": "Heure de déblocage inconnue",
+  "4bf6211e5871f29b": ["Recharge ", ["time"]],
+  "bb6aa9672acc773d": "Réinitialisation plus tardive que prévu",
+  "864a3c4e018e6a72": "Faible",
+  "ee52e0a89639448b": "Rythme trop élevé",
+  "5cbeab7bc06cd98b": "Déblocage",
+  "8f9fffc1bb483d73": [["count"], " machines"],
+  "194095a54a185d97": ["Dernier relevé de ", ["machine"]],
+  "70fa821e7d835c51": "Crédits de réinitialisation",
+  "079c938b15263152": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["shown"], " fil avec une pull request"],
+        "other": [["shown"], " fils avec une pull request"]
+      }
+    ]
+  ]
 }

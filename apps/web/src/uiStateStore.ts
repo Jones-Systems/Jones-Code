@@ -417,6 +417,8 @@ const debouncedPersistState = new Debouncer(
 
 export const useUiStateStore = create<UiStateStore>((set) => ({
   ...(readPersistedState() ?? initialState),
+  setProjectOrder: (order) => set({ projectOrder: sanitizeStringArray(order) }),
+  setEnvironmentOrder: (order) => set({ environmentOrder: sanitizeStringArray(order) }),
   markThreadVisited: (threadId, visitedAt) =>
     set((state) => {
       const next = markThreadVisited(state, threadId, visitedAt);

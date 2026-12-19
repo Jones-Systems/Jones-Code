@@ -1,5 +1,5 @@
 import * as DateTime from "effect/DateTime";
-import { type M, mSource, msg, plural, part } from "gt-react";
+import { isWorkModeSentinelMessage } from "@t3tools/shared/jones/workMode";
 import {
   selectRetainedTurnFoldAssistantIds,
   turnItemFoldReplyEntry,
@@ -94,7 +94,7 @@ import {
   formatSearchToolLabel,
 } from "@t3tools/shared/toolActivityCopy";
 import { isHostPath } from "@t3tools/shared/path";
-import { msg, plural, part } from "gt-react";
+import { type M, mSource, msg, plural, part } from "gt-react";
 
 export function timelineEntryRunId(entry: TimelineEntry): RunId | null {
   if (entry.kind === "message") {
