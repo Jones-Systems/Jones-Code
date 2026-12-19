@@ -147,8 +147,12 @@
         // graphqlgen reads its config.
         "graphql.config.ts",
       ],
-      // The generated operations export every selection's class.
-      "ignoreIssues": { "**/*.graphql.ts": ["exports", "types", "namespaceMembers"] },
+      // The generated operations export every selection's class. Upstream's ProviderAutoUpdate
+      // layer stays unwired: the Jones provider updater owns `autoUpdateProviders` (server.ts).
+      "ignoreIssues": {
+        "**/*.graphql.ts": ["exports", "types", "namespaceMembers"],
+        "src/provider/ProviderAutoUpdate.ts": ["exports"],
+      },
       // Keep the transitive Effect runtime pinned for standalone npm installs.
       // The Vite+ web build prerequisite.
       // Native and disk-loaded provider packages stay external to the bundle; the
@@ -242,8 +246,12 @@
       // named subcomponents even before they have callers; the file audit still
       // reports an entire component module when nothing imports it.
       "ignoreIssues": { "src/components/ui/*.tsx": ["exports", "nsExports", "duplicates"] },
-      // Upstream's project-scope menu, retained for sync; the Jones sidebar does not mount it.
-      "ignore": ["src/components/sidebar/SidebarProjectScopeMenu.tsx"],
+      // Upstream's project-scope menu and its environment filter, retained for sync; the Jones
+      // sidebar mounts neither (owner decision on unifying the filters is pending).
+      "ignore": [
+        "src/components/sidebar/SidebarProjectScopeMenu.tsx",
+        "src/components/sidebar/SidebarEnvironmentFilter.tsx",
+      ],
     },
     "apps/docs": {
       // The blume CLI loads its config and component overrides by file name.
