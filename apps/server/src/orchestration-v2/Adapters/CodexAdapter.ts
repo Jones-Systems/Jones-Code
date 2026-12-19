@@ -345,6 +345,7 @@ const CODEX_PROVIDER = CODEX_DRIVER_KIND;
 
 // Jones hook: the retry count is an owner choice in the Jones capacity policy module.
 const CODEX_CAPACITY_MAX_RETRIES = codexCapacityRetryPolicy.maxRetries;
+const CODEX_LATE_INTERRUPT_MAX_RETRIES = 2;
 // How long Stop waits for Codex to end the turn before the user is offered Force stop.
 const CODEX_STOP_CONFIRM_TIMEOUT_MS = 10_000;
 
@@ -4008,7 +4009,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             previous.state.binding.runtimeGeneration,
             {
               of: failed,
-              retryOrdinal: failed.capacityRetryAttempt ?? 1,
+              // Every retry of the run counts, so a late-interrupt retry never resends the prompt.
+              retryOrdinal: Math.max(
+                1,
+                (failed.capacityRetryAttempt ?? 0) + (failed.lateInterruptRetryAttempt ?? 0),
+              ),
               retiredNativeTurnIds: [...previous.state.retiredNativeTurnIds, failed.nativeTurnId],
             },
           );
@@ -5302,6 +5307,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           if (continuation !== undefined) {
             context.capacityRetryAttempt = continuation.context.capacityRetryAttempt ?? 0;
             context.lateInterruptRetryAttempt = continuation.context.lateInterruptRetryAttempt ?? 0;
+            if (continuation.retry.nativeCode === "serverOverloaded") {
+              if (continuation.context.promptPending === false) context.promptPending = false;
+              if (continuation.context.modelOutputSinceLateInterrupt)
+                context.modelOutputSinceLateInterrupt = true;
+            }
             resumedCapacityRetries.add(continuation.retry);
             yield* Ref.update(providerRetries, (current) =>
               new Map(current).set(providerTurnId, continuation.retry),
@@ -11335,7 +11345,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               : codexErrorInfoCode(terminal.failureErrorInfo);
           const lateInterrupt =
             code === "other" &&
-            context.promptPending === false &&
+            // Empty continuations have no prompt to acknowledge. Only the first
+            // retry can rely on a recorded prompt alone.
+            context.promptPending !== true &&
+            (context.modelOutputSinceLateInterrupt === true ||
+              ((context.lateInterruptRetryAttempt ?? 0) === 0 &&
+                context.promptPending === false)) &&
             Option.isSome(
               decodeLateInterrupt(
                 terminal.failureMessage ?? context.latestProviderFailure?.nativeMessage,
@@ -11368,7 +11383,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             Effect.gen(function* () {
               if ((yield* Ref.get(activeTurns)).get(terminal.nativeTurnId) !== context) return true;
               if (context.capacityRetryPending !== undefined) return true;
-              const maxAttempts = lateInterrupt ? 1 : CODEX_CAPACITY_MAX_RETRIES;
+              const maxAttempts = lateInterrupt
+                ? CODEX_LATE_INTERRUPT_MAX_RETRIES
+                : CODEX_CAPACITY_MAX_RETRIES;
               const priorAttempts =
                 (lateInterrupt
                   ? context.lateInterruptRetryAttempt
@@ -12808,6 +12825,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     .pipe(
                       // The retried resume can still fail, and the thread is unarchived either way.
                       Effect.tap(() => Effect.sync(() => archivedThreads.delete(threadId))),
+                      // Jones: the retirement tracker drops its archive record too.
+                      Effect.tap(() => threadRetirements.observeUnarchived(producer, threadId)),
                       Effect.andThen(resume),
                     );
                 }
@@ -15852,6 +15871,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                           )
                           .pipe(
                             Effect.tap(() => Effect.sync(() => archivedThreads.delete(threadId))),
+                            Effect.tap(() => threadRetirements.observeUnarchived(issuer, threadId)),
                             Effect.andThen(fork),
                           )
                       : Effect.fail(cause),

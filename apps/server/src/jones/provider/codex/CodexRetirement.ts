@@ -424,6 +424,16 @@ export function makeCodexThreadRetirements<Producer extends object>() {
         yield* Deferred.succeed(closed, undefined);
       return true;
     }),
+    // An unarchived thread can be archived again, even if the resume that followed failed.
+    observeUnarchived: (producer: Producer, nativeThreadId: string) =>
+      Effect.sync(() => {
+        const load = findLoad(producer, nativeThreadId);
+        const archive = load?.idleArchive;
+        if (load === undefined || archive === undefined) return;
+        // A late notification for the earlier archive carries no load ID.
+        load.archiveNotificationAmbiguous ||= !archive.notified;
+        load.idleArchive = undefined;
+      }),
     observeArchived: (producer: Producer, nativeThreadId: string) =>
       Effect.sync(() => {
         const load = findLoad(producer, nativeThreadId);
