@@ -49,6 +49,8 @@ export interface AccountQuotaWindow extends AllowanceWindow {
 }
 
 export interface RoutingAllowanceEvidence {
+  /** Positive, current native readings. These never count as phase latch evidence. */
+  readonly headroom?: readonly string[];
   readonly observedAt: number;
   readonly windows: ReadonlyArray<AccountQuotaWindow>;
   readonly zeroAllowance?: AccountAllowance;

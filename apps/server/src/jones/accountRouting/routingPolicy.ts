@@ -20,7 +20,7 @@ import {
   type AccountQuotaWindow,
   type RoutingAllowanceEvidence,
 } from "./policy.ts";
-import { reactiveAccountLimit } from "./reactiveAccountLimits.ts";
+import { matchingLimit, type ReactiveLimit } from "./reactiveAccountLimits.ts";
 
 export { FamilyRoutingPolicy } from "@t3tools/contracts";
 export type { AccountKey, AccountRoutingPhase, AccountRoutingRule } from "@t3tools/contracts";
@@ -202,6 +202,7 @@ type RoutingDecision =
 export interface RoutingPolicyEvaluation {
   readonly decision: RoutingDecision;
   readonly candidates: ReadonlyArray<RoutingCandidate>;
+  readonly billingSafety: ReturnType<typeof billingSnapshot>;
   readonly billingDrops: ReadonlyMap<
     ProviderInstanceId,
     "billingSafetyUnverified" | "paidUsageEnabled"
@@ -241,7 +242,29 @@ function nextReset(candidates: ReadonlyArray<RoutingCandidate>, now: number): nu
   return resets.length > 0 ? Math.min(...resets) : null;
 }
 
+export interface BillingObservation {
+  readonly instanceId: ProviderInstanceId;
+  readonly accountKey: string;
+  readonly observe: RoutingCandidate["billingSafety"];
+}
+
+export function billingSnapshot(observations: readonly BillingObservation[], now: number) {
+  const aliases = observations.map(({ instanceId, accountKey, observe }) => {
+    const evidence = observe?.(now);
+    return {
+      instanceId,
+      accountKey,
+      status: evidence?.status ?? ("unknown" as const),
+      attestationAllowed: evidence?.status === "unknown" && evidence.attestationAllowed,
+    };
+  });
+  const veto = new Set(aliases.filter((row) => row.status === "on").map((row) => row.accountKey));
+  return aliases.map((row) => ({ ...row, paidOnVeto: veto.has(row.accountKey) }));
+}
+
 export function evaluateRoutingPolicy(input: {
+  readonly limits?: readonly ReactiveLimit[];
+  readonly billingObservations?: readonly BillingObservation[];
   readonly family: ProviderDriverKind;
   readonly policy?: FamilyRoutingPolicy;
   readonly traits?: FamilyRoutingTraits;
@@ -263,6 +286,8 @@ export function evaluateRoutingPolicy(input: {
       billing?.status === "on" ? [candidate.accountIdentityDigest] : [],
     ),
   );
+  const billingSafety = billingSnapshot(input.billingObservations ?? [], now);
+  for (const alias of billingSafety) if (alias.paidOnVeto) paidAccounts.add(alias.accountKey);
   const billingDrops = new Map<
     ProviderInstanceId,
     "billingSafetyUnverified" | "paidUsageEnabled"
@@ -288,8 +313,7 @@ export function evaluateRoutingPolicy(input: {
     }),
     input.preferredInstanceId,
   ).map((candidate) => {
-    const key = candidate.accountIdentityDigest;
-    const blocked = key === undefined ? undefined : reactiveAccountLimit(family, key, now);
+    const blocked = matchingLimit(input.limits ?? [], candidate);
     if (blocked === undefined) return candidate;
     const { allowance, evidence } = candidate;
     const resetsAt =
@@ -306,7 +330,7 @@ export function evaluateRoutingPolicy(input: {
     };
   });
   const rule = policy && activeRoutingRule(policy, now);
-  const base = { candidates, billingDrops, ruleId: rule?.id ?? null };
+  const base = { candidates, billingSafety, billingDrops, ruleId: rule?.id ?? null };
   const newLatches: Array<PhaseLatchCandidate> = [];
   let completedPhase = false;
 

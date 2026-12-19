@@ -28,6 +28,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { reactiveAccountLimit } from "../accountRouting/reactiveAccountLimits.ts";
+import reactiveMigration from "../persistence/Migrations/201_JonesReactiveAccountLimits.ts";
 import { availableRoutingPolicyStore } from "../accountRouting/routingPolicyStore.ts";
 import routingMigration from "../persistence/Migrations/187_JonesAccountRoutingPolicies.ts";
 import {
@@ -985,6 +986,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     readonly promptSuggestions?: boolean;
     readonly routeModelCatalog?: ClaudeAdapterV2.ClaudeAdapterV2Options["routeModelCatalog"];
     readonly initialAccount?: ClaudeSdk.AccountInfo;
+    readonly usageAccess?: Effect.Effect<boolean>;
     readonly reinitializeAccount?: ClaudeAdapterV2.ClaudeAgentSdkQuerySession["reinitializeAccount"];
     readonly readUsage?: ClaudeAdapterV2.ClaudeAgentSdkQuerySession["readUsage"];
     readonly authReadiness?: ClaudeAdapterV2.ClaudeAdapterV2Options["authReadiness"];
@@ -1051,6 +1053,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         settings: options?.settings ?? DEFAULT_CLAUDE_SETTINGS,
         ...(options?.modelCatalog === undefined ? {} : { modelCatalog: options.modelCatalog }),
         environment: options?.environment ?? {},
+        ...(options?.usageAccess === undefined ? {} : { usageAccess: options.usageAccess }),
         attachmentsDir,
         fileSystem,
         path: yield* Path.Path,
@@ -1110,6 +1113,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
                 return {
                   messages,
                   reinitializeAccount: options?.reinitializeAccount ?? Effect.undefined,
+                  initialAccount: Effect.succeed(options?.initialAccount),
                   readUsage: options?.readUsage ?? Effect.undefined,
                   offer: (message: SDKUserMessage) =>
                     Effect.sync(() => {
@@ -1145,6 +1149,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
               return {
                 messages,
                 reinitializeAccount: options?.reinitializeAccount ?? Effect.undefined,
+                initialAccount: Effect.succeed(options?.initialAccount),
                 readUsage: options?.readUsage ?? Effect.undefined,
                 offer: (message) =>
                   Effect.sync(() => {
@@ -1691,6 +1696,94 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       }),
     );
 
+    it.effect.each(["absent", "denied", "revoked", "granted"] as const)(
+      "respects %s Usage access when learning an explicit Claude rejection",
+      (grant) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const home = yield* fs.makeTempDirectoryScoped();
+          const environment = { HOME: home, CLAUDE_CONFIG_DIR: home };
+          const metadata = path.join(home, ".claude.json");
+          const initialAccount = {
+            email: "rejected@example.invalid",
+            organization: "Synthetic",
+            subscriptionType: "pro",
+            tokenSource: "oauth",
+            apiProvider: "firstParty",
+          } satisfies ClaudeSdk.AccountInfo;
+          const organizationUuid = "rejected-" + grant;
+          yield* fs.writeFileString(
+            metadata,
+            JSON.stringify({
+              oauthAccount: {
+                organizationUuid,
+                organizationName: initialAccount.organization,
+                emailAddress: initialAccount.email,
+              },
+            }),
+          );
+          yield* reactiveMigration;
+          const store = (yield* availableRoutingPolicyStore)!;
+          let allowed = grant === "granted" || grant === "revoked";
+          let rejecting = false;
+          let inspections = 0;
+          const harness = yield* makeWakeHarnessWithOptions({
+            environment,
+            initialAccount,
+            ...(grant === "absent" ? {} : { usageAccess: Effect.sync(() => allowed) }),
+          }).pipe(
+            Effect.provideService(HostProcess.Environment, environment),
+            Effect.provideService(HostProcess.HomeDirectory, home),
+            Effect.provideService(FileSystem.FileSystem, {
+              ...fs,
+              readFileString: (file, encoding) =>
+                fs.readFileString(file, encoding).pipe(
+                  Effect.tap(() =>
+                    Effect.sync(() => {
+                      if (!rejecting || file !== metadata) return;
+                      inspections++;
+                      if (grant === "revoked") allowed = false;
+                    }),
+                  ),
+                ),
+            }),
+          );
+          const turn = yield* turnFor(harness);
+          yield* harness.runtime.startTurn({
+            ...turn,
+            runtimePolicy: { ...turn.runtimePolicy, cwd: home },
+          });
+          const now = yield* Clock.currentTimeMillis;
+          rejecting = true;
+          yield* harness.offerAndWait({
+            type: "rate_limit_event",
+            session_id: WAKE_NATIVE_SESSION,
+            uuid: "00000000-0000-4000-8000-000000000791",
+            rate_limit_info: {
+              status: "rejected",
+              resetsAt: Math.ceil(now / 1000) + 300,
+              rateLimitType: "five_hour",
+            },
+          });
+          yield* harness.offerAndWait(makeResultFrame({ uuid: "explicit-limit", result: "Limit" }));
+          yield* Queue.take(harness.terminalReceipts);
+          const identity = claudeAutoAccountIdentity(
+            organizationUuid,
+            initialAccount.email,
+            initialAccount.organization,
+          )!;
+          const digest = accountIdentityDigest("claudeAgent", identity);
+          assert.equal(inspections, grant === "absent" || grant === "denied" ? 0 : 1);
+          assert.deepEqual(
+            (yield* store.limits.read(ClaudeAdapterV2.CLAUDE_PROVIDER, now)).map(
+              (row) => row.accountKey,
+            ),
+            grant === "granted" ? [digest] : [],
+          );
+        }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+    );
+
     it.effect(
       "checks Claude Auto account and paid allowance before initial, warm, and recovery inputs",
       () =>
@@ -1765,6 +1858,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           const harness = yield* makeWakeHarnessWithOptions({
             environment,
             initialAccount,
+            usageAccess: Effect.succeed(true),
             freshQueueOnReopen: true,
             reinitializeAccount: Effect.sync(() => {
               accountChecks++;
@@ -1918,6 +2012,36 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             assert.propertyVal(revoked.cause, "method", "verifyAutoAllowance");
           }
           assert.lengthOf(harness.offeredMessages, 3);
+
+          yield* reactiveMigration;
+          const explicit = yield* turnFor(harness, 11);
+          yield* harness.runtime.startTurn({
+            ...explicit,
+            runtimePolicy: { ...explicit.runtimePolicy, cwd: homePath },
+          });
+          yield* harness.offerAndWait({
+            type: "rate_limit_event",
+            session_id: WAKE_NATIVE_SESSION,
+            uuid: "00000000-0000-4000-8000-000000000790",
+            rate_limit_info: {
+              status: "rejected",
+              resetsAt: resetSeconds,
+              rateLimitType: "seven_day_opus",
+            },
+          });
+          assert.deepEqual(
+            (yield* store.limits.read(ClaudeAdapterV2.CLAUDE_PROVIDER, now)).map((row) => [
+              row.accountKey,
+              row.windowKey,
+              row.resetsAt,
+            ]),
+            [[digest, "seven_day_opus", resetSeconds * 1000]],
+          );
+          yield* harness.offerAndWait(
+            makeResultFrame({ uuid: "explicit-limit-terminal", result: "Limit" }),
+          );
+          yield* Queue.take(harness.terminalReceipts);
+          assert.lengthOf(yield* store.limits.read(ClaudeAdapterV2.CLAUDE_PROVIDER, now), 1);
         }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
     );
 

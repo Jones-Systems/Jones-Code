@@ -7,6 +7,10 @@
   },
   "baseline": "597f909ce78fcea2bbd7081f89d66c003ceeb50a",
   "paths": {
+    "packages/provider-core/src/server/usageLimits.ts": "accepted-shared",
+    "packages/provider-core/src/server/usageLimits.test.ts": "jones-tests-in-upstream",
+    "packages/shared/src/usageLimitsCopy.ts": "accepted-shared",
+    "apps/server/src/provider/claudeUsageLimits.test.ts": "jones-tests-in-upstream",
     "scripts/jones/boundary/fragments/routing-index.json": "jones-owned",
     "scripts/jones/boundary/fragments/attachment-upload-recovery.json": "jones-owned",
     "apps/desktop/src/jones/networkDiagnostics.ts": "jones-owned",
@@ -2405,6 +2409,7 @@
     "docs/user/linked-threads.md": "jones-owned",
     "docs/user/portable-handoffs.md": "accepted-shared",
     "docs/user/project-settings.md": "accepted-shared",
+    "docs/user/providers-claude.md": "accepted-shared",
     "docs/user/providers-codex.md": "policy",
     "docs/user/question-attachments.md": "accepted-shared",
     "docs/user/thread-sidebar.md": "policy",

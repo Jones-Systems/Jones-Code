@@ -533,6 +533,7 @@ it.effect(
           [198, "RemoteDelegationTaskIndex"],
           [199, "ThreadChecklistsMulti"],
           [200, "WorkstreamDescriptions"],
+          [201, "ReactiveAccountLimits"],
         ],
       );
       assert.deepStrictEqual(
@@ -815,6 +816,7 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [198, "RemoteDelegationTaskIndex"],
       [199, "ThreadChecklistsMulti"],
       [200, "WorkstreamDescriptions"],
+      [201, "ReactiveAccountLimits"],
     ]);
     const proofs = yield* sql<{
       native_command_id: string;

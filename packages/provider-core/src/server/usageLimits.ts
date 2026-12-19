@@ -49,13 +49,17 @@ export function makeUnavailableUsageLimits(input: {
   };
 }
 
+// Track only the windows supplied by a stream, without putting provenance
+// on the wire. A full probe replaces these objects and their provenance.
+const streamedWindows = new WeakSet<ServerProviderUsageWindow>();
+
 export function applyUsageLimitsUpdate(input: {
   readonly previous: ServerProviderUsageLimits | undefined;
   readonly update: ProviderUsageLimitsUpdate;
   readonly checkedAt: string;
 }): ServerProviderUsageLimits | undefined {
   const { previous, update } = input;
-  if (update.windows.length === 0 || previous?.unavailable?.reason === "unsupported") {
+  if (update.windows.length === 0 || previous?.needsUsageAccess) {
     return previous;
   }
   const merged = new Map(previous?.windows.map((window) => [window.id, window] as const));
@@ -74,6 +78,7 @@ export function applyUsageLimitsUpdate(input: {
         : {}),
     };
     if (existing === undefined || !usageWindowEquals(existing, next)) {
+      streamedWindows.add(next);
       merged.set(window.id, next);
       changed = true;
     }
@@ -117,6 +122,23 @@ export function resolveUsageLimitsAfterProbe(input: {
   readonly probed: ServerProviderUsageLimits | undefined;
 }): ServerProviderUsageLimits | undefined {
   const { published, probed } = input;
+  // The caller has already fenced account and usage-scope changes. A partial
+  // stream is still evidence when the CLI cannot produce a full snapshot.
+  if (
+    probed?.unavailable?.reason === "unsupported" &&
+    !probed.needsUsageAccess &&
+    probed.windows.length === 0 &&
+    published &&
+    !published.needsUsageAccess
+  ) {
+    const windows = published.windows.filter(
+      (window) =>
+        (published.unavailable || streamedWindows.has(window)) &&
+        (window.resetsAt === undefined ||
+          Date.parse(window.resetsAt) > Date.parse(probed.checkedAt)),
+    );
+    if (windows.length) return { ...probed, checkedAt: published.checkedAt, windows };
+  }
   if (probed?.unavailable?.reason === "probeFailed" && published && !published.unavailable) {
     return published;
   }

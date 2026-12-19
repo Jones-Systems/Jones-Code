@@ -12,6 +12,7 @@ import {
   makeJonesTablePresence,
   type JonesTablePresence,
 } from "../persistence/JonesTablePresence.ts";
+import { makeReactiveLimitStore, reconciledLimits } from "./reactiveAccountLimits.ts";
 import type { FamilyRoutingTraits } from "./policy.ts";
 import {
   activeRoutingRule,
@@ -24,6 +25,7 @@ import {
   hasActiveBillingAttestation,
   type PhaseAccountLatch,
   type RoutingCandidate,
+  type BillingObservation,
 } from "./routingPolicy.ts";
 
 export class RoutingPolicyRevisionConflict extends Schema.TaggedError<
@@ -85,6 +87,7 @@ function samePhaseProgress(previous: AccountRoutingRule, next: AccountRoutingRul
 }
 
 export const makeRoutingPolicyStore = (sql: SqlClient.SqlClient, tables: JonesTablePresence) => {
+  const limits = makeReactiveLimitStore(sql, tables);
   const available = tables("jones_account_routing_policies");
 
   const readPolicy = Effect.fn("RoutingPolicyStore.readPolicy")(function* (
@@ -243,27 +246,29 @@ export const makeRoutingPolicyStore = (sql: SqlClient.SqlClient, tables: JonesTa
   const evaluate = Effect.fn("RoutingPolicyStore.evaluate")(function* (input: {
     readonly family: ProviderDriverKind;
     readonly traits?: FamilyRoutingTraits;
+    readonly billingObservations?: readonly BillingObservation[];
     readonly candidates: ReadonlyArray<RoutingCandidate>;
     readonly preferredInstanceId?: ProviderInstanceId;
     readonly agentPinHint?: ProviderInstanceId;
   }) {
-    if (!(yield* available)) return undefined;
-    const saved = yield* readPolicy(input.family);
-    if (!saved) return undefined;
+    const saved = (yield* available) ? yield* readPolicy(input.family) : undefined;
     const now = yield* Clock.currentTimeMillis;
-    if (input.agentPinHint !== undefined && !reroutesAgentPins(saved.policy, now))
+    if (input.agentPinHint !== undefined && !reroutesAgentPins(saved?.policy, now))
       return yield* new InvalidRoutingPolicy({
         message: "The policy now honors the requested account. Retry the launch.",
       });
+    const stored = yield* limits.read(input.family, now);
+    const active = reconciledLimits(stored, input.candidates, now);
+    for (const row of stored) if (!active.includes(row)) yield* limits.clear(row);
     // Read and evaluate under the same transaction as the latch writes so concurrent
     // edits and admissions cannot commit results calculated for a different phase.
-    const latches = yield* readLatches(input.family);
     const evaluation = evaluateRoutingPolicy({
       ...input,
-      policy: saved.policy,
-      latches,
+      limits: active,
+      ...(saved ? { policy: saved.policy, latches: yield* readLatches(input.family) } : {}),
       now,
     });
+    if (!saved) return { ...evaluation, policyRevision: 0, familyEpoch: 0 };
     for (const {
       ruleId,
       phaseIndex,
@@ -287,7 +292,7 @@ export const makeRoutingPolicyStore = (sql: SqlClient.SqlClient, tables: JonesTa
     return { ...evaluation, policyRevision: saved.policy.revision, familyEpoch: epoch };
   }, sql.withTransaction);
 
-  return { read, readEpoch, peek, save, rearm, evaluate, hasClaudeBillingAttestation };
+  return { limits, read, readEpoch, peek, save, rearm, evaluate, hasClaudeBillingAttestation };
 };
 
 export class RoutingPolicyStore extends Context.Service<
