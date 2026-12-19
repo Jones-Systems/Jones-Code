@@ -64,10 +64,16 @@ export function createLocalApi(): LocalApi {
         position?: { x: number; y: number },
         source?: ContextMenuSource,
         options?: { minWidth: number },
+        textSelection?: boolean,
       ): Promise<T | null> => {
         const m = await getMessages();
         if (window.desktopBridge && window.desktopBridge.getClientPlatform() !== "darwin") {
-          return window.desktopBridge.showContextMenu(items, position, source) as Promise<T | null>;
+          // Jones: a native menu for a text selection carries the platform Copy role.
+          return (
+            textSelection === undefined
+              ? window.desktopBridge.showContextMenu(items, position, source)
+              : window.desktopBridge.showContextMenu(items, position, source, textSelection)
+          ) as Promise<T | null>;
         }
         return showContextMenuFallback(items, position, source, m, options?.minWidth);
       },

@@ -39,10 +39,8 @@ export function useLinkedThreadWorkstreamMenu(thread: PersonalThreadRef | null) 
     const selection = window.getSelection()?.toString() ?? "";
     // Upstream (5be1af763f) shows the in-app menu on macOS desktop too; only a native menu can
     // offer the platform Copy role for a text selection.
-    const nativeBridge =
-      window.desktopBridge && window.desktopBridge.getClientPlatform() !== "darwin"
-        ? window.desktopBridge
-        : null;
+    const nativeMenu =
+      window.desktopBridge !== undefined && window.desktopBridge.getClientPlatform() !== "darwin";
     const { environmentId, id: threadId } = thread;
 
     void (async () => {
@@ -68,16 +66,20 @@ export function useLinkedThreadWorkstreamMenu(thread: PersonalThreadRef | null) 
           icon: "folder",
           children: assignment.items,
         },
-        ...(nativeBridge
+        ...(nativeMenu
           ? []
           : ([
               ...(selection ? [{ id: "copy-selection", label: "Copy" } as const] : []),
               { id: "copy-link", label: "Copy Link", icon: "copy" },
             ] as const)),
       ] as const;
-      const action = nativeBridge
-        ? await nativeBridge.showContextMenu(items, position, source, Boolean(selection))
-        : await api.contextMenu.show(items, position, source);
+      const action = await api.contextMenu.show(
+        items,
+        position,
+        source,
+        undefined,
+        nativeMenu ? Boolean(selection) : undefined,
+      );
       if (action === "copy-link" || action === "copy-selection") {
         await navigator.clipboard.writeText(action === "copy-link" ? href : selection);
       } else if (action !== null) {
