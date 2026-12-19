@@ -1,0 +1,19 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "review-history-eval",
+  "jonesOwnedPaths": [
+    "evals/review-history/README.md",
+    "evals/review-history/capsule.md",
+    "evals/review-history/cases.json",
+    "evals/review-history/conduct.md",
+    "evals/review-history/grade.ts",
+    "evals/review-history/grader-brief.md",
+    "evals/review-history/key-control.md",
+    "evals/review-history/key-defect.md",
+    "evals/review-history/run.test.ts",
+    "evals/review-history/run.ts"
+  ],
+  "hookPaths": ["evals/README.md"],
+  "tombstones": [],
+  "allowedImports": []
+}
