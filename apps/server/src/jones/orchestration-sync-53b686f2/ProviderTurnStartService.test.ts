@@ -513,6 +513,7 @@ function startWithMissingWorktree(
             projectionReadCount += 1;
             return Effect.succeed({
               ...projection,
+              omittedCompletedRuns: false,
               routableSubagents: [],
               hasConversation: projection.messages.some(
                 (m) =>
@@ -1882,6 +1883,7 @@ function makeLocalCommandHarness(
   );
   const readTurnStartContext = () => ({
     ...projection,
+    omittedCompletedRuns: false,
     routableSubagents: [],
     hasConversation: projection.messages.some(
       (m) =>

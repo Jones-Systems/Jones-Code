@@ -2163,6 +2163,8 @@ export const makeMemoryLayer = (
           service.getThreadProjection(threadId).pipe(
             Effect.map((projection) => ({
               ...projection,
+              // The memory store reads every run, so nothing is omitted.
+              omittedCompletedRuns: false,
               hasConversation:
                 projection.messages.some(
                   (message) =>
