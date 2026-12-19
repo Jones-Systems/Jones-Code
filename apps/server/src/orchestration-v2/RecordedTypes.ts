@@ -1,3 +1,4 @@
+import type { PreparedCheckout } from "../jones/orchestration/PreparedCheckout.ts";
 import {
   type ApplicationProjectEvent,
   CommandId,
@@ -461,6 +462,8 @@ export type RecordedServerCommand =
       {
         readonly type:
           | "prepared-run.progress"
+          | "prepared-run.release"
+          | "prepared-run.fail"
           | "message.dispatch"
           | "thread.auto-settle"
           | DelegationObservation;
@@ -478,7 +481,13 @@ export type RecordedServerCommand =
       readonly legacyBootstrap?: OrchestrationV2LegacyBootstrapPolicy;
       readonly workspaceRunSetupScript?: boolean;
     })
-  | (Extract<OrchestrationV2ServerCommand, { readonly type: "prepared-run.progress" }> & {
+  | (Extract<
+      OrchestrationV2ServerCommand,
+      { readonly type: "prepared-run.fail" | "prepared-run.release" | "prepared-run.progress" }
+    > & {
+      /** Private worker preconditions. Absence of a retry start means the initial preparation. */
+      readonly retryStartedAt?: number;
+      readonly preparedCheckout?: PreparedCheckout;
       readonly legacyPreparationUpdate?: LegacyPreparationUpdate;
     });
 

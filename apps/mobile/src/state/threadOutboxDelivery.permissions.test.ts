@@ -101,9 +101,12 @@ const state = vi.hoisted(() => ({
     source: {},
   },
   config: {
+    scratchWorkspaceRoot: undefined as string | undefined,
     shellThreadFamilies: false,
     providers: [{ instanceId: "codex", driver: "codex", models: [] }],
-    environment: { capabilities: {} as { accountAutoRouting?: boolean } },
+    environment: {
+      capabilities: {} as { accountAutoRouting?: boolean; accountAutoRoutingWorktree?: boolean },
+    },
   },
 }));
 vi.mock("../jones/mobileOrchestrator/dispatcherRecoveryStore", () => ({
@@ -492,6 +495,8 @@ beforeEach(() => {
   state.recoverOrchestratorSubmission.mockClear();
   state.config.shellThreadFamilies = false;
   delete state.config.environment.capabilities.accountAutoRouting;
+  delete state.config.environment.capabilities.accountAutoRoutingWorktree;
+  state.config.scratchWorkspaceRoot = undefined;
   appAtomRegistry.set(threadComposerErrorsAtom, {});
   appAtomRegistry.set(pendingThreadCreationOutcomesAtom, {});
   state.modelUnavailable.mockReset().mockReturnValue(false);
@@ -667,9 +672,39 @@ describe("automatic account launches", () => {
     expect(automaticLaunchNeedsReconciliation(savedMessage(queued.messageId))).toBe(false);
   });
 
-  it.each([undefined, "https://github.com/example/project/pull/7"])(
-    "returns an unissued Auto workspace request before attachments or checkout (PR %s)",
-    async (pullRequestReference) => {
+  it("sends one ordinary worktree with Auto on a capable destination", async () => {
+    setOperateGrant("secondary", true);
+    state.config.environment.capabilities.accountAutoRouting = true;
+    state.config.environment.capabilities.accountAutoRoutingWorktree = true;
+    const task = automaticTask();
+    await state.manager.enqueue({
+      ...task,
+      creation: { ...task.creation!, workspaceMode: "worktree", branch: "feature" },
+    });
+    await runDrain();
+    expect(state.checkout).not.toHaveBeenCalled();
+    expect(state.start).toHaveBeenCalledExactlyOnceWith({
+      environmentId: task.environmentId,
+      input: {
+        method: ORCHESTRATION_V2_WS_METHODS.launchThread,
+        payload: expect.objectContaining({
+          accountRouting: { mode: "auto" },
+          commandId: task.commandId,
+          workspaceStrategy: expect.objectContaining({ type: "worktree", baseRef: "feature" }),
+        }),
+      },
+    });
+    expect(remaining()).toEqual([]);
+  });
+
+  it.each(["older server", "pull request", "Scratch"])(
+    "returns an unissued Auto workspace request before attachments or checkout (%s)",
+    async (scenario) => {
+      const pullRequestReference =
+        scenario === "pull request" ? "https://github.com/example/project/pull/7" : undefined;
+      if (scenario !== "older server")
+        state.config.environment.capabilities.accountAutoRoutingWorktree = true;
+      if (scenario === "Scratch") state.config.scratchWorkspaceRoot = "/repo";
       setOperateGrant("secondary", true);
       state.config.environment.capabilities.accountAutoRouting = true;
       const task = automaticTask();
@@ -693,7 +728,7 @@ describe("automatic account launches", () => {
         appAtomRegistry.get(pendingThreadCreationOutcomesAtom)["secondary:auto-thread"],
       ).toMatchObject({
         kind: "failed",
-        reason: expect.stringContaining("needs an existing project folder or worktree"),
+        reason: expect.stringContaining("Automatic account selection"),
       });
     },
   );

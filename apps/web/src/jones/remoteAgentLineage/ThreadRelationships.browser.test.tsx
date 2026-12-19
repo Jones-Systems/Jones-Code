@@ -4,10 +4,15 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { act, render as renderTest, type Screen } from "../../../test/render";
 import {
   EnvironmentId,
+  EventId,
+  NodeId,
+  type OrchestrationV2Subagent,
+  type OrchestrationV2ThreadProjection,
   ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
 } from "@t3tools/contracts";
+import { applyOrchestrationV2ProjectionEvent } from "@t3tools/client-runtime/state/orchestration-v2-projection";
 import * as DateTime from "effect/DateTime";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -228,6 +233,115 @@ async function setup() {
   container = root.container as HTMLDivElement;
   return root;
 }
+
+it("counts a pending task before attachment and keeps retry identities across event replay and reconnect", async () => {
+  await using _screen = await setup();
+  const threadId = ThreadId.make("parent");
+  const firstAt = DateTime.makeUnsafe("2026-09-21T12:00:00Z");
+  const retryAt = DateTime.makeUnsafe("2026-09-21T12:01:00Z");
+  const pending: OrchestrationV2Subagent = {
+    id: NodeId.make("first"),
+    threadId,
+    runId: null,
+    parentNodeId: NodeId.make("root"),
+    origin: "app_owned",
+    createdBy: "agent",
+    driver: ProviderDriverKind.make("codex"),
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    providerThreadId: null,
+    childThreadId: null,
+    nativeTaskRef: null,
+    prompt: "First prompt",
+    title: "Original check",
+    model: null,
+    status: "pending",
+    result: null,
+    startedAt: null,
+    updatedAt: firstAt,
+    completedAt: null,
+  };
+  let projection = {
+    thread: { id: threadId, lineage: { relationshipToParent: null, parentThreadId: null } },
+    runs: [],
+    providerThreads: [],
+    providerSessions: [],
+    contextTransfers: [],
+    subagents: [],
+  } as unknown as OrchestrationV2ThreadProjection;
+  state.projection = projection;
+  await render(
+    <ThreadRelationshipsPanel
+      showSideChats={false}
+      environmentId={EnvironmentId.make("test")}
+      threadId={threadId}
+    />,
+  );
+  const deliver = async (payload: OrchestrationV2Subagent) => {
+    projection = applyOrchestrationV2ProjectionEvent(projection, {
+      type: "subagent.updated",
+      id: EventId.make("event-" + payload.id + "-" + payload.status),
+      threadId,
+      occurredAt: payload.updatedAt,
+      payload,
+    })!;
+    state.projection = projection;
+    await update();
+  };
+  await deliver(pending);
+  expect(heading()).toBe("Linked · 1 pending · 1");
+  expect(linkedToggle().getAttribute("aria-expanded")).toBe("false");
+  const failed = {
+    ...pending,
+    status: "failed",
+    childThreadId: ThreadId.make("failed-child"),
+    completedAt: firstAt,
+  } as const;
+  await deliver(failed);
+  expect(heading()).toBe("Linked · 1");
+  const retry = {
+    ...pending,
+    id: NodeId.make("retry"),
+    title: "Retry check",
+    childThreadId: ThreadId.make("retry-child"),
+    startedAt: retryAt,
+    updatedAt: retryAt,
+  };
+  await deliver(retry);
+  expect(heading()).toBe("Linked · 1 pending · 2");
+  expect(linkedToggle().getAttribute("aria-expanded")).toBe("false");
+  await click(linkedToggle());
+  expectCollapsedGroup("previous", "Previous agents", 1);
+  await click(sectionToggle(false));
+  const checkRows = () => {
+    expect(heading()).toBe("Linked · 1 pending · 2");
+    expect(container.querySelectorAll("li")).toHaveLength(2);
+    expect(container.querySelector('[data-linked-group="active"]')?.textContent).toContain(
+      "Retry check",
+    );
+    expect(container.querySelector('[data-linked-group="previous"]')?.textContent).toContain(
+      "Original check",
+    );
+    expect(allByLabel("Stop subagent Retry check")).toHaveLength(1);
+  };
+  checkRows();
+  await deliver(retry);
+  checkRows();
+  // The last row in a snapshot can be an older task for the retry's endpoint.
+  const older = {
+    ...failed,
+    id: NodeId.make("obsolete"),
+    title: "Obsolete check",
+    childThreadId: retry.childThreadId,
+  };
+  state.projection = { ...projection, subagents: [retry, failed, older] };
+  await update();
+  checkRows();
+  await click(byLabel("Stop subagent Retry check"));
+  expect(state.command).toHaveBeenCalledExactlyOnceWith({
+    environmentId: "test",
+    input: { threadId, subagentId: retry.id },
+  });
+});
 
 it("shows the matching child agent details and refreshes them when the agent settles", async () => {
   await using _screen = await setup();

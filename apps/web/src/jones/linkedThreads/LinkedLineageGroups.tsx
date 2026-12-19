@@ -1,5 +1,6 @@
 import { useGT } from "gt-react";
 import type { ReactNode } from "react";
+import { isPreviousAgent } from "../remoteAgentLineage/model";
 import type { LinkedEntry } from "./model";
 
 export function LinkedLineageGroups(props: {
@@ -18,11 +19,7 @@ export function LinkedLineageGroups(props: {
     entry.lineage.some((row) => row.status === "running"),
   ).length;
   const previous = (entry: LinkedEntry) =>
-    entry.lineage.every((row) =>
-      ["completed", "failed", "error", "cancelled", "interrupted", "idle"].includes(
-        row.status ?? "",
-      ),
-    );
+    entry.lineage.every((row) => isPreviousAgent(row.status));
   return (
     <>
       {props.renderGroup({

@@ -908,6 +908,7 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
       "deleted_error",
       "survivor_error",
       "actual_release",
+      "actual_replaced_checkout",
       "actual_guard_rejected",
       "actual_sync",
       "actual_async",
@@ -1206,6 +1207,7 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
                 Layer.provide(serverSettings),
                 Layer.provide(receivingDatabase),
               );
+              let replaced = false;
               const threads = Layer.effect(
                 Threads.ThreadManagementService,
                 Effect.gen(function* () {
@@ -1213,7 +1215,25 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
                   return Threads.ThreadManagementService.of({
                     ...actual,
                     dispatch: (command) =>
-                      actual.dispatch(command).pipe(
+                      Effect.suspend(() => {
+                        if (
+                          command.type === "prepared-run.release" &&
+                          scenario === "actual_replaced_checkout" &&
+                          !replaced
+                        ) {
+                          replaced = true;
+                          return actual
+                            .dispatch({
+                              type: "thread.metadata.update",
+                              threadId,
+                              commandId: CommandId.make("replace-before-release"),
+                              worktreePath: cwd + "/replacement",
+                              branch: "replacement",
+                            })
+                            .pipe(Effect.andThen(actual.dispatch(command)));
+                        }
+                        return actual.dispatch(command);
+                      }).pipe(
                         Effect.flatMap((result) => {
                           if (failureReplyLost && command.type === "prepared-run.fail") {
                             failureReplyCalls++;
@@ -2894,6 +2914,31 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
             expect(Option.isSome(c)).toBe(true);
             if (Option.isNone(c)) return yield* Effect.die("Actual C receipt required");
             expect(c.value.commandType).toBe("prepared-run.release");
+            if (scenario === "actual_replaced_checkout" || scenario === "actual_release") {
+              const received = yield* readRetainedProjection(threads, threadId);
+              const replaced = scenario === "actual_replaced_checkout";
+              expect(received.thread.worktreePath).toBe(replaced ? cwd + "/replacement" : null);
+              expect(frame.exit._tag).toBe(replaced ? "Failure" : "Success");
+              expect(c.value.status).toBe(replaced ? "rejected" : "accepted");
+              const run = received.runs[0]!;
+              const replay = yield* threads
+                .dispatch({
+                  type: "prepared-run.release",
+                  commandId,
+                  threadId,
+                  runId: run.id,
+                  legacyBootstrap: run.legacyBootstrap!,
+                })
+                .pipe(Effect.exit);
+              expect(replay._tag).toBe(frame.exit._tag);
+              expect(yield* receipts.getByCommandId(commandId)).toEqual(c);
+              expect(
+                (yield* outbox.listByThreadId(threadId)).filter(
+                  (e) => e.request.type === "provider-turn.start",
+                ),
+              ).toHaveLength(replaced ? 0 : 1);
+              if (replaced) return;
+            }
             const observation = yield* makeCommandObservationQuery();
             const observed = yield* observation.observe({ threadId, commandId, messageId });
             expect(observed.commandStatus).toBe(c.value.status);

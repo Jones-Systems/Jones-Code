@@ -8,6 +8,7 @@ export const LinkedContinuationFocusContext = createContext(0);
 
 export function LinkedThreadsSection(props: {
   readonly runningCount: number;
+  readonly pendingCount?: number;
   readonly treeRunningCount?: number;
   readonly count: number;
   readonly totalSpawnedCount?: number;
@@ -43,6 +44,7 @@ export function LinkedThreadsSection(props: {
           >
             {formatLinkedSectionHeading({
               runningCount: props.runningCount,
+              pendingCount: props.pendingCount,
               treeRunningCount: props.treeRunningCount,
               count: props.count,
               totalSpawnedCount: props.totalSpawnedCount,
