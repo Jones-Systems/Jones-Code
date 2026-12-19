@@ -274,17 +274,23 @@ export function makeUsageLimitRecoveryStore(
     input: Decision & {
       readonly nextEligibleAt: RecoveryTime;
       readonly explicit?: boolean;
+      /** The server's retry time for a continuation the provider refused without a later reset. */
+      readonly refusedRetry?: boolean;
     },
   ) {
     const at = utcText(input.at);
     const nextEligibleAt = utcText(input.nextEligibleAt);
     if (at === null || nextEligibleAt === null || !(yield* available)) return false;
+    const due =
+      input.refusedRetry === true
+        ? sql`${nextEligibleAt} > observed_at`
+        : sql`reset_at > observed_at AND reset_at <= ${nextEligibleAt}`;
     const rows = yield* sql`
       UPDATE jones_usage_limit_recoveries SET state = 'waiting_reset', reason = NULL,
         next_eligible_at = ${nextEligibleAt}, generation = generation + 1, updated_at = ${at},
         stopped_at = NULL
       WHERE ${matches(input)} AND ${unadmitted} AND (reason IS NOT 'stopped' OR ${input.explicit === true ? 1 : 0} = 1)
-        AND reset_at > observed_at AND reset_at <= ${nextEligibleAt}
+        AND ${due}
         AND (state <> 'waiting_reset' OR next_eligible_at IS NOT ${nextEligibleAt})
       RETURNING attempt_id`;
     return rows.length > 0;

@@ -14330,6 +14330,11 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
       const failRun = (run: OrchestrationV2Run, resetAt: string | null) =>
         Effect.gen(function* () {
           const now = yield* DateTime.now;
+          // Jones: the durable recovery record needs the failed attempt behind the run.
+          const attempt = (yield* orchestrator.getThreadProjection(threadId)).attempts.find(
+            (row) => row.id === run.activeAttemptId,
+          );
+          assert.isDefined(attempt);
           yield* events.write({
             events: [
               {
@@ -14339,6 +14344,14 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
                 runId: run.id,
                 occurredAt: now,
                 payload: { ...run, status: "failed", startedAt: now, completedAt: now },
+              },
+              {
+                id: EventId.make(`refused-resume:attempt:${run.id}`),
+                type: "run-attempt.updated",
+                threadId,
+                runId: run.id,
+                occurredAt: now,
+                payload: { ...attempt!, status: "failed", completedAt: now },
               },
               {
                 id: EventId.make(`refused-resume:error:${run.id}`),

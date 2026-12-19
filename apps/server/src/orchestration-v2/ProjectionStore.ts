@@ -7165,7 +7165,6 @@ export const layer = Layer.effect(
             AND recovery.attempt_id = json_extract(r.payload_json, '$.activeAttemptId')
             AND recovery.successor_run_id IS NULL
             AND recovery.state IN ('held', 'waiting_reset')
-            AND recovery.reason IS NOT 'same_window'
             AND recovery.reason IS NOT 'stopped'
             AND recovery.reason IS NOT 'disarmed'
             AND recovery.reason IS NOT 'goal_paused'
@@ -7177,6 +7176,13 @@ export const layer = Layer.effect(
           ${refusedSourceOf("c3", "c2")}
           WHERE t.deleted_at IS NULL
             AND ${options.threadId === undefined ? sql`1` : sql`t.thread_id = ${options.threadId}`}
+            ${
+              // Jones: a repeated window holds for the owner once upstream's retries of a
+              // refused continuation are spent.
+              durable
+                ? sql`AND (recovery.reason IS NOT 'same_window' OR (${refusedContinuation} AND c3.run_id IS NULL))`
+                : sql``
+            }
             AND t.provider_instance_id = r.provider_instance_id
             -- The sweep runs every scheduler tick. Without this list the latest-run
             -- lookup above sorts every run of every thread, tens of milliseconds
