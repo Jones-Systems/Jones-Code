@@ -16,6 +16,7 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { AtomRegistry } from "effect/reactivity";
 import type { ComponentProps } from "react";
@@ -86,8 +87,8 @@ function makeSeededEnvironment(environmentId: EnvironmentId, threadId: ThreadId)
     hostPressure: pressure,
   });
   const entry: ConnectionCatalogEntry = {
-    environmentId,
     enabled: true,
+    profile: Option.none(),
     target: new PrimaryConnectionTarget({
       environmentId,
       label: "Malcolm’s MacBook Pro",
@@ -174,7 +175,11 @@ it("never mounts sidebar host-pressure warnings or thread culprit icons under ma
       [environmentCatalog.catalogValueAtom, { isReady: true, entries: new Map() }, seeded],
       [environmentCatalog.networkStatusValueAtom, "online", seeded],
       [environmentPresentations.serverConfigsAtom, new Map([[environmentId, config]]), seeded],
-      [environmentPresentations.presentationsAtom, new Map([[environmentId, presentation]]), seeded],
+      [
+        environmentPresentations.presentationsAtom,
+        new Map([[environmentId, presentation]]),
+        seeded,
+      ],
       [environmentPresentations.providersByEnvironmentAtom, new Map(), seeded],
       [environmentHostPressureAtom, new Map([[environmentId, pressure]]), seeded],
       [environmentSummaries.pullRequestsSupportedAtom, false, seeded],
