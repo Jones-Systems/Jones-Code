@@ -1320,6 +1320,76 @@ describe("CodexAdapterV2 native protocol logging", () => {
 });
 
 describe("Codex native Auto account proof", () => {
+  it.effect("rechecks the whole account after a transient read and never retries a mismatch", () =>
+    Effect.gen(function* () {
+      const accountId = "synthetic-account";
+      const policy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: "/synthetic/workspace",
+        autoAccountDigest: accountIdentityDigest("codex", accountId),
+      });
+      const requests: string[] = [];
+      let outcome: "overloaded" | "timeout" | "mismatch" | "ready" = "overloaded";
+      const request = ((method: string) =>
+        Effect.gen(function* () {
+          requests.push(method);
+          switch (method) {
+            case "account/read":
+              return { requiresOpenaiAuth: true, account: { type: "chatgpt" } };
+            case "config/read":
+              return { config: { model_provider: "openai" } };
+            case "account/rateLimits/read":
+              if (outcome === "timeout") return yield* Effect.never;
+              if (outcome === "overloaded") {
+                outcome = "ready";
+                return yield* CodexError.CodexAppServerRequestError.overloaded();
+              }
+              return {
+                accountId: outcome === "mismatch" ? "private-other-login" : accountId,
+                ordinaryUsageAllowed: true,
+              };
+            default:
+              throw new Error("Unexpected account proof RPC");
+          }
+        })) as CodexClient.CodexAppServerClient["Service"]["request"];
+      const verify = CodexAdapterV2.readRoutedCodexAccount({ request }, policy, {}, true);
+      const proof = ["account/read", "config/read", "account/rateLimits/read"];
+      const recovered = yield* verify.pipe(Effect.forkChild({ startImmediately: true }));
+      yield* TestClock.adjust("250 millis");
+      assert.isTrue(yield* Fiber.join(recovered));
+      assert.deepEqual(requests, [...proof, ...proof]);
+
+      requests.length = 0;
+      outcome = "mismatch";
+      const mismatch = makeProviderFailure({ cause: yield* verify.pipe(Effect.flip) });
+      assert.include(mismatch.message, "differs from the subscription");
+      assert.notInclude(mismatch.message, "private-other-login");
+      assert.deepEqual(requests, proof);
+
+      requests.length = 0;
+      outcome = "timeout";
+      const stuck = yield* verify.pipe(Effect.flip, Effect.forkChild({ startImmediately: true }));
+      yield* TestClock.adjust("21 seconds");
+      const refused = (cause: unknown) =>
+        makeProviderFailure({
+          cause: new ProviderAdapter.ProviderAdapterTurnStartError({
+            driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+            threadId: ThreadId.make("account-proof"),
+            providerThreadId: ProviderThreadId.make("account-proof"),
+            runId: RunId.make("account-proof"),
+            cause: { _tag: "PromptNotApplied", cause },
+          }),
+        });
+      const timedOut = refused(yield* Fiber.join(stuck));
+      assert.include(timedOut.message, "timed out checking the subscription's usage");
+      assert.deepEqual(requests, [...proof, ...proof]);
+      const opaque = refused(new Error("sensitive provider detail"));
+      assert.include(opaque.message, "prompt was not sent to Codex");
+      assert.notInclude(opaque.message, "sensitive provider detail");
+    }),
+  );
+
   it.effect("distinguishes verified exhaustion from a mismatched or unverifiable account", () =>
     Effect.gen(function* () {
       const accountId = "synthetic-account";

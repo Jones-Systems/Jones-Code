@@ -703,6 +703,8 @@ it.effect(
       );
       const select = (candidates: ReadonlyArray<Candidate>) =>
         run(candidates, { routingPolicyStore: store }, family, traits);
+      const paid = candidate("claude_paid", "paid", eligible, { status: "on" });
+      assert.include((yield* fail(select([paid]))).message, "paid extra usage is enabled");
       assert.equal((yield* select([standard, fleet])).binding.instanceId, fleet.id);
       recordReactiveAccountLimit(family, fleetKey, 5_000, 0);
       // A duplicate alias sees the same rejection and cannot win a zero-drain phase.
@@ -750,6 +752,8 @@ it.effect(
       assert.isFalse(yield* store.hasClaudeBillingAttestation(fleetKey));
       const expired = yield* fail(select([fleet]));
       assert.equal(expired.code, "no_verified_account");
+      assert.include(expired.message, "current owner attestation");
+      assert.notInclude(expired.message, "select an account explicitly");
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );
 
