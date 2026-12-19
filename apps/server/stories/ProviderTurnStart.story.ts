@@ -375,12 +375,19 @@ describe("Regressions: Provider turn startup", () => {
       Story.emit(Provider.turnFailed(thread, { code: row.code, message: row.message })),
       Story.runs(thread, ["completed", "failed"]),
 
+      // Jones: an established Codex conversation is never replaced by a summary
+      // (f53a51d193, 95fb3d6efc). The follow-up fails and keeps the native thread.
       Story.when(Thread.send(thread, "Text only follow-up")),
-      Story.projection(thread, ({ providerThreads }) => {
+      // The held start retries with backoff before the run settles.
+      Array.from({ length: 5 }, () => Story.advance("30 seconds")),
+      Story.runs(thread, ["completed", "failed", "failed"]),
+      Story.projection(thread, ({ providerThreads, turnItems }) => {
+        assert.lengthOf(providerThreads, 1);
+        assert.notEqual(providerThreads[0]?.status, "error");
+        assert.isNotNull(providerThreads[0]?.nativeThreadRef ?? null);
         assert.equal(
-          providerThreads[0]?.status,
-          "error",
-          "the follow-up must leave the native thread that holds the rejected input",
+          turnItems.findLast((item) => item.type === "error")?.title,
+          "Provider turn failed to start",
         );
       }),
     );
