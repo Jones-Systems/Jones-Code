@@ -1,6 +1,7 @@
 import { resolveThreadAttentionPill } from "@t3tools/shared/jones/threadAttention";
 import { hasUnseenRunFailure } from "@t3tools/client-runtime/state/thread-settled";
 import { resolveThreadConnectionStatus } from "@t3tools/client-runtime/state/models";
+import { waitsOnlyOnUserAction } from "@t3tools/client-runtime/state/thread-status";
 import { msg } from "gt-react";
 import type {
   resolveThreadStatusPill as upstreamStatusPill,
@@ -93,5 +94,10 @@ export function resolveNavigationAttentionPill(
           hasUnseenRunFailure(thread)
         ? "Failed"
         : attention;
-  return label === null ? null : { label, ...THREAD_PILL_STYLES[label] };
+  if (label === null) return null;
+  // Input that only the user can finish, with no question to answer, reads as "Needs you".
+  if (label === "Awaiting Input" && waitsOnlyOnUserAction(thread)) {
+    return { label: msg("Needs you"), ...THREAD_PILL_STYLES[label] };
+  }
+  return { label, ...THREAD_PILL_STYLES[label] };
 }

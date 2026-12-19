@@ -10,7 +10,7 @@ import {
   type OrchestrationV2ProviderThread,
   OrchestrationV2RuntimeRequestJson,
 } from "@t3tools/contracts";
-import type { ProviderAdapterV2RuntimeRequestResponseInput } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterRuntimeRequestResponseInput } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -83,7 +83,7 @@ const threadBinding = (thread: OrchestrationV2ProviderThread) => ({
 });
 const responseBody = (input: {
   readonly [K in "decision" | "feedback" | "answers"]?:
-    | ProviderAdapterV2RuntimeRequestResponseInput[K]
+    | ProviderAdapterRuntimeRequestResponseInput[K]
     | undefined;
 }) => ({
   ...(input.decision === undefined ? {} : { decision: input.decision }),
@@ -541,7 +541,7 @@ export const make = Effect.gen(function* () {
   });
   const beforeResponse = Effect.fn("RuntimeUseOpenGuard.beforeResponse")(function* (
     runtime: unknown,
-    input: ProviderAdapterV2RuntimeRequestResponseInput,
+    input: ProviderAdapterRuntimeRequestResponseInput,
   ) {
     if (Option.isNone(held)) return;
     if (Option.isNone(storage))

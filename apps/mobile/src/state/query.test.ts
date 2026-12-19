@@ -14,7 +14,7 @@ vi.mock("@effect/atom-react", () => ({
 }));
 vi.mock("gt-react-native", async (importOriginal) => {
   const gt = await importOriginal<typeof import("gt-react-native")>();
-  return { ...gt, useMessages: () => gt.mFallback };
+  return { ...gt, useMessages: () => gt.mSource };
 });
 
 import { useEnvironmentQuery, useEnvironmentSubscription } from "./query";

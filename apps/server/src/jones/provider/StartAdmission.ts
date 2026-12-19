@@ -8,9 +8,9 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import type {
-  ProviderAdapterV2Error,
-  ProviderAdapterV2SessionRuntime,
-  ProviderAdapterV2TurnInput,
+  ProviderAdapterError,
+  ProviderAdapterSessionRuntime,
+  ProviderAdapterTurnInput,
 } from "@t3tools/provider-core/server/ProviderAdapter";
 import type { GoalContinuityContext } from "@t3tools/provider-core/server/jones/GoalContinuityContext";
 import type { NativeProviderExecutionGuard } from "@t3tools/provider-core/server/jones/runtimeTypes";
@@ -22,14 +22,14 @@ import * as Effect from "effect/Effect";
 export class UnappliedEnsureThread extends Error {
   readonly threadId: ThreadId;
 
-  constructor(threadId: ThreadId, cause: ProviderAdapterV2Error) {
+  constructor(threadId: ThreadId, cause: ProviderAdapterError) {
     super(cause.message, { cause });
     this.threadId = threadId;
   }
 }
 
 export const CurrentRevalidation = Context.Reference<
-  Effect.Effect<void, ProviderAdapterV2Error> | undefined
+  Effect.Effect<void, ProviderAdapterError> | undefined
 >("jones/provider/CurrentStartRevalidation", { defaultValue: () => undefined });
 
 // Issued only by the manager's original lifecycle reservation while publishing
@@ -65,16 +65,13 @@ export const CurrentStartedTurnContinuation = Context.Reference<
 >("jones/provider/CurrentStartedTurnContinuation", { defaultValue: () => undefined });
 
 export interface CapturedStartAdmission {
-  readonly revalidate: Effect.Effect<void, ProviderAdapterV2Error>;
+  readonly revalidate: Effect.Effect<void, ProviderAdapterError>;
   readonly revalidateCheckout?: (
     cwd: string | null | undefined,
-  ) => Effect.Effect<void, ProviderAdapterV2Error>;
+  ) => Effect.Effect<void, ProviderAdapterError>;
   readonly nativeCreationGuard?: NativeProviderExecutionGuard;
   // Only durable original-prefix/no-effect evidence may authorize resending input.
-  readonly classifyResume: Effect.Effect<
-    "unsent" | "native_resume" | "held",
-    ProviderAdapterV2Error
-  >;
+  readonly classifyResume: Effect.Effect<"unsent" | "native_resume" | "held", ProviderAdapterError>;
 }
 
 // The durable command owner supplies this port. There is deliberately no permissive layer.
@@ -86,17 +83,17 @@ export class StartAdmission extends Context.Service<
       readonly run: OrchestrationV2Run;
       readonly attemptId: RunAttemptId;
       readonly providerThread: OrchestrationV2ProviderThread;
-    }) => Effect.Effect<CapturedStartAdmission, ProviderAdapterV2Error>;
+    }) => Effect.Effect<CapturedStartAdmission, ProviderAdapterError>;
   }
 >()("t3/jones/provider/StartAdmission") {}
 
 export function withStartAdmission(
-  session: ProviderAdapterV2SessionRuntime,
-  revalidate: Effect.Effect<void, ProviderAdapterV2Error>,
+  session: ProviderAdapterSessionRuntime,
+  revalidate: Effect.Effect<void, ProviderAdapterError>,
   continuity: GoalContinuityContext,
   nativeCreationGuard?: NativeProviderExecutionGuard,
-): ProviderAdapterV2SessionRuntime {
-  const input = (value: ProviderAdapterV2TurnInput): ProviderAdapterV2TurnInput => ({
+): ProviderAdapterSessionRuntime {
+  const input = (value: ProviderAdapterTurnInput): ProviderAdapterTurnInput => ({
     ...value,
     goalContinuityContext: continuity,
     ...(nativeCreationGuard === undefined ? {} : { nativeCreationGuard }),

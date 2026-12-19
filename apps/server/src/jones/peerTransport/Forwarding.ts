@@ -87,7 +87,8 @@ export const make = Effect.gen(function* () {
           const sequence = yield* dependencies.sequence;
           yield* dependencyChanges.value.publish({ threadIds: [threadId], sequence });
         }).pipe(Effect.orDie);
-  const projects = yield* ProjectService.ProjectService;
+  // Request context names the caller's project; a host without projects sends none.
+  const projects = yield* Effect.serviceOption(ProjectService.ProjectService);
   // Durable follow-ups keep their intents in the same database the dependency store reads;
   // without one (a fixture with no SQL), follow-ups stay off rather than borrowing another.
   const followUps = Option.isSome(dependencySql)
@@ -147,6 +148,7 @@ export const make = Effect.gen(function* () {
     expectedGeneration?: string,
     handoffFingerprintInput?: string,
     recordLinkMetadata?: false,
+    questionCursor?: string,
   ) {
     const waiterGeneration =
       scope.thread &&
@@ -604,13 +606,15 @@ export const make = Effect.gen(function* () {
               },
             }),
       };
-    const context = yield* RequestContextSender.contextFor({
-      scope,
-      caller,
-      toolName,
-      args,
-      readOnly,
-    }).pipe(Effect.provideService(ProjectService.ProjectService, projects));
+    const context = Option.isNone(projects)
+      ? undefined
+      : yield* RequestContextSender.contextFor({
+          scope,
+          caller,
+          toolName,
+          args,
+          readOnly,
+        }).pipe(Effect.provideService(ProjectService.ProjectService, projects.value));
     let followUpIntent: FollowUpIntent | undefined;
     let replayedSend: OrchestratorMcpThreadSendResult | undefined;
     const ordinary = yield* prepareOrigin;
@@ -682,6 +686,7 @@ export const make = Effect.gen(function* () {
           tool: toolName,
           ...(boundGeneration === undefined ? {} : { expectedGeneration: boundGeneration }),
           ...(recordLinkMetadata === false ? { recordLinkMetadata } : {}),
+          ...(questionCursor === undefined ? {} : { questionCursor }),
           arguments: sendArgs,
           limits: sendLimits,
           ...(sendOrigin === undefined ? {} : { origin: sendOrigin }),

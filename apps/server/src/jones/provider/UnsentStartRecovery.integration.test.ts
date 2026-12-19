@@ -56,8 +56,8 @@ import { HandlersLayer } from "../../mcp/McpToolAccess.ts";
 import * as OrchestratorMcp from "../../mcp/OrchestratorMcpService.ts";
 import * as OrchestratorHandlers from "../../mcp/toolkits/orchestrator/handlers.ts";
 import { OrchestratorToolkit } from "../../mcp/toolkits/orchestrator/tools.ts";
-import { ClaudeProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { ClaudeProviderCapabilities } from "../../orchestration-v2/Adapters/ClaudeAdapter.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
@@ -67,10 +67,10 @@ import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as AdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecovery from "../../orchestration-v2/ProviderRuntimeRecoveryService.ts";
-import { layerNoTaskFolders } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
+import { layerNoTaskFolderPlans } from "../mcp/noTaskFolderPlans.testkit.ts";
 import * as ThreadLaunch from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
-import * as Replay from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as Replay from "../../../testkit/ProviderReplayHarness.ts";
 import * as RemoteDelegation from "../../peer/RemoteDelegation.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ManagedFolders from "../../project/ManagedProjectFolders.ts";
@@ -242,7 +242,7 @@ const delegatePrepared = Effect.fnUntraced(function* (fixture: {
     Layer.mock(CloneTracker.ProjectCloneTracker)({}),
     Layer.mock(Terminal.TerminalManager)({}),
     Layer.mock(CheckpointStore.CheckpointStore)({}),
-    layerNoTaskFolders,
+    layerNoTaskFolderPlans,
     Layer.mock(TextGeneration.TextGeneration)({}),
     SetupTracker.layer,
     Layer.mock(SetupScripts.ProjectSetupScriptRunner)({
@@ -500,7 +500,7 @@ const launchPreparedInput = Effect.fnUntraced(function* (
   const instanceId = ProviderInstanceId.make(driver);
   const modelSelection = { instanceId, model: "synthetic" };
   const capabilities =
-    source === "scheduled" ? CodexProviderCapabilitiesV2 : ClaudeProviderCapabilitiesV2;
+    source === "scheduled" ? CodexProviderCapabilities : ClaudeProviderCapabilities;
   const cwd = source === "scheduled" ? projectRoot : path.join(projectRoot, "prepared");
   yield* fixtureGit(projectRoot, "init", "-b", "main");
   yield* fixtureGit(
@@ -518,7 +518,7 @@ const launchPreparedInput = Effect.fnUntraced(function* (
   );
   if (source !== "scheduled" && !options.newWorktree)
     yield* fixtureGit(projectRoot, "worktree", "add", "-b", "prepared-branch", cwd, "main");
-  const sends: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
+  const sends: Array<ProviderAdapter.ProviderAdapterTurnInput> = [];
   const opens: string[] = [];
   const beforeNative: string[] = [];
   const nativeLoads: string[] = [];
@@ -651,7 +651,7 @@ const launchPreparedInput = Effect.fnUntraced(function* (
       yield* fs.writeFile(attachmentPath!, imageBytes);
     }
     const input: Pick<
-      ProviderAdapter.ProviderAdapterV2TurnMessage,
+      ProviderAdapter.ProviderAdapterTurnMessage,
       "messageId" | "text" | "attachments" | "scheduledTaskId"
     > & { readonly context?: OrchestrationMessageContext } = {
       messageId: MessageId.make("prepared-release-input"),
@@ -1191,7 +1191,7 @@ it.effect.each([
         yield* sink.writeWithEffects({ events: [], effects: [candidate] });
         const parked = yield* outbox.claimNext({
           workerId: "parked-parent-stop",
-          urgentOnly: true,
+          lane: "control",
         });
         assert.equal(Option.getOrThrow(parked).id, `effect:${parentStopId}:delegated-tasks.stop`);
         const runStale = Effect.flatMap(EffectWorker.OrchestrationEffectWorkerV2, (worker) =>

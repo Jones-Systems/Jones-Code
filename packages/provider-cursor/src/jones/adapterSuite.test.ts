@@ -58,7 +58,7 @@ import {
   cursorMcpServers,
   cursorRuntimeAgentPolicy,
   makeCursorAgentOptions,
-  makeCursorAdapterV2,
+  makeCursorAdapter,
 } from "../server/adapter.ts";
 import * as CursorAgentSdk from "../server/CursorAgentSdk.ts";
 import * as CursorSdk from "../server/CursorSdk.ts";
@@ -98,7 +98,7 @@ const fixtureNativeExit = (runId: string) =>
     durationMs: 1,
   });
 
-describe("CursorAdapterV2", () => {
+describe("CursorAdapter", () => {
   it.effect("publishes the observed Cursor agent on the reserved provider row", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -109,7 +109,7 @@ describe("CursorAdapterV2", () => {
       const providerSessionId = ProviderSessionId.make("cursor-publication-session");
       const providerThreadId = ProviderThreadId.make("cursor-preallocated-row");
       const modelSelection = { instanceId, model: "composer-2.5" };
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
         runtimeMode: "full-access",
         interactionMode: "default",
         cwd,
@@ -135,7 +135,7 @@ describe("CursorAdapterV2", () => {
       const calls: string[] = [];
       let reservation = 0;
       let opened = 0;
-      const adapter = yield* makeCursorAdapterV2({ instanceId, environment: { HOME: cwd } }).pipe(
+      const adapter = yield* makeCursorAdapter({ instanceId, environment: { HOME: cwd } }).pipe(
         Effect.provide(TestProviderHost.layer({ cwd })),
         Effect.provideService(CursorAgentSdk.CursorAgentSdkRunner, {
           assertComplete: Effect.void,
@@ -251,7 +251,7 @@ describe("CursorAdapterV2", () => {
       const instanceId = ProviderInstanceId.make("cursor");
       const threadId = ThreadId.make("cursor-retirement-thread");
       const modelSelection = { instanceId, model: "composer-2.5" };
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
         runtimeMode: "full-access",
         interactionMode: "default",
         cwd: workspace,
@@ -264,7 +264,7 @@ describe("CursorAdapterV2", () => {
       const releaseSend = yield* Deferred.make<void>();
       const terminal =
         yield* Deferred.make<
-          Extract<ProviderAdapter.ProviderAdapterV2Event, { type: "turn.terminal" }>
+          Extract<ProviderAdapter.ProviderAdapterEvent, { type: "turn.terminal" }>
         >();
       const result = {
         id: "captured-cursor-run",
@@ -276,7 +276,7 @@ describe("CursorAdapterV2", () => {
       let cancels = 0;
       let closes = 0;
       let sends = 0;
-      const adapter = yield* makeCursorAdapterV2({
+      const adapter = yield* makeCursorAdapter({
         instanceId,
         environment: { HOME: workspace },
       }).pipe(
@@ -367,7 +367,7 @@ describe("CursorAdapterV2", () => {
         Effect.forkScoped,
       );
       const now = yield* DateTime.now;
-      const turn: ProviderAdapter.ProviderAdapterV2TurnInput = {
+      const turn: ProviderAdapter.ProviderAdapterTurnInput = {
         threadId,
         providerThread,
         modelSelection,
@@ -511,12 +511,12 @@ describe("CursorAdapterV2", () => {
         });
         let sentWithMcpOverride = true;
         const modelSelection = { instanceId, model: "composer-2.5" };
-        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
           runtimeMode: "full-access",
           interactionMode: "default",
           cwd: workspace,
         });
-        const adapter = yield* makeCursorAdapterV2({
+        const adapter = yield* makeCursorAdapter({
           instanceId,
           environment: { HOME: workspace },
         }).pipe(
@@ -914,13 +914,13 @@ describe("CursorAdapterV2", () => {
       const instanceId = ProviderInstanceId.make("cursor");
       const threadId = ThreadId.make("cursor-failure-thread");
       const modelSelection = { instanceId, model: "claude-fable-5" };
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
         runtimeMode: "full-access",
         interactionMode: "default",
         cwd: workspace,
       });
       let workerStopped = false;
-      const adapter = yield* makeCursorAdapterV2({
+      const adapter = yield* makeCursorAdapter({
         instanceId,
         environment: { HOME: workspace },
       }).pipe(
@@ -1052,12 +1052,12 @@ describe("CursorAdapterV2", () => {
       const instanceId = ProviderInstanceId.make("cursor");
       const threadId = ThreadId.make("cursor-transport-error-thread");
       const modelSelection = { instanceId, model: "composer-2.5" };
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
         runtimeMode: "full-access",
         interactionMode: "default",
         cwd: workspace,
       });
-      const adapter = yield* makeCursorAdapterV2({
+      const adapter = yield* makeCursorAdapter({
         instanceId,
         environment: { HOME: workspace },
       }).pipe(
@@ -1199,12 +1199,12 @@ describe("CursorAdapterV2", () => {
       const instanceId = ProviderInstanceId.make("cursor");
       const threadId = ThreadId.make("cursor-dropped-thread");
       const modelSelection = { instanceId, model: "gemini-4-neon" };
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
         runtimeMode: "full-access",
         interactionMode: "default",
         cwd: workspace,
       });
-      const adapter = yield* makeCursorAdapterV2({
+      const adapter = yield* makeCursorAdapter({
         instanceId,
         environment: { HOME: workspace },
       }).pipe(
@@ -1395,12 +1395,12 @@ describe("CursorAdapterV2", () => {
           capabilities: new Set(device ? ["device", "preview"] : []),
         });
       const modelSelection = { instanceId, model: "composer-2.5" };
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
         runtimeMode: "full-access",
         interactionMode: "default",
         cwd: workspace,
       });
-      const adapter = yield* makeCursorAdapterV2({
+      const adapter = yield* makeCursorAdapter({
         instanceId,
         environment: { HOME: workspace },
       }).pipe(
@@ -1740,12 +1740,12 @@ describe("CursorAdapterV2", () => {
       const instanceId = ProviderInstanceId.make("cursor");
       const threadId = ThreadId.make("cursor-steer-thread");
       const modelSelection = { instanceId, model: "composer-2.5" };
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
         runtimeMode: "full-access",
         interactionMode: "default",
         cwd: workspace,
       });
-      const adapter = yield* makeCursorAdapterV2({
+      const adapter = yield* makeCursorAdapter({
         instanceId,
         environment: { HOME: workspace },
       }).pipe(
@@ -2018,7 +2018,7 @@ describe("CursorAdapterV2", () => {
       const instanceId = ProviderInstanceId.make("cursor");
       const threadId = ThreadId.make("cursor-search-thread");
       const modelSelection = { instanceId, model: "composer-2.5" };
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
         runtimeMode: "full-access",
         interactionMode: "default",
         cwd: workspace,
@@ -2270,7 +2270,7 @@ describe("CursorAdapterV2", () => {
           event: { case: "exit", value: { code: 0 }, toolCallId: "slow-shell" },
         },
       ];
-      const adapter = yield* makeCursorAdapterV2({
+      const adapter = yield* makeCursorAdapter({
         instanceId,
         environment: { HOME: workspace },
       }).pipe(
@@ -2496,7 +2496,7 @@ describe("CursorAdapterV2", () => {
       const instanceId = ProviderInstanceId.make("cursor");
       const threadId = ThreadId.make("cursor-task-ls-thread");
       const modelSelection = { instanceId, model: "composer-2.5" };
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
         runtimeMode: "full-access",
         interactionMode: "default",
         cwd: workspace,
@@ -2552,7 +2552,7 @@ describe("CursorAdapterV2", () => {
           },
         },
       ];
-      const adapter = yield* makeCursorAdapterV2({
+      const adapter = yield* makeCursorAdapter({
         instanceId,
         environment: { HOME: workspace },
       }).pipe(
@@ -2883,7 +2883,7 @@ describe("CursorAdapterV2", () => {
       const instanceId = ProviderInstanceId.make("cursor");
       const threadId = ThreadId.make("cursor-shell-thread");
       const modelSelection = { instanceId, model: "composer-2.5" };
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
         runtimeMode: "full-access",
         interactionMode: "default",
         cwd: workspace,
@@ -2892,7 +2892,7 @@ describe("CursorAdapterV2", () => {
         type: "shell" as const,
         args: { command: "yes", workingDirectory: workspace },
       };
-      const adapter = yield* makeCursorAdapterV2({
+      const adapter = yield* makeCursorAdapter({
         instanceId,
         environment: { HOME: workspace },
       }).pipe(
@@ -3034,7 +3034,7 @@ describe("CursorAdapterV2", () => {
         const threadId = ThreadId.make("cursor-background-thread");
         const originalAgentId = "native-cursor-background-1";
         const modelSelection = { instanceId, model: "composer-2.5" };
-        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
           runtimeMode: "full-access",
           interactionMode: "default",
           cwd: workspace,
@@ -3050,7 +3050,7 @@ describe("CursorAdapterV2", () => {
           event: CursorAgentSdk.CursorBackgroundShellEvent,
         ) => Effect.Effect<void> = () => Effect.void;
         const shell = (id: string) => ({ id, pid: Number(id) * 10, command: `sleep ${id}` });
-        const adapter = yield* makeCursorAdapterV2({
+        const adapter = yield* makeCursorAdapter({
           instanceId,
           environment: { HOME: workspace },
         }).pipe(
@@ -3195,7 +3195,7 @@ describe("CursorAdapterV2", () => {
             text: "hi",
             attachments: [],
           },
-        } satisfies ProviderAdapter.ProviderAdapterV2TurnInput;
+        } satisfies ProviderAdapter.ProviderAdapterTurnInput;
         const providerEvents = runtime.events.pipe(
           Stream.tap((event) =>
             Effect.sync(() => confirmProviderControlTerminalIngested(event, 1)),
@@ -3217,7 +3217,7 @@ describe("CursorAdapterV2", () => {
           ["launch", "plugins", null],
         );
         const listed = (
-          update: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>,
+          update: ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>,
         ): ReadonlyArray<unknown> =>
           update.flatMap((event) =>
             event.type === "provider_thread.updated"
@@ -3503,7 +3503,7 @@ describe("CursorAdapterV2", () => {
       const threadId = ThreadId.make("cursor-custom-model-thread");
       const catalogModel = { instanceId, model: "composer-2.5" };
       const customModel = { instanceId, model: "deepseek/deepseek-v4.1-flash" };
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
         runtimeMode: "full-access",
         interactionMode: "default",
         cwd: workspace,
@@ -3521,7 +3521,7 @@ describe("CursorAdapterV2", () => {
                 ),
               }),
             );
-      const adapter = yield* makeCursorAdapterV2({
+      const adapter = yield* makeCursorAdapter({
         instanceId,
         environment: { HOME: workspace },
       }).pipe(
@@ -3628,7 +3628,7 @@ describe("CursorAdapterV2", () => {
         const threadId = ThreadId.make("cursor-custom-model-thread");
         const catalogModel = { instanceId, model: "composer-2.5" };
         const customModel = { instanceId, model: "deepseek/deepseek-v4.1-flash" };
-        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
           runtimeMode: "full-access",
           interactionMode: "default",
           cwd: workspace,
@@ -3652,7 +3652,7 @@ describe("CursorAdapterV2", () => {
                   ),
                 }),
               );
-        const adapter = yield* makeCursorAdapterV2({
+        const adapter = yield* makeCursorAdapter({
           instanceId,
           environment: { HOME: workspace },
         }).pipe(
@@ -4223,14 +4223,14 @@ describe("CursorAdapterV2", () => {
         });
         const t3Servers = cursorMcpServers(yield* mcpSessions.read(threadId));
         const modelSelection = { instanceId, model: "composer-2.5" };
-        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
           runtimeMode: "full-access",
           interactionMode: "default",
           cwd,
         });
         let openedWith: CursorAgentSdk.CursorAgentSdkOpenInput["options"] | undefined;
         const sentWith: Array<Record<string, unknown> | undefined> = [];
-        const adapter = yield* makeCursorAdapterV2({
+        const adapter = yield* makeCursorAdapter({
           instanceId,
           environment: {
             HOME: path.join(scratch, "override"),
@@ -4421,12 +4421,12 @@ describe("CursorAdapterV2", () => {
         const instanceId = ProviderInstanceId.make("cursor");
         const threadId = ThreadId.make("cursor-steer-thread");
         const modelSelection = { instanceId, model: "composer-2.5" };
-        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
           runtimeMode: "full-access",
           interactionMode: "default",
           cwd: workspace,
         });
-        const adapter = yield* makeCursorAdapterV2({
+        const adapter = yield* makeCursorAdapter({
           instanceId,
           environment: { HOME: workspace },
         }).pipe(
@@ -4597,7 +4597,7 @@ describe("CursorAdapterV2", () => {
       const instanceId = ProviderInstanceId.make("cursor");
       const threadId = ThreadId.make("cursor-dead-worker-thread");
       const modelSelection = { instanceId, model: "composer-2.5" };
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
         runtimeMode: "full-access",
         interactionMode: "default",
         cwd: workspace,
@@ -4610,7 +4610,7 @@ describe("CursorAdapterV2", () => {
       const opens: Array<{ readonly operation: string; readonly agentId?: string }> = [];
       const sends: Array<number> = [];
 
-      const adapter = yield* makeCursorAdapterV2({
+      const adapter = yield* makeCursorAdapter({
         instanceId,
         environment: { HOME: workspace },
       }).pipe(
@@ -4756,7 +4756,7 @@ const runCursorTaskTurn = Effect.fnUntraced(function* (
   const instanceId = ProviderInstanceId.make("cursor");
   const threadId = ThreadId.make("cursor-task-thread");
   const modelSelection = { instanceId, model: "composer-2.5" };
-  const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+  const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
     runtimeMode: "full-access",
     interactionMode: "default",
     cwd: workspace,
@@ -4768,7 +4768,7 @@ const runCursorTaskTurn = Effect.fnUntraced(function* (
     agentId: "cursor-task-agent",
     mode: "unspecified" as const,
   };
-  const adapter = yield* makeCursorAdapterV2({
+  const adapter = yield* makeCursorAdapter({
     instanceId,
     environment: { HOME: workspace },
   }).pipe(

@@ -22,6 +22,10 @@ async function start() {
     import.meta.env.JONES_INSTALL_FIXTURE_SOURCE_SHA,
     parameters.get("installPlans") !== "legacy",
   );
+  // Renderer modules read GT when they load, so initialize it before importing them, as
+  // main.tsx does. It loads after the bridge, which env.ts reads at module evaluation.
+  startupPhase = "i18n";
+  await import("../../../i18n/initializeI18n");
   // env.ts captures bridge presence at module evaluation, before any component renders.
   startupPhase = "renderer-import";
   const { mountInstallPreview } = await import("./InstallPreview");

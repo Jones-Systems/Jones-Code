@@ -12,11 +12,11 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as Outbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
-import * as ProviderReplayHarness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 
 import * as TestFixture from "./testFixture.ts";
 
@@ -40,10 +40,10 @@ const makeLayer = () => {
         return {
           instanceId,
           driver,
-          getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+          getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
           planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
           openSession: () => Effect.die("Idle provider selection must not open a session"),
-        } as ProviderAdapter.ProviderAdapterV2["Service"];
+        } as ProviderAdapter.ProviderAdapter["Service"];
       }),
     list: () => Effect.succeed([original, alias]),
     getMetadata: (instanceId) =>
@@ -57,7 +57,7 @@ const makeLayer = () => {
           driver,
           continuationKey: "codex:shared",
           enabled: true,
-          capabilities: CodexProviderCapabilitiesV2,
+          capabilities: CodexProviderCapabilities,
         };
       }),
   });

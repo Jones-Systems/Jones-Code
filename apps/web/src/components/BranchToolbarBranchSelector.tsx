@@ -32,7 +32,11 @@ import {
   type Ref,
 } from "react";
 
-import { useComposerDraftStore, type DraftId } from "../composerDraftStore";
+import {
+  useComposerDraftStore,
+  type ComposerThreadTarget,
+  type DraftId,
+} from "../composerDraftStore";
 import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
 import { readLocalApi } from "../localApi";
 import { useOpenPrLink } from "../lib/openPullRequestLink";
@@ -41,13 +45,13 @@ import { useProjectClone } from "../state/projectClones";
 import { readThreadShell, useProject, useQuietThreadShell } from "../state/entities";
 import { useEnvironmentQuery, useEnvironmentSubscription } from "../state/query";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
-import { threadEnvironment } from "../state/threads";
+import { threadEnvironment, useBranchPullRequestLinkedElsewhere } from "../state/threads";
 import { useAtomCommand } from "../state/use-atom-command";
 import { vcsEnvironment } from "../state/vcs";
 import { cn } from "../lib/utils";
 import { THREAD_DETAILS_PANEL_ICON_CLASS } from "./chat/threadDetailsPanelStyles";
 import { ThreadDetailsThreadPrRows } from "./chat/ThreadDetailsPrRows";
-import { ThreadDetailsIssueRows } from "./chat/ThreadDetailsIssueRows";
+import { ThreadDetailsThreadIssueRows } from "./chat/ThreadDetailsIssueRows";
 import { parsePullRequestReference } from "@t3tools/client-runtime/pull-request-link-input";
 import { getSourceControlPresentation } from "../sourceControlPresentation";
 import { changeRequestTermKind } from "./pullRequest/changeRequestTerm";
@@ -107,6 +111,7 @@ interface BranchToolbarBranchSelectorProps {
   onStartFromOriginChange: (startFromOrigin: boolean) => void;
   onCheckoutPullRequestRequest?: (reference: string) => void;
   onComposerFocusRequest?: () => void;
+  composerTarget?: ComposerThreadTarget | undefined;
 }
 
 const WORKTREE_CHANGE_BLOCKED_MESSAGE = msg("Stop the current turn to switch worktrees.");
@@ -136,6 +141,7 @@ export function BranchToolbarBranchSelector({
   onStartFromOriginChange,
   onCheckoutPullRequestRequest,
   onComposerFocusRequest,
+  composerTarget,
 }: BranchToolbarBranchSelectorProps) {
   const gt = useGT();
   const messages = useMessages();
@@ -425,19 +431,15 @@ export function BranchToolbarBranchSelector({
         : null;
   const [isBranchActionPending, startBranchActionTransition] = useTransition();
   const totalBranchCount = branchRefState.data?.totalCount ?? 0;
-  const branchStatusText = branchRefState.isLoadingFirstPage
-    ? gt`Loading refs...`
-    : isFetchingNextPage
-      ? gt`Loading more refs...`
-      : hasNextPage
-        ? gt`${plural(
-            { total: totalBranchCount },
-            {
-              one: part`Showing ${{ shown: refs.length }} of ${{ total: totalBranchCount }} refs`,
-              other: part`Showing ${{ shown: refs.length }} of ${{ total: totalBranchCount }} refs`,
-            },
-          )}`
-        : null;
+  const branchStatusText = hasNextPage
+    ? gt`${plural(
+        { total: totalBranchCount },
+        {
+          one: part`Showing ${{ shown: refs.length }} of ${{ total: totalBranchCount }} refs`,
+          other: part`Showing ${{ shown: refs.length }} of ${{ total: totalBranchCount }} refs`,
+        },
+      )}`
+    : null;
 
   const copyBranchName = (branchName: string) => {
     void writeTextToClipboard(branchName, {
@@ -449,7 +451,7 @@ export function BranchToolbarBranchSelector({
         stackedThreadToast({
           type: "error",
           title: gt`Failed to copy branch name`,
-          description: toBranchActionErrorMessage(error),
+          description: toBranchActionErrorMessage(error, messages),
         }),
       );
     });
@@ -652,7 +654,10 @@ export function BranchToolbarBranchSelector({
           stackedThreadToast({
             type: "error",
             title: gt`Failed to switch ref.`,
-            description: toBranchActionErrorMessage(squashAtomCommandFailure(checkoutResult)),
+            description: toBranchActionErrorMessage(
+              squashAtomCommandFailure(checkoutResult),
+              messages,
+            ),
           }),
         );
       }
@@ -704,7 +709,10 @@ export function BranchToolbarBranchSelector({
           stackedThreadToast({
             type: "error",
             title: gt`Failed to create and switch ref.`,
-            description: toBranchActionErrorMessage(squashAtomCommandFailure(createBranchResult)),
+            description: toBranchActionErrorMessage(
+              squashAtomCommandFailure(createBranchResult),
+              messages,
+            ),
           }),
         );
       }
@@ -815,11 +823,21 @@ export function BranchToolbarBranchSelector({
     activeThreadBranch,
     resolvedActiveBranch,
   });
-  const branchPr = resolveDisplayedThreadPr({
+  const detectedBranchPr = resolveDisplayedThreadPr({
     threadBranch: branchPrBranch,
     gitStatus: branchStatusQuery.data,
     pullRequests: serverThread?.pullRequests,
   });
+  const branchPr = useBranchPullRequestLinkedElsewhere(
+    environmentId,
+    serverThread ??
+      (draftThread
+        ? { projectId: draftThread.projectId, worktreePath: activeWorktreePath, pullRequests: [] }
+        : null),
+    detectedBranchPr,
+  )
+    ? null
+    : detectedBranchPr;
   const {
     badge: prBadge,
     number: prNumber,
@@ -1069,11 +1087,10 @@ export function BranchToolbarBranchSelector({
             branchPr={branchPr}
             branchSourceControlProvider={branchStatusQuery.data?.sourceControlProvider}
             onActed={() => branchStatusQuery.refresh()}
+            composerTarget={composerTarget}
           />
         ) : null}
-        {displayMode === "panel" ? (
-          <ThreadDetailsIssueRows links={linkedIssues} threadRef={threadRef} />
-        ) : null}
+        {displayMode === "panel" ? <ThreadDetailsThreadIssueRows threadRef={threadRef} /> : null}
       </div>
     </BranchPicker>
   );

@@ -20,11 +20,13 @@ import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as ServerConfig from "../../config.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
+import { makeLazyProviderAdapter } from "@t3tools/provider-core/server/lazyAdapter";
+import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
 import {
-  createClaudeAdapterV2,
-  resolveClaudeModeAvailability,
-  type ClaudeAdapterV2DriverEnv,
-} from "../../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+  ClaudeAgentSdkQueryRunnerError,
+  ClaudeProviderCapabilities,
+  type ClaudeAdapterDriverEnv,
+} from "../../orchestration-v2/Adapters/ClaudeAdapterSupport.ts";
 import { ProviderDriverError } from "../Errors.ts";
 import { claudeUsageReader } from "./claudeUsage.ts";
 import { makeClaudeAuthReadiness } from "../../jones/provider/claudeAuthReadiness.ts";
@@ -76,7 +78,7 @@ const decodeClaudeSettings = Schema.decodeSync(ClaudeSettings);
 
 const DRIVER_KIND = ProviderDriverKind.make("claudeAgent");
 export type ClaudeDriverEnv =
-  | ClaudeAdapterV2DriverEnv
+  | ClaudeAdapterDriverEnv
   | ProviderHost.ProviderHost
   | ChildProcessSpawner.ChildProcessSpawner
   | ResetCreditCoordinator.ResetCreditCoordinator
@@ -195,34 +197,33 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     const authReadiness = yield* makeClaudeAuthReadiness({
       recheck: Effect.suspend(() => recheckAfterAuthChange),
     });
-    const orchestrationAdapter = yield* createClaudeAdapterV2(
-      {
-        instanceId,
-        displayName,
-        accentColor,
-        environment,
-        enabled,
-        config,
-      },
-      {
-        scopedLimitNames,
-        onUsageLimits: (update) => snapshot.applyUsageLimits(update),
-        authReadiness,
-        onSessionInit: (cwd) => Queue.offer(workspaceRescans, cwd).pipe(Effect.asVoid),
-        modelCatalog,
-        routeModelCatalog: modelRoutes.route,
-      },
-    ).pipe(
-      Effect.mapError(
-        (cause) =>
-          new ProviderDriverError({
-            driver: DRIVER_KIND,
+    const orchestrationAdapter = yield* makeLazyProviderAdapter({
+      instanceId,
+      driver: DRIVER_KIND,
+      hasNeedsOwnTurn: true,
+      getCapabilities: () => Effect.succeed(ClaudeProviderCapabilities),
+      planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
+      loadModule: () => import("../../orchestration-v2/Adapters/ClaudeAdapter.ts"),
+      create: ({ createClaudeAdapter }) =>
+        createClaudeAdapter(
+          {
             instanceId,
-            detail: "Failed to build Claude orchestration adapter.",
-            cause,
-          }),
-      ),
-    );
+            displayName,
+            accentColor,
+            environment,
+            enabled,
+            config,
+          },
+          {
+            scopedLimitNames,
+            onUsageLimits: (update) => snapshot.applyUsageLimits(update),
+            authReadiness,
+            onSessionInit: (cwd) => Queue.offer(workspaceRescans, cwd).pipe(Effect.asVoid),
+            modelCatalog,
+            routeModelCatalog: modelRoutes.route,
+          },
+        ),
+    });
     const textGeneration = yield* makeClaudeTextGeneration(
       effectiveConfig,
       processEnv,
@@ -436,14 +437,25 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       observe: Effect.fn("ClaudeDriver.observeAccount")(
         function* (cwd, runtimeMode) {
           if (runtimeMode === "auto" || runtimeMode === "full-access") {
-            const modes = yield* resolveClaudeModeAvailability({
-              settings: effectiveConfig,
-              homePath: configDir,
-              customHome,
-              cwd,
-              fileSystem,
-              path,
-            }).pipe(Effect.orElseSucceed(() => undefined));
+            // Jones: loaded lazily, as runtimeModeLimitsForCwd does, to keep it off the startup path.
+            const modes = yield* Effect.tryPromise({
+              try: () => import("../../orchestration-v2/Adapters/ClaudeModeAvailability.ts"),
+              catch: (cause) =>
+                new ClaudeAgentSdkQueryRunnerError({ cause, method: "resolveSettings" }),
+            }).pipe(
+              Effect.flatMap(({ resolveClaudeModeAvailability }) =>
+                resolveClaudeModeAvailability({
+                  settings: effectiveConfig,
+                  homePath: configDir,
+                  customHome,
+                  cwd,
+                  fileSystem,
+                  path,
+                }),
+              ),
+              Effect.provideService(HostProcess.HomeDirectory, homeDirectory),
+              Effect.orElseSucceed(() => undefined),
+            );
             if (!modes) return "probeError" as const;
             if (runtimeMode === "auto" ? modes.autoDisabled : modes.bypassDisabled)
               return "modeUnsupported" as const;
@@ -469,6 +481,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         ...fallbackContinuationIdentity,
         continuationKey: continuationGroupKey,
       },
+      // macOS keys logins by the literal config directory, even across symlinks.
+      ...((yield* HostProcess.Platform) === "darwin" && { usageLimitKey: configDir }),
       displayName,
       accentColor,
       enabled,
@@ -477,14 +491,21 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       workspaceRescans: Stream.fromQueue(workspaceRescans),
       // Unreadable settings report no limit; the thread's own notice covers a refused mode.
       runtimeModeLimitsForCwd: (cwd: string) =>
-        resolveClaudeModeAvailability({
-          settings: effectiveConfig,
-          homePath: configDir,
-          customHome,
-          cwd,
-          fileSystem,
-          path,
+        Effect.tryPromise({
+          try: () => import("../../orchestration-v2/Adapters/ClaudeModeAvailability.ts"),
+          catch: (cause) =>
+            new ClaudeAgentSdkQueryRunnerError({ cause, method: "resolveSettings" }),
         }).pipe(
+          Effect.flatMap(({ resolveClaudeModeAvailability }) =>
+            resolveClaudeModeAvailability({
+              settings: effectiveConfig,
+              homePath: configDir,
+              customHome,
+              cwd,
+              fileSystem,
+              path,
+            }),
+          ),
           Effect.map((availability) =>
             availability.autoDisabledBy === undefined
               ? []

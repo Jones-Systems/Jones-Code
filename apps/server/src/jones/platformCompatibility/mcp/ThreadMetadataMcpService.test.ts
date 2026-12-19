@@ -18,7 +18,7 @@ import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementSer
 import type * as McpInvocationContext from "../../../mcp/McpInvocationContext.ts";
 import * as ThreadMetadataMcp from "../../../mcp/ThreadMetadataMcpService.ts";
 import { emptyProjection } from "../../../orchestration-v2/ProjectionStore.ts";
-import { v2PullRequestThread } from "../../../orchestration-v2/testkit/pullRequestFixtures.ts";
+import { v2PullRequestThread } from "../../../../testkit/PullRequestFixtures.ts";
 
 const threadId = ThreadId.make("thread:metadata-caller");
 const scope: McpInvocationContext.McpInvocationScope = {

@@ -1,11 +1,10 @@
 import type { SidebarProjectSortOrder } from "@t3tools/contracts/settings";
-import { sortSidebarV2ProjectGroups } from "../../components/Sidebar.logic";
 import {
   deriveLogicalProjectKeyFromSettings,
   getProjectOrderKey,
 } from "@t3tools/client-runtime/state/project-grouping";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
-import type { Project, SidebarThreadSummary } from "../../types";
+import type { Project } from "../../types";
 import { legacyProjectCwdPreferenceKey } from "../../uiStateStore";
 
 function projectPreferenceIds(project: Project): string[] {
@@ -29,19 +28,23 @@ export function groupPreferenceIds(group: SidebarProjectSnapshot): string[] {
   return [...new Set([group.projectKey, ...group.memberProjects.flatMap(projectPreferenceIds)])];
 }
 
+/** Manual order ranks saved keys over the updated_at activity order; others keep their own. */
+export function projectOrderBaselineSortOrder(
+  sortOrder: SidebarProjectSortOrder,
+): Exclude<SidebarProjectSortOrder, "manual"> {
+  return sortOrder === "manual" ? "updated_at" : sortOrder;
+}
+
+/**
+ * Applies the saved Jones presentation order to `groups`, which must already be in the activity
+ * order for {@link projectOrderBaselineSortOrder}.
+ */
 export function orderProjectGroups(input: {
   groups: readonly SidebarProjectSnapshot[];
-  threads: readonly SidebarThreadSummary[];
   sortOrder: SidebarProjectSortOrder;
   projectOrder: readonly string[];
-  delegatedUnderParent: ReadonlySet<string>;
 }): SidebarProjectSnapshot[] {
-  const baseline = sortSidebarV2ProjectGroups(
-    input.groups,
-    input.threads,
-    input.sortOrder === "manual" ? "updated_at" : input.sortOrder,
-    input.delegatedUnderParent,
-  );
+  const baseline = [...input.groups];
   if (input.projectOrder.length === 0) return baseline;
   const ranks = new Map(input.projectOrder.map((key, index) => [key, index]));
   // Exact keys distinguish root/subdirectory groups that share a repository alias.

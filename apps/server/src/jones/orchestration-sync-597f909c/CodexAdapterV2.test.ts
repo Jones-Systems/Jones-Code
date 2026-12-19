@@ -1,4 +1,4 @@
-// Jones coverage from the Jones version of orchestration-v2/Adapters/CodexAdapterV2.test.ts.
+// Jones coverage from the Jones version of orchestration-v2/Adapters/CodexAdapter.test.ts.
 // Upstream's suite at that path covers 597f909ce78f; the cases here assert Jones behavior.
 /* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 import { historyResponseItems, selectHistory } from "@t3tools/provider-core/server/handoffBudget";
@@ -76,14 +76,15 @@ import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEve
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
-import * as ProviderReplayHarness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ModelManifest from "../../provider/ModelManifest.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import { resolveProviderCompatibility } from "../../provider/providerCompatibility.ts";
-import * as CodexAdapterV2 from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
-import * as CodexAdapterV2Testkit from "../../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
+import * as CodexAdapter from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import * as CodexAdapterSupport from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as CodexAdapterTestkit from "../../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
 import {
   withCodexReplayChildMetadata,
   makeReplayServerConfig,
@@ -97,7 +98,7 @@ import {
   makeCodexReplayTranscript,
   withReplayRequestId,
   producerCompletion,
-} from "../../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
+} from "../../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
 import { continuationPrompt } from "../../jones/updates/continuationPrompt.ts";
 import { RequiredNativeSession } from "../../jones/taskContinuation/requiredNativeSession.ts";
 import * as ControlAdmission from "../../jones/orchestration/ControlAdmission.ts";
@@ -145,6 +146,9 @@ import {
 } from "../../jones/provider/stopBudgets.ts";
 import codexCollabWire from "../../provider/testFixtures/codexMultiAgentWire.json" with { type: "json" };
 import * as ServerConfig from "../../config.ts";
+import * as ServerSettings from "../../serverSettings.ts";
+import * as CodexAdapterFixture from "../testing/CodexAdapterConstruction.testkit.ts";
+import { PROMPT_SUGGESTION_INSTRUCTION } from "@t3tools/provider-core/server/promptSuggestion";
 import { codexCapacityRetryPolicy } from "../../orchestration-v2/Adapters/CodexCapacityContinuation.ts";
 
 // Upstream's allocator draws ids from SecureRandom.
@@ -162,7 +166,7 @@ const decodeRawReplayTranscriptJson = Schema.decodeUnknownEffect(replayTranscrip
 // Every adapter turn/start carries app identity when no T3 MCP session is attached.
 const decodeReplayTranscriptJson = (input: string) =>
   decodeRawReplayTranscriptJson(input).pipe(
-    Effect.flatMap(CodexAdapterV2Testkit.CodexOrchestratorReplayHarness.decodeTranscript),
+    Effect.flatMap(CodexAdapterTestkit.CodexOrchestratorReplayHarness.decodeTranscript),
   );
 const encodeStringJson = Schema.encodeEffect(Schema.fromJsonString(Schema.String));
 const isProviderAdapterEventStreamError = Schema.is(
@@ -183,9 +187,9 @@ const layerNodeServicesWithCrypto = Layer.mergeAll(
 
 const parseCodexGoalCommand = (text: string) => parseGoalCommand({ text, attachments: [] });
 
-describe("CodexAdapterV2 context usage", () => {
+describe("CodexAdapter context usage", () => {
   it("uses the current context rather than cumulative processed tokens", () => {
-    const usage = CodexAdapterV2.codexProviderTurnTokenUsage(
+    const usage = CodexAdapter.codexProviderTurnTokenUsage(
       {
         total: {
           totalTokens: 180_000,
@@ -218,7 +222,7 @@ describe("CodexAdapterV2 context usage", () => {
   });
 });
 
-describe("CodexAdapterV2 assistant message streaming", () => {
+describe("CodexAdapter assistant message streaming", () => {
   it.effect("flushes buffered text synchronously before item and turn completion", () =>
     Effect.gen(function* () {
       const updates = yield* Ref.make<ReadonlyArray<ProviderTextDeltaUpdate>>([]);
@@ -248,11 +252,11 @@ describe("CodexAdapterV2 assistant message streaming", () => {
   );
 });
 
-describe("CodexAdapterV2 runtime policy", () => {
+describe("CodexAdapter runtime policy", () => {
   it.effect("routes subscription-sharing subagents through T3 delegation", () =>
     Effect.gen(function* () {
       const build = (subscriptionSharing: boolean) =>
-        CodexAdapterV2.buildCodexTurnStartParams({
+        CodexAdapter.buildCodexTurnStartParams({
           nativeThreadId: "native-delegation",
           codexInput: [{ type: "text", text: "Ask a subagent to review this change." }],
           runtimePolicy: { runtimeMode: "full-access", interactionMode: "default", cwd: null },
@@ -280,7 +284,7 @@ describe("CodexAdapterV2 runtime policy", () => {
       Effect.gen(function* () {
         for (const interactionMode of ["plan", "default"] as const) {
           for (const reasoningEffort of [undefined, "high"] as const) {
-            const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
+            const params = yield* CodexAdapter.buildCodexTurnStartParams({
               nativeThreadId: "native-mode-switch",
               codexInput: [{ type: "text", text: "test" }],
               runtimePolicy: { runtimeMode: "full-access", interactionMode, cwd: null },
@@ -321,7 +325,7 @@ describe("CodexAdapterV2 runtime policy", () => {
       const build = (
         runtimeMode: "approval-required" | "auto-accept-edits" | "auto" | "full-access",
       ) =>
-        CodexAdapterV2.buildCodexTurnStartParams({
+        CodexAdapter.buildCodexTurnStartParams({
           nativeThreadId: `native-${runtimeMode}`,
           codexInput: [{ type: "text", text: "test" }],
           runtimePolicy: {
@@ -370,7 +374,7 @@ describe("CodexAdapterV2 runtime policy", () => {
         extraRoots: ["/work/api"],
       };
       const build = (runtimeMode: "approval-required" | "auto-accept-edits" | "full-access") =>
-        CodexAdapterV2.buildCodexTurnStartParams({
+        CodexAdapter.buildCodexTurnStartParams({
           nativeThreadId: `native-workspace-${runtimeMode}`,
           codexInput: [{ type: "text", text: "test" }],
           runtimePolicy: { runtimeMode, interactionMode: "default", cwd: "/work/app", workspace },
@@ -401,7 +405,7 @@ describe("CodexAdapterV2 runtime policy", () => {
       const policy = { runtimeMode: "full-access", interactionMode: "default", cwd: null } as const;
       const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
       const appContext = [{ key: "mcp_app_todos_list_todos_item-1", text: "Filtered to overdue" }];
-      const alone = yield* CodexAdapterV2.buildCodexTurnStartParams({
+      const alone = yield* CodexAdapter.buildCodexTurnStartParams({
         nativeThreadId: "native-app-context",
         codexInput: [{ type: "text", text: "what's on my list?" }],
         runtimePolicy: policy,
@@ -412,7 +416,7 @@ describe("CodexAdapterV2 runtime policy", () => {
         jones_code_identity: { kind: "application", value: buildAppIdentityInstructions() },
         "mcp_app_todos_list_todos_item-1": { kind: "untrusted", value: "Filtered to overdue" },
       });
-      const withT3 = yield* CodexAdapterV2.buildCodexTurnStartParams({
+      const withT3 = yield* CodexAdapter.buildCodexTurnStartParams({
         nativeThreadId: "native-app-context",
         codexInput: [{ type: "text", text: "what's on my list?" }],
         runtimePolicy: policy,
@@ -430,7 +434,7 @@ describe("CodexAdapterV2 runtime policy", () => {
 
   it.effect("adds default-mode developer instructions when the T3 MCP server is attached", () =>
     Effect.gen(function* () {
-      const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
+      const params = yield* CodexAdapter.buildCodexTurnStartParams({
         nativeThreadId: "native-orchestration-instructions",
         codexInput: [{ type: "text", text: "delegate this task" }],
         runtimePolicy: {
@@ -467,7 +471,7 @@ describe("CodexAdapterV2 runtime policy", () => {
 
   it.effect("selects native default mode without advertising unavailable T3 MCP tools", () =>
     Effect.gen(function* () {
-      const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
+      const params = yield* CodexAdapter.buildCodexTurnStartParams({
         nativeThreadId: "native-default-without-t3-mcp",
         codexInput: [{ type: "text", text: "implement this task" }],
         runtimePolicy: {
@@ -504,7 +508,7 @@ describe("CodexAdapterV2 runtime policy", () => {
 
   it.effect("selects native plan mode with attached T3 tool context and no prompt override", () =>
     Effect.gen(function* () {
-      const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
+      const params = yield* CodexAdapter.buildCodexTurnStartParams({
         nativeThreadId: "native-plan-with-t3-mcp",
         codexInput: [{ type: "text", text: "plan this task" }],
         runtimePolicy: {
@@ -532,7 +536,7 @@ describe("CodexAdapterV2 runtime policy", () => {
 
   it.effect("keeps Codex in plan mode without referencing unavailable T3 MCP tools", () =>
     Effect.gen(function* () {
-      const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
+      const params = yield* CodexAdapter.buildCodexTurnStartParams({
         nativeThreadId: "native-plan-without-t3-mcp",
         codexInput: [{ type: "text", text: "plan this task" }],
         runtimePolicy: {
@@ -554,7 +558,7 @@ describe("CodexAdapterV2 runtime policy", () => {
 
   it.effect("compiles per-turn Codex model options and cwd from their owning inputs", () =>
     Effect.gen(function* () {
-      const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
+      const params = yield* CodexAdapter.buildCodexTurnStartParams({
         nativeThreadId: "native-model-options",
         codexInput: [{ type: "text", text: "test" }],
         runtimePolicy: {
@@ -579,7 +583,7 @@ describe("CodexAdapterV2 runtime policy", () => {
       assert.equal(params.collaborationMode?.settings.model, "gpt-5.4");
       assert.equal(params.collaborationMode?.settings.reasoning_effort, "xhigh");
 
-      const managed = yield* CodexAdapterV2.buildCodexTurnStartParams({
+      const managed = yield* CodexAdapter.buildCodexTurnStartParams({
         nativeThreadId: "native-model-options",
         codexInput: [{ type: "text", text: "test" }],
         runtimePolicy: {
@@ -599,7 +603,7 @@ describe("CodexAdapterV2 runtime policy", () => {
   );
 });
 
-describe("CodexAdapterV2 process spawning", () => {
+describe("CodexAdapter process spawning", () => {
   it("injects cwd, model, and MCP authorization into thread-scoped params", () => {
     const threadId = ThreadId.make("thread-codex-mcp");
     const mcpSession = {
@@ -613,7 +617,7 @@ describe("CodexAdapterV2 process spawning", () => {
     };
 
     assert.deepEqual(
-      CodexAdapterV2.codexThreadRuntimeParams({
+      CodexAdapter.codexThreadRuntimeParams({
         threadId: mcpSession.threadId,
         mcpSession,
         modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
@@ -657,7 +661,7 @@ describe("CodexAdapterV2 process spawning", () => {
 
   it.effect("resolves Windows command shims through the shared spawn policy", () =>
     Effect.gen(function* () {
-      const command = yield* CodexAdapterV2.makeCodexAppServerSpawnCommand({
+      const command = yield* CodexAdapter.makeCodexAppServerSpawnCommand({
         command: "codex",
         args: ["app-server", "argument with spaces"],
         cwd: "C:\\workspace",
@@ -694,7 +698,7 @@ describe("CodexAdapterV2 process spawning", () => {
 
   it.effect("uses direct execution for native executables", () =>
     Effect.gen(function* () {
-      const command = yield* CodexAdapterV2.makeCodexAppServerSpawnCommand({
+      const command = yield* CodexAdapter.makeCodexAppServerSpawnCommand({
         command: "codex.exe",
         args: ["app-server"],
       });
@@ -724,9 +728,9 @@ describe("CodexAdapterV2 process spawning", () => {
           PlatformError.systemError({ _tag: "NotFound", module: "ChildProcess", method: "spawn" }),
         );
       });
-      const factory = yield* CodexAdapterV2.CodexAppServerClientFactory.pipe(
+      const factory = yield* CodexAdapterSupport.CodexAppServerClientFactory.pipe(
         Effect.provide(
-          CodexAdapterV2.layerAppServerClientFactory.pipe(
+          CodexAdapterSupport.layerAppServerClientFactory.pipe(
             Layer.provide(ProcessAttribution.layer),
             Layer.provide(PortScanner.layerTest),
           ),
@@ -741,10 +745,10 @@ describe("CodexAdapterV2 process spawning", () => {
       const open = (environment: NodeJS.ProcessEnv) =>
         factory
           .open({
-            instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+            instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
             threadId: ThreadId.make("thread-launch-args"),
             providerSessionId: ProviderSessionId.make("provider-session-launch-args"),
-            runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+            runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy.make({
               runtimeMode: "full-access",
               interactionMode: "default",
               cwd: "/workspace",
@@ -784,8 +788,8 @@ describe("CodexAdapterV2 process spawning", () => {
         fs.remove(value.baseDir, { recursive: true }).pipe(Effect.orDie),
       );
       const home = path.join(config.baseDir, "synthetic-home");
-      const adapter = yield* CodexAdapterV2.createCodexAdapterV2({
-        instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+      const adapter = yield* CodexAdapter.createCodexAdapter({
+        instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
         displayName: undefined,
         environment: [],
         enabled: true,
@@ -793,10 +797,11 @@ describe("CodexAdapterV2 process spawning", () => {
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
-            CodexAdapterV2.layerAppServerClientFactory,
+            CodexAdapterSupport.layerAppServerClientFactory,
             Layer.succeed(ServerConfig.ServerConfig, config),
             ControlAdmission.layer,
-            // createCodexAdapterV2 also reads PortDiscovery for its command-stop watcher.
+            ServerSettings.layerTest(),
+            // createCodexAdapter also reads PortDiscovery for its command-stop watcher.
           ).pipe(
             Layer.provide(ProcessAttribution.layer),
             Layer.provideMerge(PortScanner.layerTest),
@@ -843,7 +848,7 @@ describe("registerCodexAppServerProcess", () => {
           Scope.close(scope, Exit.void),
         );
 
-        yield* CodexAdapterV2.registerCodexAppServerProcess({
+        yield* CodexAdapter.registerCodexAppServerProcess({
           pid: 4_242,
           threadId: ThreadId.make("thread-1"),
           processAttribution: attribution,
@@ -884,9 +889,11 @@ describe("registerCodexAppServerProcess", () => {
             getInputFd: () => Sink.drain,
             getOutputFd: () => Stream.empty,
           });
-          const factory = yield* CodexAdapterV2.CodexAppServerClientFactory.pipe(
+          const factory = yield* CodexAdapterSupport.CodexAppServerClientFactory.pipe(
             Effect.provide(
-              CodexAdapterV2.layerAppServerClientFactory.pipe(Layer.provide(PortScanner.layerTest)),
+              CodexAdapterSupport.layerAppServerClientFactory.pipe(
+                Layer.provide(PortScanner.layerTest),
+              ),
             ),
             Effect.provideService(FileSystem.FileSystem, FileSystem.makeNoop({})),
             Effect.provideService(ProcessAttribution.ProcessAttribution, attribution),
@@ -901,7 +908,7 @@ describe("registerCodexAppServerProcess", () => {
           );
           yield* factory
             .open({
-              instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+              instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
               threadId: ThreadId.make("app-thread-1"),
               providerSessionId: ProviderSessionId.make("session-with-different-id"),
               runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
@@ -922,10 +929,10 @@ describe("registerCodexAppServerProcess", () => {
   );
 });
 
-describe("CodexAdapterV2 dynamic tool projection", () => {
+describe("CodexAdapter dynamic tool projection", () => {
   it.effect("keeps a failed Sky MCP call in Computer Use when its error has no metadata", () =>
     Effect.gen(function* () {
-      const projection = yield* CodexAdapterV2.projectCodexDynamicToolItem({
+      const projection = yield* CodexAdapter.projectCodexDynamicToolItem({
         type: "mcpToolCall",
         id: "failed-sky-js",
         server: "node_repl",
@@ -951,7 +958,7 @@ describe("CodexAdapterV2 dynamic tool projection", () => {
     "preserves a bare js action's title and computer surface when %s without result metadata",
     (status) =>
       Effect.gen(function* () {
-        const projection = yield* CodexAdapterV2.projectCodexDynamicToolItem({
+        const projection = yield* CodexAdapter.projectCodexDynamicToolItem({
           type: "dynamicToolCall",
           id: "bare-js",
           tool: "js",
@@ -982,18 +989,18 @@ describe("CodexAdapterV2 dynamic tool projection", () => {
           result: { content: [] },
         };
         assert.equal(
-          (yield* CodexAdapterV2.projectCodexDynamicToolItem(call)).title,
+          (yield* CodexAdapter.projectCodexDynamicToolItem(call)).title,
           "Inspect Saga music screen",
         );
         assert.equal(
-          (yield* CodexAdapterV2.projectCodexDynamicToolItem({
+          (yield* CodexAdapter.projectCodexDynamicToolItem({
             ...call,
             arguments: { title: "  " },
           })).title,
           server === "cua_repl" ? "Computer use" : "Run JavaScript",
         );
         assert.equal(
-          (yield* CodexAdapterV2.projectCodexDynamicToolItem({ ...call, server: "github" })).title,
+          (yield* CodexAdapter.projectCodexDynamicToolItem({ ...call, server: "github" })).title,
           "js",
         );
       }).pipe(Effect.provide(layerNodeServicesWithCrypto)),
@@ -1003,7 +1010,7 @@ describe("CodexAdapterV2 dynamic tool projection", () => {
     "presents ordinary MCP calls when %s",
     (status) =>
       Effect.gen(function* () {
-        const projection = yield* CodexAdapterV2.projectCodexDynamicToolItem({
+        const projection = yield* CodexAdapter.projectCodexDynamicToolItem({
           type: "mcpToolCall",
           id: "weather-call",
           server: "weather",
@@ -1023,7 +1030,7 @@ describe("CodexAdapterV2 dynamic tool projection", () => {
 
   it.effect("uses Codex connector names without reading a display title from arguments", () =>
     Effect.gen(function* () {
-      const projection = yield* CodexAdapterV2.projectCodexDynamicToolItem({
+      const projection = yield* CodexAdapter.projectCodexDynamicToolItem({
         type: "mcpToolCall",
         id: "connector-call",
         server: "_apps",
@@ -1052,7 +1059,7 @@ describe("CodexAdapterV2 dynamic tool projection", () => {
 
   it.effect("preserves native browser and app icons alongside MCP tool output", () =>
     Effect.gen(function* () {
-      const browser = yield* CodexAdapterV2.projectCodexDynamicToolItem({
+      const browser = yield* CodexAdapter.projectCodexDynamicToolItem({
         type: "mcpToolCall",
         id: "browser",
         server: "browser",
@@ -1080,7 +1087,7 @@ describe("CodexAdapterV2 dynamic tool projection", () => {
         faviconUrl: "https://example.com/icon.png",
       });
       assert.equal(browser.toolSource?.name, "Chrome");
-      const app = yield* CodexAdapterV2.projectCodexDynamicToolItem({
+      const app = yield* CodexAdapter.projectCodexDynamicToolItem({
         type: "mcpToolCall",
         id: "app",
         server: "computer",
@@ -1107,7 +1114,7 @@ describe("CodexAdapterV2 dynamic tool projection", () => {
 
   it.effect("preserves MCP arguments and prefers structured output", () =>
     Effect.gen(function* () {
-      const projection = yield* CodexAdapterV2.projectCodexDynamicToolItem({
+      const projection = yield* CodexAdapter.projectCodexDynamicToolItem({
         type: "mcpToolCall",
         id: "call-create-threads",
         server: "t3-code",
@@ -1139,7 +1146,7 @@ describe("CodexAdapterV2 dynamic tool projection", () => {
 
   it.effect("preserves namespaced dynamic tool output", () =>
     Effect.gen(function* () {
-      const projection = yield* CodexAdapterV2.projectCodexDynamicToolItem({
+      const projection = yield* CodexAdapter.projectCodexDynamicToolItem({
         type: "dynamicToolCall",
         id: "call-dynamic",
         namespace: "workspace",
@@ -1160,11 +1167,11 @@ describe("CodexAdapterV2 dynamic tool projection", () => {
   );
 });
 
-describe("CodexAdapterV2 native protocol logging", () => {
+describe("CodexAdapter native protocol logging", () => {
   it.effect("suppresses account and configuration responses before writing the native trace", () =>
     Effect.gen(function* () {
       const writes: unknown[] = [];
-      const log = CodexAdapterV2.makeCodexAppServerProtocolLogger({
+      const log = CodexAdapter.makeCodexAppServerProtocolLogger({
         providerSessionId: ProviderSessionId.make("synthetic-logging-session"),
         nativeEventLogger: {
           filePath: "/tmp/synthetic-events.log",
@@ -1219,7 +1226,7 @@ describe("CodexAdapterV2 native protocol logging", () => {
       };
       const threadId = ThreadId.make("thread-1");
       const providerSessionId = ProviderSessionId.make("provider-session-1");
-      const protocolLogger = CodexAdapterV2.makeCodexAppServerProtocolLogger({
+      const protocolLogger = CodexAdapter.makeCodexAppServerProtocolLogger({
         nativeEventLogger: logger,
         providerSessionId,
       });
@@ -1339,13 +1346,13 @@ describe("Codex native Auto account proof", () => {
               throw new Error("Unexpected account proof RPC");
           }
         })) as CodexClient.CodexAppServerClient["Service"]["request"];
-      const policy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      const policy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
         runtimeMode: "full-access",
         interactionMode: "default",
         cwd: "/synthetic/workspace",
         autoAccountDigest: accountIdentityDigest("codex", accountId),
       });
-      const verify = CodexAdapterV2.readRoutedCodexAccount({ request }, policy, {});
+      const verify = CodexAdapter.readRoutedCodexAccount({ request }, policy, {});
       assert.isFalse(yield* verify);
       assert.deepEqual(requests, ["account/read", "config/read", "account/rateLimits/read"]);
       usage = { accountId, ordinaryUsageAllowed: true };
@@ -1358,20 +1365,20 @@ describe("Codex native Auto account proof", () => {
   );
 });
 
-describe("CodexAdapterV2 rollback mapping", () => {
+describe("CodexAdapter rollback mapping", () => {
   it.effect("derives native rollback count from durable provider turns", () =>
     Effect.gen(function* () {
       const now = yield* DateTime.now;
       const providerThreadId = ProviderThreadId.make("provider-thread-codex-rollback");
       const providerThread: OrchestrationV2ProviderThread = {
         id: providerThreadId,
-        driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+        driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
         providerInstanceId: ProviderInstanceId.make("codex"),
         providerSessionId: ProviderSessionId.make("provider-session-codex-rollback"),
         appThreadId: ThreadId.make("thread-codex-rollback"),
         ownerNodeId: null,
         nativeThreadRef: {
-          driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+          driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
           nativeId: "native-thread-codex-rollback",
           strength: "strong",
         },
@@ -1394,7 +1401,7 @@ describe("CodexAdapterV2 rollback mapping", () => {
         nodeId: NodeId.make(`node-${id}`),
         runAttemptId: RunAttemptId.make(`run-attempt-${id}`),
         nativeTurnRef: {
-          driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+          driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
           nativeId: `native-${id}`,
           strength: "strong",
         },
@@ -1412,7 +1419,7 @@ describe("CodexAdapterV2 rollback mapping", () => {
         nativeTurnRef: null,
       };
 
-      const numTurns = yield* CodexAdapterV2.resolveCodexRollbackTurnCount({
+      const numTurns = yield* CodexAdapter.resolveCodexRollbackTurnCount({
         providerThread,
         target: {
           type: "provider_turn",
@@ -1428,17 +1435,17 @@ describe("CodexAdapterV2 rollback mapping", () => {
   );
 });
 
-describe("CodexAdapterV2 fork boundary", () => {
+describe("CodexAdapter fork boundary", () => {
   const providerThreadId = ProviderThreadId.make("provider-thread-codex-fork-boundary");
   const makeProviderThread = (now: DateTime.Utc): OrchestrationV2ProviderThread => ({
     id: providerThreadId,
-    driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+    driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
     providerInstanceId: ProviderInstanceId.make("codex"),
     providerSessionId: ProviderSessionId.make("provider-session-codex-fork-boundary"),
     appThreadId: ThreadId.make("thread-codex-fork-boundary"),
     ownerNodeId: null,
     nativeThreadRef: {
-      driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+      driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
       nativeId: "native-thread-codex-fork-boundary",
       strength: "strong",
     },
@@ -1463,8 +1470,8 @@ describe("CodexAdapterV2 fork boundary", () => {
     runAttemptId: RunAttemptId.make(`run-attempt-${id}`),
     nativeTurnRef:
       nativeId === null
-        ? { driver: CodexAdapterV2.CODEX_DRIVER_KIND, nativeId: null, strength: "none" }
-        : { driver: CodexAdapterV2.CODEX_DRIVER_KIND, nativeId, strength: "strong" },
+        ? { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, nativeId: null, strength: "none" }
+        : { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, nativeId, strength: "strong" },
     ordinal,
     status: "completed",
     startedAt: now,
@@ -1477,7 +1484,7 @@ describe("CodexAdapterV2 fork boundary", () => {
       const firstTurn = makeProviderTurn("provider-turn-first", 1, "native-turn-first", now);
       const secondTurn = makeProviderTurn("provider-turn-second", 2, "native-turn-second", now);
 
-      const boundary = yield* CodexAdapterV2.resolveCodexForkBoundary({
+      const boundary = yield* CodexAdapter.resolveCodexForkBoundary({
         sourceProviderThread: makeProviderThread(now),
         sourceProviderTurns: [firstTurn, secondTurn],
         providerTurnId: firstTurn.id,
@@ -1497,7 +1504,7 @@ describe("CodexAdapterV2 fork boundary", () => {
       const firstTurn = makeProviderTurn("provider-turn-first", 1, null, now);
       const secondTurn = makeProviderTurn("provider-turn-second", 2, "native-turn-second", now);
 
-      const boundary = yield* CodexAdapterV2.resolveCodexForkBoundary({
+      const boundary = yield* CodexAdapter.resolveCodexForkBoundary({
         sourceProviderThread: makeProviderThread(now),
         sourceProviderTurns: [firstTurn, secondTurn],
         providerTurnId: firstTurn.id,
@@ -1513,10 +1520,10 @@ const DEFAULT_CODEX_SETTINGS = Schema.decodeSync(CodexSettings)({});
 const CHATGPT_SHARING_LIMIT_MESSAGE =
   "stream disconnected before completion: The ChatGPT user has reached their Subscription Sharing usage limit. Ask the user to try again after their usage limit resets or use an API key instead.";
 const CODEX_TEST_MODEL_SELECTION = {
-  instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+  instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
   model: "gpt-5.4",
 } satisfies ModelSelection;
-const CODEX_TEST_RUNTIME_POLICY = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+const CODEX_TEST_RUNTIME_POLICY = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
   runtimeMode: "full-access",
   interactionMode: "default",
   cwd: "/workspace",
@@ -1538,7 +1545,7 @@ function makeCodexTestAppThread(input: {
     id: input.threadId,
     projectId: ProjectId.make(`project-${input.threadId}`),
     title: CODEX_TEST_THREAD_TITLE,
-    providerInstanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+    providerInstanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
     modelSelection: CODEX_TEST_MODEL_SELECTION,
     runtimeMode: "full-access",
     interactionMode: "default",
@@ -1567,7 +1574,7 @@ function makeCodexTestTurnInput(input: {
   readonly now: DateTime.Utc;
   readonly attemptId: RunAttemptId;
   readonly text: string;
-}): ProviderAdapter.ProviderAdapterV2TurnInput {
+}): ProviderAdapter.ProviderAdapterTurnInput {
   return {
     appThread: makeCodexTestAppThread(input),
     threadId: input.threadId,
@@ -1627,7 +1634,7 @@ function replayBackgroundTerminalsList(
   ];
 }
 
-describe("CodexAdapterV2 process exit", () => {
+describe("CodexAdapter process exit", () => {
   it.effect.each([
     { exit: "numeric", active: false },
     { exit: "SIGKILL", active: true },
@@ -1644,7 +1651,7 @@ describe("CodexAdapterV2 process exit", () => {
       const physicalExit = yield* Deferred.make<void>();
       const turnStarted = yield* Deferred.make<void>();
       const turnCompleted = yield* Deferred.make<void>();
-      const events: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+      const events: Array<ProviderAdapter.ProviderAdapterEvent> = [];
       const preamble = withCodexSetupExchanges(
         codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "work" }),
       );
@@ -1679,8 +1686,8 @@ describe("CodexAdapterV2 process exit", () => {
         {},
         Effect.succeed(terminationError),
       );
-      const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
-        instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+      const adapter = yield* CodexAdapterFixture.makeCodexAdapter({
+        instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
         settings: DEFAULT_CODEX_SETTINGS,
         environment: {},
         clientFactory: {
@@ -1783,7 +1790,7 @@ describe("CodexAdapterV2 process exit", () => {
 
   it.effect("counts the app-server as a running agent until its session closes", () => {
     let runningAgents = 0;
-    const factoryLayer = CodexAdapterV2.layerAppServerClientFactory.pipe(
+    const factoryLayer = CodexAdapterSupport.layerAppServerClientFactory.pipe(
       Layer.provide(ProcessAttribution.layer),
       Layer.provide(Layer.succeed(FileSystem.FileSystem, FileSystem.makeNoop({}))),
       Layer.provide(
@@ -1827,11 +1834,11 @@ describe("CodexAdapterV2 process exit", () => {
       ),
     );
     return Effect.gen(function* () {
-      const factory = yield* CodexAdapterV2.CodexAppServerClientFactory;
+      const factory = yield* CodexAdapterSupport.CodexAppServerClientFactory;
       yield* Effect.scoped(
         factory
           .open({
-            instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+            instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
             threadId: ThreadId.make("thread-codex-agent"),
             providerSessionId: ProviderSessionId.make("session-codex-agent"),
             runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
@@ -1845,11 +1852,11 @@ describe("CodexAdapterV2 process exit", () => {
   });
 });
 
-describe("CodexAdapterV2 session initialize", () => {
+describe("CodexAdapter session initialize", () => {
   const openReplaySession = (
     transcript: CodexReplay.CodexAppServerReplayTranscript,
     beforeEmitInbound?: CodexReplay.CodexAppServerReplayDriver["beforeEmitInbound"],
-    compatibility?: CodexAdapterV2.CodexAdapterV2Options["compatibility"],
+    compatibility?: CodexAdapter.CodexAdapterOptions["compatibility"],
   ) =>
     Effect.gen(function* () {
       const driver = yield* CodexReplay.makeReplayDriver(
@@ -1857,8 +1864,8 @@ describe("CodexAdapterV2 session initialize", () => {
         beforeEmitInbound === undefined ? {} : { beforeEmitInbound },
       );
       let initializeRequests = 0;
-      const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
-        instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+      const adapter = yield* CodexAdapterFixture.makeCodexAdapter({
+        instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
         settings: DEFAULT_CODEX_SETTINGS,
         environment: {},
         ...(compatibility === undefined ? {} : { compatibility }),
@@ -1881,7 +1888,7 @@ describe("CodexAdapterV2 session initialize", () => {
               Effect.mapError(
                 (cause) =>
                   new ProviderAdapter.ProviderAdapterOpenSessionError({
-                    driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+                    driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
                     providerSessionId: openInput.providerSessionId,
                     cause,
                   }),
@@ -1928,7 +1935,7 @@ describe("CodexAdapterV2 session initialize", () => {
           readonly onResponse?: (method: string) => Effect.Effect<void>;
           readonly allowUnsubscribe?: boolean;
         }
-      | CodexAdapterV2.CodexAdapterV2Options["compatibility"] = {},
+      | CodexAdapter.CodexAdapterOptions["compatibility"] = {},
   ) =>
     Effect.gen(function* () {
       const options = typeof optionsOrCompatibility === "function" ? {} : optionsOrCompatibility;
@@ -1952,8 +1959,8 @@ describe("CodexAdapterV2 session initialize", () => {
       yield* Effect.addFinalizer(() =>
         fileSystem.remove(serverConfig.baseDir, { recursive: true }).pipe(Effect.orDie),
       );
-      const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
-        instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+      const adapter = yield* CodexAdapterFixture.makeCodexAdapter({
+        instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
         settings: DEFAULT_CODEX_SETTINGS,
         environment: {},
         ...(compatibility === undefined ? {} : { compatibility }),
@@ -2020,7 +2027,7 @@ describe("CodexAdapterV2 session initialize", () => {
               Effect.mapError(
                 (cause) =>
                   new ProviderAdapter.ProviderAdapterOpenSessionError({
-                    driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+                    driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
                     providerSessionId: openInput.providerSessionId,
                     cause,
                   }),
@@ -2040,7 +2047,7 @@ describe("CodexAdapterV2 session initialize", () => {
         modelSelection: CODEX_TEST_MODEL_SELECTION,
         runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
       });
-      const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+      const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
       const eventPump = yield* runtime.events.pipe(
         Stream.runForEach((event) => Queue.offer(events, event)),
         Effect.forkScoped,
@@ -2097,7 +2104,7 @@ describe("CodexAdapterV2 session initialize", () => {
           ? Effect.void
           : Effect.fail(
               new ProviderAdapter.ProviderAdapterProtocolError({
-                driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+                driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
                 detail: "The prepared checkout changed while waiting.",
               }),
             ),
@@ -2226,7 +2233,7 @@ describe("CodexAdapterV2 session initialize", () => {
           Effect.succeed(
             resolveProviderCompatibility(
               ModelManifest.BUNDLED_MODEL_MANIFEST.compatibility,
-              CodexAdapterV2.CODEX_DRIVER_KIND,
+              CodexAdapterSupport.CODEX_DRIVER_KIND,
               version,
             ),
           ),
@@ -2605,13 +2612,13 @@ describe("CodexAdapterV2 session initialize", () => {
       const now = yield* DateTime.now;
       const source: OrchestrationV2ProviderThread = {
         id: ProviderThreadId.make("fork-saved-source-row"),
-        driver: CodexAdapterV2.CODEX_DRIVER_KIND,
-        providerInstanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+        driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
+        providerInstanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
         providerSessionId: null,
         appThreadId: ThreadId.make("fork-saved-source-app"),
         ownerNodeId: null,
         nativeThreadRef: {
-          driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+          driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
           nativeId: "fork-saved-source",
           strength: "strong",
         },
@@ -2688,7 +2695,7 @@ describe("CodexAdapterV2 session initialize", () => {
                       params: {
                         threadId: nativeThreadId,
                         excludeTurns: true,
-                        config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                        config: CodexAdapter.CODEX_THREAD_CONFIG,
                       },
                     },
                   },
@@ -3003,7 +3010,7 @@ describe("CodexAdapterV2 session initialize", () => {
   );
 });
 
-describe("CodexAdapterV2 post-settle continuation", () => {
+describe("CodexAdapter post-settle continuation", () => {
   // The harness notifies after every recorded event or continuation, so a wait
   // re-checks exactly when the state it reads changes. Subscribing before the
   // first check means a change that lands in between is not lost.
@@ -3021,21 +3028,21 @@ describe("CodexAdapterV2 post-settle continuation", () => {
 
   const makeCodexReplayHarness = (
     transcript: CodexReplay.CodexAppServerReplayTranscript,
-    onEvent: (event: ProviderAdapter.ProviderAdapterV2Event) => Effect.Effect<unknown> = () =>
+    onEvent: (event: ProviderAdapter.ProviderAdapterEvent) => Effect.Effect<unknown> = () =>
       Effect.void,
     onRequest: (method: string, params: unknown) => Effect.Effect<void> = () => Effect.void,
     readChildMetadata?: Parameters<typeof withCodexReplayChildMetadata>[2],
     beforeEmitInbound?: CodexReplay.CodexAppServerReplayDriver["beforeEmitInbound"],
-    onUsageLimits?: CodexAdapterV2.CodexAdapterV2Options["onUsageLimits"],
+    onUsageLimits?: CodexAdapter.CodexAdapterOptions["onUsageLimits"],
     promptSuggestions: Effect.Effect<boolean> = Effect.succeed(false),
     onNotification: (method: string) => Effect.Effect<void> = () => Effect.void,
-    models?: CodexAdapterV2.CodexAdapterV2Options["models"],
+    models?: CodexAdapter.CodexAdapterOptions["models"],
     producerHooks: {
       readonly onProtocolLog?: CodexClient.CodexAppServerClientOptions["logger"];
       readonly expectTermination?: boolean;
       readonly runtimeLifecycle?: ProviderAdapter.ProviderRuntimeLifecycle;
       readonly onOpen?: (
-        input: Parameters<CodexAdapterV2.CodexAppServerClientFactoryShape["open"]>[0],
+        input: Parameters<CodexAdapterSupport.CodexAppServerClientFactoryShape["open"]>[0],
       ) => Effect.Effect<void>;
       readonly onNotification?: (
         method: string,
@@ -3057,7 +3064,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         withCodexSetup(transcript),
         beforeEmitInbound === undefined ? {} : { beforeEmitInbound },
       );
-      const clientFactory: CodexAdapterV2.CodexAppServerClientFactoryShape = {
+      const clientFactory: CodexAdapterSupport.CodexAppServerClientFactoryShape = {
         open: (openInput) =>
           (producerHooks.onOpen?.(openInput) ?? Effect.void).pipe(
             Effect.andThen(
@@ -3074,7 +3081,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             Effect.mapError(
               (cause) =>
                 new ProviderAdapter.ProviderAdapterOpenSessionError({
-                  driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+                  driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
                   providerSessionId: openInput.providerSessionId,
                   cause,
                 }),
@@ -3114,8 +3121,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             ),
           ),
       };
-      const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
-        instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+      const adapter = yield* CodexAdapterFixture.makeCodexAdapter({
+        instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
         settings: DEFAULT_CODEX_SETTINGS,
         environment: {},
         clientFactory,
@@ -3152,7 +3159,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         modelSelection: CODEX_TEST_MODEL_SELECTION,
         runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
       });
-      const events: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+      const events: Array<ProviderAdapter.ProviderAdapterEvent> = [];
       const firstTerminal = yield* Deferred.make<void>();
       const eventsEnded = yield* Deferred.make<void>();
       let eventStreamFailure: unknown;
@@ -3160,6 +3167,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Stream.runForEach((event) =>
           Effect.sync(() => {
             events.push(event);
+            // A consumer acknowledges each result it takes, as the session manager does.
+            if (event.type === "turn_item.updated") runtime.onTurnItemDelivered?.(event.turnItem);
           }).pipe(
             Effect.andThen(
               event.type === "turn.terminal"
@@ -3190,17 +3199,15 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         events.filter(
           (
             event,
-          ): event is Extract<ProviderAdapter.ProviderAdapterV2Event, { type: "turn.terminal" }> =>
+          ): event is Extract<ProviderAdapter.ProviderAdapterEvent, { type: "turn.terminal" }> =>
             event.type === "turn.terminal",
         );
       const subagentUpdates = () =>
         events.filter(
           (
             event,
-          ): event is Extract<
-            ProviderAdapter.ProviderAdapterV2Event,
-            { type: "subagent.updated" }
-          > => event.type === "subagent.updated",
+          ): event is Extract<ProviderAdapter.ProviderAdapterEvent, { type: "subagent.updated" }> =>
+            event.type === "subagent.updated",
         );
       return {
         runtime,
@@ -3246,7 +3253,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                   params: {
                     threadId: nativeThreadId,
                     excludeTurns: true,
-                    config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                    config: CodexAdapter.CODEX_THREAD_CONFIG,
                   },
                 },
               },
@@ -3356,7 +3363,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           }),
           revalidateStartAdmission: Effect.fail(
             new ProviderAdapter.ProviderAdapterProtocolError({
-              driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+              driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
               detail: "Captured producer was stopped.",
             }),
           ),
@@ -3608,7 +3615,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       assert.equal(
         harness.terminalEvents()[0]?.providerTurnId,
         (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-          driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+          driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
           nativeTurnId,
         }),
       );
@@ -3653,7 +3660,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           runId: input.runId,
           providerThread: harness.providerThread,
           providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-            driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+            driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
             nativeTurnId,
           }),
           message: {
@@ -3712,7 +3719,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                 if (ordinal === 2 && attempts++ === 0)
                   return Effect.fail(
                     new ProviderAdapter.ProviderAdapterProtocolError({
-                      driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+                      driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
                       detail: "Local publication acknowledgement lost.",
                     }),
                   );
@@ -3734,7 +3741,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                 params: {
                   threadId: nativeThreadId,
                   excludeTurns: true,
-                  config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                  config: CodexAdapter.CODEX_THREAD_CONFIG,
                 },
               },
             },
@@ -3797,7 +3804,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         const nativeTurnId = "reset-retirement-turn";
         const reading = yield* Deferred.make<void>();
         let opened:
-          | Parameters<CodexAdapterV2.CodexAppServerClientFactoryShape["open"]>[0]
+          | Parameters<CodexAdapterSupport.CodexAppServerClientFactoryShape["open"]>[0]
           | undefined;
         const failure = { message: "Usage limit reached.", codexErrorInfo: "usageLimitExceeded" };
         const harness = yield* makeCodexReplayHarness(
@@ -3885,7 +3892,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         assert.equal(
           terminal.providerTurnId,
           (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-            driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+            driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
             nativeTurnId,
           }),
         );
@@ -3908,7 +3915,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     () =>
       Effect.gen(function* () {
         let opened:
-          | Parameters<CodexAdapterV2.CodexAppServerClientFactoryShape["open"]>[0]
+          | Parameters<CodexAdapterSupport.CodexAppServerClientFactoryShape["open"]>[0]
           | undefined;
         let sends = 0;
         const harness = yield* makeCodexReplayHarness(
@@ -3993,7 +4000,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                   params: {
                     threadId: nativeThreadId,
                     excludeTurns: true,
-                    config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                    config: CodexAdapter.CODEX_THREAD_CONFIG,
                   },
                 },
               },
@@ -4247,7 +4254,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               params: {
                 threadId: "saved-sibling",
                 excludeTurns: true,
-                config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                config: CodexAdapter.CODEX_THREAD_CONFIG,
               },
             },
           },
@@ -4291,7 +4298,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           id: ProviderThreadId.make("saved-sibling"),
           appThreadId: ThreadId.make("saved-sibling"),
           nativeThreadRef: {
-            driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+            driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
             nativeId: "saved-sibling",
             strength: "strong" as const,
           },
@@ -5234,7 +5241,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.gen(function* () {
         const nativeThreadId = `inject-${response}`;
         const prompt = "Only the current request";
-        const history: ProviderAdapter.ProviderAdapterV2HistoricalContext = {
+        const history: ProviderAdapter.ProviderAdapterHistoricalContext = {
           context: "Historical conversation",
           messages: (["user", "assistant"] as const).map((role) => ({
             role,
@@ -5570,16 +5577,22 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             mcp_optional_startup_grace_ms: 10_000,
             "features.concurrent_reasoning_summaries": true,
             "shell_environment_policy.set.T3CODE_THREAD_ID": `thread-${scenario}`,
+            // Upstream marks every stdio server Codex starts as one of T3's.
+            "mcp_servers.envprobe.env.T3CODE_MCP_SERVER": "1",
             "mcp_servers.envprobe.env.T3CODE_THREAD_ID": `thread-${scenario}`,
             "mcp_servers.shared": {
               command: "node",
               args: ["shared.js"],
-              env: { SOURCE: "pilot", T3CODE_THREAD_ID: `thread-${scenario}` },
+              env: {
+                SOURCE: "pilot",
+                T3CODE_THREAD_ID: `thread-${scenario}`,
+                T3CODE_MCP_SERVER: "1",
+              },
             },
             "mcp_servers.managed": {
               command: "node",
               args: [],
-              env: { T3CODE_THREAD_ID: `thread-${scenario}` },
+              env: { T3CODE_THREAD_ID: `thread-${scenario}`, T3CODE_MCP_SERVER: "1" },
             },
             "mcp_servers.switched": { url: "https://example.com/mcp", http_headers: {} },
             "mcp_servers.remote.enabled": false,
@@ -5728,8 +5741,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.never,
       );
 
-      const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
-        instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+      const adapter = yield* CodexAdapterFixture.makeCodexAdapter({
+        instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
         settings: DEFAULT_CODEX_SETTINGS,
         environment: {},
         clientFactory: { open: () => Effect.succeed(client) },
@@ -5842,7 +5855,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                       method: "thread/start",
                       params: {
                         config: {
-                          ...CodexAdapterV2.CODEX_THREAD_CONFIG,
+                          ...CodexAdapter.CODEX_THREAD_CONFIG,
                           skills: { config: [{ name: "grill-me", enabled: false }] },
                         },
                       },
@@ -6004,7 +6017,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           }),
         );
         const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-          driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+          driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
           nativeTurnId,
         });
         const interrupt = stopRequested
@@ -6364,7 +6377,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               params: {
                 threadId: nativeThreadId,
                 expectedTurnId: nativeTurnId,
-                prompt: CodexAdapterV2.CODEX_PROMPT_SUGGESTION_PROMPT,
+                prompt: PROMPT_SUGGESTION_INSTRUCTION,
                 effort: "low",
               },
             },
@@ -6411,7 +6424,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         [
           {
             type: "prompt_suggestion.updated",
-            driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+            driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
             threadId: harness.threadId,
             runId: turnInput.runId,
             text: "add tests for subtract",
@@ -6421,11 +6434,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
-  const assistantMessages = (events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>) =>
+  const assistantMessages = (events: ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>) =>
     events.filter(
       (
         event,
-      ): event is Extract<ProviderAdapter.ProviderAdapterV2Event, { type: "message.updated" }> =>
+      ): event is Extract<ProviderAdapter.ProviderAdapterEvent, { type: "message.updated" }> =>
         event.type === "message.updated" && event.message.role === "assistant",
     );
 
@@ -7041,7 +7054,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           ...CODEX_TEST_MODEL_SELECTION,
           options: [{ id: "cyberAccessProgram", value: "standard" }],
         };
-        const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
+        const params = yield* CodexAdapter.buildCodexTurnStartParams({
           nativeThreadId,
           codexInput: [{ type: "text", text: "work" }],
           runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
@@ -7295,7 +7308,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     Effect.gen(function* () {
       const nativeThreadId = "kept-context-thread";
       const nativeTurnId = "kept-context-turn";
-      const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
+      const params = yield* CodexAdapter.buildCodexTurnStartParams({
         nativeThreadId,
         codexInput: [{ type: "text", text: "work" }],
         runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
@@ -7781,7 +7794,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                   method: "thread/start",
                   params: {
                     config: {
-                      ...CodexAdapterV2.CODEX_THREAD_CONFIG,
+                      ...CodexAdapter.CODEX_THREAD_CONFIG,
                       model_reasoning_effort: "medium",
                     },
                   },
@@ -7871,7 +7884,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               params: {
                 threadId: nativeThreadId,
                 excludeTurns: true,
-                config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                config: CodexAdapter.CODEX_THREAD_CONFIG,
               },
             },
           },
@@ -7889,7 +7902,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               params: {
                 threadId: nativeThreadId,
                 excludeTurns: true,
-                config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                config: CodexAdapter.CODEX_THREAD_CONFIG,
               },
             },
           },
@@ -7907,7 +7920,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               params: {
                 threadId: nativeThreadId,
                 excludeTurns: true,
-                config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                config: CodexAdapter.CODEX_THREAD_CONFIG,
               },
             },
           },
@@ -7965,7 +7978,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
   it.effect("resumes and forks a thread at the selected reasoning effort", () =>
     Effect.gen(function* () {
       const nativeThreadId = "effort-source";
-      const config = { ...CodexAdapterV2.CODEX_THREAD_CONFIG, model_reasoning_effort: "high" };
+      const config = { ...CodexAdapter.CODEX_THREAD_CONFIG, model_reasoning_effort: "high" };
       const exchange = (
         id: number,
         method: string,
@@ -8060,7 +8073,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         excludeTurns: true,
         cwd: CODEX_TEST_RUNTIME_POLICY.cwd,
         model: CODEX_TEST_MODEL_SELECTION.model,
-        config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+        config: CodexAdapter.CODEX_THREAD_CONFIG,
       };
       const entries: Array<CodexReplay.CodexAppServerReplayEntry> = [
         ...codexReplayPreamble({
@@ -8166,7 +8179,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         excludeTurns: true,
         cwd: CODEX_TEST_RUNTIME_POLICY.cwd,
         model: CODEX_TEST_MODEL_SELECTION.model,
-        config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+        config: CodexAdapter.CODEX_THREAD_CONFIG,
       };
       const closed: CodexReplay.CodexAppServerReplayEntry = {
         type: "emit_inbound",
@@ -8469,7 +8482,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           );
         }
       }
-      const milestones = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+      const milestones = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
       const starts: Array<unknown> = [];
       let interrupts = 0;
       const retryStarted = yield* Deferred.make<void>();
@@ -8648,7 +8661,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                 params: {
                   threadId: nativeThreadId,
                   expectedTurnId: nativeTurnId(1),
-                  prompt: CodexAdapterV2.CODEX_PROMPT_SUGGESTION_PROMPT,
+                  prompt: PROMPT_SUGGESTION_INSTRUCTION,
                   effort: "low",
                 },
               },
@@ -8745,7 +8758,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           Effect.provide(
             ProviderReplayHarness.layerWithRegistry(
               { name: "codex-capacity-retry", runtimePolicyOverride: { cwd } },
-              CodexAdapterV2Testkit.layer({ transcript: localTranscript, driver }),
+              CodexAdapterTestkit.layer({ transcript: localTranscript, driver }),
               { runEffectWorker: false },
             ),
           ),
@@ -8777,7 +8790,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                   excludeTurns: true,
                   cwd: CODEX_TEST_RUNTIME_POLICY.cwd,
                   model: CODEX_TEST_MODEL_SELECTION.model,
-                  config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                  config: CodexAdapter.CODEX_THREAD_CONFIG,
                 },
               },
             },
@@ -9999,7 +10012,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           });
         }
         // Run ingestion follows these updates, so they must bracket the terminal and the images.
-        const indexOf = (predicate: (event: ProviderAdapter.ProviderAdapterV2Event) => boolean) =>
+        const indexOf = (predicate: (event: ProviderAdapter.ProviderAdapterEvent) => boolean) =>
           harness.events.findIndex(predicate);
         const started = indexOf((e) => e.type === "background_work.updated" && e.pending);
         const terminal = indexOf((e) => e.type === "turn.terminal");
@@ -10304,7 +10317,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           undefined,
           undefined,
           undefined,
-          Effect.fn("CodexAdapterV2.test.observeThreadClose")(function* (method) {
+          Effect.fn("CodexAdapter.test.observeThreadClose")(function* (method) {
             if (method !== "thread/closed") return;
             // Handler entry fences the preceding frame on the serialized reader.
             closeFrames++;
@@ -10644,7 +10657,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           ProviderReplayHarness.layerWithRegistry(
             { name: "codex-background-stop", runtimePolicyOverride: { cwd } },
-            CodexAdapterV2Testkit.layer({
+            CodexAdapterTestkit.layer({
               transcript: localTranscript,
               driver: replayDriver,
             }),
@@ -10761,7 +10774,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           ProviderReplayHarness.layerWithRegistry(
             { name: "codex-background-stop-untracked", runtimePolicyOverride: { cwd } },
-            CodexAdapterV2Testkit.layer({
+            CodexAdapterTestkit.layer({
               transcript: withCodexSetup(localTranscript, "Background stop untracked"),
             }),
             { runEffectWorker: false },
@@ -10957,7 +10970,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         (
           event,
         ): event is Extract<
-          ProviderAdapter.ProviderAdapterV2Event,
+          ProviderAdapter.ProviderAdapterEvent,
           { type: "provider_turn.updated" }
         > => event.type === "provider_turn.updated",
       )?.providerTurn.id;
@@ -10975,7 +10988,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       assert.isAtLeast(terminalIndex, 0);
 
       let lastCommandBeforeTerminal:
-        | Extract<ProviderAdapter.ProviderAdapterV2Event, { type: "turn_item.updated" }>
+        | Extract<ProviderAdapter.ProviderAdapterEvent, { type: "turn_item.updated" }>
         | undefined;
       for (let index = 0; index < terminalIndex; index++) {
         const event = harness.events[index];
@@ -11041,10 +11054,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       const commandUpdates = harness.events.filter(
         (
           event,
-        ): event is Extract<
-          ProviderAdapter.ProviderAdapterV2Event,
-          { type: "turn_item.updated" }
-        > => event.type === "turn_item.updated" && event.turnItem.type === "command_execution",
+        ): event is Extract<ProviderAdapter.ProviderAdapterEvent, { type: "turn_item.updated" }> =>
+          event.type === "turn_item.updated" && event.turnItem.type === "command_execution",
       );
       assert.isAtLeast(commandUpdates.length, 2, "start + interrupt terminalization");
       assert.equal(commandUpdates[commandUpdates.length - 1]?.turnItem.status, "interrupted");
@@ -11189,7 +11200,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
   });
 
   const assertChildProviderTerminalBeforeRoot = (
-    events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>,
+    events: ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>,
     rootThreadId: ThreadId,
   ) => {
     const terminalIndex = events.findIndex((event) => event.type === "turn.terminal");
@@ -11246,7 +11257,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         (
           event,
         ): event is Extract<
-          ProviderAdapter.ProviderAdapterV2Event,
+          ProviderAdapter.ProviderAdapterEvent,
           { type: "provider_turn.updated" }
         > => event.type === "provider_turn.updated" && event.threadId === harness.threadId,
       )?.providerTurn.id;
@@ -11262,10 +11273,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       const childCommandUpdates = harness.events.filter(
         (
           event,
-        ): event is Extract<
-          ProviderAdapter.ProviderAdapterV2Event,
-          { type: "turn_item.updated" }
-        > =>
+        ): event is Extract<ProviderAdapter.ProviderAdapterEvent, { type: "turn_item.updated" }> =>
           event.type === "turn_item.updated" &&
           event.turnItem.type === "command_execution" &&
           event.turnItem.nativeItemRef?.nativeId === INTERRUPT_CHILD_COMMAND_ITEM,
@@ -11352,7 +11360,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         (
           event,
         ): event is Extract<
-          ProviderAdapter.ProviderAdapterV2Event,
+          ProviderAdapter.ProviderAdapterEvent,
           { type: "provider_turn.updated" }
         > => event.type === "provider_turn.updated" && event.threadId === harness.threadId,
       )?.providerTurn.id;
@@ -11375,7 +11383,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         (
           event,
         ): event is Extract<
-          ProviderAdapter.ProviderAdapterV2Event,
+          ProviderAdapter.ProviderAdapterEvent,
           { type: "provider_turn.updated" }
         > =>
           event.type === "provider_turn.updated" &&
@@ -11565,7 +11573,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           (
             event,
           ): event is Extract<
-            ProviderAdapter.ProviderAdapterV2Event,
+            ProviderAdapter.ProviderAdapterEvent,
             { type: "provider_turn.updated" }
           > =>
             event.type === "provider_turn.updated" &&
@@ -11664,7 +11672,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           (
             event,
           ): event is Extract<
-            ProviderAdapter.ProviderAdapterV2Event,
+            ProviderAdapter.ProviderAdapterEvent,
             { type: "provider_turn.updated" }
           > => event.type === "provider_turn.updated" && event.threadId === harness.threadId,
         )?.providerTurn.id;
@@ -12710,7 +12718,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                 params: {
                   threadId: nativeThreadId,
                   excludeTurns: true,
-                  config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                  config: CodexAdapter.CODEX_THREAD_CONFIG,
                 },
               },
             },
@@ -13831,7 +13839,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.gen(function* () {
         const scenario = "codex-existing-child-after-restart";
         const childMessage = (
-          events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>,
+          events: ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>,
           childThreadId: string | null | undefined,
           text: string,
         ) =>
@@ -14171,9 +14179,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     runAttemptId: RunAttemptId.make(`run-attempt-${input.id}`),
     nativeTurnRef:
       input.nativeId === null
-        ? { driver: CodexAdapterV2.CODEX_DRIVER_KIND, nativeId: null, strength: "none" }
+        ? { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, nativeId: null, strength: "none" }
         : {
-            driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+            driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
             nativeId: input.nativeId,
             strength: "strong",
           },
@@ -14284,7 +14292,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         excludeTurns: true,
         cwd: CODEX_TEST_RUNTIME_POLICY.cwd,
         model: CODEX_TEST_MODEL_SELECTION.model,
-        config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+        config: CodexAdapter.CODEX_THREAD_CONFIG,
       };
       const thread = codexReplayThreadResult({ nativeThreadId, forkedFromId: null });
       const exchange = (
@@ -14494,8 +14502,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               ),
           }),
         );
-        const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
-          instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+        const adapter = yield* CodexAdapterFixture.makeCodexAdapter({
+          instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
           settings: DEFAULT_CODEX_SETTINGS,
           environment: {},
           clientFactory: { open: () => Effect.succeed(client) },
@@ -14570,7 +14578,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         threadId: nativeThreadId,
         lastTurnId: "native-turn-first",
         excludeTurns: true,
-        config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+        config: CodexAdapter.CODEX_THREAD_CONFIG,
       };
       const exchange = (
         id: number,
@@ -14756,7 +14764,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         .interruptTurn({
           providerThread: harness.providerThread,
           providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-            driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+            driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
             nativeTurnId,
           }),
         })
@@ -14797,7 +14805,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           .interruptTurn({
             providerThread: harness.providerThread,
             providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-              driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+              driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
               nativeTurnId,
             }),
           })
@@ -14877,7 +14885,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           }),
         ),
       );
-    const providerGoals = (events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>) =>
+    const providerGoals = (events: ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>) =>
       events.flatMap((event) =>
         event.type === "provider_thread.updated" ? [event.providerThread.goal?.status ?? null] : [],
       );
@@ -14960,7 +14968,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             const continuation = yield* CurrentStartedTurnContinuation;
             if (continuation === undefined) {
               return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-                driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+                driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
                 detail: "The original start claim has settled.",
               });
             }
@@ -14978,7 +14986,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         const idAllocator = yield* IdAllocator.IdAllocatorV2;
         const providerTurnId = (nativeTurnId: string) =>
           idAllocator.derive.providerTurn({
-            driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+            driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
             nativeTurnId,
           });
         assert.deepEqual(
@@ -15172,7 +15180,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           }),
         );
         const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-          driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+          driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
           nativeTurnId: "goal-turn",
         });
         const turnStatuses = () =>
@@ -15279,7 +15287,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         yield* harness.runtime.interruptTurn({
           providerThread: harness.providerThread,
           providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-            driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+            driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
             nativeTurnId: "goal-turn-a",
           }),
           requestRuntimeRestart: true,
@@ -15376,7 +15384,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         const lookupAnswered = yield* Deferred.make<void>();
         const turnStart = (id: number, text: string) =>
           Effect.map(
-            CodexAdapterV2.buildCodexTurnStartParams({
+            CodexAdapter.buildCodexTurnStartParams({
               nativeThreadId,
               codexInput: [{ type: "text", text }],
               runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
@@ -15666,7 +15674,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           [
             [
               (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-                driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+                driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
                 nativeTurnId: "goal-turn",
               }),
               "completed",
@@ -15826,7 +15834,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           .interruptTurn({
             providerThread: harness.providerThread,
             providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-              driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+              driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
               nativeTurnId,
             }),
           })
@@ -15901,7 +15909,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         yield* harness.runtime.interruptTurn({
           providerThread: harness.providerThread,
           providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-            driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+            driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
             nativeTurnId: "goal-turn",
           }),
         });
@@ -16048,7 +16056,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       });
 
     const approvalItem = (
-      events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>,
+      events: ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>,
       request: OrchestrationV2RuntimeRequest,
     ) =>
       events.flatMap((event) =>
@@ -16200,6 +16208,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         assert.deepEqual(diffStrs, [
           [
             'diff --git "a//w/note.patch" "b//w/note.patch"',
+            // Upstream marks an added file's mode, as Git does.
+            "new file mode 100644",
             "--- /dev/null",
             '+++ "b//w/note.patch"',
             "@@ -0,0 +1,4 @@",
@@ -16299,7 +16309,7 @@ const codexControlTarget = (
         },
 });
 
-describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
+describe("CodexAdapter post-settle continuation (Jones retained)", () => {
   // The harness notifies after every recorded event or continuation, so a wait
   // re-checks exactly when the state it reads changes. Subscribing before the
   // first check means a change that lands in between is not lost.
@@ -16317,18 +16327,18 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
 
   const makeCodexReplayHarness = (
     transcript: CodexReplay.CodexAppServerReplayTranscript,
-    onEvent: (event: ProviderAdapter.ProviderAdapterV2Event) => Effect.Effect<unknown> = () =>
+    onEvent: (event: ProviderAdapter.ProviderAdapterEvent) => Effect.Effect<unknown> = () =>
       Effect.void,
     onRequest: (method: string, params: unknown) => Effect.Effect<void> = () => Effect.void,
     readChildMetadata?: Parameters<typeof withCodexReplayChildMetadata>[2],
     optionsOrGate:
       | (Pick<
-          CodexAdapterV2.CodexAdapterV2Options,
+          CodexAdapter.CodexAdapterOptions,
           "resolveRuntime" | "models" | "failoverEvidence"
         > & {
           readonly controlAdmission?: ControlAdmission.ControlAdmission["Service"];
           readonly resumeProviderThread?: OrchestrationV2ProviderThread;
-          readonly replayClientFactory?: CodexAdapterV2.CodexAppServerClientFactoryShape;
+          readonly replayClientFactory?: CodexAdapterSupport.CodexAppServerClientFactoryShape;
           readonly modelSelection?: ModelSelection;
           readonly runtimeLifecycle?: ProviderAdapter.ProviderRuntimeLifecycle;
           readonly onRawRequest?: (method: string, params: unknown) => Effect.Effect<void>;
@@ -16338,7 +16348,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           readonly protocolLogger?: CodexClient.CodexAppServerClientOptions["logger"];
           readonly replacementTranscripts?: ReadonlyArray<CodexReplay.CodexAppServerReplayTranscript>;
           readonly onOpen?: (
-            input: Parameters<CodexAdapterV2.CodexAppServerClientFactoryShape["open"]>[0],
+            input: Parameters<CodexAdapterSupport.CodexAppServerClientFactoryShape["open"]>[0],
             ordinal: number,
           ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterOpenSessionError>;
           readonly onClose?: (ordinal: number) => Effect.Effect<void>;
@@ -16348,7 +16358,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
             handler: (payload: unknown) => Effect.Effect<unknown>,
             ordinal: number,
           ) => void;
-          readonly onUsageLimits?: CodexAdapterV2.CodexAdapterV2Options["onUsageLimits"];
+          readonly onUsageLimits?: CodexAdapter.CodexAdapterOptions["onUsageLimits"];
           readonly promptSuggestions?: Effect.Effect<boolean>;
         })
       | CodexReplay.CodexAppServerReplayDriver["beforeEmitInbound"] = {},
@@ -16368,7 +16378,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
       const continuationRequests: Array<ProviderContinuationRequests.ProviderContinuationRequest> =
         [];
       let openCount = 0;
-      const clientFactory: CodexAdapterV2.CodexAppServerClientFactoryShape =
+      const clientFactory: CodexAdapterSupport.CodexAppServerClientFactoryShape =
         options.replayClientFactory ?? {
           open: (openInput) =>
             Effect.gen(function* () {
@@ -16413,7 +16423,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                 Effect.mapError(
                   (cause) =>
                     new ProviderAdapter.ProviderAdapterOpenSessionError({
-                      driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+                      driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
                       providerSessionId: openInput.providerSessionId,
                       cause,
                     }),
@@ -16470,8 +16480,8 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
         (yield* Effect.service(ControlAdmission.ControlAdmission).pipe(
           Effect.provide(Layer.fresh(ControlAdmission.layer)),
         ));
-      const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
-        instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+      const adapter = yield* CodexAdapterFixture.makeCodexAdapter({
+        instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
         settings: DEFAULT_CODEX_SETTINGS,
         environment: {},
         clientFactory,
@@ -16529,7 +16539,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
               modelSelection: options.modelSelection ?? CODEX_TEST_MODEL_SELECTION,
               runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
             });
-      const events: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+      const events: Array<ProviderAdapter.ProviderAdapterEvent> = [];
       const firstTerminal = yield* Deferred.make<void>();
       const eventsEnded = yield* Deferred.make<void>();
       let eventStreamFailure: unknown;
@@ -16537,6 +16547,8 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
         Stream.runForEach((event) =>
           Effect.sync(() => {
             events.push(event);
+            // A consumer acknowledges each result it takes, as the session manager does.
+            if (event.type === "turn_item.updated") runtime.onTurnItemDelivered?.(event.turnItem);
           }).pipe(
             Effect.andThen(
               event.type === "turn.terminal"
@@ -16563,17 +16575,15 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
         events.filter(
           (
             event,
-          ): event is Extract<ProviderAdapter.ProviderAdapterV2Event, { type: "turn.terminal" }> =>
+          ): event is Extract<ProviderAdapter.ProviderAdapterEvent, { type: "turn.terminal" }> =>
             event.type === "turn.terminal",
         );
       const subagentUpdates = () =>
         events.filter(
           (
             event,
-          ): event is Extract<
-            ProviderAdapter.ProviderAdapterV2Event,
-            { type: "subagent.updated" }
-          > => event.type === "subagent.updated",
+          ): event is Extract<ProviderAdapter.ProviderAdapterEvent, { type: "subagent.updated" }> =>
+            event.type === "subagent.updated",
         );
       return {
         adapter,
@@ -16862,7 +16872,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                 params: {
                   threadId: siblingNativeId,
                   excludeTurns: true,
-                  config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                  config: CodexAdapter.CODEX_THREAD_CONFIG,
                 },
               },
             },
@@ -17028,7 +17038,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                 params: {
                   threadId: nativeThreadId,
                   excludeTurns: true,
-                  config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                  config: CodexAdapter.CODEX_THREAD_CONFIG,
                 },
               },
             },
@@ -17155,7 +17165,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
     Effect.gen(function* () {
       const nativeThreadId = "dead-producer-thread";
       let opened:
-        | Parameters<CodexAdapterV2.CodexAppServerClientFactoryShape["open"]>[0]
+        | Parameters<CodexAdapterSupport.CodexAppServerClientFactoryShape["open"]>[0]
         | undefined;
       const requests: Array<string> = [];
       const harness = yield* makeCodexReplayHarness(
@@ -17269,13 +17279,13 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
             { type: "runtime_exit", status: "success" },
           ],
         });
-        const consumed: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+        const consumed: Array<ProviderAdapter.ProviderAdapterEvent> = [];
         const requestPublished = yield* Deferred.make<{
           readonly event: Extract<
-            ProviderAdapter.ProviderAdapterV2Event,
+            ProviderAdapter.ProviderAdapterEvent,
             { type: "runtime_request.updated" }
           >;
-          readonly preceding: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>;
+          readonly preceding: ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>;
         }>();
         const harness = yield* makeCodexReplayHarness(transcript, (event) =>
           Effect.sync(() => {
@@ -17310,14 +17320,14 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
         const nodeEvent = published.preceding.find(
           (
             event,
-          ): event is Extract<ProviderAdapter.ProviderAdapterV2Event, { type: "node.updated" }> =>
+          ): event is Extract<ProviderAdapter.ProviderAdapterEvent, { type: "node.updated" }> =>
             event.type === "node.updated" && event.node.runtimeRequestId === pending.id,
         );
         const itemEvent = published.preceding.find(
           (
             event,
           ): event is Extract<
-            ProviderAdapter.ProviderAdapterV2Event,
+            ProviderAdapter.ProviderAdapterEvent,
             { type: "turn_item.updated" }
           > =>
             event.type === "turn_item.updated" &&
@@ -17664,7 +17674,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
       yield* harness.runtime.startTurn(firstInput);
       yield* harness.firstTerminal;
       effort = "xhigh";
-      const secondInput: ProviderAdapter.ProviderAdapterV2TurnInput = {
+      const secondInput: ProviderAdapter.ProviderAdapterTurnInput = {
         ...makeCodexTestTurnInput({
           threadId: harness.threadId,
           providerThread: harness.providerThread,
@@ -17773,7 +17783,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           }),
         );
         const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-          driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+          driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
           nativeTurnId,
         });
         yield* harness.runtime.interruptTurn({
@@ -17929,7 +17939,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                 yield* Deferred.succeed(rootInterruptRequested, undefined);
               }
             });
-          const clientFactory: CodexAdapterV2.CodexAppServerClientFactoryShape = {
+          const clientFactory: CodexAdapterSupport.CodexAppServerClientFactoryShape = {
             open: (openInput) =>
               Effect.gen(function* () {
                 const handle = yield* spawner.spawn(
@@ -17974,15 +17984,15 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                 Effect.mapError(
                   (cause) =>
                     new ProviderAdapter.ProviderAdapterOpenSessionError({
-                      driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+                      driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
                       providerSessionId: openInput.providerSessionId,
                       cause,
                     }),
                 ),
               ),
           };
-          const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
-            instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+          const adapter = yield* CodexAdapterFixture.makeCodexAdapter({
+            instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
             settings: DEFAULT_CODEX_SETTINGS,
             environment: {},
             clientFactory,
@@ -18012,7 +18022,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                   modelSelection: CODEX_TEST_MODEL_SELECTION,
                   runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
                 });
-          const events: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+          const events: Array<ProviderAdapter.ProviderAdapterEvent> = [];
           yield* runtime.events.pipe(
             Stream.runForEach((event) =>
               Effect.sync(() => {
@@ -18047,7 +18057,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                 (
                   event,
                 ): event is Extract<
-                  ProviderAdapter.ProviderAdapterV2Event,
+                  ProviderAdapter.ProviderAdapterEvent,
                   { type: "provider_turn.updated" }
                 > =>
                   event.type === "provider_turn.updated" &&
@@ -18368,7 +18378,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
         (
           event,
         ): event is Extract<
-          ProviderAdapter.ProviderAdapterV2Event,
+          ProviderAdapter.ProviderAdapterEvent,
           { type: "provider_turn.updated" }
         > => event.type === "provider_turn.updated" && event.threadId === harness.threadId,
       );
@@ -18598,7 +18608,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
         }),
       );
       const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-        driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+        driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
         nativeTurnId,
       });
       const interrupted = yield* harness.runtime
@@ -18705,7 +18715,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
         }),
       );
       const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-        driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+        driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
         nativeTurnId,
       });
       const stopping = yield* harness.runtime
@@ -18789,7 +18799,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
         }),
       );
       const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-        driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+        driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
         nativeTurnId,
       });
       const stopping = yield* harness.runtime
@@ -18852,7 +18862,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           }),
         );
         const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-          driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+          driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
           nativeTurnId,
         });
         const providerThread = {
@@ -18992,7 +19002,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
       Effect.gen(function* () {
         const nativeThreadId = `termination-${state}`;
         let opened:
-          | Parameters<CodexAdapterV2.CodexAppServerClientFactoryShape["open"]>[0]
+          | Parameters<CodexAdapterSupport.CodexAppServerClientFactoryShape["open"]>[0]
           | undefined;
         const requests: Array<string> = [];
         const harness = yield* makeCodexReplayHarness(
@@ -19069,7 +19079,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
   it.effect("fails both shared roots on producer termination and preserves another session", () =>
     Effect.gen(function* () {
       let opened:
-        | Parameters<CodexAdapterV2.CodexAppServerClientFactoryShape["open"]>[0]
+        | Parameters<CodexAdapterSupport.CodexAppServerClientFactoryShape["open"]>[0]
         | undefined;
       const secondPreamble = capacityPreamble("shared-death-second", "second-turn");
       const harness = yield* makeCodexReplayHarness(
@@ -19261,7 +19271,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
         assert.equal(threadStarts, 2, "only the explicit new admission may create the sibling");
         yield* harness.firstTerminal;
         const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-          driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+          driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
           nativeTurnId,
         });
         assert.equal(harness.terminalEvents()[0]?.providerTurnId, providerTurnId);
@@ -19342,7 +19352,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
     },
   });
 
-  const contextUsageReports = (events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>) =>
+  const contextUsageReports = (events: ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>) =>
     events.flatMap((event) =>
       event.type === "provider_turn.updated" && event.providerTurn.tokenUsage !== undefined
         ? [event.providerTurn]
@@ -19388,7 +19398,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                 params: {
                   threadId: savedThreadId,
                   excludeTurns: true,
-                  config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                  config: CodexAdapter.CODEX_THREAD_CONFIG,
                 },
               },
             },
@@ -19440,7 +19450,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           id: ProviderThreadId.make(savedThreadId),
           appThreadId: ThreadId.make(savedThreadId),
           nativeThreadRef: {
-            driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+            driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
             nativeId: savedThreadId,
             strength: "strong" as const,
           },
@@ -19475,7 +19485,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           failure: null,
         });
         const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-          driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+          driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
           nativeTurnId,
         });
         assert.deepEqual(
@@ -19546,7 +19556,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
       );
       yield* harness.firstTerminal;
       const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-        driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+        driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
         nativeTurnId,
       });
       assert.deepEqual(
@@ -19593,7 +19603,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
 
   const awaitCapacityDelay = (
     harness: {
-      readonly events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>;
+      readonly events: ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>;
       readonly until: (predicate: () => boolean, milestone?: string) => Effect.Effect<void>;
     },
     ordinal = 1,
@@ -19743,7 +19753,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
               (
                 event,
               ): event is Extract<
-                ProviderAdapter.ProviderAdapterV2Event,
+                ProviderAdapter.ProviderAdapterEvent,
                 { type: "provider_turn.updated" }
               > => event.type === "provider_turn.updated",
             )!.providerTurn.id,
@@ -19860,7 +19870,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
             (
               event,
             ): event is Extract<
-              ProviderAdapter.ProviderAdapterV2Event,
+              ProviderAdapter.ProviderAdapterEvent,
               { type: "provider_turn.updated" }
             > => event.type === "provider_turn.updated",
           )!.providerTurn.id;
@@ -19881,7 +19891,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
             terminal.providerTurnId,
             outcome === "early-success"
               ? (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-                  driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+                  driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
                   nativeTurnId: "matching-early-turn",
                 })
               : original,
@@ -20199,7 +20209,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           (
             event,
           ): event is Extract<
-            ProviderAdapter.ProviderAdapterV2Event,
+            ProviderAdapter.ProviderAdapterEvent,
             { type: "provider_turn.updated" }
           > =>
             event.type === "provider_turn.updated" &&
@@ -20262,7 +20272,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           (
             event,
           ): event is Extract<
-            ProviderAdapter.ProviderAdapterV2Event,
+            ProviderAdapter.ProviderAdapterEvent,
             { type: "provider_turn.updated" }
           > => event.type === "provider_turn.updated",
         )!.providerTurn.id;
@@ -20382,7 +20392,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
             }),
           );
           const originalTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-            driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+            driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
             nativeTurnId: original,
           });
           const stop = harness.runtime
@@ -20544,7 +20554,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
               (
                 event,
               ): event is Extract<
-                ProviderAdapter.ProviderAdapterV2Event,
+                ProviderAdapter.ProviderAdapterEvent,
                 { type: "provider_turn.updated" }
               > => event.type === "provider_turn.updated",
             )!.providerTurn.id;
@@ -20630,7 +20640,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                 if (checks > 2 && outcome === "failed")
                   return Effect.fail(
                     new ProviderSetupError({
-                      instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+                      instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
                       operation: "runtime",
                       detail: "Synthetic revision check failed",
                     }),
@@ -20740,7 +20750,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
               ? Effect.void
               : Effect.fail(
                   new ProviderAdapter.ProviderAdapterProtocolError({
-                    driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+                    driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
                     detail: "The original attempt no longer owns the native binding.",
                   }),
                 ),
@@ -20773,7 +20783,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
         const threadId = "native-capacity-scope-close";
         let sends = 0;
         let opened:
-          | Parameters<CodexAdapterV2.CodexAppServerClientFactoryShape["open"]>[0]
+          | Parameters<CodexAdapterSupport.CodexAppServerClientFactoryShape["open"]>[0]
           | undefined;
         const sessionScope = yield* Scope.make();
         yield* Effect.addFinalizer(() => Scope.close(sessionScope, Exit.void));
@@ -21246,7 +21256,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
               : Effect.void,
         });
         const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-          driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+          driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
           nativeTurnId,
         });
         yield* harness.runtime
@@ -21386,7 +21396,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
         }),
       );
       const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-        driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+        driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
         nativeTurnId,
       });
       const interrupt = yield* harness.runtime
@@ -21510,7 +21520,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
             )
           : start;
         const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-          driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+          driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
           nativeTurnId,
         });
         const interrupt = yield* harness.runtime
@@ -21531,7 +21541,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           (
             event,
           ): event is Extract<
-            ProviderAdapter.ProviderAdapterV2Event,
+            ProviderAdapter.ProviderAdapterEvent,
             { type: "provider_turn.updated" }
           > => event.type === "provider_turn.updated" && event.threadId === harness.threadId,
         );
@@ -21630,7 +21640,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           runId: turnInput.runId,
           providerThread: harness.providerThread,
           providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-            driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+            driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
             nativeTurnId,
           }),
           message: { ...turnInput.message, messageId: MessageId.make("late-steer"), text: "Steer" },
@@ -21698,7 +21708,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
         const physicalExit = yield* Deferred.make<void>();
         const scopeClosed = yield* Deferred.make<void>();
         let terminate: Parameters<
-          CodexAdapterV2.CodexAppServerClientFactoryShape["open"]
+          CodexAdapterSupport.CodexAppServerClientFactoryShape["open"]
         >[0]["onTermination"];
         const harness = yield* makeCodexReplayHarness(
           makeCodexReplayTranscript({
@@ -21750,7 +21760,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
             runId: turnInput.runId,
             providerThread: harness.providerThread,
             providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-              driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+              driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
               nativeTurnId,
             }),
             message: {
@@ -21862,9 +21872,11 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           );
         }),
       );
-      const factory = yield* CodexAdapterV2.CodexAppServerClientFactory.pipe(
+      const factory = yield* CodexAdapterSupport.CodexAppServerClientFactory.pipe(
         Effect.provide(
-          CodexAdapterV2.layerAppServerClientFactory.pipe(Layer.provide(PortScanner.layerTest)),
+          CodexAdapterSupport.layerAppServerClientFactory.pipe(
+            Layer.provide(PortScanner.layerTest),
+          ),
         ),
         Effect.provideService(FileSystem.FileSystem, FileSystem.makeNoop({})),
         Effect.provideService(ProcessAttribution.ProcessAttribution, attribution),
@@ -21895,7 +21907,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           runId: turnInput.runId,
           providerThread: harness.providerThread,
           providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-            driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+            driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
             nativeTurnId,
           }),
           message: {
@@ -21962,7 +21974,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
         });
         const replay = makeCodexReplayClientFactory({ transcript: withCodexSetup(transcript) });
         let closes = 0;
-        const factory: CodexAdapterV2.CodexAppServerClientFactoryShape = {
+        const factory: CodexAdapterSupport.CodexAppServerClientFactoryShape = {
           open: (input) =>
             replay
               .open({
@@ -22013,7 +22025,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
         if (generation === undefined)
           return yield* Effect.die("Missing synthetic runtime generation");
         const dispatch = yield* harness.controlAdmission.begin({
-          instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+          instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
           threadId: harness.threadId,
           providerSessionId: harness.runtime.providerSessionId,
           providerThreadId: harness.providerThread.id,
@@ -22036,7 +22048,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           .assertOpen(codexControlTarget(harness.providerThread))
           .pipe(Effect.flip);
         assert.lengthOf(
-          yield* harness.controlAdmission.snapshot(CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID),
+          yield* harness.controlAdmission.snapshot(CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID),
           1,
         );
         const opened = yield* harness.adapter
@@ -22133,7 +22145,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           runId: turnInput.runId,
           providerThread: harness.providerThread,
           providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-            driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+            driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
             nativeTurnId,
           }),
           message: {
@@ -22216,7 +22228,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
         runId: turnInput.runId,
         providerThread: harness.providerThread,
         providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-          driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+          driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
           nativeTurnId,
         }),
         message: {
@@ -22265,7 +22277,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                     },
                   };
           const nativeTurnId = "context-turn";
-          const baseParams = yield* CodexAdapterV2.buildCodexTurnStartParams({
+          const baseParams = yield* CodexAdapter.buildCodexTurnStartParams({
             nativeThreadId,
             codexInput: [{ type: "text", text: "work" }],
             runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
@@ -22463,7 +22475,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
         if (generation === undefined)
           return yield* Effect.die("Missing synthetic runtime generation");
         const dispatch = yield* harness.controlAdmission.begin({
-          instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+          instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
           threadId: harness.threadId,
           providerSessionId: harness.runtime.providerSessionId,
           providerThreadId: harness.providerThread.id,
@@ -22541,7 +22553,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
         const nativeThreadId = "restore-maintenance-thread";
         const priorTurnId = "prior-turn";
         const compactTurnId = "compact-turn";
-        const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
+        const params = yield* CodexAdapter.buildCodexTurnStartParams({
           nativeThreadId,
           codexInput: [{ type: "text", text: "prior" }],
           runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
@@ -22793,7 +22805,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                     return yield* Effect.die("Missing synthetic runtime generation");
                   const dispatch = yield* harness.controlAdmission
                     .begin({
-                      instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+                      instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
                       threadId: harness.threadId,
                       providerSessionId: harness.runtime.providerSessionId,
                       providerThreadId: harness.providerThread.id,
@@ -22938,7 +22950,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           const nativeThreadId = "handoff-after-retained-stop";
           const original = "original-prompt";
           const compact = "newer-compaction";
-          const originalParams = yield* CodexAdapterV2.buildCodexTurnStartParams({
+          const originalParams = yield* CodexAdapter.buildCodexTurnStartParams({
             nativeThreadId,
             codexInput: [{ type: "text", text: "Work" }],
             runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
@@ -23045,7 +23057,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
             .interruptTurn({
               providerThread: harness.providerThread,
               providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-                driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+                driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
                 nativeTurnId: original,
               }),
               retainStopAfterCallerTimeout: retainedStop,
@@ -23522,7 +23534,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                 params: {
                   threadId: nativeThreadId,
                   excludeTurns: true,
-                  config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                  config: CodexAdapter.CODEX_THREAD_CONFIG,
                 },
               },
             },
@@ -23846,7 +23858,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                 params: {
                   threadId: "saved-thread",
                   excludeTurns: true,
-                  config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                  config: CodexAdapter.CODEX_THREAD_CONFIG,
                 },
               },
             },
@@ -23909,7 +23921,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
         const nativeId = `metadata-${mode}`;
         const requests: string[] = [];
         const timeline: string[] = [];
-        const events: ProviderAdapter.ProviderAdapterV2Event[] = [];
+        const events: ProviderAdapter.ProviderAdapterEvent[] = [];
         const entries: Array<CodexReplay.CodexAppServerReplayEntry> = codexReplayPreamble({
           nativeThreadId: nativeId,
           nativeTurnId: "unused",
@@ -23925,7 +23937,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                 params: {
                   threadId: nativeId,
                   excludeTurns: true,
-                  config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                  config: CodexAdapter.CODEX_THREAD_CONFIG,
                 },
               },
             },
@@ -24510,7 +24522,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
             Effect.provide(
               ProviderReplayHarness.layerWithRegistry(
                 { name: "codex-background-stop", runtimePolicyOverride: { cwd } },
-                CodexAdapterV2Testkit.layer({
+                CodexAdapterTestkit.layer({
                   transcript: localTranscript,
                   driver: replayDriver,
                 }),
@@ -24634,7 +24646,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
             Effect.provide(
               ProviderReplayHarness.layerWithRegistry(
                 { name: "codex-mid-tool-process-exit", runtimePolicyOverride: { cwd } },
-                CodexAdapterV2Testkit.layer({ transcript: localTranscript, driver }),
+                CodexAdapterTestkit.layer({ transcript: localTranscript, driver }),
                 { runEffectWorker: false },
               ),
             ),
@@ -24803,7 +24815,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
   });
 
   const assertChildProviderTerminalBeforeRoot = (
-    events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>,
+    events: ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>,
     rootThreadId: ThreadId,
     status: "interrupted" | "failed" = "interrupted",
   ) => {
@@ -24881,7 +24893,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
     () =>
       Effect.gen(function* () {
         let opened:
-          | Parameters<CodexAdapterV2.CodexAppServerClientFactoryShape["open"]>[0]
+          | Parameters<CodexAdapterSupport.CodexAppServerClientFactoryShape["open"]>[0]
           | undefined;
         const requests: Array<string> = [];
         const harness = yield* makeCodexReplayHarness(
@@ -24989,7 +25001,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           (
             event,
           ): event is Extract<
-            ProviderAdapter.ProviderAdapterV2Event,
+            ProviderAdapter.ProviderAdapterEvent,
             { type: "provider_turn.updated" }
           > =>
             event.type === "provider_turn.updated" &&
@@ -25017,7 +25029,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
         assert.equal(
           harness.terminalEvents()[0]!.providerTurnId,
           (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-            driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+            driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
             nativeTurnId: INTERRUPT_NATIVE_TURN,
           }),
         );
@@ -25222,7 +25234,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           );
         }
         const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-          driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+          driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
           nativeTurnId: INTERRUPT_NATIVE_TURN,
         });
         const stopping = yield* harness.runtime
@@ -25341,7 +25353,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           (
             event,
           ): event is Extract<
-            ProviderAdapter.ProviderAdapterV2Event,
+            ProviderAdapter.ProviderAdapterEvent,
             { type: "provider_turn.updated" }
           > => event.type === "provider_turn.updated" && event.threadId === harness.threadId,
         )?.providerTurn.id;
@@ -25560,7 +25572,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           "running child turn",
         );
         const providerTurnId = idAllocator.derive.providerTurn({
-          driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+          driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
           nativeTurnId: INTERRUPT_NATIVE_TURN,
         });
         const stopping = yield* harness.runtime
@@ -25685,7 +25697,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           (
             event,
           ): event is Extract<
-            ProviderAdapter.ProviderAdapterV2Event,
+            ProviderAdapter.ProviderAdapterEvent,
             { type: "provider_turn.updated" }
           > => event.type === "provider_turn.updated" && event.threadId === harness.threadId,
         )?.providerTurn.id;
@@ -26000,9 +26012,9 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
     runAttemptId: RunAttemptId.make(`run-attempt-${input.id}`),
     nativeTurnRef:
       input.nativeId === null
-        ? { driver: CodexAdapterV2.CODEX_DRIVER_KIND, nativeId: null, strength: "none" }
+        ? { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, nativeId: null, strength: "none" }
         : {
-            driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+            driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
             nativeId: input.nativeId,
             strength: "strong",
           },
@@ -26054,7 +26066,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                   ...entry,
                   frame: {
                     ...entry.frame,
-                    params: { config: CodexAdapterV2.CODEX_THREAD_CONFIG, serviceTier: tier },
+                    params: { config: CodexAdapter.CODEX_THREAD_CONFIG, serviceTier: tier },
                   },
                 };
               }
@@ -26073,7 +26085,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                     model: selection.model,
                     cwd: "/workspace",
                     ...(tier == null ? {} : { serviceTier: tier }),
-                    config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                    config: CodexAdapter.CODEX_THREAD_CONFIG,
                   },
                 },
               },
@@ -26144,7 +26156,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           return reject("admit", threadId)
             ? Effect.fail(
                 new ProviderAdapter.ProviderRuntimeBindingError({
-                  driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+                  driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
                   detail: "Synthetic admission rejection before native effects.",
                 }),
               )
@@ -26159,7 +26171,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
               return reject("bind", providerThread.appThreadId)
                 ? Effect.fail(
                     new ProviderAdapter.ProviderRuntimeBindingError({
-                      driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+                      driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
                       detail: "Synthetic binding rejection after a native effect.",
                     }),
                   )
@@ -26201,7 +26213,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
               params: {
                 threadId: nativeA,
                 excludeTurns: true,
-                config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                config: CodexAdapter.CODEX_THREAD_CONFIG,
               },
             },
           },
@@ -26241,7 +26253,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
         if (generation === undefined)
           return yield* Effect.die("The sibling fixture requires a confirmed producer generation.");
         const dispatch = yield* harness.controlAdmission.begin({
-          instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+          instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
           threadId: harness.threadId,
           providerSessionId: harness.runtime.providerSessionId,
           providerThreadId: harness.providerThread.id,
@@ -26343,7 +26355,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                 excludeTurns: true,
                 model: "gpt-5.4",
                 cwd: "/workspace",
-                config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                config: CodexAdapter.CODEX_THREAD_CONFIG,
               },
             },
           },
@@ -26379,7 +26391,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                     targetInputs.push(publication);
                     if (rejectPublication && phase === "prepare-failure")
                       return yield* new ProviderAdapter.ProviderRuntimeBindingError({
-                        driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+                        driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
                         detail: "Synthetic publication preparation failure after native success.",
                       });
                     if (rejectPublication && phase === "prepare-cancellation") {
@@ -26397,7 +26409,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                       publication.providerThread.appThreadId === target && rejectPublication
                         ? Effect.fail(
                             new ProviderAdapter.ProviderRuntimeBindingError({
-                              driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+                              driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
                               detail:
                                 "Synthetic local publication completion failure after native success.",
                             }),
@@ -26414,7 +26426,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           id: ProviderThreadId.make("publication-target-row"),
           appThreadId: target,
           nativeThreadRef: {
-            driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+            driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
             nativeId,
             strength: "strong" as const,
           },
@@ -26463,7 +26475,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           ...local,
           revalidate: Effect.fail(
             new ProviderAdapter.ProviderAdapterProtocolError({
-              driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+              driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
               detail: "Synthetic current-run revalidation refusal.",
             }),
           ),
@@ -26597,7 +26609,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                   params: {
                     threadId: "native-target-b",
                     excludeTurns: true,
-                    config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                    config: CodexAdapter.CODEX_THREAD_CONFIG,
                   },
                 },
               },
@@ -26616,7 +26628,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                 frame: {
                   id: 4,
                   method: "thread/start",
-                  params: { config: CodexAdapterV2.CODEX_THREAD_CONFIG },
+                  params: { config: CodexAdapter.CODEX_THREAD_CONFIG },
                 },
               },
               {
@@ -26653,7 +26665,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
             id: ProviderThreadId.make("provider-thread-target-b"),
             appThreadId: targetB,
             nativeThreadRef: {
-              driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+              driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
               nativeId: "native-target-b",
               strength: "strong",
             },
@@ -26717,7 +26729,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                           params: {
                             threadId: "native-rejected",
                             excludeTurns: true,
-                            config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                            config: CodexAdapter.CODEX_THREAD_CONFIG,
                           },
                         },
                       },
@@ -26738,7 +26750,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                         frame: {
                           id: 3,
                           method: "thread/start",
-                          params: { config: CodexAdapterV2.CODEX_THREAD_CONFIG },
+                          params: { config: CodexAdapter.CODEX_THREAD_CONFIG },
                         },
                       },
                       {
@@ -26785,7 +26797,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
             id: ProviderThreadId.make(`provider-thread-${phase}-failure`),
             appThreadId: target,
             nativeThreadRef: {
-              driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+              driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
               nativeId: "native-rejected",
               strength: "strong" as const,
             },
@@ -26929,7 +26941,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                     params: {
                       threadId: "native-start-turn-admission-target",
                       excludeTurns: true,
-                      config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                      config: CodexAdapter.CODEX_THREAD_CONFIG,
                     },
                   },
                 },
@@ -26968,7 +26980,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
             id: ProviderThreadId.make("provider-thread-start-turn-admission-rejected"),
             appThreadId: target,
             nativeThreadRef: {
-              driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+              driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
               nativeId: "native-start-turn-admission-target",
               strength: "strong",
             },
@@ -27044,7 +27056,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
             {
               threadId: nativeThreadId,
               excludeTurns: true,
-              config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+              config: CodexAdapter.CODEX_THREAD_CONFIG,
             },
             codexReplayThreadResult({ nativeThreadId, forkedFromId: null }),
           );
@@ -27094,7 +27106,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           id: ProviderThreadId.make(`provider-thread-rollback-loaded-${loaded}`),
           appThreadId: target,
           nativeThreadRef: {
-            driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+            driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
             nativeId: nativeThreadId,
             strength: "strong",
           },
@@ -27333,7 +27345,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           let revision = "first-runtime";
           const lifecycle: Array<string> = [];
           const opens: Array<
-            Parameters<CodexAdapterV2.CodexAppServerClientFactoryShape["open"]>[0]
+            Parameters<CodexAdapterSupport.CodexAppServerClientFactoryShape["open"]>[0]
           > = [];
           const sends: Array<unknown> = [];
           const oldReroutes: Array<(payload: unknown) => Effect.Effect<unknown>> = [];
@@ -27391,7 +27403,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                     excludeTurns: true,
                     model: "current-request",
                     cwd: "/workspace",
-                    config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                    config: CodexAdapter.CODEX_THREAD_CONFIG,
                   },
                 },
               },
@@ -27586,7 +27598,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                   yield* Deferred.succeed(candidateStarted, undefined);
                   if (outcome === "interruption") return yield* Effect.never;
                   return yield* new ProviderAdapter.ProviderAdapterOpenSessionError({
-                    driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+                    driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
                     providerSessionId: input.providerSessionId,
                     cause: "synthetic replacement launch failure",
                   });
@@ -27721,7 +27733,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
             id: ProviderThreadId.make("sibling-provider-row"),
             appThreadId: ThreadId.make("sibling-app"),
             nativeThreadRef: {
-              driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+              driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
               nativeId: "sibling-native",
               strength: "strong" as const,
             },
@@ -27787,7 +27799,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                 threadId: nativeThreadId,
                 excludeTurns: true,
                 config: {
-                  ...CodexAdapterV2.CODEX_THREAD_CONFIG,
+                  ...CodexAdapter.CODEX_THREAD_CONFIG,
                   "shell_environment_policy.set.T3CODE_THREAD_ID": targetThreadId,
                 },
               },
@@ -28077,7 +28089,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
         id: ProviderThreadId.make(`${scenario}-target-row`),
         appThreadId: targetThreadId,
         nativeThreadRef: {
-          driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+          driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
           nativeId: fixture.forkThreadId,
           strength: "strong" as const,
         },
@@ -28370,7 +28382,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                   excludeTurns: true,
                   model: CODEX_TEST_MODEL_SELECTION.model,
                   cwd: "/workspace",
-                  config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                  config: CodexAdapter.CODEX_THREAD_CONFIG,
                 },
               },
             },
@@ -28486,7 +28498,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                     threadId: nativeThreadId,
                     excludeTurns: true,
                     config: {
-                      ...CodexAdapterV2.CODEX_THREAD_CONFIG,
+                      ...CodexAdapter.CODEX_THREAD_CONFIG,
                       "shell_environment_policy.set.T3CODE_THREAD_ID": "invalid-fork-target",
                     },
                   },
@@ -28562,7 +28574,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                   excludeTurns: true,
                   cwd: "/shared/project",
                   model: CODEX_TEST_MODEL_SELECTION.model,
-                  config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                  config: CodexAdapter.CODEX_THREAD_CONFIG,
                 },
               },
             },
@@ -28586,7 +28598,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           providerInstanceId: ProviderInstanceId.make("codex_source"),
           providerSessionId: ProviderSessionId.make("stopped_source_session"),
           nativeConversationHeadRef: {
-            driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+            driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
             nativeId: "saved-codex-turn",
             strength: "strong" as const,
           },
@@ -28654,7 +28666,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                         driver:
                           invalid === "wrong-driver"
                             ? ProviderDriverKind.make("claude")
-                            : CodexAdapterV2.CODEX_DRIVER_KIND,
+                            : CodexAdapterSupport.CODEX_DRIVER_KIND,
                         nativeId:
                           invalid === "null-id"
                             ? null
@@ -28890,7 +28902,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                 if (!quotaVerified) return;
                 refused = true;
                 return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-                  driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+                  driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
                   detail: "Synthetic durable Stop fenced this dispatch.",
                 });
               }),
@@ -28910,7 +28922,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
         ),
     );
 
-    const providerGoals = (events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>) =>
+    const providerGoals = (events: ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>) =>
       events.flatMap((event) =>
         event.type === "provider_thread.updated" ? [event.providerThread.goal?.status ?? null] : [],
       );
@@ -28987,7 +28999,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
               runId: input.runId,
               providerThread: harness.providerThread,
               providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-                driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+                driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
                 nativeTurnId: "goal-held",
               }),
               message: {
@@ -29265,7 +29277,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
     it.effect("fails an outstanding goal hold on producer termination", () =>
       Effect.gen(function* () {
         let opened:
-          | Parameters<CodexAdapterV2.CodexAppServerClientFactoryShape["open"]>[0]
+          | Parameters<CodexAdapterSupport.CodexAppServerClientFactoryShape["open"]>[0]
           | undefined;
         const harness = yield* makeCodexReplayHarness(
           makeCodexReplayTranscript({
@@ -29316,7 +29328,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
         yield* Effect.addFinalizer(() => Deferred.succeed(releaseAllocation, undefined));
         const allocator = yield* IdAllocator.IdAllocatorV2;
         let opened:
-          | Parameters<CodexAdapterV2.CodexAppServerClientFactoryShape["open"]>[0]
+          | Parameters<CodexAdapterSupport.CodexAppServerClientFactoryShape["open"]>[0]
           | undefined;
         const secondNativeThreadId = "goal-race-second";
         const secondPreamble = capacityPreamble(secondNativeThreadId, "goal-race-second-turn");
@@ -29530,7 +29542,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
             modelSelection.model = "gpt-6.1-sol";
             if (outcome === "stop") {
               const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-                driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+                driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
                 nativeTurnId: "goal-capacity-followup",
               });
               yield* harness.runtime.interruptTurn({
@@ -29553,7 +29565,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           assert.equal(
             harness.terminalEvents()[0]!.providerTurnId,
             (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-              driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+              driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
               nativeTurnId:
                 outcome === "retry-then-goal"
                   ? "goal-after-capacity"
@@ -29679,7 +29691,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           .interruptTurn({
             providerThread: harness.providerThread,
             providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-              driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+              driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
               nativeTurnId: successorTurn,
             }),
           })
@@ -29841,7 +29853,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
             .interruptTurn({
               providerThread: harness.providerThread,
               providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-                driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+                driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
                 nativeTurnId: predecessor,
               }),
               retainStopAfterCallerTimeout: true,
@@ -30258,7 +30270,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
         yield* TestClock.adjust("1 second");
         yield* harness.firstTerminal;
         const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-          driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+          driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
           nativeTurnId,
         });
         assert.deepEqual(
@@ -30322,7 +30334,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           }),
         );
         const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-          driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+          driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
           nativeTurnId: "goal-turn",
         });
         const turnStatuses = () =>
@@ -30459,7 +30471,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
             .interruptTurn({
               providerThread: harness.providerThread,
               providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-                driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+                driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
                 nativeTurnId,
               }),
             })
@@ -30592,7 +30604,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           yield* harness.runtime.startTurn(input);
           if (tracked) yield* harness.until(() => providerGoals(harness.events).includes("active"));
           const dispatch = yield* harness.controlAdmission.begin({
-            instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+            instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
             threadId: harness.threadId,
             providerSessionId: harness.runtime.providerSessionId,
             providerThreadId: harness.providerThread.id,
@@ -30625,7 +30637,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           yield* harness.runtime.interruptTurn({
             providerThread: harness.providerThread,
             providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-              driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+              driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
               nativeTurnId,
             }),
           });
@@ -30659,7 +30671,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
             "Failure",
           );
           assert.deepEqual(
-            yield* harness.controlAdmission.snapshot(CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID),
+            yield* harness.controlAdmission.snapshot(CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID),
             [{ binding: dispatch.binding, unknown: true }],
           );
           const afterStop = requests.length;

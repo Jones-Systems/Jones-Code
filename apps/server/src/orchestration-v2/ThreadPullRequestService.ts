@@ -33,6 +33,7 @@ import {
   makeBranchLookupBackoff,
 } from "../jones/pullRequestDiscovery/branchLookupBackoff.ts";
 import * as ThreadMetadataReads from "../jones/orchestration/threadMetadataReads.ts";
+import { selectPullRequestSweepThreads } from "../jones/orchestration/pullRequestSweepThreads.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
@@ -101,9 +102,9 @@ const resolveProjectForPullRequestDiscovery = Effect.fn(
   options?: { readonly refresh?: boolean },
 ) {
   // Post-turn discovery refreshes 15-minute identity caches because agents may add remotes.
-  const repositoryIdentity = yield* repositoryIdentities.resolve(project.workspaceRoot, {
-    refresh: options?.refresh ?? false,
-  });
+  const repositoryIdentity = yield* repositoryIdentities
+    .resolve(project.workspaceRoot, { refresh: options?.refresh ?? false })
+    .pipe(Effect.orElseSucceed(() => null));
   return {
     project: { ...project, repositoryIdentity },
     repository: sourceControlDefinitions.repositorySelector(repositoryIdentity),
@@ -166,7 +167,21 @@ export const make = Effect.gen(function* () {
             excludeSubagents: true,
             unsettledOnly: !(backfill || pendingBackfill.size > 0),
           })
-          .pipe(NodeSqliteClient.readOnly)
+          .pipe(
+            NodeSqliteClient.readOnly,
+            // Upstream's settled selection, applied to the Jones metadata read.
+            Effect.map(({ snapshotSequence, threads }) => ({
+              snapshotSequence,
+              threads: selectPullRequestSweepThreads(
+                threads,
+                backfill
+                  ? { recent: BACKFILL_THREADS }
+                  : pendingBackfill.size > 0
+                    ? { threadIds: [...pendingBackfill.keys()] }
+                    : "none",
+              ),
+            })),
+          )
       : Effect.gen(function* () {
           // Read sequence first so guarded sync rejects intervening changes.
           const snapshotSequence = yield* orchestrator.getThreadEventSequence(threadId);
@@ -272,23 +287,10 @@ export const make = Effect.gen(function* () {
     const projects = new Map(projectShells.map((project) => [project.id, project]));
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
     if (request.backfill) {
-      // Nothing records a lookup that found no pull request, so every start repeats this.
-      // Only the most recently updated threads are read; older ones wait for their own events.
-      const candidates = snapshotThreads.filter(
-        (thread) =>
-          thread.archivedAt === null &&
-          thread.branch !== null &&
-          (thread.settledOverride === "settled" || thread.settledAt !== null) &&
-          thread.branchPullRequest == null,
-      );
-      const recent = candidates
-        .toSorted(
-          (left, right) =>
-            DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt),
-        )
-        .slice(0, BACKFILL_THREADS);
-      for (const thread of recent) {
-        pendingBackfill.set(thread.id, BACKFILL_ATTEMPTS);
+      for (const thread of snapshotThreads) {
+        if (thread.settledOverride === "settled" || thread.settledAt !== null) {
+          pendingBackfill.set(thread.id, BACKFILL_ATTEMPTS);
+        }
       }
     }
     const visibleThreadIds = new Set(
@@ -508,9 +510,9 @@ export const make = Effect.gen(function* () {
               { cwd, branch: first.branch },
               { freshGitState: true },
             );
-            const currentIdentity = yield* repositoryIdentities.resolve(project.workspaceRoot, {
-              refresh: true,
-            });
+            const currentIdentity = yield* repositoryIdentities
+              .resolve(project.workspaceRoot, { refresh: true })
+              .pipe(Effect.orElseSucceed(() => null));
             if (
               current === null ||
               current.number !== detected.number ||

@@ -9,7 +9,7 @@ import {
   type OrchestrationV2RuntimeRequest,
   type TaskContinueInput,
 } from "@t3tools/contracts";
-import type { ProviderAdapterV2Shape } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterShape } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -19,14 +19,14 @@ import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Config from "../../config.ts";
 import * as Mcp from "../../mcp/OrchestratorMcpService.ts";
-import { ClaudeProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import { ClaudeProviderCapabilities } from "../../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as Sink from "../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as Projections from "../../orchestration-v2/ProjectionStore.ts";
 import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
-import * as Harness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as Harness from "../../../testkit/ProviderReplayHarness.ts";
 import { TaskContinuationCommit } from "./commitContext.ts";
 import { TaskContinuationError } from "./sourceBinding.ts";
 import { requirementFor } from "./guard.ts";
@@ -68,10 +68,10 @@ const scenario = <E>(
       yield* Effect.addFinalizer(() =>
         fs.remove(config.baseDir, { recursive: true }).pipe(Effect.orDie),
       );
-      const adapter: ProviderAdapterV2Shape = {
+      const adapter: ProviderAdapterShape = {
         instanceId: f.provider.providerInstanceId,
         driver: f.provider.driver,
-        getCapabilities: () => Effect.succeed(ClaudeProviderCapabilitiesV2),
+        getCapabilities: () => Effect.succeed(ClaudeProviderCapabilities),
         planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
         openSession: () => Effect.die("continuation admission tests never open a provider process"),
       };
@@ -83,7 +83,7 @@ const scenario = <E>(
             driver: adapter.driver,
             continuationKey: "fixture",
             enabled: true,
-            capabilities: ClaudeProviderCapabilitiesV2,
+            capabilities: ClaudeProviderCapabilities,
           }),
       });
       const runtime = Harness.layerWithRegistryAndServices({ name }, registry, {

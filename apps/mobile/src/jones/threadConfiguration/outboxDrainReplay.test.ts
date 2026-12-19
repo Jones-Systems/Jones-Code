@@ -3,6 +3,7 @@ import { decodePreparedThreadTurn } from "@t3tools/client-runtime/jones/prepared
 import {
   EMPTY_ENVIRONMENT_THREAD_STATE,
   type EnvironmentThreadState,
+  ThreadSyncError,
 } from "@t3tools/client-runtime/state/threads";
 import {
   ChatAttachmentId,
@@ -654,7 +655,10 @@ describe("mobile outbox drain replay ordering", () => {
       },
       {
         reason: "unreadable projection",
-        state: { ...live, error: Option.some("Projection unavailable") },
+        state: {
+          ...live,
+          error: Option.some(new ThreadSyncError({ detail: "Projection unavailable" })),
+        },
       },
       { reason: "cached projection", state: { ...live, status: "cached" as const } },
     ];

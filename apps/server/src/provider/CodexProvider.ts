@@ -19,8 +19,8 @@ import * as Scope from "effect/Scope";
 import * as Types from "effect/Types";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import * as CodexClient from "effect-codex-app-server/client";
-import * as CodexSchema from "effect-codex-app-server/schema";
+import type * as CodexClient from "effect-codex-app-server/client";
+import type * as CodexSchema from "effect-codex-app-server/schema";
 import * as CodexErrors from "effect-codex-app-server/errors";
 
 import type {
@@ -37,6 +37,7 @@ import type {
 } from "@t3tools/contracts";
 import {
   PREFERRED_DEFAULT_CODEX_MODELS,
+  RuntimeMode,
   ServerSettingsError,
   defaultInstanceIdForDriver,
   ProviderDriverKind,
@@ -266,6 +267,26 @@ export interface CodexAppServerProviderSnapshot {
   readonly daybreakEnabled?: boolean | undefined;
   readonly cyberAccessProgramsUnavailable?: boolean | undefined;
   readonly skills: ReadonlyArray<ServerProviderSkill>;
+  readonly supportedRuntimeModes?: ReadonlyArray<RuntimeMode> | undefined;
+}
+
+const CODEX_RUNTIME_MODE_SANDBOX_MODES = {
+  "approval-required": "read-only",
+  "auto-accept-edits": "workspace-write",
+  auto: "workspace-write",
+  "full-access": "danger-full-access",
+} as const satisfies Record<RuntimeMode, CodexSchema.V2ConfigRequirementsReadResponse__SandboxMode>;
+
+/** The modes whose sandbox Codex's managed requirements (requirements.toml or MDM) allow. */
+export function codexSupportedRuntimeModes(
+  response: CodexSchema.V2ConfigRequirementsReadResponse | undefined,
+): ReadonlyArray<RuntimeMode> | undefined {
+  const allowed = response?.requirements?.allowedSandboxModes;
+  if (!allowed) return undefined;
+  const modes = RuntimeMode.literals.filter((mode) =>
+    allowed.includes(CODEX_RUNTIME_MODE_SANDBOX_MODES[mode]),
+  );
+  return modes.length === 0 ? undefined : modes;
 }
 
 const REASONING_EFFORT_LABELS: Readonly<Record<string, string>> = {
@@ -779,6 +800,10 @@ export const withCodexAppServerClient = Effect.fn("withCodexAppServerClient")(fu
   readonly environment?: NodeJS.ProcessEnv | undefined;
 }) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const CodexClient = yield* Effect.tryPromise({
+    try: () => import("effect-codex-app-server/client"),
+    catch: (cause) => new CodexErrors.CodexAppServerSpawnError({ cause }),
+  });
   const environment = yield* codexProcessEnvironment(input);
   const spawnCommand = yield* resolveSpawnCommand(
     input.binaryPath,
@@ -933,7 +958,7 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
         : Effect.succeed({ config, startup: config }),
     ),
   );
-  const [skillsResponse, discoveredModels, { config, nativeUsage, rateLimits }] = yield* Effect.all(
+  const discovery = yield* Effect.all(
     [
       // Only account, config and model RPCs are issued by Auto. Opening a thread or
       // asking for MCP/skill discovery can load workspace integrations.
@@ -978,9 +1003,20 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
           );
         }),
       ),
+      withCodexDiscoveryDeadline(
+        client.request("configRequirements/read", undefined),
+        deadlineMs,
+        CODEX_CONFIG_PROBE_TIMEOUT_MS,
+      ).pipe(
+        Effect.catch(() =>
+          Effect.logDebug("Codex config requirements read failed.").pipe(Effect.as(undefined)),
+        ),
+      ),
     ],
     { concurrency: "unbounded" },
   );
+  const [skillsResponse, discoveredModels, { config, nativeUsage, rateLimits }, requirements] =
+    discovery;
 
   // Auto uses a post-refresh model list on the same native connection that observed the quota.
   const models =
@@ -1010,6 +1046,7 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
       accountResponse.account?.type === "apiKey" &&
       (config === undefined || cyberAccess?.features?.api_key_cyber_access_programs === false),
     skills: skillsResponse ? parseCodexSkillsListResponse(skillsResponse, input.cwd) : [],
+    supportedRuntimeModes: codexSupportedRuntimeModes(requirements),
   } satisfies CodexAppServerProviderSnapshot;
 });
 
@@ -1603,7 +1640,9 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
           });
 
   return buildServerProvider({
-    presentation: CODEX_PRESENTATION,
+    presentation: snapshot.supportedRuntimeModes
+      ? { ...CODEX_PRESENTATION, supportedRuntimeModes: snapshot.supportedRuntimeModes }
+      : CODEX_PRESENTATION,
     enabled: codexSettings.enabled,
     checkedAt,
     models: pipe(
@@ -1648,5 +1687,11 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     },
   });
 });
+
+// Each check starts a codex app-server whose startup work outlives the probe. Healthy and
+// signed-out instances update from turns, auth watches and explicit refreshes instead.
+export const shouldRefreshCodexProviderOnInterval = (snapshot: ServerProvider): boolean =>
+  snapshot.auth.status !== "unauthenticated" &&
+  (snapshot.status !== "ready" || snapshot.usageLimits?.unavailable?.reason === "probeFailed");
 
 export { makePendingCodexProvider };

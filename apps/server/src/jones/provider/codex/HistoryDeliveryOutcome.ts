@@ -11,7 +11,7 @@ import type {
   RunId,
 } from "@t3tools/contracts";
 import type { IdAllocatorV2 } from "@t3tools/provider-core/server/IdAllocator";
-import type { ProviderAdapterV2TurnInput } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterTurnInput } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as CodexErrors from "effect-codex-app-server/errors";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -154,7 +154,7 @@ interface InlineHistoryStart {
   readonly reconcileLate: (
     terminal: Deferred.Deferred<CodexStartTerminal | null>,
     binding: ProviderRuntimeBinding,
-    input: ProviderAdapterV2TurnInput,
+    input: ProviderAdapterTurnInput,
     isCurrent: (terminal: CodexStartTerminal) => boolean,
     release: (terminal: CodexStartTerminal) => void,
   ) => Effect.Effect<void>;

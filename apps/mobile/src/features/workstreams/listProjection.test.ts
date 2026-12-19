@@ -3,7 +3,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { describe, expect, it } from "vite-plus/test";
 
 import { makeThreadShellFixture } from "../../test-fixtures";
-import { buildThreadListV2Items, buildThreadListV2ListItems } from "../threads/threadListV2";
+import { buildThreadListItems, buildThreadListRowItems } from "../threads/threadList";
 import { projectMobileWorkstreamList } from "./listProjection";
 
 const NOW = "2026-06-02T00:00:00.000Z";
@@ -12,8 +12,8 @@ const thread = (id: string) =>
   makeThreadShellFixture({ environmentId, id: ThreadId.make(id), title: id });
 const key = (item: EnvironmentThreadShell) => JSON.stringify([item.environmentId, item.id]);
 const rows = (threads: readonly EnvironmentThreadShell[]) =>
-  buildThreadListV2ListItems({
-    ...buildThreadListV2Items({ threads, environmentId: null, searchQuery: "", now: NOW }),
+  buildThreadListRowItems({
+    ...buildThreadListItems({ threads, environmentId: null, searchQuery: "", now: NOW }),
     pendingTasks: [],
   });
 
@@ -30,7 +30,7 @@ describe("mobile Workstream Unassigned labeling", () => {
     secondaryLabelsByKey: new Map<string, readonly string[]>(),
   };
   const headers = (items: ReturnType<typeof projectMobileWorkstreamList>) =>
-    items.flatMap((item) => (item.type === "v2-workstream" ? [[item.name, item.count]] : []));
+    items.flatMap((item) => (item.type === "list-workstream" ? [[item.name, item.count]] : []));
 
   it("labels only index-confirmed rows Unassigned and the rest Assignment unknown", () => {
     expect(
@@ -72,7 +72,7 @@ describe("mobile Workstream Unassigned labeling", () => {
     const selected = thread("selected");
     const routed = thread("routed");
     const input = rows([grouped, selected, routed]).map((item) =>
-      item.type === "v2-thread" ? { ...item, canMoveUp: true, canMoveDown: true } : item,
+      item.type === "list-thread" ? { ...item, canMoveUp: true, canMoveDown: true } : item,
     );
     const collapsed = {
       ...projection,
@@ -84,13 +84,13 @@ describe("mobile Workstream Unassigned labeling", () => {
       routedUnseenThreadKeys: new Set([key(routed)]),
     };
     const result = projectMobileWorkstreamList(input, collapsed);
-    expect(result[0]).toMatchObject({ type: "v2-workstream", count: 3, expanded: false });
+    expect(result[0]).toMatchObject({ type: "list-workstream", count: 3, expanded: false });
     expect(result.slice(1)).toHaveLength(2);
     expect(result.slice(1)).toEqual(
       expect.arrayContaining(
         [selected, routed].map((thread) =>
           expect.objectContaining({
-            type: "v2-thread",
+            type: "list-thread",
             item: expect.objectContaining({ thread }),
             canMoveUp: false,
             canMoveDown: false,
@@ -106,7 +106,7 @@ describe("mobile Workstream Unassigned labeling", () => {
     expect(
       projectMobileWorkstreamList(input, { ...collapsed, routedUnseenThreadKeys: new Set() })
         .slice(1)
-        .map((item) => (item.type === "v2-thread" ? item.item.thread.id : item.key)),
+        .map((item) => (item.type === "list-thread" ? item.item.thread.id : item.key)),
     ).toEqual([selected.id]);
 
     expect(
@@ -116,7 +116,7 @@ describe("mobile Workstream Unassigned labeling", () => {
         alwaysShowThreadKeys: new Set([key(grouped)]),
       })
         .slice(1)
-        .map((item) => (item.type === "v2-thread" ? item.item.thread.id : item.key)),
+        .map((item) => (item.type === "list-thread" ? item.item.thread.id : item.key)),
     ).toEqual([grouped.id, selected.id]);
   });
 
@@ -130,7 +130,7 @@ describe("mobile Workstream Unassigned labeling", () => {
       settledAt: "2026-06-01T00:00:00.000Z",
       settledOverride: "settled" as const,
     };
-    const layout = buildThreadListV2Items({
+    const layout = buildThreadListItems({
       threads: [grouped, confirmed, unknown, working, pinned, snoozed, settled, older],
       environmentId: null,
       searchQuery: "",
@@ -141,7 +141,7 @@ describe("mobile Workstream Unassigned labeling", () => {
       snoozedShelfExpanded: true,
       settledLimit: 1,
     });
-    const native = buildThreadListV2ListItems({
+    const native = buildThreadListRowItems({
       ...layout,
       workingShelfExpanded: true,
       snoozedShelfExpanded: true,
@@ -156,27 +156,27 @@ describe("mobile Workstream Unassigned labeling", () => {
       confirmedUnassignedKeys: new Set([key(confirmed)]),
     });
     expect(
-      sorted.map((item) => (item.type === "v2-thread" ? item.item.thread.id : item.key)),
+      sorted.map((item) => (item.type === "list-thread" ? item.item.thread.id : item.key)),
     ).toEqual([
-      "v2-working-shelf",
+      "list-working-shelf",
       "working",
       "pinned",
-      "v2-workstream:unassigned",
+      "list-workstream:unassigned",
       "confirmed",
-      "v2-workstream:delivery",
+      "list-workstream:delivery",
       "grouped",
-      "v2-workstream:assignment-unknown",
+      "list-workstream:assignment-unknown",
       "unknown",
-      "v2-snoozed-shelf",
+      "list-snoozed-shelf",
       "snoozed",
-      "v2-settled-shelf",
+      "list-settled-shelf",
       "settled",
     ]);
     expect(sorted[1]).toMatchObject({ inWorkingShelf: true });
     expect(sorted[2]).not.toHaveProperty("inWorkingShelf");
     expect(layout.hiddenSettledCount).toBe(1);
     expect(projectMobileWorkstreamList(native, { ...projection, enabled: false })[0]?.type).toBe(
-      "v2-working-shelf",
+      "list-working-shelf",
     );
   });
 });

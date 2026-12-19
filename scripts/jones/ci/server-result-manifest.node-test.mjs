@@ -884,13 +884,13 @@ NodeTest.test(
     );
     const fresh = await planning(t, {
       manifestFiles: {
-        "integration/transferBudgetV2.integration.test.ts": fileEntry({
-          inputDigest: digestOf("integration/transferBudgetV2.integration.test.ts"),
+        "benchmarks/transferBudgetV2.integration.test.ts": fileEntry({
+          inputDigest: digestOf("benchmarks/transferBudgetV2.integration.test.ts"),
         }),
       },
     });
     const forced = await planShard({
-      files: ["integration/transferBudgetV2.integration.test.ts"],
+      files: ["benchmarks/transferBudgetV2.integration.test.ts"],
       shard: "1/8",
       env: prEnvironment(fresh.directory, fresh.urls),
       inputs: stubInputs(),
@@ -898,7 +898,7 @@ NodeTest.test(
       allowLoopbackHttp: true,
     });
     NodeAssert.deepEqual(forced.cachedFiles, []);
-    NodeAssert.deepEqual(forced.freshFiles, ["integration/transferBudgetV2.integration.test.ts"]);
+    NodeAssert.deepEqual(forced.freshFiles, ["benchmarks/transferBudgetV2.integration.test.ts"]);
     NodeAssert.equal(forced.audit, null);
   },
 );
@@ -1370,7 +1370,7 @@ NodeTest.test("a manifest is built only from complete, fresh, matching main rece
     [...built.excluded],
     [
       ["src/dynamic.test.ts", "dynamic-import"],
-      ["integration/transferBudgetV2.integration.test.ts", "always-fresh"],
+      ["benchmarks/transferBudgetV2.integration.test.ts", "always-fresh"],
     ],
   );
 

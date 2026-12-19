@@ -109,5 +109,10 @@
       "maxRuntimeSeconds": 180
     }
   },
-  "tinyFileExceptions": []
+  "tinyFileExceptions": [
+    {
+      "path": "apps/web/src/components/chat/MarkdownCodeBlock.browser.test.tsx",
+      "reason": "Upstream T3 Code owns this suite (#55558 added its streaming case); Jones only adapts the code-block props it renders. Merging upstream's cases into a Jones file would fork the upstream test layout that each sync replays."
+    }
+  ]
 }

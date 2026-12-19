@@ -6,7 +6,7 @@ import type { PreparedThreadTurn } from "@t3tools/client-runtime/operations";
 import { initialMessageCommandId } from "@t3tools/contracts/jones/deliveryEvidence";
 import { msg } from "gt-react-native";
 
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/currentMessages";
 
 export const AUTO_ROUTING_OUTBOX_VERSION = 5;
 

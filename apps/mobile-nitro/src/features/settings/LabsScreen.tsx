@@ -10,10 +10,10 @@ import {
   type ServerSettingsPatch,
 } from "@t3tools/contracts";
 import { msg } from "gt-i18n";
+import { Text, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
 import { environmentPresentations } from "../../state/environments.ts";
-import { Text, View } from "nitro-ui-renderer";
 
 import {
   preferencesAtom,
@@ -170,6 +170,7 @@ function LabsWarningPoint(props: {
 
 function LabsSettings() {
   const m = useMessages();
+  const groupTint = useAtomValue(preferencesAtom, (prefs) => prefs.sidebarThreadGroupTint);
   const boringSidebarEnabled = useAtomValue(preferencesAtom, (prefs) => prefs.boringSidebarEnabled);
   const environments = useConnectedEnvironments();
   const fastCheckout = environments.filter(
@@ -193,6 +194,11 @@ function LabsSettings() {
           title={m(msg("Boring sidebar (group by project)"))}
           value={boringSidebarEnabled}
           onChange={(value) => void savePreferences({ boringSidebarEnabled: value })}
+        />
+        <ToggleRow
+          title={m(msg("Group color background"))}
+          value={groupTint}
+          onChange={(value) => void savePreferences({ sidebarThreadGroupTint: value })}
         />
       </GroupedSection>
       {/* Jones: Workstreams own thread grouping, so the Thread groups beta stays hidden. */}

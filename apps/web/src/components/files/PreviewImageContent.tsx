@@ -1,4 +1,4 @@
-import { useGT } from "gt-react";
+import { useMessages, useGT } from "gt-react";
 import { useRef, useState } from "react";
 import { ExpandedImageDialog } from "~/components/chat/ExpandedImageDialog";
 import { ZoomableImage, type ZoomableImageHandle } from "../chat/ZoomableImage";
@@ -14,6 +14,7 @@ export default function PreviewImageContent(props: {
   readonly onError?: (message: string) => void;
   readonly isLocalFile?: boolean;
 }) {
+  const m = useMessages();
   const gt = useGT();
   const viewer = useRef<ZoomableImageHandle>(null);
   const [error, setError] = useState<string | null>(null);
@@ -61,7 +62,7 @@ export default function PreviewImageContent(props: {
         }}
         onDecodeError={(cause) => {
           const tooLarge = previewDownloadFailure(cause);
-          const message = previewErrorText(cause, gt`Unable to load image.`);
+          const message = previewErrorText(cause, gt`Unable to load image.`, m);
           setDownloadTooLarge(tooLarge);
           setError(message);
           if (!tooLarge) props.onError?.(message);

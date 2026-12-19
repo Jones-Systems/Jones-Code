@@ -34,6 +34,7 @@ import {
   getProviderUpdateSidebarPillView,
   isProviderUpdateCandidate,
   isProviderSettingsUpdateCandidate,
+  reuseProviderUpdateCandidates,
   type ProviderUpdateCandidate,
 } from "./ProviderUpdateLaunchNotification.logic";
 import { AsyncResult } from "effect/reactivity";
@@ -92,6 +93,40 @@ function updateCandidate(input: Parameters<typeof provider>[0]): ProviderUpdateC
 }
 
 describe("provider update launch notification logic", () => {
+  // Jones targets every connected instance of a driver, not only the freshest one.
+  it("keeps update targets across check-time refreshes until an instance changes", () => {
+    const a = provider({ driver: driver("codex"), instanceId: instanceId("codex-a") });
+    const b = provider({ driver: driver("codex"), instanceId: instanceId("codex-b") });
+    const at = (id: string, time: string): ServerProvider => ({
+      ...(id === "codex-a" ? a : b),
+      checkedAt: time,
+    });
+    const first = reuseProviderUpdateCandidates(null, [
+      at("codex-a", laterCheckedAt),
+      at("codex-b", checkedAt),
+    ]);
+    expect(first.map((candidate) => candidate.instanceId)).toEqual(["codex-a", "codex-b"]);
+
+    const refreshedA = reuseProviderUpdateCandidates(first, [
+      at("codex-a", "2026-04-23T10:01:30.000Z"),
+      at("codex-b", checkedAt),
+    ]);
+    expect(refreshedA).toBe(first);
+
+    const refreshedB = reuseProviderUpdateCandidates(refreshedA, [
+      at("codex-a", "2026-04-23T10:01:30.000Z"),
+      at("codex-b", "2026-04-23T10:02:00.000Z"),
+    ]);
+    expect(refreshedB).toBe(first);
+
+    const withoutB = reuseProviderUpdateCandidates(refreshedB, [
+      at("codex-a", "2026-04-23T10:01:30.000Z"),
+    ]);
+    expect(withoutB).not.toBe(first);
+    expect(withoutB.map((candidate) => candidate.instanceId)).toEqual(["codex-a"]);
+    expect(withoutB[0]).toBe(first[0]);
+  });
+
   it("offers one-click updates for a managed runtime that has no update command", () => {
     const candidate = updateCandidate({
       driver: driver("antigravity"),

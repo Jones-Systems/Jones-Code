@@ -10,7 +10,7 @@ import {
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
-import type { ProviderAdapterV2Event } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterEvent } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderEventOrigin from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -33,7 +33,7 @@ export interface HistoricalTerminalInput {
   readonly providerInstanceId: ProviderInstanceId;
   readonly threadId: ThreadId;
   readonly runId?: RunId;
-  readonly event: Extract<ProviderAdapterV2Event, { type: "provider_turn.updated" }>;
+  readonly event: Extract<ProviderAdapterEvent, { type: "provider_turn.updated" }>;
   readonly terminal: OrchestrationV2DomainEvent;
 }
 
@@ -106,8 +106,8 @@ const isTerminal = (status: string) =>
   ["completed", "failed", "interrupted", "cancelled"].includes(status);
 
 export const isHistoricalTerminalCandidate = (
-  event: ProviderAdapterV2Event,
-): event is Extract<ProviderAdapterV2Event, { type: "provider_turn.updated" }> =>
+  event: ProviderAdapterEvent,
+): event is Extract<ProviderAdapterEvent, { type: "provider_turn.updated" }> =>
   event.type === "provider_turn.updated" &&
   event.evidenceKind !== "local_failure" &&
   event.runtimeEvidence !== undefined &&

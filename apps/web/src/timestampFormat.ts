@@ -1,7 +1,8 @@
 import type { TimestampFormat } from "@t3tools/contracts/settings";
-import { type MessageResolver, m, getActiveLocale } from "./i18n/messages.ts";
+import type { MessageResolver } from "./i18n/messages.ts";
 import { DEFAULT_LOCALE } from "./i18n/locales.ts";
-import { msg } from "gt-react";
+import { mSource, msg } from "gt-react";
+import { getActiveLocale } from "./jones/i18n/messages.ts";
 
 import {
   calendarDay,
@@ -79,7 +80,7 @@ function ordinalSuffix(day: number): string {
 export function formatChatTimestampTooltip(
   isoDate: string,
   timestampFormat: TimestampFormat,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): string {
   const date = parseTimestampDate(isoDate);
   if (!date) return "";
@@ -147,7 +148,7 @@ export function formatDayAwareTimestamp(
   timestampFormat: TimestampFormat,
   nowMs: number = Date.now(),
   timeZone?: string,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): string {
   return dayAware(isoDate, timestampFormat, nowMs, timeZone, (time) =>
     resolve(msg`yesterday at ${{ time }}`),
@@ -160,7 +161,7 @@ export function formatUpcomingTimestamp(
   timestampFormat: TimestampFormat,
   nowMs: number = Date.now(),
   timeZone?: string,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): string {
   const date = parseTimestampDate(isoDate);
   if (!date) return "";
@@ -238,7 +239,7 @@ function relativeElapsedLabel(elapsedMs: number, resolve: MessageResolver): stri
 
 export function formatRelativeElapsed(
   elapsedMs: number,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): RelativeTimeParts {
   const label = relativeElapsedLabel(elapsedMs, resolve);
   const seconds = Math.floor(elapsedMs / 1000);
@@ -255,7 +256,7 @@ export function formatRelativeElapsed(
 export function formatRelativeTime(
   isoDate: string,
   nowMs: number = Date.now(),
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): RelativeTimeParts | null {
   const elapsedMs = relativeTimeElapsedMs(isoDate, nowMs);
   return elapsedMs === null ? null : formatRelativeElapsed(elapsedMs, resolve);
@@ -264,7 +265,7 @@ export function formatRelativeTime(
 export function formatRelativeTimeLabel(
   isoDate: string,
   nowMs: number = Date.now(),
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ) {
   const elapsedMs = relativeTimeElapsedMs(isoDate, nowMs);
   return elapsedMs === null ? "" : relativeElapsedLabel(elapsedMs, resolve);
@@ -273,7 +274,7 @@ export function formatRelativeTimeLabel(
 export function formatElapsedDurationLabel(
   isoDate: string,
   nowMs: number = Date.now(),
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): string {
   const date = parseTimestampDate(isoDate);
   if (!date) return "";
@@ -298,7 +299,7 @@ export function formatElapsedDurationLabel(
 export function formatExpiresInLabel(
   isoDate: string,
   nowMs: number = Date.now(),
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): string {
   const date = parseTimestampDate(isoDate);
   if (!date) return "";

@@ -618,6 +618,8 @@ use a separate home directory when a separate server is intended.
 
 Open **Settings → Providers** and click **Update now** on individual providers or **Update all** across connected environments. Running chats keep using their current CLI until they end; new sessions refresh automatically. (Provider update checks in **Settings → Maintenance** must be enabled to find newer CLI versions. Jones Code takes its model catalog and provider compatibility rules from the build, not from a download, so new models arrive with a Jones update.)
 
+Turn on **Automatically update provider CLIs** in **Settings → Providers → Advanced** to install compatible updates per environment when no agent is working or waiting for your approval. A new release is installed once it has been out for a day, and a failed update is retried once a day later (requires provider update checks).
+
 ## Mobile updates
 
 - Update connected environments and providers from **Settings → Environments** on mobile.

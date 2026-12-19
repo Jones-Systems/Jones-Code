@@ -31,8 +31,8 @@ import { JonesUpdateControls } from "~/jones/updates/JonesUpdateControls";
 import { JonesBlockedHostUpdates } from "~/jones/fleetUpdates/JonesBlockedHostUpdates";
 import { CircleArrowUpIcon } from "lucide-react";
 import { type ComponentProps, useRef, useState } from "react";
-import { msg, T, useGT, useMessages } from "gt-react";
-import { m, type MessageResolver } from "../i18n/messages";
+import { type M, mSource, msg, T, useGT, useMessages } from "gt-react";
+import type { MessageResolver } from "../i18n/messages";
 
 import { requestConfirmDialog } from "~/confirmDialog";
 import { useEnvironmentSettings } from "~/hooks/useSettings";
@@ -60,13 +60,13 @@ const pendingUpdateEnvironmentIds = new Set<EnvironmentId>();
 
 export function serverUpdateStageLabel(
   stage: ServerUpdateStage,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): string {
   return resolve(UPDATE_STAGE_LABELS[stage]);
 }
 
 /** Why the environment's policy refuses server updates, read outside render. */
-function readUpdatesDenial(environmentId: EnvironmentId): string | undefined {
+function readUpdatesDenial(environmentId: EnvironmentId, m: M): string | undefined {
   return managedUpdatesDenial(
     appAtomRegistry.get(environmentPresentations.serverConfigsAtom).get(environmentId)
       ?.managedPolicy,
@@ -99,7 +99,7 @@ function CrossTrackNote() {
   );
 }
 
-function updateFailureMessage(error: unknown): string {
+function updateFailureMessage(error: unknown, m: M): string {
   return thrownErrorMessage(error, m) ?? m(msg("Server update failed."));
 }
 
@@ -131,6 +131,7 @@ export type ServerUpdateOutcome =
 
 /** Toasts its success or failure unless `quiet`; never rejects. */
 export function useServerUpdate() {
+  const m = useMessages();
   const updateServer = useAtomCommand(serverEnvironment.updateServer, { reportFailure: false });
   return async (
     target: ServerUpdateTarget,
@@ -141,7 +142,7 @@ export function useServerUpdate() {
       .get(environmentPresentations.serverConfigsAtom)
       .get(environmentId);
     if (config?.environment.jonesSource !== undefined) return { status: "skipped" };
-    const denial = readUpdatesDenial(environmentId);
+    const denial = readUpdatesDenial(environmentId, m);
     if (denial !== undefined) {
       if (!quiet) {
         toastManager.add({
@@ -174,7 +175,7 @@ export function useServerUpdate() {
     pendingUpdateEnvironmentIds.delete(environmentId);
     if (result._tag === "Failure") {
       if (isAtomCommandInterrupted(result)) return { status: "skipped" };
-      const message = updateFailureMessage(squashAtomCommandFailure(result));
+      const message = updateFailureMessage(squashAtomCommandFailure(result), m);
       if (!quiet) {
         toastManager.add({
           type: "error",
@@ -353,7 +354,7 @@ export function ServerUpdateAction({
       toastManager.add({
         type: "error",
         title: gt`Could not copy update command`,
-        description: error.message,
+        description: thrownErrorMessage(error, messages) ?? error.message,
       });
     },
   });
@@ -503,6 +504,7 @@ export function OutdatedServerUpdateAction({
   readonly switchedOn: boolean;
   readonly label?: string;
 }) {
+  const m = useMessages();
   const gt = useGT();
   const update = useAtomCommand(updateOutdatedServer, { reportFailure: false });
   if (targetVersion.includes("-preview.") || fromVersion?.includes("-preview.")) {
@@ -522,7 +524,7 @@ export function OutdatedServerUpdateAction({
       toastManager.add({
         type: "error",
         title: m(msg`${{ serverLabel }} update failed`),
-        description: updateFailureMessage(squashAtomCommandFailure(result)),
+        description: updateFailureMessage(squashAtomCommandFailure(result), m),
       });
       return;
     }

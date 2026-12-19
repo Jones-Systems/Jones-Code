@@ -28,6 +28,8 @@ export interface ProviderContinuationRequest {
       | { readonly type: "accepted"; readonly effectId: string }
       | { readonly type: "unconfirmed"; readonly stopped: boolean };
   };
+  /** Optional backoff before dispatching a retried delegated completion wake. */
+  readonly delayMs?: number;
   /** adapter_buffered (default) ingests existing CLI output; message_text delivers app-owned wake text. */
   readonly delivery?: "adapter_buffered" | "message_text";
   readonly messageId?: MessageId;

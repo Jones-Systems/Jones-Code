@@ -3,6 +3,16 @@ import type { McpToolExposureMode } from "./mcpSession.ts";
 
 import { JONES_CODE_ORCHESTRATION_SECTIONS } from "./jones/OrchestrationInstructions.ts";
 
+// Without it Haiku wrote WidgetKit code into an empty project. Only servers with the
+// `home_widgets` feature flag serve `t3_widget_set`, so only they carry it.
+const WIDGET_ROUTING = `- A widget for the user's own phone Home Screen: \`t3_widget_set\`, never widget code. Code only for a widget their project's app ships.
+`;
+
+export interface T3CodeOrchestrationOptions {
+  readonly themeRouting?: boolean;
+  readonly widgetRouting?: boolean;
+}
+
 // Codex truncates entries over 4,000 bytes; keep each section self-contained and below that limit.
 export const T3_CODE_ORCHESTRATION_SECTIONS: ReadonlyArray<string> = [
   ...JONES_CODE_ORCHESTRATION_SECTIONS,
@@ -23,11 +33,16 @@ const THEME_ROUTING = `- A user who asks by name to restyle Jones Code itself me
 
 export const t3CodeOrchestrationSections = (
   nativeSubagents?: boolean,
-  { themeRouting = false }: { readonly themeRouting?: boolean } = {},
+  { themeRouting = false, widgetRouting = false }: T3CodeOrchestrationOptions = {},
 ): ReadonlyArray<string> => {
-  const sections = themeRouting
-    ? [...T3_CODE_ORCHESTRATION_SECTIONS, THEME_ROUTING]
-    : T3_CODE_ORCHESTRATION_SECTIONS;
+  const routing = [
+    ...(widgetRouting ? [WIDGET_ROUTING.trimEnd()] : []),
+    ...(themeRouting ? [THEME_ROUTING] : []),
+  ];
+  const sections =
+    routing.length === 0
+      ? T3_CODE_ORCHESTRATION_SECTIONS
+      : [...T3_CODE_ORCHESTRATION_SECTIONS, routing.join("\n")];
   if (nativeSubagents === undefined) return sections;
   return [
     ...sections,
@@ -37,10 +52,12 @@ export const t3CodeOrchestrationSections = (
   ];
 };
 
-export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = `
+export const t3CodeOrchestrationInstructions = (options: T3CodeOrchestrationOptions = {}) => `
 
-${t3CodeOrchestrationSections().join("\n\n")}
+${t3CodeOrchestrationSections(undefined, options).join("\n\n")}
 `;
+
+export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = t3CodeOrchestrationInstructions();
 
 export const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = `
 
@@ -136,6 +153,26 @@ export function t3AcpPromptWithInstructions(input: {
       : []),
   ];
   return `<t3_code_instructions>\n${instructions.join("\n\n")}\n</t3_code_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
+}
+
+const T3_PROMPT_INSTRUCTIONS_ENVELOPE =
+  /^<t3_code(?:_orchestration)?_instructions>[\s\S]*?<\/t3_code(?:_orchestration)?_instructions>\s*<user_request>(?:\r?\n([\s\S]*)\r?\n|([\s\S]*))<\/user_request>(?=\s*$|\s*<runtime_info>)/;
+// buildRuntimeInstructions' block always opens with this and is always the prompt's last block.
+// Jones: the runtime block names the app only when its identity is known, then the harness.
+const T3_RUNTIME_INSTRUCTIONS =
+  /^\s*<runtime_info>In case you're asked: you are running (?:in [^\n<]* )?through the \S+ harness/;
+
+/** Whether text opens like T3's prompt envelope, before its end has been seen. */
+export function startsWithT3PromptInstructions(text: string): boolean {
+  return /^<t3_code(?:_orchestration)?_instructions>/.test(text);
+}
+
+/** Unwraps T3's prompt envelope and drops its runtime block when a provider echoes or replays a user prompt. */
+export function stripT3PromptInstructions(text: string): string {
+  if (T3_RUNTIME_INSTRUCTIONS.test(text)) return "";
+  const match = T3_PROMPT_INSTRUCTIONS_ENVELOPE.exec(text);
+  if (match === null) return text;
+  return match[1] ?? match[2] ?? "";
 }
 
 const orchestrationInstructions = (hasDeviceTools: boolean, hasBrowserTools: boolean) =>

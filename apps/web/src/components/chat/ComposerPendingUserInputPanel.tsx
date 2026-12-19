@@ -14,6 +14,7 @@ import {
   use,
   useEffect,
   useEffectEvent,
+  useId,
   useRef,
   useState,
   useSyncExternalStore,
@@ -173,9 +174,31 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   // Option previews the user unfolded, by question and option.
   const [expandedPreviews, setExpandedPreviews] = useState<ReadonlySet<string>>(() => new Set());
 
+  // The panel's own window: a thread pop-out has its own keys and focus.
+  const ownerDocument = useOwnerWindow().document;
+  // The options group is named by its question text.
+  const questionTextId = useId();
+
+  const optionsRef = useRef<HTMLDivElement>(null);
+  // An answer can bring the next question's options, which replace the focused one.
+  const refocusOptionsRef = useRef(false);
   const handleOptionSelection = (questionId: string, optionValue: string) => {
-    if (!responseDisabled) onToggleOption(questionId, optionValue);
+    if (responseDisabled) return;
+    refocusOptionsRef.current = optionsRef.current?.contains(ownerDocument.activeElement) ?? false;
+    onToggleOption(questionId, optionValue);
   };
+  // Runs after each render: keyboard focus follows the answer onto the next question's options.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Moves DOM focus onto the options that replaced the answered ones; it sets no state.
+  useEffect(() => {
+    if (!refocusOptionsRef.current) return;
+    refocusOptionsRef.current = false;
+    const options = optionsRef.current;
+    if (!options || options.contains(ownerDocument.activeElement)) return;
+    (
+      options.querySelector<HTMLElement>('[aria-pressed="true"]') ??
+      options.querySelector<HTMLElement>("button")
+    )?.focus();
+  });
 
   const selectOptionFromShortcut = useEffectEvent(handleOptionSelection);
   const backgroundThread = use(BackgroundThreadContext);
@@ -197,13 +220,22 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
         }
       : undefined,
   });
+  // A new question starts at the top, not at the previous question's scroll offset. The card
+  // stays mounted so keyboard focus survives question navigation.
+  const activeQuestionId = activeQuestion?.id ?? null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resets the DOM scroll offset when the active question changes
+  useEffect(() => {
+    if (activeQuestionId === null) return;
+    const viewport = cardRef.current?.querySelector<HTMLElement>(
+      '[data-slot="scroll-area-viewport"]',
+    );
+    if (viewport) viewport.scrollTop = 0;
+  }, [activeQuestionId]);
 
   const shortcutOptionCount =
     activeQuestion && !responseDisabled && !isCollapsed && !backgroundThread && shortcutsEnabled
       ? Math.min(activeQuestion.options.length, 9)
       : 0;
-  // The panel's own window: a thread pop-out has its own keys and focus.
-  const ownerDocument = useOwnerWindow().document;
   const answerBoxFocused = useSyncExternalStore(
     (onChange) => subscribeToDocumentFocus(ownerDocument, onChange),
     () => isComposerEditorElement(ownerDocument.activeElement),
@@ -347,15 +379,22 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
           </ComposerBanner.Row>
           <CollapsiblePanel>
             <ComposerBanner.Body className="ps-6 pe-4 pb-1 wrap-anywhere sm:ps-5.5">
-              <ChatMarkdown
-                text={activeQuestion.question}
-                lineBreaks
-                cwd={cwd}
-                threadRef={threadRef}
-                className={cn("pt-2 text-foreground/85", questionTextAlign)}
-              />
+              <div id={questionTextId}>
+                <ChatMarkdown
+                  text={activeQuestion.question}
+                  lineBreaks
+                  cwd={cwd}
+                  threadRef={threadRef}
+                  className={cn("pt-2 text-foreground/85", questionTextAlign)}
+                />
+              </div>
               {/* Rows span the header row's width so the radios align with the question text and the shortcut column sits under the dismiss button. */}
-              <div className="-ms-2 mt-1.5 sm:-ms-1.5">
+              <div
+                ref={optionsRef}
+                role="group"
+                aria-labelledby={questionTextId}
+                className="-ms-2 mt-1.5 sm:-ms-1.5"
+              >
                 {activeQuestion.options.map((option, index) => {
                   const optionValue = option.value ?? option.label;
                   const isSelected = draftSelectedOptions?.[index] === true;

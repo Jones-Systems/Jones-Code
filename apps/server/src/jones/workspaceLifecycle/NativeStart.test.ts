@@ -21,6 +21,7 @@ import * as Instances from "../../provider/ProviderInstanceRegistry.ts";
 import * as Settings from "../../serverSettings.ts";
 import * as TaskFolderStore from "../../workspace/TaskFolderStore.ts";
 import * as WorkspaceFolders from "../../workspace/WorkspaceFolders.ts";
+import * as AgentSourceControlEnvironment from "../../sourceControl/AgentSourceControlEnvironment.ts";
 import * as Guard from "../nativeCreation/NativeCreationProviderGuard.ts";
 import * as Admission from "../orchestration/ControlAdmission.ts";
 import * as Restart from "../orchestration/RestartPreparation.ts";
@@ -118,6 +119,7 @@ it.effect.each(["current", "revoked", "retired"] as const)(
             Layer.provide(
               RuntimePolicy.layerFromProjectStore.pipe(
                 Layer.provide(WorkspaceFolders.layer.pipe(Layer.provide(TaskFolderStore.layer))),
+                Layer.provide(AgentSourceControlEnvironment.layerNone),
               ),
             ),
             Layer.provide(Settings.layerTest()),

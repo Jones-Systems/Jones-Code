@@ -144,11 +144,18 @@ export class TaskFolders extends Context.Service<
     /**
      * Null when the project tracks no Git folder: its worktree is then a single checkout, made as
      * it always was. Omitted `repositories` selects every tracked Git folder up to
-     * `TASK_FOLDER_DEFAULT_REPOSITORIES_MAX`, and none beyond that.
+     * `TASK_FOLDER_DEFAULT_REPOSITORIES_MAX`, and none beyond that unless `uncapped`.
      */
     readonly plan: (input: {
       readonly projectId: ProjectId;
       readonly repositories?: ReadonlyArray<{ readonly path: string }> | undefined;
+      /** For a launch nobody chooses repositories for: the default takes them all, however many. */
+      readonly uncapped?: boolean | undefined;
+      /**
+       * `repositories` were picked for an agent that could not name them, so a discovered one
+       * among them is skipped when it fails, as in a default selection.
+       */
+      readonly discoveredOptional?: boolean | undefined;
     }) => Effect.Effect<TaskFolderPlan | null, TaskFolderError>;
     /**
      * Creates the folder and its worktrees on one branch. Failed creations retain any
@@ -239,7 +246,8 @@ export class TaskFolders extends Context.Service<
     }) => Effect.Effect<TaskFolderRemoval, TaskFolderError>;
     /**
      * Removes the worktree at `path` for good, or the whole task folder when `path` is its root
-     * or project folder. Refuses while a registered project's folder lies inside what would go.
+     * or project folder. Protects registered projects and any task folder or standalone
+     * worktree still in use by a thread.
      */
     readonly removeWorktree: (input: {
       readonly cwd: string;
@@ -827,7 +835,7 @@ const make = Effect.gen(function* () {
         if (binding.threadId === ownerThreadId) continue;
         const candidate = path.resolve(binding.worktreePath);
         if (overlaps(candidate) || overlaps(yield* canonicalLocation(candidate)))
-          return "another thread has a workspace binding here";
+          return "the worktree is still used by a thread: another thread has a workspace binding here";
       }
       return null;
     },
@@ -903,12 +911,15 @@ const make = Effect.gen(function* () {
         { concurrency: REPOSITORY_CONCURRENCY },
       );
     let repositories: ReadonlyArray<ProjectTrackedFolder>;
-    // Only a default selection has optional ones: a repository someone named must get its worktree.
+    // A repository a person named must get its worktree; only ones nobody chose are optional.
     let optionalRepositories: ReadonlyArray<string> = [];
     if (input.repositories === undefined) {
       // Counted after the unborn ones go, as the clients' checklist counts them.
       const eligible = yield* withCommits(reachable);
-      repositories = eligible.length <= TASK_FOLDER_DEFAULT_REPOSITORIES_MAX ? eligible : [];
+      repositories =
+        input.uncapped === true || eligible.length <= TASK_FOLDER_DEFAULT_REPOSITORIES_MAX
+          ? eligible
+          : [];
       // Nobody can add a folder inside the project (ProjectService refuses one), so every
       // repository the scan reports there is one nobody chose.
       optionalRepositories = reachable
@@ -942,6 +953,10 @@ const make = Effect.gen(function* () {
         selected.set(folder.path, folder);
       }
       repositories = yield* withCommits([...selected.values()]);
+      if (input.discoveredOptional === true)
+        optionalRepositories = repositories
+          .filter((folder) => folder.discovered)
+          .map((folder) => folder.path);
     }
     const realTrackedRepositories = new Map(
       yield* Effect.forEach(reachable, (folder) =>
@@ -983,8 +998,12 @@ const make = Effect.gen(function* () {
     branch: string,
     names: ReadonlyArray<ReadonlyArray<string>>,
   ) => {
+    // A branch named like a parent path blocks every suffix beneath it, so flatten to a sibling.
+    const desired = names.some((list) => list.some((existing) => branch.startsWith(`${existing}/`)))
+      ? branch.replaceAll("/", "-")
+      : branch;
     for (let attempt = 1; attempt <= BRANCH_NAME_ATTEMPTS; attempt++) {
-      const candidate = attempt === 1 ? branch : `${branch}-${attempt}`;
+      const candidate = attempt === 1 ? desired : `${desired}-${attempt}`;
       if (!names.some((list) => list.some((existing) => collides(existing, candidate))))
         return Effect.succeed(candidate);
     }
@@ -1115,8 +1134,9 @@ const make = Effect.gen(function* () {
       if (info.type !== "Directory") return false;
       if (yield* isRepository(target)) return false;
       let empty = true;
-      for (const name of yield* fileSystem.readDirectory(target)) {
-        if (!(yield* removeLinks(taskFolder, path.join(target, name)))) empty = false;
+      for (const { name, type } of yield* fileSystem.readDirectoryEntries(target)) {
+        if (type === "File" || !(yield* removeLinks(taskFolder, path.join(target, name))))
+          empty = false;
       }
       return empty && (yield* removeEmptyDirectory(target));
     });
@@ -1134,8 +1154,12 @@ const make = Effect.gen(function* () {
       if (info.type === "SymbolicLink") return yield* isProjectLink(taskFolder, target);
       if (info.type !== "Directory") return false;
       if (yield* isRepository(target)) return false;
-      for (const name of yield* fileSystem.readDirectory(target)) {
-        if (!(yield* holdsOnlyLinks(taskFolder, path.join(target, name), checked))) return false;
+      for (const { name, type } of yield* fileSystem.readDirectoryEntries(target)) {
+        if (
+          type === "File" ||
+          !(yield* holdsOnlyLinks(taskFolder, path.join(target, name), checked))
+        )
+          return false;
       }
       return true;
     },

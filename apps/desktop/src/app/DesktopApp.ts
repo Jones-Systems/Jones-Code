@@ -215,7 +215,7 @@ const startLocalBackend = Effect.fn("desktop.startLocalBackend")(function* <E, R
     });
     yield* (yield* ElectronDialog.ElectronDialog).showErrorBox(
       m(msg("This T3 home is unavailable")),
-      DesktopHomeOwner.homeOwnedMessage(owner),
+      DesktopHomeOwner.homeOwnedMessage(owner, environment.baseDir),
     );
     yield* (yield* ElectronApp.ElectronApp).quit;
     return false;

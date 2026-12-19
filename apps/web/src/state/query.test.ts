@@ -14,6 +14,11 @@ vi.mock("@effect/atom-react", () => ({
   useAtomValue,
   useAtomRefresh: () => refresh,
 }));
+// The hooks run outside React here, so the message resolver is the source-English one.
+vi.mock("gt-react", async (original) => {
+  const gt = await original<typeof import("gt-react")>();
+  return { ...gt, useMessages: () => gt.mSource };
+});
 
 import { environmentQueryDataAtom, useEnvironmentQuery, useEnvironmentSubscription } from "./query";
 

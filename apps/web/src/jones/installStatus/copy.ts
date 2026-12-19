@@ -1,5 +1,6 @@
 import { msg } from "gt-react";
-import { m, type MessageResolver } from "../../i18n/messages";
+import { type MessageResolver } from "../../i18n/messages";
+import { m } from "../i18n/messages";
 
 export const INSTALL_PLAN_WAIT = "After Laptop is verified";
 export const INSTALL_PLAN_GO = "Laptop verified · Others go";

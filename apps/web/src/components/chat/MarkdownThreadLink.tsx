@@ -1,5 +1,8 @@
+import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { isDelegatedAppThread, type EnvironmentId, type ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
+import { Atom } from "effect/reactivity";
 import { useGT, useMessages } from "gt-react";
 import { MessagesSquareIcon } from "lucide-react";
 import {
@@ -13,17 +16,36 @@ import { resolveLinkedThreadOpen } from "@t3tools/client-runtime/linked-thread";
 
 import { configuredHostedAppUrl } from "../../hostedPairing";
 import { SubagentTag, useIsRemoteChild } from "../../jones/remoteAgentLineage/SubagentTag";
-import { useQuietThreadShell, useThreadRefs } from "../../state/entities";
+import { useThreadRefs } from "../../state/entities";
 import { useConnectedEnvironmentIds, useEnvironmentIdentities } from "../../state/environments";
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 import { openLinkedThreadRead } from "../../lib/sideChatPane";
 import { useLinkedEnvironments } from "../../state/peerLinks";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
+import { environmentThreadShells } from "../../state/threads";
 import { ContextChip, ContextChipLabel } from "../ContextChip";
 import { UnresolvedChip } from "../contextChipParts";
 import { ThreadContextChip } from "../ThreadContextChip";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+
+const NO_THREAD_SHELL = Atom.make<EnvironmentThreadShell | null>(null);
+const selectShellTitle = (shell: EnvironmentThreadShell | null) =>
+  shell === null ? null : shell.title;
+const selectShellProjectId = (shell: EnvironmentThreadShell | null) =>
+  shell === null ? null : shell.projectId;
+// Jones tags subagent links; a boolean keeps the link quiet through other shell updates.
+const selectShellIsSubagent = (shell: EnvironmentThreadShell | null) =>
+  shell !== null && isDelegatedAppThread(shell);
+
+function useThreadLinkShellSummary(ref: ScopedThreadRef | null) {
+  const shellAtom =
+    ref === null ? NO_THREAD_SHELL : environmentThreadShells.quietThreadShellAtom(ref);
+  const title = useAtomValue(shellAtom, selectShellTitle);
+  const projectId = useAtomValue(shellAtom, selectShellProjectId);
+  const isSubagent = useAtomValue(shellAtom, selectShellIsSubagent);
+  return title === null ? null : { title, projectId, isSubagent };
+}
 
 /** `label` is the link's written text; an autolink has none. */
 export function MarkdownThreadLink(props: {
@@ -40,7 +62,7 @@ export function MarkdownThreadLink(props: {
   const panelRef = props.threadRef ?? null;
   const candidates = threadLinkCandidates(props.link, props.environmentId);
   const writtenRef = candidates[0]!;
-  const written = useQuietThreadShell(writtenRef);
+  const written = useThreadLinkShellSummary(writtenRef);
   const saved = useEnvironmentIdentities().some(
     (environment) => environment.environmentId === writtenRef.environmentId,
   );
@@ -84,11 +106,11 @@ export function MarkdownThreadLink(props: {
         refs.filter((ref) => ref.environmentId !== writtenRef.environmentId),
       )
     : null;
-  const remote = useQuietThreadShell(remoteRef);
+  const remote = useThreadLinkShellSummary(remoteRef);
   const resolved = target ?? (remoteRef && remote ? { ref: remoteRef, metadata: remote } : null);
   const remoteChild = useIsRemoteChild(linked && !written ? panelRef : null, writtenRef);
   if (linked && linkedLabel !== undefined) {
-    const isSubagent = written ? isDelegatedAppThread(written) : remoteChild;
+    const isSubagent = written ? written.isSubagent : remoteChild;
     const knownTitle = props.label ?? written?.title ?? null;
     const title = knownTitle ?? gt`Thread on ${{ label: linkedLabel }}`;
     return (

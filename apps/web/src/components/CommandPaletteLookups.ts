@@ -1,10 +1,14 @@
+import { useAtomValue } from "@effect/atom-react";
 import { type ClientSettings, resolveEnvironmentMachineKind } from "@t3tools/contracts";
+import { useGT } from "gt-react";
 
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
-import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
+import { useClientSettings } from "../hooks/useSettings";
+import { selectProjectGroupingSettings } from "@t3tools/client-runtime/state/project-grouping";
 import { useProjects } from "../state/entities";
 import { useEnvironments } from "../state/environments";
-import { useGT } from "gt-react";
+import { projectIconFallbacksByKeyAtom } from "../state/projects";
+import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
 
 // Each helper reads its own source hook so the compiler caches the derived value on that
 // source. Taking the source as an argument instead leaves the helper hook-free, and the
@@ -38,10 +42,12 @@ export function useEnvironmentLookups() {
 
 export function useProjectLookups() {
   const projects = useProjects();
+  const groupingSettings = useClientSettings(selectProjectGroupingSettings);
+  const projectIconFallbacksByKey = useAtomValue(projectIconFallbacksByKeyAtom(groupingSettings));
   const projectByKey = new Map(
     projects.map((project) => [`${project.environmentId}:${project.id}`, project]),
   );
-  return { projectByKey };
+  return { projectByKey, projectIconFallbacksByKey };
 }
 
 export const selectCommandPaletteClientSettings = (settings: ClientSettings) => ({
@@ -51,6 +57,7 @@ export const selectCommandPaletteClientSettings = (settings: ClientSettings) => 
   sidebarThreadSortOrder: settings.sidebarThreadSortOrder,
 });
 
+// The palette follows the sidebar's Jones presentation order for project groups.
 export function useSortedProjectGroups() {
   return useSidebarProjectGroups();
 }

@@ -57,8 +57,8 @@ const decodeSettings = Schema.decodeUnknownEffect(ServerSettingsPatch);
 const decodeSearch = Schema.decodeUnknownEffect(ProjectSearchEntriesInput);
 
 /** Uses the production workers, adapters, terminal, MCP and settlement services. */
-const serve = (raw: unknown) =>
-  Effect.gen(function* () {
+const serve = Effect.fn("WorkspaceLifecycleDev.serve")(
+  function* (raw: unknown) {
     const binding = yield* decodeBinding(raw);
     if (
       process.versions.node !== "26.15.1" ||
@@ -129,7 +129,9 @@ const serve = (raw: unknown) =>
     // dispatches __jones-server-compute there. The proof entry is not a CLI clone.
     process.argv[1] = NodePath.join(binding.sourceRoot, "apps/server/src/bin.ts");
     return yield* runServer.pipe(Effect.provide(ServerConfig.layer(config)));
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+  },
+  Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+);
 
 // Reuse the production RPC schemas and socket codec. No test-only routes or
 // in-process service substitutes are added to runServer.

@@ -19,6 +19,8 @@ const state = vi.hoisted(() => ({
 }));
 vi.mock(import("../../state/server"), async (original) => ({
   ...(await original()),
+  // The avatar reads providers through upstream's checked-at-insensitive view.
+  providersIgnoringCheckedAtAtom: ((id: string) => state.providers.get(id) ?? state.empty) as never,
   serverEnvironment: {
     ...(await original()).serverEnvironment,
     providersValueAtom: (id: string) => state.providers.get(id) ?? state.empty,

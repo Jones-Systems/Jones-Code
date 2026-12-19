@@ -1,11 +1,14 @@
-import * as NodeNet from "node:net";
-
 import { EnvironmentId } from "@t3tools/contracts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { SpawnExecutableResolution, type SpawnExecutableResolver } from "@t3tools/shared/shell";
 import { describe, expect, it } from "@effect/vitest";
+import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as NetAddress from "effect/net/NetAddress";
@@ -13,6 +16,7 @@ import * as Queue from "effect/Queue";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import { vi } from "vite-plus/test";
 import {
   HttpClient,
   HttpClientError,
@@ -22,15 +26,14 @@ import {
   FetchHttpClient,
 } from "effect/http";
 import { ChildProcessSpawner } from "effect/process";
-import { vi } from "vite-plus/test";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ServerConfig from "../config.ts";
+import { CLOUD_ENDPOINT_RUNTIME_CONFIG } from "./config.ts";
 import * as ConnectReachability from "./ConnectReachability.ts";
 import { classifyReachability, type ReachabilityFacts } from "./ConnectReachability.ts";
 import * as ManagedEndpointRuntime from "./ManagedEndpointRuntime.ts";
-
-vi.mock("node:net", { spy: true });
 
 const checkedAt = "2026-10-19T00:00:00.000Z";
 const connected = {
@@ -63,7 +66,7 @@ describe("classifyReachability", () => {
 
 interface ServedResponse {
   readonly status: number;
-  readonly body: string | ReadableStream<Uint8Array> | { readonly cloudflareError: number };
+  readonly body: string | { readonly cloudflareError: number };
 }
 
 // What Cloudflare serves for its 530 page: HTML unless the client accepts JSON.
@@ -83,20 +86,46 @@ const reachabilityLayer = (
     readonly resolveExecutable?: SpawnExecutableResolver;
     readonly httpClient?: Layer.Layer<HttpClient.HttpClient>;
     readonly onLoopback?: () => void;
+    readonly edgeReachable?: boolean;
+    /** Jones: observes each edge TCP probe the check opens. */
+    readonly onEdgeProbe?: () => void;
   } = {},
 ) =>
   ConnectReachability.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
-        Layer.mock(ManagedEndpointRuntime.CloudManagedEndpointRuntime)({
-          inspectConnector: Effect.succeed(options.connector ?? connected),
-          readinessChanged: Stream.never,
-          restartConnector,
-        }),
-        Layer.mock(ServerSecretStore.ServerSecretStore)({
-          get: () => Effect.succeedSome(new Uint8Array()),
-          set: () => Effect.void,
-        }),
+        Layer.succeed(
+          ManagedEndpointRuntime.CloudManagedEndpointRuntime,
+          ManagedEndpointRuntime.CloudManagedEndpointRuntime.of({
+            applyConfig: () => Effect.die("unused"),
+            inspectConnector: Effect.succeed(options.connector ?? connected),
+            readinessChanged: Stream.never,
+            recoveryRequests: Stream.never,
+            requestRecovery: () => Effect.void,
+            restartConnector,
+            tunnelConnected: Stream.never,
+            withLinkStateLock: (effect) => effect,
+          }),
+        ),
+        ServerSecretStore.layer.pipe(
+          Layer.tap((context) =>
+            Context.get(context, ServerSecretStore.ServerSecretStore).set(
+              CLOUD_ENDPOINT_RUNTIME_CONFIG,
+              new Uint8Array(),
+            ),
+          ),
+          Layer.provide(
+            ServerConfig.layerTest(process.cwd(), { prefix: "t3-connect-reachability-" }),
+          ),
+          Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+        Layer.succeed(ConnectReachability.TcpConnector, () =>
+          Effect.sync(() => {
+            options.onEdgeProbe?.();
+            return options.edgeReachable ?? true;
+          }),
+        ),
+        // Jones: the loopback probe reads the server's own address and environment.
         Layer.mock(HttpServer.HttpServer)({
           address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 43129),
         }),
@@ -138,17 +167,9 @@ const reachabilityLayer = (
     ),
   );
 
-const mockEdgeConnect = () =>
-  vi.spyOn(NodeNet, "connect").mockImplementation(() => {
-    const socket = new NodeNet.Socket();
-    queueMicrotask(() => socket.emit("connect"));
-    return socket;
-  });
-
 describe("ConnectReachability stale connector recovery", () => {
   it.effect("restarts cloudflared when Cloudflare has no connector but it reports ready", () =>
     Effect.gen(function* () {
-      using _connect = mockEdgeConnect();
       const restarts = yield* Queue.unbounded<number>();
       // Cloudflare answers 530 while cloudflared still reports four ready connections.
       let status = 530;
@@ -198,7 +219,6 @@ describe("ConnectReachability latest result", () => {
   // Turning T3 Connect off and on stores the same config but starts a new connector.
   it.effect("hides a result checked against a connector that has since been replaced", () =>
     Effect.gen(function* () {
-      using _connect = mockEdgeConnect();
       const layer = reachabilityLayer(Effect.succeed({ status: 200, body: "" }), () =>
         Effect.succeed(false),
       );
@@ -207,6 +227,11 @@ describe("ConnectReachability latest result", () => {
         yield* reachability.check;
         const running = { configured: true, connectorPid: connected.pid };
         expect(Option.isSome(yield* reachability.latest(running))).toBe(true);
+        expect(Option.getOrNull(yield* Stream.runHead(reachability.tunnelChanges))).toEqual({
+          pid: connected.pid,
+          hostname: connected.hostname,
+          unreachable: false,
+        });
         expect(
           Option.isNone(yield* reachability.latest({ configured: true, connectorPid: null })),
         ).toBe(true);
@@ -238,32 +263,166 @@ const lookupFailed = (code: string) =>
     }),
   );
 
+const isPublicDnsQuery = (url: string) => url.startsWith("https://1.1.1.1/dns-query");
+
 describe("ConnectReachability DNS failures", () => {
+  // Public DNS answers `status` and tells the test each time it is asked, so the test moves
+  // the clock only once the check is waiting on it.
+  const publicDns = Effect.fnUntraced(function* (status: number) {
+    const asked = yield* Queue.unbounded<void>();
+    const answer = Queue.offer(asked, undefined).pipe(
+      Effect.as({ status: 200, body: JSON.stringify({ Status: status }) }),
+    );
+    // A new connector's address gets ten seconds, asked once a second, to appear.
+    const waitOut = (seconds: number) =>
+      Effect.forEach(
+        Array.from({ length: seconds }),
+        () => Queue.take(asked).pipe(Effect.andThen(TestClock.adjust(Duration.seconds(1)))),
+        { discard: true },
+      );
+    return { asked, answer, waitOut };
+  });
+
   // A local "not found" cached before the relay published the record looks like a missing
   // record. Public DNS tells them apart.
   it.effect("says whether the name exists in public DNS", () =>
     Effect.gen(function* () {
-      using _connect = mockEdgeConnect();
       for (const [lookupCode, dnsStatus, reason] of [
         ["ENOTFOUND", 0, "old cached answer"],
         ["ENOTFOUND", 3, "missing from public DNS"],
         // The local resolver did not answer, so nothing it cached is to blame.
         ["EAI_AGAIN", 0, "does not resolve from this machine"],
       ] as const) {
+        const { answer, waitOut } = yield* publicDns(dnsStatus);
         const layer = reachabilityLayer(
-          (request) =>
-            request.url.startsWith("https://1.1.1.1/dns-query")
-              ? Effect.succeed({ status: 200, body: JSON.stringify({ Status: dnsStatus }) })
-              : lookupFailed(lookupCode),
+          (request) => (isPublicDnsQuery(request.url) ? answer : lookupFailed(lookupCode)),
           () => Effect.succeed(false),
         );
-        const result = yield* ConnectReachability.ConnectReachability.use(
+        const check = yield* ConnectReachability.ConnectReachability.use(
           (reachability) => reachability.check,
-        ).pipe(Effect.provide(layer));
-        expect(result).toMatchObject({
+        ).pipe(Effect.provide(layer), Effect.forkChild);
+        if (dnsStatus === 3) yield* waitOut(10);
+        expect(yield* Fiber.join(check)).toMatchObject({
           cause: "dns_failed",
           reason: expect.stringContaining(reason),
         });
+      }
+    }),
+  );
+
+  // The relay's zone caches "not found" for 30 minutes, so asking the local (often shared LAN)
+  // resolver for a name public DNS has not published yet breaks it for every device there.
+  it.effect("does not look up the address locally before public DNS has it", () =>
+    Effect.gen(function* () {
+      const requested: Array<string> = [];
+      const { answer, waitOut } = yield* publicDns(3);
+      const layer = reachabilityLayer(
+        (request) => {
+          requested.push(request.url);
+          return isPublicDnsQuery(request.url) ? answer : lookupFailed("ENOTFOUND");
+        },
+        () => Effect.succeed(false),
+      );
+      const check = yield* ConnectReachability.ConnectReachability.use(
+        (reachability) => reachability.check,
+      ).pipe(Effect.provide(layer), Effect.forkChild);
+      yield* waitOut(9);
+      expect(requested.filter((url) => url.startsWith(`https://${connected.hostname}/`))).toEqual(
+        [],
+      );
+      yield* waitOut(1);
+      expect(yield* Fiber.join(check)).toMatchObject({ cause: "dns_failed" });
+    }),
+  );
+
+  // 1.1.1.1 can keep its own "not found" from before publication while the address works.
+  it.effect("looks the address up once the wait for public DNS ends", () =>
+    Effect.gen(function* () {
+      const { asked, answer, waitOut } = yield* publicDns(3);
+      const layer = reachabilityLayer(
+        (request) =>
+          isPublicDnsQuery(request.url) ? answer : Effect.succeed({ status: 200, body: "" }),
+        () => Effect.succeed(false),
+      );
+      yield* Effect.gen(function* () {
+        const reachability = yield* ConnectReachability.ConnectReachability;
+        const first = yield* reachability.check.pipe(Effect.forkChild);
+        yield* waitOut(9);
+        // A check that starts late in the wait shares its end. Both have asked by then.
+        const second = yield* reachability.check.pipe(Effect.forkChild);
+        yield* Queue.take(asked);
+        yield* waitOut(1);
+        expect(yield* Fiber.join(first)).toMatchObject({ status: "reachable" });
+        expect(yield* Fiber.join(second)).toMatchObject({ status: "reachable" });
+        // The wait belongs to the connector, so later checks do not repeat it.
+        const askedBefore = yield* Queue.size(asked);
+        expect(yield* reachability.check).toMatchObject({ status: "reachable" });
+        expect(yield* Queue.size(asked)).toBe(askedBefore);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("stops waiting at the deadline while public DNS is slow to answer", () =>
+    Effect.gen(function* () {
+      const { asked, answer } = yield* publicDns(3);
+      const lookedUpAt = yield* Queue.unbounded<number>();
+      const layer = reachabilityLayer(
+        (request) =>
+          isPublicDnsQuery(request.url)
+            ? Effect.tap(answer, () => Effect.sleep(Duration.millis(3900)))
+            : Clock.currentTimeMillis.pipe(
+                Effect.flatMap((now) => Queue.offer(lookedUpAt, now)),
+                Effect.as({ status: 200, body: "" }),
+              ),
+        () => Effect.succeed(false),
+      );
+      const check = yield* ConnectReachability.ConnectReachability.use(
+        (reachability) => reachability.check,
+      ).pipe(Effect.provide(layer), Effect.forkChild);
+      // Asked at 0, 4.9 and 9.8 seconds; the third answer would arrive at 13.7.
+      yield* Queue.take(asked);
+      const started = yield* Clock.currentTimeMillis;
+      yield* TestClock.adjust(Duration.seconds(10));
+      expect((yield* Queue.take(lookedUpAt)) - started).toBe(10_000);
+      expect(yield* Fiber.join(check)).toMatchObject({ status: "reachable" });
+    }),
+  );
+});
+
+// After wake a cached address can resolve before the route returns, so connect fails instead.
+const connectFailed = (...codes: ReadonlyArray<string>) => {
+  const attempts = codes.map((code) =>
+    Object.assign(new Error(`connect ${code}`), { code, syscall: "connect" }),
+  );
+  const cause =
+    attempts.length === 1
+      ? attempts[0]
+      : Object.assign(new AggregateError(attempts), { code: codes[0] });
+  return Effect.fail(
+    new HttpClientError.HttpClientError({
+      reason: new HttpClientError.TransportError({
+        request: HttpClientRequest.get("https://env.example.test"),
+        cause: new TypeError("fetch failed", { cause }),
+      }),
+    }),
+  );
+};
+
+describe("ConnectReachability connect failures", () => {
+  it.effect("reports no route only when every address had none", () =>
+    Effect.gen(function* () {
+      for (const [codes, unreachable] of [
+        [["ENETUNREACH"], true],
+        [["ENETUNREACH", "ENETUNREACH"], true],
+        [["ENETUNREACH", "ECONNREFUSED"], false],
+      ] as const) {
+        const result = yield* ConnectReachability.ConnectReachability.use(
+          (reachability) => reachability.check,
+        ).pipe(
+          Effect.provide(reachabilityLayer(connectFailed(...codes), () => Effect.succeed(false))),
+        );
+        const reason = result.status === "unreachable" ? result.reason : null;
+        expect(reason === "The network is unreachable from this machine.").toBe(unreachable);
       }
     }),
   );
@@ -272,12 +431,12 @@ describe("ConnectReachability DNS failures", () => {
 describe("ConnectReachability endpoint probe", () => {
   it.effect("reports a redirect as the endpoint's answer without following it", () =>
     Effect.gen(function* () {
-      using _connect = mockEdgeConnect();
       const redirectModes: Array<RequestInit["redirect"]> = [];
       // Following the redirect would reach a host that answers 200.
       const fetch: typeof globalThis.fetch = async (url, init) => {
         // The loopback probe is not the endpoint's answer.
         if (String(url).startsWith("http://127.0.0.1:43129/")) return Response.json({});
+        if (isPublicDnsQuery(String(url))) return new Response(JSON.stringify({ Status: 0 }));
         redirectModes.push(init?.redirect);
         return init?.redirect === "manual"
           ? new Response(null, { status: 302, headers: { location: "https://elsewhere.test/" } })
@@ -333,13 +492,6 @@ describe("ConnectReachability tailscale and edge probes", () => {
     return { counter, spawner };
   };
 
-  const mockEdgeTimeout = () =>
-    vi.spyOn(NodeNet, "connect").mockImplementation(() => {
-      const socket = new NodeNet.Socket();
-      queueMicrotask(() => socket.emit("error", new Error("ETIMEDOUT")));
-      return socket;
-    });
-
   const runCheck = (layer: ReturnType<typeof reachabilityLayer>) =>
     ConnectReachability.ConnectReachability.use((reachability) => reachability.check).pipe(
       Effect.provide(layer),
@@ -348,13 +500,13 @@ describe("ConnectReachability tailscale and edge probes", () => {
 
   it.effect("names the exit node when the edge is unreachable", () =>
     Effect.gen(function* () {
-      using _connect = mockEdgeTimeout();
       const { counter, spawner } = countingSpawner();
       const result = yield* runCheck(
         reachabilityLayer(Effect.succeed({ status: 200, body: "" }), noRestart, {
           connector: notConnected,
           spawner,
           resolveExecutable: tailscaleOnPath,
+          edgeReachable: false,
         }),
       );
       expect(result).toMatchObject({ cause: "edge_unreachable", hint: exitNodeHint });
@@ -364,13 +516,14 @@ describe("ConnectReachability tailscale and edge probes", () => {
 
   it.effect("skips the exit node lookup when the edge answers", () =>
     Effect.gen(function* () {
-      using connectSpy = mockEdgeConnect();
+      const connectSpy = vi.fn();
       const { counter, spawner } = countingSpawner();
       const result = yield* runCheck(
         reachabilityLayer(Effect.succeed({ status: 200, body: "" }), noRestart, {
           connector: notConnected,
           spawner,
           resolveExecutable: tailscaleOnPath,
+          onEdgeProbe: connectSpy,
         }),
       );
       expect(result).toMatchObject({ cause: "connector_not_ready" });
@@ -385,7 +538,7 @@ describe("ConnectReachability tailscale and edge probes", () => {
     [403, "", "unexpected_response", true],
   ] as const)("runs only the probes needed for HTTP %i", ([status, body, cause, usesLoopback]) =>
     Effect.gen(function* () {
-      using connectSpy = mockEdgeConnect();
+      const connectSpy = vi.fn();
       const { counter, spawner } = countingSpawner();
       const onLoopback = vi.fn();
       const result = yield* runCheck(
@@ -393,6 +546,7 @@ describe("ConnectReachability tailscale and edge probes", () => {
           spawner,
           resolveExecutable: tailscaleOnPath,
           onLoopback,
+          onEdgeProbe: connectSpy,
         }),
       );
       expect(result).toMatchObject({ cause });
@@ -404,7 +558,7 @@ describe("ConnectReachability tailscale and edge probes", () => {
 
   it.effect("reads only the exit node for a stale DNS answer", () =>
     Effect.gen(function* () {
-      using connectSpy = mockEdgeConnect();
+      const connectSpy = vi.fn();
       const { counter, spawner } = countingSpawner();
       const result = yield* runCheck(
         reachabilityLayer(
@@ -413,7 +567,7 @@ describe("ConnectReachability tailscale and edge probes", () => {
               ? Effect.succeed({ status: 200, body: JSON.stringify({ Status: 0 }) })
               : lookupFailed("ENOTFOUND"),
           noRestart,
-          { spawner, resolveExecutable: tailscaleOnPath },
+          { spawner, resolveExecutable: tailscaleOnPath, onEdgeProbe: connectSpy },
         ),
       );
       expect(result).toMatchObject({ cause: "dns_failed", hint: exitNodeHint });

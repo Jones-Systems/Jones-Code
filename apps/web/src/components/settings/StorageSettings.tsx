@@ -24,7 +24,7 @@ import { useId, useRef, useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import {
   isAtomCommandInterrupted,
-  squashAtomCommandFailure,
+  atomCommandFailureMessage,
 } from "@t3tools/client-runtime/state/runtime";
 import { environmentAtomList, environmentIdsKey } from "../../state/environmentAtomList";
 import { serverEnvironment } from "../../state/server";
@@ -34,8 +34,8 @@ import { useDebouncedValue } from "../../state/queries";
 import { AnimatedHeight } from "../AnimatedHeight";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { msg, T, useGT, useMessages, plural } from "gt-react";
-import { m, type MessageResolver } from "../../i18n/messages";
+import { getMessages, mSource, msg, T, useGT, useMessages, plural } from "gt-react";
+import type { MessageResolver } from "../../i18n/messages";
 
 import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -323,7 +323,7 @@ const KEEP_WHEN_LABELS = {
 function lastRunSummary(
   entries: readonly { readonly label: string; readonly counts: string }[],
   machineCount: number,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ) {
   const first = entries[0];
   if (!first) return "";
@@ -488,7 +488,7 @@ function CleanupSection() {
         return unconfirmed(
           isAtomCommandInterrupted(result)
             ? "The request was interrupted; check the retained report before trying again."
-            : String(squashAtomCommandFailure(result)),
+            : atomCommandFailureMessage(result, await getMessages()),
         );
       if (operation === "propose" || operation === "retire")
         setArrivedReportKey(

@@ -5,7 +5,7 @@ import {
 } from "@t3tools/contracts";
 import { isProviderUpdateActive } from "@t3tools/client-runtime/jones/provider-updates";
 import { msg } from "gt-react";
-import { m } from "~/i18n/messages";
+import { m } from "~/jones/i18n/messages";
 import type { ProviderUpdateSidebarPillSnapshot } from "./providerUpdateNoticeStore";
 import type {
   CompletedProviderUpdate,

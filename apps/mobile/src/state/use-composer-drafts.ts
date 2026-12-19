@@ -10,8 +10,9 @@ import {
 } from "@t3tools/client-runtime/jones/imported-history/continuation";
 import { withoutVoiceReferences } from "@t3tools/client-runtime/user-message";
 import { useAtomValue } from "@effect/atom-react";
-import { msg } from "gt-react-native";
-import { m } from "../i18n/messages";
+import { getMessages, msg } from "gt-react-native";
+import { m } from "../jones/i18n/currentMessages";
+
 import {
   EnvironmentId as EnvironmentIdSchema,
   ModelSelection as ModelSelectionSchema,
@@ -119,6 +120,22 @@ export function setComposerContextImporting(draftKey: string, importing: boolean
   appAtomRegistry.set(composerContextImportsAtom, next);
 }
 
+// An imported reference replaces its captured selection only while the source text still matches.
+export function waitForComposerContextImport(draftKey: string, signal: AbortSignal) {
+  if (signal.aborted || !appAtomRegistry.get(composerContextImportsAtom)[draftKey]) return;
+  return new Promise<void>((resolve) => {
+    const finish = () => {
+      unsubscribe();
+      signal.removeEventListener("abort", finish);
+      resolve();
+    };
+    const unsubscribe = appAtomRegistry.subscribe(composerContextImportsAtom, (imports) => {
+      if (!imports[draftKey]) finish();
+    });
+    signal.addEventListener("abort", finish, { once: true });
+  });
+}
+
 interface ComposerDraftSelection {
   readonly text: string;
   readonly start: number;
@@ -139,7 +156,8 @@ const NO_COMPOSER_DRAFT_SELECTION_ATOM = Atom.make<ComposerDraftSelection | null
 // sees a later reset numbered below one it already applied.
 let lastComposerDraftReset = 0;
 const composerDraftResetAtom = Atom.family((_draftKey: string) =>
-  Atom.make(0).pipe(Atom.withLabel("mobile:composer-draft-reset")),
+  // A recording can outlive every editor for this draft. Losing the stamp would look like a reset.
+  Atom.make(0).pipe(Atom.keepAlive, Atom.withLabel("mobile:composer-draft-reset")),
 );
 const NO_COMPOSER_DRAFT_RESET_ATOM = Atom.make(0);
 
@@ -1481,7 +1499,7 @@ export async function archiveCloudComposerDrafts(
 ): Promise<void> {
   await waitForComposerDraftsLoaded();
   if (!(await threadOutboxManager.load()))
-    throw new Error(m(msg("Could not preserve queued messages.")));
+    throw new Error((await getMessages())(msg("Could not preserve queued messages.")));
   await flushThreadOutbox();
   const cloud = appAtomRegistry.get(composerCloudDraftsAtom);
   // A failed or superseded activation can pass a different ID from the persisted live owner.
@@ -1489,7 +1507,7 @@ export async function archiveCloudComposerDrafts(
     ? cloud.accountId
     : (accountId ?? cloud.accountId);
   if (cloud.restoredEnvironmentIds?.length && owner === null)
-    throw new Error(m(msg("Could not preserve queued messages.")));
+    throw new Error((await getMessages())(msg("Could not preserve queued messages.")));
   if (owner === null) return;
   const queued = Object.values(
     appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
@@ -1664,7 +1682,7 @@ export async function restoreCloudComposerDrafts(accountId: string): Promise<voi
   await waitForComposerDraftsLoaded();
   const before = appAtomRegistry.get(composerCloudDraftsAtom);
   if (before.accountId !== accountId && before.restoredEnvironmentIds?.length)
-    throw new Error(m(msg("Could not restore queued messages.")));
+    throw new Error((await getMessages())(msg("Could not restore queued messages.")));
   const archived = before.signedOut[accountId];
   if (archived) {
     const environmentIds = archivedDraftEnvironmentIds(archived);
@@ -1683,7 +1701,7 @@ export async function restoreCloudComposerDrafts(accountId: string): Promise<voi
       await flushComposerDrafts();
     }
     if (!(await threadOutboxManager.load()))
-      throw new Error(m(msg("Could not restore queued messages.")));
+      throw new Error((await getMessages())(msg("Could not restore queued messages.")));
     for (const message of archived.queuedMessages) {
       // Delivery can retire a snapshot while an outbox write settles. Recheck before enqueueing.
       while (true) {
@@ -2272,6 +2290,34 @@ export function subscribeComposerDraftModelReconciliation(_input: {
   // A live shell matching a picker value does not acknowledge the user's send.
   // Keep the existing subscriber API; durable enqueue consumes only its captured pick.
   return () => {};
+}
+
+/** Drafts holding something the user wrote, which a thread's move takes along. */
+export const unsentComposerDraftKeysAtom = Atom.map(composerDraftsAtom, (drafts) =>
+  Object.entries(drafts).flatMap(([key, draft]) =>
+    draft.text.length > 0 || draft.attachments.length > 0 ? [key] : [],
+  ),
+);
+
+/**
+ * Moves `from`'s unsent text, attachments and context to `to`, unless `to` has its own. An
+ * attachment uploaded to `from`'s machine uploads again when sent from `to`.
+ */
+export function moveComposerDraftContent(from: string, to: string): void {
+  updateComposerDrafts((current) => {
+    const source = current[from];
+    const destination = normalizeDraft(current[to]);
+    if (!source || destination.text.length > 0 || destination.attachments.length > 0) {
+      return current;
+    }
+    const moved = withComposerDraft(current, to, {
+      ...destination,
+      text: source.text,
+      attachments: source.attachments,
+      ...(source.context === undefined ? {} : { context: source.context }),
+    });
+    return clearComposerDraftContentState(moved, from);
+  });
 }
 
 export function clearComposerDraftContentState(

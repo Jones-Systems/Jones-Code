@@ -10,7 +10,7 @@
   "hookPaths": [
     "packages/shared/src/composerTrigger.ts",
     "apps/web/src/composer-logic.ts",
-    "apps/web/src/composer-editor-mentions.ts",
+    "packages/client-runtime/src/composerEditor/mentions.ts",
     "apps/web/src/components/ComposerPromptEditorTiptap.tsx",
     "packages/client-runtime/src/composerThreadItems.ts"
   ],
@@ -25,7 +25,7 @@
       "to": "packages/shared/src/jones/composerThreadQuery.ts"
     },
     {
-      "from": "apps/web/src/composer-editor-mentions.ts",
+      "from": "packages/client-runtime/src/composerEditor/mentions.ts",
       "to": "packages/shared/src/jones/composerThreadQuery.ts"
     },
     {

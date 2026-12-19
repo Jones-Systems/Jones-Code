@@ -108,8 +108,14 @@ const olderPageRows = (
 const RAW_TURN_THREAD_TURNS = 400;
 const RAW_TURN_THREAD_ROWS = RAW_TURN_THREAD_TURNS * 4;
 
+// Upstream's full timeline index reads item metadata without the input-intent column.
 const selectionMetadata = (queries: ReadonlyArray<ObservedQuery>) =>
-  queries.filter(({ query }) => query.includes("AS input_intent"));
+  queries.filter(
+    ({ query }) =>
+      query.includes("AS input_intent") ||
+      (query.includes("AS persistent_output") &&
+        query.includes("FROM orchestration_v2_projection_turn_items AS item")),
+  );
 
 const seedHistory = Effect.fn("historyPaging.test.seedHistory")(function* (
   suffix: string,

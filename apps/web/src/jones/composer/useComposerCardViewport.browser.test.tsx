@@ -11,7 +11,10 @@ import { ComposerBannerStack } from "../../components/chat/ComposerBannerStack";
 import { useComposerCardViewport } from "./useComposerCardViewport";
 
 const childState = vi.hoisted(() => ({ approvals: null as unknown, respond: vi.fn() }));
-vi.mock("../../state/session", () => ({ useEnvironmentScope: () => true }));
+vi.mock("../../state/session", async (original) => ({
+  ...(await original<typeof import("../../state/session")>()),
+  useEnvironmentScope: () => true,
+}));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => childState.respond }));
 vi.mock("../../state/threads", () => ({
   childThreadApprovalsAtom: () => childState.approvals,

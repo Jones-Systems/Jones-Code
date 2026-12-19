@@ -10,6 +10,7 @@ import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   type ProviderInteractionMode,
+  type RunId,
   type RuntimeMode,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -198,6 +199,7 @@ export const actsAsCallerWithReceipt = <P, A, E, R>(
   handle: (
     params: P,
     beforeWrite: Effect.Effect<void, OrchestratorMcpFailure>,
+    activeRunId: RunId | null,
   ) => Effect.Effect<A, E, R>,
 ) =>
   declare(
@@ -220,13 +222,13 @@ export const actsAsCallerWithReceipt = <P, A, E, R>(
             });
           yield* assertLiveCaller({ ...caller, caller: fresh });
         });
-        return yield* handle(params, beforeWrite);
+        return yield* handle(params, beforeWrite, caller.caller?.activeRunId ?? null);
       }),
     undefined,
   );
 
 export const actsAsCaller = <P, A, E, R>(
-  handle: (params: P) => Effect.Effect<A, E, R>,
+  handle: (params: P, activeRunId: RunId | null) => Effect.Effect<A, E, R>,
   options?: { readonly allowUnattachedConversation?: true | ((params: P) => boolean) },
 ) => {
   const allow = options?.allowUnattachedConversation;
@@ -234,7 +236,7 @@ export const actsAsCaller = <P, A, E, R>(
     (params: P) =>
       requireThreadCaller.pipe(
         Effect.andThen(allow === true || allow?.(params) ? writingCallerBase : writingCaller),
-        Effect.flatMap(() => handle(params)),
+        Effect.flatMap(({ caller }) => handle(params, caller?.activeRunId ?? null)),
       ),
     undefined,
   );
@@ -249,7 +251,7 @@ export const writes = <P, A, E, R>(
   handle: (params: P) => Effect.Effect<A, E, R>,
   options?: {
     /** Whether a linked caller may make it, as for uploads its own sends need. */
-    readonly linkedCallers?: "allowed";
+    readonly linkedCallers?: "allowed" | { readonly refused: string };
   },
 ) =>
   declare(
@@ -258,7 +260,10 @@ export const writes = <P, A, E, R>(
         Effect.tap((caller) =>
           options?.linkedCallers === "allowed"
             ? Effect.void
-            : assertNotLinked(caller, "change this environment's scheduled tasks"),
+            : assertNotLinked(
+                caller,
+                options?.linkedCallers?.refused ?? "change this environment's scheduled tasks",
+              ),
         ),
         Effect.flatMap(() => handle(params)),
       ),

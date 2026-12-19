@@ -1,4 +1,3 @@
-import { makePullRequestScopeLocks } from "../jones/pullRequest/pullRequestScopeLocks.ts";
 import * as Cache from "effect/Cache";
 import * as Clock from "effect/Clock";
 import * as Equal from "effect/Equal";
@@ -27,6 +26,7 @@ import { detachStackFrame } from "../git/detachStackFrame.ts";
 import { forkParked } from "../serverActivation.ts";
 
 const CONCURRENT_READS = 512;
+const ENTRY_TTL_MILLIS = 60_000;
 // Entry filenames are the URI-encoded `<storeId>:<key>`; the scope revisions file has
 // no store id. Effect before 4.1 wrote `<storeId><key>`, still pruned here.
 const STORE_ID = "pr-v2";
@@ -44,7 +44,12 @@ const revisionCodec = Schema.fromJsonString(
   ),
 );
 class Read extends Persistable.Class<{
-  payload: { key: string; revision: string; lookup: Effect.Effect<string, ReadError> };
+  payload: {
+    key: string;
+    revision: string;
+    observedAt: number;
+    lookup: Effect.Effect<string, ReadError>;
+  };
 }>()("PullRequestRead", {
   primaryKey: ({ key }) => key,
   success: Schema.Struct({
@@ -90,9 +95,8 @@ export const make = Effect.gen(function* () {
   const digester = yield* Digest.Digest;
   const clock = yield* Clock.Clock;
   let enabled = true;
-  const readPermits = yield* Semaphore.make(CONCURRENT_READS);
-  const scopeLocks = yield* makePullRequestScopeLocks;
-  const revisionMutex = yield* Semaphore.make(1);
+  const lock = yield* Semaphore.make(CONCURRENT_READS);
+  const revisionWrites = yield* Semaphore.make(1);
   const digest = (key: string) =>
     digester.digest(Digest.sha256, new TextEncoder().encode(key)).pipe(Effect.map(Hex.encode));
   const revisions = yield* Cache.makeWith(
@@ -122,7 +126,10 @@ export const make = Effect.gen(function* () {
       request.lookup.pipe(
         Effect.map((payload) => ({
           payload,
-          expiresAt: clock.currentTimeMillisUnsafe() + 60_000,
+          // Invalidation does not wait for in-flight reads. Counting from when the read saw the
+          // revisions makes its entry expire before any scope revision it predates, so once that
+          // revision expires (and stops rejecting the entry) the entry is gone too.
+          expiresAt: request.observedAt + ENTRY_TTL_MILLIS,
           revision: request.revision,
         })),
       ),
@@ -138,7 +145,10 @@ export const make = Effect.gen(function* () {
       const stored = yield* cache.get(request);
       if (request.matchesRevision(stored.revision)) return stored;
       yield* cache.invalidate(request);
-      return yield* cache.get(request);
+      const reloaded = yield* cache.get(request);
+      if (request.matchesRevision(reloaded.revision)) return reloaded;
+      // An older read of the same key persisted its answer between the removal and the reload.
+      return { ...reloaded, payload: yield* request.lookup };
     }),
     { capacity: CONCURRENT_READS, timeToLive: () => Duration.zero },
   );
@@ -149,32 +159,42 @@ export const make = Effect.gen(function* () {
       if (!enabled) return yield* lookup;
       const read = yield* Effect.cached(lookup);
       return yield* Effect.gen(function* () {
-        // An invalidation may disable caching while this read waits for its scopes.
+        // An invalidation may disable caching while this read waited for a permit.
         if (!enabled) return yield* read;
-        const current = yield* Cache.get(revisions, undefined).pipe(revisionMutex.withPermit);
-        const now = clock.currentTimeMillisUnsafe();
-        // Scope locks sort acquisition only; the persisted vector follows caller order.
+        // Snapshot between invalidations, so an entry never outlives a revision published after
+        // its read began.
+        const { now, current } = yield* revisionWrites.withPermits(1)(
+          Effect.map(Cache.get(revisions, undefined), (current) => ({
+            now: clock.currentTimeMillisUnsafe(),
+            current,
+          })),
+        );
         const revision = scopes
           .map((scope) => {
             const value = current[scope];
             return value !== undefined && value.expiresAt > now ? value.revision : "";
           })
           .join(":");
-        const request = new Read({ key: yield* digest(key), revision, lookup: read });
+        const request = new Read({
+          key: yield* digest(key),
+          revision,
+          observedAt: now,
+          lookup: read,
+        });
         const stored = yield* cache.get(request);
-        return (
-          request.matchesRevision(stored.revision) ? stored : yield* Cache.get(refreshes, request)
-        ).payload;
+        const result = request.matchesRevision(stored.revision)
+          ? stored
+          : yield* Cache.get(refreshes, request);
+        // A lookup that began a full TTL before this snapshot may predate an invalidation whose
+        // revision has since expired, so a read that joined it uses its own lookup instead.
+        return result.expiresAt > now ? result.payload : yield* read;
       }).pipe(
         Effect.catchTags({
           KeyValueStoreError: () => read,
           PersistenceError: () => read,
           SchemaError: () => read,
         }),
-        // A read stores its result under the revisions it started with, so an invalidation of
-        // one of its scopes must wait for it; reads of other scopes run on.
-        scopeLocks.withReadScopes(scopes),
-        readPermits.withPermits(1),
+        lock.withPermits(1),
       );
     }, detachStackFrame),
     invalidate: Effect.fn("PullRequestReadCache.invalidate")(
@@ -184,7 +204,7 @@ export const make = Effect.gen(function* () {
         const next = Object.fromEntries(
           Object.entries(current).filter(([, value]) => value.expiresAt > now),
         );
-        next[scope] = { revision: yield* random.uuidV4(), expiresAt: now + 60_000 };
+        next[scope] = { revision: yield* random.uuidV4(), expiresAt: now + ENTRY_TTL_MILLIS };
         const encoded = yield* encodeEffectRevisionCodec(next);
         yield* backing.set("revisions", encoded);
         yield* Cache.set(revisions, undefined, next);
@@ -194,8 +214,7 @@ export const make = Effect.gen(function* () {
         return Effect.logWarning("PR cache disabled after clearing failed");
       }),
       Effect.uninterruptible,
-      revisionMutex.withPermit,
-      (effect, scope) => scopeLocks.withWriteScope(scope)(effect),
+      revisionWrites.withPermits(1),
       detachStackFrame,
     ),
   });

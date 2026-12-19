@@ -41,6 +41,7 @@ import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as ServerConfig from "./config.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
+import * as DeviceService from "./device/DeviceService.ts";
 import { flushCompileCache } from "./compileCache.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as EffectWorker from "./orchestration-v2/EffectWorker.ts";
@@ -552,15 +553,19 @@ export const runRuntimeShutdown = Effect.fn("serverRuntimeStartup.runRuntimeShut
   readonly continuationWritesAllowed: boolean;
   readonly prepareForShutdown: Effect.Effect<void, PrepareError, R>;
   readonly shutdownSessions: Effect.Effect<void, never, R>;
+  /** Local cleanup once provider sessions are gone, run alongside reconciliation. */
+  readonly afterSessions?: Effect.Effect<void, never, R>;
   readonly reconcile: Effect.Effect<void, ReconcileError, R>;
 }) {
+  const afterSessions = input.afterSessions ?? Effect.void;
   // An unactivated native trial owns local cleanup but must preserve paired continuation state.
   if (!input.continuationWritesAllowed) {
     yield* input.shutdownSessions;
+    yield* afterSessions;
     return;
   }
   yield* input.prepareForShutdown.pipe(Effect.ensuring(input.shutdownSessions));
-  yield* input.reconcile;
+  yield* Effect.all([input.reconcile, afterSessions], { concurrency: 2, discard: true });
 });
 
 const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: StartupOptions) {
@@ -570,6 +575,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
   const providerRuntimeRecovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  const devices = yield* DeviceService.DeviceService;
   const agentAwarenessRelay = yield* AgentAwarenessRelay.AgentAwarenessRelay;
   const dispatcher = yield* Effect.serviceOption(DispatcherSlotService);
   const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
@@ -620,6 +626,11 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
         continuationWritesAllowed: !nativeTrial || (yield* Ref.get(trialActivated)),
         prepareForShutdown: providerRuntimeRecovery.prepareForShutdown,
         shutdownSessions: providerSessions.shutdown,
+        // Provider sessions no longer need the device helpers. Keep the database alive for reconciliation.
+        afterSessions: devices.stopLocalHelpers.pipe(
+          Effect.withSpan("server.shutdown.deviceHelpers"),
+          Effect.ignoreCause({ log: true }),
+        ),
         reconcile: providerRuntimeRecovery
           .reconcile("shutdown")
           .pipe(

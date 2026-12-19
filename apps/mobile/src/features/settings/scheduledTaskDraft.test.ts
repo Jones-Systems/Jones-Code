@@ -32,8 +32,28 @@ describe("scheduleDraftForTask", () => {
     const saved = scheduleFromDraft(
       scheduleDraftForTask({ schedule: { type: "webhook", signature } }),
     );
-    expect(saved).toEqual({ type: "webhook", signature, maxDeliveryAgeMinutes: null, dedupe: {} });
+    expect(saved).toEqual({ type: "webhook", signature, maxDeliveryAgeMinutes: null });
     expect(saved?.type === "webhook" && saved.signature && "secret" in saved.signature).toBe(false);
+  });
+
+  it("sends dedupe settings only when the form changes them", () => {
+    const dedupe = {
+      replayKey: "{{headers.delivery-id}}",
+      coalesceKey: "{{body.id}}",
+      coalesceWindowSeconds: 120,
+    };
+    const draft = scheduleDraftForTask({ schedule: { type: "webhook", signature: null, dedupe } });
+    expect(scheduleFromDraft(draft)).toStrictEqual({
+      type: "webhook",
+      signature: null,
+      maxDeliveryAgeMinutes: null,
+    });
+    expect(scheduleFromDraft({ ...draft, replayKey: "{{body.delivery_id}}" })).toMatchObject({
+      dedupe: { ...dedupe, replayKey: "{{body.delivery_id}}" },
+    });
+    expect(
+      scheduleFromDraft({ ...draft, replayKey: "", coalesceKey: "", coalesceWindowSeconds: "" }),
+    ).toStrictEqual({ type: "webhook", signature: null, maxDeliveryAgeMinutes: null, dedupe: {} });
   });
 
   it("round-trips webhook filters and refuses an invalid one", () => {
@@ -84,6 +104,7 @@ const legacyTask: ScheduledTask = {
   schedule: { type: "interval", everyMs: 60_000 },
   projectId: ProjectId.make("project"),
   threadId: null,
+  sendMode: "queue",
   workspaceStrategy: { type: "worktree", baseRef: "release" },
   modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
   runtimeMode: "full-access",
@@ -221,8 +242,8 @@ describe("scheduled-task form save and reopen", () => {
         type: "webhook",
         signature: currentSignature,
         maxDeliveryAgeMinutes: 45,
-        dedupe: {},
       });
+      expect(saved.schedule).not.toHaveProperty("dedupe");
       expect(saved.workspaceStrategy).toEqual({ type: "worktree", startFromOrigin });
       expect(saved.workspaceStrategy).not.toHaveProperty("baseRef");
       expect(draft.schedule.signature).toEqual(staleSignature);
@@ -232,6 +253,20 @@ describe("scheduled-task form save and reopen", () => {
       expect(reopened.startFromOrigin).toBe(startFromOrigin);
     },
   );
+
+  it("asks the server to unbind a thread the form cleared", () => {
+    const bound = editDraft({
+      ...legacyTask,
+      threadId: ThreadId.make("thread-bound"),
+      threadMode: "continue",
+    });
+    expect(scheduledTaskUpsertInputFromDraft(bound)).not.toHaveProperty("unbindThread");
+    const cleared = scheduledTaskUpsertInputFromDraft({ ...bound, threadId: null });
+    expect(cleared).toMatchObject({ threadId: null, unbindThread: true });
+    expect(
+      scheduledTaskUpsertInputFromDraft({ ...editDraft(legacyTask), threadId: null }),
+    ).not.toHaveProperty("unbindThread");
+  });
 
   it("records whether an edit changed the saved launch selection before applying defaults", () => {
     const draft = editDraft(legacyTask);

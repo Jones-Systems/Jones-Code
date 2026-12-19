@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
@@ -12,6 +13,7 @@ import {
 } from "@t3tools/contracts";
 import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
 import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
 import * as Effect from "effect/Effect";
@@ -32,6 +34,8 @@ import * as ServerConfig from "./config.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
+import { SERVICE_LAUNCHER_PROTOCOL } from "./cloud/serviceProtocol.ts";
+import * as DeviceService from "./device/DeviceService.ts";
 import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as Keybindings from "./keybindings.ts";
@@ -157,6 +161,8 @@ it.effect.each([
         }),
         Layer.mock(Keybindings.Keybindings)({ start: Effect.void }),
         Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+        // Shutdown stops local device helpers; these cases never reach shutdown work.
+        Layer.mock(DeviceService.DeviceService)({ stopLocalHelpers: Effect.void }),
         Layer.mock(LegacyV1ThreadImporter.LegacyV1ThreadImporter)({
           pendingThreadCount: Effect.succeed(0),
           reconcileShells: Effect.succeed(imports),
@@ -333,6 +339,222 @@ it.effect.each([
         Effect.provide(ServerRuntimeStartup.layerWithOptions().pipe(Layer.provide(dependencies))),
         Effect.provideService(ServerActivation, Effect.void),
       );
+    }),
+  ).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
+
+// Jones: upstream folded serverRuntimeStartup.autoPull.test.ts into this case on its real-layer
+// harness; this file keeps the Jones mock harness, so the case also pins the managed launcher's
+// trial order: readiness waits for prepareTrial, and auto-pull runs only after the trial commits
+// and activation completes.
+it.effect("parks automatic pull until activation without delaying command readiness", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const activation = yield* Deferred.make<void>();
+      const prepared = yield* Deferred.make<void>();
+      const commitTrial = yield* Deferred.make<void>();
+      const statusCalled = yield* Deferred.make<{
+        readonly root: string;
+        readonly activatedWhenCalled: boolean;
+      }>();
+      const statusInterrupted = yield* Deferred.make<void>();
+      const cwd = "/auto-pull-project";
+      const updatedAt = "2026-01-01T00:00:00.000Z";
+      const snapshot = {
+        projects: [
+          {
+            id: ProjectId.make("auto-pull-project"),
+            title: "Auto pull project",
+            workspaceRoot: cwd,
+            repositoryIdentity: null,
+            defaultModelSelection: null,
+            scripts: [],
+            createdAt: updatedAt,
+            updatedAt,
+            deletedAt: null,
+          },
+        ],
+        updatedAt,
+      };
+      const recovery = {
+        terminalizedRuns: 0,
+        stoppedSessions: 0,
+        closedRequests: 0,
+        retiredEffects: 0,
+        requeuedEffects: 0,
+      };
+      const importSummary = { importedThreadCount: 0, importedMessageCount: 0 };
+      const sql = yield* SqlClient.SqlClient;
+      const dependencies: Layer.Layer<
+        Layer.Services<ReturnType<typeof ServerRuntimeStartup.layerWithOptions>>
+      > = Layer.mergeAll(
+        Layer.mock(ThreadMetadataReads.ThreadMetadataReads)({
+          count: Effect.succeed(0),
+          list: () => Effect.succeed({ snapshotSequence: 0, threads: [] }),
+        }),
+        Layer.mock(ServerConfig.ServerConfig)({
+          ...(yield* ServerConfig.deriveServerPaths(cwd, undefined).pipe(
+            Effect.provide(Path.layer),
+          )),
+          baseDir: cwd,
+          logLevel: "Error",
+          traceMinLevel: "Info",
+          traceTimingEnabled: false,
+          traceBatchWindowMs: 200,
+          traceMaxBytes: 1024,
+          traceMaxFiles: 1,
+          otlpTracesUrl: undefined,
+          otlpMetricsUrl: undefined,
+          otlpLogsUrl: undefined,
+          otlpTracesExport: DEFAULT_SIGNAL_EXPORT,
+          otlpMetricsExport: DEFAULT_SIGNAL_EXPORT,
+          otlpLogsExport: DEFAULT_SIGNAL_EXPORT,
+          otelEnvironment: OtelEnvironment.none,
+          staticDir: undefined,
+          devAllowedOrigins: [],
+          desktopBootstrapToken: undefined,
+          logWebSocketEvents: false,
+          serverParallelism: resolveServerParallelismProfile(undefined),
+          tailscaleServeEnabled: false,
+          tailscaleServePort: 443,
+          mode: "desktop",
+          cwd,
+          host: "localhost",
+          port: 3773,
+          devUrl: undefined,
+          noBrowser: true,
+          startupPresentation: "browser",
+          autoBootstrapProjectFromCwd: false,
+        }),
+        Layer.succeed(SqlClient.SqlClient, sql),
+        FileSystem.layerNoop({}),
+        Layer.succeed(HostProcess.Environment, {}),
+        Layer.mock(Background.BackgroundPolicy)({ shouldRunHostWork: Effect.succeed(true) }),
+        Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
+        Layer.mock(EventSink.EventSinkV2)({
+          supersededTerminalTrace: SupersededTerminalTrace.make(),
+        }),
+        Layer.mock(EffectOutbox.EffectOutboxV2)({}),
+        Layer.mock(Keybindings.Keybindings)({ start: Effect.void }),
+        Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+        // Shutdown stops local device helpers; these cases never reach shutdown work.
+        Layer.mock(DeviceService.DeviceService)({ stopLocalHelpers: Effect.void }),
+        Layer.mock(LegacyV1ThreadImporter.LegacyV1ThreadImporter)({
+          pendingThreadCount: Effect.succeed(0),
+          reconcileShells: Effect.succeed(importSummary),
+          importPendingTranscripts: Effect.succeed(importSummary),
+        }),
+        Layer.mock(ProviderRuntimeRecovery.ProviderRuntimeRecoveryService)({
+          recover: Effect.succeed(recovery),
+          prepareForShutdown: Effect.void,
+          reconcile: () => Effect.succeed(recovery),
+        }),
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          ...unusedCorePorts(),
+          recoverCodexFailover: Effect.void,
+          recoverSelfSettlements: Effect.void,
+          recoverUsageLimitObligations: Effect.void,
+          recoverDelegatedTasks: Effect.void,
+          recoverRemoteTaskQuestions: Effect.void,
+          recoverPlannedUpdateQueues: Effect.void,
+        }),
+        Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({ shutdown: Effect.void }),
+        Layer.mock(AgentAwarenessRelay.AgentAwarenessRelay)({ start: () => Effect.void }),
+        Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({
+          runOnce: () => Effect.never,
+          awaitWork: () => Effect.never,
+          runActionOnce: () => Effect.never,
+          runUrgentOnce: () => Effect.never,
+        }),
+        Layer.mock(ServerLifecycleEvents.ServerLifecycleEvents)({
+          publish: (event) => Effect.succeed({ ...event, sequence: 1 }),
+        }),
+        Layer.mock(ServerSettings.ServerSettingsService)({
+          start: Effect.void,
+          getSettings: Effect.succeed({ ...DEFAULT_SERVER_SETTINGS, defaultAutoPull: true }),
+        }),
+        Layer.mock(ServerEnvironment.ServerEnvironment)({
+          getDescriptor: Effect.succeed({
+            environmentId: EnvironmentId.make("auto-pull-environment"),
+            label: "Test environment",
+            platform: { os: "darwin", arch: "arm64" },
+            serverVersion: "0.0.0-test",
+            capabilities: { repositoryIdentity: true },
+          }),
+        }),
+        Layer.mock(ProjectStore.ProjectStoreV2)({
+          listShells: () => Effect.succeed(snapshot.projects),
+        }),
+        Layer.mock(ProjectService.ProjectService)({ snapshot: Effect.succeed(snapshot) }),
+        Layer.mock(ThreadManagement.ThreadManagementService)({
+          countThreads: () => Effect.succeed(0),
+        }),
+        Layer.mock(ThreadLaunch.ThreadLaunchService)({}),
+        Layer.mock(ServiceLauncherClient.ServiceLauncherClient)({
+          managed: true,
+          protocol: SERVICE_LAUNCHER_PROTOCOL,
+          requiresQualifiedTrialGate: false,
+          prepareTrial: () =>
+            Deferred.succeed(prepared, undefined).pipe(
+              Effect.andThen(Deferred.await(commitTrial)),
+              Effect.as(undefined),
+            ),
+        }),
+        Layer.mock(GitVcsDriver.GitVcsDriver)({
+          statusDetailsRemote: (root) =>
+            Effect.gen(function* () {
+              const activatedWhenCalled = yield* Deferred.isDone(activation);
+              yield* Deferred.succeed(statusCalled, { root, activatedWhenCalled });
+              return yield* Effect.never;
+            }).pipe(Effect.onInterrupt(() => Deferred.succeed(statusInterrupted, undefined))),
+        }),
+        Layer.mock(GitWorkflowService.GitWorkflowService)({}),
+        Layer.mock(AnalyticsService.AnalyticsService)({ record: () => Effect.succeed(false) }),
+        // No provider logins or Connect link, so startup records no owners.
+        FileSystem.layerNoop({}),
+        Layer.mock(ServerSecretStore.ServerSecretStore)({ get: () => Effect.succeedNone }),
+        NodeCrypto.layer,
+        Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+        Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+        Layer.mock(HttpServer.HttpServer)({
+          address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 3773),
+        }),
+        Path.layer,
+      );
+
+      yield* Effect.gen(function* () {
+        const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
+        yield* startup.markHttpListening(
+          NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 3773),
+        );
+
+        // Race both receipts and startup failure so a failed phase cannot leave the test waiting.
+        yield* Effect.raceFirst(
+          Effect.raceFirst(Deferred.await(prepared), Deferred.await(statusCalled)),
+          startup.awaitCommandReady.pipe(
+            Effect.andThen(Effect.die("Command readiness completed before trial preparation.")),
+          ),
+        );
+        assert.isFalse(yield* Deferred.isDone(activation));
+        assert.isFalse(yield* Deferred.isDone(statusCalled));
+        assert.isTrue(yield* Deferred.isDone(prepared));
+
+        yield* Deferred.succeed(commitTrial, undefined);
+        yield* Deferred.await(activation);
+        const call = yield* Deferred.await(statusCalled);
+        assert.strictEqual(call.root, cwd);
+        assert.isTrue(call.activatedWhenCalled);
+        yield* startup.awaitCommandReady;
+      }).pipe(
+        Effect.provide(
+          ServerRuntimeStartup.layerWithOptions({
+            activate: Deferred.succeed(activation, undefined).pipe(Effect.asVoid),
+            awaitAuxiliaryParked: Effect.void,
+          }).pipe(Layer.provide(dependencies)),
+        ),
+        Effect.provideService(ServerActivation, Deferred.await(activation)),
+      );
+      assert.isTrue(yield* Deferred.isDone(statusInterrupted));
     }),
   ).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );

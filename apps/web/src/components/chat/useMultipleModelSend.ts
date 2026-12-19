@@ -1,6 +1,6 @@
-import { msg, plural, part } from "gt-react";
+import { useMessages, msg, plural, part } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { m } from "~/i18n/messages";
+
 import {
   resolveFirstSendWorktreePreparation,
   usesVerifiedDefault,
@@ -46,6 +46,7 @@ import {
   boundAttachmentIds,
   optimisticMessageAttachments,
   type ComposerSendSnapshot,
+  deriveComposerSendTitle,
   type makeThreadErrorSetter,
 } from "../ChatView.logic";
 import {
@@ -57,7 +58,6 @@ import {
   startFanoutThread,
 } from "./chatViewSend";
 import type { useLocalDispatchState } from "./useLocalDispatchState";
-import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
 
 interface MultipleModelSendInput {
   readonly environmentId: EnvironmentId;
@@ -83,6 +83,7 @@ interface MultipleModelSendInput {
  * user has moved on, through a "Restore prompt" toast.
  */
 export function useMultipleModelSend(input: MultipleModelSendInput) {
+  const m = useMessages();
   const {
     environmentId,
     routeThreadKey,
@@ -143,7 +144,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
     readonly draftChangedDuringPreparation: () => boolean;
     readonly onNewThreadAccepted?: ((thread: ScopedThreadRef) => void) | undefined;
   }) => {
-    const { attachments: attachmentsSnapshot, messageText } = sendSnapshot;
+    const { attachments: attachmentsSnapshot } = sendSnapshot;
     const planned = targets.map((target) => {
       const retryKey = JSON.stringify([
         routeThreadKey,
@@ -197,10 +198,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
       const context = buildOutgoingMessageContext(
         boundAttachmentIds(attachments, attachmentsSnapshot),
       );
-      const title = deriveThreadTitleSeed({
-        text: messageText,
-        attachments: attachmentsSnapshot,
-      });
+      const title = deriveComposerSendTitle(sendSnapshot, m);
       clearedDraft =
         clearSubmittedComposer({
           routeThreadKey,
