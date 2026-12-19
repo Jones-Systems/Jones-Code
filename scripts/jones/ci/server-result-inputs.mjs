@@ -1226,7 +1226,7 @@ export function createServerInputs(options) {
       const vettedTerminalCwd =
         name === "makeAcpClientTerminals" &&
         fileName === "packages/provider-acp/src/server/adapter.ts" &&
-        info.hash === "202e04827e7a8524f2c752886395e9fabd965276b9062da9c1f6298197699034" &&
+        info.hash === "8b4588c30238850b419177ec2c618048fb9efd5257aafb7bccc277c33856096b" &&
         rawFile(NodePath.join(dir, "clientTerminals.ts")).hash ===
           "00ca0f494721f441af774979def5ec3ece7f48a00d86b8c5db637bf8c975cf37";
       // The standalone pairing client builds a descriptor with automatic
