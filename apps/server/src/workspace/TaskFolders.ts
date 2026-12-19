@@ -261,10 +261,14 @@ export class TaskFolders extends Context.Service<
       readonly force: boolean;
       readonly projectCommands: ProjectCommandsNow;
     }) => Effect.Effect<boolean, TaskFolderError>;
-    /** Resolves a manual worktree removal to one exact task folder or standalone checkout. */
+    /**
+     * Resolves a manual worktree removal to one exact task folder or standalone checkout.
+     * Jones: `ownerThreadId`'s own binding does not block removing a checkout it abandons.
+     */
     readonly removeForProjectFolder: (
       input: VcsRemoveWorktreeInput,
       projectCommands: ProjectCommandsNow,
+      ownerThreadId?: ThreadId,
     ) => Effect.Effect<void, GitCommandError | TaskFolderError>;
     /** Keeps a registered project checkout and the Git store it relies on. */
     readonly registeredPathReason: (
@@ -2236,7 +2240,7 @@ const make = Effect.gen(function* () {
 
   const removeForProjectFolder: TaskFolders["Service"]["removeForProjectFolder"] = Effect.fn(
     "TaskFolders.removeForProjectFolder",
-  )(function* (input, projectCommands) {
+  )(function* (input, projectCommands, ownerThreadId) {
     const target = path.resolve(input.cwd, input.path);
     yield* assertNoProjectInside(target);
     if (yield* removeIfTaskFolder({ path: target, force: input.force === true, projectCommands }))
@@ -2244,7 +2248,7 @@ const make = Effect.gen(function* () {
     yield* withWorkspaceLease(
       target,
       Effect.gen(function* () {
-        const block = yield* removalBlocked(target);
+        const block = yield* removalBlocked(target, ownerThreadId);
         if (block !== null)
           return yield* new TaskFolderError({ operation: "remove", detail: block });
         const real = yield* canonicalLocation(target).pipe(

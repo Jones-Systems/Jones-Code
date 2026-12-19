@@ -1961,9 +1961,11 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
                       "An abandoned task folder still has checkouts or files that need reconciliation.",
                   });
               } else {
+                // Jones: this thread's own binding names the checkout it is abandoning.
                 yield* taskFolders.removeForProjectFolder(
                   { cwd: project.workspaceRoot, path: removedPath, force: false },
                   "request-not-permitted",
+                  threadId,
                 );
                 if (removedBranch !== null)
                   yield* git
