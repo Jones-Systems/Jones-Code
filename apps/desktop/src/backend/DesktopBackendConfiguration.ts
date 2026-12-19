@@ -656,7 +656,7 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
 
   // Rechecked on every start: each step below runs wsl.exe, which prompts to install a missing WSL.
   const wslAvailable = yield* wslEnvironment.recheckAvailability;
-  const preflight = wslAvailable
+  let preflight: WslPreflightSuccess | WslPreflightFailure = wslAvailable
     ? yield* runWslPreflight({
         distro: input.distro,
         runtimeArchive:
@@ -891,6 +891,7 @@ export const make = Effect.gen(function* () {
     if (yield* wslEnvironment.recheckAvailability) {
       yield* wslEnvironment.preWarm(persistedSettings.wslDistro);
     }
+    const backendExposure = yield* serverExposure.backendConfig;
     return yield* resolveWslStartConfig({
       ...shared,
       port: backendExposure.port,

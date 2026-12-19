@@ -1,7 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
-import * as Option from "effect/Option";
 import { resolveDesktopUserDataOverride } from "./DesktopUserDataOverride.ts";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
@@ -39,12 +38,12 @@ export const resolveUserDataPath = Effect.fn("desktop.userData.resolveUserDataPa
     readonly userDataDirectoryOverride?: string | undefined;
     readonly isDevelopment: boolean;
     readonly platform: NodeJS.Platform;
-    readonly userDataDirectoryOverride?: Option.Option<string>;
   }) {
     const path = yield* Path.Path;
-    if (input.isDevelopment && input.userDataDirectoryOverride !== undefined) {
-      return path.resolve(input.userDataDirectoryOverride);
-    }
+    // Jones: an explicit absolute profile wins in packaged and development builds alike.
+    const override = resolveDesktopUserDataOverride(input.userDataDirectoryOverride, path);
+    if (override !== null) return override;
+    const fs = yield* FileSystem.FileSystem;
     const names = input.isDevelopment
       ? { current: "t3code-dev", legacy: "T3 Code (Dev)" }
       : { current: "t3code-v2", legacy: "T3 Code (Alpha)" };

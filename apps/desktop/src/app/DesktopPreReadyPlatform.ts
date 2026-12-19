@@ -144,12 +144,12 @@ export const make = Effect.gen(function* () {
               const replacedPath = replacedVersionedAppImagePath({
                 previousEntry: NodeFS.readFileSync(desktopEntryPath, "utf8"),
                 appImagePath: appImagePath.value,
-                executablePath: process.execPath,
-                pid: process.pid,
-                t3Home: Option.map(linuxDesktopEntryConfig.t3Home, NodePath.posix.resolve),
-              }),
-              { encoding: "utf8", mode: 0o755 },
-            );
+              });
+              // Relative, so the pair survives a moved folder; symlink never overwrites a file.
+              if (replacedPath !== null) {
+                NodeFS.symlinkSync(NodePath.posix.basename(appImagePath.value), replacedPath);
+              }
+            } catch {}
           }
           let execTarget =
             Option.getOrUndefined(linuxDesktopEntryConfig.launcherPath) ?? process.execPath;
@@ -168,6 +168,7 @@ export const make = Effect.gen(function* () {
                   appImagePath: appImagePath.value,
                   executablePath: process.execPath,
                   pid: process.pid,
+                  t3Home: Option.map(linuxDesktopEntryConfig.t3Home, NodePath.posix.resolve),
                 }),
                 { encoding: "utf8", mode: 0o755 },
               );

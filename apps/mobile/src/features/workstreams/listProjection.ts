@@ -1,6 +1,6 @@
 import { personalThreadKey } from "@t3tools/client-runtime/jones/workstreams/personal";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import type { ThreadListV2ListItem, ThreadListV2ThreadListItem } from "../threads/threadListV2";
+import type { ThreadListRowItem, ThreadListThreadRow } from "../threads/threadList";
 import type { ThreadMoveDestination } from "../threads/threadOrder";
 
 export interface MobileWorkstreamGroup {
@@ -28,24 +28,24 @@ export interface MobileWorkstreamProjection {
 }
 
 export function projectMobileWorkstreamList(
-  items: readonly ThreadListV2ListItem[],
+  items: readonly ThreadListRowItem[],
   projection: MobileWorkstreamProjection,
-): ThreadListV2ListItem[] {
-  const working: ThreadListV2ListItem[] = [];
-  const inbox: ThreadListV2ListItem[] = [];
-  const tail: ThreadListV2ListItem[] = [];
+): ThreadListRowItem[] {
+  const working: ThreadListRowItem[] = [];
+  const inbox: ThreadListRowItem[] = [];
+  const tail: ThreadListRowItem[] = [];
   let section = inbox;
   for (const item of items) {
-    if (item.type === "v2-working-shelf") section = working;
-    if (item.type === "v2-snoozed-shelf" || item.type === "v2-settled-shelf") section = tail;
+    if (item.type === "list-working-shelf") section = working;
+    if (item.type === "list-snoozed-shelf" || item.type === "list-settled-shelf") section = tail;
     section.push(item);
   }
   if (!projection.enabled) return [...working, ...inbox, ...tail];
-  const active: ThreadListV2ThreadListItem[] = [];
-  const pinned: ThreadListV2ListItem[] = [];
-  const otherInboxItems: ThreadListV2ListItem[] = [];
+  const active: ThreadListThreadRow[] = [];
+  const pinned: ThreadListRowItem[] = [];
+  const otherInboxItems: ThreadListRowItem[] = [];
   for (const item of inbox) {
-    if (item.type === "v2-thread" && item.item.variant === "card" && !item.item.snoozed) {
+    if (item.type === "list-thread" && item.item.variant === "card" && !item.item.snoozed) {
       if (item.item.pinned) pinned.push(item);
       else active.push(item);
     } else otherInboxItems.push(item);
@@ -56,9 +56,9 @@ export function projectMobileWorkstreamList(
       groupForKey.set(key, groupForKey.has(key) ? null : group);
     }
   }
-  const buckets = new Map<string, ThreadListV2ThreadListItem[]>();
-  const unassigned: ThreadListV2ThreadListItem[] = [];
-  const unknown: ThreadListV2ThreadListItem[] = [];
+  const buckets = new Map<string, ThreadListThreadRow[]>();
+  const unassigned: ThreadListThreadRow[] = [];
+  const unknown: ThreadListThreadRow[] = [];
   for (const item of active) {
     const key = personalThreadKey(item.item.thread);
     const group = groupForKey.get(key);
@@ -73,13 +73,13 @@ export function projectMobileWorkstreamList(
       buckets.set(group.key, bucket);
     }
   }
-  const result: ThreadListV2ListItem[] = [...working, ...pinned];
-  const append = (group: MobileWorkstreamGroup, rows: readonly ThreadListV2ThreadListItem[]) => {
+  const result: ThreadListRowItem[] = [...working, ...pinned];
+  const append = (group: MobileWorkstreamGroup, rows: readonly ThreadListThreadRow[]) => {
     if (rows.length === 0) return;
     const expanded = projection.searching === true || !projection.collapsedKeys.has(group.key);
     result.push({
-      type: "v2-workstream",
-      key: `v2-workstream:${group.key}`,
+      type: "list-workstream",
+      key: `list-workstream:${group.key}`,
       groupKey: group.key,
       name: group.name,
       color: group.color,
@@ -120,14 +120,14 @@ export function projectMobileWorkstreamList(
   );
   result.push(...otherInboxItems, ...tail);
   return result.map((item, index) => {
-    if (item.type !== "v2-thread" && item.type !== "v2-pending") return item;
+    if (item.type !== "list-thread" && item.type !== "list-pending") return item;
     const next = result[index + 1];
     const showTrailingDivider =
-      next?.type === "v2-thread" || (next?.type === "v2-pending" && !next.showPendingDivider);
+      next?.type === "list-thread" || (next?.type === "list-pending" && !next.showPendingDivider);
     return {
       ...item,
       showTrailingDivider,
-      ...(item.type === "v2-thread"
+      ...(item.type === "list-thread"
         ? {
             secondaryWorkstreamLabel: (
               projection.secondaryLabelsByKey.get(personalThreadKey(item.item.thread)) ?? []
@@ -139,21 +139,21 @@ export function projectMobileWorkstreamList(
 }
 
 export function mobileWorkstreamMoveDestination(
-  items: readonly ThreadListV2ListItem[],
+  items: readonly ThreadListRowItem[],
   thread: EnvironmentThreadShell,
   direction: ThreadMoveDestination,
 ): ThreadMoveDestination | null {
   if (typeof direction !== "string" || thread.pinnedAt != null) return direction;
   const index = items.findIndex(
     (item) =>
-      item.type === "v2-thread" &&
+      item.type === "list-thread" &&
       item.item.thread.environmentId === thread.environmentId &&
       item.item.thread.id === thread.id,
   );
   const neighbor = items[index + (direction === "up" ? -1 : 1)];
   if (
     index < 0 ||
-    neighbor?.type !== "v2-thread" ||
+    neighbor?.type !== "list-thread" ||
     neighbor.item.pinned ||
     neighbor.item.variant !== "card" ||
     neighbor.item.snoozed

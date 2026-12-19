@@ -1382,7 +1382,10 @@ export function ExistingThreadSettingsRouteScreen({
     selectedThread.projectId,
   );
   const updateModelSelection = (selection: ModelSelection) =>
-    selectThreadModel(route.params, selection, m);
+    route.params.orchestrator
+      ? updateComposerDraftSettings(draftKey, { modelSelection: selection })
+      : selectThreadModel(route.params, selection, m);
+  const runtimeDraftKey = route.params.orchestrator ? draftKey : threadKey;
 
   return (
     <ThreadSettingsPickerScreen

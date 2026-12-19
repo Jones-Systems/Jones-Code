@@ -1,4 +1,8 @@
 {
+  "50b334d6f70f8d11": "Oryginalne audio",
+  "e5b62c3f63ffccc9": "Jeśli model obsługuje dźwięk, załącz nagranie zamiast je transkrybować.",
+  "a412efdadf33bfca": "Ten model obsługuje dźwięk. W ustawieniach głosu możesz włączyć oryginalne audio.",
+  "86e2b95d33827ca8": "Ustawienia głosu",
   "20bcb51b72f81d18": "Wczytaj mimo to",
   "ff043b6f11a3c75e": "Ten plik jest za duży, aby wyświetlić podgląd.",
   "1cddd78588e82fc5": "Czaty",
@@ -479,6 +483,22 @@
   "3ca50086601d8df1": "Skopiuj ścieżkę",
   "d3fb0919525e849b": "Ten plik zawiera dane binarne i nie można go wyświetlić jako tekstu.",
   "aba618e6a2fb5f83": "Podgląd ograniczony do pierwszego 1 MB obciętego pliku.",
+  "2f88c222a37f8bb1": "Stuknij inny wiersz, aby zaznaczyć zakres",
+  "96d0a9d0e6ec43e4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " wiersz"],
+        "few": [["count"], " wiersze"],
+        "many": [["count"], " wierszy"],
+        "other": [["count"], " wierszy"]
+      }
+    ]
+  ],
+  "1d693f240f41851d": "Cytuj",
+  "742ebcf8df19d4d8": "Skomentuj",
+  "33e4f8947262aec9": "Zacytowano w szkicu",
   "403fdca2e97382a8": "Pliki niedostępne",
   "647d0f1fcd176e83": "Loading files…",
   "51b91978b22fe2c8": "Przeszukiwanie plików…",
@@ -693,6 +713,8 @@
     ["free"],
     " tam, gdzie T3 Code trzyma dane i worktree. Gdy miejsce się skończy, agenci przestaną działać. Usuń niepotrzebne worktree."
   ],
+  "79c1175191d93fb9": "Praca przez większość czasu czeka na wolny procesor, więc agenci i kompilacje działają wolno.",
+  "a6932d527b6e3772": "Praca przez większość czasu czeka na odczyty i zapisy dysku, więc agenci działają wolno.",
   "a2ef71d438eccb33": "Niektóre zadania czekają na wolny procesor.",
   "17fa2f20e4ca5c3f": "Niektóre zadania czekają na odczyt lub zapis danych na dysku.",
   "8331636ba4228be0": [["agent"], " (współdzielony)"],
@@ -1728,7 +1750,24 @@
   "9cafaac53d033b63": "Zezwól na edycje od maintainerów",
   "30eb15110eddb5cc": ["Otwórz na ", ["provider"]],
   "8a1f9bbe21d7c3c8": "Wstecz",
+  "bbfee7d6375fc94b": [["position"], " of ", ["count"]],
   "5eb8c8980296dbfb": "Dalej",
+  "0637c5c7790d4260": [
+    "The settings file on ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " cannot be used"
+  ],
+  "6e3c06abba891abf": "Settings changes are not saved until the file is fixed.",
+  "ed08b8eb78b72fce": ["Show remaining work for ", ["title"]],
+  "18c9b45aa07c77d7": ["Hide remaining work for ", ["title"]],
+  "4dfe9f88f9352d3b": "Routed",
+  "5e1289ae5bbfc27e": "Downloaded build",
+  "9f367964825b92ae": ["Downloaded ", ["build"]],
+  "4af7505589608582": ["Last update target ", ["version"]],
+  "0d663df2999954fd": ["Pending at preflight: ", ["upstream"], " upstream, ", ["jones"], " Jones"],
   "78b926809086135f": "Usuwanie…",
   "7d0b5223ec4c79e0": "Połącz ponownie, aby usunąć tę gałąź.",
   "6c9068d271f17f91": [
@@ -2334,6 +2373,17 @@
   "43f4881f5172b3f8": "Dotknij, aby zeskanować",
   "fe7ed9a799b19956": ["Zeskanuj kod z ", ["command"], " lub z ustawień Połączeń na komputerze"],
   "aa07e5e83f9b1045": "Albo wpisz go",
+  "c7cdc09400dfe9c4": ["Witamy w ", ["product"]],
+  "c6dc5a0c83a29571": "Zaloguj się raz, aby połączyć się ze wszystkimi swoimi komputerami.",
+  "7359ca37864018a9": "Zamiast tego połącz lokalnie",
+  "099277a4acd415fa": "Sparuj za pomocą kodu QR lub adresu",
+  "51152091b17b1cf2": "Połącz się automatycznie ze wszystkimi swoimi komputerami.",
+  "f98291ef4a631feb": [
+    "Na komputerze otwórz Udostępnianie i dostęp lub uruchom ",
+    ["command"],
+    "."
+  ],
+  "be83fe1c42b81898": "Lub wpisz adres i kod",
   "85a52700c61c0ced": "Adres",
   "0c883e0c85fa0dc2": "Kod",
   "1beaf4a85c14844b": "Kod parowania",
@@ -2532,6 +2582,7 @@
   "7f4410b72f4ab572": ["Beta: ", ["feature"]],
   "eaa192350a5a77de": "Szybki checkout worktree",
   "852caba091be79ab": "Na Macu klonuj nowe worktree z checkoutu zapisanego w pamięci podręcznej w folderze domowym T3 zamiast zapisywać każdy plik. Używa normalnego checkoutu Gita, gdy się nie da. Wyłączenie usuwa pamięć podręczną.",
+  "bfe8496c33b2169d": "Kompaktowanie w tle",
   "6bcab932555ed08c": "Raporty trafiają do zespołu T3. Raport, o który poprosisz, jest najpierw pokazywany Tobie w karcie, wraz ze zarysami ostatnich tur. Włącz tam Dołącz rozmowę, aby dodać wiadomości tur, których dotyczy raport.",
   "e16a9dad2a2b646f": "Connect an environment to try its betas.",
   "115808deb6cce3ae": "Beta: Feedback agentów",
@@ -3276,6 +3327,7 @@
   "c067130b3f0daf9d": ["Zapomnij ", ["title"]],
   "7fd64dbb5d3ef423": "Dostawca chmury",
   "bd9f90b23eb90dc2": "Użyj własnego klucza API",
+  "3d73d849ff490318": "Włącz dyktowanie",
   "f524249a7d244eac": "Transkrybuj na",
   "d794ec1b0592d85a": "To urządzenie",
   "b9ae8ebd3b9b0fa2": "Audio zostaje na tym urządzeniu i jest tu transkrybowane.",
@@ -3400,6 +3452,28 @@
   "fafccd7fbcb05edd": ["Download ", ["size"], " and use it for transcription?"],
   "44efb3045fac788d": "Cancel download",
   "ebaeeffa8f5c215f": "Use this model",
+  "bb69bfede12c1c8b": "Usuń",
+  "52326d7a70b668ee": ["Usunąć ", ["model"], "?"],
+  "601c3677eaed3bf5": [
+    "Model zostanie usunięty ze środowiska ",
+    ["environment"],
+    ". Jeśli jest połączony z plikiem, oryginalny plik pozostanie na dysku."
+  ],
+  "2d3af88fb4399ee0": [
+    "Środowisko ",
+    ["environment"],
+    " przestanie używać pliku ",
+    ["path"],
+    ". Plik pozostanie na dysku."
+  ],
+  "17fa7b92208c0ff6": [
+    "W środowisku ",
+    ["environment"],
+    " zwolni się ",
+    ["size"],
+    " miejsca. Ponowne użycie modelu będzie wymagało ponownego pobrania."
+  ],
+  "3a77f85dc1edd82f": ["Usuń ", ["model"]],
   "1fb72ef67210fc7b": "Wprowadź nazwę dla tego konta.",
   "a51bc05af73b61af": [
     "Wprowadź folder konfiguracji ",
@@ -3619,6 +3693,7 @@
   "63fb55da2b0d1aa9": "Edytowanie wiadomości w kolejce",
   "13f7bdd4cffdd47c": "Model niedostępny. Otwórz ustawienia modelu.",
   "d718fdf33b5ef28a": "Twoja następna wiadomość rozpocznie nową sesję. Agent nie zobaczy wcześniejszych wiadomości w tym wątku.",
+  "4fd2650e76e97386": "Transkrybowanie",
   "771962ef67527f6f": "Spacja, by użyć",
   "59d08d0655f9c685": "To połączenie nie może kontrolować tego zadania. Nadal możesz edytować szkic.",
   "0fd616f271df36e3": "otwarty",
@@ -3759,6 +3834,7 @@
   "19706e06b349f9c3": "Wcześniejsze kroki nie są wyświetlane.",
   "31534e5a9b2104e4": "Brak transkrypcji.",
   "13ab80ef96f9c2ad": [["statusLabel"], " · Działa samodzielnie"],
+  "80495e728ff94d05": [["statusLabel"], ". Działa samodzielnie i nie może odbierać wiadomości."],
   "5de8bd442d1af980": "Praca",
   "43d4ed1d0f0b2b36": "Otwórz nadrzędny",
   "79439ef13d052933": "Kolejka wstrzymana",
@@ -3814,6 +3890,7 @@
     ]
   ],
   "dbee4a379a014b98": "Wypełnij oczekujące odpowiedzi",
+  "65ad422d24f5314e": "Zaznacz wszystkie pasujące odpowiedzi",
   "ae12c2b2be63ee1b": "Albo wpisz własną odpowiedź",
   "3e6dabf84db3ba18": "Prześlij odpowiedzi",
   "fab1b6c87b210073": "Odrzuć bez odpowiadania",
@@ -3826,6 +3903,8 @@
   "82da957e7e4f0b27": "Nie udało się zatrzymać workflow",
   "00dc6c25d399e444": "Nie udało się zatrzymać agenta",
   "c0ba1ec68e4e3faf": "Polecenie",
+  "56a4f42d7088ad75": "Monitor",
+  "51501c6c2d5a471e": "Zadanie w tle",
   "d5fc26bc0e251a53": "Nic nie działa w tle.",
   "52dc93a40982a2a0": "Nie udało się zaktualizować wątku",
   "2ac326714c36ea39": "Zatrzymaj",
@@ -4069,6 +4148,7 @@
   "a6fa2e924e9b2ab2": "Wznów przy resecie",
   "f10b3c4292c41962": "Obudź teraz",
   "ed41217140d59b44": "Uśpij do resetu",
+  "d168aa43f84324d6": "Sprawdź projekt i gałąź bazową",
   "246f4ced8ab2303e": "Pobierz gałąź bazową",
   "3086508951da85a5": "Checkout plików",
   "fcf990eb937638a9": "Zainicjalizuj submoduły",
@@ -4162,6 +4242,55 @@
       }
     ]
   ],
+  "b3f11f03195b5d6b": "Tygodniowo",
+  "e55b6868eba798d4": "Sesja",
+  "9cdef6d684681d39": "Miesięcznie",
+  "bc16681dd895f297": ["Dostępne teraz ", ["ready"], " z ", ["total"]],
+  "1d3c43da6f19c73b": "Odśwież dane",
+  "e3850871b1b234e2": "Niepełny odczyt",
+  "fc18083961f52b71": "Dostępne są niektóre modele",
+  "2b6ecc8373491465": ["Osiągnięto limit ", ["limit"]],
+  "9977241166f6d901": "Dostępne teraz",
+  "8d5e528dbc9f8bd6": ["Zablokowano ", ["percent"], "%"],
+  "6fbe3421e2527dd8": "Nieznany czas odnowienia",
+  "c869bd16674a6906": ["Dostępne ", ["ready"], " · zablokowane ", ["blocked"]],
+  "c56ece1ac6850be6": ["Dane z ", ["current"], " z ", ["accounts"], " kont"],
+  "ee67c737bd70c2ea": ["Dostępne ", ["ready"], "/", ["accounts"]],
+  "c89b3fb569acc63f": ["Aktualne ", ["current"], " z ", ["accounts"]],
+  "d6139ba34dc6f626": ["Dostępne ", ["percent"], "%"],
+  "ccef55b7b4072319": [["amount"], " z ", ["capacity"], " równoważnych kont ", ["plan"]],
+  "de16fd676666f667": [["amount"], "× limit jednego konta"],
+  "306dd5e42c1a131d": "Ważone według planu",
+  "3072c40642c7d8b0": ["Aktualne ", ["current"], "/", ["accounts"]],
+  "97c571f70aed6998": "Ostatni odczyt",
+  "0f0acb687c7477c6": ["Odblokowanie ", ["time"]],
+  "5fa0a44d11531c75": "Nieznany czas odblokowania",
+  "4bf6211e5871f29b": ["Odnowienie ", ["time"]],
+  "6bbf019322d4310a": "Limit 0 USD",
+  "bb6aa9672acc773d": "Odnowienie później niż zwykle",
+  "864a3c4e018e6a72": "Mało",
+  "ee52e0a89639448b": "Zbyt szybkie zużycie",
+  "5cbeab7bc06cd98b": "Odblokowanie",
+  "9119efe941b9fc8c": "Zablokowano",
+  "276acd81f29d4716": "Upłynęło",
+  "167d2f02c9a0f1d7": "Pozostały czas",
+  "bf936b6d699babfd": [["provider"], " · Harmonogram"],
+  "52e452daee895624": "Harmonogram",
+  "1457610d73b621a6": "Bez dalszego użycia",
+  "b1f90e0f1b4b84fc": "Średnia puli",
+  "380fb413605f5c81": "Znajdź konto",
+  "8f9fffc1bb483d73": ["Urządzenia (", ["count"], ")"],
+  "194095a54a185d97": ["Najnowszy odczyt z ", ["machine"]],
+  "ccb97879b506c43f": "Brak pasujących kont",
+  "e8a75e18a8125e39": ["Pokaż wszystkie konta (", ["count"], ")"],
+  "87d200a35fe8a47f": "Ukryj adresy e-mail",
+  "1c398ff47bd0c86e": "Pokaż adresy e-mail",
+  "77b53011404ee47b": "Wykorzystano",
+  "4dfd4d0da31e7372": "Pozostało",
+  "b56f8aa608e67c48": "Czas odnowienia",
+  "ea9e126a6642207e": "Odliczanie",
+  "82a7e6d3551f8e04": "Uwzględniono",
+  "56391cb324474b10": "Inny odczyt",
   "95937b8d260b6a03": ["pozostało ", ["timeLeft"], "% okna"],
   "5994784ab1680709": "Korzystanie…",
   "490557ab1227b83b": "Użyć kredytu resetu?",
@@ -4236,6 +4365,7 @@
   "5012753505e77a68": "Wejście",
   "28b61d66af6934a2": "Odczyt cache",
   "8a51da6d48b38844": "Zapis cache",
+  "df402692553d8fd4": "Pozostałe wyjście",
   "06a7fffc198abffc": "Inne",
   "3c3cbf29e6cffcaa": "Wg prędkości",
   "482bf515e244b65c": [["cost"], " dopłaty"],
@@ -4256,6 +4386,12 @@
   "3c3a60f7ed588826": "Nie udało się odczytać tego nagrania. Spróbuj nagrać ponownie.",
   "392ddd7038b5cc2b": "Przygotowywanie",
   "357e12a1c75e47a0": ["Nagrywanie ", ["time"]],
+  "b40f317a248dc666": "Nagrywanie",
+  "7f077a6f7a5a8548": [
+    "Przygotowuj kontekst, gdy agent pracuje z ",
+    ["providers"],
+    ". W testach Codex przerwy skróciły się z 7–8 sekund do około 20 ms. Codex wymaga zdalnej kompakcji v2 i stosuje zmiany od następnej tury."
+  ],
   "ab3942bf93ba68fc": "Transkrybowanie",
   "14818869352bed1b": "Transkrypcja głosowa nie mogła przygotować tego języka.",
   "cc49f30722bb861a": "Transkrypcja głosowa nie obsługuje żadnego z Twoich języków.",
@@ -4836,6 +4972,12 @@
   "883d489d2c10e9c0": ["Zaakceptowano dla ", ["machine"]],
   "9438f05ee269d191": "Odrzucono",
   "d507ee6caf81d7fd": "Zamknięto",
+  "127f416f5b8ac336": "macOS może wliczać pamięć lokalnych agentów i ich narzędzi do pamięci używanej przez T3 Code.",
+  "0720c6a62e83b5b4": [
+    "Lokalni agenci i ich narzędzia używają około ",
+    ["usage"],
+    ". macOS może wliczać tę pamięć do zużycia T3 Code."
+  ],
   "cd1f04ec5213bc69": ["zamknął to jako ", ["reason"]],
   "37e7b53aa3d58048": "zamknął to",
   "1dde5015333c008e": "otworzył to ponownie",
@@ -5086,6 +5228,8 @@
     " wymaga ścieżki pod body, headers lub query oraz wartości."
   ],
   "56bee13ecd65205d": "Przechowywane bezpiecznie, nigdy niewidoczne dla agenta",
+  "ae5217891f33d8de": "Dostęp agenta 24 h",
+  "e2e8254c030c566c": "Ukryte przed agentem",
   "8e204ff0a93b163a": "Poza czatem, w prywatnym pliku, który polecenia tego agenta mogą odczytać przez 24 godziny",
   "a378af4be3c2c500": "Poza czatem, w prywatnych plikach, które polecenia tego agenta mogą odczytać przez 24 godziny",
   "a5d0450a81e31cfa": "Wklej sekret",
@@ -7953,6 +8097,7 @@
   "fa8574804caba656": ["Śpi na ", ["step"]],
   "2f83677044ff3a39": ["W kolejce dla ", ["pool"]],
   "9857884318f5d36c": ["Uruchamia ", ["run"]],
+  "b587ba15d20394a8": ["Trwa ", ["count"], " uruchomień"],
   "9be4e622660e62f6": [
     [
       "count",
@@ -8092,6 +8237,12 @@
   "142615b813f083e3": "Status HTTP",
   "5097e97ca9105f0b": "Próby",
   "5f9328ee267bd6f3": "Następna próba",
+  "ae183d0f5f35342f": "Trasa",
+  "bb65b41e1b95fb8b": "Bezpośrednio",
+  "d9f6965d342cec70": "Wersja aplikacji",
+  "575601234743a0b1": "Wersja hosta",
+  "7ce5c72d71db3d27": "Błąd",
+  "66185fb44d236449": "Identyfikator trace'a",
   "1a0b465bc6ae14a6": [["host"], " nie odpowiedział na żadnej zapisanej trasie."],
   "f5ab5f07f6647836": ["Profil połączenia ", ["connectionId"], " jest niedostępny."],
   "1b71a62f4551088c": ["Poświadczenie połączenia ", ["connectionId"], " jest niedostępne."],
@@ -8204,6 +8355,7 @@
   "4db44b94b0c2ae1c": "Strumień urządzenia zwrócił nieprawidłową odpowiedź. Ponawianie…",
   "4097734a0f6ae3b6": "Przełączanie na WebRTC.",
   "725e0b814b03df29": "Wejście symulatora jest niedostępne",
+  "e76a38e390ab5ba8": "zakończone",
   "4f334daae8d6f5fd": "Ta przeglądarka nie potrafi odbierać strumienia WebRTC urządzenia.",
   "f1b60a28c714227b": "Ta przeglądarka nie potrafi dekodować strumienia Androida (WebCodecs niedostępne).",
   "65dacd78e64ee408": "Ta przeglądarka nie potrafi dekodować strumienia tego urządzenia (WebCodecs niedostępne).",
@@ -9302,6 +9454,7 @@
     ]
   ],
   "55be5bf2ac6ed38e": [["first"], " i ", ["second"]],
+  "b3b574a4fc90cc14": [["items"], " i ", ["last"]],
   "645318050ff9cf71": "Myśl",
   "fa44b4c161a9e427": ["Myśl (×", ["count"], ")"],
   "db156f54150910d9": [
@@ -11560,6 +11713,7 @@
   "1650e6f8bef29cb7": ["Skopiuj adresy URL ", ["count"], " obrazów"],
   "0ace4a65809cf492": "Skopiuj odwołanie do modelu",
   "9b718218125680d9": "Udostępnij odwołanie do modelu",
+  "9fe5d463353fda2c": "Kopiuj myśl",
   "a4551afb9f8ca5db": "Cytuj",
   "121f65863c7ba81c": "Skopiuj",
   "7e1af7e45a4afe12": "Skopiuj kod",
@@ -12460,6 +12614,8 @@
   "b8006d44bea13e81": "Więcej wyników wyszukiwania jest dostępnych. Doprecyzuj wyszukiwanie, aby je zobaczyć.",
   "d7cc941298fa5884": "Pliki niedostępne",
   "4d8592f80d61f581": "Nie znaleziono plików",
+  "a8241e5e113bd569": "Zaznacz wiersz",
+  "3febc68d653d9a80": "Zaznacz zakres wierszy",
   "bbb646ab4aec078f": "Zaznacz tekst",
   "0894d32c42fe7e31": "Zwykły tekst",
   "f6709876b351298a": "Zamknij wyszukiwanie plików",
@@ -13120,6 +13276,9 @@
   "7a5d1c9379d91c1d": "Najnowsza tura",
   "7e1351b99dc87a64": "Tura",
   "5278f972c1aa05e9": "Repozytorium",
+  "fc09b2c29743bc12": "Wyczyść zaznaczenie wierszy",
+  "dcb66ca96253d444": "Zacytuj zaznaczenie w kompozytorze",
+  "d1e9fedec3944e77": "Skomentuj zaznaczenie",
   "2d6b4e67d9dec4b0": "Brak diffów przeglądu",
   "7d35634b7d263808": "Ten wątek nie ma gotowych diffów tur, a diff worktree jest pusty.",
   "3431477a42a1792e": "Ten diff jest pusty.",
@@ -13136,6 +13295,8 @@
   ],
   "f9e124abc0696b12": "Natywny widok diffu niedostępny. Wyświetlanie surowej łatki.",
   "872ff6a35b52bd14": [["start"], " do ", ["end"]],
+  "d5fee41d56b41893": "Fragment pliku",
+  "ceaff808ba0d18b9": ["Przegląd PR #", ["number"]],
   "b0de4bd3441de464": "Przegląd",
   "1dfec1c0298657df": "wiersz",
   "c48d0a86cc82958b": "Podgląd pliku przekracza limit rozmiaru. Liczniki obejmują wszystkie zmiany.",
@@ -13227,6 +13388,13 @@
   "3ca016f9b59fd6a9": "Stan dostawców odświeżony.",
   "765b349b61bb515d": "To środowisko nie jest już zapisane na tym urządzeniu.",
   "7489306a36fff015": "Połącz to środowisko, aby nim zarządzać.",
+  "3acb3ded546dd009": [
+    "Wersja ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "8b48abfdcbafa969": [
     "Zarządzane przez ",
     {
@@ -13509,6 +13677,7 @@
   "b97458947ebf9019": "klonuj do folderów hosta",
   "a9030c9eba6d00fd": "połącz maszynę",
   "1760c55a7a195c2c": "pamięć podręczna klonów",
+  "356b52cd742988fa": "kompaktowanie w tle",
   "e35396ecf826c594": "Nie udało się zaimportować udostępnionej treści",
   "e081de9587c0d7b0": "Nie udało się zapisać udostępnionej treści.",
   "d7bbfa130e6339e5": "Anuluj import",
@@ -13853,6 +14022,7 @@
   "14e81fc5c0d311d9": "Zwiń dane użytkownika",
   "4a498d0b15b91d52": "Wymagane dane od użytkownika",
   "7b4b7bb8ab0546a3": "Answer one question at a time",
+  "d6b5637818cf8693": "Zaznacz wszystkie pasujące odpowiedzi",
   "545e67cafc32dc6b": "To połączenie nie może przesłać odpowiedzi.",
   "24072b0c95f5549b": [
     "Klonowanie ",
@@ -13892,6 +14062,7 @@
   "7f26d39b2e4645a9": "Ładowanie",
   "b655b62eded46c1a": "Nie udało się załadować starszych wątków. Ponów",
   "aa485acaeb072b16": "Przeciągnij, aby zmienić kolejność, przypiąć lub dokończyć. Zmiany zapisują się po upuszczeniu.",
+  "f23bdd9e60895d3b": ["Otwórz subagenta ", ["label"]],
   "9a471246c0b75e69": "Podagenci",
   "9aea90dd2673afd1": "Zmień wysokość danych wyjściowych polecenia",
   "a97a2bca7216d622": "Otwórz zatwierdzenie",
@@ -14919,25 +15090,6 @@
   "d1d1a52cef61e4ec": "Standard",
   "713e62905a105d79": "Fast",
   "c9090565457ffa97": ["More ", ["option"], " options"],
-  "8a1f9bbe21d7c3c8": "Previous",
-  "bbfee7d6375fc94b": [["position"], " of ", ["count"]],
-  "5eb8c8980296dbfb": "Następne",
-  "0637c5c7790d4260": [
-    "The settings file on ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " cannot be used"
-  ],
-  "6e3c06abba891abf": "Settings changes are not saved until the file is fixed.",
-  "ed08b8eb78b72fce": ["Show remaining work for ", ["title"]],
-  "18c9b45aa07c77d7": ["Hide remaining work for ", ["title"]],
-  "4dfe9f88f9352d3b": "Routed",
-  "5e1289ae5bbfc27e": "Downloaded build",
-  "9f367964825b92ae": ["Downloaded ", ["build"]],
-  "4af7505589608582": ["Last update target ", ["version"]],
-  "0d663df2999954fd": ["Pending at preflight: ", ["upstream"], " upstream, ", ["jones"], " Jones"],
   "f86e230035fbc5eb": "Filtruj zgłoszenia",
   "34bb3200495d37ad": "Filtruj pull requesty",
   "51e4c77f8ed218f0": [
@@ -15192,6 +15344,7 @@
   "76d55f86413808ad": "Tło w kolorze grupy",
   "36cb362e5532a52c": "Wyłącz nieciekawy panel boczny",
   "2538540e3b2f58ed": "Włącz nieciekawy panel boczny",
+  "e383e5fef833243b": "Zmień nazwę grupy",
   "ccc1e5c173b087a2": "Nieciekawy panel boczny (grupowanie po projekcie)",
   "016a8894ec3445da": "Rozgrupuj wątki",
   "0d3c18666db35887": ["Działania dla grupy ", ["name"]],
@@ -15231,11 +15384,24 @@
       }
     ]
   ],
+  "079c938b15263152": [
+    [
+      "count",
+      "plural",
+      {
+        "few": [["shown"], " wątki z pull requestem"],
+        "many": [["shown"], " wątków z pull requestem"],
+        "one": [["shown"], " wątek z pull requestem"],
+        "other": [["shown"], " wątku z pull requestem"]
+      }
+    ]
+  ],
   "5ca008b1629ffacb": ["Pull requesty: ", ["count"]],
   "3e9a8eef15d24479": "Pokazuje wątki grupy.",
   "5de57696f3ecc2e5": "Ukrywa wątki grupy.",
   "1055bdbfa8f7525f": "Wątki z grupy są wyświetlane razem, także z różnych projektów i komputerów.",
   "1d712cbfb1c36bc6": "Nazwa grupy",
+  "45fa5f7cada5d246": "W przeglądarce lub aplikacji komputerowej na pasku bocznym wybierz „Dodaj do grupy…” lub „Przenieś do grupy…” (w „Uporządkuj”, jeśli jest widoczne). Forki i wątki uruchomione przez agenta dołączają automatycznie. Subagenci pozostają osobno.",
   "908656813038aaad": "Usuń ikonę",
   "2f50aa20dc2b1bf0": "Grupy wątków",
   "d8869422c5aa73ba": "nieciekawy panel boczny",
@@ -15779,6 +15945,7 @@
   "d3763974939986f2": "procent",
   "0f31682a17c49180": ["wykorzystano ", ["used"], "%"],
   "c7f781342da64658": ["Równe tempo: do tej pory wykorzystano ", ["elapsed"], "%"],
+  "7a394a97cf7b831e": "wykorzystano",
   "e38451cf750023a4": [
     "Równe tempo: ",
     {
@@ -15824,253 +15991,6 @@
   "9a0dec0467a9d35e": ["Nie udało się połączyć z ", ["target"], "."],
   "308d0f4d21435be5": [["target"], " nie jest online w T3 Code."],
   "8b02d3cdb4d6ac64": "Uruchom tam T3 Code, a następnie połącz się ponownie, aby połączyć bez kodu parowania.",
-  "c582e63ceef6b938": "Skrypt warunku (opcjonalnie)",
-  "88ce790ab2ad728f": "Uruchamia się przed każdym zaplanowanym uruchomieniem. Agent startuje tylko, gdy skrypt zakończy się kodem 0.",
-  "b751a2090c6d9411": "Uruchamia się przed każdym zaplanowanym uruchomieniem. Agent startuje tylko, gdy skrypt zakończy się kodem 0.",
-  "41c31c6ea26aba37": "Organizuj",
-  "cdba86ce40c29852": "Przekaż",
-  "50b334d6f70f8d11": "Oryginalne audio",
-  "e5b62c3f63ffccc9": "Jeśli model obsługuje dźwięk, załącz nagranie zamiast je transkrybować.",
-  "a412efdadf33bfca": "Ten model obsługuje dźwięk. W ustawieniach głosu możesz włączyć oryginalne audio.",
-  "86e2b95d33827ca8": "Ustawienia głosu",
-  "2f88c222a37f8bb1": "Stuknij inny wiersz, aby zaznaczyć zakres",
-  "96d0a9d0e6ec43e4": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " wiersz"],
-        "few": [["count"], " wiersze"],
-        "many": [["count"], " wierszy"],
-        "other": [["count"], " wierszy"]
-      }
-    ]
-  ],
-  "1d693f240f41851d": "Cytuj",
-  "742ebcf8df19d4d8": "Skomentuj",
-  "33e4f8947262aec9": "Zacytowano w szkicu",
-  "c7cdc09400dfe9c4": ["Witamy w ", ["product"]],
-  "c6dc5a0c83a29571": "Zaloguj się raz, aby połączyć się ze wszystkimi swoimi komputerami.",
-  "7359ca37864018a9": "Zamiast tego połącz lokalnie",
-  "099277a4acd415fa": "Sparuj za pomocą kodu QR lub adresu",
-  "51152091b17b1cf2": "Połącz się automatycznie ze wszystkimi swoimi komputerami.",
-  "f98291ef4a631feb": [
-    "Na komputerze otwórz Udostępnianie i dostęp lub uruchom ",
-    ["command"],
-    "."
-  ],
-  "be83fe1c42b81898": "Lub wpisz adres i kod",
-  "bfe8496c33b2169d": "Kompaktowanie w tle",
-  "3d73d849ff490318": "Włącz dyktowanie",
-  "bb69bfede12c1c8b": "Usuń",
-  "52326d7a70b668ee": ["Usunąć ", ["model"], "?"],
-  "601c3677eaed3bf5": [
-    "Model zostanie usunięty ze środowiska ",
-    ["environment"],
-    ". Jeśli jest połączony z plikiem, oryginalny plik pozostanie na dysku."
-  ],
-  "2d3af88fb4399ee0": [
-    "Środowisko ",
-    ["environment"],
-    " przestanie używać pliku ",
-    ["path"],
-    ". Plik pozostanie na dysku."
-  ],
-  "17fa7b92208c0ff6": [
-    "W środowisku ",
-    ["environment"],
-    " zwolni się ",
-    ["size"],
-    " miejsca. Ponowne użycie modelu będzie wymagało ponownego pobrania."
-  ],
-  "3a77f85dc1edd82f": ["Usuń ", ["model"]],
-  "80495e728ff94d05": [["statusLabel"], ". Działa samodzielnie i nie może odbierać wiadomości."],
-  "65ad422d24f5314e": "Zaznacz wszystkie pasujące odpowiedzi",
-  "d168aa43f84324d6": "Sprawdź projekt i gałąź bazową",
-  "fb8d1b27c581abb5": [
-    [
-      "count",
-      "plural",
-      {
-        "few": [["formatted"], " sesje"],
-        "many": [["formatted"], " sesji"],
-        "one": [["formatted"], " sesja"],
-        "other": [["formatted"], " sesji"]
-      }
-    ]
-  ],
-  "b8edb943bfbbf168": [["share"], " kosztów"],
-  "c7450e8d6a3fcc4a": [["share"], " tokenów"],
-  "d818fe0e2e529c56": "Szacunkowy koszt API",
-  "caba8b8c1ca63a47": [
-    [
-      "count",
-      "plural",
-      {
-        "few": [["tokens"], " tokeny"],
-        "many": [["tokens"], " tokenów"],
-        "one": [["tokens"], " token"],
-        "other": [["tokens"], " tokena"]
-      }
-    ]
-  ],
-  "b3f11f03195b5d6b": "Tygodniowo",
-  "e55b6868eba798d4": "Sesja",
-  "9cdef6d684681d39": "Miesięcznie",
-  "bc16681dd895f297": ["Dostępne teraz ", ["ready"], " z ", ["total"]],
-  "1d3c43da6f19c73b": "Odśwież dane",
-  "e3850871b1b234e2": "Niepełny odczyt",
-  "fc18083961f52b71": "Dostępne są niektóre modele",
-  "2b6ecc8373491465": ["Osiągnięto limit ", ["limit"]],
-  "9977241166f6d901": "Dostępne teraz",
-  "8d5e528dbc9f8bd6": ["Zablokowano ", ["percent"], "%"],
-  "6fbe3421e2527dd8": "Nieznany czas odnowienia",
-  "c869bd16674a6906": ["Dostępne ", ["ready"], " · zablokowane ", ["blocked"]],
-  "c56ece1ac6850be6": ["Dane z ", ["current"], " z ", ["accounts"], " kont"],
-  "ee67c737bd70c2ea": ["Dostępne ", ["ready"], "/", ["accounts"]],
-  "c89b3fb569acc63f": ["Aktualne ", ["current"], " z ", ["accounts"]],
-  "d6139ba34dc6f626": ["Dostępne ", ["percent"], "%"],
-  "ccef55b7b4072319": [["amount"], " z ", ["capacity"], " równoważnych kont ", ["plan"]],
-  "de16fd676666f667": [["amount"], "× limit jednego konta"],
-  "306dd5e42c1a131d": "Ważone według planu",
-  "3072c40642c7d8b0": ["Aktualne ", ["current"], "/", ["accounts"]],
-  "97c571f70aed6998": "Ostatni odczyt",
-  "0f0acb687c7477c6": ["Odblokowanie ", ["time"]],
-  "5fa0a44d11531c75": "Nieznany czas odblokowania",
-  "4bf6211e5871f29b": ["Odnowienie ", ["time"]],
-  "6bbf019322d4310a": "Limit 0 USD",
-  "bb6aa9672acc773d": "Odnowienie później niż zwykle",
-  "864a3c4e018e6a72": "Mało",
-  "ee52e0a89639448b": "Zbyt szybkie zużycie",
-  "5cbeab7bc06cd98b": "Odblokowanie",
-  "9119efe941b9fc8c": "Zablokowano",
-  "276acd81f29d4716": "Upłynęło",
-  "167d2f02c9a0f1d7": "Pozostały czas",
-  "bf936b6d699babfd": [["provider"], " · Harmonogram"],
-  "52e452daee895624": "Harmonogram",
-  "1457610d73b621a6": "Bez dalszego użycia",
-  "b1f90e0f1b4b84fc": "Średnia puli",
-  "380fb413605f5c81": "Znajdź konto",
-  "8f9fffc1bb483d73": ["Urządzenia (", ["count"], ")"],
-  "194095a54a185d97": ["Najnowszy odczyt z ", ["machine"]],
-  "ccb97879b506c43f": "Brak pasujących kont",
-  "e8a75e18a8125e39": ["Pokaż wszystkie konta (", ["count"], ")"],
-  "87d200a35fe8a47f": "Ukryj adresy e-mail",
-  "1c398ff47bd0c86e": "Pokaż adresy e-mail",
-  "77b53011404ee47b": "Wykorzystano",
-  "4dfd4d0da31e7372": "Pozostało",
-  "b56f8aa608e67c48": "Czas odnowienia",
-  "ea9e126a6642207e": "Odliczanie",
-  "82a7e6d3551f8e04": "Uwzględniono",
-  "56391cb324474b10": "Inny odczyt",
-  "df402692553d8fd4": "Pozostałe wyjście",
-  "b40f317a248dc666": "Nagrywanie",
-  "7f077a6f7a5a8548": [
-    "Przygotowuj kontekst, gdy agent pracuje z ",
-    ["providers"],
-    ". W testach Codex przerwy skróciły się z 7–8 sekund do około 20 ms. Codex wymaga zdalnej kompakcji v2 i stosuje zmiany od następnej tury."
-  ],
-  "127f416f5b8ac336": "macOS może wliczać pamięć lokalnych agentów i ich narzędzi do pamięci używanej przez T3 Code.",
-  "0720c6a62e83b5b4": [
-    "Lokalni agenci i ich narzędzia używają około ",
-    ["usage"],
-    ". macOS może wliczać tę pamięć do zużycia T3 Code."
-  ],
-  "ae5217891f33d8de": "Dostęp agenta 24 h",
-  "e2e8254c030c566c": "Ukryte przed agentem",
-  "ae183d0f5f35342f": "Trasa",
-  "bb65b41e1b95fb8b": "Bezpośrednio",
-  "d9f6965d342cec70": "Wersja aplikacji",
-  "575601234743a0b1": "Wersja hosta",
-  "7ce5c72d71db3d27": "Błąd",
-  "66185fb44d236449": "Identyfikator trace'a",
-  "e76a38e390ab5ba8": "zakończone",
-  "9fe5d463353fda2c": "Kopiuj myśl",
-  "a8241e5e113bd569": "Zaznacz wiersz",
-  "3febc68d653d9a80": "Zaznacz zakres wierszy",
-  "fc09b2c29743bc12": "Wyczyść zaznaczenie wierszy",
-  "dcb66ca96253d444": "Zacytuj zaznaczenie w kompozytorze",
-  "d1e9fedec3944e77": "Skomentuj zaznaczenie",
-  "d5fee41d56b41893": "Fragment pliku",
-  "ceaff808ba0d18b9": ["Przegląd PR #", ["number"]],
-  "3acb3ded546dd009": [
-    "Wersja ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "356b52cd742988fa": "kompaktowanie w tle",
-  "d6b5637818cf8693": "Zaznacz wszystkie pasujące odpowiedzi",
-  "36cb362e5532a52c": "Wyłącz nieciekawy panel boczny",
-  "2538540e3b2f58ed": "Włącz nieciekawy panel boczny",
-  "e383e5fef833243b": "Zmień nazwę grupy",
-  "016a8894ec3445da": "Rozgrupuj wątki",
-  "0d3c18666db35887": ["Działania dla grupy ", ["name"]],
-  "f5deed8066f7edd5": "Przenieś do grupy",
-  "56b266bf0bdd0a1c": "Dodaj do grupy",
-  "f5abe37d221769d7": "Nowa grupa…",
-  "78b96e6088c4cb45": "Usuń z grupy",
-  "e94e473de6830d10": "Grupa",
-  "a65290b28738cfdc": "Nie udało się zaktualizować grupy",
-  "fd27cb192580730f": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " wątku nie udało się zaktualizować"],
-        "few": [["count"], " wątków nie udało się zaktualizować"],
-        "many": [["count"], " wątków nie udało się zaktualizować"],
-        "other": [["count"], " wątku nie udało się zaktualizować"]
-      }
-    ]
-  ],
-  "c2cb29128044e0d2": "Nowa grupa",
-  "2cec26b48868bb17": "Utwórz",
-  "24f4b84c739c460f": ["Rozgrupować ", ["name"], "?"],
-  "3399ff8d8652ca56": "Wątki zostaną na swoich obecnych listach.",
-  "9f93cd2411723c4a": "Przytrzymaj wątek. Wybierz „Więcej” → „Dodaj do grupy” lub „Więcej” → „Grupa”, jeśli wątek jest już w grupie. Forki i wątki uruchomione przez agenta dołączają automatycznie. Subagenci pozostają osobno.",
-  "3842b7c563d94e76": "Przytrzymaj wątek. W „Więcej” (potem „Organizuj”, jeśli jest widoczne) wybierz „Dodaj do grupy” lub „Przenieś do grupy”. Forki i wątki uruchomione przez agenta dołączają automatycznie. Subagenci pozostają osobno.",
-  "47cd1f3aafc890ef": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["shown"], " wątek"],
-        "few": [["shown"], " wątki"],
-        "many": [["shown"], " wątków"],
-        "other": [["shown"], " wątku"]
-      }
-    ]
-  ],
-  "079c938b15263152": [
-    [
-      "count",
-      "plural",
-      {
-        "few": [["shown"], " wątki z pull requestem"],
-        "many": [["shown"], " wątków z pull requestem"],
-        "one": [["shown"], " wątek z pull requestem"],
-        "other": [["shown"], " wątku z pull requestem"]
-      }
-    ]
-  ],
-  "3e9a8eef15d24479": "Pokazuje wątki grupy.",
-  "5de57696f3ecc2e5": "Ukrywa wątki grupy.",
-  "1055bdbfa8f7525f": "Wątki z grupy są wyświetlane razem, także z różnych projektów i komputerów.",
-  "1d712cbfb1c36bc6": "Nazwa grupy",
-  "45fa5f7cada5d246": "W przeglądarce lub aplikacji komputerowej na pasku bocznym wybierz „Dodaj do grupy…” lub „Przenieś do grupy…” (w „Uporządkuj”, jeśli jest widoczne). Forki i wątki uruchomione przez agenta dołączają automatycznie. Subagenci pozostają osobno.",
-  "2f50aa20dc2b1bf0": "Grupy wątków",
-  "675ace56292fd9f2": "Filtruj według projektu",
-  "291741e84bb0c0fd": "Zmieniaj rozmiar załączonych obrazów",
-  "602d54948e55dfc7": "Skaluj załączone obrazy do maksymalnie 2000px na dłuższym boku. Wyłącz, aby zachować oryginalne wymiary do 10 MB; niektórzy dostawcy odrzucają zbyt duże obrazy w długich wątkach.",
-  "4daec1de835dc173": "załączniki",
-  "5af6e43fb2e80520": "zmieniaj rozmiar załączonych obrazów",
-  "5875fe560386f2e8": "zmiana rozmiaru obrazu",
-  "dc0b6c3b3e9d9c2c": "zmniejszanie",
-  "b871ee0fa3883270": "2000px",
-  "ff76abc4460e9be7": "pełna rozdzielczość",
-  "d54b1c23533a3a4c": "oryginalny rozmiar",
   "652e3e4292197762": "Tylko gdy wątek Cię potrzebuje",
   "c484a6192b725afd": "Zatwierdzenia, pytania i niepowodzenia. Zakończone tury nie wysyłają powiadomień.",
   "733b1f24386eec96": "Nie udało się zaktualizować powiadomień",
@@ -16079,6 +15999,11 @@
     ["product"],
     ". Zostanie zastosowany przy następnym otwarciu aplikacji."
   ],
+  "c582e63ceef6b938": "Skrypt warunku (opcjonalnie)",
+  "88ce790ab2ad728f": "Uruchamia się przed każdym zaplanowanym uruchomieniem. Agent startuje tylko, gdy skrypt zakończy się kodem 0.",
+  "b751a2090c6d9411": "Uruchamia się przed każdym zaplanowanym uruchomieniem. Agent startuje tylko, gdy skrypt zakończy się kodem 0.",
+  "41c31c6ea26aba37": "Organizuj",
+  "cdba86ce40c29852": "Przekaż",
   "1957ad8996a70911": [
     "W kolejce (#",
     ["position"],

@@ -12,7 +12,7 @@ import {
 import type { RuntimeRequestId, ScopedThreadRef } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/currentMessages";
 import { appAtomRegistry } from "../../state/atom-registry";
 
 export function requestActionErrorMessage(error: unknown, fallback: string): string {

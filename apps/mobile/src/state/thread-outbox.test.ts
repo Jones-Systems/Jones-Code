@@ -20,6 +20,7 @@ import {
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 import { mSource } from "gt-react-native";
+import * as Schema from "effect/Schema";
 import { AtomRegistry } from "effect/reactivity";
 import * as RpcClientError from "effect/rpc/RpcClientError";
 import * as Socket from "effect/socket/Socket";

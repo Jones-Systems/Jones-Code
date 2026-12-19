@@ -1,4 +1,8 @@
 {
+  "50b334d6f70f8d11": "Raw audio",
+  "e5b62c3f63ffccc9": "Attach a recording instead of transcribing it when the model supports audio.",
+  "a412efdadf33bfca": "This model accepts audio. You can turn on raw audio in Voice settings.",
+  "86e2b95d33827ca8": "Voice settings",
   "20bcb51b72f81d18": "Load anyway",
   "ff043b6f11a3c75e": "This file is too large to preview.",
   "1cddd78588e82fc5": "Chats",
@@ -457,6 +461,20 @@
   "3ca50086601d8df1": "Copy path",
   "d3fb0919525e849b": "This file contains binary data and cannot be shown as text.",
   "aba618e6a2fb5f83": "Preview limited to the first 1 MB of a truncated file.",
+  "2f88c222a37f8bb1": "Tap another line to select a range",
+  "96d0a9d0e6ec43e4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " line"],
+        "other": [["count"], " lines"]
+      }
+    ]
+  ],
+  "1d693f240f41851d": "Quote",
+  "742ebcf8df19d4d8": "Comment",
+  "33e4f8947262aec9": "Quoted in draft",
   "403fdca2e97382a8": "Files unavailable",
   "647d0f1fcd176e83": "Loading files…",
   "51b91978b22fe2c8": "Searching files…",
@@ -616,6 +634,8 @@
     ["free"],
     " left where T3 Code keeps its data and worktrees. Agents fail once it is full. Remove worktrees you no longer need."
   ],
+  "79c1175191d93fb9": "Work waits for a free CPU most of the time, so agents and builds run slowly.",
+  "a6932d527b6e3772": "Work waits on disk reads and writes most of the time, so agents run slowly.",
   "a2ef71d438eccb33": "Some tasks are waiting for a free CPU.",
   "17fa2f20e4ca5c3f": "Some tasks are waiting for disk reads or writes.",
   "8331636ba4228be0": [["agent"], " (shared)"],
@@ -1621,7 +1641,24 @@
   "9cafaac53d033b63": "Allow edits from maintainers",
   "30eb15110eddb5cc": ["Open on ", ["provider"]],
   "8a1f9bbe21d7c3c8": "Previous",
+  "bbfee7d6375fc94b": [["position"], " of ", ["count"]],
   "5eb8c8980296dbfb": "Next",
+  "0637c5c7790d4260": [
+    "The settings file on ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " cannot be used"
+  ],
+  "6e3c06abba891abf": "Settings changes are not saved until the file is fixed.",
+  "ed08b8eb78b72fce": ["Show remaining work for ", ["title"]],
+  "18c9b45aa07c77d7": ["Hide remaining work for ", ["title"]],
+  "4dfe9f88f9352d3b": "Routed",
+  "5e1289ae5bbfc27e": "Downloaded build",
+  "9f367964825b92ae": ["Downloaded ", ["build"]],
+  "4af7505589608582": ["Last update target ", ["version"]],
+  "0d663df2999954fd": ["Pending at preflight: ", ["upstream"], " upstream, ", ["jones"], " Jones"],
   "78b926809086135f": "Deleting…",
   "7d0b5223ec4c79e0": "Reconnect to delete this branch.",
   "6c9068d271f17f91": [
@@ -2207,6 +2244,13 @@
   "43f4881f5172b3f8": "Tap to scan",
   "fe7ed9a799b19956": ["Scan the code from ", ["command"], " or desktop Connections settings"],
   "aa07e5e83f9b1045": "Or enter it",
+  "c7cdc09400dfe9c4": ["Welcome to ", ["product"]],
+  "c6dc5a0c83a29571": "Sign in once to connect to all your computers.",
+  "7359ca37864018a9": "Connect locally instead",
+  "099277a4acd415fa": "Pair with a QR code or address",
+  "51152091b17b1cf2": "Connect to all your computers automatically.",
+  "f98291ef4a631feb": ["On desktop, open Sharing & access or run ", ["command"], "."],
+  "be83fe1c42b81898": "Or enter the address and code",
   "85a52700c61c0ced": "Address",
   "0c883e0c85fa0dc2": "Code",
   "1beaf4a85c14844b": "Pairing code",
@@ -2397,6 +2441,7 @@
   "7f4410b72f4ab572": ["Beta: ", ["feature"]],
   "eaa192350a5a77de": "Fast worktree checkout",
   "852caba091be79ab": "On a Mac, clone new worktrees from a checkout cached in the T3 home folder instead of writing every file. Uses Git’s normal checkout when it can’t. Turning it off deletes the cache.",
+  "bfe8496c33b2169d": "Background compaction",
   "6bcab932555ed08c": "Reports go to the T3 team. A report you ask for is shown to you first in a card, with an outline of recent turns. Turn on Include the conversation there to add the messages of the turns the report is about.",
   "e16a9dad2a2b646f": "Connect an environment to try its betas.",
   "115808deb6cce3ae": "Beta: Agent feedback",
@@ -3130,6 +3175,7 @@
   "c067130b3f0daf9d": ["Forget ", ["title"]],
   "7fd64dbb5d3ef423": "Cloud provider",
   "bd9f90b23eb90dc2": "Use your own API key",
+  "3d73d849ff490318": "Enable dictation",
   "f524249a7d244eac": "Transcribe on",
   "d794ec1b0592d85a": "This device",
   "b9ae8ebd3b9b0fa2": "Audio stays on this device and is transcribed here.",
@@ -3244,6 +3290,21 @@
   "fafccd7fbcb05edd": ["Download ", ["size"], " and use it for transcription?"],
   "44efb3045fac788d": "Cancel download",
   "ebaeeffa8f5c215f": "Use this model",
+  "bb69bfede12c1c8b": "Delete",
+  "52326d7a70b668ee": ["Delete ", ["model"], "?"],
+  "601c3677eaed3bf5": [
+    "This removes the model from ",
+    ["environment"],
+    ". If it’s linked, the original file stays on disk."
+  ],
+  "2d3af88fb4399ee0": [["environment"], " will stop using ", ["path"], ". The file stays on disk."],
+  "17fa7b92208c0ff6": [
+    ["environment"],
+    " will free ",
+    ["size"],
+    " and need to download it again to use it."
+  ],
+  "3a77f85dc1edd82f": ["Delete ", ["model"]],
   "1fb72ef67210fc7b": "Enter a name for this account.",
   "a51bc05af73b61af": [
     "Enter the ",
@@ -3449,6 +3510,7 @@
   "63fb55da2b0d1aa9": "Editing queued message",
   "13f7bdd4cffdd47c": "Model unavailable. Open model settings.",
   "d718fdf33b5ef28a": "Your next message starts a fresh session. The agent won't see earlier messages in this thread.",
+  "4fd2650e76e97386": "Transcribing",
   "771962ef67527f6f": "Space to use",
   "59d08d0655f9c685": "This connection cannot control this task. You can still edit your draft.",
   "0fd616f271df36e3": "open",
@@ -3589,6 +3651,7 @@
   "19706e06b349f9c3": "Earlier steps are not shown.",
   "31534e5a9b2104e4": "No transcript yet.",
   "13ab80ef96f9c2ad": [["statusLabel"], " · Runs on its own"],
+  "80495e728ff94d05": [["statusLabel"], ". It runs on its own and cannot take messages."],
   "5de8bd442d1af980": "Work",
   "43d4ed1d0f0b2b36": "Open parent",
   "79439ef13d052933": "Queue paused",
@@ -3642,6 +3705,7 @@
     ]
   ],
   "dbee4a379a014b98": "Fill in the pending answers",
+  "65ad422d24f5314e": "Select all that apply",
   "ae12c2b2be63ee1b": "Or type a custom answer",
   "3e6dabf84db3ba18": "Submit answers",
   "fab1b6c87b210073": "Dismiss without answering",
@@ -3654,6 +3718,8 @@
   "82da957e7e4f0b27": "Could not stop workflow",
   "00dc6c25d399e444": "Could not stop agent",
   "c0ba1ec68e4e3faf": "Command",
+  "56a4f42d7088ad75": "Monitor",
+  "51501c6c2d5a471e": "Background task",
   "d5fc26bc0e251a53": "Nothing running in the background.",
   "52dc93a40982a2a0": "Could not update thread",
   "2ac326714c36ea39": "Stop",
@@ -3895,6 +3961,7 @@
   "a6fa2e924e9b2ab2": "Resume at reset",
   "f10b3c4292c41962": "Wake now",
   "ed41217140d59b44": "Snooze until reset",
+  "d168aa43f84324d6": "Check project and base branch",
   "246f4ced8ab2303e": "Fetch base branch",
   "3086508951da85a5": "Check out files",
   "fcf990eb937638a9": "Init submodules",
@@ -3985,6 +4052,55 @@
       }
     ]
   ],
+  "b3f11f03195b5d6b": "Weekly",
+  "e55b6868eba798d4": "Session",
+  "9cdef6d684681d39": "Monthly",
+  "bc16681dd895f297": [["ready"], " of ", ["total"], " ready now"],
+  "1d3c43da6f19c73b": "Refresh needed",
+  "e3850871b1b234e2": "Incomplete reading",
+  "fc18083961f52b71": "Some models available",
+  "2b6ecc8373491465": [["limit"], " limit reached"],
+  "9977241166f6d901": "Ready now",
+  "8d5e528dbc9f8bd6": [["percent"], "% locked"],
+  "6fbe3421e2527dd8": "Reset time unknown",
+  "c869bd16674a6906": [["ready"], " ready · ", ["blocked"], " blocked"],
+  "c56ece1ac6850be6": [["current"], " of ", ["accounts"], " reporting"],
+  "ee67c737bd70c2ea": [["ready"], "/", ["accounts"], " ready"],
+  "c89b3fb569acc63f": [["current"], " of ", ["accounts"], " current"],
+  "d6139ba34dc6f626": [["percent"], "% available"],
+  "ccef55b7b4072319": [["amount"], " of ", ["capacity"], " ", ["plan"], " equivalents"],
+  "de16fd676666f667": [["amount"], "× a full account"],
+  "306dd5e42c1a131d": "Weighted by plan",
+  "3072c40642c7d8b0": [["current"], "/", ["accounts"], " current"],
+  "97c571f70aed6998": "Last reported",
+  "0f0acb687c7477c6": ["Unlocks ", ["time"]],
+  "5fa0a44d11531c75": "Unlock time unknown",
+  "4bf6211e5871f29b": ["Refills ", ["time"]],
+  "6bbf019322d4310a": "$0 cap",
+  "bb6aa9672acc773d": "Reset later than usual",
+  "864a3c4e018e6a72": "Low",
+  "ee52e0a89639448b": "Over pace",
+  "5cbeab7bc06cd98b": "Unlocks",
+  "9119efe941b9fc8c": "Locked",
+  "276acd81f29d4716": "Time elapsed",
+  "167d2f02c9a0f1d7": "Time left",
+  "bf936b6d699babfd": [["provider"], " · Schedule"],
+  "52e452daee895624": "Schedule",
+  "1457610d73b621a6": "Assumes no further use",
+  "b1f90e0f1b4b84fc": "Pool average",
+  "380fb413605f5c81": "Find account",
+  "8f9fffc1bb483d73": [["count"], " machines"],
+  "194095a54a185d97": ["Latest from ", ["machine"]],
+  "ccb97879b506c43f": "No matching accounts",
+  "e8a75e18a8125e39": ["Show all ", ["count"], " accounts"],
+  "87d200a35fe8a47f": "Hide emails",
+  "1c398ff47bd0c86e": "Show emails",
+  "77b53011404ee47b": "Quota used",
+  "4dfd4d0da31e7372": "Quota left",
+  "b56f8aa608e67c48": "Reset time",
+  "ea9e126a6642207e": "Countdown",
+  "82a7e6d3551f8e04": "Counted",
+  "56391cb324474b10": "Other reading",
   "95937b8d260b6a03": [["timeLeft"], "% of the window left"],
   "5994784ab1680709": "Using…",
   "490557ab1227b83b": "Use a reset credit?",
@@ -4057,6 +4173,7 @@
   "5012753505e77a68": "Input",
   "28b61d66af6934a2": "Cache read",
   "8a51da6d48b38844": "Cache write",
+  "df402692553d8fd4": "Other output",
   "06a7fffc198abffc": "Other",
   "3c3cbf29e6cffcaa": "By speed",
   "482bf515e244b65c": [["cost"], " premium"],
@@ -4077,6 +4194,12 @@
   "3c3a60f7ed588826": "This recording couldn’t be read. Try recording again.",
   "392ddd7038b5cc2b": "Preparing",
   "357e12a1c75e47a0": ["Recording ", ["time"]],
+  "b40f317a248dc666": "Recording",
+  "7f077a6f7a5a8548": [
+    "Prepare context while the agent works with ",
+    ["providers"],
+    ". In Codex tests, pauses fell from 7–8 seconds to about 20 ms. Codex requires remote compaction v2 and applies changes on the next turn."
+  ],
   "ab3942bf93ba68fc": "Transcribing",
   "14818869352bed1b": "Voice transcription could not prepare this language.",
   "cc49f30722bb861a": "Voice transcription does not support any of your languages.",
@@ -4620,6 +4743,12 @@
   "883d489d2c10e9c0": ["Accepted for ", ["machine"]],
   "9438f05ee269d191": "Declined",
   "d507ee6caf81d7fd": "Closed",
+  "127f416f5b8ac336": "macOS can include local agents and their tools in T3 Code’s memory total.",
+  "0720c6a62e83b5b4": [
+    "Local agents and their tools use about ",
+    ["usage"],
+    ". macOS can include this in T3 Code’s memory total."
+  ],
   "cd1f04ec5213bc69": ["closed this as ", ["reason"]],
   "37e7b53aa3d58048": "closed this",
   "1dde5015333c008e": "reopened this",
@@ -4849,6 +4978,8 @@
     " needs a path under body, headers or query, and a value."
   ],
   "56bee13ecd65205d": "Stored securely, never shown to the agent",
+  "ae5217891f33d8de": "Agent access for 24h",
+  "e2e8254c030c566c": "Hidden from agent",
   "8e204ff0a93b163a": "Kept out of chat, in a private file this agent's commands can read for 24 hours",
   "a378af4be3c2c500": "Kept out of chat, in private files this agent's commands can read for 24 hours",
   "a5d0450a81e31cfa": "Paste the secret",
@@ -7133,6 +7264,7 @@
   "fa8574804caba656": ["Sleeping at ", ["step"]],
   "2f83677044ff3a39": ["Queued for ", ["pool"]],
   "9857884318f5d36c": ["Runs ", ["run"]],
+  "b587ba15d20394a8": [["count"], " runs under way"],
   "9be4e622660e62f6": [
     [
       "count",
@@ -7264,6 +7396,12 @@
   "142615b813f083e3": "HTTP status",
   "5097e97ca9105f0b": "Attempts",
   "5f9328ee267bd6f3": "Next retry",
+  "ae183d0f5f35342f": "Route",
+  "bb65b41e1b95fb8b": "Direct",
+  "d9f6965d342cec70": "App version",
+  "575601234743a0b1": "Host version",
+  "7ce5c72d71db3d27": "Error",
+  "66185fb44d236449": "Trace ID",
   "1a0b465bc6ae14a6": [["host"], " did not answer on any saved route."],
   "f5ab5f07f6647836": ["Connection profile ", ["connectionId"], " is unavailable."],
   "1b71a62f4551088c": ["Connection credential ", ["connectionId"], " is unavailable."],
@@ -7354,6 +7492,7 @@
   "4db44b94b0c2ae1c": "Device stream returned an invalid answer. Retrying…",
   "4097734a0f6ae3b6": "Switching to WebRTC.",
   "725e0b814b03df29": "Simulator input is unavailable",
+  "e76a38e390ab5ba8": "ended",
   "4f334daae8d6f5fd": "This browser cannot receive the device's WebRTC stream.",
   "f1b60a28c714227b": "This browser cannot decode the Android stream (WebCodecs unavailable).",
   "65dacd78e64ee408": "This browser cannot decode this device's stream (WebCodecs unavailable).",
@@ -8366,6 +8505,7 @@
     ]
   ],
   "55be5bf2ac6ed38e": [["first"], " and ", ["second"]],
+  "b3b574a4fc90cc14": [["items"], ", and ", ["last"]],
   "645318050ff9cf71": "Thought",
   "fa44b4c161a9e427": ["Thought (×", ["count"], ")"],
   "db156f54150910d9": [
@@ -10585,6 +10725,7 @@
   "1650e6f8bef29cb7": ["Copy ", ["count"], " Image URLs"],
   "0ace4a65809cf492": "Copy model reference",
   "9b718218125680d9": "Share model reference",
+  "9fe5d463353fda2c": "Copy thought",
   "a4551afb9f8ca5db": "Cite",
   "121f65863c7ba81c": "Copy",
   "7e1af7e45a4afe12": "Copy code",
@@ -11285,6 +11426,8 @@
   "b8006d44bea13e81": "More search results available. Refine your search to see them.",
   "d7cc941298fa5884": "Files unavailable",
   "4d8592f80d61f581": "No files found",
+  "a8241e5e113bd569": "Select line",
+  "3febc68d653d9a80": "Select line range",
   "bbb646ab4aec078f": "Select text",
   "0894d32c42fe7e31": "Plain text",
   "f6709876b351298a": "Close file search",
@@ -11919,6 +12062,9 @@
   "7a5d1c9379d91c1d": "Latest turn",
   "7e1351b99dc87a64": "Turn",
   "5278f972c1aa05e9": "Repository",
+  "fc09b2c29743bc12": "Clear line selection",
+  "dcb66ca96253d444": "Quote selection in composer",
+  "d1e9fedec3944e77": "Comment on selection",
   "2d6b4e67d9dec4b0": "No review diffs",
   "7d35634b7d263808": "This thread has no ready turn diffs and the worktree diff is empty.",
   "3431477a42a1792e": "This diff is empty.",
@@ -11935,6 +12081,8 @@
   ],
   "f9e124abc0696b12": "Native diff view unavailable. Showing the raw patch.",
   "872ff6a35b52bd14": [["start"], " to ", ["end"]],
+  "d5fee41d56b41893": "File excerpt",
+  "ceaff808ba0d18b9": ["PR #", ["number"], " review"],
   "b0de4bd3441de464": "Review",
   "1dfec1c0298657df": "line",
   "c48d0a86cc82958b": "File preview exceeds the size limit. Counts include all changes.",
@@ -12026,6 +12174,13 @@
   "3ca016f9b59fd6a9": "Provider status refreshed.",
   "765b349b61bb515d": "This environment is no longer saved on this device.",
   "7489306a36fff015": "Connect this environment to manage it.",
+  "3acb3ded546dd009": [
+    "Version ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "8b48abfdcbafa969": [
     "Managed by ",
     {
@@ -12298,6 +12453,7 @@
   "b97458947ebf9019": "clone into host folders",
   "a9030c9eba6d00fd": "link machine",
   "1760c55a7a195c2c": "clone cache",
+  "356b52cd742988fa": "background compaction",
   "e35396ecf826c594": "Could not import shared content",
   "e081de9587c0d7b0": "The shared content could not be saved.",
   "d7bbfa130e6339e5": "Cancel import",
@@ -12636,6 +12792,7 @@
   "14e81fc5c0d311d9": "Collapse user input",
   "4a498d0b15b91d52": "User input needed",
   "7b4b7bb8ab0546a3": "Answer one question at a time",
+  "d6b5637818cf8693": "Select all that apply",
   "545e67cafc32dc6b": "This connection cannot submit answers.",
   "24072b0c95f5549b": [
     "Cloning ",
@@ -12675,6 +12832,7 @@
   "7f26d39b2e4645a9": "Loading",
   "b655b62eded46c1a": "Could not load older threads. Retry",
   "aa485acaeb072b16": "Drag to reorder, pin, or settle. Changes save when you drop.",
+  "f23bdd9e60895d3b": ["Open subagent ", ["label"]],
   "9a471246c0b75e69": "Subagents",
   "9aea90dd2673afd1": "Resize command output",
   "a97a2bca7216d622": "Open approval",
@@ -13643,25 +13801,6 @@
   "d1d1a52cef61e4ec": "Standard",
   "713e62905a105d79": "Fast",
   "c9090565457ffa97": ["More ", ["option"], " options"],
-  "8a1f9bbe21d7c3c8": "Previous",
-  "bbfee7d6375fc94b": [["position"], " of ", ["count"]],
-  "5eb8c8980296dbfb": "Next",
-  "0637c5c7790d4260": [
-    "The settings file on ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " cannot be used"
-  ],
-  "6e3c06abba891abf": "Settings changes are not saved until the file is fixed.",
-  "ed08b8eb78b72fce": ["Show remaining work for ", ["title"]],
-  "18c9b45aa07c77d7": ["Hide remaining work for ", ["title"]],
-  "4dfe9f88f9352d3b": "Routed",
-  "5e1289ae5bbfc27e": "Downloaded build",
-  "9f367964825b92ae": ["Downloaded ", ["build"]],
-  "4af7505589608582": ["Last update target ", ["version"]],
-  "0d663df2999954fd": ["Pending at preflight: ", ["upstream"], " upstream, ", ["jones"], " Jones"],
   "f86e230035fbc5eb": "Filter issues",
   "34bb3200495d37ad": "Filter pull requests",
   "51e4c77f8ed218f0": [
@@ -13910,6 +14049,7 @@
   "76d55f86413808ad": "Group color background",
   "36cb362e5532a52c": "Turn off boring sidebar",
   "2538540e3b2f58ed": "Turn on boring sidebar",
+  "e383e5fef833243b": "Rename group",
   "ccc1e5c173b087a2": "Boring sidebar (group by project)",
   "016a8894ec3445da": "Ungroup threads",
   "0d3c18666db35887": ["Group actions for ", ["name"]],
@@ -13945,11 +14085,22 @@
       }
     ]
   ],
+  "079c938b15263152": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["shown"], " thread with a pull request"],
+        "other": [["shown"], " threads with a pull request"]
+      }
+    ]
+  ],
   "5ca008b1629ffacb": ["Pull requests: ", ["count"]],
   "3e9a8eef15d24479": "Shows the group's threads.",
   "5de57696f3ecc2e5": "Hides the group's threads.",
   "1055bdbfa8f7525f": "Threads in a group list together, also across projects and machines.",
   "1d712cbfb1c36bc6": "Group name",
+  "45fa5f7cada5d246": "In the web or desktop sidebar, choose Add to group… or Move to group… (under Organize if shown). Forks and agent-started threads join automatically. Subagents stay separate.",
   "908656813038aaad": "Remove icon",
   "2f50aa20dc2b1bf0": "Thread groups",
   "d8869422c5aa73ba": "boring sidebar",
@@ -14455,6 +14606,7 @@
   "d3763974939986f2": "percent",
   "0f31682a17c49180": [["used"], "% used"],
   "c7f781342da64658": ["Even pace: ", ["elapsed"], "% used by now"],
+  "7a394a97cf7b831e": "used",
   "e38451cf750023a4": [
     "Even pace: ",
     {
@@ -14498,230 +14650,6 @@
   "9a0dec0467a9d35e": ["Could not connect to ", ["target"], "."],
   "308d0f4d21435be5": [["target"], " is not online in T3 Code."],
   "8b02d3cdb4d6ac64": "Start T3 Code there, then reconnect to link without a pairing code.",
-  "c582e63ceef6b938": "Gate script (optional)",
-  "88ce790ab2ad728f": "Runs before each scheduled run. The agent starts only if it exits 0.",
-  "b751a2090c6d9411": "Runs before each scheduled run. The agent starts only if it exits 0.",
-  "41c31c6ea26aba37": "Organize",
-  "cdba86ce40c29852": "Hand off",
-  "50b334d6f70f8d11": "Raw audio",
-  "e5b62c3f63ffccc9": "Attach a recording instead of transcribing it when the model supports audio.",
-  "a412efdadf33bfca": "This model accepts audio. You can turn on raw audio in Voice settings.",
-  "86e2b95d33827ca8": "Voice settings",
-  "2f88c222a37f8bb1": "Tap another line to select a range",
-  "96d0a9d0e6ec43e4": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " line"],
-        "other": [["count"], " lines"]
-      }
-    ]
-  ],
-  "1d693f240f41851d": "Quote",
-  "742ebcf8df19d4d8": "Comment",
-  "33e4f8947262aec9": "Quoted in draft",
-  "c7cdc09400dfe9c4": ["Welcome to ", ["product"]],
-  "c6dc5a0c83a29571": "Sign in once to connect to all your computers.",
-  "7359ca37864018a9": "Connect locally instead",
-  "099277a4acd415fa": "Pair with a QR code or address",
-  "51152091b17b1cf2": "Connect to all your computers automatically.",
-  "f98291ef4a631feb": ["On desktop, open Sharing & access or run ", ["command"], "."],
-  "be83fe1c42b81898": "Or enter the address and code",
-  "bfe8496c33b2169d": "Background compaction",
-  "3d73d849ff490318": "Enable dictation",
-  "bb69bfede12c1c8b": "Delete",
-  "52326d7a70b668ee": ["Delete ", ["model"], "?"],
-  "601c3677eaed3bf5": [
-    "This removes the model from ",
-    ["environment"],
-    ". If it’s linked, the original file stays on disk."
-  ],
-  "2d3af88fb4399ee0": [["environment"], " will stop using ", ["path"], ". The file stays on disk."],
-  "17fa7b92208c0ff6": [
-    ["environment"],
-    " will free ",
-    ["size"],
-    " and need to download it again to use it."
-  ],
-  "3a77f85dc1edd82f": ["Delete ", ["model"]],
-  "80495e728ff94d05": [["statusLabel"], ". It runs on its own and cannot take messages."],
-  "65ad422d24f5314e": "Select all that apply",
-  "d168aa43f84324d6": "Check project and base branch",
-  "fb8d1b27c581abb5": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["formatted"], " session"],
-        "other": [["formatted"], " sessions"]
-      }
-    ]
-  ],
-  "b8edb943bfbbf168": [["share"], " of cost"],
-  "c7450e8d6a3fcc4a": [["share"], " of tokens"],
-  "d818fe0e2e529c56": "API estimate",
-  "caba8b8c1ca63a47": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["tokens"], " token"],
-        "other": [["tokens"], " tokens"]
-      }
-    ]
-  ],
-  "b3f11f03195b5d6b": "Weekly",
-  "e55b6868eba798d4": "Session",
-  "9cdef6d684681d39": "Monthly",
-  "bc16681dd895f297": [["ready"], " of ", ["total"], " ready now"],
-  "1d3c43da6f19c73b": "Refresh needed",
-  "e3850871b1b234e2": "Incomplete reading",
-  "fc18083961f52b71": "Some models available",
-  "2b6ecc8373491465": [["limit"], " limit reached"],
-  "9977241166f6d901": "Ready now",
-  "8d5e528dbc9f8bd6": [["percent"], "% locked"],
-  "6fbe3421e2527dd8": "Reset time unknown",
-  "c869bd16674a6906": [["ready"], " ready · ", ["blocked"], " blocked"],
-  "c56ece1ac6850be6": [["current"], " of ", ["accounts"], " reporting"],
-  "ee67c737bd70c2ea": [["ready"], "/", ["accounts"], " ready"],
-  "c89b3fb569acc63f": [["current"], " of ", ["accounts"], " current"],
-  "d6139ba34dc6f626": [["percent"], "% available"],
-  "ccef55b7b4072319": [["amount"], " of ", ["capacity"], " ", ["plan"], " equivalents"],
-  "de16fd676666f667": [["amount"], "× a full account"],
-  "306dd5e42c1a131d": "Weighted by plan",
-  "3072c40642c7d8b0": [["current"], "/", ["accounts"], " current"],
-  "97c571f70aed6998": "Last reported",
-  "0f0acb687c7477c6": ["Unlocks ", ["time"]],
-  "5fa0a44d11531c75": "Unlock time unknown",
-  "4bf6211e5871f29b": ["Refills ", ["time"]],
-  "6bbf019322d4310a": "$0 cap",
-  "bb6aa9672acc773d": "Reset later than usual",
-  "864a3c4e018e6a72": "Low",
-  "ee52e0a89639448b": "Over pace",
-  "5cbeab7bc06cd98b": "Unlocks",
-  "9119efe941b9fc8c": "Locked",
-  "276acd81f29d4716": "Time elapsed",
-  "167d2f02c9a0f1d7": "Time left",
-  "bf936b6d699babfd": [["provider"], " · Schedule"],
-  "52e452daee895624": "Schedule",
-  "1457610d73b621a6": "Assumes no further use",
-  "b1f90e0f1b4b84fc": "Pool average",
-  "380fb413605f5c81": "Find account",
-  "8f9fffc1bb483d73": [["count"], " machines"],
-  "194095a54a185d97": ["Latest from ", ["machine"]],
-  "ccb97879b506c43f": "No matching accounts",
-  "e8a75e18a8125e39": ["Show all ", ["count"], " accounts"],
-  "87d200a35fe8a47f": "Hide emails",
-  "1c398ff47bd0c86e": "Show emails",
-  "77b53011404ee47b": "Quota used",
-  "4dfd4d0da31e7372": "Quota left",
-  "b56f8aa608e67c48": "Reset time",
-  "ea9e126a6642207e": "Countdown",
-  "82a7e6d3551f8e04": "Counted",
-  "56391cb324474b10": "Other reading",
-  "df402692553d8fd4": "Other output",
-  "b40f317a248dc666": "Recording",
-  "7f077a6f7a5a8548": [
-    "Prepare context while the agent works with ",
-    ["providers"],
-    ". In Codex tests, pauses fell from 7–8 seconds to about 20 ms. Codex requires remote compaction v2 and applies changes on the next turn."
-  ],
-  "127f416f5b8ac336": "macOS can include local agents and their tools in T3 Code’s memory total.",
-  "0720c6a62e83b5b4": [
-    "Local agents and their tools use about ",
-    ["usage"],
-    ". macOS can include this in T3 Code’s memory total."
-  ],
-  "ae5217891f33d8de": "Agent access for 24h",
-  "e2e8254c030c566c": "Hidden from agent",
-  "ae183d0f5f35342f": "Route",
-  "bb65b41e1b95fb8b": "Direct",
-  "d9f6965d342cec70": "App version",
-  "575601234743a0b1": "Host version",
-  "7ce5c72d71db3d27": "Error",
-  "66185fb44d236449": "Trace ID",
-  "e76a38e390ab5ba8": "ended",
-  "9fe5d463353fda2c": "Copy thought",
-  "a8241e5e113bd569": "Select line",
-  "3febc68d653d9a80": "Select line range",
-  "fc09b2c29743bc12": "Clear line selection",
-  "dcb66ca96253d444": "Quote selection in composer",
-  "d1e9fedec3944e77": "Comment on selection",
-  "d5fee41d56b41893": "File excerpt",
-  "ceaff808ba0d18b9": ["PR #", ["number"], " review"],
-  "3acb3ded546dd009": [
-    "Version ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "356b52cd742988fa": "background compaction",
-  "d6b5637818cf8693": "Select all that apply",
-  "36cb362e5532a52c": "Turn off boring sidebar",
-  "2538540e3b2f58ed": "Turn on boring sidebar",
-  "e383e5fef833243b": "Rename group",
-  "016a8894ec3445da": "Ungroup threads",
-  "0d3c18666db35887": ["Group actions for ", ["name"]],
-  "f5deed8066f7edd5": "Move to group",
-  "56b266bf0bdd0a1c": "Add to group",
-  "f5abe37d221769d7": "New group…",
-  "78b96e6088c4cb45": "Remove from group",
-  "e94e473de6830d10": "Group",
-  "a65290b28738cfdc": "Could not update group",
-  "fd27cb192580730f": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " thread could not be updated"],
-        "other": [["count"], " threads could not be updated"]
-      }
-    ]
-  ],
-  "c2cb29128044e0d2": "New group",
-  "2cec26b48868bb17": "Create",
-  "24f4b84c739c460f": ["Ungroup ", ["name"], "?"],
-  "3399ff8d8652ca56": "Threads stay in their current lists.",
-  "9f93cd2411723c4a": "Long-press a thread. Choose More → Add to group, or More → Group if already grouped. Forks and agent-started threads join automatically. Subagents stay separate.",
-  "3842b7c563d94e76": "Long-press a thread. Under More (then Organize if shown), choose Add to group or Move to group. Forks and agent-started threads join automatically. Subagents stay separate.",
-  "47cd1f3aafc890ef": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["shown"], " thread"],
-        "other": [["shown"], " threads"]
-      }
-    ]
-  ],
-  "079c938b15263152": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["shown"], " thread with a pull request"],
-        "other": [["shown"], " threads with a pull request"]
-      }
-    ]
-  ],
-  "3e9a8eef15d24479": "Shows the group's threads.",
-  "5de57696f3ecc2e5": "Hides the group's threads.",
-  "1055bdbfa8f7525f": "Threads in a group list together, also across projects and machines.",
-  "1d712cbfb1c36bc6": "Group name",
-  "45fa5f7cada5d246": "In the web or desktop sidebar, choose Add to group… or Move to group… (under Organize if shown). Forks and agent-started threads join automatically. Subagents stay separate.",
-  "2f50aa20dc2b1bf0": "Thread groups",
-  "675ace56292fd9f2": "Filter by project",
-  "291741e84bb0c0fd": "Resize image attachments",
-  "602d54948e55dfc7": "Scale attached images to at most 2000px on the longest edge. Turn off to keep original dimensions up to 10 MB; some providers reject oversized images in long threads.",
-  "4daec1de835dc173": "attachments",
-  "5af6e43fb2e80520": "resize image attachments",
-  "5875fe560386f2e8": "image resizing",
-  "dc0b6c3b3e9d9c2c": "downscale",
-  "b871ee0fa3883270": "2000px",
-  "ff76abc4460e9be7": "full resolution",
-  "d54b1c23533a3a4c": "original size",
   "652e3e4292197762": "Only when a thread needs you",
   "c484a6192b725afd": "Approvals, questions and failures. Finished turns stay quiet.",
   "733b1f24386eec96": "Couldn't update notifications",
@@ -14730,6 +14658,11 @@
     ["product"],
     ". It will apply the next time you open the app."
   ],
+  "c582e63ceef6b938": "Gate script (optional)",
+  "88ce790ab2ad728f": "Runs before each scheduled run. The agent starts only if it exits 0.",
+  "b751a2090c6d9411": "Runs before each scheduled run. The agent starts only if it exits 0.",
+  "41c31c6ea26aba37": "Organize",
+  "cdba86ce40c29852": "Hand off",
   "1957ad8996a70911": [
     "Queued (#",
     ["position"],

@@ -372,6 +372,7 @@ export function scheduledTaskUpsertInputFromDraft(
     schedule,
     enabled: draft.enabled,
     threadId: draft.threadId,
+    ...(draft.threadId === null && draft.task?.threadId != null ? { unbindThread: true } : {}),
     workspaceStrategy:
       draft.workspace === "auto"
         ? {

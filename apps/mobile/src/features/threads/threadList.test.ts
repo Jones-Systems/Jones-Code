@@ -55,6 +55,7 @@ import {
   resolveThreadListWokeAt,
   threadListRowsAreEqual,
   threadHasUnseenCompletion,
+  type ThreadListRowItem,
 } from "./threadList";
 
 const environmentId = EnvironmentId.make("environment-1");
@@ -619,7 +620,7 @@ describe("buildThreadListItems settled paging", () => {
       });
     const threads = [settled("g-2", 9, true), settled("a", 8), settled("g-1", 7, true)];
     const layout = (threadGroupsDisabled: boolean) =>
-      buildThreadListV2Items({
+      buildThreadListItems({
         threads,
         environmentId: null,
         searchQuery: "",
@@ -820,7 +821,7 @@ describe("buildThreadListRowItems", () => {
       ),
     ).toEqual(["unsent", "queued-1", "queued-2", "active", "settled-shelf", "settled"]);
     expect(items[0]).toMatchObject({
-      type: "v2-pending",
+      type: "list-pending",
       pendingTask: { draftKey: "new-task:unsent" },
     });
     expect(
@@ -1263,13 +1264,13 @@ describe("mobile Workstream projection", () => {
     threadKeys: new Set([key(first), key(second)]),
   };
   const rows = (threads: readonly EnvironmentThreadShell[]) => {
-    const layout = buildThreadListV2Items({
+    const layout = buildThreadListItems({
       threads,
       environmentId: null,
       searchQuery: "",
       now: NOW,
     });
-    return buildThreadListV2ListItems({ ...layout, pendingTasks: [] });
+    return buildThreadListRowItems({ ...layout, pendingTasks: [] });
   };
   const projection = {
     enabled: true,
@@ -1281,16 +1282,18 @@ describe("mobile Workstream projection", () => {
   it("groups across projects without aliasing equal native IDs across environments", () => {
     const result = projectMobileWorkstreamList(rows([first, otherEnvironment, second]), projection);
     expect(
-      result.filter((item) => item.type === "v2-workstream").map((item) => [item.name, item.count]),
+      result
+        .filter((item) => item.type === "list-workstream")
+        .map((item) => [item.name, item.count]),
     ).toEqual([
       ["Unassigned", 1],
       ["Delivery", 2],
     ]);
     expect(
-      result.filter((item) => item.type === "v2-thread").map((item) => key(item.item.thread)),
+      result.filter((item) => item.type === "list-thread").map((item) => key(item.item.thread)),
     ).toEqual([key(otherEnvironment), key(first), key(second)]);
     expect(
-      result.find((item) => item.type === "v2-thread" && item.item.thread === first),
+      result.find((item) => item.type === "list-thread" && item.item.thread === first),
     ).toMatchObject({ secondaryWorkstreamLabel: "Related" });
   });
 
@@ -1298,7 +1301,7 @@ describe("mobile Workstream projection", () => {
     const collapsed = { ...projection, collapsedKeys: new Set([group.key]) };
     expect(
       projectMobileWorkstreamList(rows([first, second, otherEnvironment]), collapsed)
-        .filter((item) => item.type === "v2-thread")
+        .filter((item) => item.type === "list-thread")
         .map((item) => item.item.thread),
     ).toEqual([otherEnvironment]);
     const selected = projectMobileWorkstreamList(rows([first, second]), {
@@ -1306,14 +1309,14 @@ describe("mobile Workstream projection", () => {
       selectedThreadKey: `${first.environmentId}:${first.id}`,
     });
     expect(
-      selected.filter((item) => item.type === "v2-thread").map((item) => item.item.thread),
+      selected.filter((item) => item.type === "list-thread").map((item) => item.item.thread),
     ).toEqual([first]);
     const searching = projectMobileWorkstreamList(rows([second]), {
       ...collapsed,
       searching: true,
     });
     expect(searching[0]).toMatchObject({ count: 1, expanded: true });
-    expect(searching.filter((item) => item.type === "v2-thread")).toHaveLength(1);
+    expect(searching.filter((item) => item.type === "list-thread")).toHaveLength(1);
   });
 
   it("keeps a routed arrival accessible from a collapsed Workstream without matching another environment", () => {
@@ -1324,8 +1327,8 @@ describe("mobile Workstream projection", () => {
       routedUnseenThreadKeys: new Set([key(first)]),
     });
     expect(result).toHaveLength(2);
-    expect(result[0]).toMatchObject({ type: "v2-workstream", count: 3, expanded: false });
-    expect(result[1]).toMatchObject({ type: "v2-thread", item: { thread: first } });
+    expect(result[0]).toMatchObject({ type: "list-workstream", count: 3, expanded: false });
+    expect(result[1]).toMatchObject({ type: "list-thread", item: { thread: first } });
   });
 
   it("keeps conflicting membership unassigned and preserves native shelves", () => {
@@ -1341,46 +1344,46 @@ describe("mobile Workstream projection", () => {
       ...projection,
       groups: [group, { ...group, key: "other-registry" }],
     });
-    expect(result[0]).toMatchObject({ type: "v2-thread", item: { thread: pinned } });
-    expect(result.find((item) => item.type === "v2-workstream")).toMatchObject({
+    expect(result[0]).toMatchObject({ type: "list-thread", item: { thread: pinned } });
+    expect(result.find((item) => item.type === "list-workstream")).toMatchObject({
       name: "Unassigned",
       count: 1,
     });
     expect(
       result.filter(
         (item) =>
-          item.type === "v2-settled-shelf" ||
-          (item.type === "v2-thread" && item.item.variant === "slim"),
+          item.type === "list-settled-shelf" ||
+          (item.type === "list-thread" && item.item.variant === "slim"),
       ),
     ).toEqual(
       input
         .filter(
           (item) =>
-            item.type === "v2-settled-shelf" ||
-            (item.type === "v2-thread" && item.item.variant === "slim"),
+            item.type === "list-settled-shelf" ||
+            (item.type === "list-thread" && item.item.variant === "slim"),
         )
         .map((item) =>
-          item.type === "v2-thread" ? { ...item, secondaryWorkstreamLabel: "" } : item,
+          item.type === "list-thread" ? { ...item, secondaryWorkstreamLabel: "" } : item,
         ),
     );
   });
 
   it("keeps the current Working shelf and its card rows out of Workstream grouping", () => {
     const inbox = rows([first]);
-    const working = rows([second]).find((item) => item.type === "v2-thread")!;
-    const shelf: ThreadListV2ListItem = {
-      type: "v2-working-shelf",
-      key: "v2-working-shelf",
+    const working = rows([second]).find((item) => item.type === "list-thread")!;
+    const shelf: ThreadListRowItem = {
+      type: "list-working-shelf",
+      key: "list-working-shelf",
       count: 1,
       expanded: true,
       disabled: false,
     };
     const result = projectMobileWorkstreamList([...inbox, shelf, working], projection);
-    expect(result.filter((item) => item.type === "v2-workstream")).toMatchObject([
+    expect(result.filter((item) => item.type === "list-workstream")).toMatchObject([
       { name: "Delivery", count: 1 },
     ]);
     expect(result[0]).toBe(shelf);
-    expect(result[1]).toMatchObject({ type: "v2-thread", item: { thread: second } });
+    expect(result[1]).toMatchObject({ type: "list-thread", item: { thread: second } });
   });
 
   it("retains native order when grouping is off and keeps the pending and parked tail intact", () => {
@@ -1389,14 +1392,14 @@ describe("mobile Workstream projection", () => {
       title: "Snoozed",
       snoozedUntil: "2026-06-03T00:00:00.000Z",
     });
-    const layout = buildThreadListV2Items({
+    const layout = buildThreadListItems({
       threads: [first, snoozed],
       environmentId: null,
       searchQuery: "",
       now: NOW,
       snoozedShelfExpanded: true,
     });
-    const input = buildThreadListV2ListItems({
+    const input = buildThreadListRowItems({
       ...layout,
       pendingTasks: [makePendingTask("queued-workstream")],
       snoozedShelfExpanded: true,
@@ -1406,18 +1409,18 @@ describe("mobile Workstream projection", () => {
       ...projection,
       collapsedKeys: new Set([group.key]),
     });
-    expect(result.find((item) => item.type === "v2-snoozed-shelf")).toMatchObject({
+    expect(result.find((item) => item.type === "list-snoozed-shelf")).toMatchObject({
       count: 1,
       expanded: true,
     });
     expect(result.map((item) => item.type)).toEqual([
-      "v2-workstream",
-      "v2-pending",
-      "v2-snoozed-shelf",
-      "v2-thread",
+      "list-workstream",
+      "list-pending",
+      "list-snoozed-shelf",
+      "list-thread",
     ]);
     expect(
-      result.filter((item) => item.type === "v2-thread").map((item) => item.item.thread),
+      result.filter((item) => item.type === "list-thread").map((item) => item.item.thread),
     ).toEqual([snoozed]);
   });
 
@@ -1430,14 +1433,14 @@ describe("mobile Workstream projection", () => {
       placement: "after",
     });
     const header = result[0]!;
-    expect(threadListV2ListItemsAreEqual(header, { ...header } as ThreadListV2ListItem)).toBe(true);
-    if (header.type !== "v2-workstream") throw new Error("Missing header");
-    expect(threadListV2ListItemsAreEqual(header, { ...header, expanded: false })).toBe(false);
-    const row = result.find((item) => item.type === "v2-thread")!;
-    if (row.type !== "v2-thread") throw new Error("Missing row");
-    expect(
-      threadListV2ListItemsAreEqual(row, { ...row, secondaryWorkstreamLabel: "Changed" }),
-    ).toBe(false);
+    expect(threadListRowsAreEqual(header, { ...header } as ThreadListRowItem)).toBe(true);
+    if (header.type !== "list-workstream") throw new Error("Missing header");
+    expect(threadListRowsAreEqual(header, { ...header, expanded: false })).toBe(false);
+    const row = result.find((item) => item.type === "list-thread")!;
+    if (row.type !== "list-thread") throw new Error("Missing row");
+    expect(threadListRowsAreEqual(row, { ...row, secondaryWorkstreamLabel: "Changed" })).toBe(
+      false,
+    );
   });
 });
 

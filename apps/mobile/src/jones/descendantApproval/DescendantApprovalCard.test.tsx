@@ -62,6 +62,8 @@ vi.mock("../../components/ui/Notice", () => ({
   ),
 }));
 vi.mock("../../state/threads", () => ({ threadEnvironment: { respondToApproval: {} } }));
+// Upstream's approval card reads the host auth scope; the real session store loads Expo.
+vi.mock("../../state/session", () => ({ useEnvironmentScope: () => false }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => harness.dispatch }));
 vi.mock("./atoms", () => ({
   get descendantApprovals() {

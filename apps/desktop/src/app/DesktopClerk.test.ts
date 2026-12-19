@@ -9,7 +9,6 @@ import { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import { afterAll, beforeEach, vi } from "vite-plus/test";
@@ -75,7 +74,7 @@ const layerDesktopClerk = (
     showItemInFolder: () => Effect.void,
   },
   listeners = new Map<string, (...args: unknown[]) => void>(),
-  userDataDirectoryOverride: Option.Option<string> = Option.none(),
+  userDataDirectoryOverride?: string,
   stateDir = clerkStateDir,
   pathLayer = NodePathLayer.layerPosix,
 ) => {
@@ -428,7 +427,7 @@ describe("DesktopClerk", () => {
               isolatedProfile,
               undefined,
               undefined,
-              Option.some(profile),
+              profile,
             ),
           ),
         );
@@ -529,7 +528,7 @@ describe("DesktopClerk", () => {
           undefined,
           undefined,
           listeners,
-          Option.none(),
+          undefined,
           clerkStateDir,
           NodePathLayer.layer,
         ),
