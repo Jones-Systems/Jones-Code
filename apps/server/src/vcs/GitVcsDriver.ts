@@ -1900,6 +1900,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       // Git converts a file whose stat is unchanged by the rules it was first hashed under.
       if (
         previousTree !== undefined &&
+        previousTree !== treeOid &&
         (yield* captureIndexes.attributesChanged({
           cwd: input.cwd,
           previousTree,

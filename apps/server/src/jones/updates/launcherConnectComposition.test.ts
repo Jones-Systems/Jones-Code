@@ -231,6 +231,8 @@ describe("Connect caller composition", () => {
               "could not be confirmed from this host",
             );
             expect(requests).toEqual([
+              // The probe first waits for the tunnel name to appear in public DNS.
+              "https://1.1.1.1/dns-query",
               "https://env.example.test/.well-known/t3/environment",
               "http://127.0.0.1:43129/.well-known/t3/environment",
             ]);
