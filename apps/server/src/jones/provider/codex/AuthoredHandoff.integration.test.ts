@@ -37,6 +37,7 @@ import { FetchHttpClient, HttpClient } from "effect/http";
 import { ServerConfig } from "../../../config.ts";
 import { ServerEnvironmentIdentity } from "../../../environment/ServerEnvironment.ts";
 import * as Codex from "../../../orchestration-v2/Adapters/CodexAdapter.ts";
+import * as CodexAdapterSupport from "../../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import { EffectOutboxV2 } from "../../../orchestration-v2/EffectOutbox.ts";
 import { EventSinkV2 } from "../../../orchestration-v2/EventSink.ts";
 import { OrchestratorV2 } from "../../../orchestration-v2/Orchestrator.ts";
@@ -73,7 +74,7 @@ const peer = new URL(
   "../../../../../../scripts/jones/e2e/codex-failover/peer.mjs",
   import.meta.url,
 );
-const sourceDriver = Codex.CODEX_DRIVER_KIND;
+const sourceDriver = CodexAdapterSupport.CODEX_DRIVER_KIND;
 
 function streamSummary(text: string) {
   const event = {
@@ -122,8 +123,8 @@ const scenario = (
     const config = yield* Harness.makeReplayServerConfig(name);
     const cwd = path.join(config.baseDir, "workspace");
     yield* fx.makeDirectory(cwd);
-    const clientFactory = yield* Codex.CodexAppServerClientFactory.pipe(
-      Effect.provide(Codex.layerAppServerClientFactory.pipe(Layer.provide(PortScanner.layerTest))),
+    const clientFactory = yield* CodexAdapterSupport.CodexAppServerClientFactory.pipe(
+      Effect.provide(CodexAdapterSupport.layerAppServerClientFactory.pipe(Layer.provide(PortScanner.layerTest))),
     );
     const httpStarted = Promise.withResolvers<void>();
     const releaseResponse = Promise.withResolvers<void>();
@@ -309,7 +310,7 @@ const scenario = (
       }),
     ).pipe(
       Layer.provide(
-        Layer.succeed(Codex.CodexAppServerClientFactory, {
+        Layer.succeed(CodexAdapterSupport.CodexAppServerClientFactory, {
           open: (input) =>
             clientFactory.open(input).pipe(
               Effect.tap((client) =>

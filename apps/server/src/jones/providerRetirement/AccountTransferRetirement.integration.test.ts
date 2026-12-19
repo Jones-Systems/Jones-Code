@@ -34,6 +34,7 @@ import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../../config.ts";
 import * as Codex from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import * as CodexAdapterSupport from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as Outbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as Sessions from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as Sink from "../../orchestration-v2/EventSink.ts";
@@ -110,7 +111,7 @@ const startFailureLogger = Logger.make<unknown, void>((options) => {
 
 const catalogs: ReadonlyArray<ServerProvider> = accounts.map((account): ServerProvider => ({
   instanceId: instanceId(account),
-  driver: Codex.CODEX_DRIVER_KIND,
+  driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
   enabled: true,
   installed: true,
   version: "synthetic",
@@ -254,8 +255,8 @@ const scenario = (
         launchArgs: `--state-dir ${JSON.stringify(stateDir)} --account ${account} --mode chain${account !== "A" || mode !== "failover" ? " --outcome success" : ""}${account === "A" ? `${held ? " --hold" : ""}${freshContext ? "" : " --defer-close"}${rejectedIdle ? " --reject-first-unsubscribe" : ""}${idleTransfer ? " --hold-marker SYNTHETIC_SIBLING" : mode === "exclusive" ? "" : " --shared-producer"}` : ""}`,
       }).pipe(Effect.map((settings) => ({ account, settings }))),
     );
-    const clientFactory = yield* Codex.CodexAppServerClientFactory.pipe(
-      Effect.provide(Codex.layerAppServerClientFactory.pipe(Layer.provide(PortScanner.layerTest))),
+    const clientFactory = yield* CodexAdapterSupport.CodexAppServerClientFactory.pipe(
+      Effect.provide(CodexAdapterSupport.layerAppServerClientFactory.pipe(Layer.provide(PortScanner.layerTest))),
     );
     const adapterDependencies = yield* Effect.context<
       | SecureRandom.SecureRandom
@@ -298,14 +299,14 @@ const scenario = (
                 driver: adapter.driver,
                 continuationKey,
                 enabled: true,
-                capabilities: Codex.CodexProviderCapabilities,
+                capabilities: CodexAdapterSupport.CodexProviderCapabilities,
               })),
             ),
         });
       }),
     ).pipe(
       Layer.provide(Layer.provide(Evidence.layer, database)),
-      Layer.provide(Layer.succeed(Codex.CodexAppServerClientFactory, clientFactory)),
+      Layer.provide(Layer.succeed(CodexAdapterSupport.CodexAppServerClientFactory, clientFactory)),
       Layer.provide(Layer.succeedContext(adapterDependencies)),
       Layer.provide(Layer.succeed(ServerConfig.ServerConfig, { ...config, cwd })),
       Layer.provide(
@@ -459,7 +460,7 @@ const scenario = (
         yield* settings.updateProviderInstance({
           operation: "create",
           instanceId: instanceId(account),
-          instance: { driver: Codex.CODEX_DRIVER_KIND, enabled: true, config },
+          instance: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: true, config },
         });
       const create = (threadId: ThreadId) =>
         orchestrator.dispatch({

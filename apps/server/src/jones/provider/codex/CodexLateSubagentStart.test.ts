@@ -28,6 +28,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as CodexAdapter from "../../../orchestration-v2/Adapters/CodexAdapter.ts";
+import * as CodexAdapterSupport from "../../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import {
   makeCodexReplayClientFactory,
   makeReplayServerConfig,
@@ -51,7 +52,7 @@ const childThread = "reader-child";
 const childTurn = "reader-child-turn";
 const lateTurn = "reader-late-child-turn";
 const scenario = "late-child-reader-progress";
-const modelSelection = { instanceId: CodexAdapter.CODEX_DEFAULT_INSTANCE_ID, model: "gpt-5.4" };
+const modelSelection = { instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID, model: "gpt-5.4" };
 const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
   runtimeMode: "full-access",
   interactionMode: "default",

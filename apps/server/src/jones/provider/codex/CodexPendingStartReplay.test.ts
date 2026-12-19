@@ -29,6 +29,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as CodexAdapter from "../../../orchestration-v2/Adapters/CodexAdapter.ts";
+import * as CodexAdapterSupport from "../../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import {
   makeCodexReplayClientFactory,
   makeReplayServerConfig,
@@ -51,7 +52,7 @@ const rootTurn = "pre-ack-turn";
 const successorTurn = "goal-successor-turn";
 const reconciledTurn = "reconciled-turn";
 const scenario = "pre-ack-item-reader";
-const modelSelection = { instanceId: CodexAdapter.CODEX_DEFAULT_INSTANCE_ID, model: "gpt-5.4" };
+const modelSelection = { instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID, model: "gpt-5.4" };
 const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
   runtimeMode: "full-access",
   interactionMode: "default",
@@ -518,7 +519,7 @@ describe("Codex pre-ACK item reader progress", () => {
       });
       const events: Array<ProviderAdapter.ProviderAdapterEvent> = [];
       const reconciledTurnId = idAllocator.derive.providerTurn({
-        driver: CodexAdapter.CODEX_DRIVER_KIND,
+        driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
         nativeTurnId: reconciledTurn,
       });
       yield* runtime.events.pipe(
@@ -714,7 +715,7 @@ describe("Codex pre-ACK item reader progress", () => {
         assert.equal(
           terminal?.providerTurnId,
           idAllocator.derive.providerTurn({
-            driver: CodexAdapter.CODEX_DRIVER_KIND,
+            driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
             nativeTurnId: successorTurn,
           }),
         );

@@ -38,6 +38,7 @@ import * as Checkpoints from "../../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../../config.ts";
 import * as Git from "../../git/GitWorkflowService.ts";
 import * as Codex from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import * as CodexAdapterSupport from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CodexTestkit from "../../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
 import * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as Outbox from "../../orchestration-v2/EffectOutbox.ts";
@@ -444,7 +445,7 @@ const fixture = (runEffectWorker: boolean) =>
             original.get(instanceId).pipe(
               Effect.flatMap((adapter) => adapter.getCapabilities()),
               Effect.map((capabilities) => ({
-                driver: Codex.CODEX_DRIVER_KIND,
+                driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
                 continuationKey: `codex:home:${home}`,
                 enabled: true,
                 capabilities,
@@ -492,8 +493,8 @@ const fixture = (runEffectWorker: boolean) =>
     ).pipe(Layer.provide(baseReceipts));
     const baseSettings = Settings.layerTest({
       providerInstances: {
-        [instanceA]: { driver: Codex.CODEX_DRIVER_KIND, enabled: true },
-        [instanceB]: { driver: Codex.CODEX_DRIVER_KIND, enabled: true },
+        [instanceA]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: true },
+        [instanceB]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: true },
       },
     });
     const settings = Layer.effect(
@@ -711,8 +712,8 @@ it.effect(
           yield* Ref.set(f.projectAvailable, false);
           yield* settings.updateSettings({
             providerInstances: {
-              [instanceA]: { driver: Codex.CODEX_DRIVER_KIND, enabled: false },
-              [instanceB]: { driver: Codex.CODEX_DRIVER_KIND, enabled: true },
+              [instanceA]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: false },
+              [instanceB]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: true },
             },
           });
           const readsBeforeRetry = [
@@ -738,8 +739,8 @@ it.effect(
           yield* Ref.set(f.projectAvailable, true);
           yield* settings.updateSettings({
             providerInstances: {
-              [instanceA]: { driver: Codex.CODEX_DRIVER_KIND, enabled: true },
-              [instanceB]: { driver: Codex.CODEX_DRIVER_KIND, enabled: true },
+              [instanceA]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: true },
+              [instanceB]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: true },
             },
           });
           yield* Deferred.succeed(f.firstComplete, undefined);
@@ -807,8 +808,8 @@ it.effect(
           assert.equal((yield* threads.getDispatchDeliveryEvidence(third)).status, "accepted");
           yield* settings.updateSettings({
             providerInstances: {
-              [instanceA]: { driver: Codex.CODEX_DRIVER_KIND, enabled: false },
-              [instanceB]: { driver: Codex.CODEX_DRIVER_KIND, enabled: false },
+              [instanceA]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: false },
+              [instanceB]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: false },
             },
           });
           assert.isTrue((yield* Intake.dispatchCommand(third, owner)).replayed);
@@ -1019,8 +1020,8 @@ it.effect(
           );
           yield* settings.updateSettings({
             providerInstances: {
-              [instanceA]: { driver: Codex.CODEX_DRIVER_KIND, enabled: false },
-              [instanceB]: { driver: Codex.CODEX_DRIVER_KIND, enabled: true },
+              [instanceA]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: false },
+              [instanceB]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: true },
             },
           });
           assert.equal(
@@ -1034,8 +1035,8 @@ it.effect(
           );
           yield* settings.updateSettings({
             providerInstances: {
-              [instanceA]: { driver: Codex.CODEX_DRIVER_KIND, enabled: true },
-              [instanceB]: { driver: Codex.CODEX_DRIVER_KIND, enabled: true },
+              [instanceA]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: true },
+              [instanceB]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: true },
             },
           });
           yield* Intake.launchThread(shellOnly);

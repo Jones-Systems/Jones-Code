@@ -18,7 +18,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { verifyCodexProcessExit } from "../orchestration/LateSteer.ts";
 import * as ProcessAttribution from "../resourceTelemetry/ProcessAttribution.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
-import * as CodexAdapter from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import * as CodexAdapterSupport from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CodexLifetime from "../provider/codex/CodexCapturedLifetime.ts";
 import * as PlacementSpawner from "./processPlacementSpawner.ts";
 import {
@@ -109,9 +109,9 @@ describe("original scoped launch retirement receipt", () => {
           }).pipe(
             Layer.provide(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, captureSpawner)),
           );
-          const factory = yield* CodexAdapter.CodexAppServerClientFactory.pipe(
+          const factory = yield* CodexAdapterSupport.CodexAppServerClientFactory.pipe(
             Effect.provide(
-              CodexAdapter.layerAppServerClientFactory.pipe(
+              CodexAdapterSupport.layerAppServerClientFactory.pipe(
                 Layer.provide(placement),
                 Layer.provide(ProcessAttribution.layer),
                 Layer.provide(

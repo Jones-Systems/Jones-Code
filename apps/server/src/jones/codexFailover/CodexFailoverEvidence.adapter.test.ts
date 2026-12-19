@@ -34,6 +34,7 @@ import { TestClock } from "effect/testing";
 
 import packageJson from "../../../package.json" with { type: "json" };
 import * as CodexAdapter from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import * as CodexAdapterSupport from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import {
   makeCodexReplayClientFactory,
   makeReplayServerConfig,
@@ -47,7 +48,7 @@ import * as Evidence from "./CodexFailoverEvidence.ts";
 
 const DEFAULT_CODEX_SETTINGS = Schema.decodeSync(CodexSettings)({});
 const CODEX_TEST_MODEL_SELECTION = {
-  instanceId: CodexAdapter.CODEX_DEFAULT_INSTANCE_ID,
+  instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
   model: "gpt-5.4",
 } satisfies ModelSelection;
 const CODEX_TEST_RUNTIME_POLICY = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
@@ -67,7 +68,7 @@ function makeCodexTestAppThread(input: {
     id: input.threadId,
     projectId: ProjectId.make(`project-${input.threadId}`),
     title: "Codex continuation test",
-    providerInstanceId: CodexAdapter.CODEX_DEFAULT_INSTANCE_ID,
+    providerInstanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
     modelSelection: CODEX_TEST_MODEL_SELECTION,
     runtimeMode: "full-access",
     interactionMode: "default",
@@ -386,7 +387,7 @@ const openHarness = Effect.fn("CodexFailoverEvidence.adapter.openHarness")(funct
   const transcript = makeCodexReplayTranscript({ scenario: "failover-evidence", entries });
   const recorded: Array<Evidence.CodexFailoverEvidenceInput> = [];
   const adapter = yield* CodexAdapter.makeCodexAdapter({
-    instanceId: CodexAdapter.CODEX_DEFAULT_INSTANCE_ID,
+    instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
     settings: DEFAULT_CODEX_SETTINGS,
     environment: {},
     clientFactory: makeCodexReplayClientFactory({ transcript }),

@@ -34,6 +34,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as CodexAdapter from "../../../orchestration-v2/Adapters/CodexAdapter.ts";
+import * as CodexAdapterSupport from "../../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CodexAdapterTestkit from "../../../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
 import {
   codexReplayPreamble,
@@ -55,7 +56,7 @@ import { EVENT_LOG_PRUNED_THROUGH_PROJECTION } from "../../persistence/EventLogP
 import { CODEX_START_ACK_TIMEOUT_MS } from "./CodexLateStartRecovery.ts";
 
 const CODEX_TEST_MODEL_SELECTION = {
-  instanceId: CodexAdapter.CODEX_DEFAULT_INSTANCE_ID,
+  instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
   model: "gpt-5.4",
 };
 const threadTitle = "Late context refusal";

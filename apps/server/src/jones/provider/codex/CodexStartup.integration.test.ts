@@ -42,6 +42,7 @@ import { TestClock } from "effect/testing";
 
 import * as ServerConfig from "../../../config.ts";
 import * as Codex from "../../../orchestration-v2/Adapters/CodexAdapter.ts";
+import * as CodexAdapterSupport from "../../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CodexTestkit from "../../../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
 import * as CommandReceiptStore from "../../../orchestration-v2/CommandReceiptStore.ts";
 import * as EffectOutbox from "../../../orchestration-v2/EffectOutbox.ts";
@@ -535,7 +536,7 @@ it.effect.each(["ensure", "fork", "fork-rejected"] as const)(
                           ),
                       })),
                     ),
-                } satisfies Codex.CodexAppServerClientFactoryShape,
+                } satisfies CodexAdapterSupport.CodexAppServerClientFactoryShape,
               },
               {
                 instanceId: healthyInstance,
@@ -618,7 +619,7 @@ it.effect.each(["ensure", "fork", "fork-rejected"] as const)(
           const original = (yield* orchestrator.getThreadProjection(threadId)).thread;
           const admissionChanged = (cause: unknown) =>
             new ProviderRuntimeBindingError({
-              driver: Codex.CODEX_DRIVER_KIND,
+              driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
               detail: "Synthetic startup admission changed.",
               cause,
             });

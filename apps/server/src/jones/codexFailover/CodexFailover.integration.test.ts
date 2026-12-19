@@ -28,6 +28,7 @@ import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../../config.ts";
 import * as Codex from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import * as CodexAdapterSupport from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as Worker from "../../orchestration-v2/EffectWorker.ts";
 import * as Sink from "../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
@@ -78,7 +79,7 @@ const decodeHistory = Schema.decodeUnknownEffect(
 
 const catalogs: ReadonlyArray<ServerProvider> = accounts.map((account): ServerProvider => ({
   instanceId: instanceId(account),
-  driver: Codex.CODEX_DRIVER_KIND,
+  driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
   enabled: true,
   installed: true,
   version: "synthetic",
@@ -200,8 +201,8 @@ const scenario = (mode: "chain" | "all-unavailable") =>
         launchArgs: `--state-dir ${JSON.stringify(stateDir)} --account ${account} --mode ${mode}${mode === "chain" && account === "A" ? " --hold" : ""}`,
       }).pipe(Effect.map((config) => ({ account, config }))),
     );
-    const clientFactory = yield* Codex.CodexAppServerClientFactory.pipe(
-      Effect.provide(Codex.layerAppServerClientFactory.pipe(Layer.provide(PortScanner.layerTest))),
+    const clientFactory = yield* CodexAdapterSupport.CodexAppServerClientFactory.pipe(
+      Effect.provide(CodexAdapterSupport.layerAppServerClientFactory.pipe(Layer.provide(PortScanner.layerTest))),
     );
     const adapterDependencies = yield* Effect.context<
       | SecureRandom.SecureRandom
@@ -248,14 +249,14 @@ const scenario = (mode: "chain" | "all-unavailable") =>
                 driver: adapter.driver,
                 continuationKey,
                 enabled: true,
-                capabilities: Codex.CodexProviderCapabilities,
+                capabilities: CodexAdapterSupport.CodexProviderCapabilities,
               })),
             ),
         });
       }),
     ).pipe(
       Layer.provide(Layer.provide(Evidence.layer, database)),
-      Layer.provide(Layer.succeed(Codex.CodexAppServerClientFactory, clientFactory)),
+      Layer.provide(Layer.succeed(CodexAdapterSupport.CodexAppServerClientFactory, clientFactory)),
       Layer.provide(Layer.succeedContext(adapterDependencies)),
       Layer.provide(Layer.succeed(ServerConfig.ServerConfig, { ...config, cwd })),
       Layer.provide(Layer.succeed(HostProcess.Environment, environment)),
@@ -293,7 +294,7 @@ const scenario = (mode: "chain" | "all-unavailable") =>
         yield* settings.updateProviderInstance({
           operation: "create",
           instanceId: instanceId(account),
-          instance: { driver: Codex.CODEX_DRIVER_KIND, enabled: true, config },
+          instance: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: true, config },
         });
       }
       assert.deepEqual(
