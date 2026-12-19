@@ -94,9 +94,9 @@ export interface ProviderTurnControlServiceV2Shape {
     readonly modelSelection?: ModelSelection;
     readonly messageIds?: ReadonlyArray<MessageId>;
     readonly onBatchDiscarded?: (nativeOfferId: string) => Effect.Effect<void>;
-    readonly onNativeSteerOutcome?: ProviderAdapter.ProviderAdapterV2SteerOutcomeCallback;
+    readonly onNativeSteerOutcome?: ProviderAdapter.ProviderAdapterSteerOutcomeCallback;
   }) => Effect.Effect<
-    void | ProviderAdapter.ProviderAdapterV2SteerResult,
+    void | ProviderAdapter.ProviderAdapterSteerResult,
     ProviderTurnControlError
   >;
   /** Best effort: a turn that ended or moved sessions picks the selection up when it next starts. */

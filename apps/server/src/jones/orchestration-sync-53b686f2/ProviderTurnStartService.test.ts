@@ -108,7 +108,7 @@ import * as RuntimeRequestService from "../../orchestration-v2/RuntimeRequestSer
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadTitleRegenerationService from "../../orchestration-v2/ThreadTitleRegenerationService.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProjectionMaintenance from "../../orchestration-v2/ProjectionMaintenance.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";

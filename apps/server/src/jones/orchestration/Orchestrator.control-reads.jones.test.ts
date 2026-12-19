@@ -30,14 +30,14 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore.ts";
-import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMetadataMcpService from "../../mcp/ThreadMetadataMcpService.ts";
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
-import type { ProviderAdapterV2Shape } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterShape } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import { runOrchestratorV2Scenario } from "../../../testkit/OrchestratorScenario.ts";
 import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
@@ -58,7 +58,7 @@ const adapter = {
   getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("No provider process needed for metadata controls"),
-} as ProviderAdapterV2Shape;
+} as ProviderAdapterShape;
 const database = SqlitePersistence.layerMemory;
 const testLayer = Layer.mergeAll(
   database,

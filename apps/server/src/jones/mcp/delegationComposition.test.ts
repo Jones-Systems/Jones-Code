@@ -30,7 +30,7 @@ import * as Access from "../../mcp/McpToolAccess.ts";
 import * as Http from "../../mcp/McpHttpServer.ts";
 import * as Invocation from "../../mcp/McpInvocationContext.ts";
 import * as Mcp from "../../mcp/OrchestratorMcpService.ts";
-import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import { ClaudeProviderCapabilities } from "../../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as Sink from "../../orchestration-v2/EventSink.ts";

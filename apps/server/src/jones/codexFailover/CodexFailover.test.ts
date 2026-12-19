@@ -39,7 +39,7 @@ import * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as Locks from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as Adapters from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as Switch from "../../orchestration-v2/ProviderSwitchService.ts";
-import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import type {
   RecordedAppThread,
   RecordedLifecycleEvent,

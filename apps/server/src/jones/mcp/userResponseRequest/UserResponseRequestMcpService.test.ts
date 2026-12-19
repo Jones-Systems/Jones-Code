@@ -51,7 +51,7 @@ import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as Harness from "../../../../testkit/ProviderReplayHarness.ts";
-import { CodexProviderCapabilities } from "../../../orchestration-v2/Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "../../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as Invocation from "../../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../../mcp/McpToolAccess.ts";
 import * as OrchestratorMcp from "../../../mcp/OrchestratorMcpService.ts";

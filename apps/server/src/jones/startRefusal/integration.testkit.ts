@@ -31,7 +31,7 @@ import * as Stream from "effect/Stream";
 import * as Config from "../../config.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
 import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
-import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as Replay from "../../../testkit/ProviderReplayHarness.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as Sink from "../../orchestration-v2/EventSink.ts";

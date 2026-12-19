@@ -18,11 +18,11 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
-import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
-import type { ProviderAdapterV2Shape } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterShape } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 
@@ -34,7 +34,7 @@ const adapter = {
   getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("Queue tests inspect durable start intent without a provider"),
-} as ProviderAdapterV2Shape;
+} as ProviderAdapterShape;
 const database = SqlitePersistence.layerMemory;
 const testLayer = Layer.mergeAll(
   database,

@@ -22,7 +22,7 @@ import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as Adapters from "../../orchestration-v2/ProviderAdapterRegistry.ts";
-import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 import * as Repository from "./NativeCreationRepository.ts";
 import * as RepositorySqlite from "./NativeCreationRepositorySqlite.ts";

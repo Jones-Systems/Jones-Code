@@ -22,7 +22,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
-import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { workModeCandidate, workModeTiming } from "../workMode/Policy.ts";
 import { measure, queryEvidence, type Measurement } from "./shellCost.testFixtures.ts";

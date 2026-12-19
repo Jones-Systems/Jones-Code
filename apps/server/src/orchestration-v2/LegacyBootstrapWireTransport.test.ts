@@ -28,7 +28,7 @@ import * as WebSocketRpc from "../ws.ts";
 import { WorkstreamFleetWorker } from "../jones/workstreams/personal/fleetWorker.ts";
 import * as WsGuestShareService from "../guest/GuestShareService.ts";
 import * as ShellMaterialization from "../jones/orchestration/shellMaterialization.ts";
-import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { makeGitVcsDriverCore } from "../vcs/GitVcsDriverCore.ts";
@@ -58,8 +58,8 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as ProcessRunner from "../processRunner.ts";
 import { ProviderDriverKind } from "@t3tools/contracts";
-import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
-import type { ProviderAdapterV2Shape } from "@t3tools/provider-core/server/ProviderAdapter";
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
+import type { ProviderAdapterShape } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
@@ -1187,11 +1187,11 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
                 {
                   instanceId: modelSelection.instanceId,
                   driver: ProviderDriverKind.make("codex"),
-                  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+                  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
                   planSelectionTransition: () =>
                     Effect.succeed({ type: "apply_on_next_turn" as const }),
                   openSession: () => Effect.die("No provider entry in receiving RPC fixture"),
-                } as ProviderAdapterV2Shape,
+                } as ProviderAdapterShape,
               ]);
               const orchestrator = ProviderReplayHarness.layerWithRegistry(
                 { name: "legacy-authenticated-receiving" },

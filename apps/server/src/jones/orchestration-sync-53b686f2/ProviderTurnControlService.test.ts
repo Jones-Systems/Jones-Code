@@ -31,7 +31,7 @@ import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 
-import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as McpAppModelContext from "../../mcpApps/McpAppModelContext.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as SupersededTerminalTrace from "../orchestration/SupersededTerminalTrace.ts";

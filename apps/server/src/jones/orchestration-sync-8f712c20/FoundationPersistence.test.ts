@@ -3,7 +3,6 @@
 // Upstream split `orchestration-v2/FoundationPersistence.test.ts` into per-service suites
 // (f6b4b45b71). These cases cover Jones's reader-worker discovery and paced scheduled
 // compaction, which upstream's ProjectionMaintenance suite does not.
-import type * as NodeWorkerThreads from "node:worker_threads";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -18,7 +17,6 @@ import * as Path from "effect/Path";
 import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
-import { vi } from "vite-plus/test";
 
 import * as ServerConfig from "../../config.ts";
 import * as EventStore from "../../orchestration-v2/EventStore.ts";
@@ -26,29 +24,7 @@ import * as ProjectionMaintenance from "../../orchestration-v2/ProjectionMainten
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as DatabaseStorage from "../../persistence/DatabaseStorage.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
-
-const workerStatements = vi.hoisted(
-  (): Array<{ readonly readOnly: boolean; readonly sql: string }> => [],
-);
-
-vi.mock("node:worker_threads", async (importOriginal) => {
-  const actual = await importOriginal<typeof NodeWorkerThreads>();
-  class RecordedWorker extends actual.Worker {
-    readonly #readOnly: boolean;
-    constructor(...args: ConstructorParameters<typeof actual.Worker>) {
-      super(...args);
-      this.#readOnly = args[1]?.workerData?.readOnly === true;
-    }
-    override postMessage(...args: Parameters<NodeWorkerThreads.Worker["postMessage"]>) {
-      const [message] = args;
-      if (typeof message === "object" && message !== null && typeof message.sql === "string") {
-        workerStatements.push({ readOnly: this.#readOnly, sql: message.sql });
-      }
-      return super.postMessage(...args);
-    }
-  }
-  return { ...actual, Worker: RecordedWorker };
-});
+import { traceSqlRouting } from "../../persistence/testkit/SqliteRouting.ts";
 
 const layerDatabase = SqlitePersistence.layerMemory;
 const layerStoresProvided = Layer.mergeAll(
@@ -98,20 +74,28 @@ it.effect("discovers on the reader worker and deletes on the writer", () =>
       yield* seedCompaction();
       // Establish the reader before recording statements.
       yield* sql`SELECT 1`.pipe(NodeSqliteClient.readOnly);
-      workerStatements.length = 0;
       const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
-      const result = yield* maintenance.pruneEventStore();
+      const routing = traceSqlRouting();
+      const result = yield* routing.trace(maintenance.pruneEventStore());
       assert.equal(result.deletedEventCount, 150);
       assert.equal(result.deletedReceiptCount, 100);
-      const writer = workerStatements.filter((statement) => !statement.readOnly);
+      const writer = routing.queries.filter(({ connection }) => connection !== "reader");
       // Only the in-transaction check for rows appended during the pass reads on the writer.
       assert.deepEqual(
-        writer.filter(({ sql }) => /\bSELECT\b/.test(sql) && !sql.includes("AS prompt_sequence")),
+        writer.filter(
+          ({ query }) => /\bSELECT\b/.test(query) && !query.includes("AS prompt_sequence"),
+        ),
         [],
       );
-      assert(workerStatements.some(({ readOnly, sql }) => readOnly && /\bSELECT\b/.test(sql)));
-      assert(writer.some(({ sql }) => sql.includes("DELETE FROM orchestration_events")));
-      assert(writer.some(({ sql }) => sql.includes("DELETE FROM orchestration_command_receipts")));
+      assert(
+        routing.queries.some(
+          ({ connection, query }) => connection === "reader" && /\bSELECT\b/.test(query),
+        ),
+      );
+      assert(writer.some(({ query }) => query.includes("DELETE FROM orchestration_events")));
+      assert(
+        writer.some(({ query }) => query.includes("DELETE FROM orchestration_command_receipts")),
+      );
     }).pipe(
       Effect.provide(
         ProjectionMaintenance.layer.pipe(

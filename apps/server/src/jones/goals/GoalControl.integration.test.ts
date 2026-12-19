@@ -19,7 +19,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import type {
-  ProviderAdapterV2Shape,
+  ProviderAdapterShape,
   ProviderAdapterSessionRuntime,
 } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
@@ -43,7 +43,7 @@ import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import * as Sessions from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as Replay from "../../../testkit/ProviderReplayHarness.ts";
-import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import * as GoalStart from "./GoalStartDispatch.ts";
 import * as GoalControl from "./GoalControl.ts";
@@ -71,7 +71,7 @@ const adapter = {
   getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("This fixture records starts without launching a provider"),
-} as ProviderAdapterV2Shape;
+} as ProviderAdapterShape;
 const database = copyReplayDatabase(Sqlite.layerMemory, Sqlite.layerFromPath);
 const ResumeSubscription = Context.Reference<boolean>("test/ResumeSubscription", {
   defaultValue: () => false,
@@ -1503,7 +1503,7 @@ describe("goal start dispatch", () => {
     getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
     openSession: () => Effect.die("The durable-dispatch fixture never starts a provider"),
-  } as ProviderAdapterV2Shape;
+  } as ProviderAdapterShape;
   const database = Sqlite.layerMemory;
   const runtime = Replay.layerWithRegistry(
     { name: "goal-start-dispatch" },

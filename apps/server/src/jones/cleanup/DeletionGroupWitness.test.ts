@@ -32,7 +32,7 @@ import * as Ingestor from "../../orchestration-v2/ProviderEventIngestor.ts";
 import * as ThreadCommands from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as Instances from "../../provider/ProviderInstanceRegistry.ts";
 import * as Git from "../../vcs/GitVcsDriver.ts";
-import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import { pruneEventLogLikeUpstream } from "../persistence/prunedEventLog.testkit.ts";
 import {
   captureDeletionGroupPhysical,

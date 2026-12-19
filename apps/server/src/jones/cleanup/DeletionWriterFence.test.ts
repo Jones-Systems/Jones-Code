@@ -31,7 +31,7 @@ import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as Outbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
-import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import { runMigrations } from "../../persistence/Migrations.ts";
 import type { DeletionWorktreeRemovalStartV1 } from "./DeletionWorktreeRemovalTypes.ts";
 import { DeletionAdmissionError } from "./DeletionAdmission.ts";

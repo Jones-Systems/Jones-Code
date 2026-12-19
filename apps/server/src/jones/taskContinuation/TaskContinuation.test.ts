@@ -9,7 +9,7 @@ import {
   type OrchestrationV2RuntimeRequest,
   type TaskContinueInput,
 } from "@t3tools/contracts";
-import type { ProviderAdapterV2Shape } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterShape } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -68,7 +68,7 @@ const scenario = <E>(
       yield* Effect.addFinalizer(() =>
         fs.remove(config.baseDir, { recursive: true }).pipe(Effect.orDie),
       );
-      const adapter: ProviderAdapterV2Shape = {
+      const adapter: ProviderAdapterShape = {
         instanceId: f.provider.providerInstanceId,
         driver: f.provider.driver,
         getCapabilities: () => Effect.succeed(ClaudeProviderCapabilities),

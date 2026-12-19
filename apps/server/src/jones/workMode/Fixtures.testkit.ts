@@ -1,6 +1,6 @@
 import { OrchestrationV2ThreadProjection } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
-import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 
 const decodeProjection = Schema.decodeUnknownSync(
   Schema.toCodecJson(OrchestrationV2ThreadProjection),

@@ -32,8 +32,8 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
-import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
-import type { ProviderAdapterV2Shape } from "@t3tools/provider-core/server/ProviderAdapter";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import type { ProviderAdapterShape } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ImportedFixture from "../importedHistory/ImportedHistoryFixture.testkit.ts";
 import * as Conflicts from "./CheckoutConflictIntegration.ts";
 import * as NativeSqlite from "../nativeCreation/NativeCreationRepositorySqlite.ts";
@@ -65,7 +65,7 @@ const adapter = {
   getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("Provider execution is excluded from accepted-intent tests"),
-} as ProviderAdapterV2Shape;
+} as ProviderAdapterShape;
 class ObservationState extends Context.Service<
   ObservationState,
   {

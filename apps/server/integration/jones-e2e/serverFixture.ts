@@ -49,8 +49,8 @@ import * as ProviderAdapterRegistry from "../../src/orchestration-v2/ProviderAda
 import * as RuntimeLayer from "../../src/orchestration-v2/runtimeLayer.ts";
 import * as ThreadLaunch from "../../src/orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../../src/orchestration-v2/ThreadManagementService.ts";
-import * as ProviderReplayHarness from "../../src/orchestration-v2/testkit/ProviderReplayHarness.ts";
-import { CodexProviderCapabilitiesV2 } from "../../src/orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
+import { CodexProviderCapabilities } from "../../src/orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as PeerForwarding from "../../src/peer/PeerForwarding.ts";
 import * as PeerLinks from "../../src/peer/PeerLinks.ts";
 import * as PeerMcpClient from "../../src/peer/PeerMcpClient.ts";
@@ -80,10 +80,10 @@ const modelSelection = {
 };
 
 // Metadata lets the real decider commit message intent. No provider is allowed to open.
-const provider: ProviderAdapter.ProviderAdapterV2["Service"] = {
+const provider: ProviderAdapter.ProviderAdapter["Service"] = {
   instanceId: modelSelection.instanceId,
   driver: ProviderDriverKind.make("codex"),
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
   openSession: () => Effect.die("JE fixture must never open a provider session"),
 };

@@ -38,7 +38,7 @@ import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { copyReplayDatabase } from "./replayDatabase.testkit.ts";
 import * as AuthSessions from "../../persistence/AuthSessions.ts";
 import * as SqlClient from "effect/sql/SqlClient";
-import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import { queuedSteerBatchCandidates, validateQueuedSteerBatch } from "./QueuedSteerBatch.ts";
 import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";

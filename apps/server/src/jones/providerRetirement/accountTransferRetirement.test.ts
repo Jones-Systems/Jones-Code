@@ -12,7 +12,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as Outbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
-import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import {
   ACCOUNT_CONTINUED,
   CanCaptureWriterRetirement,

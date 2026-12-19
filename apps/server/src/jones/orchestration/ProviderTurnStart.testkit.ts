@@ -1,9 +1,6 @@
-// Jones additions to upstream's provider turn-start fixtures.
-//
-// Upstream moved its `ProviderTurnStartService.testkit.ts` to
-// `apps/server/testkit/ProviderTurnStartFixtures.ts` (63e468df07) and replaced its mocks with
-// real layers. Jones suites keep these names: the workspace layer plus Jones durable admission,
-// and the worker persistence fixtures used by the Jones turn-start suites.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+// Jones additions over upstream's testkit/ProviderTurnStartFixtures.ts (the successor of the
+// retired ProviderTurnStartService.testkit): Jones durable admission and worker persistence.
 import * as ContinuityAdmissionTestkit from "../goals/continuity/admission.testkit.ts";
 import * as ControlAdmission from "./ControlAdmission.ts";
 import * as RestartPreparation from "./RestartPreparation.ts";

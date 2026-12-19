@@ -68,7 +68,7 @@ import * as Continuations from "@t3tools/provider-core/server/ProviderContinuati
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as Replay from "../../../testkit/ProviderReplayHarness.ts";
-import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderContinuationService from "../../orchestration-v2/ProviderContinuationService.ts";

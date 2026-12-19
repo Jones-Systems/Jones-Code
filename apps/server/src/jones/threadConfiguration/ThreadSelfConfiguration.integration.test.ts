@@ -43,7 +43,7 @@ import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as Worker from "../../orchestration-v2/EffectWorker.ts";
 import * as Outbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as Sink from "../../orchestration-v2/EventSink.ts";
-import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import { ClaudeProviderCapabilities } from "../../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as Harness from "../../../testkit/ProviderReplayHarness.ts";

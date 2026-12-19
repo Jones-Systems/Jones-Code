@@ -54,7 +54,7 @@ import * as ProviderEventIngestor from "../../orchestration-v2/ProviderEventInge
 import * as Manager from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as StartAdmission from "../provider/StartAdmission.ts";
-import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import { runMigrations } from "../../persistence/Migrations.ts";
 import { withTestMigrationTemplate } from "../persistence/migrationTemplate.ts";
 import * as ProcessRunner from "../../processRunner.ts";

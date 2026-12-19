@@ -54,7 +54,7 @@ import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as Sessions from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import * as Launch from "../../orchestration-v2/ThreadLaunchService.ts";
-import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as Harness from "../../../testkit/ProviderReplayHarness.ts";
 import * as Database from "../../persistence/Sqlite.ts";
 import * as Providers from "../../provider/ProviderRegistry.ts";

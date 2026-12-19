@@ -1,7 +1,7 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as RestartPreparation from "../orchestration/RestartPreparation.ts";
-import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
@@ -34,7 +34,7 @@ import {
   ProviderAdapterCloseSessionError,
   runtimeBinding,
   type ProviderAdapterEvent,
-  type ProviderAdapterV2Shape,
+  type ProviderAdapterShape,
 } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -380,7 +380,7 @@ it.effect.each(startCases)(
           supportsMultipleProviderThreadsPerSession: false,
         },
       };
-      const adapter: ProviderAdapterV2Shape = {
+      const adapter: ProviderAdapterShape = {
         instanceId,
         driver,
         getCapabilities: () => Effect.succeed(capabilities),

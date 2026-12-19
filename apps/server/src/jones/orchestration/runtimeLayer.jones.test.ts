@@ -82,14 +82,12 @@ import { queuedToolBoundaryTarget } from "../../orchestration-v2/QueuedToolBound
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import type {
   ProviderAdapterSessionRuntime,
-  ProviderAdapterV2Shape,
+  ProviderAdapterShape,
 } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderSessionManager from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as RuntimeLayer from "../../orchestration-v2/runtimeLayer.ts";
-import {
-  buildCodexTurnStartParams,
-  CodexProviderCapabilities,
-} from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import { buildCodexTurnStartParams } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import { withOwnerSelectionIngress } from "../threadConfiguration/ownerIngress.ts";
 import * as PullRequestWatchReactor from "../../orchestration-v2/PullRequestWatchReactor.ts";
@@ -140,7 +138,7 @@ const orchestrationAdapter = {
   getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
   openSession: () => Effect.die("sessions are not used by lifecycle tests"),
-} as ProviderAdapterV2Shape;
+} as ProviderAdapterShape;
 const providerInstance = {
   instanceId: modelSelection.instanceId,
   driverKind: driver,

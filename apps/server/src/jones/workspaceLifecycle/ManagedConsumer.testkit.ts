@@ -31,7 +31,7 @@ import * as Environment from "../../environment/ServerEnvironment.ts";
 import * as GitManager from "../../git/GitManager.ts";
 import * as GitWorkflow from "../../git/GitWorkflowService.ts";
 import * as McpTestkit from "../../mcp/McpSessionRegistry.testkit.ts";
-import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as Outbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
@@ -227,7 +227,7 @@ export const fixture = Effect.gen(function* () {
         };
       }),
   });
-  const adapter: Adapter.ProviderAdapterV2Shape = {
+  const adapter: Adapter.ProviderAdapterShape = {
     instanceId: selection.instanceId,
     driver,
     nativeCreationExecution: true,
