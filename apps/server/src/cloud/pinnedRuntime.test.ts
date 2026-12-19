@@ -727,6 +727,8 @@ it.layer(NodeServices.layer)("prunePinnedRuntimes", (it) => {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const { baseDir } = yield* setup([version]);
+      // Jones: a runtime is reused only with provenance for its exact entry bytes.
+      yield* writeProvenance(fs, path, pinnedRuntimePaths(path, baseDir, version, "linux"), "");
       const paths = yield* ensurePinnedRuntimeInstalled({
         baseDir,
         version,
