@@ -1,6 +1,5 @@
 import "./composer-markdown-math";
 import type { ClientSettings } from "@t3tools/contracts/settings";
-import { oneSpaceThreadQuery } from "@t3tools/shared/jones/composerThreadQuery";
 import type {
   AssistantCitation,
   EnvironmentId,
@@ -236,7 +235,8 @@ export function pastedPathQueryLength(
   pathQueryActive = true,
 ): number {
   if (!pathQueryActive) return 0;
-  const tokenStart = tokenStartForCursor(lineBefore, lineBefore.length);
+  // Jones: only a bare `@word` absorbs a paste; a one-space thread query (`@Fix the`) does not.
+  const tokenStart = lineBefore.length - /\S*$/.exec(lineBefore)![0].length;
   if (!lineBefore.slice(tokenStart).startsWith("@")) return 0;
   return /^\S*/.exec(pasted)![0].length;
 }

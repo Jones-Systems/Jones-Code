@@ -345,6 +345,7 @@ export function composerCommandKeyHandler(input: {
           keybindings,
           context: getShortcutContext(event.target),
           isSoftwareKeyboardOpen,
+          hasSoftwareKeyboard,
           isDraftThread: routeKind === "draft",
           isRunning: phase === "running" || phase === "connecting",
           sendShortcut,

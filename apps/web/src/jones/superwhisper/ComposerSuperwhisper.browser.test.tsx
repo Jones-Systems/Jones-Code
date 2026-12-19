@@ -58,6 +58,7 @@ function Fixture({ routeDraftId = draftId }: { routeDraftId?: DraftId | null }) 
           projectDisplayNameByKey={new Map()}
           onNavigateToDraft={vi.fn()}
           onDraftContextMenu={vi.fn()}
+          onFileDropDraft={vi.fn()}
         />
       </ul>
     </>

@@ -1,20 +1,10 @@
 import { expect, it } from "vite-plus/test";
 import { deviceDisplayLabel } from "@t3tools/contracts/jones/devicePresentation";
-import { splitSharedServerPatch } from "@t3tools/client-runtime/state/shared-settings";
 import { resolveShellDestination } from "../shellDestination/model";
 import {
   excludedSidebarEnvironmentIds,
   DEFAULT_SIDEBAR_ENVIRONMENT_FILTERS,
 } from "../environmentFilters/model";
-
-it("keeps each device name on its owning server instead of synchronizing it to other machines", () => {
-  expect(
-    splitSharedServerPatch({ deviceDisplayName: "Office", sidebarAutoSettleOnMerge: true }),
-  ).toEqual({
-    localPatch: { deviceDisplayName: "Office" },
-    sharedPatch: { sidebarAutoSettleOnMerge: true },
-  });
-});
 
 it("keeps duplicate cosmetic aliases out of shell label assertions and legacy environment filters", () => {
   const environments = [

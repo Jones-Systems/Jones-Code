@@ -4,9 +4,6 @@ import {
   type ClientUpdateBannerInput,
 } from "../../jones/updates/clientUpdateBanner";
 import { useOwnerWindow } from "../../lib/ownerWindow";
-import { T, msg, useGT, useMessages } from "gt-react";
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { type EnvironmentId } from "@t3tools/contracts";
 import { type EnvironmentConnectionPresentation } from "@t3tools/client-runtime/connection";
@@ -43,7 +40,6 @@ import {
   supportsDesktopAppUpdate,
 } from "../../versionSkew";
 import { useGT, useMessages, msg, T } from "gt-react";
-import { m } from "~/i18n/messages";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 export type EnvironmentUnavailableState = {

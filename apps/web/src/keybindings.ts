@@ -28,6 +28,10 @@ import { isElectron } from "./env";
 import { isEditableFocused } from "./lib/editableFocus";
 import { projectScriptIdFromCommand } from "./projectScripts";
 import { getKeyboardLayoutMap } from "@t3tools/shared/keyboardLayout";
+import {
+  isThreadJumpCommand,
+  SIDEBAR_THREAD_JUMP_ENABLED,
+} from "./jones/navigation/threadJumpPolicy";
 
 export type { ShortcutModifierStateLike } from "@t3tools/shared/keybindings";
 export function shortcutKeyFromEvent(

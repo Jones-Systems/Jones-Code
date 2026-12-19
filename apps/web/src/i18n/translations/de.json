@@ -9944,8 +9944,6 @@
   "6df4c22a9ae17336": "Nutzung verwalten",
   "afdcf9a76edcdcff": [["additions"], " Hinzufügungen, ", ["deletions"], " Löschungen"],
   "4c363d865e9f082e": "Projekt wählen",
-  "985e9f1dac7c604e": "Projekte durchsuchen",
-  "c5411f9b4e5753a8": "Projekte durchsuchen...",
   "348af08b0abfeedd": "Projekt hinzufügen",
   "1bbfd30a652f7e0f": "oder ohne Projekt starten",
   "f003a9f95602d5f5": [
@@ -13760,7 +13758,17 @@
   "ec4bf0bce12d6b9c": "Wird verknüpft...",
   "3e42814d5a07cf27": "Verknüpfen",
   "2fa87a620c5db1e0": "Pull Request verknüpfen",
-  "d623762e04508b76": [{ "i": 1, "v": "v" }, " möchte mergen in ", { "i": 2, "v": "v" }],
+  "d623762e04508b76": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " möchte mergen in ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "0c29d9cc83d6b7a4": "Maintainer-Zugriff konnte nicht gespeichert werden",
   "0132728080519974": [
     [
@@ -15339,7 +15347,14 @@
   "90084d8fffa782d8": "Von dir verknüpft",
   "d7ed527e069220cf": "Aus diesem Thread erstellt",
   "8f6d43742110dd63": "Vom Agenten verknüpft",
-  "a3d03da7c8b9912e": ["verknüpft", " ", { "i": 1, "v": "v" }],
+  "a3d03da7c8b9912e": [
+    "verknüpft",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "3b86a20ad2f01d95": "Im Stack gefunden",
   "edd5611a96a67013": "Verworfen",
   "3d6039f3e56f6448": "Warte auf Status des Hosts",
@@ -15368,10 +15383,24 @@
   "5f029a6440de2840": "Verknüpfte Elemente nicht verfügbar",
   "f4c3f09d10b451b3": "Die Umgebung des Threads ist nicht verfügbar.",
   "d2645d42c8609ac7": [
-    ["count", "plural", { "one": [["count"], " verknüpft"], "other": [["count"], " verknüpft"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " verknüpft"],
+        "other": [["count"], " verknüpft"]
+      }
+    ]
   ],
   "5b244ccb8a5d771e": [
-    ["count", "plural", { "one": [["count"], " offen"], "other": [["count"], " offen"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " offen"],
+        "other": [["count"], " offen"]
+      }
+    ]
   ],
   "106c1bf3308a8c33": "Beobachtet: Der Agent wird geweckt, wenn Checks fertig sind, jemand kommentiert oder der Branch Konflikte hat",
   "15a560968264b0ed": "Öffnen",
@@ -16070,7 +16099,16 @@
   "e05df18a60c4310e": "Gemeinsame Richtlinie",
   "1a242d5421628927": "Steuert, ob Hintergrundarbeit laufen darf, nachdem ein abonniertes Intervall ausgelöst wurde.",
   "77fdf9a4e5c0285d": "Status der Remote-Branches im Hintergrund aktualisieren.",
-  "f611fca39aa67e8f": [["count", "plural", { "one": "Sekunde", "other": "Sekunden" }]],
+  "f611fca39aa67e8f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Sekunde",
+        "other": "Sekunden"
+      }
+    ]
+  ],
   "ec045fc4902f8611": "Intervall für Anbieterzustand",
   "4105164e21ea3baf": "Energiemonitor des Hosts",
   "c0885aae4883a1ae": "Energiestatus des Hosts abfragen, während Clients aktiv sind.",
@@ -24842,8 +24880,21 @@
   "a0a40e4f3b7652dd": [["label"], ": Einträge"],
   "6bfbb7478e35f0f6": "Wörterbuch",
   "08af79b31299d04c": [
-    { "i": 1, "v": "v" },
-    { "t": "span", "i": 2, "c": [" über ", { "i": 3, "v": "v" }] }
+    {
+      "i": 1,
+      "v": "v"
+    },
+    {
+      "t": "span",
+      "i": 2,
+      "c": [
+        " über ",
+        {
+          "i": 3,
+          "v": "v"
+        }
+      ]
+    }
   ],
   "1d39176684bf17b3": "Die Skill-Anweisungen konnten nicht eingefügt werden. Wähle eine vollständige, lesbare lokale Skill-Datei.",
   "c626556267b04869": "Das Diktat wurde nicht gesendet. Sichere oder entferne die Schlüssel im ursprünglichen Entwurf und sende ihn erneut.",
@@ -24867,11 +24918,21 @@
     " in den Versionskontrolle-Einstellungen."
   ],
   "a21254b9f28477f8": [["label"], " Konto für ", ["repository"]],
-  "ee6b90e6f14ca6b5": ["Standard (", { "t": "RedactedLogin", "i": 1 }, ")"],
+  "ee6b90e6f14ca6b5": [
+    "Standard (",
+    {
+      "t": "RedactedLogin",
+      "i": 1
+    },
+    ")"
+  ],
   "affaa9baf4210546": "Standard",
   "9074ac3bf0bf490a": [
     "Diese Anmeldung ist nicht mehr angemeldet, daher verwendet ",
-    { "i": 1, "v": "v" },
+    {
+      "i": 1,
+      "v": "v"
+    },
     " das Standardkonto."
   ],
   "4e1b110c75783939": "Überschreibung entfernen",
@@ -24887,5 +24948,318 @@
   "4b0d04596075e4c8": "Jedes Repository verwendet das Standardkonto. Füge eine Überschreibung hinzu, um für einen Besitzer oder ein Repository eine andere Anmeldung zu verwenden.",
   "1c62629150f90c20": "Alle Repositorys dieses Besitzers",
   "d474542c17ada902": "Überschreibung hinzufügen",
-  "8077d6efcae6cf94": "Issues werden geladen"
+  "8077d6efcae6cf94": "Issues werden geladen",
+  "ae183d0f5f35342f": "Route",
+  "bb65b41e1b95fb8b": "Direkt",
+  "d9f6965d342cec70": "App-Version",
+  "575601234743a0b1": "Host-Version",
+  "7ce5c72d71db3d27": "Fehler",
+  "66185fb44d236449": "Trace-ID",
+  "e76a38e390ab5ba8": "beendet",
+  "ed84bc1fcb047d58": "Worktree vom Remote starten",
+  "24f207ab3dee1a15": "Vom Remote starten",
+  "4cc01e8063a057e9": "Verwendet den neuesten Commit des verfolgten Remote-Branches des Basis-Branches, auch wenn der Name abweicht. Andernfalls den gleichnamigen Branch auf origin. Fehlt dieser Remote-Branch, wird dein lokaler Branch verwendet.",
+  "a1ebe663f55465b5": "Ausführen auf",
+  "3ee53199085cd423": ["Ausführungskontext: ", ["context"]],
+  "5fe8a6634a3529f6": "Feedback wird gesendet",
+  "67a503b54c93e830": "Nachrichten werden geladen",
+  "9f8126ae246984b2": "Die Agentensitzung wird neu gestartet",
+  "d9bbb9ad8b910a4f": "Deine nächste Nachricht startet den Agenten neu. Diese Unterhaltung bleibt erhalten.",
+  "0b2f3c24621a97aa": "Wähle, wann zurückgestellte Threads in deinen Posteingang zurückkehren.",
+  "f5e82c05eb031bff": [["provider"], " braucht noch ein Update"],
+  "b3ed76a98fa8e927": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " Anbieter braucht noch Updates"],
+        "other": [["count"], " Anbieter brauchen noch Updates"]
+      }
+    ]
+  ],
+  "c7dc53543ebb1c74": [
+    ["providers"],
+    " scheint noch veraltet zu sein. Details findest du in den Anbietereinstellungen."
+  ],
+  "91bfb9996047cceb": [
+    ["providers"],
+    " scheinen noch veraltet zu sein. Details findest du in den Anbietereinstellungen."
+  ],
+  "048a22fa4de22f96": "Aktualisiere die Desktop-App auf diesem Rechner, um diesen Server zu aktualisieren.",
+  "652b166e9c350086": "Genehmigung ausstehend",
+  "1fa6718f54a57470": "Wartet auf Eingabe",
+  "058666c8064ee0d4": "Gastanfrage",
+  "6268469827bc3657": "Plan bereit",
+  "1c8202dc72ed807c": "Angeheftet",
+  "3b9253caa570fffe": "Aktiv",
+  "abfca5724188e907": "In Arbeit",
+  "738ac7479292dfc6": "Zurückgestellt",
+  "663f4b255cfd45d7": "Erledigt",
+  "b655b62eded46c1a": "Ältere Threads konnten nicht geladen werden. Erneut versuchen",
+  "6392f9e0f61ae70c": "Noch keine Projekte",
+  "84fa7d3765db7e84": "Noch keine Threads",
+  "c14ef1651db95d7f": "Thread öffnen",
+  "e1d1f5b504ae072f": ["Worktree: ", ["path"], " (", ["branch"], ")"],
+  "391fcf82f628f2a0": ["Worktree: ", ["path"]],
+  "58403ab5a809153d": [
+    "Update ",
+    ["version"],
+    " wurde nicht angewendet. Klicke, um es erneut zu versuchen."
+  ],
+  "5bfbd8914c1139f8": [
+    "Download von ",
+    ["version"],
+    " fehlgeschlagen. Klicke, um es erneut zu versuchen."
+  ],
+  "2e6c772c4d4be938": "Update verfügbar und bereit zum Download",
+  "0e1c64e5095b181a": ["Update ", ["version"], " bereit zum Download"],
+  "9592253e7bd2bc04": "Starte die App über die Update-Schaltfläche neu, um es zu installieren.",
+  "b0ee53f27b5d15c8": ["Neuer Thread auf ", ["branch"]],
+  "b4ed06cfd051c3f4": "Thread wecken",
+  "e250dd3ecc9f364a": ["Übergeordneten Thread öffnen: ", ["title"]],
+  "618698958b0620de": [
+    "Von einem Agenten auf ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " über eine verknüpfte Umgebung gestartet."
+  ],
+  "c68470373c7ae380": "Im Terminal ausführen",
+  "660cc8dae49b790d": "Eingereihte Nachricht konnte nicht gesendet werden",
+  "6c0182b471cc57c5": ["Eine Runde mit dieser Nachricht starten (", ["shortcut"], ")"],
+  "26b4f468ec940d81": [
+    "Komprimierung überspringen und diese Nachricht senden (",
+    ["shortcut"],
+    ")"
+  ],
+  "bba3fea528c14d4f": [
+    "Diesen Befehl an den Anfang der Warteschlange verschieben (",
+    ["shortcut"],
+    ")"
+  ],
+  "a2ec16acb81847b5": ["In die aktuelle Runde senden (", ["shortcut"], ")"],
+  "d506b798402041ab": "Jetzt senden",
+  "0a390286be34ef82": "Wird gespeichert",
+  "658f0fb266dfb29d": "Der übergeordnete Thread konnte nicht geöffnet werden",
+  "7e2cba596d81ca14": "Der übergeordnete Thread wurde gelöscht",
+  "d31763024acacb68": [
+    "Delegiert von ",
+    ["label"],
+    ". Verbinde dich damit, um den übergeordneten Thread zu öffnen."
+  ],
+  "31c8f30f37ec949b": "Delegiert von einer verknüpften Umgebung. Verbinde dich damit, um den übergeordneten Thread zu öffnen.",
+  "a11ac76703e592b9": ["Übergeordneten Agenten auf ", ["label"], " öffnen"],
+  "eb06160a98c4dd18": [
+    "Arbeitet seit ",
+    {
+      "t": "WorkingTimer",
+      "i": 1
+    }
+  ],
+  "90e4f528f3f30fc2": "Arbeitet...",
+  "ca5397d714dca11e": [["name"], ", zoombares Bild"],
+  "a94e7cc3467cdfec": "Klicke zum Vergrößern oder zum Einpassen. Zum Zoomen zusammenziehen oder Ctrl+Scrollen, zum Verschieben scrollen oder ziehen. Enter schaltet den Zoom um, Plus oder Minus zoomt, 0 passt ein.",
+  "2fc7da2ccaeffac9": "Nachricht wurde möglicherweise nicht gesendet",
+  "28846ef77c2a6f87": "Nachricht nicht gesendet",
+  "8ffd6203ffaceda4": "Dein neuer Entwurf wurde behalten. Kopiere die fehlgeschlagene Nachricht, um sie erneut zu senden.",
+  "c069c56a37d2e044": "Dein neuer Entwurf wurde behalten.",
+  "39ca71ea767d048c": "Die Zwischenablage-API ist beim Kopieren der fehlgeschlagenen Nachricht nicht verfügbar.",
+  "9c010b165435c01c": "Die fehlgeschlagene Nachricht konnte nicht in die Zwischenablage kopiert werden.",
+  "c88afa0588d3f7a7": "Entwurf öffnen",
+  "2b998f08a74ca924": "Stream fehlgeschlagen.",
+  "a9c9ac8d192e9ac8": "Video wird verbunden…",
+  "b2c0f3e7631946a4": "Bild wird geladen…",
+  "d97b3b273277772c": "Bild einpassen",
+  "ad44ecf88755e999": "Tatsächliche Bildgröße",
+  "e45372c7581bd054": [["name"], " zoomen"],
+  "18040c4f55f3b533": "Version",
+  "bae66b38e31db722": "Verfügbarkeit, Versionen und Anmeldestatus der Anbieter aktualisieren. Aktualisierungen des Modellkatalogs folgen den Update-Prüfungen der Anbieter.",
+  "49811d498a77ce28": "Primäre Umgebung",
+  "72dea87608e4858d": ["Auf ", ["version"], " aktualisieren"],
+  "0b6c86f601844b68": "Keine verknüpften Umgebungen",
+  "d50466100b38d76a": "Verknüpfe einen anderen Rechner mit T3 Code, etwa einen VPS, damit Agenten hier dort Threads starten und steuern können.",
+  "0f9de8001f153304": "Automatisch (gemischt)",
+  "5e0da5abb10c02b6": "Ausgeschaltet",
+  "9d9a2dbc8c0ad072": ["Update verfügbar: ", ["serverVersion"], " → ", ["clientVersion"]],
+  "b0c86b3130480d20": [["label"], " ausschalten"],
+  "84cc62623bcaa084": [["label"], " einschalten"],
+  "9e36adf4dc5897ed": "Ausschalten",
+  "257f2edb4e1d924d": "Einschalten",
+  "5a3f881a6bc1c4ff": "Neuen Worktree erstellen",
+  "3b91d2c532294f88": "Projekt-Checkout verwenden",
+  "08dfe6dcf5ae8c40": "Bestimmten Checkout verwenden",
+  "83690272e2be1308": "Letzte eigene Nachricht",
+  "a5c1aee697204304": "Erstellungsdatum",
+  "68898ceffcc969e0": "Update verfügbar.",
+  "c509b1f3f867965e": "Installierte Anbieter-CLIs auf neuere Versionen prüfen und Aktualisierungen des Modellkatalogs abrufen. Wenn aus, erscheinen neue Modelle eventuell nicht.",
+  "609da998ca13521e": "Reihenfolge der Projekte in der Projektauswahl der Seitenleiste und in der Befehlspalette.",
+  "6b24800eb19dce6d": "Rotierte Logs",
+  "d2ec244eb75fd586": "Browser-Artefakte",
+  "13e7faef464f6529": [
+    [
+      "omitted",
+      "plural",
+      {
+        "one": [["environment"], ": ", ["count"], " weiteres Ergebnis."],
+        "other": [["environment"], ": ", ["count"], " weitere Ergebnisse."]
+      }
+    ]
+  ],
+  "6281b40ab653c771": [
+    ["removed"],
+    " entfernt, ",
+    ["kept"],
+    " behalten, ",
+    ["failed"],
+    " fehlgeschlagen"
+  ],
+  "4892f236ea587340": [["removed"], " entfernt, ", ["kept"], " behalten"],
+  "a34c210fdd0ac8e8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          "Letzte Ausführung ",
+          ["when"],
+          ". ",
+          ["bytes"],
+          " freigegeben. ",
+          ["count"],
+          " Element konnte nicht entfernt werden."
+        ],
+        "other": [
+          "Letzte Ausführung ",
+          ["when"],
+          ". ",
+          ["bytes"],
+          " freigegeben. ",
+          ["count"],
+          " Elemente konnten nicht entfernt werden."
+        ]
+      }
+    ]
+  ],
+  "25e962f28e8be4fb": ["Letzte Ausführung ", ["when"], ". ", ["bytes"], " freigegeben."],
+  "04c843c8b869cb4d": "Die letzte Ausführung konnte nicht geladen werden.",
+  "1225c4b6cfbd1c9c": "Letzte Ausführung wird geladen…",
+  "6614c00a9291c96a": "Die Bereinigung wurde noch nicht ausgeführt.",
+  "85d436536bd80295": ["Bereinigung auf ", ["label"], " fehlgeschlagen"],
+  "f6c8a58623c3a00c": ["Bereinigung auf ", ["label"], " konnte nicht ausgeführt werden"],
+  "412ef0a0a8c7d228": "Schalte eine Bereinigungsregel ein, um das zu nutzen.",
+  "78b926809086135f": "Wird gelöscht…",
+  "658e08b27c9e0eeb": "Letzte Ausführung",
+  "3d0e295b86d9e213": "Worktrees so viele Tage nach dem Erledigen ihres Threads entfernen. Bei 0 Tagen werden sie bei der nächsten Bereinigung entfernt. Branches und Thread-Verlauf bleiben erhalten.",
+  "3a8efe91af5691da": "Einschließlich ignorierter Dateien, außer node_modules.",
+  "57b6da999c6ba69d": "Löscht nicht versionierte und ignorierte Dateien, einschließlich .env.",
+  "1076a32182269155": "Behält Bearbeitungen und nicht versionierte Dateien. Löscht ignorierte Dateien, einschließlich .env.",
+  "80d58a3fd4e4212a": "Projekt",
+  "de770505be25f1ff": "Ordner",
+  "ada7b9a4d96959d2": "Thread",
+  "3c0300c97b7abfeb": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ": Nichts musste bereinigt werden."
+  ],
+  "2cd5344147152fed": "Verbinde die ausgewählten Checkouts oder aktualisiere ihre Umgebungen, um eine Projektüberschreibung zu speichern.",
+  "7adfab5b775b2fbe": ["Verbinde ", ["environment"], ", um diese Einstellung zu speichern."],
+  "12036a935185b94f": "Verbinde eine Umgebung, um diese Einstellung zu speichern.",
+  "12c1de79bb31a6e0": "speicher bereinigung jetzt ausführen ergebnisse bericht entfernt behalten fehlgeschlagen",
+  "39194bef4bf64ce3": "ausblenden anzeigen Seitenleiste Tabs Pull Requests Issues Nutzung",
+  "097214df6550b5b2": "projekte sortieren seitenleiste manuell erstellt zuletzt",
+  "8c7ca771b5379228": "Nicht alles konnte aktualisiert werden",
+  "9e415f0ae5ad30e1": "Anbieter-Update unterbrochen",
+  "f144193ca84271f5": "Kosten",
+  "fc41173bcd7495a4": "Anteil",
+  "0a492183a4c7bb3d": "Ohne Preis",
+  "fc5d76f09105e34d": "Show the Workstream control next to Attach as a pill or plain inline button.",
+  "03751ebe949bf003": "Always show thread: on",
+  "d25f2f7526409d19": "Always show thread: off",
+  "94b795f5659f51ad": "Always show: on. Keeps this thread visible even when the Workstream is collapsed.",
+  "f9473dae765debc1": "Always show: off. Click to keep this thread visible even when the Workstream is collapsed.",
+  "c65a9fd7d6faa469": "Thread started, but Always show failed",
+  "3ecf62d4a3fbb6d6": [["description"], " Use Always show on the thread to recover."],
+  "62787dfc0d7753b7": "Always show is unavailable in this environment.",
+  "51193c00b6c7443c": "This environment",
+  "e3ba2b12a7b6d7a7": "Couldn't confirm Always show. Check the thread's current setting.",
+  "8822be9126a985da": "Letzte Beitrittsprüfung",
+  "42ffac30ebf527b9": [["code"], " · Aktiv seit ", ["time"]],
+  "18660cf4b86c562f": [["code"], " · Behoben um ", ["time"]],
+  "9971ae2cae1008af": "Status wird geprüft",
+  "65cc15382cc0ff4a": "Zugriff wird geprüft",
+  "7cbdaa5e5b82439a": "Status veraltet",
+  "312fd14abb741b80": "Prüfung nicht möglich",
+  "f6df6fd9b0976840": [
+    "Führe das Update über „Verbindungen“ aus, nachdem der Laptop verifiziert wurde: ",
+    ["reason"]
+  ],
+  "76d72ecebc92e91f": "Über das Migrationslimit des Laptops",
+  "7f077a6f7a5a8548": [
+    "Kontext vorbereiten, während der Agent mit ",
+    ["providers"],
+    " arbeitet. In Codex-Tests sanken Pausen von 7–8 Sekunden auf etwa 20 ms. Codex benötigt Remote-Kompaktierung v2 und übernimmt Änderungen im nächsten Zug."
+  ],
+  "b587ba15d20394a8": [["count"], " Ausführungen laufen"],
+  "b3b574a4fc90cc14": [["items"], " und ", ["last"]],
+  "e383e5fef833243b": "Gruppe umbenennen",
+  "917a4fde1c0f4874": "Aktualisiere ältere Server, um diese Einstellung zu speichern.",
+  "16dc67f5429d8bae": "Hintergrundarbeit",
+  "b0f0eb1ac68d5dc8": "Zwischenablage-API nicht verfügbar.",
+  "d4f75b155683fe16": "Übersprungene Runden werden geladen…",
+  "d97ed11658559960": "Übersprungene Runden laden",
+  "84abaaf04253aea5": "Die Arbeit wartet auf eine freie CPU oder auf die Festplatte, daher laufen Agents langsam.",
+  "cbe29abb29b7b6e7": "Umgebung und Worktree",
+  "1fdf38562bbcf86e": "Nach einer Claude- oder Codex-Runde eine vorhergesagte nächste Nachricht im leeren Eingabefeld anzeigen. Tab übernimmt sie. Jede ist eine zusätzliche gecachte Anfrage in deinem Tarif. Erfordert Codex 0.165+. Claude-Threads werden nach einem Neustart aktualisiert.",
+  "cdeb60d92a16086a": "Erreicht jedes Repository, auf das dein Atlassian-Konto zugreifen kann. Gib ihm Lese- und Schreibzugriff auf Repositorys und Pull Requests sowie read:user:bitbucket und read:workspace:bitbucket.",
+  "88466f5a03be2419": "Umgebungsweite Einstellung. Wähle eine Umgebung, um sie zu ändern.",
+  "c5f83d20a9dc96d6": "MCP-Server gelten für die gesamte Umgebung. Wähle „Alle Projekte“, um sie zu ändern.",
+  "2e31de228d8d4aa6": "Umgebungsweite Einstellung. Wähle eine Umgebung, um sie zu ändern.",
+  "79c1175191d93fb9": "Die Arbeit wartet die meiste Zeit auf eine freie CPU, daher laufen Agents und Builds langsam.",
+  "a6932d527b6e3772": "Die Arbeit wartet die meiste Zeit auf Lese- und Schreibzugriffe der Festplatte, daher laufen Agents langsam.",
+  "9061c9db0c7c9863": "Gruppe umbenennen",
+  "6bf3499c98fc67f2": "Aufgeweckt",
+  "b6ce3d3b43671157": "Konto",
+  "b3f11f03195b5d6b": "Wöchentlich",
+  "9cdef6d684681d39": "Monatlich",
+  "bc16681dd895f297": [["ready"], " von ", ["total"], " jetzt bereit"],
+  "1d3c43da6f19c73b": "Aktualisierung nötig",
+  "e3850871b1b234e2": "Unvollständige Daten",
+  "fc18083961f52b71": "Einige Modelle verfügbar",
+  "2b6ecc8373491465": ["Limit für ", ["limit"], " erreicht"],
+  "9977241166f6d901": "Jetzt bereit",
+  "8d5e528dbc9f8bd6": [["percent"], " % gesperrt"],
+  "6fbe3421e2527dd8": "Zeitpunkt der Rücksetzung unbekannt",
+  "c869bd16674a6906": [["ready"], " bereit · ", ["blocked"], " gesperrt"],
+  "c56ece1ac6850be6": [["current"], " von ", ["accounts"], " melden Daten"],
+  "ee67c737bd70c2ea": [["ready"], "/", ["accounts"], " bereit"],
+  "c89b3fb569acc63f": [["current"], " von ", ["accounts"], " aktuell"],
+  "d6139ba34dc6f626": [["percent"], " % verfügbar"],
+  "ccef55b7b4072319": [["amount"], " von ", ["capacity"], " ", ["plan"], "-Einheiten"],
+  "de16fd676666f667": [["amount"], "× das volle Kontingent"],
+  "306dd5e42c1a131d": "Nach Tarif gewichtet",
+  "3072c40642c7d8b0": [["current"], "/", ["accounts"], " aktuell"],
+  "97c571f70aed6998": "Letzte Meldung",
+  "0f0acb687c7477c6": ["Freigabe ", ["time"]],
+  "5fa0a44d11531c75": "Freigabezeit unbekannt",
+  "4bf6211e5871f29b": ["Auffüllung ", ["time"]],
+  "bb6aa9672acc773d": "Rücksetzung später als üblich",
+  "864a3c4e018e6a72": "Wenig übrig",
+  "ee52e0a89639448b": "Verbrauch zu hoch",
+  "5cbeab7bc06cd98b": "Freigabe",
+  "8f9fffc1bb483d73": [["count"], " Geräte"],
+  "194095a54a185d97": ["Neueste Daten von ", ["machine"]],
+  "70fa821e7d835c51": "Guthaben für Rücksetzungen",
+  "079c938b15263152": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["shown"], " Thread mit Pull Request"],
+        "other": [["shown"], " Threads mit Pull Request"]
+      }
+    ]
+  ]
 }

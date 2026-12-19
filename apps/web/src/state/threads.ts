@@ -23,7 +23,12 @@ import {
 } from "@t3tools/client-runtime/state/threads";
 import { isBranchPullRequestLinkedElsewhere } from "@t3tools/client-runtime/thread-pull-requests";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  OrchestrationV2ThreadShell,
+  ScopedThreadRef,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
@@ -116,6 +121,44 @@ export function useEnvironmentThread(
   );
   const state = AsyncResult.getOrElse(result, () => EMPTY_ENVIRONMENT_THREAD_STATE);
   return state;
+}
+
+const EMPTY_BACKGROUND_WORK_FRESHNESS = {
+  detailAppliedSequence: null as number | null,
+  shellSnapshotSequence: null as number | null,
+  shell: null as OrchestrationV2ThreadShell | null,
+};
+const EMPTY_BACKGROUND_WORK_FRESHNESS_ATOM = Atom.make(EMPTY_BACKGROUND_WORK_FRESHNESS);
+const backgroundWorkFreshnessAtom = Atom.family((key: string) =>
+  Atom.make((get) => {
+    const ref = parseThreadKey(key);
+    const state = Option.getOrNull(
+      AsyncResult.value(get(environmentThreads.stateAtom(ref.environmentId, ref.threadId))),
+    );
+    const snapshot = get(environmentSnapshotAtom(ref.environmentId));
+    return {
+      detailAppliedSequence: state?.appliedSequence ?? null,
+      shellSnapshotSequence: snapshot?.snapshotSequence ?? null,
+      shell: snapshot?.threads.find((thread) => thread.id === ref.threadId) ?? null,
+    };
+  }),
+);
+
+export function useThreadBackgroundWorkFreshness(
+  ref: ScopedThreadRef | null,
+  shell: OrchestrationV2ThreadShell | null,
+) {
+  const freshness = useAtomValue(
+    ref === null
+      ? EMPTY_BACKGROUND_WORK_FRESHNESS_ATOM
+      : backgroundWorkFreshnessAtom(threadKey(ref)),
+  );
+  return {
+    detailAppliedSequence: freshness.detailAppliedSequence,
+    // Family/search rows have separate watermarks; the enclosing live shell cannot date them.
+    shellSnapshotSequence:
+      shell !== null && freshness.shell === shell ? freshness.shellSnapshotSequence : null,
+  };
 }
 
 /** Whether another thread on this thread's shared checkout linked the branch pull request. */

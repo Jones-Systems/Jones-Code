@@ -3,6 +3,7 @@ import type { SnoozePreset } from "@t3tools/client-runtime/state/thread-settled"
 import { mSource, msg } from "gt-react";
 
 import type { MessageResolver } from "../i18n/messages";
+import type { EnvironmentScopeAccess } from "../state/session";
 
 export type ThreadActionMenuId =
   | "environment-access-status"

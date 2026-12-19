@@ -2,12 +2,18 @@ import { useAtomValue } from "@effect/atom-react";
 import { selectProjectGroupingSettings } from "@t3tools/client-runtime/state/project-grouping";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import type { ThreadContextRecord, ProjectId } from "@t3tools/contracts";
+import {
+  isDelegatedAppThread,
+  type OrchestrationV2ThreadLinkMetadata,
+  type ThreadContextRecord,
+} from "@t3tools/contracts";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { MessagesSquareIcon } from "lucide-react";
 import { useGT } from "gt-react";
 
 import { useClientSettings } from "~/hooks/useSettings";
+import { SubagentTag } from "~/jones/remoteAgentLineage/SubagentTag";
+import { useLinkedThreadWorkstreamMenu } from "~/jones/workstreams/useLinkedThreadWorkstreamMenu";
 import { useProjectIconFallbacks } from "~/state/projects";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { resolveThreadOpenRoute } from "~/lib/sideChatPane";
@@ -25,6 +31,8 @@ const selectShellTitle = (shell: EnvironmentThreadShell | null) =>
   shell === null ? null : shell.title.trim();
 const selectShellProjectId = (shell: EnvironmentThreadShell | null) =>
   shell === null ? null : shell.projectId;
+const selectShellIsSubagent = (shell: EnvironmentThreadShell | null) =>
+  shell === null ? null : isDelegatedAppThread(shell);
 
 export function ThreadContextChip(props: {
   record: Pick<ThreadContextRecord, "environmentId" | "threadId" | "title" | "excerpt">;
@@ -38,23 +46,24 @@ export function ThreadContextChip(props: {
   const shellAtom = environmentThreadShells.quietThreadShellAtom(threadRef);
   const shellTitle = useAtomValue(shellAtom, selectShellTitle);
   const shellProjectId = useAtomValue(shellAtom, selectShellProjectId);
+  const shellIsSubagent = useAtomValue(shellAtom, selectShellIsSubagent);
   const lookup = useEnvironmentQuery(
-    shellTitle === null && props.projectId === undefined
+    shellTitle === null && props.metadata === undefined
       ? orchestrationEnvironment.threadLinkMetadata({
           environmentId,
           input: { threadIds: [threadId] },
         })
       : null,
   );
-  const metadata = lookup.data?.[threadId];
-  const projectId = shellProjectId ?? props.projectId ?? metadata?.projectId;
+  const metadata = props.metadata === undefined ? lookup.data?.[threadId] : props.metadata;
+  const projectId = shellProjectId ?? metadata?.projectId;
   const project = useProject(projectId ? scopeProjectRef(environmentId, projectId) : null);
   const groupingSettings = useClientSettings(selectProjectGroupingSettings);
   const iconFallbacks = useProjectIconFallbacks(project, groupingSettings);
   const title = shellTitle || metadata?.title.trim() || props.record.title;
   const navigate = useNavigate();
-  const resolved = shell !== null || metadata != null;
-  const isSubagent = shell ? isDelegatedAppThread(shell) : metadata?.isSubagent === true;
+  const resolved = shellTitle !== null || metadata != null;
+  const isSubagent = shellIsSubagent ?? metadata?.isSubagent === true;
   const workstream = useLinkedThreadWorkstreamMenu(
     resolved && !props.unreadable ? { environmentId, id: threadId } : null,
   );
@@ -105,15 +114,15 @@ export function ThreadContextChip(props: {
           </ContextChip>
         }
       />
-      <ThreadHoverCardPopup side="top">
-        <ThreadChipHoverCard
-          threadRef={threadRef}
-          title={title}
-          project={project}
-          iconFallbacks={iconFallbacks}
-          unreadable={props.unreadable === true}
-        />
-      </ThreadHoverCardPopup>
+      <TooltipPopup side="top">
+        {resolved ? gt`Open thread` : gt`Thread no longer available`}
+        {props.record.excerpt?.status === "captured"
+          ? ". bounded point-in-time context attached"
+          : props.record.excerpt?.status === "unavailable"
+            ? `. context unavailable: ${props.record.excerpt.reason.replaceAll("_", " ")}; thread identity retained`
+            : ""}
+      </TooltipPopup>
+      {workstream.picker}
     </Tooltip>
   );
 }

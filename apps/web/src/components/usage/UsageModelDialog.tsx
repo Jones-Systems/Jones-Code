@@ -2,6 +2,7 @@ import { T, useGT, useLocale, Var, plural, part } from "gt-react";
 import { formatPercent, formatTokens, formatUsd } from "@t3tools/shared/usageFormat";
 import { isModelCostUnknown, type ModelTotals } from "@t3tools/shared/usageMerge";
 
+import { UsageModelTokenStats } from "../../jones/usage/UsageModelTokenStats";
 import {
   mergeAnsweredUsage,
   type EnvironmentUsageStatus,

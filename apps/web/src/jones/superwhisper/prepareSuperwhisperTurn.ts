@@ -42,13 +42,13 @@ import { countPreparingComposerImages } from "../../components/chat/preparingCom
 import { resolveComposerProviderModel } from "../../components/chat/useComposerProviderModel";
 import { threadHandoffSendBlockReason } from "../../components/chat/ThreadHandoffBanner";
 import { getClientSettings, mergeEnvironmentSettings } from "../../hooks/useSettings";
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/messages";
 import { startAttachmentUpload } from "../../lib/attachmentUploadQueue";
 import { threadHasStarted } from "../../lib/chatThreadActions";
 import {
   collectInlineContextIds,
   formatInlineContextReference,
-} from "../../lib/composerContextReferences";
+} from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { buildMessageContext, responseContextReference } from "../../lib/composerContextRecords";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { derivePhase } from "../../session-logic";

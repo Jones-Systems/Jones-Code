@@ -71,37 +71,54 @@ vi.mock(import("@effect/atom-react"), async (original) => ({
   useAtomValue: (() => false) as never,
 }));
 
-vi.mock(import("../../state/entities"), () => ({
-  useReopenedRemoteTasks: () => new Set(),
-  useQuietThreadShell: ((ref: { environmentId: EnvironmentId; threadId: ThreadId } | null) =>
-    ref ? (state.remoteShells.get(`${ref.environmentId}/${ref.threadId}`) ?? null) : null) as never,
-  useQuietThreadShellSelector: ((
-    ref: { environmentId: EnvironmentId; threadId: ThreadId } | null,
-    select: (shell: { title: string } | null) => unknown,
-  ) =>
-    select(
-      ref ? (state.remoteShells.get(`${ref.environmentId}/${ref.threadId}`) ?? null) : null,
-    )) as never,
-  useQuietThreadProjection: ((ref: unknown) =>
-    ref === null ? null : { projection: state.projection }) as never,
-  useThreadRelationshipShells: (() =>
-    state.projection === null
-      ? []
-      : [(state.projection as { thread: unknown }).thread, ...state.relatedShells]) as never,
-  useProjects: (() => []) as never,
-  useHiddenThreadKeys: (() => new Set()) as never,
-  useAnyEnvironmentHiding: (() => false) as never,
-  useThreadHasSubagents: (() => false) as never,
-}));
-vi.mock(import("../../state/environments"), () => ({
-  // The click rule reads the client setting, whose module asks for these.
-  useEnvironments: (() => []) as never,
-  usePrimaryEnvironment: (() => null) as never,
-  useEnvironment: ((id: EnvironmentId | null) =>
-    id !== null && id === state.connectedEnvironment
-      ? { label: "Linked machine", connection: { phase: "connected" } }
+vi.mock(import("../../state/entities"), async (original) => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    ...(await original()),
+    useThreadProjection: ((ref: unknown) =>
+      ref === null ? null : { projection: state.projection }) as never,
+    useQuietThreadShell: (ref) =>
+      useSyncExternalStore(subscribeRemote, () =>
+        ref === null
+          ? null
+          : (state.remoteShells.get(`${ref.environmentId}/${ref.threadId}`) ?? null),
+      ) as never,
+    useQuietThreadShellSelector: ((
+      ref: { environmentId: EnvironmentId; threadId: ThreadId } | null,
+      select: (shell: { title: string } | null) => unknown,
+    ) =>
+      useSyncExternalStore(subscribeRemote, () =>
+        select(
+          ref === null
+            ? null
+            : ((state.remoteShells.get(`${ref.environmentId}/${ref.threadId}`) as {
+                title: string;
+              } | null) ?? null),
+        ),
+      )) as never,
+    useQuietThreadProjection: ((ref: unknown) =>
+      ref === null ? null : { projection: state.projection }) as never,
+    useThreadRelationshipShells: (() =>
+      state.projection === null
+        ? []
+        : [(state.projection as { thread: unknown }).thread, ...state.relatedShells]) as never,
+    useProjects: (() => []) as never,
+    useHiddenThreadKeys: () => state.hiddenThreadKeys,
+    useAnyEnvironmentHiding: (() => false) as never,
+    // `useAtomValue` is stubbed to false above, so the real hook would not return a set.
+    useReopenedRemoteTasks: (() => new Set()) as never,
+    useThreadHasSubagents: (() => false) as never,
+  };
+});
+vi.mock(import("../../state/environments"), async (original) => ({
+  ...(await original()),
+  useEnvironments: (() => ({ environments: [] })) as never,
+  useEnvironment: ((id: string | null) =>
+    id !== null && (id === state.connectedEnvironment || state.connectedEnvironments.has(id))
+      ? { label: id, connection: { phase: "connected" } }
       : null) as never,
-  useEnvironmentProvidersIgnoringCheckedAt: () => state.providers,
+  useEnvironmentProviders: (() => new Map()) as never,
+  useEnvironmentProvidersIgnoringCheckedAt: (() => new Map()) as never,
 }));
 vi.mock(import("../../state/peerLinks"), async (original) => ({
   ...(await original()),
@@ -166,7 +183,6 @@ import { useRightPanelStore, selectThreadRightPanelState } from "../../rightPane
 import { makeThreadProjectionFixture } from "../../test-fixtures";
 import { ToastProvider } from "../ui/toast";
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
-import * as DateTime from "effect/DateTime";
 
 const environmentId = EnvironmentId.make("environment");
 const threadId = ThreadId.make("fork");
@@ -810,7 +826,8 @@ it("shows a queued follow-up to a linked-environment thread in that thread's one
       showSideChats
     />,
   );
-  await expect.element(screen.getByText("Lineage · 1 running")).toBeVisible();
+  // Jones folds Lineage into Linked; one linked-environment thread is one running entry.
+  await expect.element(screen.getByText(/^Linked · 1 running/)).toBeVisible();
   // Previous agents stays collapsed, so every visible row is in the active group.
   expect(screen.getByRole("button", { name: /Remote work/ }).all()).toHaveLength(1);
 });

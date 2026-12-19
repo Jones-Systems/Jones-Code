@@ -11,7 +11,7 @@ import {
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import type { ThreadActionMenuId } from "../../components/threadActionMenu.logic";
 import { toastManager } from "../../components/ui/toast";
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/messages";
 import { showPersonalAssignment, showPersonalFailure } from "./personalNotifications";
 import { resolveWorkstreamMenuIconImages } from "./workstreamNameIconMenuImages";
 import type { WorkstreamNameIconProject } from "./WorkstreamNameIconPicker";

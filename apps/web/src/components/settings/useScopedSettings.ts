@@ -163,7 +163,9 @@ function useRunScopedPlan() {
 
 export function useUpdateScopedSettings() {
   const m = useMessages();
-  const { scope, environments, deviceOnly } = useSettingsScope();
+  const { scope, environments, target, targets, deviceOnly } = useSettingsScope();
+  const providersByEnvironment = useEnvironmentProviders();
+  const settings = useMergedSettings(target?.settings ?? DEFAULT_SERVER_SETTINGS);
   const run = useRunScopedPlan();
   /** `onFailed` runs when any target rejects or drops the patch, so a draft can fall back. */
   return (
@@ -172,7 +174,24 @@ export function useUpdateScopedSettings() {
   ) =>
     run(
       environments,
-      (current) => planScopedSettingsPatch(scope, current, patch, { deviceOnly }, m),
+      (current) =>
+        planScopedSettingsPatch(
+          scope,
+          current,
+          patch,
+          { deviceOnly },
+          createModelSelectionResolver(
+            {
+              representative: target,
+              targets,
+              providersByEnvironment,
+              settingsForDestination: (destination) =>
+                mergeEnvironmentSettings(destination.settings, settings),
+            },
+            options,
+          ),
+          m,
+        ),
       options?.onFailed,
     );
 }

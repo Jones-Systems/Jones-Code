@@ -270,15 +270,27 @@ export async function downloadLocalUpdate(
 }
 
 export async function installLocalUpdate(
-  bridge: DesktopBridge,
-  expectedVersion: string,
+  bridge: Pick<DesktopBridge, "getUpdateState" | "installUpdate" | "fleetUpdates" | "installPlan"> &
+    Partial<Pick<DesktopBridge, "onUpdateState">>,
+  expectedVersion: string | undefined,
   reportError: ReportLocalUpdateError = toastUpdateError,
 ): Promise<boolean> {
   try {
-    const result = await installDesktopUpdate(bridge, expectedVersion);
+    // Update everything installs after its own download finishes, so the rendered
+    // state can predate the staged selection that the installer requires.
+    const current = await bridge.getUpdateState();
+    const jonesInstall = current.jones !== undefined;
+    const result = jonesInstall
+      ? await installLocalDesktopUpdate(bridge, current)
+      : await installDesktopUpdate(bridge, expectedVersion);
     if (result.completed && result.accepted) return true;
     const m = await getMessages();
-    const actionError = getDesktopUpdateActionError(result, expectedVersion, m);
+    // A Jones install selects its staged handle, not the upstream downloaded version.
+    const actionError = getDesktopUpdateActionError(
+      result,
+      jonesInstall ? undefined : expectedVersion,
+      m,
+    );
     if (actionError) {
       reportError(m(msg("Could not install update")), actionError);
       return false;
@@ -299,7 +311,8 @@ export async function confirmAndInstallLocalUpdate(
   state: DesktopUpdateState,
 ) {
   const version = state.downloadedVersion;
-  if (!version) return;
+  // A Jones install selects its staged build, so it does not need an upstream downloaded version.
+  if (!version && state.jones === undefined) return;
   const m = await getMessages();
   try {
     const confirmed = await ensureLocalApi().dialogs.confirm(
@@ -314,7 +327,7 @@ export async function confirmAndInstallLocalUpdate(
     );
     return;
   }
-  await installLocalUpdate(bridge, version);
+  await installLocalUpdate(bridge, version ?? undefined);
 }
 
 function ManualUpdateNotice({
@@ -469,11 +482,22 @@ function SidebarUpdateControl() {
   const isDownloading = state?.status === "downloading";
   const localUpdateVersion =
     state && action !== "none" ? getDesktopUpdateDownloadedVersion(state) : null;
+  const desktopJonesTarget =
+    state !== null && action !== "none" && !isDesktopUpdateButtonDisabled(state)
+      ? targetForDesktop(state)
+      : undefined;
   // A ready installer stays on the version the user confirmed. Only a download refreshes the feed.
   const everything = useUpdateEverything(
     localUpdateVersion,
     undefined,
+    (isConfirmingEverything ? reviewedBuild?.sourceSha : undefined) ??
+      desktopJonesTarget?.sourceSha,
     isConfirmingEverything && action === "download",
+  );
+  const review = useJonesBulkReview(
+    isConfirmingEverything ? reviewedBuild : undefined,
+    installPlan,
+    everything.rows,
   );
   const checkProviderUpdates = useCheckProviderUpdates();
   const providerCheckFailed = useAtomValue(providerUpdateCheckFailedAtom);
@@ -609,30 +633,7 @@ function SidebarUpdateControl() {
       setIsCheckAnimationLatched(true);
       setCheckAnimationKey((key) => key + 1);
     }
-    const appCheck = bridge
-      .checkForUpdate()
-      .then((result) => {
-        if (result.checked) return;
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: gt`Could not check for updates`,
-            description:
-              updatesDenial ??
-              result.state.message ??
-              gt`Automatic updates are not available in this build.`,
-          }),
-        );
-      })
-      .catch((error) => {
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: gt`Could not check for updates`,
-            description: thrownErrorMessage(error, messages) ?? gt`Update check failed.`,
-          }),
-        );
-      });
+    const appCheck = checkForSidebarUpdate(bridge);
     setProviderCheck("button");
     const providersChecked = checkProviderUpdates().finally(() => setProviderCheck(null));
     void Promise.allSettled([appCheck, providersChecked]).then(() => setIsActionPending(false));
@@ -678,12 +679,9 @@ function SidebarUpdateControl() {
     setIsActionPending(false);
     if (result._tag === "Failure") {
       const error = squashAtomCommandFailure(result);
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: gt`Could not update everything`,
-          description: thrownErrorMessage(error, messages) ?? gt`An unexpected error occurred.`,
-        }),
+      toastUpdateError(
+        providersOnly ? gt`Could not update providers` : gt`Could not update everything`,
+        thrownErrorMessage(error, messages) ?? gt`An unexpected error occurred.`,
       );
     }
   };

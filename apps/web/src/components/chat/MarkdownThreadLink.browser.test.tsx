@@ -51,6 +51,10 @@ vi.mock(import("../../state/threads"), async () => {
   };
 });
 vi.mock(import("../../state/entities"), () => ({
+  useQuietThreadProjection: (ref) =>
+    ref === HERE && state.remoteChild
+      ? ({ projection: { subagents: [{ remoteChild: state.remoteChild }] } } as never)
+      : null,
   readThreadShell: ((ref: { environmentId: string } | null) =>
     ref?.environmentId === "remote"
       ? state.remote

@@ -117,6 +117,7 @@ export function resolveContextStripLabelsCompact(input: {
 }
 
 export function resolveEnvModeLabel(mode: EnvMode, resolve: MessageResolver = mSource): string {
+  if (mode === "auto") return resolve(msg("On write"));
   return mode === "worktree" ? resolve(msg("New worktree")) : resolve(msg("Current checkout"));
 }
 

@@ -420,6 +420,8 @@ const LISTBOX_LABEL_BY_TRIGGER: Record<ComposerTriggerKind, string> = {
   path: msg("Files and folders"),
   "pull-request": msg("Pull requests"),
   "slash-command": msg("Commands"),
+  // Jones: the shared trigger type carries the `/model` query kind.
+  "slash-model": msg("Models"),
   skill: msg("Skills"),
 };
 

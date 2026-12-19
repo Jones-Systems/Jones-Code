@@ -127,6 +127,7 @@ function getSelectedTraits(
   modelOptions: ProviderOptions | null | undefined,
   allowPromptInjectedEffort: boolean,
   includePlanAgent: boolean | undefined,
+  displayCapabilities?: ModelCapabilities,
   resolve: MessageResolver = mSource,
 ) {
   const caps =
@@ -262,6 +263,7 @@ export function getReasoningTraitStep(
     prompt: string;
     includePlanAgent?: boolean | undefined;
     direction: 1 | -1;
+    displayCapabilities?: ModelCapabilities | undefined;
   },
   m: M,
 ) {
@@ -273,6 +275,7 @@ export function getReasoningTraitStep(
     input.modelOptions,
     true,
     input.includePlanAgent,
+    input.displayCapabilities,
     m,
   );
   if (selected.modelIsUnavailable || selected.ultrathinkInBodyText) return null;

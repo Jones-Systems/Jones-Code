@@ -115,7 +115,24 @@ export function DeviceStreamView(props: {
   const onInputCancel = (cancel: (() => void) | null) => {
     cancelPhoneInputRef.current = cancel;
   };
-  const access = useDeviceHubAccess(props.environmentId, props.hostId);
+  const pointerActive = useRef(false);
+  const {
+    route,
+    proxy: proxyAccess,
+    retryAccess,
+    lifecycle,
+  } = useDeviceStreamRoute({
+    environmentId: props.environmentId,
+    hostId: props.hostId,
+    deviceId: props.deviceId,
+    platform: props.platform,
+    visible: props.visible,
+    retire: () => {
+      pointerActive.current = false;
+      cancelPhoneInput();
+    },
+  });
+  const access = route?.access ?? null;
   const resolve = useStableCallback(useMessages());
   const ownViewId = useId();
   const viewId = props.viewId ?? ownViewId;

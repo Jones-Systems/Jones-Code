@@ -101,7 +101,6 @@ export async function startFanoutThread(input: {
   readonly start: (threadId: ThreadId) => Promise<AtomCommandResult<unknown, unknown>>;
   readonly openThread: (threadId: ThreadId) => void;
 }): Promise<boolean> {
-  const m = await getMessages();
   const { retryKey, uncertainSubmissions } = input;
   const uncertainThreadId = uncertainSubmissions.get(retryKey);
   const targetThreadId = uncertainThreadId ?? input.targetThreadId ?? newThreadId();
@@ -114,6 +113,7 @@ export async function startFanoutThread(input: {
   };
   try {
     if (uncertainThreadId) {
+      const m = await getMessages();
       throw new Error(
         m(
           msg(
@@ -122,6 +122,7 @@ export async function startFanoutThread(input: {
         ),
       );
     }
+    // Jones: register before any await, so an echo that beats the ACK still accepts the send.
     input.whenAccepted?.(accept);
     requestMayHaveStarted = true;
     const result = await input.start(targetThreadId);
@@ -144,6 +145,7 @@ export async function startFanoutThread(input: {
       uncertainSubmissions.set(retryKey, targetThreadId);
     }
     const retainedThreadId = uncertainSubmissions.get(retryKey);
+    const m = await getMessages();
     const failureToastId = toastManager.add(
       stackedThreadToast({
         type: "error",

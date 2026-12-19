@@ -33,7 +33,7 @@ import {
 import { ThreadContextDragGhost } from "../../components/chat/ThreadContextDragGhost";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 import { useComposerDraftStore } from "../../composerDraftStore";
-import { collectInlineContextIds } from "../../lib/composerContextReferences";
+import { collectInlineContextIds } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import {
   insertWorkstreamReference,
   workstreamReferenceDropHandlers,

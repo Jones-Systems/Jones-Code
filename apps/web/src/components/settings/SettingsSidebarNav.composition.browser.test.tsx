@@ -6,7 +6,7 @@ import { SidebarProvider } from "../ui/sidebar";
 import { SettingsBreadcrumb } from "./SettingsBreadcrumb";
 import { SettingsSidebarNav } from "./SettingsSidebarNav";
 import { settingsNavGroups, SETTINGS_NAV_LABELS, type SettingsSearchItem } from "./settingsSearch";
-import { m } from "../../i18n/messages";
+import { m } from "../../jones/i18n/messages";
 
 const THEME_ITEM: SettingsSearchItem = { id: "theme", title: "Theme", to: "/settings/appearance" };
 const settingsSearch = vi.hoisted((): { items: ReadonlyArray<SettingsSearchItem> } => ({

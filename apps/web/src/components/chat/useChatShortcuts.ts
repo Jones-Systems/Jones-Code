@@ -44,13 +44,17 @@ const SIDE_CHAT_PANE_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   "rightPanel.close",
   "rightPanel.toggleMaximized",
 ]);
-/** A side chat's own commands, run from anywhere in its pane. */
+/**
+ * A side chat's own commands, run from anywhere in its pane, and the Thread Details dock its
+ * host may give it.
+ */
 const SIDE_CHAT_OWN_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   "chat.find",
   "thread.copyReference",
   "thread.toggleRead",
   "thread.steerQueuedMessage",
   "thread.editQueuedMessage",
+  "threadPanel.toggle",
   "thread.previousTurn",
   "thread.nextTurn",
 ]);
@@ -221,7 +225,10 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
       return;
     }
     if (!input.enabled || isCommandPaletteOpen(view)) return;
-    const inSideChatPane = sideChatOwnerFor(event.target) !== null;
+    const sideChat = sideChatOwnerFor(event.target);
+    const inSideChatPane = sideChat !== null;
+    // Jones: a gutter pop-out's side chat keeps its own shortcuts.
+    if (sideChat?.closest("[data-jones-popout-slot]")) return;
     if (!inSideChatPane && handleFindShortcut(event)) return;
     const terminalFocusOwner = getTerminalFocusOwner(doc);
     if (event.defaultPrevented && terminalFocusOwner === null) return;
@@ -318,8 +325,12 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
   });
   const handleSideChatShortcut = useEffectEvent((event: KeyboardEvent, pane: HTMLElement) => {
     if (event.defaultPrevented || isCommandPaletteOpen(view)) return;
-    if (sideChatOwnerFor(event.target) !== pane || !isSideChatCommandTarget(event.target)) return;
-    if (handleFindShortcut(event)) return;
+    const owner = sideChatOwnerFor(event.target);
+    // Jones: a gutter pop-out slot owns the panel chords of the side chat nested in it.
+    const ownsPanel = owner?.closest("[data-jones-popout-slot]") === pane;
+    if (owner !== pane && !ownsPanel) return;
+    if (owner === pane && isSideChatCommandTarget(event.target) && handleFindShortcut(event))
+      return;
     const command = resolveChatShortcutCommand(event, input.keybindings, input.scriptKeybindings, {
       matchCommand: (candidate) =>
         SIDE_CHAT_OWN_COMMANDS.has(candidate) ||

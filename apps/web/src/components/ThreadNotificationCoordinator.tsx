@@ -435,6 +435,14 @@ export function startThreadNotifications(
           const current = entry.previous.get(threadId);
           if (current && visitedAtMs(current.thread) <= visitedAtMs(state.thread)) {
             present(environmentId, state, kind, m);
+            // Jones: a request resolved while messages loaded found nothing to close then.
+            closeResolvedNotifications(
+              resolvedRequestKeys({
+                environmentId,
+                priorRequestId: state.requestId,
+                nextRequestId: current.requestId,
+              }),
+            );
           }
         });
       }),

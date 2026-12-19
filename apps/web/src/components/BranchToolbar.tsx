@@ -933,6 +933,7 @@ export const BranchToolbar = memo(function BranchToolbar({
             {...runContextProps}
             mode="machine"
             badgeWorkspaceMode={badgeWorkspaceMode && showGitControls}
+            origin={<MachineOrigin environmentId={environmentId} threadId={threadId} />}
           />
         ) : null}
         {showWorkspaceRow ? <RunContextSelector {...runContextProps} mode="workspace" /> : null}

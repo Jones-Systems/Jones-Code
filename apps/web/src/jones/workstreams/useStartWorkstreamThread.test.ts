@@ -22,7 +22,7 @@ vi.mock("@tanstack/react-router", () => ({
 }));
 vi.mock("gt-react", async (importOriginal) => {
   const gt = await importOriginal<typeof import("gt-react")>();
-  return { ...gt, useMessages: () => gt.mFallback };
+  return { ...gt, useMessages: () => gt.mSource };
 });
 vi.mock("../../state/environments", () => ({
   usePrimaryEnvironmentId: () => fixtures.primaryId,

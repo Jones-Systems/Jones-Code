@@ -46,6 +46,7 @@ import {
   boundAttachmentIds,
   optimisticMessageAttachments,
   type ComposerSendSnapshot,
+  deriveComposerSendTitle,
   type makeThreadErrorSetter,
 } from "../ChatView.logic";
 import {
@@ -57,7 +58,6 @@ import {
   startFanoutThread,
 } from "./chatViewSend";
 import type { useLocalDispatchState } from "./useLocalDispatchState";
-import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
 
 interface MultipleModelSendInput {
   readonly environmentId: EnvironmentId;
@@ -144,7 +144,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
     readonly draftChangedDuringPreparation: () => boolean;
     readonly onNewThreadAccepted?: ((thread: ScopedThreadRef) => void) | undefined;
   }) => {
-    const { attachments: attachmentsSnapshot, messageText } = sendSnapshot;
+    const { attachments: attachmentsSnapshot } = sendSnapshot;
     const planned = targets.map((target) => {
       const retryKey = JSON.stringify([
         routeThreadKey,
@@ -199,12 +199,16 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
         boundAttachmentIds(attachments, attachmentsSnapshot),
       );
       const title = deriveComposerSendTitle(sendSnapshot, m);
-      clearComposerDraftContent(composerDraftTarget);
-      if (currentRouteThreadKeyRef.current === routeThreadKey) {
-        promptRef.current = "";
-        composerRef.current?.resetCursorState();
-      }
-      clearedDraft = true;
+      clearedDraft =
+        clearSubmittedComposer({
+          routeThreadKey,
+          currentRouteThreadKeyRef,
+          composerDraftTarget,
+          promptRef,
+          expectedDraft: submittedComposerDraft,
+          isCurrentSend,
+          resetCursor: () => composerRef.current?.resetCursorState(),
+        }) !== null;
       const clearedDraftSnapshot = useComposerDraftStore
         .getState()
         .getComposerDraft(composerDraftTarget);

@@ -330,7 +330,7 @@ describe("sidebar combined update install", () => {
   it("reads the current selection and forwards its staged handle", async () => {
     const bridge = installBridge(staged);
     const reportError = vi.fn();
-    expect(await installLocalUpdate(bridge, reportError)).toBe(true);
+    expect(await installLocalUpdate(bridge, undefined, reportError)).toBe(true);
     expect(bridge.getUpdateState).toHaveBeenCalledOnce();
     expect(bridge.installUpdate).toHaveBeenCalledExactlyOnceWith("staged-1");
     expect(reportError).not.toHaveBeenCalled();
@@ -347,14 +347,14 @@ describe("sidebar combined update install", () => {
       ...installBridge(staged),
       fleetUpdates: vi.fn().mockResolvedValue({ campaigns: [campaign], enrollments: [] }),
     };
-    expect(await installLocalUpdate(tracked, vi.fn())).toBe(true);
+    expect(await installLocalUpdate(tracked, undefined, vi.fn())).toBe(true);
     expect(tracked.installUpdate).toHaveBeenCalledExactlyOnceWith("staged-1", "campaign-1");
 
     const untracked = {
       ...installBridge(staged),
       fleetUpdates: vi.fn().mockRejectedValue(new Error("Fleet store unavailable.")),
     };
-    expect(await installLocalUpdate(untracked, vi.fn())).toBe(true);
+    expect(await installLocalUpdate(untracked, undefined, vi.fn())).toBe(true);
     expect(untracked.installUpdate).toHaveBeenCalledExactlyOnceWith("staged-1");
   });
 
@@ -365,7 +365,7 @@ describe("sidebar combined update install", () => {
     };
     const bridge = installBridge(staged, { accepted: false, completed: false, state: refused });
     const reportError = vi.fn();
-    expect(await installLocalUpdate(bridge, reportError)).toBe(false);
+    expect(await installLocalUpdate(bridge, undefined, reportError)).toBe(false);
     expect(reportError).toHaveBeenCalledExactlyOnceWith(
       "Could not install update",
       "Startup gate unavailable.",
@@ -377,7 +377,7 @@ describe("sidebar combined update install", () => {
     const { stagedHandle: _stagedHandle, ...jones } = staged.jones!;
     const bridge = installBridge({ ...staged, jones });
     const reportError = vi.fn();
-    expect(await installLocalUpdate(bridge, reportError)).toBe(false);
+    expect(await installLocalUpdate(bridge, undefined, reportError)).toBe(false);
     expect(bridge.installUpdate).not.toHaveBeenCalled();
     expect(reportError).toHaveBeenCalledExactlyOnceWith(
       "Could not install update",
@@ -388,25 +388,33 @@ describe("sidebar combined update install", () => {
   it("still restarts this app after provider updates fail", async () => {
     const bridge = installBridge(staged);
     const outcome = await runUpdateEverything({
-      downloadLocal: async () => true,
+      prepareLocal: async () => "0.0.36-nightly.3",
+      providerMachineIds: [EnvironmentId.make("remote")],
       updateProviders: async () => [{ status: "failed" as const, line: "Codex: update failed" }],
-      updateServers: async () => [],
+      servers: [] as ReadonlyArray<{ readonly environmentId: EnvironmentId }>,
+      updateServer: async () => undefined,
     });
-    expect(outcome.localReady).toBe(true);
-    expect(await installLocalUpdate(bridge, vi.fn())).toBe(true);
+    expect(outcome.localVersion).toBe("0.0.36-nightly.3");
+    expect(await installLocalUpdate(bridge, outcome.localVersion ?? undefined, vi.fn())).toBe(true);
     expect(bridge.installUpdate).toHaveBeenCalledExactlyOnceWith("staged-1");
   });
 
-  it("keeps the upstream install argument-free and its unaccepted downloaded notice", async () => {
+  it("keeps the upstream install on the confirmed version without a staged handle", async () => {
     const { jones: _jones, ...upstream } = staged;
     const bridge = installBridge(upstream, { accepted: false, completed: false, state: upstream });
     const reportError = vi.fn();
-    expect(await installLocalUpdate(bridge, reportError)).toBe(false);
-    expect(bridge.installUpdate).toHaveBeenCalledExactlyOnceWith();
+    expect(await installLocalUpdate(bridge, "0.0.36-nightly.3", reportError)).toBe(false);
+    expect(bridge.installUpdate).toHaveBeenCalledExactlyOnceWith("0.0.36-nightly.3");
     expect(reportError).not.toHaveBeenCalled();
-    expect(toast.add).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ type: "success", title: "Update downloaded" }),
-    );
+    expect(toast.add).not.toHaveBeenCalled();
+
+    const unconfirmed = installBridge(upstream, {
+      accepted: true,
+      completed: true,
+      state: upstream,
+    });
+    expect(await installLocalUpdate(unconfirmed, undefined, vi.fn())).toBe(true);
+    expect(unconfirmed.installUpdate).toHaveBeenCalledExactlyOnceWith();
   });
 });
 

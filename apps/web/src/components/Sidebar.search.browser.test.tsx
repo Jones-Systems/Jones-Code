@@ -1,48 +1,10 @@
 import { expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { userEvent } from "vite-plus/test/browser";
 
 import { openSearchApp } from "./Sidebar.search.fixture";
 import { ENVIRONMENT_ID } from "../../test/fakeEnvironment";
 
 const storageKey = "t3code:thread-search-history:v1";
-
-// Mounts the whole app on the second thread with `history` as the saved recent searches.
-// Each test mounts its own app: one long flow overran the per-test timeout on slow CI runners.
-async function openSearchApp(history: ReadonlyArray<string> = []) {
-  await using stack = new AsyncDisposableStack();
-  const searchHistory = useSearchQueryHistoryStore.getState();
-  searchHistory.clear();
-  for (const query of history) searchHistory.remember(query);
-  stack.use(installFakeEnvironment([first, second]));
-  __setClientSettingsForTests({
-    ...DEFAULT_CLIENT_SETTINGS,
-    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
-  });
-  stack.use(
-    vi
-      .spyOn(primaryAuth, "resolveInitialServerAuthGateState")
-      .mockResolvedValue({ status: "authenticated" }),
-  );
-  await page.viewport(1400, 900);
-  const router = getRouter(
-    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${second.id}`] }),
-  );
-  await router.load();
-  // AppRoot owns the application router.
-  const screen = stack.use(await render(<AppRoot router={router} />, { router: false }));
-  await vi.waitFor(() => {
-    expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${second.id}`);
-  });
-  return {
-    app: stack.move(),
-    router,
-    search: screen.getByRole("combobox", { name: "Search threads" }),
-    results: screen.getByRole("listbox", { name: "Thread search results" }),
-    recent: screen.getByRole("listbox", { name: "Recent searches" }),
-    clearHistory: screen.getByRole("button", { name: "Clear search history" }),
-    clearSearch: screen.getByRole("button", { name: "Clear thread search" }),
-  };
-}
 
 it("keeps the search query and results after opening a result", async () => {
   const { app, first, router, search, results } = await openSearchApp();
@@ -89,7 +51,7 @@ it("reopens and clears recent searches", async () => {
 });
 
 it("shares recent searches across tabs and keeps them for the session when storage is full", async () => {
-  const { app, router, search, results, recent, clearHistory } = await openSearchApp();
+  const { app, first, router, search, results, recent, clearHistory } = await openSearchApp();
   await using _app = app;
   localStorage.setItem(
     storageKey,

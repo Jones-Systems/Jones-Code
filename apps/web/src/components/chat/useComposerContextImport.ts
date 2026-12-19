@@ -1,5 +1,4 @@
-import { useMessages, msg } from "gt-react";
-
+import { useThreadReferenceCapture } from "../../jones/threadReferenceExcerpt/useThreadReferenceCapture";
 import {
   ConnectionBlockedError,
   ConnectionTransientError,
@@ -77,8 +76,7 @@ import { countPreparingComposerImages, invalidatePendingSubmit } from "./prepari
 import type { QueuedAttachmentContextBinding } from "./composerContextUndo";
 import { matchRestorableQueuedAttachment } from "./queuedMessageEdit";
 import type { ChatAttachment } from "@t3tools/contracts";
-import { m } from "~/i18n/messages";
-import { msg } from "gt-react";
+import { useMessages, msg } from "gt-react";
 
 const isUnreachable = Schema.is(
   Schema.Union([ConnectionTransientError, ConnectionBlockedError, EnvironmentRpcUnavailableError]),

@@ -8366,7 +8366,11 @@
           [
             "term",
             "select",
-            { "cr": "ändringsbegäran", "mr": "merge request", "other": "pull request" }
+            {
+              "cr": "ändringsbegäran",
+              "mr": "merge request",
+              "other": "pull request"
+            }
           ]
         ],
         "other": [
@@ -8375,7 +8379,11 @@
           [
             "term",
             "select",
-            { "cr": "ändringsbegäranden", "mr": "merge requests", "other": "pull requests" }
+            {
+              "cr": "ändringsbegäranden",
+              "mr": "merge requests",
+              "other": "pull requests"
+            }
           ]
         ]
       }
@@ -9801,8 +9809,6 @@
   "6df4c22a9ae17336": "Hantera användning",
   "afdcf9a76edcdcff": [["additions"], " tillägg, ", ["deletions"], " borttagningar"],
   "4c363d865e9f082e": "Välj ett projekt",
-  "985e9f1dac7c604e": "Sök projekt",
-  "c5411f9b4e5753a8": "Sök projekt...",
   "348af08b0abfeedd": "Lägg till ett projekt",
   "1bbfd30a652f7e0f": "eller starta utan projekt",
   "f003a9f95602d5f5": [
@@ -13551,7 +13557,17 @@
   "ec4bf0bce12d6b9c": "Länkar...",
   "3e42814d5a07cf27": "Länka",
   "2fa87a620c5db1e0": "Länka pull request",
-  "d623762e04508b76": [{ "i": 1, "v": "v" }, " vill merga in i ", { "i": 2, "v": "v" }],
+  "d623762e04508b76": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " vill merga in i ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "0c29d9cc83d6b7a4": "Kunde inte spara underhållaråtkomst",
   "0132728080519974": [
     "Kunde inte kopiera länken till ",
@@ -15209,7 +15225,14 @@
   "90084d8fffa782d8": "Länkad av dig",
   "d7ed527e069220cf": "Skapad från den här tråden",
   "8f6d43742110dd63": "Länkad av agenten",
-  "a3d03da7c8b9912e": ["länkad", " ", { "i": 1, "v": "v" }],
+  "a3d03da7c8b9912e": [
+    "länkad",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "3b86a20ad2f01d95": "Hittad i stacken",
   "edd5611a96a67013": "Avfärdad",
   "3d6039f3e56f6448": "Väntar på värdens status",
@@ -15241,10 +15264,24 @@
   "5f029a6440de2840": "Länkade objekt är inte tillgängliga",
   "f4c3f09d10b451b3": "Trådens miljö är inte tillgänglig.",
   "d2645d42c8609ac7": [
-    ["count", "plural", { "one": [["count"], " länkad"], "other": [["count"], " länkade"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " länkad"],
+        "other": [["count"], " länkade"]
+      }
+    ]
   ],
   "5b244ccb8a5d771e": [
-    ["count", "plural", { "one": [["count"], " öppen"], "other": [["count"], " öppna"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " öppen"],
+        "other": [["count"], " öppna"]
+      }
+    ]
   ],
   "106c1bf3308a8c33": "Bevakar: agenten vaknar när kontrollerna är klara, någon kommenterar eller grenen får konflikter",
   "15a560968264b0ed": "Öppna",
@@ -15925,7 +15962,16 @@
   "e05df18a60c4310e": "Delad policy",
   "1a242d5421628927": "Styr om bakgrundsarbete får köras efter att ett prenumererat intervall har utlösts.",
   "77fdf9a4e5c0285d": "Uppdatera status för fjärrgrenar i bakgrunden.",
-  "f611fca39aa67e8f": [["count", "plural", { "one": "sekund", "other": "sekunder" }]],
+  "f611fca39aa67e8f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "sekund",
+        "other": "sekunder"
+      }
+    ]
+  ],
   "ec045fc4902f8611": "Intervall för leverantörshälsa",
   "4105164e21ea3baf": "Strömövervakning av värd",
   "c0885aae4883a1ae": "Kontrollera värdens strömstatus medan klienter är aktiva.",
@@ -24608,8 +24654,21 @@
   "a0a40e4f3b7652dd": ["Poster i ", ["label"]],
   "6bfbb7478e35f0f6": "ordlistan",
   "08af79b31299d04c": [
-    { "i": 1, "v": "v" },
-    { "t": "span", "i": 2, "c": [" via ", { "i": 3, "v": "v" }] }
+    {
+      "i": 1,
+      "v": "v"
+    },
+    {
+      "t": "span",
+      "i": 2,
+      "c": [
+        " via ",
+        {
+          "i": 3,
+          "v": "v"
+        }
+      ]
+    }
   ],
   "1d39176684bf17b3": "Det gick inte att infoga färdighetens instruktioner. Välj en fullständig, läsbar lokal färdighetsfil.",
   "c626556267b04869": "Dikteringen skickades inte. Spara nycklarna säkert eller ta bort dem från det ursprungliga utkastet och skicka igen.",
@@ -24633,11 +24692,21 @@
     " i inställningarna för versionshantering."
   ],
   "a21254b9f28477f8": [["label"], "-konto för ", ["repository"]],
-  "ee6b90e6f14ca6b5": ["Standard (", { "t": "RedactedLogin", "i": 1 }, ")"],
+  "ee6b90e6f14ca6b5": [
+    "Standard (",
+    {
+      "t": "RedactedLogin",
+      "i": 1
+    },
+    ")"
+  ],
   "affaa9baf4210546": "Standard",
   "9074ac3bf0bf490a": [
     "Den här inloggningen är inte längre inloggad, så ",
-    { "i": 1, "v": "v" },
+    {
+      "i": 1,
+      "v": "v"
+    },
     " använder standardkontot."
   ],
   "4e1b110c75783939": "Ta bort åsidosättning",
@@ -24653,5 +24722,314 @@
   "4b0d04596075e4c8": "Alla repon använder standardkontot. Lägg till en åsidosättning för att använda en annan inloggning för en ägare eller ett repo.",
   "1c62629150f90c20": "Alla repon som ägaren har",
   "d474542c17ada902": "Lägg till åsidosättning",
-  "8077d6efcae6cf94": "Läser in ärenden"
+  "8077d6efcae6cf94": "Läser in ärenden",
+  "ae183d0f5f35342f": "Rutt",
+  "bb65b41e1b95fb8b": "Direkt",
+  "d9f6965d342cec70": "Appversion",
+  "575601234743a0b1": "Värdversion",
+  "7ce5c72d71db3d27": "Fel",
+  "66185fb44d236449": "Spårnings-ID",
+  "e76a38e390ab5ba8": "avslutat",
+  "ed84bc1fcb047d58": "Starta worktree från fjärrgrenen",
+  "24f207ab3dee1a15": "Starta från fjärrgrenen",
+  "4cc01e8063a057e9": "Använder den senaste commiten i basgrenens spårade fjärrgren, även om namnet skiljer sig. Annars används grenen med samma namn på origin. Använder din lokala gren om fjärrgrenen saknas.",
+  "a1ebe663f55465b5": "Kör på",
+  "3ee53199085cd423": ["Körkontext: ", ["context"]],
+  "5fe8a6634a3529f6": "Skickar feedback",
+  "67a503b54c93e830": "Meddelanden läses in",
+  "9f8126ae246984b2": "Agentsessionen startas om",
+  "d9bbb9ad8b910a4f": "Ditt nästa meddelande startar om agenten. Den här konversationen behålls.",
+  "0b2f3c24621a97aa": "Välj när snoozade trådar kommer tillbaka till inkorgen.",
+  "f5e82c05eb031bff": [["provider"], " behöver fortfarande uppdateras"],
+  "b3ed76a98fa8e927": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " leverantör behöver fortfarande uppdateras"],
+        "other": [["count"], " leverantörer behöver fortfarande uppdateras"]
+      }
+    ]
+  ],
+  "c7dc53543ebb1c74": [
+    ["providers"],
+    " verkar fortfarande vara inaktuell. Se leverantörsinställningarna för mer information."
+  ],
+  "91bfb9996047cceb": [
+    ["providers"],
+    " verkar fortfarande vara inaktuella. Se leverantörsinställningarna för mer information."
+  ],
+  "048a22fa4de22f96": "Uppdatera skrivbordsappen på den datorn för att uppdatera den här servern.",
+  "652b166e9c350086": "Väntar på godkännande",
+  "1fa6718f54a57470": "Väntar på input",
+  "058666c8064ee0d4": "Gästbegäran",
+  "6268469827bc3657": "Planen är klar",
+  "1c8202dc72ed807c": "Fästa",
+  "3b9253caa570fffe": "Aktiva",
+  "abfca5724188e907": "Arbetar",
+  "738ac7479292dfc6": "Snoozade",
+  "663f4b255cfd45d7": "Klara",
+  "b655b62eded46c1a": "Kunde inte läsa in äldre trådar. Försök igen",
+  "6392f9e0f61ae70c": "Inga projekt än",
+  "84fa7d3765db7e84": "Inga trådar än",
+  "c14ef1651db95d7f": "Öppna tråd",
+  "e1d1f5b504ae072f": ["Worktree: ", ["path"], " (", ["branch"], ")"],
+  "391fcf82f628f2a0": ["Worktree: ", ["path"]],
+  "58403ab5a809153d": [
+    "Uppdateringen ",
+    ["version"],
+    " tillämpades inte. Klicka för att försöka igen."
+  ],
+  "5bfbd8914c1139f8": [
+    "Nedladdningen av ",
+    ["version"],
+    " misslyckades. Klicka för att försöka igen."
+  ],
+  "2e6c772c4d4be938": "En uppdatering är redo att laddas ned",
+  "0e1c64e5095b181a": ["Uppdateringen ", ["version"], " är redo att laddas ned"],
+  "9592253e7bd2bc04": "Starta om appen från uppdateringsknappen för att installera den.",
+  "b0ee53f27b5d15c8": ["Ny tråd på ", ["branch"]],
+  "b4ed06cfd051c3f4": "Väck tråd",
+  "e250dd3ecc9f364a": ["Öppna överordnad tråd: ", ["title"]],
+  "618698958b0620de": [
+    "Startad av en agent på ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " via en länkad miljö."
+  ],
+  "c68470373c7ae380": "Kör i terminalen",
+  "660cc8dae49b790d": "Kunde inte skicka köat meddelande",
+  "6c0182b471cc57c5": ["Starta en omgång med det här meddelandet (", ["shortcut"], ")"],
+  "26b4f468ec940d81": [
+    "Hoppa över komprimering och skicka det här meddelandet (",
+    ["shortcut"],
+    ")"
+  ],
+  "bba3fea528c14d4f": ["Flytta det här kommandot först i kön (", ["shortcut"], ")"],
+  "a2ec16acb81847b5": ["Skicka in i den aktuella omgången (", ["shortcut"], ")"],
+  "d506b798402041ab": "Skicka nu",
+  "0a390286be34ef82": "Sparar",
+  "658f0fb266dfb29d": "Kunde inte öppna den överordnade tråden",
+  "7e2cba596d81ca14": "Den överordnade tråden togs bort",
+  "d31763024acacb68": [
+    "Delegerad från ",
+    ["label"],
+    ". Anslut till den för att öppna den överordnade tråden."
+  ],
+  "31c8f30f37ec949b": "Delegerad från en länkad miljö. Anslut till den för att öppna den överordnade tråden.",
+  "a11ac76703e592b9": ["Öppna den överordnade agenten på ", ["label"]],
+  "eb06160a98c4dd18": [
+    "Har arbetat i ",
+    {
+      "t": "WorkingTimer",
+      "i": 1
+    }
+  ],
+  "90e4f528f3f30fc2": "Arbetar...",
+  "ca5397d714dca11e": [["name"], ", zoombar bild"],
+  "a94e7cc3467cdfec": "Klicka för att zooma in eller återgå till anpassad storlek. Nyp eller Ctrl+rulla för att zooma, rulla eller dra för att panorera. Använd Enter för att växla zoom, plus eller minus för att zooma och 0 för att anpassa.",
+  "2fc7da2ccaeffac9": "Meddelandet kanske inte skickades",
+  "28846ef77c2a6f87": "Meddelandet skickades inte",
+  "8ffd6203ffaceda4": "Ditt nya utkast behölls. Kopiera det misslyckade meddelandet för att skicka det igen.",
+  "c069c56a37d2e044": "Ditt nya utkast behölls.",
+  "39ca71ea767d048c": "Urklipps-API:t är inte tillgängligt vid kopiering av det misslyckade meddelandet.",
+  "9c010b165435c01c": "Kunde inte kopiera det misslyckade meddelandet till urklipp.",
+  "c88afa0588d3f7a7": "Öppna utkast",
+  "2b998f08a74ca924": "Strömmen misslyckades.",
+  "a9c9ac8d192e9ac8": "Ansluter video…",
+  "b2c0f3e7631946a4": "Läser in bild…",
+  "d97b3b273277772c": "Anpassa bild",
+  "ad44ecf88755e999": "Faktisk bildstorlek",
+  "e45372c7581bd054": ["Zooma ", ["name"]],
+  "18040c4f55f3b533": "Version",
+  "bae66b38e31db722": "Uppdatera leverantörernas tillgänglighet, versioner och autentiseringsstatus. Uppdateringar av modellkatalogen följer leverantörens uppdateringskontroller.",
+  "49811d498a77ce28": "Primär miljö",
+  "72dea87608e4858d": ["Uppdatera till ", ["version"]],
+  "0b6c86f601844b68": "Inga länkade miljöer",
+  "d50466100b38d76a": "Länka en annan dator som kör T3 Code, till exempel en VPS, så att agenter här kan starta och styra trådar där.",
+  "0f9de8001f153304": "Automatisk (blandad)",
+  "5e0da5abb10c02b6": "Avstängd",
+  "9d9a2dbc8c0ad072": ["Uppdatering tillgänglig: ", ["serverVersion"], " → ", ["clientVersion"]],
+  "b0c86b3130480d20": ["Stäng av ", ["label"]],
+  "84cc62623bcaa084": ["Slå på ", ["label"]],
+  "9e36adf4dc5897ed": "Stäng av",
+  "257f2edb4e1d924d": "Slå på",
+  "5a3f881a6bc1c4ff": "Skapa en ny worktree",
+  "3b91d2c532294f88": "Använd projektets utcheckning",
+  "08dfe6dcf5ae8c40": "Använd en specifik utcheckning",
+  "83690272e2be1308": "Senaste meddelande",
+  "a5c1aee697204304": "Skapad",
+  "68898ceffcc969e0": "Uppdatering tillgänglig.",
+  "c509b1f3f867965e": "Sök efter nyare versioner av installerade leverantörs-CLI:er och hämta uppdateringar av modellkatalogen. När det är avstängt visas nya modeller kanske inte.",
+  "609da998ca13521e": "Ordningen på projekt i sidofältets projektväljare och kommandopaletten.",
+  "6b24800eb19dce6d": "Roterade loggar",
+  "d2ec244eb75fd586": "Webbläsarartefakter",
+  "13e7faef464f6529": [
+    [
+      "omitted",
+      "plural",
+      {
+        "one": [["environment"], ": ", ["count"], " resultat till."],
+        "other": [["environment"], ": ", ["count"], " resultat till."]
+      }
+    ]
+  ],
+  "6281b40ab653c771": [
+    ["removed"],
+    " borttagna, ",
+    ["kept"],
+    " behållna, ",
+    ["failed"],
+    " misslyckades"
+  ],
+  "4892f236ea587340": [["removed"], " borttagna, ", ["kept"], " behållna"],
+  "a34c210fdd0ac8e8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          "Senast körd ",
+          ["when"],
+          ". ",
+          ["bytes"],
+          " återvunnet. ",
+          ["count"],
+          " objekt kunde inte tas bort."
+        ],
+        "other": [
+          "Senast körd ",
+          ["when"],
+          ". ",
+          ["bytes"],
+          " återvunnet. ",
+          ["count"],
+          " objekt kunde inte tas bort."
+        ]
+      }
+    ]
+  ],
+  "25e962f28e8be4fb": ["Senast körd ", ["when"], ". ", ["bytes"], " återvunnet."],
+  "04c843c8b869cb4d": "Kunde inte läsa in den senaste körningen.",
+  "1225c4b6cfbd1c9c": "Läser in senaste körningen…",
+  "6614c00a9291c96a": "Rensningen har inte körts än.",
+  "85d436536bd80295": ["Rensningen misslyckades på ", ["label"]],
+  "f6c8a58623c3a00c": ["Kunde inte köra rensning på ", ["label"]],
+  "412ef0a0a8c7d228": "Slå på en rensningsregel för att använda detta.",
+  "78b926809086135f": "Tar bort…",
+  "658e08b27c9e0eeb": "Senaste körning",
+  "3d0e295b86d9e213": "Ta bort worktrees så här många dagar efter att deras tråd markerats som klar. Ange 0 dagar för att ta bort dem vid nästa rensning. Grenar och trådhistorik behålls.",
+  "3a8efe91af5691da": "Inkluderar ignorerade filer, utom node_modules.",
+  "57b6da999c6ba69d": "Tar bort ospårade och ignorerade filer, inklusive .env.",
+  "1076a32182269155": "Behåller redigeringar och ospårade filer. Tar bort ignorerade filer, inklusive .env.",
+  "80d58a3fd4e4212a": "Projekt",
+  "de770505be25f1ff": "Mapp",
+  "ada7b9a4d96959d2": "Tråd",
+  "3c0300c97b7abfeb": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ": Inget behövde rensas."
+  ],
+  "2cd5344147152fed": "Anslut de valda utcheckningarna, eller uppdatera deras miljöer, för att spara en projektåsidosättning.",
+  "7adfab5b775b2fbe": ["Anslut ", ["environment"], " för att spara inställningen."],
+  "12036a935185b94f": "Anslut en miljö för att spara inställningen.",
+  "12c1de79bb31a6e0": "lagring rensning kör nu resultat rapport borttagna behållna misslyckade storage cleanup",
+  "39194bef4bf64ce3": "dölj visa sidofält flikar pull requests ärenden användning",
+  "097214df6550b5b2": "sortera projekt sidofält manuellt skapade senaste",
+  "8c7ca771b5379228": "Kunde inte uppdatera allt",
+  "9e415f0ae5ad30e1": "Leverantörsuppdateringen avbröts",
+  "f144193ca84271f5": "Kostnad",
+  "fc41173bcd7495a4": "Andel",
+  "0a492183a4c7bb3d": "Utan pris",
+  "fc5d76f09105e34d": "Show the Workstream control next to Attach as a pill or plain inline button.",
+  "03751ebe949bf003": "Always show thread: on",
+  "d25f2f7526409d19": "Always show thread: off",
+  "94b795f5659f51ad": "Always show: on. Keeps this thread visible even when the Workstream is collapsed.",
+  "f9473dae765debc1": "Always show: off. Click to keep this thread visible even when the Workstream is collapsed.",
+  "c65a9fd7d6faa469": "Thread started, but Always show failed",
+  "3ecf62d4a3fbb6d6": [["description"], " Use Always show on the thread to recover."],
+  "62787dfc0d7753b7": "Always show is unavailable in this environment.",
+  "51193c00b6c7443c": "This environment",
+  "e3ba2b12a7b6d7a7": "Couldn't confirm Always show. Check the thread's current setting.",
+  "8822be9126a985da": "Senaste anslutningskontroll",
+  "42ffac30ebf527b9": [["code"], " · Aktiv sedan ", ["time"]],
+  "18660cf4b86c562f": [["code"], " · Åtgärdad kl. ", ["time"]],
+  "9971ae2cae1008af": "Kontrollerar status",
+  "65cc15382cc0ff4a": "Kontrollerar åtkomst",
+  "7cbdaa5e5b82439a": "Statusen är inaktuell",
+  "312fd14abb741b80": "Kan inte verifiera",
+  "f6df6fd9b0976840": [
+    "Uppdatera från Anslutningar när den bärbara datorn har verifierats: ",
+    ["reason"]
+  ],
+  "76d72ecebc92e91f": "Om migreringsgränsen för den bärbara datorn",
+  "7f077a6f7a5a8548": [
+    "Förbered kontexten medan agenten arbetar med ",
+    ["providers"],
+    ". I Codex-tester minskade pauserna från 7–8 sekunder till cirka 20 ms. Codex kräver fjärrkomprimering v2 och tillämpar ändringar nästa tur."
+  ],
+  "b587ba15d20394a8": [["count"], " körningar pågår"],
+  "b3b574a4fc90cc14": [["items"], " och ", ["last"]],
+  "e383e5fef833243b": "Byt namn på grupp",
+  "917a4fde1c0f4874": "Uppdatera äldre servrar för att spara den här inställningen.",
+  "16dc67f5429d8bae": "Bakgrundsarbete",
+  "b0f0eb1ac68d5dc8": "Urklipps-API:t är inte tillgängligt.",
+  "d4f75b155683fe16": "Läser in överhoppade omgångar…",
+  "d97ed11658559960": "Läs in överhoppade omgångar",
+  "84abaaf04253aea5": "Arbetet väntar på en ledig processor eller på disken, så agenterna går långsamt.",
+  "cbe29abb29b7b6e7": "Miljö och worktree",
+  "1fdf38562bbcf86e": "Visa ett förutsagt nästa meddelande i det tomma inmatningsfältet efter en omgång med Claude eller Codex. Tab använder det. Varje förslag är en extra cachad begäran i ditt abonnemang. Kräver Codex 0.165+. Claude-trådar uppdateras vid omstart.",
+  "cdeb60d92a16086a": "Når alla repon som ditt Atlassian-konto kan nå. Ge den läs- och skrivåtkomst till repon och pull requests, plus read:user:bitbucket och read:workspace:bitbucket.",
+  "88466f5a03be2419": "Inställning för hela miljön. Välj en miljö för att ändra den.",
+  "c5f83d20a9dc96d6": "MCP-servrar gäller hela miljön. Välj Alla projekt för att ändra dem.",
+  "2e31de228d8d4aa6": "Inställning för hela miljön. Välj en miljö för att ändra den.",
+  "79c1175191d93fb9": "Arbetet väntar på en ledig processor större delen av tiden, så agenter och byggen går långsamt.",
+  "a6932d527b6e3772": "Arbetet väntar på läsningar och skrivningar till disken större delen av tiden, så agenterna går långsamt.",
+  "9061c9db0c7c9863": "Byt namn på grupp",
+  "6bf3499c98fc67f2": "Väckt",
+  "b6ce3d3b43671157": "Konto",
+  "b3f11f03195b5d6b": "Per vecka",
+  "9cdef6d684681d39": "Per månad",
+  "bc16681dd895f297": [["ready"], " av ", ["total"], " tillgängliga nu"],
+  "1d3c43da6f19c73b": "Uppdatering behövs",
+  "e3850871b1b234e2": "Ofullständig avläsning",
+  "fc18083961f52b71": "Vissa modeller är tillgängliga",
+  "2b6ecc8373491465": ["Gränsen för ", ["limit"], " har nåtts"],
+  "9977241166f6d901": "Tillgängligt nu",
+  "8d5e528dbc9f8bd6": [["percent"], " % låst"],
+  "6fbe3421e2527dd8": "Okänd återställningstid",
+  "c869bd16674a6906": [["ready"], " tillgängliga · ", ["blocked"], " spärrade"],
+  "c56ece1ac6850be6": [["current"], " av ", ["accounts"], " rapporterar"],
+  "ee67c737bd70c2ea": [["ready"], "/", ["accounts"], " tillgängliga"],
+  "c89b3fb569acc63f": [["current"], " av ", ["accounts"], " aktuella"],
+  "d6139ba34dc6f626": [["percent"], " % tillgängligt"],
+  "ccef55b7b4072319": [["amount"], " av ", ["capacity"], " motsvarande ", ["plan"], "-konton"],
+  "de16fd676666f667": [["amount"], "× ett helt kontos kvot"],
+  "306dd5e42c1a131d": "Viktat efter abonnemang",
+  "3072c40642c7d8b0": [["current"], "/", ["accounts"], " aktuella"],
+  "97c571f70aed6998": "Senast rapporterat",
+  "0f0acb687c7477c6": ["Låses upp ", ["time"]],
+  "5fa0a44d11531c75": "Okänd upplåsningstid",
+  "4bf6211e5871f29b": ["Fylls på ", ["time"]],
+  "bb6aa9672acc773d": "Återställs senare än vanligt",
+  "864a3c4e018e6a72": "Lite kvar",
+  "ee52e0a89639448b": "För hög takt",
+  "5cbeab7bc06cd98b": "Låser upp",
+  "8f9fffc1bb483d73": [["count"], " enheter"],
+  "194095a54a185d97": ["Senaste värdet från ", ["machine"]],
+  "70fa821e7d835c51": "Återställningskrediter",
+  "079c938b15263152": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["shown"], " tråd med pull request"],
+        "other": [["shown"], " trådar med pull request"]
+      }
+    ]
+  ]
 }

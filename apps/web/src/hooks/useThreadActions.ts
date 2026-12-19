@@ -1,3 +1,4 @@
+import type { ActiveThreadExpectedPosition } from "@t3tools/contracts/jones/activeThreadExpectedPosition";
 import {
   markedTextEnglish,
   type MarkedText,
@@ -279,35 +280,11 @@ export async function navigateAfterThreadDeletion(navigate: () => Promise<void>)
   }
 }
 
-function useMarkThreadUnread() {
-  const markThreadUnreadMutation = useAtomCommand(threadEnvironment.markUnread, {
-    reportFailure: false,
-  });
-  const markThreadUnreadLocal = useUiStateStore((state) => state.markThreadUnread);
-  return (target: ScopedThreadRef) => {
-    const thread = readThreadShell(target);
-    if (
-      readEnvironmentServerConfigLoaded(target.environmentId) &&
-      (thread === null || thread.lastVisitedAt !== undefined)
-    ) {
-      void markThreadUnreadMutation({
-        environmentId: target.environmentId,
-        input: { threadId: target.threadId },
-      });
-      return;
-    }
-    markThreadUnreadLocal(scopedThreadKey(target), thread?.latestRun?.completedAt);
-  };
-}
-
 export function useMarkThreadVisited() {
   const visitThreadMutation = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
   const markThreadVisited = useUiStateStore((state) => state.markThreadVisited);
   return (target: ScopedThreadRef, visitedAt: string) => {
-    if (
-      readEnvironmentServerConfigLoaded(target.environmentId) &&
-      readThreadShell(target)?.lastVisitedAt !== undefined
-    ) {
+    if (readEnvironmentSupportsVisitedTracking(target.environmentId)) {
       void visitThreadMutation({
         environmentId: target.environmentId,
         input: { threadId: target.threadId, visitedAt },
@@ -1074,7 +1051,10 @@ export function useThreadActions() {
     showThreadUndoNotice({
       action: "Settled",
       claim: action,
-      undo: () => runUndoPlan(target, undoPlan),
+      undo: () =>
+        settleCommandId === undefined
+          ? runUndoPlan(target, undoPlan)
+          : restoreObservedSettlement(target, settleCommandId, { settleWasNoop }),
       failureTitle: msg("Failed to undo settle"),
     });
     return result;

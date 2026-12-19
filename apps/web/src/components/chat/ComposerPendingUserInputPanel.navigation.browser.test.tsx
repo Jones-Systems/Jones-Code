@@ -188,15 +188,17 @@ it("stays on an unanswered question or one with pending draft work when the comp
   await userEvent.click(submit);
   await expect.element(screen.getByRole("status")).toHaveTextContent("Question 1");
 
-  await userEvent.click(screen.getByRole("button", { name: "Choose Incremental" }));
   const questionKey = questionAttachmentDraftId(
     environmentId,
     threadRef.threadId,
     "first",
     "question-0",
   );
+  // Jones answers from the option itself, so the pending work must hold that move too.
   pendingDraftWork.begin(questionKey);
   try {
+    await userEvent.click(screen.getByRole("button", { name: "Choose Incremental" }));
+    await expect.element(screen.getByRole("status")).toHaveTextContent("Question 1");
     await userEvent.click(submit);
     await expect.element(screen.getByRole("status")).toHaveTextContent("Question 1");
   } finally {

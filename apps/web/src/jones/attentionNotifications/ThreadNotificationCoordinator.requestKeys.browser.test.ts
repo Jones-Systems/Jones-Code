@@ -3,6 +3,7 @@
 // shape (a fake shell stream and Notification) to check what the attention stack relies on: a
 // desktop notification is identified by its request, and closes when the request resolves.
 import type { AnyRouter } from "@tanstack/react-router";
+import { getMessages } from "gt-react";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { Atom, AtomRegistry } from "effect/reactivity";
@@ -159,6 +160,12 @@ function shell(...threads: ThreadSpec[]) {
   return { status: "live", snapshot: Option.some({ threads: threads.map(v2Thread) }) };
 }
 
+// Upstream presents a notification once its messages resolve, so wait for each delivery.
+const presented = (count: number) =>
+  vi.waitFor(() => expect(TestNotification.sent).toHaveLength(count));
+// A presentation waits on the messages; a later read resolves after those already waiting.
+const settled = () => getMessages();
+
 function setup() {
   vi.clearAllMocks();
   const stack = new AsyncDisposableStack();
@@ -199,7 +206,7 @@ it("identifies a question's desktop notification by its request, not by its thre
   app.start();
   app.set("one", { pendingInput: "request-9" });
 
-  expect(TestNotification.sent).toHaveLength(1);
+  await presented(1);
   expect(TestNotification.sent[0]!.tag).toBe(notificationTag("one:request-9"));
 });
 
@@ -209,6 +216,7 @@ it("gives the same request id in two environments two identities", async () => {
   app.set("one", { pendingInput: "request-1" });
   app.set("two", { pendingInput: "request-1" });
 
+  await presented(2);
   expect(TestNotification.sent.map(({ tag }) => tag)).toEqual([
     notificationTag("one:request-1"),
     notificationTag("two:request-1"),
@@ -219,6 +227,7 @@ it("closes the notification when the question is answered on any surface", async
   await using app = setup();
   app.start();
   app.set("one", { pendingInput: "request-1" });
+  await presented(1);
   const [notification] = TestNotification.sent;
   expect(notification!.close).not.toHaveBeenCalled();
 
@@ -230,10 +239,12 @@ it("leaves the notification open while the same question stays pending", async (
   await using app = setup();
   app.start();
   app.set("one", { pendingInput: "request-1", turnId: "turn-1" });
+  await presented(1);
   const [notification] = TestNotification.sent;
   // Queued runs start behind a pending question; neither re-announces nor closes it.
   app.set("one", { pendingInput: "request-1", turnId: "turn-2" });
   app.set("one", { pendingInput: "request-1", turnId: "turn-3" });
+  await settled();
 
   expect(TestNotification.sent).toHaveLength(1);
   expect(notification!.close).not.toHaveBeenCalled();
@@ -245,6 +256,7 @@ it("replaces one question's notification with the next one's", async () => {
   app.set("one", { pendingInput: "request-1" });
   app.set("one", { pendingInput: "request-2" });
 
+  await presented(2);
   const [first, second] = TestNotification.sent;
   expect(TestNotification.sent).toHaveLength(2);
   expect(first!.close).toHaveBeenCalledOnce();
@@ -258,6 +270,7 @@ it("closes only the answered question's notification among several", async () =>
   app.set("one", { id: "a" }, { id: "b" });
   app.start();
   app.set("one", { id: "a", pendingInput: "request-a" }, { id: "b", pendingInput: "request-b" });
+  await presented(2);
   const byTag = new Map(
     TestNotification.sent.map((notification) => [notification.tag, notification]),
   );
@@ -273,6 +286,7 @@ it("closes the notification of a question whose thread left the list", async () 
   await using app = setup();
   app.start();
   app.set("one", { pendingInput: "request-1" });
+  await presented(1);
   const [notification] = TestNotification.sent;
 
   app.set("one");
@@ -283,11 +297,13 @@ it("does not close a question's notification when its environment merely reconne
   await using app = setup();
   app.start();
   app.set("one", { pendingInput: "request-1" });
+  await presented(1);
   const [notification] = TestNotification.sent;
 
   app.setRaw("one", { ...shell({ pendingInput: "request-1" }), status: "cached" });
   app.setRaw("one", { ...shell({ pendingInput: "request-1" }), status: "synchronizing" });
   app.set("one", { pendingInput: "request-1" });
+  await settled();
 
   expect(notification!.close).not.toHaveBeenCalled();
   expect(TestNotification.sent).toHaveLength(1);

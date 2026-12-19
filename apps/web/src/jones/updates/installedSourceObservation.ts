@@ -98,7 +98,9 @@ export const readInstalledSourceAncestry = Effect.fn("readInstalledSourceAncestr
     const report = yield* executeAuthenticatedEnvironmentHttpRequest({
       prepared,
       signer: yield* Effect.serviceOption(ManagedRelay.ManagedRelay.ManagedRelayDpopSigner),
-      remoteAuthorization: yield* Effect.serviceOption(RemoteEnvironmentAuthorization),
+      remoteAuthorization: yield* Effect.serviceOption(
+        RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization,
+      ),
       group: "jonesUpdates",
       method: "GET",
       url: (urls) => urls.sourceRelation({ query: pair }),

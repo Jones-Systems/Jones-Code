@@ -1,5 +1,5 @@
 import { useGT } from "gt-react";
-import { SearchIcon, SquarePenIcon, XIcon } from "lucide-react";
+import { FolderPlusIcon, ListPlusIcon, SearchIcon, SquarePenIcon, XIcon } from "lucide-react";
 import {
   type ComponentProps,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -73,9 +73,9 @@ export function SidebarThreadHeader({
       <div
         className={cn(
           "flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-within:bg-sidebar-row-hover focus-within:text-sidebar-foreground focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring/70",
-          // The Jones header buttons leave this field little room. With a query typed, Recent
-          // searches and Clear sit beside the text, so the magnifier makes way and the gaps close
-          // to keep the field itself from collapsing to nothing.
+          // The Jones header buttons leave this field little room. With a query typed, Clear sits
+          // beside the text, so the magnifier makes way and the gaps close to keep the field
+          // itself from collapsing to nothing.
           isSearching && "gap-1 px-1.5",
         )}
       >
