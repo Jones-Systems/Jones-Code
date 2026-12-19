@@ -413,9 +413,17 @@ with no existing state has no existing-data backup to claim.
 
 ## Update everything at once
 
-The desktop app and servers running as a T3 Code background service download updates for their current track in advance. Preparing an update leaves the app and server running. Choose when to install it, since restarting can interrupt work. Nightly builds can download several times a day.
-
-Click the **Update** button at the bottom of the sidebar (web or desktop) to update outdated providers, behind servers, and the desktop app in one step.
+The sidebar update action lists the connected machines and providers it can
+update, with a reason for anything skipped. In **Review updates**, choose a
+build and include the Jones machines you want. Laptop goes first. Auto-install
+starts on for every eligible machine; clear the master checkbox or individual
+machines to review those installs manually. The button reads **Download and
+auto-install** while any machine will install automatically, otherwise
+**Download selected build**. Selecting a different build, or a change in the
+listed machines, starts the choices again with auto-install on. Set the Laptop
+migration limit in Laptop's view of Install status; Review updates keeps a
+limit set from the CLI. Track the plan in **Install status**. Provider updates and other supported server
+updates keep their existing flow.
 
 Server updates can interrupt running threads. The confirmation counts the
 threads a restart will interrupt and how many can resume afterwards. See

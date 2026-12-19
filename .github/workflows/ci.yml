@@ -313,6 +313,9 @@ jobs:
       - name: Check generated Expo GraphQL operations
         run: vp run --filter t3 generate --check
 
+      - name: Check generated HTML preview assets
+        run: vp run html-render:generate --check
+
       # Format, lint and type errors in one pass, with the Effect rules. Only the
       # Effect build of Oxlint knows the `effecttsgo` plugin the lint config names,
       # so this runs through `effect-tsgo`. The Typecheck job runs marketing's
@@ -1367,7 +1370,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-      # integration/transferBudgetV2.integration.test.ts writes the report; exactly one shard
+      # benchmarks/transferBudgetV2.integration.test.ts writes the report; exactly one shard
       # produces these files. Gating the upload on their presence keeps a
       # single `thread-transfer-results` artifact per run for the transfer-report job.
       - name: Detect transfer budget report

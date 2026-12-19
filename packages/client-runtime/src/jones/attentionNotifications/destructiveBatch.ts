@@ -3,7 +3,7 @@
  * made of members approved one by one, with a live count and removal size for the selection.
  * These types are the card's own input shape, not the wire contract.
  */
-import { mFallback, msg, type M } from "gt-i18n";
+import { mSource, msg, type M } from "gt-i18n";
 
 export type DestructiveOriginKind = "voice" | "manual" | "mobile";
 
@@ -212,7 +212,7 @@ export function formatDestructiveBytes(bytes: number): string {
   return `${value.toFixed(digits)} ${SIZE_UNITS[unit]}`;
 }
 
-export function originPillLabel(origin: DestructiveOrigin, resolve: M = mFallback): string {
+export function originPillLabel(origin: DestructiveOrigin, resolve: M = mSource): string {
   const kind =
     origin.kind === "voice"
       ? resolve(msg("Voice"))
@@ -231,7 +231,7 @@ export function hasTranscriptExcerpt(origin: DestructiveOrigin): boolean {
 export function approveButtonLabel(
   summary: Pick<DestructiveSelectionSummary, "selectedCount" | "totalCount">,
   noteText: string,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string {
   const selected = summary.selectedCount;
   const total = summary.totalCount;

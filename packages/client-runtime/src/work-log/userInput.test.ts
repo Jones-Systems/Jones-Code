@@ -2,7 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { getQuestionAnswerText } from "@t3tools/shared/questionAnswers";
 
-import { getQuestionAnswerHistory } from "./userInput.js";
+import { getQuestionAnswerHistory, getQuestionAnswerPreview } from "./userInput.js";
 
 // agy's ask_question submits 1-based option values that differ from the labels shown.
 const numberedQuestion = {

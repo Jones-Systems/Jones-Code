@@ -7,6 +7,7 @@ import { Observability } from "./src/observability.ts";
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Effect from "effect/Effect";
 import * as Secrets from "alchemy/Secrets";
+import { WriterSecrets } from "./src/deploymentConfig.ts";
 import * as Worker from "./src/worker.ts";
 import { credentialSecrets } from "./jones/credentials.ts";
 import * as Profile from "./jones/deploymentProfile.ts";
@@ -25,12 +26,22 @@ const providers = profile.axiom
 export default Alchemy.Stack(
   profile.stackName,
   {
-    providers: Axiom.providers().pipe(Layer.provideMerge(Cloudflare.providers())),
-    // Secrets are sealed client-side under infra/state-key's KMS key before they reach the store.
-    state: Cloudflare.state().pipe(
-      Layer.provide(AWS.stateEncryption({ kmsKeyId: "alias/t3code-alchemy-state" })),
-    ),
-    secrets: [Secrets.DotEnv(), Secrets.ProcessEnv()],
+    providers,
+    state: profile.stateStore
+      ? Cloudflare.state({
+          accountId: profile.stateStore.accountId,
+          workerName: profile.stateStore.workerName,
+        })
+      : // Secrets are sealed client-side under infra/state-key's KMS key before they reach the store.
+        Cloudflare.state().pipe(
+          Layer.provide(AWS.stateEncryption({ kmsKeyId: "alias/t3code-alchemy-state" })),
+        ),
+    secrets: [
+      Secrets.DotEnv(),
+      Secrets.ProcessEnv(),
+      profile.mode === "jones" ? credentialSecrets : WriterSecrets,
+      Profile.derivedConfig(profile),
+    ],
   },
   Effect.gen(function* () {
     const worker = yield* Worker.Worker;

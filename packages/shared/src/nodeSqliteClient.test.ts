@@ -77,6 +77,136 @@ vi.mock("node:worker_threads", async (importOriginal) => {
         data.frames = checkpointWorkerOverrides.frames ?? data.frames;
         data.maxAgeMs = checkpointWorkerOverrides.maxAgeMs ?? 25;
       }
+      if (checkpointDiagnostic.port) {
+        const [source, options] = args;
+        // Observe the real first prepare on a separate port: parentPort messages acknowledge checks.
+        const prelude = `
+const __diagnostic = require("node:worker_threads").workerData.checkpointDiagnostic;
+const __prototype = require("node:sqlite").DatabaseSync.prototype;
+const __prepare = __prototype.prepare;
+__prototype.prepare = function (...args) {
+  __prototype.prepare = __prepare;
+  __diagnostic.port.postMessage("first-prepare");
+  __diagnostic.port.close();
+  if (__diagnostic.gate) Atomics.wait(new Int32Array(__diagnostic.gate), 0, 0);
+  return Reflect.apply(__prepare, this, args);
+};
+`;
+        args = [
+          prelude + String(source),
+          {
+            ...options,
+            workerData: {
+              ...options?.workerData,
+              checkpointDiagnostic: {
+                port: checkpointDiagnostic.port,
+                gate: checkpointDiagnostic.gate,
+              },
+            },
+            transferList: [...(options?.transferList ?? []), checkpointDiagnostic.port],
+          },
+        ];
+      }
+      if (readerDiagnostic.port) {
+        const [source, options] = args;
+        // Block only the marked statement in the real reader, after its startup handshake.
+        const prelude = `
+const __readerDiagnostic = require("node:worker_threads").workerData.readerDiagnostic;
+const __readerPrototype = require("node:sqlite").DatabaseSync.prototype;
+const __readerPrepare = __readerPrototype.prepare;
+__readerPrototype.prepare = function (sql, ...args) {
+  if (sql.includes("__reader_progress__")) {
+    __readerDiagnostic.port.postMessage("query-start");
+    __readerDiagnostic.port.close();
+    Atomics.wait(new Int32Array(__readerDiagnostic.gate), 0, 0);
+  }
+  return Reflect.apply(__readerPrepare, this, [sql, ...args]);
+};
+`;
+        args = [
+          prelude + String(source),
+          {
+            ...options,
+            workerData: {
+              ...options?.workerData,
+              readerDiagnostic: { port: readerDiagnostic.port, gate: readerDiagnostic.gate },
+            },
+            transferList: [...(options?.transferList ?? []), readerDiagnostic.port],
+          },
+        ];
+      }
+      if (writerDiagnostic.config && args[1]?.workerData?.requireWal === false) {
+        const [source, options] = args;
+        const diagnostic = writerDiagnostic.config;
+        const prelude = `
+const __writer = require("node:worker_threads").workerData.writerDiagnostic;
+const __parent = require("node:worker_threads").parentPort;
+const __sqlite = require("node:sqlite").DatabaseSync.prototype;
+const __failBegin = __writer.fault === "begin-reply" || __writer.fault === "unknown-begin-reply";
+const __postReply = __parent.postMessage.bind(__parent);
+if (__writer.fault === "unknown-begin-reply") {
+  __parent.postMessage = (reply) => {
+    if (reply.error?.message === "BEGIN stepped before its reply failed") delete reply.isTransaction;
+    __postReply(reply);
+  };
+}
+const __wait = (event) => {
+  __writer.port.postMessage(event);
+  Atomics.wait(__writer.gate, 0, 0);
+};
+const __prepareWriter = __sqlite.prepare;
+let __failedBegin = false;
+__sqlite.prepare = function (sql, ...args) {
+  const statement = Reflect.apply(__prepareWriter, this, [sql, ...args]);
+  if (__failBegin && sql === "BEGIN IMMEDIATE" && !__failedBegin) {
+    const run = statement.run.bind(statement);
+    statement.run = (...params) => {
+      __failedBegin = true;
+      run(...params);
+      this.exec("INSERT INTO entries VALUES ('abandoned')");
+      throw new Error("BEGIN stepped before its reply failed");
+    };
+  }
+  if (__writer.fault === "posted-update" && sql.includes("__paused_writer__")) {
+    const run = statement.run.bind(statement);
+    statement.run = (...params) => {
+      const result = run(...params);
+      __wait("posted-update");
+      return result;
+    };
+  }
+  return statement;
+};
+const __execWriter = __sqlite.exec;
+__sqlite.exec = function (sql, ...args) {
+  if (sql === "ROLLBACK") {
+    if (__failBegin) __wait("reset-start");
+    if (__writer.fault === "rollback" || __writer.fault === "close") {
+      throw new Error("synthetic full ROLLBACK failure");
+    }
+  }
+  return Reflect.apply(__execWriter, this, [sql, ...args]);
+};
+const __closeWriter = __sqlite.close;
+let __closeFailed = false;
+__sqlite.close = function () {
+  if (__writer.fault === "close" && !__closeFailed) {
+    __closeFailed = true;
+    throw new Error("synthetic writer closure failure");
+  }
+  __closeWriter.call(this);
+  Atomics.add(__writer.gate, 1, 1);
+};
+`;
+        args = [
+          prelude + String(source),
+          {
+            ...options,
+            workerData: { ...options?.workerData, writerDiagnostic: diagnostic },
+            transferList: [...(options?.transferList ?? []), diagnostic.port],
+          },
+        ];
+      }
       super(
         ...((silentWorkers.on
           ? ["setInterval(() => {}, 1 << 30);", { eval: true }]

@@ -198,20 +198,43 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
     );
   });
 
-  const acquireServer = mutex.withPermit(
-    Effect.gen(function* () {
-      // A server started after the finalizer ran would outlive every scope that could close it.
-      if (state.closed) {
-        return yield* new OpenCodeRuntime.OpenCodeRuntimeError({
-          operation: "startOpenCodeServerProcess",
-          detail: "The OpenCode server owner has already shut down.",
-        });
-      }
-      yield* cancelIdleClose();
-      if (state.server !== null) {
-        if (yield* state.server.isRunning) {
-          state.borrowers += 1;
-          return state.server;
+  const startServer = (creationHooks?: OpenCodeCreationPolicy.OpenCodeCreationHooks) =>
+    Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        // Read at each spawn so a setting change reaches the next server without a rebuild.
+        const environment = Effect.isEffect(input.environment)
+          ? yield* input.environment
+          : input.environment;
+        const serverScope = yield* Scope.make();
+        const hooks = input.authority?.creationHooks ?? creationHooks;
+        const failed: { attempt?: OpenCodeRuntime.FailedOpenCodeServerAttempt } = {};
+        const started = yield* Effect.exit(
+          restore(
+            runtime
+              .startOpenCodeServerProcess({
+                binaryPath: input.binaryPath,
+                directory: input.directory,
+                ...(hooks !== undefined ? { creationHooks: hooks } : {}),
+                ...(input.serverPassword !== undefined
+                  ? { serverPassword: input.serverPassword }
+                  : {}),
+                ...(environment ? { environment } : {}),
+                ...(input.verify ? { verify: input.verify } : {}),
+                // The runtime leaves the attempt's cleanup to the retirement below, so a stalled
+                // finalizer never holds the owner lock.
+                retireFailedAttempt: (attempt) =>
+                  Effect.sync(() => {
+                    failed.attempt = attempt;
+                  }),
+              })
+              .pipe(Effect.provideService(Scope.Scope, serverScope)),
+          ),
+        );
+        if (Exit.isFailure(started)) {
+          // The failed attempt's scope is a child of this one. Its cleanup runs outside the owner
+          // lock and fences the next start until it has closed and any process it spawned exited.
+          yield* retireScope({ scope: serverScope, server: undefined, exit: failed.attempt?.exit });
+          return yield* Effect.failCause(started.cause);
         }
 
         const raw = started.value;
@@ -316,14 +339,13 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
       }),
     );
 
-  yield* Effect.addFinalizer(() =>
-    mutex.withPermit(
-      Effect.gen(function* () {
-        state.closed = true;
-        yield* cancelIdleClose();
-        state.borrowers = 0;
-        yield* closeServer();
-      }),
+  // Waits for every retirement this owner made, including a failed start's, to settle or fail.
+  // A closed owner makes no more.
+  const awaitOwnRetirements = Effect.suspend(() =>
+    Effect.forEach(
+      [...ownRetirements],
+      (retirement) => Deferred.await(retirement.settled).pipe(Effect.exit),
+      { concurrency: "unbounded", discard: true },
     ),
   );
 
@@ -385,8 +407,12 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
 
   const service = OpenCodeServerOwner.of({
     closeIdle,
-    isRunning: Effect.sync(() => state.server !== null),
-    withServer: Effect.fn("OpenCodeServerOwner.withServer")(function (use) {
+    isRunning: Effect.sync(() => state.active !== null),
+    withServer: Effect.fn("OpenCodeServerOwner.withServer")(function (
+      use,
+      creationHooks,
+      consumerKind = "other",
+    ) {
       return Effect.uninterruptibleMask((restore) =>
         restore(acquireServer(creationHooks)).pipe(
           Effect.flatMap((server) =>

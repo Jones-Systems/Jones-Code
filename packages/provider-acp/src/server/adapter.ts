@@ -155,6 +155,14 @@ import {
 } from "./sessionConfig.ts";
 import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
 import {
+  inactivePromptMessage,
+  judgePromptPause,
+  resolvePromptInactivityTimeoutMillis,
+  resolveSilentActiveWorkCapMillis,
+  type PromptPauseReason,
+  type SilentActiveWork,
+} from "../jones/promptInactivity.ts";
+import {
   startsWithT3PromptInstructions,
   stripT3PromptInstructions,
   t3AcpPromptWithInstructions,
@@ -2187,7 +2195,7 @@ interface ActiveAcpTurn {
   promptSentAt: number | null;
   /** Completed when an update after dispatch matches `cancelAfterPromptStarts.isStart`. */
   readonly promptStarted: Deferred.Deferred<void, never>;
-  readonly wakeSteerOutcomes: Map<string, ProviderAdapter.ProviderAdapterV2SteerOutcomeCallback>;
+  readonly wakeSteerOutcomes: Map<string, ProviderAdapter.ProviderAdapterSteerOutcomeCallback>;
   promptUsage: EffectAcpSchema.Usage | undefined;
   backgroundFinalizeGeneration: number;
   unsettledReplyVerifyGeneration: number;
@@ -2694,7 +2702,7 @@ function acpSubagentHasPendingBackgroundWork(subagent: ActiveAcpSubagent): boole
 
 class AcpEventProducerContext extends Context.Reference<
   ProviderEventOrigin.ProviderEventProducerOrigin | undefined
->("t3/AcpAdapterV2/EventProducerContext", { defaultValue: () => undefined }) {}
+>("t3/AcpAdapter/EventProducerContext", { defaultValue: () => undefined }) {}
 
 type AcpCarryoverSubagents = {
   readonly sessionId: string;
@@ -3304,7 +3312,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             readonly input: ProviderAdapter.RuntimeBindingPublicationInput;
             readonly complete: Effect.Effect<
               OrchestrationV2ProviderThread,
-              ProviderAdapter.ProviderAdapterV2Error
+              ProviderAdapter.ProviderAdapterError
             >;
           }
         >();
@@ -3897,8 +3905,21 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             }
           });
 
-        const emitProviderEvent = (event: ProviderAdapter.ProviderAdapterEvent) =>
-          Queue.offer(events, event).pipe(Effect.asVoid);
+        // Streaming events already belong to the runtime callback; avoid a span per chunk.
+        const emitProviderEvent = Effect.fnUntraced(function* (
+          event: ProviderAdapter.ProviderAdapterEvent,
+        ) {
+          const producer = (yield* AcpEventProducerContext) ?? sessionEventProducer.origin;
+          yield* Queue.offer(events, ProviderEventOrigin.stampProviderEvent(event, { producer }));
+        });
+        // A replacement can retire the native producer before the pump reads the
+        // session's exit projections. Keep native updates and transcript flushes scoped.
+        const emitExitStatus = (event: ProviderAdapter.ProviderAdapterEvent) =>
+          currentRuntimeTerminated()
+            ? emitProviderEvent(event).pipe(
+                Effect.provideService(AcpEventProducerContext, sessionEventProducer.origin),
+              )
+            : emitProviderEvent(event);
         const withModelContextWindow = Effect.fnUntraced(function* (
           sessionId: string,
           usage: ThreadTokenUsageSnapshot,
@@ -4198,8 +4219,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           agentRequests: Set<string>,
           mcpContext: AcpMcpContext,
           resumeSessionId?: string,
-          onTermination: AcpAdapterRuntimeInput["onTermination"] = () =>
-            handleRuntimeTerminationAtGeneration(runtimeGeneration),
+          onTermination: AcpAdapterRuntimeInput["onTermination"] = (error) =>
+            handleRuntimeTerminationAtGeneration(runtimeGeneration, error),
         ): AcpAdapterRuntimeInput => {
           return {
             cwd: input.runtimePolicy.cwd ?? process.cwd(),
@@ -12684,7 +12705,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             thread.providerSessionId === input.providerSessionId)
             ? Effect.void
             : bindingFailure("The stored ACP provider row belongs to a different session.");
-        const publishThread = Effect.fn("AcpAdapterV2.publishThread")(function* (
+        const publishThread = Effect.fn("AcpAdapter.publishThread")(function* (
           thread: OrchestrationV2ProviderThread,
           selection: ModelSelection,
         ) {
@@ -13445,6 +13466,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   }
                 }
                 yield* Ref.set(activeTurn, context);
+                yield* Ref.set(lastPromptedTurn, context);
                 yield* Ref.set(stoppedRunQuarantine, false);
                 yield* emitProviderEvent({
                   type: "provider_turn.updated",
@@ -13460,16 +13482,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 discard: true,
               });
             }
-            yield* Ref.set(activeTurn, context);
-            yield* Ref.set(lastPromptedTurn, context);
-            yield* Ref.set(stoppedRunQuarantine, false);
-            const runningTurn = providerTurnPayload(context, "running", null);
-            yield* emitProviderEvent({
-              type: "provider_turn.updated",
-              driver,
-              threadId: turnInput.threadId,
-              providerTurn: runningTurn,
-            });
             // ACP reports no goal state: a native /goal runs for as long as the prompt that set it.
             const goalCommand =
               (yield* readCapabilities).turns.supportsNativeGoals === true
@@ -14158,6 +14170,27 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             return providerSession;
           },
           canResumeAfterRestart: canLoadSession || canResumeSession,
+          eventOriginMode: "captured",
+          ...(runtimeLifecycle === undefined
+            ? {}
+            : {
+                reconcileBindingPublication: (value) =>
+                  runtimeTransitionPermit.withPermit(
+                    Effect.gen(function* () {
+                      const retained = pendingPublications.get(value.threadId);
+                      if (
+                        retained === undefined ||
+                        retained.input.providerThread.id !== value.providerThreadId ||
+                        (value.nativeThreadId !== null &&
+                          retained.input.providerThread.nativeThreadRef?.nativeId !==
+                            value.nativeThreadId)
+                      )
+                        return null;
+                      yield* value.revalidate;
+                      return yield* retained.complete;
+                    }),
+                  ),
+              }),
           ...(flavor.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: flavor.idleTimeoutMs }),
           events: Stream.fromEffectRepeat(Queue.take(events)),
           ...(flavor.getModelContextWindow === undefined
@@ -15152,6 +15185,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   }
                   const mcpContext = yield* readMcpContext(forkInput.targetThreadId);
                   prepareTerminalEnvironment(mcpContext.processEnvironment);
+                  yield* admitProducer(
+                    yield* Ref.get(runtimeCallbackGeneration),
+                    forkInput.targetThreadId,
+                  );
                   const forked = yield* runtime.forkSession(
                     sourceSessionId,
                     acpMcpActivation(mcpContext),

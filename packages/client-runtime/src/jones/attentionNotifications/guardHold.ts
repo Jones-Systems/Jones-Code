@@ -7,7 +7,7 @@ import type {
   DestructiveGuardHoldItem,
   DestructiveGuardHoldResolution,
 } from "@t3tools/contracts";
-import { mFallback, msg, type M } from "gt-i18n";
+import { mSource, msg, type M } from "gt-i18n";
 
 import type {
   DestructiveBatchItem,
@@ -63,7 +63,7 @@ function batchItem(item: DestructiveGuardHoldItem, resolve: M): DestructiveBatch
  */
 export function guardHoldBatchView(
   hold: DestructiveGuardHold,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): DestructiveBatchView {
   const isVoice = hold.origin.isVoice;
   return {

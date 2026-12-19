@@ -190,8 +190,11 @@ export function groupMemberKeys<T extends GroupedOrderRow>(
   const rowKey = (thread: T) => `${thread.environmentId ?? ""}:${thread.id}`;
   // A listed copy wins over its context copy: it can carry an unsaved group change.
   const rows = new Map<string, T>();
-  for (const thread of context)
-    if (thread.group && thread.archivedAt == null) rows.set(rowKey(thread), thread);
+  if (context !== threads) {
+    for (const thread of context) {
+      if (thread.group && thread.archivedAt == null) rows.set(rowKey(thread), thread);
+    }
+  }
   for (const thread of threads) rows.set(rowKey(thread), thread);
   const groups = new Map<string, T[]>();
   for (const thread of rows.values()) {
@@ -201,34 +204,61 @@ export function groupMemberKeys<T extends GroupedOrderRow>(
     else groups.set(thread.group.id, [thread]);
   }
   const listed = new Set(threads);
-  const createdAt = (thread: T) => toSortableTimestamp(thread.createdAt) ?? 0;
-  const later = (left: string | null, right: string | null) =>
-    left === null || (right !== null && right > left) ? right : left;
+  const createdAtMs = new Map<T, number>();
   for (const members of groups.values()) {
-    if (!members.some((thread) => listed.has(thread))) continue;
-    members.sort(
-      (left, right) =>
-        createdAt(left) - createdAt(right) ||
-        left.id.localeCompare(right.id) ||
-        (left.environmentId ?? "").localeCompare(right.environmentId ?? ""),
-    );
+    let hasListed = false;
+    for (const member of members) {
+      if (listed.has(member)) {
+        hasListed = true;
+        break;
+      }
+    }
+    if (!hasListed) continue;
+    for (const member of members) {
+      createdAtMs.set(member, toSortableTimestamp(member.createdAt) ?? 0);
+    }
+    if (members.length > 1) {
+      members.sort(
+        (left, right) =>
+          (createdAtMs.get(left) ?? 0) - (createdAtMs.get(right) ?? 0) ||
+          left.id.localeCompare(right.id) ||
+          (left.environmentId ?? "").localeCompare(right.environmentId ?? ""),
+      );
+    }
     const first = members[0]!;
-    const formedAt = members.length > 1 ? createdAt(members[1]!) : Number.POSITIVE_INFINITY;
-    const own = members.flatMap((thread) => {
-      const key = thread === first ? ownKey(thread, formedAt) : ownKey(thread);
-      return key === null ? [] : [{ thread, key, at: ownKeyAt(thread) }];
-    });
-    const firstPlace = firstKey(first, formedAt);
-    let floor = own.some((row) => row.thread === first)
-      ? own.reduce((min, row) => (row.key < min ? row.key : min), firstPlace!)
-      : firstPlace;
-    for (const thread of members) {
-      let key = thread === first ? firstPlace : ownKey(thread);
+    const formedAt =
+      members.length > 1 ? (createdAtMs.get(members[1]!) ?? 0) : Number.POSITIVE_INFINITY;
+    const own: Array<{ readonly thread: T; readonly key: string; readonly at: number }> = [];
+    const memberOwnKeys = new Array<string | null>(members.length);
+    let firstHasOwn = false;
+    for (let i = 0; i < members.length; i += 1) {
+      const thread = members[i]!;
+      const key = i === 0 ? ownKey(thread, formedAt) : ownKey(thread);
+      memberOwnKeys[i] = key;
+      if (key !== null) {
+        if (i === 0) firstHasOwn = true;
+        own.push({ thread, key, at: ownKeyAt(thread) });
+      }
+    }
+    const firstPlace = firstHasOwn ? memberOwnKeys[0]! : firstKey(first, formedAt);
+    let floor = firstPlace;
+    if (firstHasOwn && floor !== null) {
+      for (const row of own) {
+        if (row.key < floor) floor = row.key;
+      }
+    }
+    for (let i = 0; i < members.length; i += 1) {
+      const thread = members[i]!;
+      let key = i === 0 ? firstPlace : memberOwnKeys[i]!;
       // A first member with no place of its own lists like the rest: below the keyed members.
       if (key === null) {
-        const base = own
-          .filter((row) => row.at < createdAt(thread))
-          .reduce((max, row) => later(max, row.key), floor);
+        const threadCreatedAt = createdAtMs.get(thread) ?? 0;
+        let base = floor;
+        for (const row of own) {
+          if (row.at < threadCreatedAt && (base === null || row.key > base)) {
+            base = row.key;
+          }
+        }
         // "n" sorts the key just after `base`, with room on both sides for a later drop.
         key = floor = base === null ? null : `${base}n`;
       }

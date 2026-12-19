@@ -111,6 +111,22 @@ export function threadContextRecord(ref: ScopedThreadRef, title: string): Thread
   };
 }
 
+/** One record per workstream, so re-attaching a renamed workstream reuses its chip. */
+export function workstreamContextRecord(
+  workstreamId: string,
+  name: string,
+): WorkstreamContextRecord {
+  const label = sanitizeComposerContextLabel(name, "workstream");
+  return {
+    version: 1,
+    kind: "workstream",
+    contextId: toKindScopedComposerContextId("workstream", workstreamId),
+    label,
+    workstreamId,
+    name: label,
+  };
+}
+
 /** One record per machine, so mentioning the same machine twice reuses its chip. */
 export function environmentContextRecord(
   environmentId: EnvironmentId,

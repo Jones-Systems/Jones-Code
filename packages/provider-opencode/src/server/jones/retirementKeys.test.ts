@@ -61,6 +61,8 @@ const openCode2Api = {
   usageLimits: () => Effect.undefined,
   imageJobs: () => Effect.succeed([]),
   readImage: () => Effect.die("Unexpected image read"),
+  runningScripts: () => Effect.succeed({ data: [] }),
+  cancelScript: () => Effect.void,
 };
 
 // Retires an owner's process by shutting the owner down past its bound, its exit unconfirmed.

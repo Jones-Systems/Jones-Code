@@ -1,3 +1,14 @@
+import type {
+  NativeProviderExecutionGuard,
+  PhysicalProcessLease,
+  ProviderRuntimeObservation,
+  ProviderGoalReadResult,
+  ProviderGoalControlInput,
+  ProviderGoalControlResult,
+} from "./jones/runtimeTypes.ts";
+import type { ProviderEventProducerOrigin } from "./jones/ProviderEventOrigin.ts";
+import type { GoalContinuityContext } from "./jones/GoalContinuityContext.ts";
+import { classifyProviderRuntimeBindingFailure } from "./jones/ProviderRuntimeBindingDiagnostics.ts";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- reuse keys need a synchronous SHA-256; Crypto.digest is effectful.
 import * as NodeCrypto from "node:crypto";
 
@@ -83,6 +94,8 @@ export const ProviderAdapterRuntimePolicy = Schema.Struct({
    * it; adapters use it to refuse native mode choices a user makes beside T3 Code's own.
    */
   maxRuntimeMode: Schema.optional(RuntimeMode),
+  /** Server-owned digest of the native login chosen at automatic account admission. */
+  autoAccountDigest: Schema.optionalKey(Schema.String),
   workspace: Schema.optional(ProviderAdapterRuntimeWorkspace),
   /**
    * Variables the workspace adds to the agent's processes, such as `GH_TOKEN` for the GitHub
@@ -406,7 +419,7 @@ export class ProviderAdapterResumeThreadError extends Schema.TaggedError<Provide
 }
 
 export function isUnappliedSourceResume(
-  error: ProviderAdapterV2Error,
+  error: ProviderAdapterError,
   source: OrchestrationV2ProviderThread,
 ): boolean {
   return (
@@ -520,7 +533,7 @@ export class ProviderAdapterForkThreadError extends Schema.TaggedError<ProviderA
 }
 
 export function isUnappliedSourceFork(
-  error: ProviderAdapterV2Error,
+  error: ProviderAdapterError,
   source: OrchestrationV2ProviderThread,
 ): boolean {
   return (
@@ -696,6 +709,7 @@ export class ProviderAdapterSessionStoppedError extends Schema.TaggedError<Provi
 }
 
 export const ProviderAdapterError = Schema.Union([
+  ProviderRuntimeBindingError,
   ProviderAdapterCapabilitiesError,
   ProviderAdapterOpenSessionError,
   ProviderAdapterCloseSessionError,
@@ -719,7 +733,115 @@ export const ProviderAdapterError = Schema.Union([
 ]);
 export type ProviderAdapterError = typeof ProviderAdapterError.Type;
 
+export interface ProviderRuntimeLifecycle {
+  readonly reserve: (threadId: ThreadId) => Effect.Effect<string, ProviderAdapterError>;
+  // Capture this app thread's predecessors immediately before the generation's native effect.
+  readonly admit: (input: {
+    readonly runtimeGeneration: string;
+    readonly threadId: ThreadId;
+  }) => Effect.Effect<void, ProviderAdapterError>;
+  readonly bind: (input: {
+    readonly providerThread: OrchestrationV2ProviderThread;
+    readonly runtimeGeneration: string;
+    readonly requested: RequestedRuntimeIdentity;
+    readonly observed: ObservedRuntimeIdentity;
+    readonly producerOrigin?: ProviderEventProducerOrigin;
+    readonly physicalProcess?: PhysicalProcessLease | undefined;
+  }) => Effect.Effect<OrchestrationV2ProviderThread, ProviderAdapterError>;
+  // Completing this retained local publication never repeats a native request.
+  readonly prepareBindingPublication?: (
+    input: RuntimeBindingPublicationInput,
+  ) => Effect.Effect<CapturedRuntimeBindingPublication, ProviderAdapterError>;
+  readonly abandon: (runtimeGeneration: string) => Effect.Effect<void, ProviderAdapterError>;
+  /** After confirmed process exit, retain the exact predecessor until its replacement publishes. */
+  readonly retireForReplacement?: (
+    binding: ProviderRuntimeBinding,
+  ) => Effect.Effect<Effect.Effect<void, ProviderAdapterError>, ProviderAdapterError>;
+  readonly invalidate: (
+    binding: ProviderRuntimeBinding,
+  ) => Effect.Effect<void, ProviderAdapterError>;
+}
+
+export type RuntimeBindingPublicationInput = Parameters<ProviderRuntimeLifecycle["bind"]>[0];
+
+export interface CapturedRuntimeBindingPublication {
+  readonly binding: ProviderRuntimeBinding;
+  readonly complete: Effect.Effect<OrchestrationV2ProviderThread, ProviderAdapterError>;
+}
+
+export function requestedRuntimeIdentity(
+  selection: ModelSelection,
+  driver: ProviderDriverKind,
+): RequestedRuntimeIdentity {
+  const tier = selection.options?.find((option) => option.id === "serviceTier")?.value;
+  return {
+    providerInstanceId: selection.instanceId,
+    providerDriver: driver,
+    model: selection.model,
+    serviceTier: typeof tier === "string" ? tier : null,
+  };
+}
+
+export function unobservedRuntimeIdentity(): ObservedRuntimeIdentity {
+  return {
+    backend: { status: "unknown" },
+    model: { status: "unknown" },
+    account: {
+      status: "unavailable",
+      reason: "No supported provider event safely binds an account to this runtime.",
+    },
+    serviceTier: { status: "unknown" },
+  };
+}
+
+export function runtimeBinding(
+  thread: OrchestrationV2ProviderThread,
+  runtimeGeneration: string,
+): ProviderRuntimeBinding | undefined {
+  if (
+    thread.appThreadId === null ||
+    thread.providerSessionId === null ||
+    thread.nativeThreadRef === null ||
+    thread.nativeThreadRef.nativeId === null
+  )
+    return undefined;
+  return {
+    threadId: thread.appThreadId,
+    providerThreadId: thread.id,
+    providerSessionId: thread.providerSessionId,
+    providerInstanceId: thread.providerInstanceId,
+    driver: thread.driver,
+    nativeThreadId: thread.nativeThreadRef.nativeId,
+    runtimeGeneration,
+  };
+}
+
+export function identityForRequest(
+  requested: RequestedRuntimeIdentity,
+  previous?: RuntimeIdentityAttestation,
+): RuntimeIdentityAttestation {
+  const sameOwner =
+    previous?.requested.providerInstanceId === requested.providerInstanceId &&
+    previous.requested.providerDriver === requested.providerDriver;
+  const sameRequest =
+    sameOwner &&
+    previous.requested.model === requested.model &&
+    previous.requested.serviceTier === requested.serviceTier;
+  return {
+    ...(sameOwner && previous.runtimeGeneration !== undefined
+      ? { runtimeGeneration: previous.runtimeGeneration }
+      : {}),
+    ...(sameOwner && previous.evidenceRevision !== undefined
+      ? { evidenceRevision: previous.evidenceRevision }
+      : {}),
+    requested,
+    observed: sameRequest ? previous.observed : unobservedRuntimeIdentity(),
+  };
+}
+
 export interface ProviderAdapterOpenSessionInput {
+  readonly nativeCreationGuard?: NativeProviderExecutionGuard;
+  readonly runtimeLifecycle?: ProviderRuntimeLifecycle;
   readonly threadId: ThreadId;
   readonly providerSessionId: ProviderSessionId;
   readonly modelSelection: ModelSelection;
@@ -734,6 +856,7 @@ export interface ProviderAdapterOpenSessionInput {
 }
 
 export interface ProviderAdapterEnsureThreadInput {
+  readonly nativeCreationGuard?: NativeProviderExecutionGuard;
   readonly threadId: ThreadId;
   readonly title?: string;
   readonly modelSelection: ModelSelection;
@@ -746,7 +869,7 @@ export interface ProviderAdapterEnsureThreadInput {
 export interface ProviderAdapterTurnInput {
   readonly agentFeedback?: AgentFeedbackMode;
   readonly nativeCreationGuard?: NativeProviderExecutionGuard;
-  readonly revalidateStartAdmission?: Effect.Effect<void, ProviderAdapterV2Error>;
+  readonly revalidateStartAdmission?: Effect.Effect<void, ProviderAdapterError>;
   readonly appThread: OrchestrationV2AppThread;
   readonly threadId: ThreadId;
   readonly runId: RunId;
@@ -762,6 +885,8 @@ export interface ProviderAdapterTurnInput {
   /** Leading characters of `message.text` that are inline handoff context, not the user's words. */
   readonly inlineContextLength?: number;
   readonly modelSelection: ModelSelection;
+  /** Dispatch-only default; never changes durable requested model options. */
+  readonly configuredReasoningEffort?: string;
   readonly runtimePolicy: ProviderAdapterRuntimePolicy;
   readonly appContext?: ReadonlyArray<{
     readonly key: string;
@@ -794,6 +919,15 @@ export function resumeTurnInput(input: ProviderAdapterResumeTurnInput): Provider
   };
 }
 
+export type ProviderAdapterSteerResult =
+  | "awaiting_native_delivery"
+  | "provider_accepted"
+  | "obsolete";
+export type ProviderAdapterSteerOutcomeCallback = (
+  outcome: "accepted" | "refused",
+  nativeOfferId: string,
+) => Effect.Effect<void>;
+
 export interface ProviderAdapterSteerInput {
   readonly threadId: ThreadId;
   readonly runId: RunId;
@@ -802,8 +936,14 @@ export interface ProviderAdapterSteerInput {
   readonly message: ProviderAdapterTurnMessage;
   /** The selection sent with the message when it differs from the running turn's. */
   readonly modelSelection?: ModelSelection;
-  /** The thread's MCP app notes; the adapter sends those the agent has not seen yet. */
+  /** The thread's MCP app notes. The adapter sends notes the agent has not seen yet. */
   readonly appContext?: ProviderAdapterTurnInput["appContext"];
+  /** Records authoritative refusal of the one native offer carrying a queued batch. */
+  readonly onBatchDiscarded?: (nativeOfferId: string) => Effect.Effect<void>;
+  /** Reports native evidence for this exact offer, including after the caller returns. */
+  readonly onNativeSteerOutcome?: ProviderAdapterSteerOutcomeCallback;
+  /** Rechecks this steer’s control authority after asynchronous preparation. */
+  readonly revalidateSteerAdmission?: Effect.Effect<void, ProviderAdapterError>;
 }
 
 export interface ProviderAdapterInterruptInput {
@@ -930,6 +1070,27 @@ export interface ProviderAdapterHistoricalContext {
   readonly context: string;
 }
 
+export interface RuntimeRetirementReceipt {
+  readonly binding: ProviderRuntimeBinding;
+  readonly evidence: "thread_closed" | "producer_exited";
+}
+
+export interface CapturedRuntimeRetirement {
+  readonly binding: ProviderRuntimeBinding;
+  readonly awaitRetired: Effect.Effect<RuntimeRetirementReceipt, ProviderAdapterError>;
+}
+
+export interface CapturedRuntimeStop {
+  readonly binding: ProviderRuntimeBinding;
+  readonly evidenceRevision: number;
+  readonly isCurrent: Effect.Effect<boolean>;
+  readonly stop: Effect.Effect<void, ProviderAdapterError>;
+  // Observation stays bound to the captured retirement after new-work admission closes.
+  readonly retirement?: CapturedRuntimeRetirement & {
+    readonly started: Effect.Effect<boolean>;
+  };
+}
+
 export interface ProviderAdapterMcpTool {
   readonly name: string;
   // Apps reject a `hostContext.toolInfo.tool` without one.
@@ -998,6 +1159,16 @@ export type ProviderAdapterSubagentOutcome = {
 };
 
 export interface ProviderAdapterSessionRuntime {
+  readonly reconcileBindingPublication?: (input: {
+    readonly threadId: ThreadId;
+    readonly providerThreadId: ProviderThreadId;
+    readonly nativeThreadId: string | null;
+    readonly revalidate: Effect.Effect<void, ProviderAdapterError>;
+  }) => Effect.Effect<OrchestrationV2ProviderThread | null, ProviderAdapterError>;
+  readonly captureRuntimeStop?: (
+    providerThread: OrchestrationV2ProviderThread,
+  ) => Effect.Effect<CapturedRuntimeStop | null, ProviderAdapterError>;
+  readonly eventOriginMode?: "captured";
   readonly instanceId: ProviderInstanceId;
   readonly driver: ProviderDriverKind;
   readonly providerSessionId: ProviderSessionId;
@@ -1077,9 +1248,10 @@ export interface ProviderAdapterSessionRuntime {
   }) => Effect.Effect<void>;
   /** False means the native protocol explicitly does not support history injection. */
   readonly injectHistory?: (
-    input: ProviderAdapterHistoricalContext & {
-      readonly providerThread: OrchestrationV2ProviderThread;
-    },
+    input: ProviderAdapterHistoricalContext &
+      Partial<Pick<ProviderAdapterTurnInput, "runtimePolicy" | "revalidateStartAdmission">> & {
+        readonly providerThread: OrchestrationV2ProviderThread;
+      },
   ) => Effect.Effect<boolean, ProviderAdapterError>;
   readonly startTurn: (
     input: ProviderAdapterTurnInput,
@@ -1087,6 +1259,14 @@ export interface ProviderAdapterSessionRuntime {
   readonly resumeTurn?: (
     input: ProviderAdapterResumeTurnInput,
   ) => Effect.Effect<void, ProviderAdapterError>;
+  /** Confirmed maintenance only; must not attribute a provider turn to the pending input. */
+  readonly compactForContextHandoff?: (
+    input: ProviderAdapterTurnInput,
+  ) => Effect.Effect<
+    NonNullable<OrchestrationV2ProviderThread["contextUsage"]>,
+    ProviderAdapterError,
+    Scope.Scope
+  >;
   readonly compactThread?: (
     input: ProviderAdapterTurnInput,
   ) => Effect.Effect<void, ProviderAdapterError>;
@@ -1131,12 +1311,19 @@ export interface ProviderAdapterSessionRuntime {
   readonly supportsRestartSteerReceipts?: () => boolean;
   readonly steerTurn: (
     input: ProviderAdapterSteerInput,
-  ) => Effect.Effect<void, ProviderAdapterError>;
+  ) => Effect.Effect<void | ProviderAdapterSteerResult, ProviderAdapterError>;
   /** Applies a thread's new selection to its running process where the provider can; otherwise it waits for the next turn. */
   readonly applyModelSelection?: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;
     readonly modelSelection: ModelSelection;
   }) => Effect.Effect<void, ProviderAdapterError>;
+  readonly applyLiveServiceTier?: (input: {
+    readonly providerThread: OrchestrationV2ProviderThread;
+    readonly runId: RunId;
+    readonly attemptId: RunAttemptId;
+    readonly serviceTier: string;
+    readonly configurationRevision: number;
+  }) => Effect.Effect<"confirmed" | "unsupported" | "unconfirmed" | "stale">;
   /** Renames the provider's native session while its process is running; otherwise the next turn does. */
   readonly applyThreadTitle?: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;
@@ -1144,6 +1331,13 @@ export interface ProviderAdapterSessionRuntime {
   }) => Effect.Effect<void, ProviderAdapterError>;
   readonly stopTask?: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;
+    readonly taskId: string;
+  }) => Effect.Effect<void, ProviderAdapterError>;
+  /** Resolves only on terminal evidence for this exact background task. */
+  readonly stopTaskAndConfirm?: (input: {
+    readonly providerThread: OrchestrationV2ProviderThread;
+    readonly runId: RunId;
+    readonly attemptId: RunAttemptId;
     readonly taskId: string;
   }) => Effect.Effect<void, ProviderAdapterError>;
   /**
@@ -1173,6 +1367,11 @@ export interface ProviderAdapterSessionRuntime {
   readonly interruptTurn: (
     input: ProviderAdapterInterruptInput,
   ) => Effect.Effect<void, ProviderAdapterError>;
+  /**
+   * Whether this runtime is executing the turn now. False is positive evidence that the turn
+   * ended here or never started; a runtime without the probe leaves the question unknown.
+   */
+  readonly isTurnActive?: (providerTurnId: ProviderTurnId) => Effect.Effect<boolean>;
   readonly stopSubagent?: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;
     readonly nativeTaskId: string;
@@ -1186,11 +1385,29 @@ export interface ProviderAdapterSessionRuntime {
     /** Also hide it from the provider's own clients where it can; resuming it must restore it. */
     readonly archive?: boolean;
   }) => Effect.Effect<void, ProviderAdapterError>;
+  /** Confirms writer release for the captured binding; an unsubscribe acknowledgement is insufficient. */
+  readonly retireThreadForTransfer?: (input: {
+    readonly providerThread: OrchestrationV2ProviderThread;
+    /** The manager must fence new attachments while granting exclusive producer retirement. */
+    readonly allowProducerRetirement: boolean;
+  }) => Effect.Effect<
+    {
+      readonly binding: ProviderRuntimeBinding;
+      readonly evidence: "thread_closed" | "producer_exited";
+    },
+    ProviderAdapterError
+  >;
   /** True while an archive by `unloadThread` holds, so the thread is unloaded and asking again is futile. */
   readonly isThreadArchived?: (providerThread: OrchestrationV2ProviderThread) => boolean;
   readonly respondToRuntimeRequest: (
     input: ProviderAdapterRuntimeRequestResponseInput,
   ) => Effect.Effect<void, ProviderAdapterError>;
+  readonly controlGoal?: (
+    input: ProviderGoalControlInput,
+  ) => Effect.Effect<ProviderGoalControlResult>;
+  readonly readGoalState?: (
+    providerThread: OrchestrationV2ProviderThread,
+  ) => Effect.Effect<ProviderGoalReadResult>;
   readonly readThreadSnapshot: (
     input: ProviderAdapterReadThreadSnapshotInput,
   ) => Effect.Effect<ProviderAdapterThreadSnapshot, ProviderAdapterError>;
@@ -1263,3 +1480,5 @@ export class ProviderAdapter extends Context.Service<
     ) => Effect.Effect<ProviderAdapterSessionRuntime, ProviderAdapterError, Scope.Scope>;
   }
 >()("@t3tools/provider-core/server/ProviderAdapter") {}
+
+export type ProviderAdapterShape = ProviderAdapter["Service"];

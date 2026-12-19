@@ -185,6 +185,9 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
         Story.Host.setProbeBehavior(box, { mode: "ok" }),
         Story.advance("1 second"),
         Story.Client.awaitConnected(box, { minGeneration: 2 }),
+        // Jones: a session that just recovered from a failed probe is not replaced again until
+        // it has stayed up for the backoff-reset window, so routes do not flap.
+        Story.advance("30 seconds"),
 
         // Mobile resume races slow live probe against speculative replacement and swaps seamlessly.
         Connection.remember(box),
