@@ -470,8 +470,9 @@ it.effect("retires real stale requests overlapping a pending truncate acknowledg
       const { sql, worker, traffic, journal } = fixture;
       const { releasePin } = yield* pinSmallWal(fixture);
       const initial = traffic.next();
-      // A moot rollback still checks the WAL and advances the generation. Upstream
-      // #60085 made it succeed quietly, so only its checkpoint traffic matters here.
+      // A moot rollback still checks the WAL and advances the generation. SQLite
+      // reports it as a success with no transaction active, so only its checkpoint
+      // traffic matters here.
       // A new mutation would correctly wait behind the held checkpoint traffic.
       yield* Effect.exit(sql.unsafe("ROLLBACK").unprepared);
       assert.equal(traffic.sendNext(), initial);
