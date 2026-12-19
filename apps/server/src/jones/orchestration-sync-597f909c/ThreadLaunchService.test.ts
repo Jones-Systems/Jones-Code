@@ -1501,7 +1501,8 @@ it.effect("prepares a new Auto worktree and replays its original admission", () 
       { instanceId: modelSelection.instanceId, digest: "synthetic-account" },
     );
     const settled = yield* preparationSettled(created.threadId);
-    assert.isNotNull(settled.thread.worktreePath);
+    assert.equal(settled.runs[0]?.status, "starting");
+    assert.equal(settled.thread.worktreePath, "/repo-worktrees/feature");
     assert.equal(settled.thread.branch, "synthetic-branch");
     assert.lengthOf(harness.createWorktree.mock.calls, 1);
     const replay = yield* launches

@@ -1888,12 +1888,18 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
           yield* launchPreparation.value
             .ready(operation)
             .pipe(Effect.mapError(mapError(input, "release-run", threadId)));
+        // Auto admitted a new checkout at its project root. Release must check the
+        // checkout this preparation recorded, including on a resumed preparation.
+        const preparedAccountWorkspace =
+          tracked && accountWorkspace?.worktreePath === null
+            ? { ...accountWorkspace, worktreePath }
+            : accountWorkspace;
         yield* withAccountLaunchWorkspace(
           operation !== undefined && Option.isSome(launchPreparation)
             ? launchPreparation.value.release(operation, releaseCommand, threads.dispatch)
             : dispatch(releaseCommand),
           releaseCommand.commandId,
-          accountWorkspace,
+          preparedAccountWorkspace,
         ).pipe(
           Effect.mapError(mapError(input, "release-run", threadId)),
           Effect.tap(() =>

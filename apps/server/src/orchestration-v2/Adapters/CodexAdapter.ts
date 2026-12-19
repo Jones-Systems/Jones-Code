@@ -209,7 +209,10 @@ import type {
 } from "@t3tools/contracts";
 import * as CodexClient from "effect-codex-app-server/client";
 import { accountIdentityDigest } from "../../jones/accountRouting/accountBinding.ts";
-import { CodexRoutedAccountUsageLimit } from "../../jones/accountRouting/codexEvidence.ts";
+import {
+  CodexAccountVerificationError,
+  CodexRoutedAccountUsageLimit,
+} from "../../jones/accountRouting/codexEvidence.ts";
 import { withRequestAdmission } from "effect-codex-app-server/protocol";
 import * as CodexErrors from "effect-codex-app-server/errors";
 import type * as CodexRpc from "effect-codex-app-server/rpc";
@@ -548,42 +551,65 @@ export const readRoutedCodexAccount = Effect.fn("CodexAdapter.readRoutedAccount"
   client: Pick<CodexClient.CodexAppServerClient["Service"], "request">,
   policy: ProviderAdapter.ProviderAdapterRuntimePolicy | undefined,
   environment: NodeJS.ProcessEnv,
+  retryTransientRead = false,
 ) {
   if (policy?.autoAccountDigest === undefined) return;
+  let stage: CodexAccountVerificationError["stage"] = "configuration";
+  let reason: CodexAccountVerificationError["reason"] = "unverified";
   const verify = Effect.gen(function* () {
+    stage = "configuration";
     if (!isNativeCodexAutoRoute({}, environment)) return undefined;
+    stage = "login";
     const account = yield* client.request("account/read", {});
     if (!account.requiresOpenaiAuth || account.account?.type !== "chatgpt") return undefined;
+    stage = "configuration";
     const config = yield* client.request("config/read", {
       includeLayers: false,
       ...(policy.cwd === null ? {} : { cwd: policy.cwd }),
     });
     if (!isNativeCodexAutoRoute(config.config, environment)) return undefined;
+    stage = "usage";
     const quota = yield* client.request("account/rateLimits/read", null);
     const accountId = quota.accountId?.trim();
-    return accountId &&
-      accountIdentityDigest("codex", accountId) === policy.autoAccountDigest &&
-      typeof quota.ordinaryUsageAllowed === "boolean"
-      ? quota.ordinaryUsageAllowed
-      : undefined;
+    if (!accountId) return undefined;
+    if (accountIdentityDigest("codex", accountId) !== policy.autoAccountDigest) {
+      reason = "mismatch";
+      return undefined;
+    }
+    return typeof quota.ordinaryUsageAllowed === "boolean" ? quota.ordinaryUsageAllowed : undefined;
   });
-  const ordinaryUsageAllowed = yield* verify.pipe(
-    Effect.timeout("10 seconds"),
-    Effect.orElseSucceed(() => undefined),
-  );
-  if (ordinaryUsageAllowed === undefined)
-    return yield* toProtocolError(
-      "The selected Codex subscription could not be verified on the running provider. Restore its original login and try again.",
-    );
-  return ordinaryUsageAllowed;
+  // Only the read-only proof can repeat. Re-read all three facts on the same
+  // producer, then let the caller recheck Stop and ownership before turn/start.
+  const read = verify.pipe(Effect.timeout("10 seconds"), Effect.result);
+  let result = yield* read;
+  if (
+    retryTransientRead &&
+    result._tag === "Failure" &&
+    (result.failure._tag === "TimeoutError" ||
+      (result.failure._tag === "CodexAppServerRequestError" && result.failure.code === -32001))
+  ) {
+    yield* Effect.logWarning("Retrying Codex Auto subscription verification", { stage });
+    yield* Effect.sleep("250 millis");
+    result = yield* read;
+  }
+  if (result._tag === "Success" && result.success !== undefined) return result.success;
+  if (result._tag === "Failure")
+    reason = result.failure._tag === "TimeoutError" ? "timeout" : "unavailable";
+  const cause = new CodexAccountVerificationError({ stage, reason });
+  return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+    driver: CODEX_PROVIDER,
+    detail: cause.message,
+    cause,
+  });
 });
 
 const requireRoutedCodexUsage = Effect.fn("CodexAdapter.requireRoutedUsage")(function* (
   client: CodexClient.CodexAppServerClient["Service"],
   policy: ProviderAdapterRuntimePolicy | undefined,
   environment: NodeJS.ProcessEnv,
+  retryTransientRead = false,
 ) {
-  if ((yield* readRoutedCodexAccount(client, policy, environment)) === false)
+  if ((yield* readRoutedCodexAccount(client, policy, environment, retryTransientRead)) === false)
     return yield* new CodexRoutedAccountUsageLimit();
 });
 
@@ -11860,6 +11886,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             producer.client,
             request.input.runtimePolicy,
             codexProducerEnvironment(producer),
+            retryOrdinal === 0,
           );
           // Stop can commit while the account RPCs are outstanding.
           if (request.input.runtimePolicy.autoAccountDigest !== undefined)
