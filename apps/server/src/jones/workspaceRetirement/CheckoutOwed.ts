@@ -26,7 +26,7 @@ export type CheckoutOwedFacts = Pick<
  * wake can reach it. Status alone never clears a reason: a completed, failed or idle thread can
  * still be waiting on its owner's answer, a pull request watch's next wake, or its pin.
  */
-export function checkoutOwedReasons(thread: CheckoutOwedFacts): ReadonlyArray<CheckoutOwedReason> {
+function checkoutOwedReasons(thread: CheckoutOwedFacts): ReadonlyArray<CheckoutOwedReason> {
   if (thread.deletedAt !== null) return [];
   const reasons: CheckoutOwedReason[] = [];
   // Provider approvals and asynchronous owner user-response requests both project here, and the
