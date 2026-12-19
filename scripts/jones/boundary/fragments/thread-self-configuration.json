@@ -38,6 +38,14 @@
   ],
   "allowedImports": [
     {
+      "from": "apps/server/src/orchestration-v2/ProjectionStore.ts",
+      "to": "apps/server/src/jones/threadConfiguration/executionSelection.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/CheckpointRollbackService.ts",
+      "to": "apps/server/src/jones/threadConfiguration/executionSelection.ts"
+    },
+    {
       "from": "apps/server/src/orchestration-v2/testkit/ProviderSwitch.integration.test.ts",
       "to": "apps/server/src/jones/threadConfiguration/ownerIngress.ts"
     },

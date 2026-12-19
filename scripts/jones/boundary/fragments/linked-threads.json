@@ -14,6 +14,10 @@
   "tombstones": [],
   "allowedImports": [
     {
+      "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "to": "apps/server/src/jones/linkedThreads/sideChatBoundary.ts"
+    },
+    {
       "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
       "to": "apps/server/src/jones/linkedThreads/sideChatRender.ts"
     },
