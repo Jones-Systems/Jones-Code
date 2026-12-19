@@ -80,7 +80,7 @@ export const JonesSidebarUtilityMenu = memo(function JonesSidebarUtilityMenu({
     // Wrap status and account actions together before they crowd the navigation icons.
     <div className="@container/utility">
       <div className="flex flex-wrap items-center gap-1">
-        <SidebarMenu className="w-auto max-w-full flex-row flex-wrap items-center gap-0.5 @max-[15rem]/utility:[&_[data-size=icon]]:w-7">
+        <SidebarMenu className="w-auto max-w-full flex-row flex-wrap items-center @max-[15rem]/utility:[&_[data-size=icon]]:w-7">
           {destinations.map(({ path, label, icon: Icon, description }) => {
             if (path === "/pull-requests" && !pullRequestsSupported) return null;
             const active =
@@ -101,11 +101,7 @@ export const JonesSidebarUtilityMenu = memo(function JonesSidebarUtilityMenu({
                         aria-label={active ? `Back to conversation from ${label}` : label}
                         isActive={active}
                         size="icon"
-                        className={
-                          path === "/requests"
-                            ? "has-[span]:min-w-max has-[span]:gap-1 has-[span]:px-1.5"
-                            : undefined
-                        }
+                        className={path === "/requests" ? "has-[span]:min-w-max" : undefined}
                         onClick={() => {
                           if (isMobile) setOpenMobile(false);
                           if (active) {

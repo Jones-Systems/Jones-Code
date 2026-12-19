@@ -1,3 +1,5 @@
+// oxlint-disable t3code/no-untranslated-copy -- Fixed English scene data, selectors and diagnostics.
+
 import { AuthAdministrativeScopes, UI_VARIATIONS_LIST_ROUTE, WS_METHODS } from "@t3tools/contracts";
 import {
   WORKTREE_PUBLISH_OWNER_POLICY_ROUTE,
