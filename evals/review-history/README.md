@@ -34,6 +34,7 @@ pnpm review-history score --run <run> --keys <keys.json> --grader <name> --compa
 - Open every session with this one line and nothing else: `Your complete instructions are in the file <path>. Read that file in full first, then do exactly what it says.` `audit` matches a transcript to its trial by that line.
 - `plan` appends to `<run>/manifest.jsonl`. Run it once per arm and pass. Trial ids are random, so a path never names the arm or says whether the case is a defect. Start the arms interleaved, on the same model and effort.
 - `audit` reads Claude Code session transcripts (`.jsonl`). It marks a trial invalid when the session read outside its packet, used Git, the network or another tool, or wrote anything but its result.
+- Read every `audit` flag and rule on it before you read a grade. `audit` also flags three harmless patterns: a redirect to `/dev/stdout`, an edit of the trial's own result file, and `cd` followed by relative paths inside the packet.
 - `briefs` lists every ungraded review of a case in one brief, so one grader session judges all arms of that case together. Run it when all reviews of the case exist.
 - `<keys.json>` maps each case id to `{ "kind": "defect" | "control", "rootCause", "match", "nearMisses" }`. Never commit it.
 - `score` prints, per arm and pass, defects caught, partial matches, control alarms and invalid trials, each over every trial launched. `--compare from,to` adds per-case counts and whether each case's majority outcome moved.
@@ -41,11 +42,11 @@ pnpm review-history score --run <run> --keys <keys.json> --grader <name> --compa
 ## Read the result
 
 - A catch needs the key's mechanism and trigger. A finding that names the right code without them is a partial match and counts as a miss.
-- An alarm is a blocking finding on a control. Nobody checks it, so it may be a real defect that was never fixed.
+- An alarm is a blocking finding on a control. `score` counts it without checking it, and it is often a real defect. In two runs, two readers checked all 19 blocking findings on controls against the code at the case's revision, and all 19 held, on 6 of 15 controls. Have two readers check each alarm before you count it against a profile.
 - A trial with no review, a broken result or an audit violation is invalid. It stays in the denominator and counts as a miss.
 - Run the unchanged profile twice. The difference between those two passes is the noise floor, and a variant that does not beat it has shown nothing.
-- Tune on `dev` only. Open `holdout` once, for the unchanged profile and one frozen variant, and do not read its keys before that. The first run opened this holdout, so new tuning needs new holdout cases.
-- Read the severity of each catch as well as the count. In the first run the reviewer marked 1 of its 12 catches as blocking.
+- Tune on `dev` only. Open a holdout split once, for the unchanged profile and one frozen variant, and do not read its keys before that. Both `holdout` and `holdout2` have been opened, so new tuning needs new holdout cases.
+- Read the severity of each catch as well as the count. The share marked blocking varies with the cases: the reviewer marked 1 of its 12 catches as blocking in the first run and 6 of 9 on `holdout2`.
 
 ## Add a case
 
@@ -56,4 +57,4 @@ pnpm review-history score --run <run> --keys <keys.json> --grader <name> --compa
 
 ## Cost
 
-Subscription quota only. No API key is used, so a run reports tokens and no price. In the first run a review took a median of 4 to 5 minutes and 25,000 to 30,000 output tokens, and a grader session for one case took under a minute. All 14 cases, with 96 reviews and both graders, took about 450 session-minutes and 2.9 million output tokens.
+Subscription quota only. No API key is used, so a run reports tokens and no price. In the first run a review took a median of 4 to 5 minutes and 25,000 to 30,000 output tokens, and a grader session for one case took under a minute. All 14 cases, with 96 reviews and both graders, took about 450 session-minutes and 2.9 million output tokens. The 16 `holdout2` cases, with 96 reviews, both graders and two readers for the alarms, took about 410 session-minutes and 2.6 million output tokens.
