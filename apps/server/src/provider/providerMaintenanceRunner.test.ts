@@ -388,7 +388,7 @@ describe("providerMaintenanceRunner", () => {
         maintenanceCapabilities: lifecycleFor(NATIVE_CLI_DRIVER),
       });
       const candidate = { ...baseNativeCliProvider, versionAdvisory };
-      const { registry, providersRef } = yield* makeRegistry([
+      const { registry: pinnedRegistry, providersRef } = yield* makeRegistry([
         candidate,
         { ...candidate, instanceId: ProviderInstanceId.make("native_work") },
         { ...baseProvider, versionAdvisory: { ...versionAdvisory, canUpdate: false } },
@@ -406,6 +406,15 @@ describe("providerMaintenanceRunner", () => {
           },
         },
       ]);
+      // JONES: the shared native CLI fixture pins its latest version; this test reads the host's.
+      const registry: typeof pinnedRegistry = {
+        ...pinnedRegistry,
+        getProviderMaintenanceCapabilitiesForInstance: (instanceId, provider) =>
+          Effect.map(
+            pinnedRegistry.getProviderMaintenanceCapabilitiesForInstance(instanceId, provider),
+            ({ latestVersion: _pinned, ...capabilities }) => capabilities,
+          ),
+      };
       const runner = yield* makeTestRunner(registry);
       const otherServerBusy = yield* Ref.make(false);
       // Counts eligibility reads, so work can start at an exact point inside a sweep.
