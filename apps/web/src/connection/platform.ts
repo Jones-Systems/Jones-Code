@@ -66,6 +66,7 @@ import * as ConnectionStorage from "./storage";
 import { browserThreadTriageOutboxStore } from "./threadTriageOutboxStore";
 import { clientPresentationMetadata } from "./clientMetadata";
 import { m } from "../i18n/messages";
+import { isSshHostSetupRequired } from "../jones/sshHostSetup/setupRequired";
 import { msg } from "gt-react";
 // Jones: slow-request warnings observe every environment RPC.
 import { layerSlowRpcRequestObserver } from "../jones/hostStatus/rpcRequestObserver";
@@ -209,6 +210,14 @@ function sshPreparationError(cause: unknown) {
     return new ConnectionBlockedError({
       reason: "authentication",
       detail: message,
+    });
+  }
+  // Jones: a host that needs setup stays blocked until someone changes it;
+  // retrying it as transient only repeats the same answer.
+  if (isSshHostSetupRequired(message)) {
+    return new ConnectionBlockedError({
+      reason: "configuration",
+      detail: m(msg`Could not prepare the SSH environment: ${{ message }}`),
     });
   }
   return new ConnectionTransientError({

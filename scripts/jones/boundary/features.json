@@ -1506,9 +1506,11 @@
       "tests": [
         "packages/ssh/src/jones/persistentRemoteLifecycle.test.ts",
         "packages/ssh/src/tunnel.test.ts",
-        "packages/ssh/src/jones/hostRuntime.test.ts"
+        "packages/ssh/src/jones/hostRuntime.test.ts",
+        "apps/web/src/jones/sshHostSetup/setupRequired.test.ts",
+        "apps/web/src/connection/platform.test.ts"
       ],
-      "scope": "SSH disconnect and client shutdown preserve host-owned remote servers. Shell policy is isolated under Jones ownership; manager lifecycle tests retain their shared harness. The upstream launcher fixture has a separate wall-clock budget for fresh archive helper processes while keeping the same simulated clock and server-reuse assertions."
+      "scope": "SSH disconnect and client shutdown preserve host-owned remote servers. Shell policy is isolated under Jones ownership; manager lifecycle tests retain their shared harness. A host that needs setup blocks the web connection on configuration instead of retrying; an installed host whose runtime endpoint is unusable is retried as not ready. The upstream launcher fixture has a separate wall-clock budget for fresh archive helper processes while keeping the same simulated clock and server-reuse assertions."
     },
     {
       "id": "native-organization-metadata",

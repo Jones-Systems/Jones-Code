@@ -126,9 +126,10 @@ function wholeNumber(value: number | undefined, fallback: number, minimum: numbe
 export function buildHostRuntimeAttachScript(options: HostRuntimeAttachOptions = {}): string {
   const attempts = wholeNumber(options.attempts, DEFAULT_ATTACH_ATTEMPTS, 1);
   const delay = wholeNumber(options.retryDelaySeconds, DEFAULT_ATTACH_RETRY_DELAY_SECONDS, 0);
-  // Missing or invalid service state is a setup problem. An absent or unready
-  // server is retried first, then reported as not ready: the service may be
-  // restarting after an update, so it must not tell the user to set it up again.
+  // Missing or invalid service state, or an unforwardable host, needs setup.
+  // The service is installed by the probe, so an absent, unready or unusable
+  // server endpoint is retried, then reported as not ready: it may be
+  // restarting, so the user must not be told to set it up again.
   return `${RESOLVE_HOST_RUNTIME}
 jones_not_ready() {
   printf 'Jones Code on this host is not ready yet; it may still be restarting after an update. Try again shortly: %s.\\n' "$1" >&2
@@ -138,7 +139,7 @@ jones_probe_server() {
   JONES_INFO=$("$JONES_RUNTIME" __ssh-helper runtime-port "$JONES_BASE_DIR/userdata/server-runtime.json") || { JONES_REASON='managed server is not running'; return 1; }
   JONES_PID="\${JONES_INFO%% *}"
   JONES_PORT="\${JONES_INFO#* }"
-  [ "$JONES_PORT" != "$JONES_INFO" ] || jones_setup_required 'managed server port is missing'
+  [ "$JONES_PORT" != "$JONES_INFO" ] || { JONES_REASON='managed server port is missing'; return 1; }
   JONES_HOST="127.0.0.1"
   case "$JONES_PORT" in
     *" "*)
@@ -146,9 +147,9 @@ jones_probe_server() {
       JONES_PORT="\${JONES_PORT%% *}"
       ;;
   esac
-  case "$JONES_PID" in ''|*[!0-9]*) jones_setup_required 'managed server PID is invalid' ;; esac
-  case "$JONES_PORT" in ''|0*|*[!0-9]*) jones_setup_required 'managed server port is invalid' ;; esac
-  [ "$JONES_PID" -gt 0 ] && [ "$JONES_PORT" -le 65535 ] || jones_setup_required 'managed server endpoint is invalid'
+  case "$JONES_PID" in ''|*[!0-9]*) JONES_REASON='managed server PID is invalid'; return 1 ;; esac
+  case "$JONES_PORT" in ''|0*|*[!0-9]*) JONES_REASON='managed server port is invalid'; return 1 ;; esac
+  [ "$JONES_PID" -gt 0 ] && [ "$JONES_PORT" -le 65535 ] || { JONES_REASON='managed server endpoint is invalid'; return 1; }
   # Keep the legacy three-argument call for IPv4, the default on both sides.
   set -- "$JONES_PORT" ${ATTACH_READY_WAIT_MS} ${ATTACH_READY_PROBE_MS}
   case "$JONES_HOST" in

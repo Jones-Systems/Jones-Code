@@ -261,6 +261,36 @@ describe("desktop SSH pairing", () => {
     }),
   );
 
+  const failHostPreparation = (message: string) => {
+    const bridge = makeBridge([]);
+    vi.spyOn(bridge, "ensureSshEnvironment").mockRejectedValue(new Error(message));
+    return provisionDesktopSshEnvironment(bridge, TARGET).pipe(Effect.flip);
+  };
+
+  it.effect("blocks on configuration when the host says it needs setup", () =>
+    Effect.gen(function* () {
+      const error = yield* failHostPreparation(
+        "Error invoking remote method 'desktop:ensure-ssh-environment': SshCommandError: Set up Jones Code on this host with its managed service before connecting: service state is missing.",
+      );
+
+      // A blocked attempt waits for a wakeup; the supervisor does not retry it.
+      expect(error).toBeInstanceOf(ConnectionBlockedError);
+      expect(error._tag === "ConnectionBlockedError" && error.reason).toBe("configuration");
+      expect(error.detail).toContain("service state is missing");
+    }),
+  );
+
+  it.effect("keeps retrying a host that is not ready yet", () =>
+    Effect.gen(function* () {
+      const error = yield* failHostPreparation(
+        "SshCommandError: Jones Code on this host is not ready yet; it may still be restarting after an update. Try again shortly: managed server port is invalid.",
+      );
+
+      expect(error).toBeInstanceOf(ConnectionTransientError);
+      expect(error.detail).toContain("not ready yet");
+    }),
+  );
+
   it.effect("reconnects with the saved token while it holds every standard scope", () =>
     Effect.gen(function* () {
       const calls: string[] = [];
