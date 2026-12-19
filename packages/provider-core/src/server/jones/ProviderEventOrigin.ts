@@ -11,7 +11,7 @@ import type * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import type { ProviderAdapterV2Event } from "../ProviderAdapter.ts";
+import type { ProviderAdapterEvent } from "../ProviderAdapter.ts";
 
 export class ProviderEventOriginStaleError extends Schema.TaggedError<ProviderEventOriginStaleError>()(
   "ProviderEventOriginStaleError",
@@ -87,7 +87,7 @@ const traceOriginFailure = Effect.catchCause((cause: Cause.Cause<ProviderEventOr
 );
 
 export const revalidateProviderEventOrigin = Effect.fnUntraced(function* (
-  event: ProviderAdapterV2Event,
+  event: ProviderAdapterEvent,
   runtime: {
     readonly driver: ProviderDriverKind;
     readonly instanceId: ProviderInstanceId;

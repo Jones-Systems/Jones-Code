@@ -167,7 +167,6 @@ export function createEnvironmentPresentationAtoms<E>(input: {
     Atom.make((get) => get(presentationAtom(environmentId))?.connection ?? null),
   );
 
-  let previous: ReadonlyMap<EnvironmentId, EnvironmentPresentation> = new Map();
   const presentationsAtom = Atom.make((get) => {
     const next = new Map<EnvironmentId, EnvironmentPresentation>();
     for (const [environmentId] of orderedCatalogEntries(get(input.catalogValueAtom).entries)) {

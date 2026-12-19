@@ -93,6 +93,23 @@ export function applyQueuedTriages(
   };
 }
 
+/**
+ * Jones: exact Undo needs a durable receipt for the caller's command ID, and Monitor Settle needs
+ * its original guard. The outbox replays neither, so such a settle fails while offline instead.
+ */
+export function isReplayableTriage(
+  action: PendingThreadTriage["action"],
+  input: {
+    readonly commandId?: CommandId | undefined;
+    readonly guard?: GuardedThreadSettlement | undefined;
+  },
+): boolean {
+  return !(
+    action.type === "settle" &&
+    (input.commandId !== undefined || input.guard !== undefined)
+  );
+}
+
 export const CANCELLED_ON_DEVICE = { sequence: 0, cancelledOnDevice: true } as const;
 
 /**
@@ -165,7 +182,7 @@ export const makeThreadTriageOutbox = Effect.fn("ThreadTriageOutbox.make")(funct
     replayed.set(environmentId, new Set(pending.map((entry) => entry.commandId)));
     for (const entry of pending) {
       if (entry.environmentId !== environmentId) continue;
-      const find = (rows: OrchestrationV2ThreadFamily | null | undefined) =>
+      const find = (rows: Pick<OrchestrationV2ThreadFamily, "threads"> | null | undefined) =>
         rows?.threads.find((candidate) => candidate.id === entry.threadId);
       const shell = () =>
         shellState(environmentId).pipe(Effect.map((state) => Option.getOrNull(state.snapshot)));
@@ -310,7 +327,13 @@ export const makeThreadTriageOutbox = Effect.fn("ThreadTriageOutbox.make")(funct
     A extends { readonly sequence: number },
     E,
     R,
-  >(thread: ScopedThreadRef, action: PendingThreadTriage["action"], send: Effect.Effect<A, E, R>) {
+  >(
+    thread: ScopedThreadRef,
+    action: PendingThreadTriage["action"],
+    send: Effect.Effect<A, E, R>,
+    // Jones: false when the outbox cannot replay this action faithfully.
+    replayable = true,
+  ) {
     // Read before sending: the change is judged against what the user saw when acting.
     const snapshot = Option.getOrNull((yield* shellState(thread.environmentId)).snapshot);
     const row = snapshot?.threads.find((candidate) => candidate.id === thread.threadId);
@@ -322,6 +345,7 @@ export const makeThreadTriageOutbox = Effect.fn("ThreadTriageOutbox.make")(funct
         (error): error is E & EnvironmentRpcUnavailableError => isUnavailable(error),
         (unavailable) =>
           Effect.gen(function* () {
+            if (!replayable) return yield* unavailable;
             const queuedAt = yield* DateTime.now;
             if (
               snapshot === null ||

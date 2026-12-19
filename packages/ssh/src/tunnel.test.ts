@@ -265,6 +265,74 @@ describe("ssh tunnel scripts", () => {
     },
   );
 
+  // sha256sum and shasum escape a newline in a file name they print, so the home path has one.
+  const checksumTools =
+    NodeChildProcess.spawnSync("sh", ["-c", 'command -v "$1"', "sh", "shasum"]).status === 0
+      ? ["sha256sum", "shasum"]
+      : ["sha256sum"];
+  it.each(checksumTools)("names missing gzip after verifying with %s", (checksum) => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-ssh-runner-"));
+    try {
+      const bin = NodePath.join(root, "bin");
+      const release = NodePath.join(root, "release");
+      const home = NodePath.join(root, "home\ncache");
+      const archive = `t3-${ARCHIVE.archiveVersion}-linux-x64.tar.gz`;
+      NodeFS.mkdirSync(bin);
+      NodeFS.mkdirSync(home);
+      NodeFS.mkdirSync(NodePath.join(release, "t3"), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(release, "t3", "t3"), "#!/bin/sh\necho ok\n", {
+        mode: 0o755,
+      });
+      NodeChildProcess.execFileSync("tar", ["-czf", archive, "t3"], { cwd: release });
+      NodeChildProcess.execFileSync("sh", ["-c", `sha256sum ${archive} > SHA256SUMS`], {
+        cwd: release,
+      });
+      for (const tool of ["sh", "mkdir", "mktemp", "cat", "rm", "grep", "cut", checksum, "mv"]) {
+        NodeFS.symlinkSync(
+          NodeChildProcess.execFileSync("sh", ["-c", `command -v ${tool}`], {
+            encoding: "utf8",
+          }).trim(),
+          NodePath.join(bin, tool),
+        );
+      }
+      NodeFS.writeFileSync(
+        NodePath.join(bin, "uname"),
+        '#!/bin/sh\ncase "$1" in -s) echo Linux ;; -m) echo x86_64 ;; esac\n',
+        { mode: 0o755 },
+      );
+      // A Linux host's GNU tar runs an external gzip for -z. The host tar may instead
+      // decompress internally (bsdtar on macOS), so model GNU tar with no gzip on PATH.
+      const hostTar = NodeChildProcess.execFileSync("sh", ["-c", "command -v tar"], {
+        encoding: "utf8",
+      }).trim();
+      NodeFS.writeFileSync(
+        NodePath.join(bin, "tar"),
+        `#!/bin/sh\ncase "$1" in -*z*) if ! command -v gzip >/dev/null 2>&1; then\n` +
+          "echo 'tar (child): gzip: Cannot exec: No such file or directory' >&2\n" +
+          "echo 'tar (child): Error is not recoverable: exiting now' >&2\n" +
+          "echo 'tar: Child returned status 2' >&2\nexit 2\nfi ;; esac\n" +
+          `exec '${hostTar}' "$@"\n`,
+        { mode: 0o755 },
+      );
+      NodeFS.writeFileSync(
+        NodePath.join(bin, "curl"),
+        `#!/bin/sh\nfor last; do :; done\nfor a; do case "$a" in http*) src="${release}/\${a##*/}" ;; esac; done\nexec cat "$src" > "$last"\n`,
+        { mode: 0o755 },
+      );
+      const runner = NodePath.join(root, "run-t3.sh");
+      NodeFS.writeFileSync(runner, SshTunnel.buildRemoteT3RunnerScript(ARCHIVE));
+      const result = NodeChildProcess.spawnSync(NodePath.join(bin, "sh"), [runner, "--version"], {
+        encoding: "utf8",
+        env: { HOME: home, PATH: bin },
+      });
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /(missing|needs) gzip/);
+      assert.notInclude(result.stderr, "Cannot exec");
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("retries when a readiness reply is cut off mid-body", async () => {
     const launch = SshTunnel.buildRemoteLaunchScript({ nodeScriptPath: "/fake/server.ts" });
     const waitReady = /node - "\$REMOTE_PORT"[^\n]*<<'NODE'\n([\s\S]*?)\nNODE\n/.exec(launch)?.[1];
@@ -2281,7 +2349,7 @@ const canBind = (port) =>
         Effect.gen(function* () {
           const launch = `${root}/launch-${archiveVersion}.sh`;
           yield* fs.writeFileString(launch, SshTunnel.buildRemoteLaunchScript({ archiveVersion }));
-          return yield* runScript(home, [launch, "test-state"]);
+          return yield* runScript(home, [launch, "test-state", launcherId]);
         });
       const connect = (archiveVersion: string) =>
         Effect.gen(function* () {
@@ -2316,16 +2384,16 @@ const canBind = (port) =>
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 
-  it.live.skipIf(windowsHost)("a newer client waits for the replacement server to migrate", () =>
+  it.live.skipIf(windowsHost)("a newer client keeps its older managed server running", () =>
     Effect.gen(function* () {
-      const launch = yield* prepareLaunch(["0.1.5", "0.1.6"]);
-      const olderPid = yield* launch.connect("0.1.5");
+      const { connect, readServerVersion } = yield* prepareLaunch(["0.1.5", "0.1.6"]);
+      const olderPid = yield* connect("0.1.5");
+      assert.equal(yield* readServerVersion, "0.1.5");
 
-      yield* launch.timeoutDuringMigration(1);
-      const newerPid = yield* launch.connect("0.1.6");
-      assert.notEqual(newerPid, olderPid);
-      assert.isFalse(isAlive(olderPid));
-      assert.equal(yield* launch.readServerVersion, "0.1.6");
+      const pidAfterNewerClient = yield* connect("0.1.6");
+      assert.equal(pidAfterNewerClient, olderPid);
+      assert.isTrue(isAlive(olderPid));
+      assert.equal(yield* readServerVersion, "0.1.5");
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
@@ -2370,6 +2438,20 @@ describe("SSH launch during desktop update", () => {
       assert.deepEqual(result.output, { remotePort: 5999, serverKind: "managed" });
       assert.equal(result.now, 0);
       assert.isFalse(result.events.some((event) => event.startsWith("kill ")));
+      assert.isFalse(result.events.some((event) => event.startsWith("start ")));
+    }),
+  );
+
+  // Jones: a live recorded owner keeps its host. No runtime record names the port, so the launch
+  // cannot attach to it, but a readiness gap never grants a second server beside the owner.
+  it.effect("keeps a live recorded external owner instead of starting a server beside it", () =>
+    Effect.gen(function* () {
+      const result = runLauncher(yield* captureLauncher, {
+        recordedKind: "external",
+        allowFailure: true,
+      });
+      assert.equal(result.status, 1);
+      assert.include(result.stderr, "already running");
       assert.isFalse(result.events.some((event) => event.startsWith("start ")));
     }),
   );

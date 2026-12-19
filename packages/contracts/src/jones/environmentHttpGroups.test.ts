@@ -50,6 +50,7 @@ describe("Jones environment HTTP registration", () => {
       "orchestration",
       "pullRequests",
       "workstreams",
+      "preview",
       "projects",
       "voice",
       "connect",

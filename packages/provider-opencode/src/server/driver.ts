@@ -39,8 +39,6 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import type * as OpenCodeAdapter from "./adapter.ts";
 import { OpenCode2ProviderCapabilities, OpenCodeProviderCapabilities } from "./capabilities.ts";
-import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import { openCodeUsageReader, type OpenCodeUsageReaderEnv } from "./usage.ts";
 import { withUsageAccess, workspaceUsage } from "@t3tools/provider-core/server/usageLimits";
@@ -177,84 +175,6 @@ function workspaceModelsFor(
     : { models: cwdModels.value, workspaceModels: cwdModels.value };
 }
 
-// Hot reads use the last successful probe; session opens await it to select the correct protocol.
-function selectOpenCodeRuntimeAdapter(input: {
-  readonly probe: OpenCodeRuntimeProbe;
-  readonly resolve: Effect.Effect<ProbedOpenCode, OpenCodeRuntime.OpenCodeRuntimeError>;
-  readonly v1: ProviderAdapter.ProviderAdapter["Service"];
-  readonly v2: ProviderAdapter.ProviderAdapter["Service"];
-}): ProviderAdapter.ProviderAdapter["Service"] {
-  const pick = <PE>(probed: Effect.Effect<ProbedOpenCode | undefined, PE>) =>
-    byOpenCodeRuntime(probed, { v1: Effect.succeed(input.v1), v2: Effect.succeed(input.v2) });
-  const hot = pick(Effect.map(input.probe.lastSuccess, Option.getOrUndefined));
-  return {
-    instanceId: input.v1.instanceId,
-    driver: DRIVER_KIND,
-    preload: Effect.flatMap(input.probe.lastSuccess, (probed) =>
-      Option.isSome(probed)
-        ? ((probed.value.generation === "v2" ? input.v2 : input.v1).preload ?? Effect.void)
-        : Effect.void,
-    ),
-    getCapabilities: Effect.fn("OpenCodeDriver.getCapabilities")(function* () {
-      const probed = Option.getOrUndefined(yield* input.probe.lastSuccess);
-      const adapter = yield* pick(Effect.succeed(probed));
-      const capabilities = yield* adapter.getCapabilities();
-      return {
-        ...capabilities,
-        turns: {
-          ...capabilities.turns,
-          supportsNativeGoals:
-            capabilities.turns.supportsNativeGoals ??
-            (probed?.generation === "v2" && compareSemverVersions(probed.version, "2.2.5") >= 0),
-        },
-      };
-    }),
-    planSelectionTransition: (transition) =>
-      Effect.flatMap(hot, (adapter) => adapter.planSelectionTransition(transition)),
-    openSession: (session) =>
-      Effect.flatMap(pick(input.resolve), (adapter) => adapter.openSession(session)),
-  };
-}
-
-function selectOpenCodeRuntimeTextGeneration(
-  resolve: Effect.Effect<ProbedOpenCode, OpenCodeRuntime.OpenCodeRuntimeError>,
-  v1: ProviderTextGeneration,
-  v2: ProviderTextGeneration,
-): ProviderTextGeneration {
-  return {
-    generateCommitMessage: (input) =>
-      byOpenCodeRuntime(resolve, {
-        v1: v1.generateCommitMessage(input),
-        v2: v2.generateCommitMessage(input),
-      }),
-    generatePrContent: (input) =>
-      byOpenCodeRuntime(resolve, {
-        v1: v1.generatePrContent(input),
-        v2: v2.generatePrContent(input),
-      }),
-    generateBranchName: (input) =>
-      byOpenCodeRuntime(resolve, {
-        v1: v1.generateBranchName(input),
-        v2: v2.generateBranchName(input),
-      }),
-    generateThreadTitle: (input) =>
-      byOpenCodeRuntime(resolve, {
-        v1: v1.generateThreadTitle(input),
-        v2: v2.generateThreadTitle(input),
-      }),
-    generateReviewGuide: (input) =>
-      byOpenCodeRuntime(resolve, {
-        v1: v1.generateReviewGuide(input),
-        v2: v2.generateReviewGuide(input),
-      }),
-    generateTranscriptionPostProcessing: (input) =>
-      byOpenCodeRuntime(resolve, {
-        v1: v1.generateTranscriptionPostProcessing(input),
-        v2: v2.generateTranscriptionPostProcessing(input),
-      }),
-  };
-}
-
 export type OpenCodeDriverEnv =
   | OpenCodeAdapter.OpenCodeAdapterDriverEnv
   | ProviderHost.ProviderHost
@@ -380,15 +300,25 @@ export const OpenCodeDriver: ProviderDriver<
           : runtimeProbe.get,
       ),
     );
-    const resolveMaintenance = (options?: { readonly fresh?: boolean }) =>
-      !effectiveConfig.enabled
-        ? Effect.succeed(noUpdate)
-        : options?.fresh === true
-          ? runtimeProbe.refresh.pipe(
-              Effect.ignore,
-              Effect.andThen(cachedMaintenance({ fresh: true })),
-            )
-          : cachedMaintenance();
+    const resolveMaintenance = (options?: { readonly fresh?: boolean }) => {
+      if (!effectiveConfig.enabled) return Effect.succeed(noUpdate);
+      // A remote server's installation is not this environment's: never inspect or
+      // run the configured local executable for it. A loopback server keeps the probe.
+      if (
+        effectiveConfig.serverUrl.trim().length > 0 &&
+        !isLocalOpenCodeServerUrl(effectiveConfig.serverUrl)
+      ) {
+        return options?.fresh === true
+          ? runtimeProbe.refresh.pipe(Effect.ignore, Effect.as(noUpdate))
+          : Effect.succeed(noUpdate);
+      }
+      return options?.fresh === true
+        ? runtimeProbe.refresh.pipe(
+            Effect.ignore,
+            Effect.andThen(cachedMaintenance({ fresh: true })),
+          )
+        : cachedMaintenance();
+    };
     const openCodeV1Adapter = yield* makeLazyProviderAdapter({
       instanceId,
       driver: DRIVER_KIND,
@@ -404,6 +334,12 @@ export const OpenCodeDriver: ProviderDriver<
           enabled,
           config: effectiveConfig,
         }),
+    });
+    // Shared by this instance's OpenCode 1 and 2 servers and by instances sharing their files.
+    const retirementKeys = yield* openCodeRetirementKeys({
+      instanceId,
+      directory: host.paths.cwd,
+      environment: processEnv,
     });
     const openCode2Server = yield* OpenCode2Server.make({
       ...(authority !== undefined ? { authority } : {}),
@@ -636,7 +572,7 @@ export const OpenCodeDriver: ProviderDriver<
       retirementKeys,
     });
     const textGeneration = selectOpenCodeRuntimeTextGeneration(
-      resolveRuntime,
+      runtimeProbe,
       yield* makeLazyProviderTextGeneration({
         driver: DRIVER_KIND,
         load: Effect.promise(() => import("./textGeneration.ts")).pipe(
@@ -655,6 +591,7 @@ export const OpenCodeDriver: ProviderDriver<
           ),
         ),
       }),
+      resolveRuntime,
     );
 
     // Reads OpenCode's auth.json and credential table for the Go key.
@@ -796,6 +733,11 @@ export const OpenCodeDriver: ProviderDriver<
                   : {}),
                 environment: processEnv,
               });
+              yield* OpenCodeCreationPolicy.authorizeConsumption(
+                server.ownedProcess,
+                authority,
+                "inventory",
+              );
               const client = yield* openCodeRuntime.createOpenCodeSdkClient({
                 baseUrl: server.url,
                 directory: cwd,
@@ -806,16 +748,19 @@ export const OpenCodeDriver: ProviderDriver<
               return yield* loadWorkspaceInventory(client);
             }),
           )
-        : serverOwner.withServer((server) =>
-            openCodeRuntime
-              .createOpenCodeSdkClient({
-                baseUrl: server.url,
-                directory: cwd,
-                ...(server.serverPassword !== undefined
-                  ? { serverPassword: server.serverPassword }
-                  : {}),
-              })
-              .pipe(Effect.flatMap(loadWorkspaceInventory)),
+        : serverOwner.withServer(
+            (server) =>
+              openCodeRuntime
+                .createOpenCodeSdkClient({
+                  baseUrl: server.url,
+                  directory: cwd,
+                  ...(server.serverPassword !== undefined
+                    ? { serverPassword: server.serverPassword }
+                    : {}),
+                })
+                .pipe(Effect.flatMap(loadWorkspaceInventory)),
+            undefined,
+            "inventory",
           );
 
     const serverUrl = effectiveConfig.serverUrl.trim();

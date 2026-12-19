@@ -99,7 +99,11 @@ export function cachedTestTasks(
   root = NodePath.resolve(import.meta.dirname, "../.."),
 ): Record<string, CachedTestTask> {
   if (!requestFile) return {};
-  const request: unknown = JSON.parse(NodeFS.readFileSync(requestFile, "utf8"));
+  // Jones: the server result cache in Jones CI still passes its request inline as JSON.
+  const raw = requestFile.trimStart().startsWith("{")
+    ? requestFile
+    : NodeFS.readFileSync(requestFile, "utf8");
+  const request: unknown = JSON.parse(raw);
   if (
     typeof request !== "object" ||
     request === null ||

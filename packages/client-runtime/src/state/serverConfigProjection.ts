@@ -85,20 +85,20 @@ export function reuseUnchanged<T>(previous: unknown, next: T): T {
   }
   const before = previous as Record<string, unknown>;
   const after = next as Record<string, unknown>;
-  let beforeCount = 0;
-  for (const key in before) {
-    if (Object.hasOwn(before, key)) beforeCount += 1;
-  }
+  // Jones: a reordered key is a change, so a reused result keeps `next`'s key order.
+  const beforeKeys = Object.keys(before);
+  const beforeCount = beforeKeys.length;
   let afterCount = 0;
   let merged: Record<string, unknown> | undefined;
   for (const key in after) {
     if (!Object.hasOwn(after, key)) continue;
+    const inOrder = beforeKeys[afterCount] === key;
     afterCount += 1;
     const hasKey = Object.hasOwn(before, key);
     const reused = hasKey ? reuseUnchanged(before[key], after[key]) : after[key];
     if (merged !== undefined) {
       merged[key] = reused;
-    } else if (!hasKey || !Object.is(reused, before[key])) {
+    } else if (!hasKey || !inOrder || !Object.is(reused, before[key])) {
       merged = {};
       for (const priorKey in after) {
         if (priorKey === key) break;

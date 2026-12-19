@@ -3077,7 +3077,8 @@ describe("streamed feed updates", () => {
       expect(cachedBuildReads.items).toBe(prefixRows);
       expect(cachedBuildReads.nodes).toBe(0);
       expect(freshBuildReads.items).toBeGreaterThan(cachedBuildReads.items);
-      expect(freshBuildReads.nodes).toBeGreaterThanOrEqual(prefixRows);
+      // Without attempts neither build walks execution nodes (upstream skips that walk).
+      expect(freshBuildReads.nodes).toBe(0);
 
       const observedCachedFeed = observeFeed(cachedFeed);
       const observedFreshFeed = observeFeed(freshFeed);
@@ -3237,6 +3238,8 @@ it("keeps live streaming subscriptions when a reasoning or assistant preview sta
     status: "running",
     startedAt: at,
     completedAt: null,
+    // Jones labels a running turn "Starting" until its provider's first item arrives.
+    providerActivityStarted: true,
   };
   const olderReasoning: OrchestrationV2TurnItem = {
     ...base("older-reasoning", at, 1),

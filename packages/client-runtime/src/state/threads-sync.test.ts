@@ -831,7 +831,7 @@ describe("EnvironmentThreads", () => {
       const failed = yield* awaitThreadState(harness.observed, (value) =>
         Option.isSome(value.error),
       );
-      expect(Option.getOrThrow(failed.error)).toBe("Could not synchronize the thread.");
+      expect(Option.getOrThrow(failed.error).message).toBe("Could not synchronize the thread.");
       expect(yield* SubscriptionRef.get(harness.subscriptionCount)).toBe(2);
       yield* TestClock.adjust("1 second");
       yield* SubscriptionRef.changes(harness.subscriptionCount).pipe(

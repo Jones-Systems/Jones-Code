@@ -8,7 +8,14 @@ import { Summary, recordSummary } from "./Summary.ts";
 import * as Savings from "./Savings.ts";
 import type { ProtocolBindings } from "./protocolTypes.ts";
 import * as Admission from "./Admission.ts";
-import { type CredentialStore, developerIdentity } from "./developerAuth.ts";
+import { developerIdentity } from "./developerAuth.ts";
+import { hasActiveScopeReader, hasReadToken, readerIdentity } from "../jones/readerAuth.ts";
+import { findProject } from "../jones/projects.ts";
+import {
+  projectWriterPolicy,
+  scopeMatchesProject,
+  type WriterPolicy,
+} from "../jones/writerPolicy.ts";
 
 const decodeSummary = Schema.decodeEffect(Schema.fromJsonString(Summary));
 
@@ -23,7 +30,8 @@ export class CacheError extends Schema.TaggedError<CacheError>()("CacheError", {
 export class Bindings extends Context.Service<
   Bindings,
   ProtocolBindings & {
-    readonly credentials: CredentialStore;
+    readonly developerKeys: string;
+    readonly readerKeys: string;
     readonly readLimit: Cloudflare.RateLimit;
     readonly storeLimit: Cloudflare.RateLimit;
     // Jones deployment only: pinned repository identity and the writer workflow allowlist.
@@ -107,17 +115,28 @@ const make = Effect.gen(function* () {
       ) {
         return yield* new CacheError({ status: 404, reason: "unknown_route" });
       }
-      if (!request.headers.has("authorization"))
-        return yield* new CacheError({ status: 401, reason: "missing_identity" });
-      const developer = yield* developerIdentity(request, bindings.credentials, "writer");
-      if (writing || operation === "telemetry") {
-        if (developer === null)
-          return yield* new CacheError({ status: 403, reason: "invalid_identity" });
-      } else {
-        const reader =
-          developer ?? (yield* developerIdentity(request, bindings.credentials, "reader"));
-        if (typeof reader !== "string")
-          return yield* new CacheError({ status: 403, reason: "read_denied" });
+      const requiresWriter = writing || operation === "telemetry";
+      const hasIdentity =
+        !project.legacy && !writing
+          ? hasReadToken(request)
+          : request.headers.has("authorization") || (!requiresWriter && hasReadToken(request));
+      if (!hasIdentity) return yield* new CacheError({ status: 401, reason: "missing_identity" });
+
+      let developer: string | null | undefined;
+      if (project.legacy) {
+        // Keep legacy Basic and header precedence, including rejecting conflicting credentials.
+        developer = yield* developerIdentity(
+          request,
+          requiresWriter && bindings.writerPolicy ? undefined : bindings.developerKeys,
+        );
+        if (requiresWriter) {
+          if (developer === null)
+            return yield* new CacheError({ status: 403, reason: "invalid_identity" });
+        } else {
+          const reader = yield* readerIdentity(request, developer, bindings.readerKeys);
+          if (typeof reader !== "string")
+            return yield* new CacheError({ status: 403, reason: "read_denied" });
+        }
       }
       return yield* admission
         .withPermit(

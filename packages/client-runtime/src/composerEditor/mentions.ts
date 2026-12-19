@@ -126,12 +126,24 @@ function withPastedSecretFiles(text: string, tokens: ReadonlyArray<ComposerInlin
   ].sort((left, right) => left.start - right.start);
 }
 
-export function collectComposerPromptInlineTokens(text: string) {
-  const inlineTokens = withPastedSecretFiles(
+export function collectComposerPromptInlineTokens(
+  text: string,
+  queryCursor: number | null = text.length,
+) {
+  // Jones: a mention the picker holds back for a thread query is not chipped yet.
+  const query =
+    queryCursor === null
+      ? null
+      : oneSpaceThreadQuery(text, queryCursor, (char) => /\s/u.test(char));
+  const allInlineTokens = withPastedSecretFiles(
     text,
     collectComposerInlineTokens(text, { findMath: markdownMathRanges }),
   );
-  const models = collectModelTokens(text, inlineTokens);
+  const inlineTokens = allInlineTokens.filter(
+    (token) => token.type !== "mention" || token.start !== query?.rangeStart,
+  );
+  // A mention held back for a thread query still claims its range, so a model never chips inside it.
+  const models = collectModelTokens(text, allInlineTokens);
   const tokens =
     models.length === 0
       ? inlineTokens

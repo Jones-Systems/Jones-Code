@@ -232,6 +232,11 @@ export const makeLazyProviderTextGeneration = Effect.fn("ProviderTextGeneration.
         Effect.flatMap(resolve("generateReviewGuide"), (service) =>
           service.generateReviewGuide(input),
         ),
+      // Jones: remote request review evaluates through the same lazily loaded provider.
+      evaluateRemoteRequest: (input) =>
+        Effect.flatMap(resolve("evaluateRemoteRequest"), (service) =>
+          service.evaluateRemoteRequest(input),
+        ),
     } satisfies ProviderTextGeneration;
   },
 );

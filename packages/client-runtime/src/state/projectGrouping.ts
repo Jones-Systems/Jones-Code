@@ -10,6 +10,7 @@ import type { ClientSettings } from "@t3tools/contracts/settings";
 
 import type { EnvironmentProject } from "./models.ts";
 import { normalizeProjectPathForComparison, preferredPathSeparator } from "./projects.ts";
+import { sharedSavedProjectTitle } from "../jones/projectGroupTitle.ts";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 

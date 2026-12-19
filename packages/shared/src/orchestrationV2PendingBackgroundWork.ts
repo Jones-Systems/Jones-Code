@@ -359,9 +359,9 @@ export function derivePendingBackgroundWork(input: {
 
   for (const task of pullRequestWatchTasks(input.pullRequests)) byTaskId.set(task.taskId, task);
 
-  // Follow-up tasks can share a child thread; the pending list counts agents, not messages.
+  // Follow-up tasks may share a child thread. Count each child once in the provider roster.
   const childKeys = new Set<string>();
-  return Array.from(byTaskId.values()).filter((task) => {
+  const providerTasks = Array.from(byTaskId.values()).filter((task) => {
     if (task.kind !== "subagent") return true;
     const childKey = task.childThreadId ?? remoteChildKeyByTaskId.get(task.taskId);
     if (childKey === undefined) return true;

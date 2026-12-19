@@ -22,6 +22,125 @@ export const StoredConnectionCredential = Schema.Struct({
 });
 export type StoredConnectionCredential = typeof StoredConnectionCredential.Type;
 
+const StoredDirectDpopCredential = Schema.Struct({
+  connectionId: Schema.String,
+  credential: DpopConnectionCredential,
+});
+
+export const MAX_CONNECTION_COMPATIBILITY_HINTS = 128;
+const MAX_COMPATIBILITY_ROUTES = 16;
+const MAX_ROUTE_BINDING_LENGTH = 16_384;
+const MAX_ROUTE_IDENTITY_LENGTH = 256;
+
+/** Historical presentation only; this record supplies no connection or update authority. */
+export const StoredConnectionCompatibilityHint = Schema.Struct({
+  environmentId: EnvironmentId.check(Schema.isMaxLength(MAX_ROUTE_IDENTITY_LENGTH)),
+  routeBinding: Schema.String.check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(MAX_ROUTE_BINDING_LENGTH),
+  ),
+  kind: Schema.Literal("outdated-update"),
+});
+export type StoredConnectionCompatibilityHint = typeof StoredConnectionCompatibilityHint.Type;
+
+const decodeCompatibilityHint = Schema.decodeUnknownOption(StoredConnectionCompatibilityHint, {
+  onExcessProperty: "error",
+});
+
+/** Invalid independent records are ignored without involving catalog recovery. */
+export function decodeConnectionCompatibilityHints(
+  value: unknown,
+): ReadonlyArray<StoredConnectionCompatibilityHint> {
+  if (!Array.isArray(value) || value.length > MAX_CONNECTION_COMPATIBILITY_HINTS) return [];
+  const result: StoredConnectionCompatibilityHint[] = [];
+  const seen = new Set<string>();
+  for (const candidate of value) {
+    const hint = Option.getOrNull(decodeCompatibilityHint(candidate));
+    if (hint === null) continue;
+    const key = JSON.stringify([hint.environmentId, hint.routeBinding]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(hint);
+  }
+  return result;
+}
+
+function boundedRouteIdentity(value: string): boolean {
+  return value.length > 0 && value.length <= MAX_ROUTE_IDENTITY_LENGTH;
+}
+
+function compatibilityEndpoint(value: string, protocols: ReadonlyArray<string>): string | null {
+  if (value.length > 2_048) return null;
+  try {
+    const url = new URL(value);
+    // Credentials and query/fragment payloads never become persisted hint identity.
+    if (!protocols.includes(url.protocol) || url.username || url.password || url.search || url.hash)
+      return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Binds saved routes in preference order, including their profile configuration.
+ * Labels and credential contents are excluded; primary connections are not saved routes.
+ */
+export function connectionCompatibilityRouteBinding(
+  routes: ReadonlyArray<ConnectionRoute>,
+): string | null {
+  if (routes.length === 0 || routes.length > MAX_COMPATIBILITY_ROUTES) return null;
+  const environmentId = routes[0]!.target.environmentId;
+  if (!boundedRouteIdentity(environmentId)) return null;
+  const identities: unknown[] = [];
+  const seen = new Set<string>();
+  for (const { target, profile: routeProfile } of routes) {
+    if (target.environmentId !== environmentId || target._tag === "PrimaryConnectionTarget")
+      return null;
+    const key = target._tag === "RelayConnectionTarget" ? target._tag : target.connectionId;
+    if (!boundedRouteIdentity(key) || seen.has(key)) return null;
+    seen.add(key);
+    if (target._tag === "RelayConnectionTarget") {
+      identities.push([target._tag]);
+      continue;
+    }
+    const profile = Option.getOrNull(routeProfile);
+    if (
+      profile === null ||
+      profile.connectionId !== target.connectionId ||
+      profile.environmentId !== environmentId
+    )
+      return null;
+    if (target._tag === "BearerConnectionTarget") {
+      if (profile._tag !== "BearerConnectionProfile") return null;
+      const http = compatibilityEndpoint(profile.httpBaseUrl, ["http:", "https:"]);
+      const ws = compatibilityEndpoint(profile.wsBaseUrl, ["ws:", "wss:"]);
+      if (http === null || ws === null) return null;
+      identities.push([
+        target._tag,
+        target.connectionId,
+        http,
+        ws,
+        profile.learned === true,
+        profile.authorization ?? null,
+      ]);
+    } else {
+      if (profile._tag !== "SshConnectionProfile") return null;
+      const { alias, hostname, username, port } = profile.target;
+      if (
+        !boundedRouteIdentity(alias) ||
+        !boundedRouteIdentity(hostname) ||
+        (username !== null && !boundedRouteIdentity(username)) ||
+        (port !== null && (!Number.isInteger(port) || port < 1 || port > 65_535))
+      )
+        return null;
+      identities.push([target._tag, target.connectionId, alias, hostname, username, port]);
+    }
+  }
+  const binding = JSON.stringify(["saved-routes-v1", environmentId, identities]);
+  return binding.length <= MAX_ROUTE_BINDING_LENGTH ? binding : null;
+}
+
 export const StoredLastConnectedRoute = Schema.Struct({
   environmentId: EnvironmentId,
   routeId: Schema.String,

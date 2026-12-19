@@ -263,8 +263,8 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
       let hostEpoch = 0;
       const lifecycle = input.runtimeLifecycle;
       let producer: ProviderAdapter.RuntimeBindingPublicationInput["producerOrigin"];
-      let reserveHost: Effect.Effect<void, ProviderAdapter.ProviderAdapterV2Error> = Effect.void;
-      let retireHost: Effect.Effect<void, ProviderAdapter.ProviderAdapterV2Error> = Effect.void;
+      let reserveHost: Effect.Effect<void, ProviderAdapter.ProviderAdapterError> = Effect.void;
+      let retireHost: Effect.Effect<void, ProviderAdapter.ProviderAdapterError> = Effect.void;
       let pendingBinding: ProviderAdapter.RuntimeBindingPublicationInput | undefined;
       let closed = false;
       let broken = false;
@@ -1744,7 +1744,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
         yield* Scope.addFinalizer(scope, stopScope);
         const runSync = Effect.runSyncWith(yield* Effect.context<never>());
         const processExited = yield* Deferred.make<ProcessExit>();
-        let abandonGeneration: Effect.Effect<void, ProviderAdapter.ProviderAdapterV2Error> =
+        let abandonGeneration: Effect.Effect<void, ProviderAdapter.ProviderAdapterError> =
           Effect.void;
         if (lifecycle)
           yield* Scope.addFinalizer(

@@ -308,10 +308,14 @@ export const untranslatedCopy = {
     "packages/client-runtime/src/**",
   ],
   excludeFiles: [
-    "**/*.{test,spec,story,bench}.{ts,tsx}",
+    "**/*.{test,spec,story,bench,testkit,test-support}.{ts,tsx}",
     "**/{test,testkit,testing,fixtures}/**",
+    "**/*TestHarness.{ts,tsx}",
     "**/*.test-fixtures.ts",
-    "**/{test-fixtures,*TestFixtures}.ts",
+    "**/{test-fixtures,testFixtures,*TestFixtures}.ts",
+    // These modules supply synthetic copy to tests only.
+    "packages/client-runtime/src/jones/shellPublication/shellPublicationHarness.ts",
+    "packages/client-runtime/src/voiceReview/fixtures.ts",
     "apps/mobile/src/features/development/**",
     "packages/client-runtime/src/rpc/**",
   ],
@@ -322,7 +326,19 @@ export default defineConfig({
   run: {
     cache: taskCacheConfig,
     tasks: {
-      ...cachedTestTasks(process.env.T3_CACHED_TESTS_FILE),
+      // Jones: Jones CI's server result cache still passes T3_CACHED_TESTS inline.
+      ...cachedTestTasks(process.env.T3_CACHED_TESTS_FILE ?? process.env.T3_CACHED_TESTS),
+      "tsrs:admit": {
+        command: "node scripts/jones/tsrs/typecheck.ts --admit",
+        cache: false,
+      },
+      // The two knip passes read the same files and write nothing, so they run side by side.
+      // The `knip:check` script runs this task, so `vp run knip:check` and `pnpm run knip:check` both use it.
+      "knip:check:all": {
+        command: 'node -e ""',
+        dependsOn: ["knip:check:files", "knip:check:exports"],
+        cache: false,
+      },
     },
   },
   resolve: {
