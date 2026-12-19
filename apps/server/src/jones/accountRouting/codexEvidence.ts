@@ -20,6 +20,25 @@ const WEEK_IN_MINUTES = 7 * 24 * 60;
 type QuotaBucket = QualifiedQuotaMap[string];
 const legacyBuckets = new WeakMap<QualifiedQuota, QuotaBucket>();
 
+/** Private account/config replies never belong in the persisted failure. */
+export class CodexAccountVerificationError extends Schema.TaggedError<CodexAccountVerificationError>()(
+  "CodexAccountVerificationError",
+  {
+    stage: Schema.Literals(["login", "configuration", "usage"]),
+    reason: Schema.Literals(["timeout", "unavailable", "unverified", "mismatch"]),
+  },
+) {
+  override get message(): string {
+    if (this.reason === "mismatch")
+      return "The running Codex account differs from the subscription selected by Auto. Restore the original login before retrying.";
+    if (this.reason === "timeout")
+      return `Codex Auto timed out checking the subscription's ${this.stage}. Retry when the provider responds.`;
+    if (this.reason === "unavailable")
+      return `Codex Auto could not read the subscription's ${this.stage}. Check the provider connection and retry.`;
+    return `Codex Auto could not verify the subscription's ${this.stage}. Check the selected login and provider settings.`;
+  }
+}
+
 /** Positive proof of the selected account with no ordinary usage available. */
 export class CodexRoutedAccountUsageLimit extends Schema.TaggedError<CodexRoutedAccountUsageLimit>()(
   "CodexRoutedAccountUsageLimit",
