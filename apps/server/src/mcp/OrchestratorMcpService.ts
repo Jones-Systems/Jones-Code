@@ -7,6 +7,7 @@ import { DispatcherSlotService } from "../jones/dispatcher/DispatcherSlotService
 import { DISPATCHER_SLOT_VERSION } from "@t3tools/contracts";
 import { THREAD_ATTACHMENT_FORWARDING_VERSION } from "@t3tools/contracts";
 import * as AttachmentForwarding from "../jones/mcp/ThreadAttachmentForwarding.ts";
+import { checkoutOwedListing } from "../jones/workspaceRetirement/CheckoutOwed.ts";
 import {
   WORKSPACE_FETCH_VERSION,
   WORKSPACE_INSPECTION_VERSION,
@@ -1284,6 +1285,8 @@ function listItemFromShell(
     ...(scope.threadGroups === true && shell.group ? { group: shell.group } : {}),
     ...threadBackgroundWork(shell, THREAD_LIST_ROSTER_LIMIT),
     waitingForInput: shell.pendingRuntimeRequest !== null,
+    // Jones: lets external cleanup protect a checkout an answer, watch or pin still needs.
+    ...checkoutOwedListing(shell),
     parentThreadId: shell.lineage.parentThreadId,
     relationshipToParent: shell.lineage.relationshipToParent,
     ...orchestratorMcpThreadReadOnly(shell),

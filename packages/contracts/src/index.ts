@@ -1,4 +1,5 @@
 export * from "./baseSchemas.ts";
+export * from "./jones/checkoutOwed.ts";
 export * from "./jones/taskContinuation.ts";
 export * from "./jones/delegatedTaskNativeSession.ts";
 export * from "./jones/delegatedTaskLiveness.ts";
