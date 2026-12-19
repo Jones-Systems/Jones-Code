@@ -1813,9 +1813,6 @@ importers:
       '@alchemy.run/cloudflare':
         specifier: 'catalog:'
         version: 2.0.0-beta.88(6a1e0db9c4a4170cd1844fde4a3af996)
-      '@distilled.cloud/cloudflare':
-        specifier: 'catalog:'
-        version: 1.0.0-rc.23(effect@4.2.0(patch_hash=721f6c0f625f5b320556ba580218645441d3e4471937fa17120f18c9bd1c8f73))
       alchemy:
         specifier: 2.0.0-beta.88
         version: 2.0.0-beta.88(@effect/platform-bun@4.2.0(bufferutil@4.1.0)(effect@4.2.0(patch_hash=721f6c0f625f5b320556ba580218645441d3e4471937fa17120f18c9bd1c8f73))(utf-8-validate@6.0.6))(@effect/platform-node@4.2.0(bufferutil@4.1.0)(effect@4.2.0(patch_hash=721f6c0f625f5b320556ba580218645441d3e4471937fa17120f18c9bd1c8f73))(redis@6.2.1)(utf-8-validate@6.0.6))(@types/react@19.3.0)(@voidzero-dev/vite-plus-core@8.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(@volar/typescript@2.4.28(@tsc-rs/typescript@0.8.0))(esbuild@0.28.2)(jiti@2.7.0)(terser@5.48.0)(tsrs@0.18.0-ts7.1.0-dev.20260929)(unrun@0.2.39)(yaml@2.9.0))(effect@4.2.0(patch_hash=721f6c0f625f5b320556ba580218645441d3e4471937fa17120f18c9bd1c8f73))(react-devtools-core@6.1.5(bufferutil@4.1.0)(utf-8-validate@6.0.6))(ws@8.22.0(bufferutil@4.1.0)(utf-8-validate@6.0.6))
