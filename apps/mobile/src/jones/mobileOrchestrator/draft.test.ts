@@ -35,7 +35,7 @@ describe("mobile dispatcher envelope", () => {
     expect(fallback).not.toContain("docs/design/mobile-dispatcher.md");
     expect(fallback).toContain("dispatcher environment ID, thread ID, and owner message ID");
     expect(fallback).toContain("exact verified createdAt as expectedThreadCreatedAt");
-    expect(fallback).toContain("Launch a new independent thread only when the owner requests one");
+    expect(fallback).toContain("when an independent job needs its own visible destination");
     expect(fallback).toContain("reconcile routing under the original request ID");
     expect(fallback).toContain("Use clientRequestId <request-id>:<action>");
     expect(fallback).toContain("[Jones Code message origin: ...]");
@@ -52,8 +52,10 @@ describe("mobile dispatcher envelope", () => {
     expect(request).toContain("## Jones mobile answer v1: original-id");
     expect(request).toContain("short lead-in, then use concise Markdown bullet points");
     expect(request).toContain("explicit owner request for an answer");
-    expect(request).toContain("awaitResult: true");
-    expect(request).toContain("t3_thread_request_fulfill");
+    expect(request).toContain("route research to an independently owned destination");
+    expect(request).toContain("Do not wait for workers or manage campaigns here");
+    expect(request).not.toContain("awaitResult: true");
+    expect(request).not.toContain("t3_thread_request_fulfill");
     expect(readOrchestratorRequest(request)).toEqual({ id: "original-id", text: ownerText });
     expect(recoverOrchestratorDraft(request)).toBe(ownerText);
   });
@@ -88,6 +90,8 @@ describe("mobile dispatcher envelope", () => {
       expect(readOrchestratorRequest(request)).toEqual({ id: "original-id", text: ownerText });
       expect(request).toContain("## Jones mobile answer v1: original-id");
       expect(request).toContain("short lead-in, then use concise Markdown bullet points");
+      expect(request).toContain("Do not wait for workers or manage campaigns here");
+      expect(request).toContain("launch a standalone destination for an independent job");
     },
   );
 
