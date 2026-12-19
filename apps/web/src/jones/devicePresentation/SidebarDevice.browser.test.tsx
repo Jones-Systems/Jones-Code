@@ -64,7 +64,7 @@ vi.mock("@dnd-kit/sortable", async (original) => ({
 }));
 vi.mock("../../state/entities", async (original) => ({
   ...(await original<typeof import("../../state/entities")>()),
-  useThreadShell: () => state.live,
+  useQuietThreadShell: () => state.live,
 }));
 
 function rowProps(thread: SidebarThreadSummary): ComponentProps<typeof NonSortableThreadRow> {

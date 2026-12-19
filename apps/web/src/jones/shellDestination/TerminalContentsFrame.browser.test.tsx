@@ -40,8 +40,9 @@ it("copies current terminal contents on each click and shows the message-copy co
     const copy = screen.getByRole("button", { name: "Copy terminal contents" });
     await copy.click();
     await expect.poll(() => writeText.mock.lastCall?.[0].trimEnd()).toBe("Install succeeded");
-    await expect.element(copy).toBeDisabled();
-    await expect.element(copy).toBeEnabled();
+    // The copy button names its confirmation and stays clickable.
+    await expect.element(screen.getByRole("button", { name: "Copied" })).toBeVisible();
+    await expect.element(copy).toBeVisible();
     terminal.write("latest result");
     await copy.click();
     await expect

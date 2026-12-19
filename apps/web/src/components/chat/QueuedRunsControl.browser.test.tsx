@@ -41,10 +41,19 @@ vi.mock(import("../../state/entities"), async (importOriginal) => ({
   ...(await importOriginal()),
   // The linked environment is connected, but its thread is not in the loaded shell.
   useQuietThreadShell: ((target: { readonly environmentId: string } | null) =>
-    target === null || target.environmentId === "environment:linked"
-      ? null
-      : { title: "Release lead" }) as never,
+    senderShell(target)) as never,
+  // The sender row reads its title through the selector form (upstream).
+  useQuietThreadShellSelector: ((
+    target: { readonly environmentId: string } | null,
+    select: (shell: unknown) => unknown,
+  ) => select(senderShell(target))) as never,
 }));
+
+function senderShell(target: { readonly environmentId: string } | null) {
+  return target === null || target.environmentId === "environment:linked"
+    ? null
+    : { title: "Release lead" };
+}
 
 vi.mock(import("../../state/environments"), async (importOriginal) => ({
   ...(await importOriginal()),
