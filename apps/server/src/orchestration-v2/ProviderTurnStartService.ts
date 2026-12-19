@@ -591,7 +591,9 @@ type RunStartInput = Parameters<ProviderTurnStartServiceV2Shape["start"]>[0] & {
   readonly expectedAttemptId?: RunAttemptId;
   readonly autoReplacement?: CodexAuto.Replacement;
 };
-type RunStart = (input: RunStartInput) => Effect.Effect<void, ProviderTurnStartError>;
+type RunStart = (
+  input: RunStartInput,
+) => Effect.Effect<CodexAuto.Replacement | undefined, ProviderTurnStartError>;
 
 export class ProviderTurnStartServiceV2 extends Context.Service<
   ProviderTurnStartServiceV2,
@@ -1523,6 +1525,36 @@ export const layer: Layer.Layer<
           Effect.asVoid,
         );
       };
+      // The outbox owns the run, not the replacement's live admission. On retry or
+      // recovery, settle that exact attempt even if its binding has disappeared.
+      if (
+        input.autoReplacement === undefined &&
+        CodexAuto.isReplacement(run, attempt, providerThread)
+      ) {
+        yield* writeBeforeStart({
+          run,
+          rootNode,
+          attempt,
+          turnItems: projection.turnItems,
+          requireStartClaim: true,
+          signal: "codex-auto-replacement-unavailable",
+          status: "failed",
+          now: yield* DateTime.now,
+          providerInstanceId: run.providerInstanceId,
+          itemProviderThreadId: providerThread.id,
+          item: {
+            type: "error",
+            title: "Codex Auto replacement admission expired",
+            failure: makeProviderFailure({
+              class: "provider_error",
+              retryable: false,
+              message:
+                "The replacement account lost its original start admission. Check the conversation before retrying.",
+            }),
+          },
+        });
+        return;
+      }
       if (Option.isNone(restartPreparation) || Option.isNone(startRefusals))
         return yield* refuseAdmission(
           "restart_admission",
@@ -2593,7 +2625,8 @@ export const layer: Layer.Layer<
               return;
             }
             yield* assertAdmission(providerThread);
-            yield* runStart({ ...input, expectedAttemptId: attempt.id });
+            const replacement = yield* runStart({ ...input, expectedAttemptId: attempt.id });
+            if (replacement !== undefined) onRebound(replacement);
           }),
         };
       }
@@ -2864,8 +2897,12 @@ export const layer: Layer.Layer<
         ...(conversationTurn === null ? {} : { cwd: conversationTurn.binding.path }),
         ...(autoAccountDigest === undefined ? {} : { autoAccountDigest }),
       };
-      if (input.autoReplacement && resolvedRuntimePolicy.cwd !== input.autoReplacement.cwd)
-        return yield* admissionError("The Codex Auto workspace changed.");
+      if (
+        input.autoReplacement &&
+        (resolvedRuntimePolicy.cwd !== input.autoReplacement.cwd ||
+          autoAccountDigest !== input.autoReplacement.binding.digest)
+      )
+        return yield* admissionError("The Codex Auto workspace or account changed.");
       const replaceRefusal = (
         error: unknown,
         currentRun: OrchestrationV2Run,
@@ -5678,14 +5715,7 @@ export const layer: Layer.Layer<
             },
           ),
         );
-        // Reacquire workspace and session ownership only after releasing the first start.
-        if (replacement !== undefined)
-          yield* runStart({
-            ...input,
-            expectedAttemptId: replacement.attemptId,
-            autoReplacement: replacement,
-            willRetry: false,
-          });
+        return replacement;
       },
       (effect, input) =>
         effect.pipe(
@@ -5830,7 +5860,19 @@ export const layer: Layer.Layer<
     return ProviderTurnStartServiceV2.of({
       captureStartFailure,
       start: Effect.fn("ProviderTurnStartService.attestedStart")(function* (input) {
-        return yield* attestedStart(input, runStart(input));
+        const replacement = yield* attestedStart(input, runStart(input));
+        if (replacement === undefined) return;
+        // Release the first attempt's workspace operation before issuing the next.
+        // Both attestations remain children of the same worker claim.
+        yield* attestedStart(
+          input,
+          runStart({
+            ...input,
+            expectedAttemptId: replacement.attemptId,
+            autoReplacement: replacement,
+            willRetry: false,
+          }),
+        );
       }),
       startNative: Effect.fn("ProviderTurnStartService.startNative")(
         function* (input) {

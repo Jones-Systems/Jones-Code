@@ -69,6 +69,10 @@ if (
     "auto-config-exit",
     "auto-prepared",
     "auto-split",
+    "auto-pending-after",
+    "auto-unbound-after",
+    "auto-managed",
+    "auto-keyed",
   ].includes(mode) ||
   !requestedRoot ||
   !NodePath.isAbsolute(requestedRoot)
@@ -89,6 +93,11 @@ const currentInputMarker = (text) => {
       : value === "Continue where you left off."
         ? "SYNTHETIC_CONTINUATION"
         : null;
+  if (mode === "auto-keyed") {
+    const prefix =
+      "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]\n\n";
+    return text.startsWith(prefix) ? directMarker(text.slice(prefix.length)) : null;
+  }
   const direct = directMarker(text);
   if (direct !== null) return direct;
   // Unsupported history injection falls back to one text containing context and the current input.
@@ -383,6 +392,10 @@ const handle = ({ id, method, params = {} }) => {
               "auto-stale",
               "auto-prepared",
               "auto-split",
+              "auto-pending-after",
+              "auto-unbound-after",
+              "auto-managed",
+              "auto-keyed",
             ].includes(mode))));
     return respond({
       accountId:

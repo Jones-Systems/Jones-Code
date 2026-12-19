@@ -12484,7 +12484,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       threadId: turnInput.threadId,
                       providerThreadId: turnInput.providerThread.id,
                       runId: turnInput.runId,
-                      ...(request === undefined || !request.startSent
+                      ...(beforePrompt !== undefined &&
+                      (request === undefined || !request.startSent)
                         ? { refusedBeforePrompt: true, cause: beforePrompt(cause) }
                         : { cause }),
                     }),
@@ -12497,6 +12498,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
           reply: string | null,
         ) {
+          yield* startup.complete;
           const now = yield* DateTime.now;
           const nativeId = `goal-command:${turnInput.attemptId}`;
           const context: ActiveCodexTurnContext = {
@@ -12988,8 +12990,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
             goalsPausedForWake.delete(threadId);
             restartLoads.delete(threadId);
+            const producer = (yield* CodexProducerContext) ?? currentProducer;
+            // Keep mutation custody through synthetic completion or the actual queue offer.
+            const clearGoal = startup.observe(
+              producer,
+              client.request("thread/goal/clear", { threadId }),
+            );
             if (command.type === "clear") {
-              const { cleared } = yield* client.request("thread/goal/clear", { threadId });
+              const { cleared } = yield* clearGoal;
               goalsByNativeThread.set(threadId, null);
               return yield* completeGoalCommandTurn(turnInput, cleared ? null : "No goal is set.");
             }
@@ -12997,14 +13005,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               return yield* completeGoalCommandTurn(turnInput, "No goal is set.");
             }
             if (command.type === "pause") {
-              const { goal } = yield* client.request("thread/goal/set", {
-                threadId,
-                status: "paused",
-              });
+              const { goal } = yield* startup.observe(
+                producer,
+                client.request("thread/goal/set", {
+                  threadId,
+                  status: "paused",
+                }),
+              );
               goalsByNativeThread.set(threadId, providerGoalFromCodex(goal));
               return yield* completeGoalCommandTurn(turnInput, null);
             }
-            const producer = (yield* CodexProducerContext) ?? currentProducer;
             yield* requireRoutedCodexUsage(
               producer.client,
               turnInput.runtimePolicy,
@@ -13016,13 +13026,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               return yield* toProtocolError("Codex goal binding changed before dispatch.");
             if (command.type === "set") {
               goalUpdatesHeld.add(threadId);
-              if (current !== null) yield* client.request("thread/goal/clear", { threadId });
+              if (current !== null) yield* clearGoal;
               // Keep paused until our turn starts so Codex cannot start one first.
-              const { goal } = yield* client.request("thread/goal/set", {
-                threadId,
-                objective: command.objective,
-                status: "paused",
-              });
+              const { goal } = yield* startup.observe(
+                producer,
+                client.request("thread/goal/set", {
+                  threadId,
+                  objective: command.objective,
+                  status: "paused",
+                }),
+              );
               goalsByNativeThread.set(threadId, providerGoalFromCodex(goal));
             }
             // A bare objective gets echoed back, and "start this goal" gets a
@@ -13816,8 +13829,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const continuation =
               turnInput.restartContinuationOfRunId !== undefined || turnInput.resume === true;
             const goalCommand = !continuation ? parseGoalCommand(turnInput.message) : null;
-            if (goalCommand !== null)
-              return startup.complete.pipe(Effect.andThen(runGoalCommand(turnInput, goalCommand)));
+            if (goalCommand !== null) return runGoalCommand(turnInput, goalCommand);
             const nativeThreadId = turnInput.providerThread.nativeThreadRef?.nativeId;
             return Effect.gen(function* () {
               yield* rejectIfRetired;

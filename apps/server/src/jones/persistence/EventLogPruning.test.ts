@@ -276,6 +276,14 @@ const readers: ReadonlyArray<Reader> = [
     proof: "orchestration/deliveryEvidence.test.ts (launch-unproven-claim)",
   },
   {
+    file: "accountRouting/codexPrePromptFailover.ts",
+    classification: "tolerate",
+    after:
+      "The pruner retains thread.created. A missing run.created denies replacement because the original attempt and message cannot be proved. Worker retries recognize committed replacements from the attempt projection.",
+    proof:
+      "codexFailover/CodexFailover.integration.test.ts (worker retry). Missing birth is reasoned from the replacement guard.",
+  },
+  {
     file: "providerRetirement/providerRecoveryPublication.ts",
     classification: "tolerate",
     after:

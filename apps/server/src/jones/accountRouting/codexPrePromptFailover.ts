@@ -63,6 +63,21 @@ export interface Replacement {
   readonly cwd: string;
 }
 
+// This is the persisted attempt shape written by replace. Recognize it without
+// consulting the mutable account binding or a potentially pruned birth event.
+export function isReplacement(
+  run: OrchestrationV2Run,
+  attempt: OrchestrationV2RunAttempt,
+  provider: OrchestrationV2ProviderThread,
+) {
+  return (
+    provider.driver === "codex" &&
+    run.ordinal === 1 &&
+    attempt.reason === "retry" &&
+    attempt.attemptOrdinal === 2
+  );
+}
+
 interface Source {
   readonly thread: OrchestrationV2AppThread;
   readonly run: OrchestrationV2Run;

@@ -2558,6 +2558,134 @@ describe("CodexAdapterV2 session initialize", () => {
     ),
   );
 
+  it.effect.each(["get", "set", "after set", "admission loss after set"] as const)(
+    "bounds goal preparation at %s without losing native mutation uncertainty",
+    (stage) =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("thread-goal-budget");
+        const nativeId = "goal-budget";
+        const objective = "Ship the feature";
+        const sent = yield* Deferred.make<void>();
+        const entries: Array<CodexReplay.CodexAppServerReplayEntry> = [
+          ...replayPreamble(nativeId).slice(0, 5),
+          {
+            type: "expect_outbound",
+            frame: { id: 3, method: "thread/goal/get", params: { threadId: nativeId } },
+          },
+        ];
+        if (stage !== "get")
+          entries.push(
+            { type: "emit_inbound", frame: { id: 3, result: { goal: null } } },
+            {
+              type: "expect_outbound",
+              frame: {
+                id: 4,
+                method: "thread/goal/set",
+                params: { threadId: nativeId, objective, status: "paused" },
+              },
+            },
+          );
+        if (stage === "after set" || stage === "admission loss after set")
+          entries.push(
+            {
+              type: "emit_inbound",
+              frame: {
+                id: 4,
+                result: {
+                  goal: {
+                    threadId: nativeId,
+                    objective,
+                    status: "paused",
+                    tokenBudget: null,
+                    tokensUsed: 0,
+                    timeUsedSeconds: 0,
+                    createdAt: 1782622440,
+                    updatedAt: 1782622450,
+                  },
+                },
+              },
+            },
+            {
+              type: "expect_outbound",
+              frame: {
+                id: 5,
+                method: "thread/name/set",
+                params: { threadId: nativeId, name: CODEX_TEST_THREAD_TITLE },
+              },
+            },
+            { type: "emit_inbound", frame: { id: 5, result: {} } },
+            {
+              type: "expect_outbound",
+              frame: {
+                id: 6,
+                method: "config/read",
+                params: { cwd: "/workspace", includeLayers: false },
+              },
+            },
+          );
+        if (stage === "admission loss after set")
+          entries.push({
+            type: "emit_inbound",
+            frame: { id: 6, result: { config: {}, origins: {} } },
+          });
+        entries.push({
+          type: "emit_inbound",
+          label: "reached",
+          frame: { method: "t3/test/requestWritten", params: {} },
+        });
+        if (stage === "get")
+          entries.push(
+            ...replayPreamble("sibling")
+              .slice(3, 5)
+              .map((entry) => withReplayRequestId(entry, 4)),
+          );
+        const session = yield* openJonesReplaySession(
+          makeCodexReplayTranscript({ scenario: nativeId, entries }),
+          (entry) =>
+            entry.label === "reached"
+              ? Deferred.succeed(sent, undefined).pipe(Effect.asVoid)
+              : Effect.void,
+        );
+        const providerThread = yield* session.ensureThread(threadId);
+        const start = yield* session.runtime
+          .startTurn({
+            ...makeCodexTestTurnInput({
+              threadId,
+              providerThread,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make("goal-budget-attempt"),
+              text: stage === "get" ? "/goal resume" : `/goal ${objective}`,
+            }),
+            revalidateStartAdmission: Effect.suspend(() =>
+              stage === "admission loss after set" && session.requests.includes("thread/goal/set")
+                ? Effect.fail(
+                    new ProviderAdapter.ProviderAdapterProtocolError({
+                      driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+                      detail: "Start admission changed after the goal mutation.",
+                    }),
+                  )
+                : Effect.void,
+            ),
+          })
+          .pipe(Effect.flip, Effect.forkChild);
+        yield* Deferred.await(sent);
+        if (stage !== "admission loss after set") yield* TestClock.adjust(CODEX_STARTUP_BUDGET_MS);
+        else yield* TestClock.adjust(0);
+        assert.isDefined(start.pollUnsafe(), "goal preparation must release the shared permit");
+        const failure = yield* Fiber.join(start);
+        if (stage === "get") {
+          assert.propertyVal(failure, "refusedBeforePrompt", true);
+          const sibling = yield* session.ensureThread("thread-sibling");
+          assert.equal(sibling.nativeThreadRef?.nativeId, "sibling");
+        } else {
+          assert.isTrue(ProviderAdapter.hasUnknownRuntimeBinding(failure));
+          assert.notProperty(failure, "refusedBeforePrompt");
+          assert.isFalse(promptWasNotApplied(failure));
+        }
+        assert.notInclude(session.requests, "turn/start");
+      }).pipe(Effect.scoped, Effect.provide(Layer.merge(layerAdapterTest, ControlAdmission.layer))),
+  );
+
   it.effect.each(["dispatch deadline", "producer retirement"] as const)(
     "bounds a silent pre-turn config read by %s",
     (scenario) =>

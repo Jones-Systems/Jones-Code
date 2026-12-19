@@ -173,6 +173,9 @@ export function makeCodexStartup(
       }),
     beforePrompt: Effect.gen(function* () {
       const attempt = yield* StartupAttemptContext;
+      // A goal mutation can precede turn/start. Even a confirmed write rules
+      // out certifying that the command had no effect.
+      if (attempt?.mayHaveIssued) return undefined;
       return (cause: unknown) =>
         new PromptNotApplied({
           cause: isCodexAppServerProcessExitedError(cause)
@@ -465,7 +468,7 @@ export function makeCodexStartup(
         attempt.hold = undefined;
       }
     }),
-    // Non-prompt operations (such as a native goal command) have their own lifecycle.
+    // Finish a synthetic goal turn here. Goals that start a native turn finish at enqueue.
     complete: completeWith(() => undefined),
   };
 }
