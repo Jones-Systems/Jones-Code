@@ -26,10 +26,14 @@ import * as DelegatedTaskWorkspace from "../jones/mcp/delegatedTaskWorkspace/Del
 import { refuseUnsolicitedSupervision } from "../jones/mcp/delegatedTaskSupervision/DelegatedTaskSupervision.ts";
 import { callerKeyNamespace, callerKeyScope } from "../jones/mcp/callerKeyNamespace.ts";
 import { resolveDelegateCommandId } from "../jones/mcp/delegateTaskKey.ts";
-import { withBooleanOptionValues } from "../jones/mcp/booleanOptionValues.ts";
+import {
+  normalizeLaunchOptions,
+  withBooleanOptionValues,
+} from "../jones/mcp/booleanOptionValues.ts";
 import {
   acceptedReplay,
   batchThreadId,
+  canObserveReplay,
   recordedCreation,
   recordedDelegation,
   recordedMessage,
@@ -162,11 +166,7 @@ import {
   scheduledTaskOverdueMs,
 } from "@t3tools/contracts";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
-import {
-  getProviderOptionCurrentValue,
-  modelSelectionsEqual,
-  withLegacyUltracodeEffort,
-} from "@t3tools/shared/model";
+import { getProviderOptionCurrentValue, modelSelectionsEqual } from "@t3tools/shared/model";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/jones/threadAttention";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import {
@@ -333,6 +333,7 @@ export interface OrchestratorMcpServiceShape {
   readonly delegateTask: (
     scope: McpInvocationScope,
     input: DelegateTaskInput,
+    beforeWrite?: Effect.Effect<void, OrchestratorMcpFailure>,
   ) => Effect.Effect<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure>;
   readonly lookupDelegatedTask: (
     scope: McpInvocationScope,
@@ -767,10 +768,7 @@ export const validateModelOptions = (
   descriptorModel: ServerProviderModel | undefined = advertisedModel(provider, model),
 ): Effect.Effect<ReadonlyArray<ProviderOptionSelection> | undefined, OrchestratorMcpFailure> => {
   const descriptors = descriptorModel?.capabilities?.optionDescriptors;
-  const normalized = withLegacyUltracodeEffort(
-    descriptors,
-    withBooleanOptionValues(descriptors, options),
-  );
+  const normalized = normalizeLaunchOptions(descriptors, options);
   if (normalized === undefined) return Effect.undefined;
   const invalid = invalidOptionSelections(normalized, descriptors);
   return invalid.length > 0
@@ -2313,10 +2311,7 @@ const make = Effect.gen(function* () {
       (advertised?.slug ?? model) ===
         (advertisedModel(provider, inheritedSelection.model)?.slug ?? inheritedSelection.model);
     let options = inheritsOptions
-      ? knownOptions(
-          withLegacyUltracodeEffort(descriptors, inheritedSelection.options),
-          descriptors,
-        )
+      ? knownOptions(normalizeLaunchOptions(descriptors, inheritedSelection.options), descriptors)
       : undefined;
     if (requestedOptions !== undefined || antigravityTarget !== undefined) {
       const selections = new Map(
@@ -2378,35 +2373,16 @@ const make = Effect.gen(function* () {
         interactionMode,
         expectedWorkspace,
         ...(cwd === undefined ? {} : { cwd }),
-        selectionForCandidate: (provider) => {
-          const base = {
-            instanceId: provider.instanceId,
-            model: modelSelection.model,
-            ...(modelSelection.options === undefined ? {} : { options: modelSelection.options }),
-          };
+        inheritedOptionsForCandidate: (provider) => {
           const inherited = parent.thread.modelSelection;
-          const model = advertisedModel(provider, base.model);
+          const model = advertisedModel(provider, modelSelection.model);
           if (
             provider.instanceId !== inherited.instanceId ||
-            (model?.slug ?? base.model) !==
-              (advertisedModel(provider, inherited.model)?.slug ?? inherited.model) ||
-            modelSelection.options?.length === 0
+            (model?.slug ?? modelSelection.model) !==
+              (advertisedModel(provider, inherited.model)?.slug ?? inherited.model)
           )
-            return base;
-          const descriptors = model?.capabilities?.optionDescriptors;
-          const options = knownOptions(
-            withLegacyUltracodeEffort(descriptors, inherited.options),
-            descriptors,
-          );
-          if (options === undefined) return base;
-          const overrides = new Set(modelSelection.options?.map(({ id }) => id));
-          return {
-            ...base,
-            options: [
-              ...options.filter(({ id }) => !overrides.has(id)),
-              ...(modelSelection.options ?? []),
-            ],
-          };
+            return undefined;
+          return inherited.options;
         },
         candidateAllowed: (provider, selection) => {
           const { instanceId } = provider;
@@ -2551,10 +2527,19 @@ const make = Effect.gen(function* () {
   const readTask = Effect.fn("OrchestratorMcpService.readTask")(function* (
     scope: McpThreadInvocationScope,
     taskId: NodeId,
-    waitTimedOut = false,
-    acknowledgeTerminal = false,
-    acknowledgementOperation = "task-status-acknowledge",
-    refreshRemoteProgress = false,
+    {
+      waitTimedOut = false,
+      acknowledgeTerminal = false,
+      acknowledgementOperation = "task-status-acknowledge",
+      refreshRemoteProgress = false,
+      replayOwnerRunId,
+    }: {
+      readonly waitTimedOut?: boolean;
+      readonly acknowledgeTerminal?: boolean;
+      readonly acknowledgementOperation?: string;
+      readonly refreshRemoteProgress?: boolean;
+      readonly replayOwnerRunId?: RunId | undefined;
+    } = {},
   ): Effect.fn.Return<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure> {
     yield* requireCapability(scope);
     const task = yield* loadOwnedTask(scope, taskId);
@@ -2802,6 +2787,11 @@ const make = Effect.gen(function* () {
           (run) => run.providerInstanceId === scope.thread.providerInstanceId,
         ),
       });
+      if (
+        replayOwnerRunId !== undefined &&
+        (task.runId !== replayOwnerRunId || observingRun?.id !== replayOwnerRunId)
+      )
+        return response;
       const acknowledgementRequestKey = yield* requestKey(undefined);
       yield* threadManagement
         .dispatch({
@@ -2814,6 +2804,7 @@ const make = Effect.gen(function* () {
           parentThreadId: scope.thread.threadId,
           taskId,
           observedByRunId: observingRun?.id ?? null,
+          ...(replayOwnerRunId === undefined ? {} : { replayOwnerRunId }),
         })
         .pipe(
           Effect.mapError((error) =>
@@ -2839,13 +2830,19 @@ const make = Effect.gen(function* () {
     requestedTimeoutMs: number | undefined,
     restore: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R> = (effect) =>
       effect,
+    replayOwnerRunId?: RunId,
   ): Effect.fn.Return<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure> {
     const timeoutMs = Math.min(
       MAX_WAIT_TIMEOUT_MS,
       Math.max(1, requestedTimeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS),
     );
-    const upgradeWake = threadManagement
-      .dispatch({
+    const upgradeWake = Effect.gen(function* () {
+      if (
+        replayOwnerRunId !== undefined &&
+        !(yield* canObserveReplay(threadManagement, scope.thread.threadId, replayOwnerRunId))
+      )
+        return;
+      yield* threadManagement.dispatch({
         type: "delegated_task.wake-policy",
         commandId: stableCommandId({
           scope,
@@ -2855,38 +2852,45 @@ const make = Effect.gen(function* () {
         parentThreadId: scope.thread.threadId,
         taskId,
         completionWake: "always",
-      })
-      .pipe(
-        Effect.catch((error) =>
-          Effect.logWarning("orchestrator-mcp.delegate-task.wake-policy-failed", {
-            taskId,
-            outcome:
-              error._tag === "OrchestratorCommandPreviouslyRejectedError"
-                ? "previously_rejected"
-                : "dispatch_failed",
-            error,
-          }),
-        ),
-        Effect.catchCause((cause) =>
-          Effect.logWarning("orchestrator-mcp.delegate-task.wake-policy-failed", {
-            taskId,
-            outcome: "defect",
-            cause,
-          }),
-        ),
-      );
+        ...(replayOwnerRunId === undefined ? {} : { replayOwnerRunId }),
+      });
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("orchestrator-mcp.delegate-task.wake-policy-failed", {
+          taskId,
+          outcome:
+            error._tag === "OrchestratorCommandPreviouslyRejectedError"
+              ? "previously_rejected"
+              : "dispatch_failed",
+          error,
+        }),
+      ),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("orchestrator-mcp.delegate-task.wake-policy-failed", {
+          taskId,
+          outcome: "defect",
+          cause,
+        }),
+      ),
+    );
     const delivered = (waited: Option.Option<OrchestratorMcpDelegateTaskResult>) =>
       Option.isSome(waited) && isTerminalTaskStatus(waited.value.status);
     // The finalizer runs uninterruptibly, and only the wait and the fallback read are
     // restored, so a cancel just before or after the wait still upgrades without the read
     // acknowledging a result the caller never receives.
-    const waited = yield* restore(waitForTask(scope, taskId, timeoutMs)).pipe(
+    const waited = yield* restore(waitForTask(scope, taskId, timeoutMs, replayOwnerRunId)).pipe(
       Effect.onExit((exit) =>
         Exit.isSuccess(exit) && delivered(exit.value) ? Effect.void : upgradeWake,
       ),
     );
     if (Option.isSome(waited) && delivered(waited)) return waited.value;
-    return yield* restore(readTask(scope, taskId, Option.isNone(waited), true));
+    return yield* restore(
+      readTask(scope, taskId, {
+        waitTimedOut: Option.isNone(waited),
+        acknowledgeTerminal: true,
+        replayOwnerRunId,
+      }),
+    );
   });
 
   /**
@@ -3034,7 +3038,12 @@ const make = Effect.gen(function* () {
   });
 
   const waitForTask = Effect.fn("OrchestratorMcpService.waitForTask")(
-    function* (scope: McpThreadInvocationScope, taskId: NodeId, _timeoutMs: number) {
+    function* (
+      scope: McpThreadInvocationScope,
+      taskId: NodeId,
+      _timeoutMs: number,
+      replayOwnerRunId?: RunId,
+    ) {
       const streamError = (error: unknown) =>
         failure(
           "orchestration_error",
@@ -3044,7 +3053,8 @@ const make = Effect.gen(function* () {
       const afterSequence = yield* threadManagement
         .getThreadEventSequence(scope.thread.threadId)
         .pipe(Effect.mapError(streamError));
-      const initial = yield* readTask(scope, taskId, false, true);
+      const observe = readTask(scope, taskId, { acknowledgeTerminal: true, replayOwnerRunId });
+      const initial = yield* observe;
       if (endsTaskWait(initial)) {
         return Option.some(initial);
       }
@@ -3079,12 +3089,12 @@ const make = Effect.gen(function* () {
         { concurrency: "unbounded" },
       ).pipe(
         Stream.mapError(streamError),
-        Stream.mapEffect(() => readTask(scope, taskId, false, true)),
+        Stream.mapEffect(() => observe),
         Stream.filter(endsTaskWait),
         Stream.runHead,
       );
     },
-    (effect, _scope, _taskId, timeoutMs) =>
+    (effect, _scope, _taskId, timeoutMs, _replayOwnerRunId?: RunId) =>
       effect.pipe(Effect.timeoutOption(Duration.millis(timeoutMs)), Effect.map(Option.flatten)),
   );
 
@@ -3887,7 +3897,11 @@ const make = Effect.gen(function* () {
         },
       };
     }),
-    delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, input) {
+    delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (
+      callerScope,
+      input,
+      beforeWrite = Effect.void,
+    ) {
       const title = firstLineTitle(input.title);
       const environmentId =
         input.target === undefined
@@ -3896,6 +3910,7 @@ const make = Effect.gen(function* () {
       if (input.target !== undefined && environmentId !== undefined) {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
+        yield* beforeWrite;
         if (input.accountRouting !== undefined) return yield* localAccountRoutingRequired();
         // The task's child runs as an ordinary thread there; this thread keeps the task.
         const delegationLookup = yield* remoteDelegation.delegate(scope, {
@@ -3907,7 +3922,7 @@ const make = Effect.gen(function* () {
         return yield* (
           input.mode === "wait"
             ? awaitTask(scope, taskId, taskId, input.timeoutMs)
-            : readTask(scope, taskId, false, true)
+            : readTask(scope, taskId, { acknowledgeTerminal: true })
         ).pipe(
           Effect.mapError(
             (error) =>
@@ -3920,31 +3935,8 @@ const make = Effect.gen(function* () {
           ),
         );
       }
-      const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
-      if (
-        input.target?.projectId !== undefined &&
-        input.target.projectId !== parent.thread.projectId
-      ) {
-        return yield* failure(
-          "invalid_request",
-          "A local task runs in this thread's project. Omit target.projectId, or pass target.environmentId to run it in that environment's project.",
-        );
-      }
-      const parentRun =
-        ThreadManagementService.latestActiveRun(parent) ??
-        (yield* backgroundSubagentRun(scope, parent.thread.id));
-      if (
-        parent.thread.deletedAt != null ||
-        parent.thread.archivedAt != null ||
-        parentRun === undefined ||
-        parentRun.rootNodeId === null ||
-        parentRun.providerInstanceId !== scope.thread.providerInstanceId
-      ) {
-        return yield* failure(
-          "parent_not_active",
-          "Delegated tasks require an active run owned by this MCP provider session.",
-        );
-      }
+      yield* requireCapability(callerScope);
+      const scope = yield* requireThreadScope(callerScope, "delegate_task");
       const key = yield* requestKey(input.clientRequestId);
       // Jones: one key namespace per thread, with a read-only fallback to older task ids.
       const commandId = yield* resolveDelegateCommandId(threadManagement, {
@@ -3956,33 +3948,59 @@ const make = Effect.gen(function* () {
         parentThreadId: scope.thread.threadId,
         clientRequestId: scope.registryIssued ? input.clientRequestId : undefined,
       });
-      const parentNodeId = parentRun.rootNodeId;
+      const readAcceptedTask = Effect.gen(function* () {
+        const replay = yield* recordedDelegation(threadManagement, commandId, scope.thread, (id) =>
+          loadTargetThread(scope, id),
+        );
+        if (replay === undefined) return undefined;
+        return {
+          taskId: replay.task.id,
+          replayOwnerRunId: replay.owner.id,
+          readOnly: !ThreadManagementService.isActiveRun(replay.owner),
+        };
+      });
       const prepareDispatch = Effect.fn("OrchestratorMcpService.prepareDelegateDispatch")(
         function* () {
-          const replay = yield* acceptedReplay(threadManagement, {
-            type: "delegated_task.request",
-            commandId,
-            parentThreadId: scope.thread.threadId,
-            parentRunId: parentRun.id,
-            parentNodeId,
-            task: input.task,
-            modelSelection: parent.thread.modelSelection,
-            runtimeMode:
-              input.runtimeMode === undefined || input.runtimeMode === "inherit"
-                ? parent.thread.runtimeMode
-                : input.runtimeMode,
-            interactionMode:
-              input.interactionMode === undefined || input.interactionMode === "inherit"
-                ? parent.thread.interactionMode
-                : input.interactionMode,
-            createdBy: "agent",
-            creationSource: "mcp",
-          });
+          const replay = yield* readAcceptedTask;
           if (replay !== undefined) {
-            const { task } = yield* recordedDelegation(replay, scope.thread.threadId);
-            yield* loadTargetThread(scope, task.childThreadId!);
-            return { dispatch: Effect.succeed(replay), accountWorkspace: undefined };
+            if (replay.readOnly) return { replay };
+            // Access checks can span a turn change. Only the original run may rejoin a wait.
+            const access = yield* beforeWrite.pipe(Effect.result);
+            const live = yield* canObserveReplay(
+              threadManagement,
+              scope.thread.threadId,
+              replay.replayOwnerRunId,
+            );
+            if (live && access._tag === "Failure") return yield* access.failure;
+            return { replay: { ...replay, readOnly: !live } };
           }
+          yield* beforeWrite;
+          const parent = yield* loadCallerRecords(scope.thread.threadId, ["runs"]);
+          if (
+            input.target?.projectId !== undefined &&
+            input.target.projectId !== parent.thread.projectId
+          ) {
+            return yield* failure(
+              "invalid_request",
+              "A local task runs in this thread's project. Omit target.projectId, or pass target.environmentId to run it in that environment's project.",
+            );
+          }
+          const parentRun =
+            ThreadManagementService.latestActiveRun(parent) ??
+            (yield* backgroundSubagentRun(scope, parent.thread.id));
+          if (
+            parent.thread.deletedAt != null ||
+            parent.thread.archivedAt != null ||
+            parentRun === undefined ||
+            parentRun.rootNodeId === null ||
+            parentRun.providerInstanceId !== scope.thread.providerInstanceId
+          ) {
+            return yield* failure(
+              "parent_not_active",
+              "Delegated tasks require an active run owned by this MCP provider session.",
+            );
+          }
+          const parentNodeId = parentRun.rootNodeId;
           yield* refuseUnsolicitedSupervision(parent.thread, input);
           const providers = yield* loadProviders;
           const requested = input.target;
@@ -4279,12 +4297,25 @@ const make = Effect.gen(function* () {
       );
       return yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
-          const taskId = yield* delegatedTaskLanes.withLock(
+          const admission = yield* delegatedTaskLanes.withLock(
             commandId,
             Effect.gen(function* () {
-              const { dispatch, accountWorkspace } = yield* restore(prepareDispatch());
+              const prepared = yield* restore(prepareDispatch());
+              if (prepared.replay !== undefined) return prepared.replay;
+              const { dispatch, accountWorkspace } = prepared;
               // Keep the commit, preparation and wait handoff under the same interrupt mask.
               const result = yield* dispatch;
+              if (result.replayed) {
+                // A different writer won after the initial receipt lookup. Verify its
+                // recorded owner and visible child before returning a read-only result.
+                const replay = yield* readAcceptedTask;
+                if (!replay)
+                  return yield* failure(
+                    "orchestration_error",
+                    "The delegated task receipt is missing.",
+                  );
+                return { ...replay, readOnly: true };
+              }
               const taskEvent = result.storedEvents.find(
                 (stored) =>
                   stored.event.type === "subagent.updated" &&
@@ -4314,12 +4345,14 @@ const make = Effect.gen(function* () {
                   ...(accountWorkspace === undefined ? {} : { accountWorkspace }),
                 });
               }
-              return taskId;
+              return { taskId, readOnly: false, replayOwnerRunId: undefined };
             }),
           );
+          const { taskId, replayOwnerRunId } = admission;
+          if (admission.readOnly) return yield* restore(readTask(scope, taskId));
           return yield* input.mode === "wait"
-            ? awaitTask(scope, taskId, key, input.timeoutMs, restore)
-            : restore(readTask(scope, taskId, false, true));
+            ? awaitTask(scope, taskId, key, input.timeoutMs, restore, replayOwnerRunId)
+            : restore(readTask(scope, taskId, { acknowledgeTerminal: true, replayOwnerRunId }));
         }),
       );
     }),
@@ -4331,7 +4364,10 @@ const make = Effect.gen(function* () {
     ),
     taskStatus: Effect.fn("OrchestratorMcpService.taskStatus")(function* (callerScope, taskId) {
       const scope = yield* requireThreadScope(callerScope, "task_status");
-      const result = yield* readTask(scope, taskId, false, true, "task-status-acknowledge", true);
+      const result = yield* readTask(scope, taskId, {
+        acknowledgeTerminal: true,
+        refreshRemoteProgress: true,
+      });
       if (
         result.childThreadId === null ||
         result.remoteChild !== undefined ||
@@ -5272,13 +5308,10 @@ const make = Effect.gen(function* () {
               target: { ...target, ...resultRecords },
             })
           ) {
-            yield* readTask(
-              scope as McpThreadInvocationScope,
-              task.id,
-              false,
-              true,
-              "thread-read-acknowledge",
-            );
+            yield* readTask(scope as McpThreadInvocationScope, task.id, {
+              acknowledgeTerminal: true,
+              acknowledgementOperation: "thread-read-acknowledge",
+            });
           }
         }
       }

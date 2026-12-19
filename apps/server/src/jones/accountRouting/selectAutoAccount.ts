@@ -24,7 +24,7 @@ import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
-import { selectionWithBooleanOptionValues } from "../mcp/booleanOptionValues.ts";
+import { normalizeLaunchOptions } from "../mcp/booleanOptionValues.ts";
 import { selectionAdmissionReason } from "../threadConfiguration/selectionAdmission.ts";
 import { accountIdentityDigest, type AutoLaunchWorkspace } from "./accountBinding.ts";
 import {
@@ -45,11 +45,20 @@ export class AccountAutoRoutingError extends Schema.TaggedError<AccountAutoRouti
       "unsupported_workspace",
       "unsupported_provider",
       "no_verified_account",
+      "fast_mode_disallowed",
       "no_available_allowance",
       "verification_unavailable",
       "previously_rejected",
     ]),
     message: Schema.String,
+    reason: Schema.optionalKey(
+      Schema.Literals([
+        "billing_unverifiable",
+        "paid_usage_enabled",
+        "phaseStalled",
+        "ruleComplete",
+      ]),
+    ),
     nextResetAt: Schema.optionalKey(Schema.String),
   },
 ) {}
@@ -66,6 +75,28 @@ const verificationUnavailable = () =>
     message:
       "Auto account routing could not verify current launch settings. Try again or select a specific account.",
   });
+
+const requestsFastMode = (options: ModelSelection["options"]) =>
+  options?.some(({ id, value }) => id === "fastMode" && (value === true || value === "true"));
+
+const fastModeDisallowed = () =>
+  new AccountAutoRoutingError({
+    code: "fast_mode_disallowed",
+    message:
+      "Claude Auto cannot use Fast Mode because it spends usage credits even with subscription allowance remaining. Turn off Fast Mode or choose a specific account.",
+  });
+
+/** A pre-upgrade claim already owns an instance. Check only that binding, never select again. */
+export const checkStoredAutoFastMode = Effect.fn("AccountRouting.checkStoredAutoFastMode")(
+  function* (selection: ModelSelection) {
+    if (!requestsFastMode(selection.options)) return;
+    const registry = yield* Effect.serviceOption(ProviderInstanceRegistry.ProviderInstanceRegistry);
+    if (Option.isNone(registry)) return yield* verificationUnavailable();
+    const instance = yield* registry.value.getInstance(selection.instanceId);
+    if (instance === undefined) return yield* verificationUnavailable();
+    if (instance.driverKind === "claudeAgent") return yield* fastModeDisallowed();
+  },
+);
 
 const resetDisplay = new Intl.DateTimeFormat("en-US", {
   timeZone: "America/New_York",
@@ -84,7 +115,7 @@ export interface SelectAutoAccountInput {
   /** Resolved launch directory. When omitted, use the expected checkout or project root. */
   readonly cwd?: string;
   readonly expectedWorkspace?: AutoLaunchWorkspace;
-  readonly selectionForCandidate?: (provider: ServerProvider) => ModelSelection;
+  readonly inheritedOptionsForCandidate?: (provider: ServerProvider) => ModelSelection["options"];
   readonly candidateAllowed?: (provider: ServerProvider, selection: ModelSelection) => boolean;
   readonly agentPinHint?: ModelSelection["instanceId"];
   /** A pre-prompt replacement must exclude every alias, even after a fresh healthy probe. */
@@ -176,6 +207,9 @@ export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAc
       message: "Auto account routing requires a configured provider family that supports it.",
     });
   }
+
+  if (family.driverKind === "claudeAgent" && requestsFastMode(modelSelection.options))
+    return yield* fastModeDisallowed();
 
   const initialSettings = yield* settingsService.getSettings.pipe(
     Effect.mapError(verificationUnavailable),
@@ -280,6 +314,7 @@ export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAc
   );
   const now = yield* Clock.currentTimeMillis;
   const members = [];
+  let fastModeExcluded = false;
   const billingObservations = [];
   const accounts = [];
   const dropReasons = new Map(
@@ -316,15 +351,23 @@ export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAc
       models: observation.models.filter((model) => !model.isCustom),
     };
     accounts.push({ instanceId: instance.instanceId, digest });
-    // Admission refuses "true" and "false" for a boolean option, so read them as booleans first.
-    const selection = selectionWithBooleanOptionValues(
-      provider,
-      input.selectionForCandidate?.(provider) ?? {
-        instanceId: instance.instanceId,
-        model: modelSelection.model,
-        ...(modelSelection.options === undefined ? {} : { options: modelSelection.options }),
-      },
+    const descriptors = provider.models.find(({ slug }) => slug === modelSelection.model)
+      ?.capabilities?.optionDescriptors;
+    const options = normalizeLaunchOptions(
+      descriptors,
+      modelSelection.options,
+      input.inheritedOptionsForCandidate?.(provider),
     );
+    if (family.driverKind === "claudeAgent" && requestsFastMode(options)) {
+      fastModeExcluded = true;
+      dropReasons.set(instance.instanceId, "modelUnsupported");
+      continue;
+    }
+    const selection: ModelSelection = {
+      instanceId: instance.instanceId,
+      model: modelSelection.model,
+      ...(options === undefined ? {} : { options }),
+    };
     if (
       selectionAdmissionReason({
         providers: [provider],
@@ -356,6 +399,7 @@ export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAc
     }
   }
 
+  if (fastModeExcluded && members.length === 0) return yield* fastModeDisallowed();
   return {
     accounts,
     billingObservations,
@@ -475,6 +519,7 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
       const unverified = [...evaluation.billingDrops.values()].includes("billingSafetyUnverified");
       return yield* new AccountAutoRoutingError({
         code: "no_verified_account",
+        reason: unverified ? "billing_unverifiable" : "paid_usage_enabled",
         message: unverified
           ? "Claude Auto could not confirm that extra usage is off for an eligible subscription. Check the account's extra usage setting. If the launcher cannot report it, Auto requires a current owner attestation for that account."
           : "Claude Auto excluded the eligible subscriptions because paid extra usage is enabled. Check the account's extra usage setting before retrying.",
@@ -482,6 +527,7 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
     }
     return yield* new AccountAutoRoutingError({
       code: "no_verified_account",
+      ...(winner.reason === "phaseStalled" ? { reason: winner.reason } : {}),
       message:
         "Auto account routing could not verify an account for this model and launch mode. Check provider sign-in and project settings, or select an account explicitly.",
     });
@@ -497,6 +543,7 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
         : "Auto account routing is waiting for an available account in its active phase.";
     return yield* new AccountAutoRoutingError({
       code: "no_available_allowance",
+      reason: winner.reason,
       message:
         winner.nextReset === null
           ? reason

@@ -119,13 +119,8 @@ export const resolveAutoLaunchModel = Effect.fn("mcp.resolveAutoLaunchModel")(fu
     ...(input.expectedWorkspace === undefined
       ? {}
       : { expectedWorkspace: input.expectedWorkspace }),
-    candidateAllowed: (candidate) =>
-      agentModePickProblem(
-        optionAuthority(input.caller, candidate, {
-          ...input.modelSelection,
-          instanceId: candidate.instanceId,
-        }),
-      ) === undefined,
+    candidateAllowed: (candidate, selection) =>
+      agentModePickProblem(optionAuthority(input.caller, candidate, selection)) === undefined,
   });
   yield* resolveRuntimeMode(input.runtimeMode, input.runtimeMode, {
     modelSelection,

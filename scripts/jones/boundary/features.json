@@ -383,6 +383,15 @@
     {
       "id": "account-auto-routing",
       "tests": [
+        "apps/server/src/jones/platformCompatibility/mcp/OrchestratorMcpService.test.ts",
+        "apps/server/src/jones/accountRouting/policy.diff.test.ts",
+        "apps/server/src/jones/accountRouting/policy.prop.test.ts",
+        "apps/server/src/jones/threadConfiguration/selectionAdmission.test.ts",
+        "apps/server/src/jones/mcp/admissionReplay.integration.test.ts",
+        "apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts",
+        "apps/server/src/jones/peerTransport/PeerMcpTransport.prop.test.ts",
+        "packages/contracts/src/jones/orchestratorMcp.test.ts",
+        "packages/shared/src/model.test.ts",
         "apps/server/src/jones/historyMirror/wsWiring.test.ts",
         "apps/server/src/jones/accountRouting/claudeEvidence.test.ts",
         "apps/server/src/jones/persistence/EventLogPruning.test.ts",
@@ -436,7 +445,7 @@
         "apps/server/src/jones/orchestration-sync-597f909c/ThreadLaunchService.test.ts",
         "apps/server/src/jones/orchestration-sync-597f909c/CodexAdapterV2.test.ts"
       ],
-      "scope": "Native Codex, Claude, and Antigravity account selection for fresh launches, including new worktrees. Family-only MCP and CLI launches use the live routing policy. Owner-only Claude billing actions use scoped WS sessions. Verified aliases veto paid accounts independently of model and mode admission. Jones stores window-specific rejections independently of policy edits. Shared usage merge and copy functions preserve streamed windows for unsupported probes, with tests beside their existing fixtures. Server controls preview and update policies, while epochs and binding provenance expose routing changes. Promptless, contextual provider authentication and ordinary allowance govern admission. The existing immutable launch claim records a concrete instance for replay and follow-ups. Web and desktop share a fresh-thread picker. Mobile persists Auto intent in version 5 outbox rows, preserves the legacy draft file through sign-out, and reconciles by the original command ID. The CLI checks the active MCP capability. Local keyed and unkeyed MCP launches and explicit local delegation use contextual admission. Shared-file hooks expose the optional wire intent and capability, attach provider observations, and integrate existing launch, picker and outbox paths. Shared integration tests reuse the established transport, renderer and delivery harnesses. Native recovery, scheduled selections, and persisted server event shapes retain their existing contracts."
+      "scope": "Native Codex, Claude, and Antigravity account selection for fresh launches, including new worktrees. Family-only MCP and CLI launches use the live routing policy. Owner-only Claude billing actions use scoped WS sessions. Verified aliases veto paid accounts independently of model and mode admission. Jones stores window-specific rejections independently of policy edits. Shared usage merge and copy functions preserve streamed windows for unsupported probes, with tests beside their existing fixtures. Server controls preview and update policies, while epochs and binding provenance expose routing changes. Promptless, contextual provider authentication and ordinary allowance govern admission. The existing immutable launch claim records a concrete instance for replay and follow-ups. Web and desktop share a fresh-thread picker. Mobile persists Auto intent in version 5 outbox rows, preserves the legacy draft file through sign-out, and reconciles by the original command ID. The CLI checks the active MCP capability. Local keyed and unkeyed MCP launches and explicit local delegation use contextual admission. Auto validates normalized options before ranking and rejects Claude Fast Mode. MCP access hooks defer live caller and checkout checks until a fresh delegation. The shared toolkit fixture checks structured refusals and historical ownership on accepted retries after Stop. Shared-file hooks expose the optional wire intent and capability, attach provider observations, and integrate existing launch, picker and outbox paths. Shared integration tests reuse the established transport, renderer and delivery harnesses. Native recovery, scheduled selections, and persisted server event shapes retain their existing contracts."
     },
     {
       "id": "antigravity-global-rules",

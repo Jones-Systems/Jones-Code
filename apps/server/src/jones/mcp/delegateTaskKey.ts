@@ -85,8 +85,13 @@ export const resolveDelegateCommandId = Effect.fn("jones.mcp.resolveDelegateComm
   if (input.clientRequestId === undefined) return input.primary;
   if (Option.isSome(yield* threads.getCommandReceipt(input.primary))) return input.primary;
   const { subagents } = yield* threads.getThreadRecords(input.parentThreadId, ["subagents"]);
-  return (
-    findLegacyDelegateCommandId(subagents, input.parentThreadId, input.clientRequestId) ??
-    input.primary
+  const legacy = findLegacyDelegateCommandId(
+    subagents,
+    input.parentThreadId,
+    input.clientRequestId,
   );
+  if (legacy === undefined) return input.primary;
+  // A recorded legacy task without its receipt is not a new request.
+  if (Option.isNone(yield* threads.getCommandReceipt(legacy))) return yield* unreadable();
+  return legacy;
 }, Effect.mapError(unreadable));
