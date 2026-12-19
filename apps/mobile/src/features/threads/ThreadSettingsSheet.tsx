@@ -1042,6 +1042,7 @@ function ModelRail() {
                       iconUrl={model.providerIconUrl}
                       displayName={model.providerLabel}
                       accentColor={model.providerBadge?.accentColor}
+                      badgeText={model.providerBadge.initials}
                       showBadge
                       surfaceClassName={selected ? "border-grouped-card" : "border-screen"}
                       size={24}
@@ -1134,7 +1135,7 @@ function ThreadSettingsMainContent(props: {
       })
       .then((result) => {
         setIsRefreshingProviders(false);
-        const error = providerCatalogRefreshError(result);
+        const error = providerCatalogRefreshError(result, m);
         if (error) Dialog.alert(gt`Could not refresh models`, error);
       });
   };
@@ -1339,6 +1340,7 @@ export function ThreadSettingsPickerScreen(props: ThreadSettingsSessionProps) {
 export function ExistingThreadSettingsRouteScreen({
   route,
 }: StaticScreenProps<ExistingThreadSettingsRouteParams>) {
+  const m = useMessages();
   const navigation = useNavigation<NativeStackNavigationProp<Record<string, object | undefined>>>();
   // Reads the same environmentId/threadId params as the Thread route beneath it.
   const { selectedThread, selectedThreadDetailRef, selectedEnvironmentRuntime } =
@@ -1380,10 +1382,7 @@ export function ExistingThreadSettingsRouteScreen({
     selectedThread.projectId,
   );
   const updateModelSelection = (selection: ModelSelection) =>
-    route.params.orchestrator
-      ? updateComposerDraftSettings(draftKey, { modelSelection: selection })
-      : selectThreadModel(route.params, selection);
-  const runtimeDraftKey = route.params.orchestrator ? draftKey : threadKey;
+    selectThreadModel(route.params, selection, m);
 
   return (
     <ThreadSettingsPickerScreen

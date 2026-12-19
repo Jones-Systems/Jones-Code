@@ -1,12 +1,5 @@
-import { isRetirementQuestion } from "../../../jones/workspaceRetirement/AgentProposal.ts";
-import { toMcpFailure } from "../../../jones/threadConfiguration/tools.ts";
-import * as JonesPinPlacement from "../../../jones/mcp/pinPlacement/pinPlacement.ts";
-import * as SelfSettlementCaller from "../../../jones/mcp/SelfSettlementCaller.ts";
-import { selectionWithBooleanOptionValues } from "../../../jones/mcp/booleanOptionValues.ts";
-import {
-  LinkedQuestionAnswerCommand,
-  questionAnswerCommandId,
-} from "../../../jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts";
+import { graphemeSegmenter } from "../../../utils/graphemePrefix.ts";
+
 import {
   type CommandId,
   type ProviderUserInputAnswers,
@@ -17,6 +10,7 @@ import {
   OrchestratorMcpFailure,
   type OrchestrationV2Command,
 } from "@t3tools/contracts";
+import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as ThreadSelfConfiguration from "../../../jones/threadConfiguration/ThreadSelfConfiguration.ts";
@@ -45,14 +39,13 @@ import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOr
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
 import { ThreadToolkit } from "./tools.ts";
 
-const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const MARK = /^\p{M}/u;
 
 // Keep whole grapheme clusters within the code point limit so a flag or joined emoji is never cut.
 function cutQueuedText(text: string, limit: number) {
   const starts: number[] = [];
   let count = 0;
-  for (const { index, segment } of graphemes.segment(text)) {
+  for (const { index, segment } of graphemeSegmenter().segment(text)) {
     count += Array.from(segment).length;
     if (count > limit) {
       // Segmenter splits some dependent vowel signs (Myanmar ါ) off their letter; drop the letter too.
@@ -255,7 +248,11 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           : {
               link: McpInvocationContext.threadLinkFor(scope, threadId),
             }),
-        lastRunStatus: task.lastRunStatus,
+        lastRunStatus:
+          task.lastRunStatus === "succeeded" && (task.lastRunQueued || task.lastRunInProgress)
+            ? "running"
+            : task.lastRunStatus,
+        ...(task.lastRunQueued ? { lastRunQueued: true } : {}),
         lastRunError: task.lastRunError,
         runCount: task.runCount,
         nextRunAt: task.nextRunAt,
@@ -606,17 +603,38 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       }),
     ),
   ),
-  t3_thread_organize: writesThread(
-    (input) =>
-      Effect.gen(function* () {
-        const { threads, projection, caller } = yield* readThread(input.threadId);
-        if (input.placement !== undefined) {
-          return yield* JonesPinPlacement.pinWithPlacement({
-            threads,
-            action: input.action,
-            placement: input.placement,
-            target: projection.thread,
-          });
+  t3_thread_organize: writesThread((input) =>
+    Effect.gen(function* () {
+      const { threads, projection, caller } = yield* readThread(input.threadId);
+      const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
+      if (input.action === "settle") {
+        return yield* threads
+          .settleThread({ ...common, byOwnAgent: caller?.id === projection.thread.id })
+          .pipe(Effect.mapError(dispatchFailure));
+      }
+      let command: OrchestrationV2Command;
+      switch (input.action) {
+        case "snooze":
+          command = {
+            ...common,
+            type: "thread.snooze",
+            snoozedUntil: input.snoozedUntil ?? INDEFINITE_SNOOZE_UNTIL,
+          };
+          break;
+        case "unsnooze":
+        case "unsettle":
+          command = { ...common, type: `thread.${input.action}`, reason: "user" };
+          break;
+        case "mark_unread":
+          command = { ...common, type: "thread.mark-unread" };
+          break;
+        case "pin": {
+          // Always send a key, as the client does: the reducer ignores it for a
+          // thread that is already pinned, and a projection read before this
+          // command can be stale if an unpin commits in between.
+          const orderKey = yield* topOfPinnedRunKey(threads);
+          command = { ...common, type: "thread.pin", ...(orderKey ? { orderKey } : {}) };
+          break;
         }
         const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
         if (input.action === "settle") {
@@ -683,10 +701,17 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           message: `Thread is already in the group "${current.name}" (${current.id}). Use ungroup first to move it.`,
         });
       }
+      const icon =
+        input.group?.icon ?? (current?.id === input.group?.id ? current?.icon : undefined);
       const result = yield* threads
         .dispatch(
           input.action === "group" && input.group
-            ? { ...common, type: "thread.group.set", group: input.group, expectedGroup: current }
+            ? {
+                ...common,
+                type: "thread.group.set",
+                group: { ...input.group, ...(icon ? { icon } : {}) },
+                expectedGroup: current,
+              }
             : { ...common, type: "thread.group.set", group: null },
         )
         .pipe(Effect.mapError(dispatchFailure));

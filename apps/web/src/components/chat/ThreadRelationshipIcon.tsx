@@ -1,7 +1,7 @@
 import type { ProviderDriverKind, ServerProvider } from "@t3tools/contracts";
-import { msg } from "gt-react";
+import { mSource, msg } from "gt-react";
 import { BotIcon, type LucideIcon } from "lucide-react";
-import { m, type MessageResolver } from "../../i18n/messages";
+import type { MessageResolver } from "../../i18n/messages";
 import { cn } from "../../lib/utils";
 import { ProviderAccountGlyph } from "../../jones/composer/ProviderShortcutIcon";
 import { subagentAccountDisplayName } from "../../jones/subagents/accountDisplayName";
@@ -10,7 +10,7 @@ import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 
 export function threadRelationshipStatusLabel(
   status: string | null,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): string {
   switch (status) {
     case "preparing":
@@ -70,9 +70,9 @@ export function ThreadRelationshipIcon({
       ? providerEntries.find((candidate) => candidate.instanceId === provider?.instanceId)
       : undefined;
   return (
-    <span className="relative isolate inline-flex size-4 shrink-0 items-center justify-center">
-      {driver && accountDisplayName !== undefined ? (
-        <ProviderAccountGlyph
+    <span className="relative inline-flex h-4 min-w-4 shrink-0 items-center justify-center">
+      {driver ? (
+        <ProviderInstanceIcon
           driverKind={driver}
           displayName={accountDisplayName}
           acpRegistryAgentId={entry?.acpRegistryAgentId}
@@ -91,7 +91,8 @@ export function ThreadRelationshipIcon({
       )}
       <span
         className={cn(
-          "absolute -right-1 -bottom-1 z-50 size-2 rounded-full border-2 border-card",
+          "absolute left-3 size-2 rounded-full border-2 border-card",
+          anyInstanceBadge ? "-top-1" : "-bottom-1",
           status === "running" ||
             status === "in_progress" ||
             status === "pending" ||

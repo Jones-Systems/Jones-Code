@@ -14,7 +14,10 @@ import { DefaultModelPicker } from "../../jones/settings/DefaultModelPicker";
 import { defaultModelSelectionsAreMixed } from "../../jones/settings/modelSelectionCorrespondence";
 import { getCustomModelOptionsByInstance } from "../../modelSelection";
 import { providerInstanceEntriesFor } from "../../providerInstances";
-import { useEnvironmentProviders, useEnvironments } from "../../state/environments";
+import {
+  useEnvironmentProvidersIgnoringCheckedAt,
+  useEnvironments,
+} from "../../state/environments";
 import { firstManagedDenial } from "../../state/managedPolicy";
 import { EMPTY_SERVER_PROVIDERS } from "../../state/server";
 import { resolveEnvModeLabel, WORKTREE_SUBMODULES_LABELS } from "../BranchToolbar.logic";
@@ -27,6 +30,7 @@ import { toastManager } from "../ui/toast";
 import { Switch } from "../ui/switch";
 import { resolveDefaultModelSettingsPresentation } from "./ProjectDefaultsSettings.logic";
 import type { ProjectSettingsCategory } from "./ProjectSettingsPanel";
+import { ProjectSourceControlAccountRow } from "./SourceControlAccountSettings";
 import { useSearchableSetting } from "./settingsSearch";
 import { useSettingsScope } from "./SettingsScopeContext";
 import {
@@ -58,7 +62,7 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
   const updateSettings = useUpdateScopedSettings();
   const navigate = useNavigate();
   const { environments } = useEnvironments();
-  const providersByEnvironment = useEnvironmentProviders();
+  const providersByEnvironment = useEnvironmentProvidersIgnoringCheckedAt();
   const representative = target
     ? environments.find((environment) => environment.environmentId === target.environmentId)
     : undefined;
@@ -112,6 +116,13 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
   const mixedMergeMethod = useScopedSettingsMixed(["pullRequestMergeMethod"]);
   const modelSource = useScopedSettingSource(["defaultModelSelection"]);
   const isProjectScope = scope.kind === "project" || scope.kind === "checkout";
+  // A repository's account is a setting of its environment, so its checkouts there share one row.
+  const accountTargets = targets.flatMap((candidate, index) =>
+    candidate.projectId === null ||
+    targets.findIndex((other) => other.environmentId === candidate.environmentId) !== index
+      ? []
+      : [{ ...candidate, projectId: candidate.projectId }],
+  );
   const unavailable = connectedEnvironments.length === 0;
   const effective = target
     ? resolveProjectSettings(target.settings, null, null, null).settings
@@ -165,32 +176,50 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
         ) : null
       }
       control={
-        selection && entries.length > 0 ? (
-          <DefaultModelPicker
-            key={JSON.stringify([
-              search.project,
-              search.machine,
-              search.checkout,
-              representative?.environmentId,
-            ])}
-            environmentId={representative?.environmentId ?? null}
-            selection={selection}
-            instanceEntries={entries}
-            modelOptionsByInstance={modelOptions}
-            triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-            {...(mixedModel
-              ? { triggerLabel: automaticModel ? "Automatic (mixed)" : "Mixed" }
-              : {})}
-            getModelDisabledReason={modelDisabledReason}
-            onOpenProviderSetup={(instanceId) => {
-              if (representative)
-                void navigate({
-                  to: "/settings/providers",
-                  search: { environmentId: representative.environmentId, instanceId },
-                });
-            }}
-            onSave={setModel}
-          />
+        selection ? (
+          <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+            <ProviderModelPicker
+              environmentId={representative?.environmentId ?? null}
+              activeInstanceId={selection.instanceId}
+              model={selection.model}
+              lockedProvider={null}
+              instanceEntries={entries}
+              modelOptionsByInstance={modelOptions}
+              triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+              {...(mixedModel
+                ? {
+                    triggerLabel: automaticModel
+                      ? gt`Automatic (mixed)`
+                      : gt({ context: "values differ across targets" })`Mixed`,
+                  }
+                : {})}
+              getModelDisabledReason={modelDisabledReason}
+              onOpenProviderSetup={(instanceId) => {
+                if (representative)
+                  void navigate({
+                    to: "/settings/providers",
+                    search: { environmentId: representative.environmentId, instanceId },
+                  });
+              }}
+              onInstanceModelChange={(instanceId, model) =>
+                setModel(pickModelSelection(mixedModel ? null : selection, instanceId, model))
+              }
+            />
+            {!mixedModel && !presentation.providerNote && !effortDisabledReason && activeEntry ? (
+              <TraitsPicker
+                provider={activeEntry.driverKind}
+                models={activeEntry.models}
+                model={selection.model}
+                modelOptions={selection.options ?? []}
+                closeOnClick={false}
+                allowPromptInjectedEffort={false}
+                triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                onModelOptionsChange={(options) =>
+                  setModel(createModelSelection(selection.instanceId, selection.model, options))
+                }
+              />
+            ) : null}
+          </div>
         ) : (
           <span className="text-sm text-muted-foreground">
             {mixedModel
@@ -455,6 +484,16 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
         </>
       ) : (
         <>
+          {isProjectScope
+            ? accountTargets.map((candidate) => (
+                <ProjectSourceControlAccountRow
+                  key={candidate.environmentId}
+                  environmentId={candidate.environmentId}
+                  projectId={candidate.projectId}
+                  environmentLabel={accountTargets.length > 1 ? candidate.label : null}
+                />
+              ))
+            : null}
           <SettingsRow
             serverScoped
             settingKeys={["defaultAutoPull"]}

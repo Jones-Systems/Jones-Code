@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Runs the generated runner in a real shell.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -8,6 +9,7 @@ import * as NodePath from "node:path";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { DATABASE_MIGRATION_PROGRESS_MESSAGE } from "@t3tools/shared/databaseMigrationLog";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import * as Clock from "effect/Clock";
@@ -263,71 +265,38 @@ describe("ssh tunnel scripts", () => {
     },
   );
 
-  // sha256sum and shasum escape a newline in a file name they print, so the home path has one.
-  const checksumTools =
-    NodeChildProcess.spawnSync("sh", ["-c", 'command -v "$1"', "sh", "shasum"]).status === 0
-      ? ["sha256sum", "shasum"]
-      : ["sha256sum"];
-  it.each(checksumTools)("names missing gzip after verifying with %s", (checksum) => {
-    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-ssh-runner-"));
-    try {
-      const bin = NodePath.join(root, "bin");
-      const release = NodePath.join(root, "release");
-      const home = NodePath.join(root, "home\ncache");
-      const archive = `t3-${ARCHIVE.archiveVersion}-linux-x64.tar.gz`;
-      NodeFS.mkdirSync(bin);
-      NodeFS.mkdirSync(home);
-      NodeFS.mkdirSync(NodePath.join(release, "t3"), { recursive: true });
-      NodeFS.writeFileSync(NodePath.join(release, "t3", "t3"), "#!/bin/sh\necho ok\n", {
-        mode: 0o755,
-      });
-      NodeChildProcess.execFileSync("tar", ["-czf", archive, "t3"], { cwd: release });
-      NodeChildProcess.execFileSync("sh", ["-c", `sha256sum ${archive} > SHA256SUMS`], {
-        cwd: release,
-      });
-      for (const tool of ["sh", "mkdir", "mktemp", "cat", "rm", "grep", "cut", checksum, "mv"]) {
-        NodeFS.symlinkSync(
-          NodeChildProcess.execFileSync("sh", ["-c", `command -v ${tool}`], {
-            encoding: "utf8",
-          }).trim(),
-          NodePath.join(bin, tool),
-        );
+  it("retries when a readiness reply is cut off mid-body", async () => {
+    const launch = SshTunnel.buildRemoteLaunchScript({ nodeScriptPath: "/fake/server.ts" });
+    const waitReady = /node - "\$REMOTE_PORT"[^\n]*<<'NODE'\n([\s\S]*?)\nNODE\n/.exec(launch)?.[1];
+    assert.isDefined(waitReady);
+    let requests = 0;
+    const server = NodeHttp.createServer((_request, response) => {
+      requests += 1;
+      if (requests === 1) {
+        response.writeHead(200);
+        response.write("partial", () => response.socket?.destroy());
+        return;
       }
-      NodeFS.writeFileSync(
-        NodePath.join(bin, "uname"),
-        '#!/bin/sh\ncase "$1" in -s) echo Linux ;; -m) echo x86_64 ;; esac\n',
-        { mode: 0o755 },
-      );
-      // A Linux host's GNU tar runs an external gzip for -z. The host tar may instead
-      // decompress internally (bsdtar on macOS), so model GNU tar with no gzip on PATH.
-      const hostTar = NodeChildProcess.execFileSync("sh", ["-c", "command -v tar"], {
-        encoding: "utf8",
-      }).trim();
-      NodeFS.writeFileSync(
-        NodePath.join(bin, "tar"),
-        `#!/bin/sh\ncase "$1" in -*z*) if ! command -v gzip >/dev/null 2>&1; then\n` +
-          "echo 'tar (child): gzip: Cannot exec: No such file or directory' >&2\n" +
-          "echo 'tar (child): Error is not recoverable: exiting now' >&2\n" +
-          "echo 'tar: Child returned status 2' >&2\nexit 2\nfi ;; esac\n" +
-          `exec '${hostTar}' "$@"\n`,
-        { mode: 0o755 },
-      );
-      NodeFS.writeFileSync(
-        NodePath.join(bin, "curl"),
-        `#!/bin/sh\nfor last; do :; done\nfor a; do case "$a" in http*) src="${release}/\${a##*/}" ;; esac; done\nexec cat "$src" > "$last"\n`,
-        { mode: 0o755 },
-      );
-      const runner = NodePath.join(root, "run-t3.sh");
-      NodeFS.writeFileSync(runner, SshTunnel.buildRemoteT3RunnerScript(ARCHIVE));
-      const result = NodeChildProcess.spawnSync(NodePath.join(bin, "sh"), [runner, "--version"], {
-        encoding: "utf8",
-        env: { HOME: home, PATH: bin },
+      response.end("ok");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const { port } = server.address() as NodeNet.AddressInfo;
+      const exitCode = await new Promise<number | null>((resolve, reject) => {
+        const child = NodeChildProcess.spawn(
+          process.execPath,
+          ["-", String(port), "5000", "500", "127.0.0.1"],
+          { stdio: ["pipe", "ignore", "ignore"] },
+        );
+        child.once("error", reject);
+        child.once("exit", resolve);
+        child.stdin.end(waitReady);
       });
-      assert.notEqual(result.status, 0);
-      assert.match(result.stderr, /(missing|needs) gzip/);
-      assert.notInclude(result.stderr, "Cannot exec");
+      // Ready only after a second probe gets a complete reply.
+      assert.strictEqual(exitCode, 0);
+      assert.strictEqual(requests, 2);
     } finally {
-      NodeFS.rmSync(root, { recursive: true, force: true });
+      server.close();
     }
   });
 
@@ -2196,6 +2165,16 @@ const canBind = (port) =>
       if (await canBind(port)) return process.stdout.write(String(port));
     }
   } else if (helper === "wait-ready") {
+    const timeout = path.join(process.env.HOME, "migration-timeouts");
+    if (fs.existsSync(timeout)) {
+      const log = path.join(process.env.HOME, ".t3/ssh-launch/test-state/server.log");
+      fs.appendFileSync(log, "${DATABASE_MIGRATION_PROGRESS_MESSAGE} (4 of 14, long step)\\n");
+      const remaining = Number(fs.readFileSync(timeout, "utf8")) - 1;
+      if (remaining > 0) fs.writeFileSync(timeout, String(remaining));
+      else fs.unlinkSync(timeout);
+      process.exitCode = 2;
+      return;
+    }
     const deadline = Date.now() + Number(b);
     while (Date.now() < deadline) {
       if (await probe(Number(a))) return;
@@ -2240,7 +2219,11 @@ const canBind = (port) =>
   const runScript = (home: string, args: ReadonlyArray<string>) =>
     Effect.gen(function* () {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const child = yield* spawner.spawn(ChildProcess.make("sh", args, { env: { HOME: home } }));
+      // Effect kills a detached command's process group on nonzero exit. A failed SSH
+      // command cannot signal the server on the other machine.
+      const child = yield* spawner.spawn(
+        ChildProcess.make("sh", args, { env: { HOME: home }, detached: false }),
+      );
       const collect = (stream: Stream.Stream<Uint8Array, PlatformError.PlatformError>) =>
         stream.pipe(Stream.decodeText(), Stream.mkString);
       const [stdout, stderr, exitCode] = yield* Effect.all(
@@ -2294,11 +2277,15 @@ const canBind = (port) =>
           }),
         ),
       );
-      const connect = (archiveVersion: string) =>
+      const tryConnect = (archiveVersion: string) =>
         Effect.gen(function* () {
           const launch = `${root}/launch-${archiveVersion}.sh`;
           yield* fs.writeFileString(launch, SshTunnel.buildRemoteLaunchScript({ archiveVersion }));
-          const result = yield* runScript(home, [launch, "test-state", launcherId]);
+          return yield* runScript(home, [launch, "test-state"]);
+        });
+      const connect = (archiveVersion: string) =>
+        Effect.gen(function* () {
+          const result = yield* tryConnect(archiveVersion);
           assert.equal(result.exitCode, 0, result.stderr);
           const pid = yield* readManagedPid;
           launchedPids.add(pid);
@@ -2306,7 +2293,9 @@ const canBind = (port) =>
           assert.equal(yield* fs.readFileString(`${stateDir}/launcher`), `${launcherId}\n`);
           return pid;
         });
-      return { connect, readManagedPid, readServerVersion };
+      const timeoutDuringMigration = (waits: number) =>
+        fs.writeFileString(`${home}/migration-timeouts`, String(waits));
+      return { tryConnect, connect, readManagedPid, readServerVersion, timeoutDuringMigration };
     });
 
   it.live.skipIf(windowsHost)(
@@ -2327,17 +2316,33 @@ const canBind = (port) =>
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 
-  it.live.skipIf(windowsHost)("a newer client keeps its older managed server running", () =>
+  it.live.skipIf(windowsHost)("a newer client waits for the replacement server to migrate", () =>
     Effect.gen(function* () {
-      const { connect, readServerVersion } = yield* prepareLaunch(["0.1.5", "0.1.6"]);
-      const olderPid = yield* connect("0.1.5");
-      assert.equal(yield* readServerVersion, "0.1.5");
+      const launch = yield* prepareLaunch(["0.1.5", "0.1.6"]);
+      const olderPid = yield* launch.connect("0.1.5");
 
-      const pidAfterNewerClient = yield* connect("0.1.6");
-      assert.equal(pidAfterNewerClient, olderPid);
-      assert.isTrue(isAlive(olderPid));
-      assert.equal(yield* readServerVersion, "0.1.5");
+      yield* launch.timeoutDuringMigration(1);
+      const newerPid = yield* launch.connect("0.1.6");
+      assert.notEqual(newerPid, olderPid);
+      assert.isFalse(isAlive(olderPid));
+      assert.equal(yield* launch.readServerVersion, "0.1.6");
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live.skipIf(windowsHost)(
+    "reconnects to the same server after migration outlasts both waits",
+    () =>
+      Effect.gen(function* () {
+        const launch = yield* prepareLaunch(["0.1.6"]);
+        yield* launch.timeoutDuringMigration(2);
+        const result = yield* launch.tryConnect("0.1.6");
+        assert.equal(result.exitCode, 1);
+        assert.include(result.stderr, "still upgrading");
+
+        const pid = yield* launch.readManagedPid;
+        assert.isTrue(isAlive(pid));
+        assert.equal(yield* launch.connect("0.1.6"), pid);
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });
 
@@ -2369,17 +2374,17 @@ describe("SSH launch during desktop update", () => {
     }),
   );
 
-  // Jones: a live recorded owner keeps its host. No runtime record names the port, so the launch
-  // cannot attach to it, but a readiness gap never grants a second server beside the owner.
-  it.effect("keeps a live recorded external owner instead of starting a server beside it", () =>
+  it.effect("probes a managed server its runtime record names only once on reconnect", () =>
     Effect.gen(function* () {
       const result = runLauncher(yield* captureLauncher, {
-        recordedKind: "external",
-        allowFailure: true,
+        recordedKind: "managed",
+        initialPort: 5999,
       });
-      assert.equal(result.status, 1);
-      assert.include(result.stderr, "already running");
-      assert.isFalse(result.events.some((event) => event.startsWith("start ")));
+      assert.deepEqual(result.output, { remotePort: 5999, serverKind: "managed" });
+      assert.lengthOf(
+        result.events.filter((event) => event.startsWith("probe ")),
+        1,
+      );
     }),
   );
 
@@ -2456,6 +2461,30 @@ describe("SSH launch during desktop update", () => {
       });
       assert.deepEqual(result.output, { remotePort: 5999, serverKind: "external" });
       assert.isFalse(result.events.some((event) => event.startsWith("start ")));
+    }),
+  );
+
+  it.effect("does not contend for the launch lock while the SSH script is incomplete", () =>
+    Effect.gen(function* () {
+      const script = yield* captureLauncher;
+      // Stop inside the last conditional so even an incremental shell reports a syntax error.
+      const end = script.lastIndexOf("\nfi\n");
+      assert.isAbove(end, 0);
+      const result = runLauncher(script.slice(0, end), {
+        launchLocks: { lock: `${process.pid}\n`, releaseAt: 1_000 },
+        allowFailure: true,
+      });
+      assert.equal(result.now, 0);
+      assert.notEqual(result.status, 0);
+    }),
+  );
+
+  it.effect("exits after reporting readiness without reading another command from SSH", () =>
+    Effect.gen(function* () {
+      // A sentinel after the script makes an extra read fail without a wall-clock timeout.
+      const result = runLauncher(`${yield* captureLauncher}\nexit 86\n`, { allowFailure: true });
+      assert.equal(result.status, 0);
+      assert.deepEqual(result.output, { remotePort: 5999, serverKind: "managed" });
     }),
   );
 

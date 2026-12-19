@@ -204,13 +204,13 @@ export const handlers = {
     McpToolAccess.writes(
       ({
         scheduledTaskId,
-        modelSelection,
         prompt,
         title,
         schedule,
         enabled,
         freshSession,
         bindToCurrentThread,
+        sendMode,
       }) =>
         Effect.gen(function* () {
           if (scheduledTaskId === undefined) return yield* Effect.die("unreachable");
@@ -225,6 +225,7 @@ export const handlers = {
             enabled,
             freshSession,
             bindToCurrentThread,
+            sendMode,
           });
         }),
     ),

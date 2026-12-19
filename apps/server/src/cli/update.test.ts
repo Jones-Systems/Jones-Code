@@ -4,7 +4,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import type { ManagedUpdatesPolicy } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import * as Fiber from "effect/Fiber";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -16,8 +16,6 @@ import * as TestConsole from "effect/testing/TestConsole";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import { afterEach, vi } from "vite-plus/test";
-import packageJson from "../../package.json" with { type: "json" };
 import * as BootService from "../cloud/bootService.ts";
 import * as PinnedRuntime from "../cloud/pinnedRuntime.ts";
 import {
@@ -55,7 +53,53 @@ const unrelatedLsof = ProcessRunner.ProcessRunner.of({
     }),
 });
 
-afterEach(() => vi.restoreAllMocks());
+const emptyBootServiceLayer = (input: { readonly baseDir: string; readonly logsDir: string }) =>
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const homeDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-service-home-" });
+      const runner = ProcessRunner.ProcessRunner.of({
+        run: (command) =>
+          command.command === "busctl"
+            ? Effect.succeed({
+                stdout: "",
+                stderr: "",
+                code: ChildProcessSpawner.ExitCode(1),
+                timedOut: false,
+                stdoutTruncated: false,
+                stderrTruncated: false,
+                stdoutInvalidUtf8: false,
+                stderrInvalidUtf8: false,
+              })
+            : Effect.die(`unexpected boot service command: ${command.command}`),
+      });
+      return BootService.layer({
+        baseDir: input.baseDir,
+        logsDir: input.logsDir,
+        cliVersion: "0.0.0",
+      }).pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.succeed(ProcessRunner.ProcessRunner, runner),
+            Layer.succeed(
+              HttpClient.HttpClient,
+              HttpClient.make(() => Effect.die("unexpected boot service http request")),
+            ),
+            Layer.succeed(HostProcess.Platform, "linux"),
+            Layer.succeed(HostProcess.UserId, 1000),
+            ConfigProvider.layer(ConfigProvider.fromEnv({ env: { HOME: homeDir } })),
+          ),
+        ),
+      );
+    }),
+  );
+
+const unusedProcessRunnerLayer = Layer.succeed(
+  ProcessRunner.ProcessRunner,
+  ProcessRunner.ProcessRunner.of({
+    run: () => Effect.die("unexpected process run"),
+  }),
+);
 
 it.effect("authenticates each release page until the requested channel is found", () =>
   Effect.gen(function* () {
@@ -67,7 +111,7 @@ it.effect("authenticates each release page until the requested channel is found"
       assert.equal(request.headers.accept, "application/vnd.github+json");
       assert.equal(request.headers.authorization, "Bearer gh-token");
       const page = url.searchParams.get("page") ?? "";
-      pages.push(page);
+      pages.push(`${page}/${url.searchParams.get("per_page")}`);
       const tag_name = page === "1" ? "v1.2.4-preview.20260101.1" : "v1.2.3";
       return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json([{ tag_name }])));
     });
@@ -76,7 +120,7 @@ it.effect("authenticates each release page until the requested channel is found"
       Effect.provideService(HttpClient.HttpClient, httpClient),
     );
     assert.equal(version, "1.2.3");
-    assert.deepStrictEqual(pages, ["1", "2"]);
+    assert.deepStrictEqual(pages, ["1/20", "1/100", "2/100"]);
   }),
 );
 
@@ -221,8 +265,8 @@ it.layer(NodeServices.layer)("t3 update under a managed policy", (it) => {
             limits: { updates },
           }),
           // Refusals happen before the update touches the network, the service, or a process.
-          Layer.mock(BootService.BootService, {}),
-          Layer.mock(ProcessRunner.ProcessRunner, {}),
+          emptyBootServiceLayer({ baseDir: "/unused", logsDir: "/unused" }),
+          unusedProcessRunnerLayer,
           Layer.succeed(HttpClient.HttpClient, httpClient),
         ),
       ),
@@ -916,29 +960,9 @@ it.layer(NodeServices.layer)("t3 update with a background service", (it) => {
       const runtime = pinnedRuntimePaths(path, baseDir, version, "linux");
       yield* fs.makeDirectory(runtime.versionDir, { recursive: true });
       yield* fs.writeFileString(runtime.entryPath, "");
-      yield* fs.writeFileString(runtime.sentinelPath, `${version}\n`);
-      const unitPath = path.join(baseDir, "t3code.service");
-      const logPath = path.join(baseDir, "boot-service.log");
-      // An earlier `t3 update` pointed the service at this version without restarting it.
-      const service = Layer.mock(BootService.BootService, {
-        status: Effect.succeed<BootService.BootServiceStatus>({
-          supported: true,
-          installed: true,
-          current: false,
-          installedVersion: version,
-          installedBaseDir: baseDir,
-          problems: ["restart-pending"],
-          unitPath,
-          logPath,
-        }),
-        install: () => Effect.succeed({ program: [runtime.entryPath], baseDir, unitPath, logPath }),
-      });
-      const targetLayer = vi.spyOn(BootService, "layer").mockReturnValue(service);
-      vi.spyOn(PinnedRuntime, "ensurePinnedRuntimeInstalled").mockImplementation((input) => {
-        assert.equal(input.baseDir, baseDir);
-        assert.equal(input.version, version);
-        return input.validate(runtime).pipe(Effect.as(runtime));
-      });
+      yield* fs.writeFileString(runtime.sentinelPath, `${targetVersion}\n`);
+      const service = emptyBootServiceLayer({ baseDir, logsDir: baseDir });
+      const preflightArgs: Array<ReadonlyArray<string>> = [];
       const runner = ProcessRunner.ProcessRunner.of({
         run: (input) =>
           input.args?.includes("__service-preflight") === true
@@ -1069,15 +1093,7 @@ it.layer(NodeServices.layer)("t3 update with a background service", (it) => {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-mirror-401-" });
-      const service = Layer.mock(BootService.BootService, {
-        status: Effect.succeed<BootService.BootServiceStatus>({
-          supported: true,
-          installed: false,
-          current: false,
-          unitPath: path.join(baseDir, "t3code.service"),
-          logPath: path.join(baseDir, "boot-service.log"),
-        }),
-      });
+      const service = emptyBootServiceLayer({ baseDir, logsDir: baseDir });
 
       const error = yield* runUpdate({
         baseDir,

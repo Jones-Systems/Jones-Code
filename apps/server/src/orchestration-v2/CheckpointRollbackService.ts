@@ -156,14 +156,25 @@ export const layer: Layer.Layer<
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
     const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
 
-    const execute = Effect.fn("orchestrationV2.checkpointRollback.execute")(function* (
-      input: {
-        readonly threadId: ThreadId;
-        readonly providerThreadId: ProviderThreadId;
-        readonly checkpointId: CheckpointId;
-        readonly scopeId: CheckpointScopeId;
-        readonly restoreFiles?: boolean;
-        readonly requestId?: CommandId;
+    // Merges `from` into `to` by renaming; an entry `to` already has stays as it is there.
+    const moveMissingEntries = Effect.fn("orchestrationV2.checkpointRollback.moveMissingEntries")(
+      function* (from: string, to: string) {
+        const pending = [{ from, to }];
+        for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+          for (const { name, type } of yield* fileSystem.readDirectoryEntries(next.from)) {
+            const source = path.join(next.from, name);
+            const target = path.join(next.to, name);
+            if (!(yield* fileSystem.exists(target))) {
+              yield* fileSystem.rename(source, target);
+            } else if (
+              (type === "Directory" || type === "Unknown") &&
+              (yield* fileSystem.lstat(source)).type === "Directory" &&
+              (yield* fileSystem.lstat(target)).type === "Directory"
+            ) {
+              pending.push({ from: source, to: target });
+            }
+          }
+        }
       },
       checkClaim: Effect.Effect<void, unknown>,
       reserved: { readonly worktreePath: string | null; readonly taskFolderRoot: string | null },
@@ -333,61 +344,46 @@ export const layer: Layer.Layer<
         return yield* invalidTarget();
       }
       const targetOrdinal = checkpoint.appRunOrdinal ?? checkpoint.ordinalWithinScope;
-      // The rollback context carries only the target attempt's identity; the full attempt the
-      // provider control read returns is the one whose settlement the rollback clears.
-      const {
-        rollbackTarget,
-        targetRunAttempt,
-      }: {
-        readonly rollbackTarget: ProviderAdapter.ProviderAdapterV2RollbackTarget;
-        readonly targetRunAttempt: OrchestrationV2RunAttempt | undefined;
-      } =
-        targetOrdinal === 0 || intermediateBaseline
-          ? {
-              rollbackTarget: {
-                type: "thread_start",
-                checkpointId: checkpoint.id,
-                appRunOrdinal: 0,
-              },
-              targetRunAttempt: undefined,
-            }
-          : // oxlint-disable-next-line effecttsgo/nested-effect-gen-yield -- legacy Jones control flow keeps its nested generator
-            yield* Effect.gen(function* () {
-              const targetTurn =
-                latestProviderTurnForAttempt(context.providerTurns, targetAttempt?.id) ??
-                context.providerTurns.find((turn) => turn.id === targetAttempt?.providerTurnId);
-              if (
-                targetAttempt === undefined ||
-                targetTurn === undefined ||
-                targetTurn.providerThreadId !== providerThread.id
-              ) {
-                return yield* new CheckpointRollbackExecutionError({
-                  reason: "provider-turn-unavailable",
-                  threadId: input.threadId,
-                  providerThreadId: input.providerThreadId,
-                  checkpointId: input.checkpointId,
-                });
-              }
-              const { attempt } = yield* projections.getProviderControlContext(input.threadId, {
-                providerThreadId: providerThread.id,
-                providerTurnId: targetTurn.id,
-                attemptId: targetAttempt.id,
-              });
-              const message =
-                attempt === undefined
-                  ? undefined
-                  : yield* projections.getRunMessage(input.threadId, attempt.runId);
-              return {
-                rollbackTarget: {
-                  type: "provider_turn" as const,
-                  checkpointId: checkpoint.id,
-                  appRunOrdinal: targetOrdinal,
-                  providerTurn: targetTurn,
-                  ...(message === undefined ? {} : { message }),
-                },
-                targetRunAttempt: attempt,
-              };
-            });
+      let rollbackTarget: ProviderAdapter.ProviderAdapterRollbackTarget;
+      if (targetOrdinal === 0 || intermediateBaseline) {
+        rollbackTarget = {
+          type: "thread_start",
+          checkpointId: checkpoint.id,
+          appRunOrdinal: 0,
+        };
+      } else {
+        const targetTurn =
+          latestProviderTurnForAttempt(context.providerTurns, targetAttempt?.id) ??
+          context.providerTurns.find((turn) => turn.id === targetAttempt?.providerTurnId);
+        if (
+          targetAttempt === undefined ||
+          targetTurn === undefined ||
+          targetTurn.providerThreadId !== providerThread.id
+        ) {
+          return yield* new CheckpointRollbackExecutionError({
+            reason: "provider-turn-unavailable",
+            threadId: input.threadId,
+            providerThreadId: input.providerThreadId,
+            checkpointId: input.checkpointId,
+          });
+        }
+        const { attempt } = yield* projections.getProviderControlContext(input.threadId, {
+          providerThreadId: providerThread.id,
+          providerTurnId: targetTurn.id,
+          attemptId: targetAttempt.id,
+        });
+        const message =
+          attempt === undefined
+            ? undefined
+            : yield* projections.getRunMessage(input.threadId, attempt.runId);
+        rollbackTarget = {
+          type: "provider_turn",
+          checkpointId: checkpoint.id,
+          appRunOrdinal: targetOrdinal,
+          providerTurn: targetTurn,
+          ...(message === undefined ? {} : { message }),
+        };
+      }
 
       const isolated = isCheckpointRestoreIsolated(context.thread, scope, taskFolder, {
         fileSystem,
@@ -553,6 +549,7 @@ export const layer: Layer.Layer<
             (candidate) =>
               candidate.scopeId === repository.id &&
               candidate.ordinalWithinScope > targetOrdinal &&
+              candidate.status !== "stale" &&
               (candidate.status === "ready" || candidate.runId !== null),
           ),
       );
@@ -650,7 +647,8 @@ export const layer: Layer.Layer<
               .pipe(Effect.provideService(StartAdmission.CurrentRevalidation, rollbackAdmission));
       if (restoreFiles)
         yield* checkpoints.restore({ targets: restoreTargets, scopes: [scope, ...repositories] });
-
+      }
+      const rootNodesById = new Map(context.rootNodes.map((node) => [node.id, node]));
       // Lock against full-row thread writes that could restore the old native session after rollback.
       yield* threadCommands.withLock(
         input.threadId,
@@ -779,7 +777,8 @@ export const layer: Layer.Layer<
             );
           }
           for (const run of runsToRollback) {
-            const rootNode = context.rootNodes.find((candidate) => candidate.id === run.rootNodeId);
+            const rootNode =
+              run.rootNodeId === null ? undefined : rootNodesById.get(run.rootNodeId);
             events.push(
               yield* makeEvent({
                 type: "run.updated",
@@ -812,7 +811,9 @@ export const layer: Layer.Layer<
       // After the rewind commits: these wait on the folder's lock, which a turn-end capture can
       // hold until its Git timeout. Still before this effect ends, so the next turn's baseline
       // is taken after them.
-      const staleScopeCheckpoints = staleCheckpoints.filter((stale) => stale.scopeId === scope.id);
+      const staleScopeCheckpoints = staleCheckpoints.filter(
+        (stale) => stale.scopeId === scope.id && stale.status !== "missing",
+      );
       if (staleScopeCheckpoints.length > 0) {
         yield* checkpoints.deleteStaleRefs({ scope, checkpoints: staleScopeCheckpoints }).pipe(
           Effect.catch((cause) =>

@@ -41,6 +41,7 @@ import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as ServerConfig from "./config.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
+import * as DeviceService from "./device/DeviceService.ts";
 import { flushCompileCache } from "./compileCache.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as EffectWorker from "./orchestration-v2/EffectWorker.ts";
@@ -570,6 +571,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
   const providerRuntimeRecovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  const devices = yield* DeviceService.DeviceService;
   const agentAwarenessRelay = yield* AgentAwarenessRelay.AgentAwarenessRelay;
   const dispatcher = yield* Effect.serviceOption(DispatcherSlotService);
   const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
@@ -616,18 +618,21 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       if (workerFiber !== null) {
         yield* Fiber.interrupt(workerFiber).pipe(Effect.ignore);
       }
-      yield* runRuntimeShutdown({
-        continuationWritesAllowed: !nativeTrial || (yield* Ref.get(trialActivated)),
-        prepareForShutdown: providerRuntimeRecovery.prepareForShutdown,
-        shutdownSessions: providerSessions.shutdown,
-        reconcile: providerRuntimeRecovery
-          .reconcile("shutdown")
-          .pipe(
-            Effect.flatMap((reconciliation) =>
-              Effect.logInfo("V2 orchestration shutdown reconciliation completed", reconciliation),
-            ),
+      yield* providerRuntimeRecovery.prepareForShutdown.pipe(
+        Effect.ensuring(providerSessions.shutdown),
+      );
+      // Provider sessions no longer need the device helpers. Keep the database alive for reconciliation.
+      const [reconciliation] = yield* Effect.all(
+        [
+          providerRuntimeRecovery.reconcile("shutdown"),
+          devices.stopLocalHelpers.pipe(
+            Effect.withSpan("server.shutdown.deviceHelpers"),
+            Effect.ignoreCause({ log: true }),
           ),
-      });
+        ],
+        { concurrency: 2 },
+      );
+      yield* Effect.logInfo("V2 orchestration shutdown reconciliation completed", reconciliation);
     }).pipe(
       Effect.withSpan("server.shutdown"),
       Effect.catchCause((cause) =>

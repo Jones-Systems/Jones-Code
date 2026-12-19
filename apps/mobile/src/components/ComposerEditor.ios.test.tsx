@@ -304,59 +304,31 @@ it("sends the autocorrection the Send tap accepted, and its late event cannot re
   expect(getComposerDraftSnapshot(DRAFT_KEY).text).toBe("");
 });
 
-it("does not flush past a paste whose event has not reached JS", async () => {
+it("holds submission when a native paste has not reached the draft", async () => {
   await using screen = await renderFlushableComposer();
-  await act(async () => emit("Before"));
-  const paste = pend("Before pasted");
-  native.pasteEventCount = paste.eventCount;
-  const caretMove = pend("Before pasted");
-
-  await act(async () => screen.editor.current!.flushPendingInput());
-  expect(getComposerDraftSnapshot(DRAFT_KEY).text).toBe("Before");
-
-  await act(async () => native.deliver!(paste));
-  expect(getComposerDraftSnapshot(DRAFT_KEY).text).toBe("Before pasted");
-  await act(async () => native.deliver!(caretMove));
-  expect(getComposerDraftSnapshot(DRAFT_KEY).text).toBe("Before pasted");
+  await act(async () => emit("draft"));
+  native.pasteEventCount = pend("draft").eventCount;
+  await act(async () => {
+    expect(await screen.editor.current!.flushPendingInput()).toBe(false);
+  });
+  await act(async () => emit("draft with context"));
+  await act(async () => {
+    expect(await screen.editor.current!.flushPendingInput()).toBe(true);
+  });
+  expect(getComposerDraftSnapshot(DRAFT_KEY).text).toBe("draft with context");
+  await act(async () => clearComposerDraftContent(DRAFT_KEY));
 });
 
-it.each(["ios", "android"] as const)(
-  "preserves a recovered Orchestrator prompt from a delayed %s edit",
-  async (platform) => {
-    await using _screen = await renderFlushableComposer(platform);
-    await act(async () => emit("next"));
-    const stale = pend("next!");
-
-    await act(async () => {
-      recoverOrchestratorSubmission(DRAFT_KEY, MessageId.make(`first-prompt-${platform}`), "first");
-      native.deliver!(stale);
-    });
-    expect(getComposerDraftSnapshot(DRAFT_KEY).text).toBe("first\n\nnext");
-    expect(native.text).toBe("first\n\nnext");
-  },
-);
-
-it("keeps the staged text until commit and drops stale Android events", async () => {
-  await using screen = await renderFlushableComposer("android");
-  await act(async () => emit("first"));
-  const correction = pend("first!");
-  const id = MessageId.make("android-dispatch");
-  await act(async () => {
-    await screen.editor.current!.flushPendingInput();
-    expect(getComposerDraftSnapshot(DRAFT_KEY).text).toBe(correction.value);
-    expect(stageOrchestratorSubmission(DRAFT_KEY, id, correction.value)).toBe(true);
-    // Another editor event can still be waiting when the staged draft is committed.
-    const stale = pend("first!!");
-    native.deliver!(stale);
-  });
-
-  expect(getComposerDraftSnapshot(DRAFT_KEY)).toMatchObject({
-    text: "first!",
-    orchestratorSubmission: { messageId: id, text: "first!" },
-  });
-  expect(native.text).toBe("first!");
-  await act(async () => finishOrchestratorSubmission(DRAFT_KEY, id, true));
-  expect(native.text).toBe("");
-  await act(async () => emit("next"));
-  expect(getComposerDraftSnapshot(DRAFT_KEY).text).toBe("next");
+it("retains a sent draft's reset generation while its composer is off screen", async () => {
+  let generation: number;
+  {
+    await using _screen = await renderFlushableComposer();
+    await act(async () => clearComposerDraftContent(DRAFT_KEY));
+    generation = native.resetGeneration;
+    expect(generation).toBeGreaterThan(0);
+  }
+  await using _screen = await renderFlushableComposer();
+  expect(native.resetGeneration).toBe(generation);
+  await act(async () => clearComposerDraftContent(DRAFT_KEY));
+  expect(native.resetGeneration).toBeGreaterThan(generation);
 });
