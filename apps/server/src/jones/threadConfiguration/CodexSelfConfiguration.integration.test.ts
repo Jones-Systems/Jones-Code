@@ -288,7 +288,8 @@ it.live.each(["save_only", "confirmed", "unsupported", "unconfirmed"] as const)(
         const runtime = Harness.layerWithRegistryAndServices(
           { name: "codex-self-configure", runtimePolicyOverride: { cwd } },
           Codex.layer({ transcript, driver: replay }),
-          { configureMcp: true },
+          // The recorded turn context predates agent feedback, which now defaults on.
+          { configureMcp: true, settings: { agentFeedback: { mode: "off" } } },
         );
         const catalog: ServerProvider = {
           instanceId: initial.instanceId,

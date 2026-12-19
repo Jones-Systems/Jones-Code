@@ -841,6 +841,8 @@ const makeGoalWatchReplay = Effect.fnUntraced(function* (input: {
     }),
     {
       configureMcp: true,
+      // The recorded turn context predates agent feedback, which now defaults on.
+      settings: { agentFeedback: { mode: "off" } },
       runEffectWorker: false,
       wrapProjectionStore: (store) => ({
         ...store,
