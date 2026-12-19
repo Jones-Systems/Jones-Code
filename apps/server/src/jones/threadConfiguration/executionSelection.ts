@@ -42,6 +42,34 @@ export function executionProjection<P extends Projection>(projection: P): P {
 }
 
 /**
+ * The provider instance a checkpoint rollback rewinds. Jones saves a queued pick as the thread's
+ * default before its provider starts, so the active provider thread names it, not that default.
+ */
+export function rollbackProviderInstance(
+  thread: OrchestrationV2ThreadProjection["thread"],
+  providerThread: OrchestrationV2ThreadProjection["providerThreads"][number],
+): ModelSelection["instanceId"] {
+  return executionProjection({ thread, providerThreads: [providerThread] }).thread.modelSelection
+    .instanceId;
+}
+
+/**
+ * The selection a checkpoint rollback reopens. The rewound runs captured it; a queued pick saved
+ * for a later run is not the conversation being rewound.
+ */
+export function rollbackSelection(context: {
+  readonly thread: OrchestrationV2ThreadProjection["thread"];
+  readonly providerThread: OrchestrationV2ThreadProjection["providerThreads"][number] | undefined;
+  readonly runsToRollback: ReadonlyArray<OrchestrationV2Run>;
+}): ModelSelection {
+  return executionProjection({
+    thread: context.thread,
+    providerThreads: context.providerThread === undefined ? [] : [context.providerThread],
+    runs: context.runsToRollback,
+  }).thread.modelSelection;
+}
+
+/**
  * Jones saves a queued message's explicit pick as the default when it is sent; upstream applies it
  * when that run starts. Work that goes ahead of those picks, or drains the running provider's own
  * output, takes the selection in effect before them. A later save stays newer and wins.

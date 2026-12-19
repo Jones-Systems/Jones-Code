@@ -292,11 +292,11 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
     insideService = false,
     hostExecPath = "/usr/bin/t3",
     underSudo = false,
+    entry = "#!/bin/sh\n",
   ) =>
     Effect.gen(function* () {
       const paths = pinnedRuntimePaths(path, serviceBaseDir, cliVersion, platform);
       yield* fs.makeDirectory(path.dirname(paths.entryPath), { recursive: true });
-      const entry = "#!/bin/sh\n";
       yield* fs.writeFileString(paths.entryPath, entry, { mode: 0o755 });
       yield* fs.writeFileString(paths.sentinelPath, `${cliVersion}\n`);
       yield* fs.writeFileString(
@@ -674,6 +674,9 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
               targetVersion: "1.2.4",
               dbPath: "/state.sqlite",
               status: "pending",
+              // Jones: a pending update records its launcher phase (c3fa07e4e9); one without a
+              // phase is unreadable, and the install refuses it.
+              phase: "accepted",
             },
           }),
         );
@@ -1301,14 +1304,21 @@ process.disconnect();
   it.effect("keeps the launch agent program at one path across version updates", () =>
     Effect.gen(function* () {
       const { service, makeService, fs } = yield* makeHarness("darwin");
-      const path = yield* Path.Path;
       const plan = yield* service.install();
       const program = BootService.bootServiceProgramOf(yield* fs.readFileString(plan.unitPath));
       const running = yield* fs.open(program ?? "", { flag: "r" });
 
-      const newer = yield* makeService(undefined, "1.2.4");
-      const newerEntry = path.join(plan.baseDir, "runtime", "versions", "1.2.4", "t3");
-      yield* fs.writeFileString(newerEntry, "#!/bin/sh\n# 1.2.4\n");
+      // Jones: the runtime's provenance binds its entry bytes, so the newer version is staged
+      // with its own content instead of being rewritten after staging.
+      const newer = yield* makeService(
+        undefined,
+        "1.2.4",
+        undefined,
+        false,
+        undefined,
+        false,
+        "#!/bin/sh\n# 1.2.4\n",
+      );
       yield* newer.install();
 
       expect(BootService.bootServiceProgramOf(yield* fs.readFileString(plan.unitPath))).toBe(

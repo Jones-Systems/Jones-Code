@@ -678,11 +678,14 @@ it.live.each([{ projectIsRepository: true }, { projectIsRepository: false }])(
         // Retire a clean checkout. The checkpoints still hold both versions of these files.
         yield* fileSystem.remove(path.join(folders.api, "a.txt"));
         yield* fileSystem.remove(path.join(folders.web, "a.txt"));
+        // Jones: the workspace binding guard keeps a folder another thread is bound to;
+        // cleanup on behalf of this folder's own thread may remove it.
         const removal = yield* taskFolders.remove({
           root: taskFolder.root,
           force: true,
           forget: false,
           projectCommands: "permitted",
+          ownerThreadId: threadId,
         });
         assert.deepEqual(removal.kept, []);
         assert.isFalse(yield* fileSystem.exists(taskFolder.root));

@@ -87,9 +87,11 @@ describe("Spec: Checkpoint Rollback & Conversation Rewind", () => {
 
   it.effect("resends an edited only message in a fresh session without an empty handoff", () => {
     const t1 = Thread.ref("rollback-edit-only-message");
+    // Jones: an established Codex conversation is never replaced (f53a51d193), so the fresh
+    // session is checked on a driver that may fall back.
     return Story.make({
       name: "rollback-edit-only-message",
-      providers: { codex: { scriptResumeThread: true } },
+      providers: { claude: { driver: "claudeAgent", scriptResumeThread: true } },
     })(
       Story.runningTurn(t1, "one"),
       Story.emit(Provider.turnCompleted(t1)),
@@ -101,13 +103,15 @@ describe("Spec: Checkpoint Rollback & Conversation Rewind", () => {
 
       Story.when(Thread.send(t1, "two")),
       Story.call(Provider.resumeThread, { threadId: t1 }),
+      // Jones: only a certified unapplied resume permits a fresh session (643ca57cac).
       Story.fail(
         Provider.resumeThread,
-        ({ driver, providerThreadId }) =>
+        ({ driver, providerThreadId, providerSessionId, nativeThreadId }) =>
           new ProviderAdapter.ProviderAdapterResumeThreadError({
             driver,
-            providerSessionId: ProviderSessionId.make("story-session"),
+            providerSessionId: providerSessionId ?? ProviderSessionId.make("story-session"),
             providerThreadId,
+            ...(nativeThreadId === undefined ? {} : { unappliedSourceNativeId: nativeThreadId }),
           }),
       ),
       Story.turnStarts(t1, "two"),

@@ -65,6 +65,7 @@ import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
 import { threadHtmlRenderAttachmentIds } from "../../attachmentStore.ts";
+import { rollbackProviderInstance } from "../threadConfiguration/executionSelection.ts";
 import { threadPullRequestsOf } from "../../sourceControl/threadPullRequests.ts";
 import {
   isConversationHistoryItem,
@@ -1968,7 +1969,7 @@ export const makeMemoryLayer = (
               checkpoint.scopeId !== scope.id ||
               checkpoint.status !== "ready" ||
               providerThread.id !== thread.activeProviderThreadId ||
-              providerThread.providerInstanceId !== thread.modelSelection.instanceId
+              providerThread.providerInstanceId !== rollbackProviderInstance(thread, providerThread)
             )
               return context;
 

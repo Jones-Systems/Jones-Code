@@ -16,6 +16,7 @@ import { ChildProcessSpawner } from "effect/process";
 import type { ProjectSearchContentsInput } from "@t3tools/contracts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import { parseIgnoreFile } from "../../workspace/IgnorePatterns.ts";
+import { canPrefilterWholeWord } from "./contentSearchWords.ts";
 import type { FinderToken } from "../serverParallelism/computeContract.ts";
 import { isKey, type Bootstrap, type Operation } from "../serverCompute/protocol.ts";
 import {
@@ -336,11 +337,9 @@ export function probeCommand(
               "101",
               ...(input.onlyMatching ? ["-o", "--column"] : []),
               ...(input.ignoreCase ? ["-i"] : []),
-              ...(wholeWord &&
-              !input.regexMode &&
-              /^[\p{Letter}\p{Mark}\p{Number}_]+$/u.test(input.pattern)
-                ? ["-w"]
-                : []),
+              // As upstream does, git drops substring hits itself so they do not use up `-m`.
+              // The lease decides, from the typed query, so a case-folded literal keeps it too.
+              ...(wholeWord ? ["-w"] : []),
               input.regexMode ? "-P" : "-F",
               "-e",
               input.pattern,
@@ -790,7 +789,7 @@ export const make = Effect.gen(function* () {
             if (!Number.isFinite(remainingMs) || remainingMs <= 0) throw probeFailure("deadline");
             return remainingMs;
           },
-          search?.wholeWord === true && search.useRegex === false,
+          search !== undefined && canPrefilterWholeWord(search),
           () => {
             // VCS admission (including uninterruptible spawn acquisition) cannot reset the owner deadline.
             c.timer();

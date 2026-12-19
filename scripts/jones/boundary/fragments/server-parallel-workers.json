@@ -5,6 +5,7 @@
     "apps/server/src/jones/cleanup/InventoryRead.ts",
     "apps/server/src/jones/cleanup/InventoryRead.test.ts",
     "apps/server/src/jones/workspace/SearchGitProbe.ts",
+    "apps/server/src/jones/workspace/contentSearchWords.ts",
     "apps/server/src/jones/workspace/SearchGitProbe.test.ts",
     "apps/server/src/jones/serverCompute/",
     "apps/server/src/jones/serverParallelism/",

@@ -1,4 +1,5 @@
 import { makeSilenceAdmission } from "../jones/provider/silenceContinuation/admission.ts";
+import { sideChatRunsSinceContextBoundary } from "../jones/linkedThreads/sideChatBoundary.ts";
 import {
   isSilenceFailure,
   silenceCommandId,
@@ -12607,14 +12608,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? [null]
         : []),
     ];
+    // Jones: the digest starts at the parent's latest fresh-context boundary.
+    const sideChatBounded =
+      !sideChatFork || sourceProjection === null
+        ? { boundary: 0, runIds: sideChatParentRunIds }
+        : yield* sideChatRunsSinceContextBoundary(
+            projectionStore,
+            { threadId: sourceProjection.thread.id, runs: sourceProjection.runs },
+            sideChatParentRunIds,
+          ).pipe(
+            Effect.mapError(
+              (cause) =>
+                new OrchestratorProjectionError({ threadId: sourceProjection.thread.id, cause }),
+            ),
+          );
     const sideChatInheritedItems =
-      sideChatWithoutSource && sourceProjection !== null
+      sideChatWithoutSource && sourceProjection !== null && sideChatBounded.boundary === 0
         ? yield* readInheritedItems(sourceProjection.thread)
         : [];
     const sideChatDigest =
       !sideChatFork || sourceProjection === null
         ? []
-        : yield* readSideChatDigest(projectionStore, sourceProjection, sideChatParentRunIds).pipe(
+        : yield* readSideChatDigest(projectionStore, sourceProjection, sideChatBounded.runIds).pipe(
             Effect.mapError(
               (cause) =>
                 new OrchestratorProjectionError({ threadId: sourceProjection.thread.id, cause }),
@@ -20827,7 +20842,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
 
-      const modelSelection = projection.thread.modelSelection;
+      // Jones: a queued pick saved for a later run does not change the provider being rewound.
+      const modelSelection = executionProjection(projection).thread.modelSelection;
       const capabilities = yield* providerAdapters.get(modelSelection.instanceId).pipe(
         Effect.flatMap((adapter) => adapter.getCapabilities()),
         Effect.mapError(

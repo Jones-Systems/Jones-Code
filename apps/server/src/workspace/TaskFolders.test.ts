@@ -769,9 +769,17 @@ it.live("keeps a nested checkout until the thread using its task folder is delet
       const { taskFolder } = yield* create("feature");
       const nested = taskFolder.repositories[0]!.worktreePath;
       const taskFolders = yield* TaskFolders.TaskFolders;
-      const remove = taskFolders.removeWorktree({
+      // Jones: a checkout inside a task folder is removed only with the whole folder, through
+      // its project path, so the thread's binding guards the folder that holds the checkout.
+      const removeNested = taskFolders.removeWorktree({
         cwd: api,
         path: nested,
+        force: true,
+        projectCommands: "permitted",
+      });
+      const remove = taskFolders.removeWorktree({
+        cwd: api,
+        path: taskFolder.projectPath,
         force: true,
         projectCommands: "permitted",
       });
@@ -781,6 +789,7 @@ it.live("keeps a nested checkout until the thread using its task folder is delet
       yield* projections.apply(threadCreatedEvent("parent", thread));
       const file = path.join(nested, "draft.txt");
       yield* fileSystem.writeFileString(file, "unsaved work");
+      assert.include((yield* Effect.flip(removeNested)).message, "inside a task folder");
       const removal = yield* Effect.exit(remove);
       assert.isTrue(yield* fileSystem.exists(file));
       assert.include((yield* Effect.flip(removal)).message, "still used by a thread");
@@ -792,9 +801,13 @@ it.live("keeps a nested checkout until the thread using its task folder is delet
         occurredAt: now,
         payload: { ...thread, deletedAt: now },
       });
+      // Jones: forced removal without a preservation owner still keeps unsaved files.
+      assert.include((yield* Effect.flip(remove)).message, "without preservation");
+      assert.isTrue(yield* fileSystem.exists(file));
+      yield* fileSystem.remove(file);
       yield* remove;
       assert.isFalse(yield* fileSystem.exists(nested));
-      assert.isTrue(yield* fileSystem.exists(taskFolder.root));
+      assert.isFalse(yield* fileSystem.exists(taskFolder.root));
     }),
   ),
 );

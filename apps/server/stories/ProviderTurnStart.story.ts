@@ -280,9 +280,12 @@ describe("Regressions: Provider turn startup", () => {
     () => {
       const parent = Thread.ref("resume-source");
       const thread = Thread.ref("resume-older-prompts");
+      // Jones: an established Codex conversation is never replaced by a summary (f53a51d193),
+      // and an inconclusive resume failure holds the binding (643ca57cac). The summary's
+      // coverage is checked on a driver that may fall back, after a certified unapplied resume.
       return Story.make({
         name: "resume-older-prompts",
-        providers: { codex: { scriptResumeThread: true } },
+        providers: { claude: { driver: "claudeAgent", scriptResumeThread: true } },
       })(
         Story.runningTurn(parent, "Original constraints"),
         Story.emit(Provider.turnCompleted(parent)),
@@ -300,11 +303,12 @@ describe("Regressions: Provider turn startup", () => {
         Story.call(Provider.resumeThread, { threadId: thread }),
         Story.fail(
           Provider.resumeThread,
-          ({ driver, providerThreadId }) =>
+          ({ driver, providerThreadId, providerSessionId, nativeThreadId }) =>
             new ProviderAdapter.ProviderAdapterResumeThreadError({
               driver,
               providerThreadId,
-              providerSessionId: ProviderSessionId.make("missing"),
+              providerSessionId: providerSessionId ?? ProviderSessionId.make("missing"),
+              ...(nativeThreadId === undefined ? {} : { unappliedSourceNativeId: nativeThreadId }),
             }),
         ),
         Story.turnStarts(
@@ -419,13 +423,19 @@ describe("Regressions: Provider turn startup", () => {
       Story.emit(Provider.turnFailed(thread, { code: row.code, message: row.message })),
       Story.runs(thread, ["completed", "failed"]),
 
+      // Jones: an established Codex conversation is never replaced by a summary
+      // (f53a51d193, 95fb3d6efc). The follow-up fails and keeps the native thread.
       Story.when(Thread.send(thread, "Text only follow-up")),
-      Story.turnStarts(thread, /Text only follow-up$/),
-      Story.projection(thread, ({ providerThreads }) => {
-        assert.notEqual(
-          providerThreads[0]?.nativeThreadRef?.nativeId,
-          `native:codex:${thread}`,
-          "the follow-up must leave the native thread that holds the rejected input",
+      // The held start retries with backoff before the run settles.
+      Array.from({ length: 5 }, () => Story.advance("30 seconds")),
+      Story.runs(thread, ["completed", "failed", "failed"]),
+      Story.projection(thread, ({ providerThreads, turnItems }) => {
+        assert.lengthOf(providerThreads, 1);
+        assert.notEqual(providerThreads[0]?.status, "error");
+        assert.isNotNull(providerThreads[0]?.nativeThreadRef ?? null);
+        assert.equal(
+          turnItems.findLast((item) => item.type === "error")?.title,
+          "Provider turn failed to start",
         );
       }),
     );

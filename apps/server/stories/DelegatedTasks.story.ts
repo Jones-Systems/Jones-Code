@@ -360,6 +360,10 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
 
         // Stopping the child holds the queued agent run, so the parent must receive the failure.
         Story.when(Thread.stop(child)),
+        // Jones: a native Codex goal can outlive its last turn, so Stop also reaches
+        // the settled turn (src/jones/goals/stopTarget.ts).
+        Story.call(Provider.interruptTurn, { threadId: child }),
+        Story.succeed(Provider.interruptTurn),
         Story.runs(child, ["failed", "queued:held"]),
         Story.turnStarts(parent),
         Story.emit(Provider.turnCompleted(parent)),
@@ -408,11 +412,18 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
         failNextRead = true;
       }),
       // Child startup attempts fail until retries exhaust, and the first parent lookup fails once.
-      Story.fail(Provider.ensureThread, Provider.ensureThreadError(new Error(childError))),
+      // Jones: each refusal is certified as before thread/start, so the native load is released.
+      Story.fail(
+        Provider.ensureThread,
+        Provider.ensureThreadError(new Error(childError), { unapplied: true }),
+      ),
       ...[1, 2, 4, 8].flatMap((seconds) => [
         Story.advance(`${seconds} seconds`),
         Story.call(Provider.ensureThread, { threadId: child }),
-        Story.fail(Provider.ensureThread, Provider.ensureThreadError(new Error(childError))),
+        Story.fail(
+          Provider.ensureThread,
+          Provider.ensureThreadError(new Error(childError), { unapplied: true }),
+        ),
       ]),
       Story.emit(Provider.turnCompleted(parent)),
       Story.advance("30 seconds"),
@@ -424,7 +435,8 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
         const task = p.subagents[0];
         assert.isDefined(task);
         assert.equal(task.status, "failed");
-        assert.equal(task.result, childError);
+        // Jones: the certified refusal reports the adapter's wording around the cause.
+        assert.include(task.result, childError);
         assert.isTrue(
           p.messages.some((message) => message.delegatedCompletion?.taskIds.includes(task.id)),
         );
@@ -517,7 +529,12 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
         Story.projection(parent, (p) => {
           const task = p.subagents[0];
           assert.isDefined(task);
-          assert.equal(task.completionDelivery?.state, "delivered");
+          // Jones: an unacknowledged wake stays claimed and the timeline records the
+          // unconfirmed delivery (docs/internals/providers.md, a15829f9d4).
+          assert.equal(task.completionDelivery?.state, "claimed");
+          assert.isTrue(
+            p.turnItems.some((item) => item.title === "Delegated result delivery not confirmed"),
+          );
         }),
       );
     },
