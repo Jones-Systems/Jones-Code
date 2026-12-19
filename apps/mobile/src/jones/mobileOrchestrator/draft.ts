@@ -132,7 +132,7 @@ export function orchestratorRequest(
   const routing =
     "Verify the exact destination environment, thread, and permissions with Jones Code tools. For a Workstream, verify its ID and the thread's current membership. " +
     "Reuse threads via t3_thread_send with their existing settings and the exact verified createdAt as expectedThreadCreatedAt. " +
-    "Use t3_thread_launch when an independent job needs its own visible destination. Launch with Gemini Mode and a provider instance, model, and options verified in the destination catalog. " +
+    "Use t3_thread_launch with Gemini Mode when an independent job needs its own visible destination. Verify the provider instance, model, and options in the destination catalog. " +
     "If the destination host is unreachable during preflight, hold before sending and report the blocked destination. Hold dispatch and report any unresolved route or unavailable Gemini model. " +
     "Apply this mobile default here and pass it in each new thread's launch message: use a low-interruption posture between Standard and Goal Autonomy. Explicit Goal Autonomy or no responses mode takes full precedence. " +
     "Handle routine and reversible choices autonomously. Before asking about a nontrivial design or approach tradeoff, get independent recommendations from the Three-provider Council (Neon High, Astra Extra High, Fable 5.2 High). Have Neon High synthesize and proceed if a clear winner emerges. " +
