@@ -17,6 +17,11 @@ import {
   type McpAppReference,
 } from "./mcpApp.ts";
 import { resolveT3McpToolId } from "./t3McpToolPresentation.ts";
+import {
+  readThreadChecklistCard,
+  threadChecklistResultBudget,
+  type ThreadChecklistCardReference,
+} from "./jones/threadChecklistCard.ts";
 
 export const SEND_TO_USER_TOOL_NAME = "send_to_user";
 // 4,000 UTF-16 units stay inside MAX_PARSED_BYTES even as 3-byte characters.
@@ -64,6 +69,7 @@ interface CompactToolOutput {
   guides?: Array<{ outcome: "started" | "running" | "failed" }>;
   checks?: Array<{ rerun: boolean }>;
   sentMessage?: string;
+  threadChecklistCard?: ThreadChecklistCardReference;
 }
 
 function readResult(value: unknown, budget: ResultReadBudget, depth = 0): ResultEnvelope {
@@ -157,7 +163,9 @@ export function compactDynamicToolOutput(
   const readsThread = tool === "t3_thread_read";
   const budget: ResultReadBudget = {
     // Thread-read pages can exceed the generic envelope budget before JSON escaping.
-    remainingBytes: readsThread ? 128 * 1024 : MAX_PARSED_BYTES,
+    remainingBytes: readsThread
+      ? 128 * 1024
+      : (threadChecklistResultBudget(tool) ?? MAX_PARSED_BYTES),
     remainingNodes: MAX_ENVELOPE_NODES,
     exceeded: false,
   };
@@ -204,6 +212,8 @@ export function compactDynamicToolOutput(
     }
     const htmlRender = readHtmlRenderReference(data.htmlRender);
     if (htmlRender !== undefined) output.htmlRender = htmlRender;
+    const checklistCard = readThreadChecklistCard(tool, data.threadChecklistCard);
+    if (checklistCard !== undefined) output.threadChecklistCard = checklistCard;
     const mcpApp = readMcpAppReference(data[MCP_APP_OUTPUT_KEY]);
     if (mcpApp !== undefined) output[MCP_APP_OUTPUT_KEY] = mcpApp;
     const thread = Predicate.isObject(data.thread) ? data.thread : undefined;

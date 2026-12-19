@@ -7,6 +7,7 @@ import {
   ThreadChecklistAddItemInput,
   ThreadChecklistClearInput,
   ThreadChecklistClearResult,
+  ThreadChecklistCreateInput,
   ThreadChecklistError,
   ThreadChecklistEvent,
   ThreadChecklistGetInput,
@@ -28,6 +29,7 @@ export const THREAD_CHECKLIST_RPC_METHODS = {
   reorderItems: "threadChecklist.reorderItems",
   setTitle: "threadChecklist.setTitle",
   clear: "threadChecklist.clear",
+  create: "threadChecklist.create",
 } as const;
 
 const checklistError = Schema.Union([ThreadChecklistError, EnvironmentAuthorizationError]);
@@ -84,5 +86,11 @@ export const ThreadChecklistSetTitleRpc = Rpc.make(THREAD_CHECKLIST_RPC_METHODS.
 export const ThreadChecklistClearRpc = Rpc.make(THREAD_CHECKLIST_RPC_METHODS.clear, {
   payload: ThreadChecklistClearInput,
   success: ThreadChecklistClearResult,
+  error: checklistError,
+});
+
+export const ThreadChecklistCreateRpc = Rpc.make(THREAD_CHECKLIST_RPC_METHODS.create, {
+  payload: ThreadChecklistCreateInput,
+  success: ThreadChecklist,
   error: checklistError,
 });

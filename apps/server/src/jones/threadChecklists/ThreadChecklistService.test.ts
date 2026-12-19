@@ -27,6 +27,7 @@ import { runMigrations as runUpstreamMigrations } from "../../persistence/Migrat
 import { runMigrations as runJonesMigrations } from "../persistence/JonesMigrations.ts";
 import {
   decodeChecklistSetPayload,
+  renderChecklistIndexText,
   renderChecklistText,
   resolveChecklistItemRefs,
   validateChecklistAddInput,
@@ -671,6 +672,7 @@ describe("ThreadChecklist CLI helpers", () => {
   const now = IsoDateTime.make("2026-12-15T10:00:00.000Z");
   const sampleChecklist: ThreadChecklist = {
     threadId: ThreadId.make("thread-cli-1"),
+    checklistId: "default",
     title: "Migration rollout",
     revision: 3,
     createdAt: now,
@@ -731,6 +733,41 @@ describe("ThreadChecklist CLI helpers", () => {
     assert.include(rendered, "2. [ ] Wire RPC handlers (rpc)");
     assert.include(rendered, "Web");
     assert.include(rendered, "3. [~] Check side panel (ui)   waiting: Awaiting screenshot");
+  });
+
+  it("labels the shown checklist and lists the thread's checklists when there are several", () => {
+    const result = {
+      threadId: sampleChecklist.threadId,
+      checklist: sampleChecklist,
+      summary: summarizeThreadChecklist(sampleChecklist),
+      checklists: [
+        {
+          checklistId: "default",
+          title: "Migration rollout",
+          primary: true,
+          revision: 3,
+          summary: summarizeThreadChecklist(sampleChecklist),
+        },
+        {
+          checklistId: "qa",
+          title: "QA pass",
+          primary: false,
+          revision: 1,
+          summary: { total: 2, done: 2, open: 0, waiting: 0, blocked: 0 },
+        },
+      ],
+    };
+    const rendered = renderChecklistText(result);
+    assert.include(rendered, "Migration rollout [default]   1/3 done · 1 waiting");
+    assert.include(rendered, "Other checklists: QA pass [qa]");
+    assert.strictEqual(
+      renderChecklistIndexText(result),
+      "* default   Migration rollout   1/3 done · 1 waiting\n  qa   QA pass   2/2 done",
+    );
+    assert.strictEqual(
+      renderChecklistIndexText({ ...result, checklists: [] }),
+      "No checklists on thread thread-cli-1.",
+    );
   });
 
   it.effect("resolves item references by exact ID or 1-based display number", () =>

@@ -17,6 +17,7 @@ import { MessageOriginsListRpc, MessageOriginsSubscribeRpc } from "./jones/messa
 import {
   ThreadChecklistAddItemRpc,
   ThreadChecklistClearRpc,
+  ThreadChecklistCreateRpc,
   ThreadChecklistGetRpc,
   ThreadChecklistRemoveItemRpc,
   ThreadChecklistReorderItemsRpc,
@@ -3223,6 +3224,7 @@ export const WsRpcGroup = RpcGroup.make(
   ThreadChecklistReorderItemsRpc,
   ThreadChecklistSetTitleRpc,
   ThreadChecklistClearRpc,
+  ThreadChecklistCreateRpc,
   SubscribePersonalWorkstreamsRpc,
   PutPersonalWorkstreamRpc,
   ReadPersonalWorkstreamMembersRpc,

@@ -261,6 +261,7 @@ export const make = Effect.gen(function* () {
       supportsDestructiveGuardHolds: true,
       supportsAttentionInbox: true,
       supportsThreadChecklists: true,
+      supportsMultipleThreadChecklists: true,
       supportsIngressProvenance: true,
       supportsMessageIngressProvenance: true,
       workstreamsPersonal: { version: 1 },

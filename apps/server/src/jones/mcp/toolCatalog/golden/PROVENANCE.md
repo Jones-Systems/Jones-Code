@@ -23,10 +23,12 @@ one tool, sorted by name:
 
 ## Provenance
 
-Generated on 2026-12-16 EST by the write mode of `ToolCatalog.golden.test.ts`
-on `feat/typed-device-mcp-actions`, based on `045b355240`.
-The catalog contains 192 tools. This update adds five typed device interactions
-with the same thread-only visibility as the existing device tools.
+Generated on 2026-12-19 EST by the write mode of `ToolCatalog.golden.test.ts`
+on `feat/thread-checklists-v2-multi-and-ux`, based on `de213d5b94`.
+The catalog contains 192 tools. This update changes the input schemas of
+`t3_thread_checklist_read` and `t3_thread_checklist_update`: both accept an
+optional `checklistId` and `showInChat`, and the update tool gains the
+`create_checklist` action. Visibility is unchanged.
 
 The catalog comes from the registrations of `McpHttpServer.layer`, which the
 test mirrors: `layerTools`, the workstream fleet peer tools, delegated launch

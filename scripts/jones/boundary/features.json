@@ -62,7 +62,11 @@
         "apps/server/src/provider/AgentContextBudget.test.ts",
         "apps/web/src/components/chat/threadDetailsItems.test.ts",
         "apps/web/src/rightPanelStore.test.ts",
-        "apps/web/src/jones/threadChecklist/ThreadChecklistPanel.browser.test.tsx"
+        "apps/web/src/jones/threadChecklist/ThreadChecklistPanel.browser.test.tsx",
+        "packages/contracts/src/jones/threadChecklistOrdering.test.ts",
+        "packages/shared/src/jones/threadChecklistCard.test.ts",
+        "apps/server/src/jones/threadChecklists/ThreadChecklistMulti.test.ts",
+        "apps/web/src/jones/threadChecklist/chatCardEntry.test.ts"
       ],
       "scope": "Persistent per-thread checklists stored in Jones SQLite tables, synced live over threadChecklist.* RPC subscriptions, exposed to agents via t3_thread_checklist_read and t3_thread_checklist_update MCP tools, and surfaced in web Thread Details, the right side panel, and mobile thread views."
     },
