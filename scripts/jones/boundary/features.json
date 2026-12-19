@@ -3426,7 +3426,6 @@
       "tests": [
         "apps/server/src/workspace/WorkspaceEntries.test.ts",
         "apps/server/src/jones/workspace/workspaceEntriesRefresh.test.ts",
-        "apps/server/src/jones/workspace/writeRefreshBarrier.test.ts",
         "apps/server/src/workspace/WorkspaceFileSystem.test.ts",
         "apps/server/src/workspace/WorkspaceSearchIndex.test.ts"
       ],
@@ -3964,7 +3963,6 @@
         "apps/server/src/serverRuntimeStartup.test.ts",
         "apps/server/src/workspace/WorkspaceEntries.test.ts",
         "apps/server/src/jones/workspace/workspaceEntriesRefresh.test.ts",
-        "apps/server/src/jones/workspace/writeRefreshBarrier.test.ts",
         "apps/server/src/workspace/WorkspaceFileSystem.test.ts",
         "apps/server/src/workspace/WorkspaceSearchIndex.test.ts",
         "packages/shared/src/jones/sqliteReadPriority.test.ts",

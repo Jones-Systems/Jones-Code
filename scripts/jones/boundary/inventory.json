@@ -4371,7 +4371,6 @@
     "apps/server/src/jones/testing/WireBenchmarkServices.testkit.ts": "jones-owned",
     "apps/server/src/jones/textGeneration/unavailablePreflight.test.ts": "jones-owned",
     "apps/server/src/jones/workspace/workspaceEntriesRefresh.test.ts": "jones-owned",
-    "apps/server/src/jones/workspace/writeRefreshBarrier.test.ts": "jones-owned",
     "apps/server/src/mcpApps/McpSignIn.test.ts": "jones-tests-in-upstream",
     "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterSupport.ts": "accepted-shared",
     "apps/server/src/orchestration-v2/Adapters/CodexAdapterSupport.ts": "accepted-shared",
