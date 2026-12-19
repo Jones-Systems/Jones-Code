@@ -861,10 +861,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
           ...DESKTOP_EXTRA_RESOURCES,
           ...MAC_APPLE_SPEECH_EXTRA_RESOURCES,
         ]);
-        assert.equal(
-          config.afterPack,
-          path.join(repoRoot, "scripts/prepare-server-compile-cache.cjs"),
-        );
+        assert.equal(config.afterPack, path.join(repoRoot, "scripts/macos-after-pack.ts"));
       }
     }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })))),
   );
