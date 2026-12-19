@@ -27,6 +27,7 @@ import {
 import { Persistence } from "@t3tools/client-runtime/platform";
 import { monitorStore } from "../jones/threadMonitor/store";
 import { APP_VERSION } from "../branding.ts";
+import { isSshHostSetupRequired } from "../jones/sshHostSetup/setupRequired";
 
 const TARGET: DesktopSshEnvironmentTarget = {
   alias: "devbox",
@@ -290,6 +291,21 @@ describe("desktop SSH pairing", () => {
       expect(error.detail).toContain("not ready yet");
     }),
   );
+
+  it("recognizes only the host's setup-required answer", () => {
+    expect(
+      isSshHostSetupRequired(
+        "Error invoking remote method 'desktop:ensure-ssh-environment': SshCommandError: Set up Jones Code on this host with its managed service before connecting: service state is missing.",
+      ),
+    ).toBe(true);
+    for (const message of [
+      "SshCommandError: Jones Code on this host is not ready yet; it may still be restarting after an update. Try again shortly: managed server port is invalid.",
+      "ssh: connect to host devbox port 22: Connection refused",
+      "descriptor unavailable",
+    ]) {
+      expect(isSshHostSetupRequired(message), message).toBe(false);
+    }
+  });
 
   it.effect("reconnects with the saved token while it holds every standard scope", () =>
     Effect.gen(function* () {

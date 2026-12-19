@@ -2,7 +2,6 @@
   "schema": "jones.boundary-fragment/v1",
   "feature": "persistent-host-connections",
   "jonesOwnedPaths": [
-    "apps/web/src/jones/sshHostSetup/setupRequired.test.ts",
     "apps/web/src/jones/sshHostSetup/setupRequired.ts",
     "packages/ssh/src/jones/hostRuntime.test.ts",
     "packages/ssh/src/jones/hostRuntime.ts",
@@ -14,6 +13,10 @@
   "allowedImports": [
     {
       "from": "apps/web/src/connection/platform.ts",
+      "to": "apps/web/src/jones/sshHostSetup/setupRequired.ts"
+    },
+    {
+      "from": "apps/web/src/connection/platform.test.ts",
       "to": "apps/web/src/jones/sshHostSetup/setupRequired.ts"
     },
     {

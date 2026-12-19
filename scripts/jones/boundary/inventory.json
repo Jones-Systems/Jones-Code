@@ -2177,7 +2177,6 @@
     "apps/web/src/jones/settlementRestore/menu.ts": "jones-owned",
     "apps/web/src/jones/settlementRestore/settlementRestore.test.ts": "jones-owned",
     "apps/web/src/jones/settlementRestore/settlementRestore.ts": "jones-owned",
-    "apps/web/src/jones/sshHostSetup/setupRequired.test.ts": "jones-owned",
     "apps/web/src/jones/sshHostSetup/setupRequired.ts": "jones-owned",
     "apps/web/src/jones/settlementRestore/threadMenu.test.ts": "jones-owned",
     "apps/web/src/jones/settlementRestore/threadMenu.ts": "jones-owned",
