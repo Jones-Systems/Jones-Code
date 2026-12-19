@@ -2,6 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
 import * as NodeOS from "node:os";
 import * as AgentScope from "@t3tools/shared/AgentScope";
+import { makeTraceSink, type EffectTraceRecord } from "@t3tools/shared/observability";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -18,6 +19,7 @@ import * as HostResources from "../../resourceTelemetry/HostResources.ts";
 import * as NativeTelemetryClient from "../../resourceTelemetry/NativeTelemetryClient.ts";
 import * as CgroupMemory from "./CgroupMemory.ts";
 import * as ProcessAttribution from "./ProcessAttribution.ts";
+import * as SlowSpanLog from "./SlowSpanLog.ts";
 
 const makeScope = Effect.acquireRelease(Scope.make(), (scope) => Scope.close(scope, Exit.void));
 
@@ -331,5 +333,69 @@ describe("HostResources.layer with ancestor cgroup memory", () => {
         }),
       ),
     ),
+  );
+});
+
+describe("SlowSpanLog", () => {
+  const span = (
+    name: string,
+    durationMs: number,
+    exit: EffectTraceRecord["exit"] = { _tag: "Success" },
+  ): EffectTraceRecord => ({
+    type: "effect-span",
+    name,
+    kind: "internal",
+    traceId: "trace",
+    spanId: name,
+    sampled: true,
+    startTimeUnixNano: "0",
+    endTimeUnixNano: String(durationMs * 1_000_000),
+    durationMs,
+    attributes: {},
+    events: [],
+    links: [],
+    exit,
+  });
+
+  it.effect("keeps slow and failed spans beside the main trace, not fast ones", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const directory = yield* fs.makeTempDirectoryScoped();
+        const tracePath = `${directory}/server.trace.ndjson`;
+        expect(SlowSpanLog.slowSpanLogPath(tracePath)).toBe(`${directory}/slow-spans.ndjson`);
+        const main = yield* makeTraceSink({
+          filePath: tracePath,
+          maxBytes: 1024 * 1024,
+          maxFiles: 2,
+          batchWindowMs: 10,
+        });
+        const sink = yield* SlowSpanLog.withSlowSpanLog(main, {
+          filePath: SlowSpanLog.slowSpanLogPath(tracePath),
+          batchWindowMs: 10,
+        });
+        sink.push(span("fast", 3));
+        sink.push(span("slow", 1_250));
+        sink.push(span("failed", 4, { _tag: "Failure", cause: "Error: refused" }));
+        sink.push(span("interrupted", 5, { _tag: "Interrupted", cause: "interrupted" }));
+        yield* sink.flush;
+
+        const names = (text: string) =>
+          text
+            .trim()
+            .split("\n")
+            .map((line) => (JSON.parse(line) as { name: string }).name);
+        expect(names(yield* fs.readFileString(tracePath))).toEqual([
+          "fast",
+          "slow",
+          "failed",
+          "interrupted",
+        ]);
+        expect(names(yield* fs.readFileString(SlowSpanLog.slowSpanLogPath(tracePath)))).toEqual([
+          "slow",
+          "failed",
+        ]);
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
   );
 });

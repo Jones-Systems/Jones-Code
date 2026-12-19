@@ -8113,6 +8113,14 @@
       ]
     },
     {
+      "id": "jones-slow-span-log",
+      "tests": ["apps/server/src/jones/resourceTelemetry/ProcessAttribution.test.ts"],
+      "commands": [
+        "vp test run apps/server/src/jones/resourceTelemetry/ProcessAttribution.test.ts",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-boolean-option-values",
       "tests": [
         "apps/server/src/jones/platformCompatibility/mcp/OrchestratorMcpService.test.ts",
@@ -8145,6 +8153,18 @@
         "cd evals && vp test run --config ../vite.config.ts --dir . review-history/run.test.ts",
         "vp exec effect-tsgo vp lint evals/review-history/run.ts evals/review-history/grade.ts evals/review-history/run.test.ts",
         "vp run --filter @t3tools/evals typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
+      "id": "jones-port-forward-locality-probe",
+      "tests": [
+        "apps/web/src/jones/previewCompanion/inventory.test.ts",
+        "apps/desktop/src/preview/LoopbackTunnel.test.ts",
+        "apps/server/src/jones/composition/serverComposition.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/web/src/jones/previewCompanion/inventory.test.ts apps/desktop/src/preview/LoopbackTunnel.test.ts apps/server/src/jones/composition/serverComposition.test.ts --maxWorkers=1 --no-file-parallelism",
         "node scripts/jones/check-boundary.ts --strict"
       ]
     }
