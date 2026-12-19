@@ -2210,7 +2210,6 @@
         "packages/client-runtime/src/jones/providerUpdates/index.test.ts",
         "apps/server/src/jones/provider/providerUpdateVerification.test.ts",
         "apps/web/src/components/ProviderUpdateLaunchNotification.logic.test.ts",
-        "apps/web/src/jones/updates/providerRunOutcomes.test.ts",
         "apps/web/src/jones/updates/ProviderUpdateEnvironmentRows.test.tsx",
         "apps/server/src/provider/providerMaintenanceRunner.test.ts",
         "packages/provider-core/src/server/maintenanceResolver.test.ts",

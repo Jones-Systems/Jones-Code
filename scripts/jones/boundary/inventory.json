@@ -4386,7 +4386,6 @@
     "apps/web/src/components/chat/ComposerCommandMenu.tsx": "accepted-shared",
     "apps/web/src/components/chat/MarkdownCodeBlock.browser.test.tsx": "jones-tests-in-upstream",
     "apps/web/src/jones/i18n/messages.ts": "jones-owned",
-    "apps/web/src/jones/updates/providerRunOutcomes.test.ts": "jones-owned",
     "apps/web/src/jones/updates/providerRunOutcomes.ts": "jones-owned",
     "infra/relay/stories/jones/DispatcherDegradation.story.ts": "jones-owned",
     "infra/task-cache/src/Cache.test.ts": "jones-tests-in-upstream",

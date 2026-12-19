@@ -321,7 +321,7 @@ NodeTest.test("only a canonical main push produces the one shared sample for thi
 NodeTest.test("main seeds keep the shortest passing tasks within the replay budget", () => {
   const sample = (ms) => {
     const paths = [
-      "integration/transferBudgetV2.integration.test.ts",
+      "benchmarks/transferBudgetV2.integration.test.ts",
       "src/jones/hostService/systemServiceControl.test.ts",
       ...Array.from({ length: 50 }, (_, i) => `${i}.test.ts`),
     ];
