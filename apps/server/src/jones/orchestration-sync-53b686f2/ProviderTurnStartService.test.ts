@@ -2094,7 +2094,12 @@ function makeLocalCommandHarness(
         }),
         layerDelegateLaunches,
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
-          getForkSourceRunIds: () => Effect.succeed(parentRecords.runs.map((run) => run.id)),
+          // Jones: a side chat inherits the parent runs present when it was created.
+          getForkSourceRunIds: () =>
+            getThreadRecords(parentThreadId, ["runs"]).pipe(
+              Effect.map(({ runs }) => runs.map((run) => run.id)),
+              Effect.orDie,
+            ),
           getThreadRecords,
           // Upstream reads inherited history through this port; the same records answer it.
           getHandoffItems: (id, runIds) =>
@@ -3513,26 +3518,28 @@ effectIt.effect.each<{
       );
       const replacementAttempt = RunAttemptId.make("replacement-while-reentering-start");
       if (input.replaced) {
-        const read = harness.getThreadRecords.getMockImplementation()!;
-        harness.getThreadRecords.mockImplementation((...args) =>
-          Effect.suspend(() => {
-            if (args[1].length === 0) {
-              const current = harness.projection();
-              if (current.runs.at(-1)?.activeAttemptId !== replacementAttempt) {
-                harness.setProjection({
-                  ...current,
-                  runs: current.runs.map((run) => ({
-                    ...run,
-                    activeAttemptId: replacementAttempt,
-                  })),
-                  attempts: [
-                    ...current.attempts,
-                    { ...current.attempts[0]!, id: replacementAttempt },
-                  ],
-                });
-              }
+        // Jones: upstream re-enters the start after setup through its turn-start read, not a
+        // fresh runStart. The replacement lands on that read, after the admission check.
+        const read = harness.getTurnStartContext.getMockImplementation()!;
+        let readsAfterSetup = 0;
+        harness.getTurnStartContext.mockImplementation(() =>
+          Effect.gen(function* () {
+            const current = harness.projection();
+            const reentry = (yield* Deferred.isDone(completionObserved)) && ++readsAfterSetup === 2;
+            if (reentry && current.runs.at(-1)?.activeAttemptId !== replacementAttempt) {
+              harness.setProjection({
+                ...current,
+                runs: current.runs.map((run) => ({
+                  ...run,
+                  activeAttemptId: replacementAttempt,
+                })),
+                attempts: [
+                  ...current.attempts,
+                  { ...current.attempts[0]!, id: replacementAttempt },
+                ],
+              });
             }
-            return read(...args);
+            return yield* read();
           }),
         );
       }
@@ -3919,9 +3926,11 @@ effectIt.effect.each(["before-start", "during-fork", "during-fork-without-proof"
         "side-chat-fork-context",
       ]);
       expect(harness.settledRuns).toEqual([]);
+      // Jones: POLICY — upstream #56485 keeps a side chat's inherited parent runs after a parent
+      // rewind, so the rolled-back run the side chat was opened from stays in its handoff.
       expect(
         harness.prepareProviderHandoff.mock.calls[0]?.[0].items.map((item) => item.id),
-      ).toEqual([items[0]!.id]);
+      ).toEqual(items.map((item) => item.id));
     }),
 );
 
