@@ -24,11 +24,12 @@ one tool, sorted by name:
 ## Provenance
 
 Generated on 2026-12-19 EST by the write mode of `ToolCatalog.golden.test.ts`
-on `feat/thread-checklists-v2-multi-and-ux`, based on `de213d5b94`.
-The catalog contains 192 tools. This update changes the input schemas of
-`t3_thread_checklist_read` and `t3_thread_checklist_update`: both accept an
-optional `checklistId` and `showInChat`, and the update tool gains the
-`create_checklist` action. Visibility is unchanged.
+on `chore/restore-upstream-t3-browser`, merged with `main` at `ac49c3c61f`.
+The catalog contains 191 tools. This update removes the Jones
+`preview_recording_operation` tool, so the browser tools match upstream T3 Code.
+It keeps the input schemas from `main` for `t3_thread_checklist_read` and
+`t3_thread_checklist_update`: both accept an optional `checklistId` and
+`showInChat`, and the update tool gains the `create_checklist` action.
 
 The catalog comes from the registrations of `McpHttpServer.layer`, which the
 test mirrors: `layerTools`, the workstream fleet peer tools, delegated launch

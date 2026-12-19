@@ -24,10 +24,10 @@ export function desktopAppId(env: Environment, developmentId: string): string {
 
 export function requireProductionBuild(
   env: Environment,
-  options: { platform: string; signed: boolean; variant?: string },
+  options: { platform: string; signed: boolean },
 ): void {
   if (!productionSigning(env)) return;
-  if (options.platform !== "mac" || !options.signed || options.variant === "preview-companion") {
+  if (options.platform !== "mac" || !options.signed) {
     throw new Error("Production signing requires the signed macOS desktop target.");
   }
   if (env.T3CODE_APPLE_TEAM_ID !== JONES_MACOS_TEAM) {

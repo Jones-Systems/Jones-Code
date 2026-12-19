@@ -6,7 +6,6 @@ import { ProviderInstanceId } from "@t3tools/contracts";
 import { APP_IDENTITY, readAppIdentity, buildAppIdentityInstructions } from "./AppIdentity.ts";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import { buildCodexAdditionalContext } from "../../provider/CodexDeveloperInstructions.ts";
-import { T3_CODE_BROWSER_TOOL_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildCodexTurnStartParams } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import { PI_T3_MCP_EXTENSION_SOURCE } from "@t3tools/provider-pi/server/mcpExtensionSource";
 
@@ -59,7 +58,6 @@ describe("Jones agent app identity", () => {
         buildCodexAdditionalContext({ model: "gpt-5.4", reasoningEffort: "medium" }).t3_code_runtime
           ?.value,
       ).toContain("product ID: jones-code");
-      expect(T3_CODE_BROWSER_TOOL_INSTRUCTIONS).toContain("You are running inside Jones Code.");
     },
   );
 

@@ -1,6 +1,3 @@
-import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
-import * as TestClock from "effect/testing/TestClock";
-import * as Fiber from "effect/Fiber";
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -28,7 +25,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { liveThreadsLayer } from "../../McpToolAccess.testkit.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
-import { normalizePreviewOpenInput, claimPreviewRecording, layerStandard } from "./handlers.ts";
+import { claimPreviewRecording, layerStandard } from "./handlers.ts";
 import { PreviewStandardToolkit } from "./tools.ts";
 
 const withPreviewScope = flow(
@@ -195,104 +192,4 @@ describe("claimPreviewRecording", () => {
         ),
       ),
   );
-});
-
-it.effect("returns a successful click once when its decorative status never replies", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const scope: McpInvocationContext.McpThreadInvocationScope = {
-        environmentId: EnvironmentId.make("handler-env"),
-        requestNamespace: "handler-session",
-        thread: {
-          threadId: ThreadId.make("handler-thread"),
-          providerSessionId: "handler-session",
-          providerInstanceId: ProviderInstanceId.make("codex"),
-        },
-        client: undefined,
-        capabilities: new Set(["preview"]),
-        issuedAt: 0,
-      };
-      const broker = yield* PreviewAutomationBroker.make.pipe(Effect.provide(NodeServices.layer));
-      const statusReady = yield* Deferred.make<void>();
-      let clicks = 0;
-      let pings = 0;
-      yield* Stream.runForEach(
-        yield* broker.connect({
-          clientId: "desktop",
-          environmentId: scope.environmentId,
-          supportsPing: true,
-        }),
-        (event) => {
-          if (event.type === "connected") return Effect.void;
-          if (event.request.operation === "status") return Deferred.succeed(statusReady, undefined);
-          if (event.request.operation === "ping") pings++;
-          if (event.request.operation === "click") clicks++;
-          return broker.respond({
-            clientId: "desktop",
-            connectionId: event.connectionId,
-            requestId: event.request.requestId,
-            ok: true,
-            result: { completed: true },
-          });
-        },
-      ).pipe(Effect.forkScoped);
-      yield* Effect.yieldNow;
-      const dependencies = Layer.mergeAll(
-        McpToolAccessTestkit.liveThreadsLayer,
-        Layer.succeed(PreviewAutomationBroker.PreviewAutomationBroker, broker),
-        Layer.succeed(McpInvocationContext.McpInvocationContext, scope),
-      );
-      const toolkit = yield* PreviewStandardToolkit.pipe(
-        Effect.provide(
-          McpToolAccess.HandlersLayer.layer(layerStandard).pipe(Layer.provide(dependencies)),
-        ),
-      );
-      const result = yield* toolkit
-        .handle("preview_act", { action: "click", x: 1, y: 1 })
-        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies), Effect.forkScoped);
-      yield* Deferred.await(statusReady);
-      yield* TestClock.adjust(500);
-      expect((yield* Fiber.join(result)).at(-1)?.result).toMatchObject({ completed: true });
-      expect(clicks).toBe(1);
-      expect(pings).toBe(0);
-      yield* broker.invoke({ scope, operation: "click", input: {} });
-      expect(clicks).toBe(2);
-    }),
-  ).pipe(
-    Effect.provide(
-      ServerConfig.layerTest(process.cwd(), { prefix: "t3-preview-handler-" }).pipe(
-        Layer.provideMerge(NodeServices.layer),
-        Layer.provideMerge(NodeCrypto.layer),
-      ),
-    ),
-  ),
-);
-
-describe("normalizePreviewOpenInput", () => {
-  it("leaves an unstated visibility for the client preference to decide", () => {
-    // Filling `open` in here would outrank `browserAutoShowFloatingPreview`,
-    // which is desktop-local and cannot be read from the server.
-    expect(normalizePreviewOpenInput({})).toEqual({ reuseExistingTab: true });
-  });
-
-  it("preserves an explicit background-only opt-out", () => {
-    expect(normalizePreviewOpenInput({ open: false })).toEqual({
-      open: false,
-      reuseExistingTab: true,
-      show: false,
-    });
-  });
-
-  it("supports show as a legacy alias while preferring open", () => {
-    expect(normalizePreviewOpenInput({ show: false })).toEqual({
-      open: false,
-      reuseExistingTab: true,
-      show: false,
-    });
-    expect(normalizePreviewOpenInput({ open: true, show: false })).toEqual({
-      open: true,
-      reuseExistingTab: true,
-      show: true,
-    });
-  });
 });

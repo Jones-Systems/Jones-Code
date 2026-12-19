@@ -20,7 +20,6 @@ import {
   reloadAfterBackendPortChange,
   selectBackendPort,
 } from "../jones/backendSupervision/backendPort.ts";
-import * as CompanionConfig from "../jones/previewCompanion/CompanionConfig.ts";
 import * as DesktopAppActivation from "./DesktopAppActivation.ts";
 import * as DesktopAppIdentity from "./DesktopAppIdentity.ts";
 import * as DesktopClerk from "./DesktopClerk.ts";
@@ -164,7 +163,7 @@ const restartOnFeatureFlagChange = Effect.fn("desktop.restartOnFeatureFlagChange
 });
 
 // Spawns the local backend as soon as the protocol, IPC, and legacy storage that every window needs exist.
-export const startLocalBackend = Effect.fn("desktop.startLocalBackend")(function* <E, R, RRecovery>(
+const startLocalBackend = Effect.fn("desktop.startLocalBackend")(function* <E, R, RRecovery>(
   registerIpc: Effect.Effect<void, E, R>,
   listenForBackendStartup: Effect.Effect<void, never, RRecovery>,
 ) {
@@ -174,7 +173,6 @@ export const startLocalBackend = Effect.fn("desktop.startLocalBackend")(function
   const desktopWindow = yield* DesktopWindow.DesktopWindow;
   yield* logBootstrapInfo("bootstrap start");
 
-  yield* CompanionConfig.prepareStartup;
   const settings = yield* desktopSettings.get;
   const electronProtocol = yield* ElectronProtocol.ElectronProtocol;
   const frontend = yield* DesktopCustomFrontend.DesktopCustomFrontend;
@@ -292,12 +290,13 @@ export const startLocalBackend = Effect.fn("desktop.startLocalBackend")(function
   return true;
 });
 
-export const bootstrap = Effect.fn("desktop.bootstrap")(function* (backendStarted: boolean) {
+const bootstrap = Effect.fn("desktop.bootstrap")(function* (backendStarted: boolean) {
   const state = yield* DesktopState.DesktopState;
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const desktopSettings = yield* DesktopAppSettings.DesktopAppSettings;
   const desktopWindow = yield* DesktopWindow.DesktopWindow;
   const snapShot = yield* DesktopSnapShot.DesktopSnapShot;
+  const appActivation = yield* DesktopAppActivation.DesktopAppActivation;
   const settings = yield* desktopSettings.get;
   if ((yield* Ref.get(state.quitting)) || (settings.localEnvironmentEnabled && !backendStarted)) {
     return;
@@ -307,14 +306,6 @@ export const bootstrap = Effect.fn("desktop.bootstrap")(function* (backendStarte
   const snapShotInitFiber = yield* Effect.forkScoped(snapShot.initialize, {
     startImmediately: true,
   });
-  if (yield* CompanionConfig.isBrowserOnly) {
-    if (!(yield* Ref.get(state.quitting))) {
-      yield* desktopWindow.createMainIfBackendReady;
-    }
-    return;
-  }
-
-  const appActivation = yield* DesktopAppActivation.DesktopAppActivation;
   const startAppActivation = Fiber.join(snapShotInitFiber).pipe(
     Effect.andThen(appActivation.start),
     Effect.tap(() => logBootstrapInfo("desktop app control socket ready")),

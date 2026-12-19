@@ -77,12 +77,6 @@ export const tokenAccountingLayer = Layer.suspend(() =>
 );
 
 export {
-  routeLayer as previewCompanionRouteLayer,
-  servicesLayer as previewCompanionServicesLayer,
-} from "../previewCompanion/registration.ts";
-export { previewCompanionHttpApiLayer } from "../previewCompanion/http.ts";
-
-export {
   remoteAdmissionHttpApiLayer,
   remoteAdmissionReviewHttpApiLayer,
 } from "../remoteAdmissionIntegration/http.ts";

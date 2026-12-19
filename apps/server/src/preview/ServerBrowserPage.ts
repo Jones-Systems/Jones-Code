@@ -717,7 +717,6 @@ type SnapshotInput = {
   /** Headless pages render at the scale the server set; a desktop page at its display's. */
   readonly renderScale: number | "display";
   readonly fullScreenshot?: boolean | undefined;
-  readonly deadlineMs?: number | undefined;
   readonly consoleEntries: ReadonlyArray<PreviewAutomationConsoleEntry>;
   readonly networkEntries: ReadonlyArray<PreviewAutomationNetworkEntry>;
   readonly actionTimeline: PreviewAutomationSnapshot["actionTimeline"];
@@ -857,12 +856,11 @@ const capture = async (
 const snapshotTurns = new WeakMap<Page, number>();
 
 const runSnapshot = async (input: SnapshotInput, metadataOnly: boolean) => {
-  const deadline = Math.min(input.deadlineMs ?? Infinity, Date.now() + SNAPSHOT_TIMEOUT_MS);
-  if (Date.now() >= deadline) throw snapshotTimedOut();
+  const deadline = Date.now() + SNAPSHOT_TIMEOUT_MS;
   const stages: SnapshotStages = { running: new Map(), timedOut: new Set() };
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(snapshotTimedOut(stages)), Math.max(0, deadline - Date.now()));
+    timer = setTimeout(() => reject(snapshotTimedOut(stages)), SNAPSHOT_TIMEOUT_MS);
   });
   const turn = (snapshotTurns.get(input.page) ?? 0) + 1;
   snapshotTurns.set(input.page, turn);
@@ -894,14 +892,13 @@ export const click = async (
   page: Page,
   input: PreviewAutomationClickInput,
   pointer: PointerReporter = noPointer,
-  onDispatch: () => void | Promise<void> = constVoid,
 ): Promise<{ readonly x: number; readonly y: number }> => {
   // One deadline across steps keeps the reply inside the broker's grace; Playwright reads 0 as none.
   const deadline = Date.now() + (input.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const remaining = () => Math.max(1, deadline - Date.now());
   const locator = targetLocator(page, input);
   try {
-    return await clickTarget(page, locator, input, remaining, pointer, onDispatch);
+    return await clickTarget(page, locator, input, remaining, pointer);
   } catch (cause) {
     throw locator === null ? cause : await namedTargetTimeout(locator, input, cause);
   }
@@ -954,12 +951,10 @@ const clickTarget = async (
   input: PreviewAutomationClickInput,
   timeout: () => number,
   pointer: PointerReporter,
-  onDispatch: () => void | Promise<void>,
 ) => {
   const point = await targetPoint(page, locator, input, timeout);
   await pointer(point, "click");
   const options = { button: input.button ?? "left", clickCount: input.clickCount ?? 1 } as const;
-  await onDispatch();
   const clicked =
     locator === null
       ? page.mouse.click(point.x, point.y, options)
@@ -1083,11 +1078,7 @@ const typeKeys = async (page: Page, text: string, timeoutMs: number, deadline: n
   }
 };
 
-export const type = async (
-  page: Page,
-  input: PreviewAutomationTypeInput,
-  onDispatch: () => void | Promise<void> = constVoid,
-) => {
+export const type = async (page: Page, input: PreviewAutomationTypeInput) => {
   // One deadline across steps keeps the reply inside the broker's grace; Playwright reads 0 as none.
   const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const deadline = Date.now() + timeoutMs;
@@ -1097,12 +1088,10 @@ export const type = async (
     // Pickers and sliders take a value such as 2026-01-31 only from fill, and some reject an empty one.
     const timeout = remaining();
     if (await pageAnswer(locator.evaluate(valueOnlyInput, undefined, { timeout }), timeout)) {
-      await onDispatch();
       await locator.fill(input.text, { timeout: remaining() });
       return;
     }
     // fill follows a label to its control and leaves that control focused for the keys.
-    await onDispatch();
     await locator.fill("", { timeout: remaining() });
     await typeKeys(page, input.text, timeoutMs, deadline);
     return;
@@ -1118,7 +1107,6 @@ export const type = async (
       message: "The target is not an enabled text field, so no text was typed.",
     });
   }
-  await onDispatch();
   if (input.clear) {
     await page.keyboard.press("ControlOrMeta+A");
     await page.keyboard.press("Delete");
@@ -1215,23 +1203,13 @@ export const setInputFiles = async (page: Page, input: PreviewAutomationUploadIn
   return true;
 };
 
-export const press = async (
-  page: Page,
-  input: PreviewAutomationPressInput,
-  onDispatch: () => void | Promise<void> = constVoid,
-) => {
-  await onDispatch();
+export const press = async (page: Page, input: PreviewAutomationPressInput) => {
   await page.keyboard.press([...(input.modifiers ?? []), input.key].join("+"));
 };
 
-export const scroll = async (
-  page: Page,
-  input: PreviewAutomationScrollInput,
-  onDispatch: () => void | Promise<void> = constVoid,
-) => {
+export const scroll = async (page: Page, input: PreviewAutomationScrollInput) => {
   const delta = [input.deltaX ?? 0, input.deltaY ?? 0] as const;
   const locator = targetLocator(page, input);
-  await onDispatch();
   if (locator === null) {
     // Page-side code is passed as source: the server compiles without DOM types.
     await page.evaluate(`scrollBy(${delta[0]}, ${delta[1]})`);
@@ -1265,11 +1243,9 @@ export const evaluate = async (
   cdp: CDPSession,
   input: PreviewAutomationEvaluateInput,
   timeoutMs: number,
-  onDispatch: () => void | Promise<void> = constVoid,
 ) => {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timedOut = false;
-  await onDispatch();
   const expired = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       timedOut = true;
@@ -1291,17 +1267,15 @@ export const evaluate = async (
   // The devtools console's replMode allows top-level await but returns a trailing promise unawaited,
   // so it only retries what the page's parser rejected. A parse error has a scriptId but no stack and
   // ran nothing; a browser-internal rejection has neither.
-  const evaluation = cdp.send("Runtime.evaluate", params).then(async (classic) => {
+  const evaluation = cdp.send("Runtime.evaluate", params).then((classic) => {
     const failure = classic.exceptionDetails;
     const unparsed =
       failure?.exception?.className === "SyntaxError" &&
       failure.scriptId !== undefined &&
       failure.stackTrace === undefined;
-    if (unparsed && !timedOut && input.expression.includes("await")) {
-      await onDispatch();
-      if (!timedOut) return cdp.send("Runtime.evaluate", { ...params, replMode: true });
-    }
-    return classic;
+    return unparsed && !timedOut && input.expression.includes("await")
+      ? cdp.send("Runtime.evaluate", { ...params, replMode: true })
+      : classic;
   });
   void evaluation.catch(constVoid);
   const result = await Promise.race([evaluation, expired]).finally(() => clearTimeout(timer));

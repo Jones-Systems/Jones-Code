@@ -21,9 +21,9 @@ describe("server composition retains its Jones hooks", () => {
     assert.equal(source.split(anchor).length - 1, 1);
   });
 
-  // An upstream sync once swapped this route for the preview companion's, so desktops dialled a
+  // An upstream sync once swapped this route for another preview route, so desktops dialled a
   // static catch-all and could never tell where an environment runs.
-  it("mounts the upstream preview tunnel route beside the preview companion's", () => {
+  it("mounts the upstream preview tunnel route", () => {
     assert.equal(source.split("    PreviewTunnel.routeLayer,\n").length - 1, 1);
   });
 

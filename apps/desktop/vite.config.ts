@@ -62,12 +62,6 @@ const sharedForkTests = [
   "src/jones/fleetUpdates/store.test.ts",
   "src/jones/installPlan/store.test.ts",
   "src/jones/jarvis/DesktopJarvisStatusService.test.ts",
-  "src/jones/previewCompanion/CompanionCdpPolicy.test.ts",
-  "src/jones/previewCompanion/CompanionConfig.test.ts",
-  "src/jones/previewCompanion/CompanionProduct.test.ts",
-  "src/jones/previewCompanion/CompanionProductUpdates.test.ts",
-  "src/jones/previewCompanion/CompanionUplink.test.ts",
-  "src/jones/previewCompanion/ipcMethods.test.ts",
   "src/jones/remedies.test.ts",
   "src/jones/sshRunner.test.ts",
   "src/jones/superwhisper/DesktopSuperwhisperService.test.ts",
@@ -328,9 +322,7 @@ export default defineConfig({
       plugins: [coldCustodyExternal],
       clean: false,
       deps: {
-        alwaysBundle: (id) =>
-          id === "@t3tools/shared/jones/previewCompanionProduct" ||
-          id === "@t3tools/shared/jones/nativeWriterFence",
+        alwaysBundle: (id) => id === "@t3tools/shared/jones/nativeWriterFence",
         neverBundle: (id) =>
           id === "ffi-rs" ||
           id.startsWith("@yuuang/ffi-rs-") ||

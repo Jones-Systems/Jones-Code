@@ -664,16 +664,10 @@ const layerTerminal = TerminalManager.layer(
   Layer.provide(layerNativeTelemetry),
 );
 
-// One memoized registration serves placement, ServerBrowser and the companion
-// WebSocket route. A route must never construct a separate host registry.
-const layerPreviewCompanionServices = JonesHttp.previewCompanionServicesLayer.pipe(
-  Layer.provide(DesktopBrowserChannel.layer),
-);
 const layerPreview = Layer.empty.pipe(
   Layer.provideMerge(PreviewTunnel.layer),
   Layer.provideMerge(PreviewManager.layer),
   Layer.provideMerge(layerPortScanner),
-  Layer.provideMerge(layerPreviewCompanionServices),
 );
 
 const layerDevice = DeviceService.layer.pipe(
@@ -1128,7 +1122,6 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(queueCompatibilityHttpApiLayer),
       JonesHttp.provideConversationAndVoiceReview,
       Layer.provide(Layer.merge(PersonalHttp.layer, JonesHttp.hostStatusHttpApiLayer)),
-      Layer.provide(JonesHttp.previewCompanionHttpApiLayer),
       Layer.provide(OrchestrationHttp.layer),
       Layer.provide(PullRequestHttp.layer),
       Layer.provide(ProjectHttp.layer),
@@ -1147,7 +1140,6 @@ const layerMakeRoutes = Layer.mergeAll(
     DeviceHubProxy.layer,
     ServerBrowserStream.routeLayer,
     PreviewTunnel.routeLayer,
-    JonesHttp.previewCompanionRouteLayer.pipe(Layer.provide(layerPreviewCompanionServices)),
     ServerHttp.layerStaticAndDevRoute,
     Ws.layer,
     speechStreamRouteLayer,
@@ -1218,7 +1210,6 @@ const layerMakeRoutes = Layer.mergeAll(
     // The same activity instance RunExecutionService reports to, by layer memoization.
     Layer.provide(
       ServerBrowser.layer.pipe(
-        Layer.provide(layerPreviewCompanionServices),
         Layer.provide(Layer.merge(DesktopBrowserChannel.layer, PreviewAgentActivity.layer)),
       ),
     ),

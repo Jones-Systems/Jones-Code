@@ -36,11 +36,6 @@ import {
 } from "./jones/signing/policy.ts";
 import { requireJonesBuildTarget } from "./jones/platforms/supportedTargets.ts";
 import {
-  applyCompanionPackageVariant,
-  companionPackageMetadata,
-  type DesktopPackageVariant,
-} from "./jones/preview-companion/packageVariant.ts";
-import {
   ReleasePackageManifestError,
   releasePackageFiles,
   updateReleasePackageVersions,
@@ -203,7 +198,6 @@ const PLATFORM_CONFIG: Record<typeof BuildPlatform.Type, PlatformConfig> = {
 };
 
 interface BuildCliInput {
-  readonly variant?: Option.Option<DesktopPackageVariant>;
   readonly platform: Option.Option<typeof BuildPlatform.Type>;
   readonly target: Option.Option<string>;
   readonly arch: Option.Option<typeof BuildArch.Type>;
@@ -993,7 +987,6 @@ const resolvePythonForNodeGyp = Effect.fn("resolvePythonForNodeGyp")(function* (
 });
 
 interface ResolvedBuildOptions {
-  readonly variant?: DesktopPackageVariant;
   readonly platform: typeof BuildPlatform.Type;
   readonly target: string;
   readonly arch: typeof BuildArch.Type;
@@ -1011,7 +1004,6 @@ interface ResolvedBuildOptions {
 interface StagePackageJson {
   readonly name: string;
   readonly productName?: string;
-  readonly jonesDesktopProduct?: DesktopPackageVariant;
   readonly version: string;
   readonly buildVersion: string;
   readonly t3codeCommitHash: string;
@@ -1909,7 +1901,6 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
       supportedArchitectures: [...supportedArchitectures],
     });
   }
-  const variant = Option.getOrUndefined(input.variant ?? Option.none());
   const version = mergeOptions(input.buildVersion, env.version, undefined);
   const releaseDir = resolveBooleanFlag(input.mockUpdates, env.mockUpdates)
     ? "release-mock"
@@ -1940,7 +1931,6 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
     Option.getOrUndefined(input.wslRuntime) ?? Option.getOrUndefined(env.wslRuntime);
 
   return {
-    ...(variant === undefined ? {} : { variant }),
     platform,
     target,
     arch,
@@ -3064,7 +3054,6 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     | undefined,
   wslRuntimeBundled = false,
   arch?: typeof BuildArch.Type,
-  variant?: DesktopPackageVariant,
 ) {
   const buildConfig: Record<string, unknown> = {
     afterPack: (yield* Path.Path).join(
@@ -3124,7 +3113,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   // GH_TOKEN/GITHUB_TOKEN. The staged app has no repository to resolve it
   // against, so writing update manifests then crashes on a null config.
   buildConfig.publish = null;
-  if (variant !== "preview-companion" && !isDesktopPreviewVersion(version)) {
+  if (!isDesktopPreviewVersion(version)) {
     const publishConfig = yield* resolveGitHubPublishConfig(updateChannel);
     if (publishConfig) {
       buildConfig.publish = [publishConfig];
@@ -3312,7 +3301,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     buildConfig.win = winConfig;
   }
 
-  return applyCompanionPackageVariant(buildConfig, version, variant);
+  return buildConfig;
 });
 
 const assertPlatformBuildResources = Effect.fn("assertPlatformBuildResources")(function* (
@@ -4334,10 +4323,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   yield* fs.copy(stageResourcesDir, stageProdResourcesDir);
 
   const configuredMacPasskeySigning =
-    options.variant !== "preview-companion" &&
-    options.platform === "mac" &&
-    options.signed &&
-    nativePasskeysEnabled(loadRepoEnv({ repoRoot }))
+    options.platform === "mac" && options.signed && nativePasskeysEnabled(loadRepoEnv({ repoRoot }))
       ? yield* Effect.try({
           try: () => resolveMacPasskeySigningConfiguration(loadRepoEnv({ repoRoot })),
           catch: MacPasskeySigningConfigurationResolutionError.fromCause,
@@ -4406,7 +4392,6 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   const jonesBuildMetadata = yield* decodeJonesDesktopBuildMetadata(desktopPackageJson);
   const stagePackageJson: StagePackageJson = {
     name: "t3code",
-    ...companionPackageMetadata(options.variant),
     version: appVersion,
     buildVersion: appVersion,
     t3codeCommitHash: commitHash,
@@ -4436,7 +4421,6 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
         : undefined,
       bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime }),
       options.arch,
-      options.variant,
     ),
     dependencies: stageDependencies,
     devDependencies: {
@@ -4708,10 +4692,6 @@ export const copyDesktopBuildArtifacts = Effect.fn("copyDesktopBuildArtifacts")(
 });
 
 const buildDesktopArtifactCli = Command.make("build-desktop-artifact", {
-  variant: Flag.Literals("variant", ["preview-companion"]).pipe(
-    Flag.withDescription("Build the separate browser-only Jones Preview Companion product."),
-    Flag.optional,
-  ),
   platform: Flag.Literals("platform", BuildPlatform.literals).pipe(
     Flag.withDescription("Build platform (env: T3CODE_DESKTOP_PLATFORM)."),
     Flag.optional,

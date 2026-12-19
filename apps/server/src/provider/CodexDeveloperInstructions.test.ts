@@ -140,10 +140,10 @@ describe("Jones browser developer instructions", () => {
   it("prefers attached product-native preview tools", () => {
     const instructions = buildCodexAdditionalContext(runtime, true).t3_code_tools!.value;
     for (const text of [
-      "Jones Code collaborative browser",
+      "## T3 Code browser",
       "preview_status",
       "preview_open",
-      "Do not switch to global browser skills",
+      "Switch browsers only if the tools are absent",
     ])
       NodeAssert.ok(instructions.includes(text));
   });

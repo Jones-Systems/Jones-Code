@@ -17,7 +17,7 @@ import type { ConnectionTarget } from "@t3tools/client-runtime/connection";
 
 import { tunnelsEnvironmentLoopback } from "../browser/browserTargetResolver";
 import { m } from "../i18n/messages";
-import { retryLocalityProbe } from "../jones/previewCompanion/forwardLocality";
+import { retryLocalityProbe } from "../jones/portForwards/forwardLocality";
 import { environmentAtomList } from "./environmentAtomList";
 import { environmentSession } from "./session";
 

@@ -11,6 +11,7 @@ import { expect, it } from "vite-plus/test";
 import desktopPackage from "../../../package.json" with { type: "json" };
 import {
   holdJonesDesktopNativeWriterFence,
+  readDesktopPackageMetadata,
   recoverJonesNativeStartup,
   settleInterruptedJonesActivation,
   reportJonesNativeStartupRefusal,
@@ -743,3 +744,28 @@ it("refuses busy, uncertain, malformed and unsuccessful helper evidence without 
       expect(attempts).toBe(0);
     }
   }));
+
+it("allows unbundled absolute boot.cjs launches without an app-root package", () => {
+  for (const code of ["ENOENT", "ENOTDIR"]) {
+    const missing = () => {
+      throw Object.assign(new Error("missing"), { code });
+    };
+    expect(readDesktopPackageMetadata({ isPackaged: false, readPackage: missing })).toEqual({});
+    expect(() => readDesktopPackageMetadata({ isPackaged: true, readPackage: missing })).toThrow(
+      "missing",
+    );
+  }
+  for (const isPackaged of [false, true]) {
+    expect(() =>
+      readDesktopPackageMetadata({ isPackaged, readPackage: () => "{invalid" }),
+    ).toThrow();
+    expect(() =>
+      readDesktopPackageMetadata({
+        isPackaged,
+        readPackage: () => {
+          throw Object.assign(new Error("denied"), { code: "EACCES" });
+        },
+      }),
+    ).toThrow("denied");
+  }
+});

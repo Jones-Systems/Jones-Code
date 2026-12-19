@@ -60,7 +60,6 @@ describe("Jones environment HTTP registration", () => {
       "requestManagement",
       "workstreamsPersonal",
       "jonesImportedHistory",
-      "previewCompanion",
       "webhooks",
       "peerLink",
     ]);

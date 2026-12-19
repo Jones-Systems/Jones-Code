@@ -1,10 +1,8 @@
-import { companionCloseReason } from "../jones/previewCompanion/streamCloseReason.ts";
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import {
   AuthOrchestrationReadScope,
   AuthPreviewOperateScope,
   PREVIEW_STREAM_HOST_SETUP_CLOSE_CODE,
-  PREVIEW_STREAM_RENDER_HOST_UNAVAILABLE_CLOSE_CODE,
   PREVIEW_STREAM_UNAVAILABLE_CLOSE_CODE,
   PreviewStreamHostSetup,
 } from "@t3tools/contracts";
@@ -132,9 +130,6 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
           Effect.catchTags({
             ServerBrowserTabNotFoundError: () => Effect.succeed({ _tag: "gone" as const }),
             ServerBrowserLaunchError: (error) => {
-              const companion = companionCloseReason(error.cause);
-              if (companion !== undefined)
-                return Effect.succeed({ _tag: "companionUnavailable" as const, reason: companion });
               const setup = hostSetup(error.cause);
               if (setup !== undefined) return Effect.succeed({ _tag: "hostSetup" as const, setup });
               return isBrowserUnavailable(error.cause)
@@ -156,12 +151,6 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
       const gone = writer.write(new Socket.CloseEvent(TAB_GONE_CODE, "tab closed"));
       if (attached._tag === "gone") {
         yield* gone;
-        return HttpServerResponse.empty();
-      }
-      if (attached._tag === "companionUnavailable") {
-        yield* writer.write(
-          new Socket.CloseEvent(PREVIEW_STREAM_RENDER_HOST_UNAVAILABLE_CLOSE_CODE, attached.reason),
-        );
         return HttpServerResponse.empty();
       }
       if (attached._tag === "hostSetup") {
@@ -238,7 +227,7 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
               pending = sending ? null : output;
               // Never sent, but Chromium still waits for its ack.
               return Effect.andThen(
-                superseded ? Effect.forkScoped(superseded.ack).pipe(Effect.asVoid) : Effect.void,
+                superseded ? Effect.forkScoped(superseded.ack) : Effect.void,
                 sending ? sendFrame(output, now) : Effect.void,
               );
             }

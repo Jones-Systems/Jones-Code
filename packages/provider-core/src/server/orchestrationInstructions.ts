@@ -1,10 +1,7 @@
 import type { ProviderInteractionMode } from "@t3tools/contracts";
 import type { McpToolExposureMode } from "./mcpSession.ts";
 
-import {
-  JONES_CODE_BROWSER_TOOL_INSTRUCTIONS,
-  JONES_CODE_ORCHESTRATION_SECTIONS,
-} from "./jones/OrchestrationInstructions.ts";
+import { JONES_CODE_ORCHESTRATION_SECTIONS } from "./jones/OrchestrationInstructions.ts";
 
 // Codex truncates entries over 4,000 bytes; keep each section self-contained and below that limit.
 export const T3_CODE_ORCHESTRATION_SECTIONS: ReadonlyArray<string> = [
@@ -45,7 +42,12 @@ export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = `
 ${t3CodeOrchestrationSections().join("\n\n")}
 `;
 
-export const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = JONES_CODE_BROWSER_TOOL_INSTRUCTIONS;
+export const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = `
+
+## T3 Code browser
+
+When browser work was asked, \`preview_*\` is the browser you share with the user: \`preview_status\` first, then \`preview_open\` if no tab can be automated. Prefer snapshot locators over coordinates. Switch browsers only if the tools are absent or \`preview_open\` says unsupported, the user asks, or two preview calls fail on one step. Then quote the error and switch.
+`;
 
 const T3_CODE_DEVICE_TOOLS = [
   "device_list",
