@@ -455,6 +455,8 @@ On web and desktop, send the first message in the main thread, then choose **Sta
 
 You can also send `/side <question>` or `/btw <question>`, choose **Side chat** from the right panel's **+** menu, or select an assistant passage and click **Ask in side chat** to start with an unsent quote. These entry points can inherit the main thread's earlier conversation.
 
+Side chats stay in their original project. To continue in another project, choose **Fork from this response** under a reply, then move the new thread. On web and desktop, **Context from** links back to the thread that supplied the side chat's context.
+
 Expand **Linked → Side chats** in thread details to reopen a conversation or see a diagram again. If you hide Linked, the separate **Side chats** section remains available. On mobile, look above the composer. Side chats stay out of the main sidebar.
 
 Ask the main thread to refer to a side chat by name, or use **Add to chat** in the side chat. You can also `@`-mention its title in the parent composer. External OpenCode servers cannot read those mentions.

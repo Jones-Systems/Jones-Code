@@ -550,6 +550,7 @@ export const make = Effect.gen(function* () {
       webPreferences: {
         preload: environment.preloadPath,
         additionalArguments: ["--jones-thread-monitor-publisher"],
+        scrollBounce: true,
         // Chromium throttles hidden renderers: timers coalesce and rAF stops,
         // which stalls first paint. Boot unthrottled; the first-reveal trigger
         // restores normal throttling unless the visible thread monitor needs

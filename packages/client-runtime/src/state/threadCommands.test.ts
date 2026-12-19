@@ -221,6 +221,7 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
                 ),
               reconcilePendingWork: (ref) =>
                 historyController.reconcilePendingWork(ref.environmentId, ref.threadId),
+              saveLatestPage: () => Effect.void,
             }),
           ),
         ),

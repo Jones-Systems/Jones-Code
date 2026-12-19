@@ -161,8 +161,8 @@ const HANDOFF_DELAY_MS = 2_000;
 const UPDATE_REPLY_TIMEOUT_MS = 30_000;
 const UPDATE_SELECTION_BUDGET_MS = UPDATE_REPLY_TIMEOUT_MS - 5_000;
 /**
- * Migrations count toward it and can scale with the database: tens of GB on a cold page cache
- * take minutes. A missed window rolls back the database, so the next attempt pays the same cost.
+ * Restarts whenever the trial reports it is still migrating: migrations scale with the database,
+ * and a missed window rolls back the database, so the next attempt would pay the same cost.
  */
 export const PREPARED_TIMEOUT_MS = 30 * 60_000;
 // Keep SQLite startup and journaling from turning a full filesystem into a restart loop.
@@ -2981,12 +2981,15 @@ export class Launcher {
       await this.#emitDriftNotice(version);
     }
 
-    if (role === "trial") {
-      this.#timer = setTimeout(
-        () => this.#enqueue(() => this.#handlePreparedTimeout(managed)),
-        this.#preparedTimeoutMs,
-      );
-    }
+    if (role === "trial") this.#armPreparedTimeout(managed);
+  }
+
+  #armPreparedTimeout(child: ManagedChild): void {
+    this.#clearTimer();
+    this.#timer = setTimeout(
+      () => this.#enqueue(() => this.#handlePreparedTimeout(child)),
+      this.#preparedTimeoutMs,
+    );
   }
 
   async #handleMessage(
@@ -3079,6 +3082,17 @@ export class Launcher {
     }
     if (message.type === "request-update") {
       await this.#handleUpdateRequest(child, message, receivedAt);
+      return;
+    }
+    if (message.type === "migrating") {
+      const pending = this.#state.update;
+      if (
+        child.role === "trial" &&
+        pending?.status === "pending" &&
+        pending.id === message.updateId
+      ) {
+        this.#armPreparedTimeout(child);
+      }
       return;
     }
     await this.#handlePrepared(child, message, receivedAt);
