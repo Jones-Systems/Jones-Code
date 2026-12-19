@@ -2002,17 +2002,30 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       yield* TestClock.adjust("10 seconds");
       assert.isEmpty(harness.terminals());
       assert.isFalse(interruptSent, "Stop must not reach Codex before native turn/started");
-      assert.equal((yield* Fiber.join(interrupt))._tag, "ProviderAdapterInterruptTimeoutError");
+      // Jones: OWNER DECISION pending — Stop while a Codex start is queued. Jones keeps option A
+      // (8d31012ce9, a2a66b5c35): Stop fails once its bounded wait for turn/started ends, and a
+      // late start runs on. Upstream #56289 times Stop out and interrupts the late start.
+      yield* TestClock.adjust("1 second");
+      assert.equal((yield* Fiber.join(interrupt))._tag, "ProviderAdapterInterruptError");
       assert.isTrue(controller.requests().some((r) => r.method === "thread/goal/set"));
       yield* TestClock.adjust(59_999);
       assert.isFalse(interruptSent);
       yield* TestClock.adjust(1);
-      assert.isTrue(interruptSent);
-      yield* TestClock.adjust("10 seconds");
-      assert.isTrue(interruptReleased);
+      assert.isFalse(interruptSent);
+      yield* TestClock.adjust("15 seconds");
+      assert.isFalse(interruptReleased);
+      // The late start runs on; Codex alone ends it.
       assert.isEmpty(harness.terminals());
-      yield* TestClock.adjust("5 seconds");
-      assert.equal((yield* turn.awaitTerminal()).status, "interrupted");
+      yield* controller.completeTurn({
+        threadId: thread.currentProviderThread().nativeThreadRef!.nativeId!,
+        turnId: "early-stop-turn",
+        status: "completed",
+      });
+      // The goal is still active: the run waits out its continuation grace, then the bounded,
+      // unanswered pause.
+      yield* TestClock.adjust("15 seconds");
+      assert.equal((yield* turn.awaitTerminal()).status, "completed");
+      assert.isFalse(interruptSent);
       assert.isFalse(yield* hasPendingBackgroundWork);
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
@@ -3604,7 +3617,9 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
     { mode: "no-progress", maxRetries: 1, outcome: "failed" },
     { mode: "new-progress", maxRetries: 2, outcome: "completed" },
     { mode: "reasoning-only", maxRetries: 2, outcome: "completed" },
-    { mode: "stop-preparing", maxRetries: 2, outcome: "interrupted" },
+    // Jones: OWNER DECISION pending — Stop while a Codex start is queued. Under option A
+    // a retry sends turn/start without re-reading config, so it has no preparing window to stop.
+    { mode: "stop-preparing", maxRetries: 2, outcome: "completed" },
     { mode: "stop-starting", maxRetries: 2, outcome: "interrupted" },
     { mode: "stop-rejected", maxRetries: 2, outcome: "interrupted" },
     { mode: "stop-unloaded", maxRetries: 2, outcome: "interrupted" },
@@ -3799,9 +3814,11 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
             yield* harness.session.unloadThread!({
               providerThread: thread.currentProviderThread(),
             });
-            yield* thread.resume();
-            const next = yield* thread.startTurn("Next.");
-            assert.equal((yield* next.awaitTerminal()).status, "completed");
+            // Jones: OWNER DECISION pending — Stop while a Codex start is queued. Option A
+            // does not fail the unanswered start on unload, so its unknown effect refuses resume.
+            const resumed = yield* thread.resume().pipe(Effect.flip);
+            assert.equal(resumed._tag, "ProviderRuntimeBindingError");
+            assert.include(resumed.message, "native_effect_unconfirmed_resume");
             assert.equal((yield* turn.awaitTerminal()).status, "interrupted");
             return;
           }
@@ -3822,16 +3839,13 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
           yield* TestClock.adjust("60 seconds");
           const result = yield* Fiber.join(stop);
           if (mode === "stop-starting") {
-            assert.equal(
-              result._tag === "Failure" && result.failure._tag,
-              "ProviderAdapterInterruptTimeoutError",
-            );
+            // Jones: OWNER DECISION pending — Stop while a Codex start is queued. Option A
+            // settles Stop on the unanswered retry start; its late start is not interrupted.
+            assert.equal(result._tag, "Success");
             assert.lengthOf(
               controller.requests().filter((r) => r.method === "turn/interrupt"),
-              2,
+              1,
             );
-            assert.isEmpty(harness.terminals());
-            yield* TestClock.adjust("1 second");
           } else {
             assert.equal(result._tag, "Success");
           }
@@ -3840,7 +3854,8 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
         assert.equal(terminal.status, outcome);
         assert.lengthOf(harness.terminals(), 1);
         const starts = controller.requests().filter((r) => r.method === "turn/start");
-        assert.lengthOf(starts, mode === "stop-preparing" ? 2 : 1 + maxRetries);
+        // Jones: option A's stop-preparing runs its retry (see the table above).
+        assert.lengthOf(starts, 1 + maxRetries);
         for (const start of starts.slice(1)) {
           const params = start.params as { readonly input: unknown };
           assert.deepEqual(params.input, []);
