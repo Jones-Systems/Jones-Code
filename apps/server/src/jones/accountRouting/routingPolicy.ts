@@ -11,7 +11,7 @@ import * as Schema from "effect/Schema";
 import {
   chooseAccount,
   currentObservation,
-  isExpiringWeeklyReset,
+  blockingReset,
   isPaidSafetyOff,
   paidSafetyStatus,
   type AccountAllowance,
@@ -47,10 +47,13 @@ export interface PhaseLatchCandidate extends PhaseAccountLatch {
   };
 }
 
-function timestamp(value: string | null | undefined, fallback: number): number {
+export function timestamp(value: string | null | undefined, fallback: number): number {
   if (value == null) return fallback;
   // Require an unambiguous time zone and reject dates that Date.parse would normalize.
-  const date = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.exec(value);
+  const date =
+    /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.exec(
+      value,
+    );
   if (!date) return NaN;
   const midnight = DateTime.make(`${date[1]}T00:00:00Z`);
   if (Option.isNone(midnight) || !DateTime.formatIso(midnight.value).startsWith(`${date[1]}T`))
@@ -229,16 +232,15 @@ function accountKeys(candidates: ReadonlyArray<RoutingCandidate>): ReadonlyArray
 }
 
 function nextReset(candidates: ReadonlyArray<RoutingCandidate>, now: number): number | null {
-  const resets = candidates
-    .flatMap(({ allowance, evidence }) => [
-      ...(allowance.status === "blocked" && allowance.resetsAt !== null
-        ? [allowance.resetsAt]
-        : []),
+  const resets = candidates.flatMap(({ allowance, evidence }) => {
+    const blockers = [
+      ...(allowance.status === "blocked" ? [allowance.resetsAt] : []),
       ...(evidence?.windows ?? [])
         .filter(({ usedPercent }) => usedPercent >= 100)
         .map(({ resetsAt }) => resetsAt),
-    ])
-    .filter((reset): reset is number => reset !== null && Number.isFinite(reset) && reset > now);
+    ].filter((reset): reset is number => reset !== null && Number.isFinite(reset) && reset > now);
+    return blockers.length ? [Math.max(...blockers)] : [];
+  });
   return resets.length > 0 ? Math.min(...resets) : null;
 }
 
@@ -316,17 +318,25 @@ export function evaluateRoutingPolicy(input: {
     const blocked = matchingLimit(input.limits ?? [], candidate);
     if (blocked === undefined) return candidate;
     const { allowance, evidence } = candidate;
-    const resetsAt =
-      allowance.status === "blocked"
-        ? allowance.resetsAt === null || blocked.resetsAt === null
-          ? null
-          : Math.max(allowance.resetsAt, blocked.resetsAt)
-        : blocked.resetsAt;
-    const combined = { status: "blocked" as const, resetsAt };
+    const restrict = (value: AccountAllowance) =>
+      value.status === "blocked"
+        ? {
+            status: "blocked" as const,
+            resetsAt: blockingReset([value.resetsAt, blocked.resetsAt]),
+          }
+        : blocked;
     return {
       ...candidate,
-      allowance: combined,
-      ...(evidence === undefined ? {} : { evidence: { ...evidence, zeroAllowance: combined } }),
+      allowance: restrict(allowance),
+      ...(evidence === undefined
+        ? {}
+        : {
+            evidence: {
+              ...evidence,
+              expiringWeeklyAllowance: restrict(evidence.expiringWeeklyAllowance ?? allowance),
+              zeroAllowance: restrict(evidence.zeroAllowance ?? allowance),
+            },
+          }),
     };
   });
   const rule = policy && activeRoutingRule(policy, now);
@@ -336,13 +346,8 @@ export function evaluateRoutingPolicy(input: {
 
   const baseline = (phaseIndex: number | null): RoutingPolicyEvaluation => {
     const launchCandidates = candidates.map((candidate) => {
-      const { evidence } = candidate;
-      return evidence?.zeroAllowance &&
-        evidence.windows.some(
-          ({ scope, resetsAt }) => scope === "weekly" && isExpiringWeeklyReset(resetsAt, now),
-        )
-        ? { ...candidate, allowance: evidence.zeroAllowance }
-        : candidate;
+      const allowance = candidate.evidence?.expiringWeeklyAllowance;
+      return allowance ? { ...candidate, allowance } : candidate;
     });
     const selection = chooseAccount(traits, launchCandidates, now);
     return {
@@ -489,7 +494,7 @@ export function evaluateRoutingPolicy(input: {
     ),
     now,
   );
-  const knownResets = [...latchesByPhase.values()]
+  const knownResets = [...latchesByPhase.values(), newLatches]
     .flat()
     .flatMap(({ resetsAt }) => (resetsAt !== undefined && resetsAt > now ? [resetsAt] : []));
   if (observedReset !== null) knownResets.push(observedReset);

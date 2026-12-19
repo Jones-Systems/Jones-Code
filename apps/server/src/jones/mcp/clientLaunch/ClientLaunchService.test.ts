@@ -17,6 +17,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   OrchestratorMcpFailure,
+  type Project,
   type ServerProvider,
   ThreadId,
 } from "@t3tools/contracts";
@@ -50,6 +51,7 @@ import * as CommandReceiptStore from "../../../orchestration-v2/CommandReceiptSt
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProviderReplayHarness from "../../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import { claudeLaunchFixture } from "../../accountRouting/claudeLaunch.testkit.ts";
 import * as Selector from "../../accountRouting/selectAutoAccount.ts";
 import {
   AccountLaunchIntent,
@@ -104,6 +106,158 @@ const caller = Effect.gen(function* () {
     limits: modes,
   } satisfies Caller;
 });
+
+it.effect("routes legacy Claude effort through both launch handlers and delegated children", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "jones-claude-auto-" });
+    const config = yield* ProviderReplayHarness.makeReplayServerConfig("claude-auto").pipe(
+      Effect.provideService(FileSystem.FileSystem, {
+        ...fs,
+        makeTempDirectory: () => Effect.succeed(cwd),
+      }),
+    );
+    const model = "claude-opus";
+    const fixture = claudeLaunchFixture(cwd, model);
+    const adapters = [
+      { ...clientLaunchTestAdapter, instanceId: fixture.instanceId, driver: fixture.driver },
+    ];
+    const serverConfigLayer = Layer.succeed(ServerConfig.ServerConfig, { ...config, cwd });
+    const project = {
+      ...autoProject(cwd),
+      defaultModelSelection: { instanceId: fixture.instanceId, model },
+    };
+    const h = makeHarness({
+      adapters,
+      providers: [fixture.provider],
+      projectRecord: project,
+      serverConfigLayer,
+    });
+    const dependencies = Layer.mergeAll(
+      h.layer,
+      fixture.layer,
+      ProviderAdapterRegistry.layerFromAdapters(adapters),
+      Layer.mock(SecretRequests.SecretRequests)({}),
+      Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+      Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+      serverConfigLayer,
+      DocumentText.layer.pipe(Layer.provide(NodeServices.layer)),
+    );
+    yield* Effect.gen(function* () {
+      const context = yield* caller;
+      yield* createAutoProject(project);
+      const options = [{ id: "effort", value: "ultracode" }];
+      const expected = [
+        { id: "effort", value: "xhigh" },
+        { id: "ultracode", value: true },
+      ];
+      const request = {
+        projectId,
+        title: "Claude Auto",
+        message: "Synthetic",
+        workspaceStrategy: { type: "root" as const },
+        modelSelection: { family: "claudeAgent" as const, model, options },
+      };
+      const launch = (input: Parameters<typeof launchThread>[0]) =>
+        launchThread(input, gate).pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, context.scope),
+        );
+      const parent = yield* launch(request);
+      assert.deepEqual(parent.modelSelection?.options, expected);
+      const keyed = yield* launch({ ...request, clientRequestId: "legacy" });
+      assert.deepEqual(keyed.modelSelection?.options, expected);
+      const service = yield* OrchestrationMcp.OrchestratorMcpService;
+      const scope = {
+        ...context.scope,
+        client: undefined,
+        thread: {
+          threadId: parent.threadId,
+          providerInstanceId: fixture.instanceId,
+          providerSessionId: "test",
+        },
+      };
+      const target = {
+        driverKind: fixture.driver,
+        model,
+        options: [...options, { id: "ultracode", value: "false" }],
+      };
+      const child = yield* service.delegateTask(scope, {
+        task: "Synthetic",
+        target,
+        clientRequestId: "child",
+      });
+      assert.deepEqual(child.options, [
+        { id: "effort", value: "xhigh" },
+        { id: "ultracode", value: false },
+      ]);
+      const fast = [{ id: "fastMode", value: true }];
+      const concrete = yield* launch({
+        ...request,
+        modelSelection: { instanceId: fixture.instanceId, model, options: fast },
+      });
+      assert.deepEqual(concrete.modelSelection?.options, fast);
+      const denied = yield* service
+        .delegateTask(
+          { ...scope, thread: { ...scope.thread, threadId: concrete.threadId } },
+          { task: "No inherited credits", target: { driverKind: fixture.driver, model } },
+        )
+        .pipe(Effect.flip);
+      assert.equal(denied.details?.accountRouting?.code, "fast_mode_disallowed");
+    }).pipe(Effect.provide(OrchestrationMcp.layer.pipe(Layer.provideMerge(dependencies))));
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+const autoProject = (cwd: string) => ({
+  id: projectId,
+  title: "Auto",
+  workspaceRoot: cwd,
+  repositoryIdentity: null,
+  faviconPath: null,
+  defaultModelSelection: modelSelection,
+  defaultThreadEnvMode: null,
+  scripts: [],
+  createdAt: "2026-06-20T00:00:00.000Z",
+  updatedAt: "2026-06-20T00:00:00.000Z",
+  deletedAt: null,
+});
+const createAutoProject = (project: Project) =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const projectCommand = (operation: string) => {
+      const commandId = CommandId.make(`command:test:auto-project-${operation}`);
+      return {
+        eventId: EventId.make(`${commandId}:event`),
+        aggregateKind: "project" as const,
+        aggregateId: projectId,
+        occurredAt: project.updatedAt,
+        commandId,
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+      };
+    };
+    const createdProject = projectCommand("create");
+    yield* sink.commitProjectCommand({
+      commandId: createdProject.commandId,
+      projectId,
+      commandType: "project.create",
+      acceptedAt: yield* DateTime.now,
+      event: {
+        ...createdProject,
+        type: "project.created",
+        payload: {
+          projectId,
+          title: project.title,
+          workspaceRoot: project.workspaceRoot,
+          defaultModelSelection: project.defaultModelSelection,
+          scripts: project.scripts,
+          createdAt: project.createdAt,
+          updatedAt: project.updatedAt,
+        },
+      },
+    });
+    return projectCommand;
+  });
 
 it.effect("Auto launches and local delegation bind a concrete account before replay", () =>
   Effect.gen(function* () {
@@ -167,19 +321,7 @@ it.effect("Auto launches and local delegation bind a concrete account before rep
       clientLaunchTestAdapter,
       { ...clientLaunchTestAdapter, instanceId: winnerId },
     ];
-    const project = {
-      id: projectId,
-      title: "Auto",
-      workspaceRoot: cwd,
-      repositoryIdentity: null,
-      faviconPath: null,
-      defaultModelSelection: modelSelection,
-      defaultThreadEnvMode: null,
-      scripts: [],
-      createdAt: "2026-06-20T00:00:00.000Z",
-      updatedAt: "2026-06-20T00:00:00.000Z",
-      deletedAt: null,
-    };
+    const project = autoProject(cwd);
     const h = makeHarness({
       adapters,
       providers: [representative, firstWinner],
@@ -205,39 +347,7 @@ it.effect("Auto launches and local delegation bind a concrete account before rep
     yield* Effect.gen(function* () {
       const context = yield* caller;
       const sink = yield* EventSink.EventSinkV2;
-      const projectCommand = (operation: string) => {
-        const commandId = CommandId.make(`command:test:auto-project-${operation}`);
-        return {
-          eventId: EventId.make(`${commandId}:event`),
-          aggregateKind: "project" as const,
-          aggregateId: projectId,
-          occurredAt: project.updatedAt,
-          commandId,
-          causationEventId: null,
-          correlationId: null,
-          metadata: {},
-        };
-      };
-      const createdProject = projectCommand("create");
-      yield* sink.commitProjectCommand({
-        commandId: createdProject.commandId,
-        projectId,
-        commandType: "project.create",
-        acceptedAt: yield* DateTime.now,
-        event: {
-          ...createdProject,
-          type: "project.created",
-          payload: {
-            projectId,
-            title: project.title,
-            workspaceRoot: project.workspaceRoot,
-            defaultModelSelection: project.defaultModelSelection,
-            scripts: project.scripts,
-            createdAt: project.createdAt,
-            updatedAt: project.updatedAt,
-          },
-        },
-      });
+      const projectCommand = yield* createAutoProject(project);
       const auto = {
         projectId,
         title: "Auto",
@@ -642,6 +752,27 @@ it.effect("Auto launches and local delegation bind a concrete account before rep
       assert.isDefined(aliasLaunch?.threadId);
       assert.isTrue(Exit.isFailure(retargetedRoot));
       assert.isNull(yield* context.threads.getThreadShell(aliasLaunch!.threadId!));
+
+      const parentRun = (yield* context.threads.getThreadRecords(unkeyed.threadId, ["runs"]))
+        .runs[0]!;
+      yield* context.threads.dispatch({
+        type: "run.interrupt",
+        commandId: CommandId.make("command:test:stop-auto-parent"),
+        threadId: unkeyed.threadId,
+        runId: parentRun.id,
+        holdQueue: true,
+      });
+      const selections = select.mock.calls.length;
+      const checkouts = h.createWorktree.mock.calls.length;
+      const afterStop = yield* mcp.delegateTask(scope, {
+        ...task,
+        mode: "wait",
+        clientRequestId: "family-auto-worktree",
+      });
+      assert.equal(afterStop.taskId, freshCheckout.taskId);
+      assert.equal(afterStop.childThreadId, freshCheckout.childThreadId);
+      assert.lengthOf(select.mock.calls, selections);
+      assert.lengthOf(h.createWorktree.mock.calls, checkouts);
     }).pipe(Effect.provide(OrchestrationMcp.layer.pipe(Layer.provideMerge(dependencies))));
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

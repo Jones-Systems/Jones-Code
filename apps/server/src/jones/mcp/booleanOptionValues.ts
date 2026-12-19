@@ -1,3 +1,4 @@
+import { withLegacyUltracodeEffort } from "@t3tools/shared/model";
 import type {
   ModelSelection,
   ProviderOptionDescriptor,
@@ -29,6 +30,21 @@ export function withBooleanOptionValues<
   return selections.map((selection) =>
     spellsBoolean(selection) ? { id: selection.id, value: selection.value === "true" } : selection,
   );
+}
+
+/** Normalize each layer before merging. Keep duplicates within a layer visible to admission. */
+export function normalizeLaunchOptions(
+  descriptors: readonly ProviderOptionDescriptor[] | undefined,
+  requested: ModelSelection["options"],
+  inherited?: ModelSelection["options"],
+): ModelSelection["options"] {
+  const normalize = (options: ModelSelection["options"]) =>
+    withLegacyUltracodeEffort(descriptors, withBooleanOptionValues(descriptors, options));
+  const explicit = normalize(requested);
+  if (!inherited?.length || explicit?.length === 0) return explicit;
+  const held = normalize(inherited)!;
+  const overrides = new Set(explicit?.map(({ id }) => id));
+  return [...held.filter(({ id }) => !overrides.has(id)), ...(explicit ?? [])];
 }
 
 /** The same for a whole selection, by the options its provider declares on any of its models. */

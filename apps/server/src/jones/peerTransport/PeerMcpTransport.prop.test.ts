@@ -601,6 +601,50 @@ const assertHonestDisposition = (failure: OrchestratorMcpFailure, harness: Harne
 };
 
 describe("PeerMcpTransport.call (properties)", () => {
+  it.effect.each(["text", "structured", "rpc"] as const)(
+    "preserves routing details in a %s refusal",
+    (kind) =>
+      Effect.gen(function* () {
+        const refusal = {
+          code: "provider_unavailable",
+          message: "Waiting for allowance.",
+          details: {
+            accountRouting: {
+              code: "no_available_allowance",
+              reason: "phaseStalled",
+              nextResetAt: "2026-12-19T21:00:00.000Z",
+            },
+          },
+        };
+        const { exit } = yield* runCall({
+          script: (method, id) =>
+            method !== "tools/call"
+              ? initializeOk(id)
+              : {
+                  _tag: "json",
+                  sse: false,
+                  body: {
+                    jsonrpc: "2.0",
+                    id,
+                    ...(kind === "rpc"
+                      ? { error: { code: -32000, message: "refused", data: refusal } }
+                      : {
+                          result: {
+                            isError: true,
+                            ...(kind === "text"
+                              ? { content: [{ type: "text", text: JSON.stringify(refusal) }] }
+                              : { content: [], structuredContent: refusal }),
+                          },
+                        }),
+                  },
+                },
+        });
+        const failure = assertTypedFailure(exit)!;
+        assert.equal(failure.code, refusal.code);
+        assert.equal(failure.message, refusal.message);
+        assert.deepStrictEqual(failure.details, refusal.details);
+      }),
+  );
   it.effect.prop(
     "classifies every peer answer into exactly one of success, refusal, transport loss or failure",
     [toolReplyCase],

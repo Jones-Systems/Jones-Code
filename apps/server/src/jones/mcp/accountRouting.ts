@@ -64,6 +64,13 @@ const fromAutoAccountError = (error: AccountAutoRoutingError) =>
         ? "invalid_request"
         : "provider_unavailable",
     message: error.message,
+    details: {
+      accountRouting: {
+        code: error.code,
+        ...(error.reason === undefined ? {} : { reason: error.reason }),
+        ...(error.nextResetAt === undefined ? {} : { nextResetAt: error.nextResetAt }),
+      },
+    },
   });
 
 export const existingAccountRoutingWorkspaceRequired = () =>

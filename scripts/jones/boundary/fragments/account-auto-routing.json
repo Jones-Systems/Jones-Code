@@ -20,6 +20,10 @@
   "tombstones": [],
   "allowedImports": [
     {
+      "from": "apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts",
+      "to": "apps/server/src/jones/accountRouting/claudeLaunch.testkit.ts"
+    },
+    {
       "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
       "to": "apps/server/src/jones/accountRouting/routingPolicyStore.ts"
     },
