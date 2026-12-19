@@ -342,7 +342,7 @@ const scenario = (mode: "chain" | "all-unavailable" | (typeof autoModes)[number]
       };
       const adapter = {} as ProviderInstance["orchestrationAdapter"];
       registerFamilyAdapter(adapter, {
-        driverKind: Codex.CODEX_DRIVER_KIND,
+        driverKind: CodexAdapterSupport.CODEX_DRIVER_KIND,
         observe: () =>
           Effect.gen(function* () {
             probes++;
@@ -823,7 +823,7 @@ const scenario = (mode: "chain" | "all-unavailable" | (typeof autoModes)[number]
             starts.map((row) => row.inputMarker),
             ["SYNTHETIC_ORIGINAL"],
           );
-          assert.isDefined(reactiveAccountLimit(Codex.CODEX_DRIVER_KIND, digest("A"), observed));
+          assert.isDefined(reactiveAccountLimit(CodexAdapterSupport.CODEX_DRIVER_KIND, digest("A"), observed));
           return;
         }
         if (mode === "auto-native") {
@@ -831,7 +831,7 @@ const scenario = (mode: "chain" | "all-unavailable" | (typeof autoModes)[number]
             ["A", "SYNTHETIC_ORIGINAL"],
             ["C", "SYNTHETIC_CONTINUATION"],
           ]);
-          assert.isDefined(reactiveAccountLimit(Codex.CODEX_DRIVER_KIND, digest("A"), observed));
+          assert.isDefined(reactiveAccountLimit(CodexAdapterSupport.CODEX_DRIVER_KIND, digest("A"), observed));
           return;
         }
         assert.deepEqual(
@@ -910,7 +910,7 @@ const scenario = (mode: "chain" | "all-unavailable" | (typeof autoModes)[number]
             { runtimeMode: "full-access", interactionMode: "default" },
           );
         }
-        const limited = reactiveAccountLimit(Codex.CODEX_DRIVER_KIND, digest("A"), observed);
+        const limited = reactiveAccountLimit(CodexAdapterSupport.CODEX_DRIVER_KIND, digest("A"), observed);
         if (mode === "auto-limit" || mode === "auto-early-limit")
           assert.isAbove(limited?.resetsAt ?? 0, observed);
 
