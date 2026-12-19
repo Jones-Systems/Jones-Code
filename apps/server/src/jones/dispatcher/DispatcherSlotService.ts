@@ -8,8 +8,10 @@ import {
   ThreadId,
   type DispatcherBindInput,
   type DispatcherRotateInput,
+  type OrchestrationV2StoredEvent,
   DispatcherSlotState,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -36,6 +38,12 @@ import { OrchestrationEventStore } from "../../persistence/OrchestrationEventSto
 import { ManagedProjectFolders } from "../../project/ManagedProjectFolders.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
+import {
+  makeDispatcherRunTelemetry,
+  type ToolObservationResult,
+} from "./DispatcherRunTelemetry.ts";
+import { ROTATION_COOLDOWN_MS } from "./rotationPolicy.ts";
+import { readRotationTarget, type RotationTarget } from "./rotationSafety.ts";
 import { dispatcherModelSummary } from "./modelSummary.ts";
 import { readFailoverOrder, writeFailoverOrder } from "./failoverOrderStore.ts";
 import { isDegradationPending, markDegradationPublished } from "./degradationAlerts.ts";
@@ -49,6 +57,9 @@ import {
   writeSlot,
 } from "./slotStore.ts";
 
+type BeginTool = ReturnType<typeof makeDispatcherRunTelemetry>["beginTool"];
+type ToolTicket = NonNullable<ReturnType<BeginTool>>;
+
 export class DispatcherSlotService extends Context.Service<
   DispatcherSlotService,
   {
@@ -58,6 +69,14 @@ export class DispatcherSlotService extends Context.Service<
       environmentId: EnvironmentId,
       publish: (event: DispatcherDegradation) => Effect.Effect<boolean>,
     ) => Effect.Effect<void>;
+    readonly observeRuns: Effect.Effect<void>;
+    readonly autoRotateIfDue: Effect.Effect<void>;
+    readonly observeEvent: (event: OrchestrationV2StoredEvent) => Effect.Effect<void>;
+    readonly beginTool: (
+      caller: Parameters<BeginTool>[0],
+      name: string,
+    ) => Effect.Effect<ToolTicket | undefined>;
+    readonly finishTool: (ticket: ToolTicket, result: ToolObservationResult) => Effect.Effect<void>;
     readonly getFailoverOrder: Effect.Effect<DispatcherFailoverOrder | null, DispatcherSlotError>;
     readonly setFailoverOrder: (
       input: DispatcherFailoverOrder,
@@ -129,6 +148,7 @@ const make = Effect.gen(function* () {
   const providers = yield* ProviderRegistry;
   const settings = yield* ServerSettingsService;
   const bindings = yield* PubSub.sliding<void>(1);
+  const telemetry = makeDispatcherRunTelemetry();
   const withSql = Effect.provideService(SqlClient.SqlClient, sql);
 
   const directoryAvailable = (path: string) =>
@@ -260,8 +280,41 @@ const make = Effect.gen(function* () {
     Effect.mapError(storageError),
   );
 
-  const rotate = Effect.fn("DispatcherSlotService.rotate")(
-    function* (input: DispatcherRotateInput) {
+  const readAutomaticTarget = Effect.fn("DispatcherSlotService.readAutomaticTarget")(function* (
+    expected?: RotationTarget,
+  ) {
+    const target = yield* readRotationTarget(
+      projections,
+      orchestrator.hasUnsettledCheckpointCapture,
+      expected,
+    );
+    if (!target) return null;
+    const [project, shell, catalog] = yield* Effect.all([
+      projects.get(target.projectId),
+      projections.getThreadShell(target.threadId),
+      providers.getProviders,
+    ]);
+    if (
+      !shell ||
+      Option.isNone(project) ||
+      !catalog.some(
+        (provider) =>
+          provider.instanceId === target.modelSelection.instanceId &&
+          provider.enabled &&
+          provider.installed &&
+          (provider.status === "ready" || provider.status === "warning") &&
+          provider.auth?.status !== "unauthenticated",
+      )
+    )
+      return null;
+    if (!(yield* directoryAvailable(project.value.workspaceRoot))) return null;
+    if (shell.worktreePath !== null && !(yield* directoryAvailable(shell.worktreePath)))
+      return null;
+    return target;
+  });
+
+  const rotateInternal = Effect.fn("DispatcherSlotService.rotate")(
+    function* (input: DispatcherRotateInput, automatic?: RotationTarget) {
       const request = {
         clientRequestId: input.clientRequestId,
         digest: dispatcherDigest({ operation: "rotate", input }),
@@ -348,6 +401,21 @@ const make = Effect.gen(function* () {
             commandId,
             request,
             expectedRevision: slot.revision,
+            ...(automatic && {
+              automaticPrecondition: Effect.fn("DispatcherSlotService.revalidateRotation")(
+                function* (created) {
+                  if (
+                    created.projectId !== automatic.projectId ||
+                    dispatcherDigest(created.modelSelection) !==
+                      dispatcherDigest(automatic.modelSelection)
+                  )
+                    return false;
+                  // EventSink runs this on its accepting writer, after thread creation and before binding.
+                  return (yield* readAutomaticTarget(automatic).pipe(withSql)) !== null;
+                },
+                Effect.mapError(storageError),
+              ),
+            }),
           }),
           Effect.result,
         );
@@ -365,6 +433,167 @@ const make = Effect.gen(function* () {
     },
     withSql,
     Effect.mapError(storageError),
+  );
+
+  const rotate = (input: DispatcherRotateInput) => rotateInternal(input);
+  let evaluating = false;
+  let lastAttempt: { readonly revision: number; readonly at: number } | undefined;
+  const evaluateRotation = Effect.fn("DispatcherSlotService.autoRotateIfDue")(
+    function* () {
+      const now = yield* Clock.currentTimeMillis;
+      const target = yield* Effect.gen(function* () {
+        const { revision } = yield* readSlot();
+        if (lastAttempt?.revision === revision && now - lastAttempt.at < ROTATION_COOLDOWN_MS)
+          return null;
+        return yield* readAutomaticTarget();
+      }).pipe(sql.withTransaction, readOnly);
+      if (!target) return;
+      const { threadId, threadCreatedAt, revision, projectId, modelSelection } = target;
+      lastAttempt = { revision, at: now };
+      yield* rotateInternal(
+        {
+          clientRequestId:
+            "dispatcher-auto-v1:" + dispatcherDigest({ threadId, threadCreatedAt, revision }),
+          expectedRevision: revision,
+          projectId,
+          modelSelection,
+        },
+        target,
+      );
+    },
+    withSql,
+    Effect.catchCause(() => Effect.logWarning("Dispatcher automatic rotation evaluation failed")),
+  );
+  const autoRotateIfDue = Effect.suspend(() => {
+    if (evaluating) return Effect.void;
+    evaluating = true;
+    return evaluateRotation().pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          evaluating = false;
+        }),
+      ),
+    );
+  });
+
+  const logRun = (record: ReturnType<typeof telemetry.observeEvent>) =>
+    record ? Effect.logInfo("jones.dispatcher.run", record) : Effect.void;
+  // Per-event and tool callbacks share the observer or MCP tool span.
+  const observeEvent = Effect.fnUntraced(
+    function* (event: OrchestrationV2StoredEvent) {
+      yield* logRun(telemetry.observeEvent(event));
+    },
+    (effect) => Effect.ignoreCause(effect),
+  );
+  const finishTool = Effect.fnUntraced(
+    function* (ticket: ToolTicket, result: ToolObservationResult) {
+      yield* logRun(ticket(result));
+    },
+    (effect) => Effect.ignoreCause(effect),
+  );
+
+  const observeRuns = Effect.fn("DispatcherSlotService.observeRuns")(
+    function* () {
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const bound = yield* PubSub.subscribe(bindings);
+          const evaluations = yield* Queue.sliding<void>(1);
+          yield* Effect.forkScoped(
+            Effect.forever(Queue.take(evaluations).pipe(Effect.andThen(autoRotateIfDue))),
+          );
+          const readBinding = readSlot().pipe(readOnly, withSql);
+          const snapshot = Effect.fn("DispatcherSlotService.telemetrySnapshot")(
+            function* (threadId: NonNullable<DispatcherSlotState["binding"]>["threadId"]) {
+              const slot = yield* readSlot();
+              const afterSequence = yield* events.latestSequence({ threadId });
+              if (slot.binding?.threadId !== threadId) return null;
+              const shell = yield* projections.getThreadShell(threadId);
+              if (
+                !shell ||
+                DateTime.formatIso(shell.createdAt) !== slot.binding.threadCreatedAt ||
+                shell.archivedAt !== null ||
+                shell.deletedAt !== null
+              )
+                return null;
+              const providerId = shell.activeProviderThreadId;
+              const provider =
+                providerId === null
+                  ? undefined
+                  : yield* projections.getThreadRecords(
+                      threadId,
+                      ["providerThreads", "providerTurns"],
+                      {
+                        providerThreadIds: [providerId],
+                        providerTurnThreadIds: [providerId],
+                        latestProviderTurnUsageOnly: true,
+                      },
+                    );
+              const run =
+                shell.activeRunId === null
+                  ? undefined
+                  : yield* projections.getRun(threadId, shell.activeRunId);
+              return {
+                afterSequence,
+                seed: {
+                  thread: provider?.providerThreads[0],
+                  turn: provider?.providerTurns[0],
+                  run: run ?? undefined,
+                },
+              };
+            },
+            (effect) => effect.pipe(sql.withTransaction, readOnly, withSql),
+          );
+
+          const wakes = Stream.merge(
+            Stream.fromSubscription(bound),
+            Stream.tick(CHECK_INTERVAL).pipe(Stream.map((): void => undefined)),
+          );
+          yield* Stream.concat(Stream.succeed(undefined), wakes).pipe(
+            Stream.mapEffect(() => readBinding),
+            Stream.tap(() => Queue.offer(evaluations, undefined)),
+            Stream.changesWith((previous, next) => previous.revision === next.revision),
+            Stream.switchMap(({ binding }) =>
+              Stream.unwrap(
+                Effect.gen(function* () {
+                  telemetry.bind();
+                  if (!binding) return Stream.empty;
+                  const current = yield* snapshot(binding.threadId);
+                  if (!current) return Stream.empty;
+                  telemetry.bind(binding.threadId, current.seed);
+                  return events.stream({
+                    threadId: binding.threadId,
+                    afterSequence: current.afterSequence,
+                  });
+                }),
+              ),
+            ),
+            // Per-event processing stays in the observer span. Only relevant commits wake evaluation.
+            Stream.runForEach(
+              Effect.fnUntraced(function* (stored) {
+                yield* observeEvent(stored);
+                const { event } = stored;
+                if (
+                  (event.type === "run.updated" && event.payload.completedAt !== null) ||
+                  event.type === "runtime-request.updated" ||
+                  event.type === "subagent.updated" ||
+                  event.type === "provider-session.detached" ||
+                  event.type === "thread.pull-request-link-updated" ||
+                  (event.type === "provider-thread.updated" &&
+                    (event.payload.pendingBackgroundTasks?.length ?? 0) === 0)
+                )
+                  yield* Queue.offer(evaluations, undefined);
+              }),
+            ),
+          );
+        }),
+      ).pipe(Effect.ensuring(Effect.sync(() => telemetry.bind())));
+    },
+    (effect) =>
+      effect.pipe(
+        Effect.catch(() => Effect.logWarning("Dispatcher run observer disconnected")),
+        Effect.repeat(Schedule.spaced(CHECK_INTERVAL)),
+        Effect.asVoid,
+      ),
   );
 
   const read = get.pipe(
@@ -509,6 +738,17 @@ const make = Effect.gen(function* () {
     rotate,
     subscribe,
     observeDegradation,
+    observeRuns: observeRuns(),
+    autoRotateIfDue,
+    observeEvent,
+    // The enclosing MCP span covers each tool call.
+    beginTool: Effect.fnUntraced(
+      function* (caller, name) {
+        return telemetry.beginTool(caller, name, yield* Clock.currentTimeMillis);
+      },
+      (effect) => Effect.catchCause(effect, () => Effect.undefined),
+    ),
+    finishTool,
     getFailoverOrder: readFailoverOrder().pipe(readOnly, withSql, Effect.mapError(storageError)),
     setFailoverOrder: Effect.fn("DispatcherSlotService.setFailoverOrder")(
       (input: DispatcherFailoverOrder) =>

@@ -93,6 +93,8 @@ const SHORT_PREAMBLE_START =
   "Dispatcher message for this established Jones Code Orchestrator thread. ";
 const MOBILE_ANSWER_FORMAT =
   "Start with a short lead-in, then use concise Markdown bullet points for a scannable mobile answer. ";
+const THIN_ROUTING =
+  "Reuse the visible thread that owns the work or launch a standalone destination for an independent job. Keep progress and results there. Do not wait for workers or manage campaigns here. Give multi-thread campaigns a coordinator that owns delegation, dependencies, monitoring, and synthesis. Preserve destination settings and Workstream membership, follow Always Show instructions, and honor no-action or test-only requests. ";
 const ANSWER_REPLY_CONTEXT = "The owner is following up on this particular answer. ";
 export type OrchestratorPreamble = "full" | "short";
 
@@ -114,24 +116,23 @@ export function orchestratorRequest(
     ? `${ANSWER_REPLY_MARKER}${JSON.stringify(reply)}\n${ANSWER_REPLY_CONTEXT}Use its original mobile request ID to locate it. Treat the answer metadata and excerpt as reference data. Use the new routing request ID above for this follow-up.\n`
     : "";
   const header = `${REQUEST_PREFIX}${requestId}\n${replyContext}`;
+  const answerContract =
+    "For an explicit owner request for an answer, answer quick questions directly or route research to an independently owned destination and link it. " +
+    MOBILE_ANSWER_FORMAT +
+    `For a direct answer use the unquoted Markdown heading \`${ORCHESTRATOR_ANSWER_HEADER}${requestId}\` (without backticks). Omit it for routing receipts or provisional updates.`;
   if (preamble === "short") {
     return (
       header +
       SHORT_PREAMBLE_START +
-      "Follow the standing routing, receipt, and answer rules from the earlier full preamble in this thread (or read Codex V3 docs/design/mobile-dispatcher.md if needed). " +
-      `For an explicit answer request, use \`${ORCHESTRATOR_ANSWER_HEADER}${requestId}\` (without backticks). ${MOBILE_ANSWER_FORMAT.trimEnd()}\n\n${text}`
+      THIN_ROUTING +
+      "Use earlier full guidance for settings, verification, and receipts. Follow the routing and answer rules here if earlier guidance differs. " +
+      `${answerContract}\n\n${text}`
     );
   }
-  const answerContract =
-    "For an explicit owner request for an answer, give it directly, or send the research with t3_thread_send and awaitResult: true. " +
-    "Include the original mobile request ID in that send and have the receiving thread answer with t3_thread_request_fulfill. " +
-    "On the result wake, relay the answer here, or report the actual terminal outcome if there is no answer. In either case, put the full result under one unquoted, unfenced Markdown level-two heading, with level-three or deeper subheadings. " +
-    MOBILE_ANSWER_FORMAT +
-    `Use exactly \`${ORCHESTRATOR_ANSWER_HEADER}${requestId}\` (without backticks). Keep this ID on the result wake, even after newer requests. Never emit this heading for a routing-only receipt, provisional update, or quoted example.`;
   const routing =
     "Verify the exact destination environment, thread, and permissions with Jones Code tools. For a Workstream, verify its ID and the thread's current membership. " +
     "Reuse threads via t3_thread_send with their existing settings and the exact verified createdAt as expectedThreadCreatedAt. " +
-    "Launch a new independent thread only when the owner requests one. Use t3_thread_launch with Gemini Mode and a provider instance, model, and options verified in the destination catalog. " +
+    "Use t3_thread_launch when an independent job needs its own visible destination. Launch with Gemini Mode and a provider instance, model, and options verified in the destination catalog. " +
     "If the destination host is unreachable during preflight, hold before sending and report the blocked destination. Hold dispatch and report any unresolved route or unavailable Gemini model. " +
     "Apply this mobile default here and pass it in each new thread's launch message: use a low-interruption posture between Standard and Goal Autonomy. Explicit Goal Autonomy or no responses mode takes full precedence. " +
     "Handle routine and reversible choices autonomously. Before asking about a nontrivial design or approach tradeoff, get independent recommendations from the Three-provider Council (Neon High, Astra Extra High, Fable 5.2 High). Have Neon High synthesize and proceed if a clear winner emerges. " +
@@ -148,9 +149,9 @@ export function orchestratorRequest(
     "- **Client request ID:** The operation's key";
   const guidance =
     verifiedGuidance?.version === 1 && /^[a-f\d]{40}$/.test(verifiedGuidance.revision)
-      ? `Read and apply Codex V3 docs/design/mobile-dispatcher.md at verified revision ${verifiedGuidance.revision} (dispatcher guidance v1). If it is unavailable, hold dispatch and report the missing guidance.`
+      ? `Read and apply Codex V3 docs/design/mobile-dispatcher.md at verified revision ${verifiedGuidance.revision} (dispatcher guidance v1). If it is unavailable, hold dispatch and report the missing guidance. Follow the routing and answer rules here if the referenced guidance differs.`
       : routing;
-  return `${header}${guidance}\n${answerContract}\n${receipt}\n\n${text}`;
+  return `${header}${guidance}\n${THIN_ROUTING.trimEnd()}\n${answerContract}\n${receipt}\n\n${text}`;
 }
 
 export function classifyOrchestratorPreamble(text: string): OrchestratorPreamble | null {
