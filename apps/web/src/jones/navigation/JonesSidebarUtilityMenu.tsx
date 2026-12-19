@@ -22,7 +22,6 @@ import { PullRequestGlyph } from "../../components/pullRequest/pullRequestIcons"
 import { readPullRequestListPreferences } from "../../components/pullRequest/pullRequestListPreferences";
 import { useNavigateToMainApp } from "../../components/sidebar/mainAppLocation";
 import { SidebarUpdatePill } from "../../components/sidebar/SidebarUpdatePill";
-import { SidebarHostPressureWarning } from "../../components/sidebar/SidebarHostPressureWarning";
 import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
 import { isNavigationEntryShown, navigationEntryForPath } from "./navigationEntries";
 
@@ -138,7 +137,6 @@ export const JonesSidebarUtilityMenu = memo(function JonesSidebarUtilityMenu({
         <SidebarMenu className="w-auto max-w-full flex-auto flex-row flex-wrap items-center justify-end empty:hidden [&>li]:min-w-8">
           <SidebarThreadUndoNotice />
           <SidebarUpdatePill />
-          <SidebarHostPressureWarning />
           <SidebarSlowRequestWarning />
           {account ? (
             <SidebarMenuItem className="shrink-0 empty:hidden">{account}</SidebarMenuItem>

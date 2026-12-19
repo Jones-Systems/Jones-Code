@@ -1,6 +1,6 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { assert, describe, expect, it } from "@effect/vitest";
 import {
   CommandId,
   EnvironmentId,
@@ -52,6 +52,8 @@ import * as Dispatcher from "./DispatcherSlotService.ts";
 import { dispatcherDigest, RotationCommit, ROTATION_COMMAND_PREFIX } from "./slotStore.ts";
 import { isDegradationPending, markDegradationPublished } from "./degradationAlerts.ts";
 import { dispatcherRpcHandlers } from "./ws.ts";
+import { rotationIsDue } from "./rotationPolicy.ts";
+import { subagentBlocksRotation } from "./rotationSafety.ts";
 
 const projectId = ProjectId.make("dispatcher-fixture-project");
 const threadId = ThreadId.make("original-dispatcher");
@@ -811,3 +813,31 @@ it.effect("aborts thread creation and slot acceptance when the writer preconditi
     assert.equal((yield* dispatcher.get).binding?.threadId, threadId);
   }).pipe(Effect.provide(layer)),
 );
+
+describe("Dispatcher rotation eligibility", () => {
+  const age = 86_400_000;
+  const evidence = { now: age, threadCreatedAt: 0, completedRun: true, usedTokens: null };
+
+  it("requires a completed run even when both thresholds are met", () => {
+    expect(rotationIsDue({ ...evidence, completedRun: false, usedTokens: 150_000 })).toBe(false);
+  });
+
+  it("compares both thresholds inclusively and permits age without token evidence", () => {
+    expect(rotationIsDue(evidence)).toBe(true);
+    expect(rotationIsDue({ ...evidence, now: age - 1, usedTokens: 99_999 })).toBe(false);
+    expect(rotationIsDue({ ...evidence, now: age - 1, usedTokens: 100_000 })).toBe(true);
+  });
+});
+
+describe("Dispatcher child completion guards", () => {
+  it("requires both terminal execution and finished completion delivery", () => {
+    expect(subagentBlocksRotation({ status: "completed" })).toBe(false);
+    expect(subagentBlocksRotation({ status: "running" })).toBe(true);
+    expect(
+      subagentBlocksRotation({
+        status: "completed",
+        completionDelivery: { state: "pending", observedByRunId: null },
+      }),
+    ).toBe(true);
+  });
+});

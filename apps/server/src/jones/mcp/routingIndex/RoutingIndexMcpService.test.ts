@@ -11,19 +11,27 @@ import {
 import { newPersonalWorkstream } from "@t3tools/contracts/jones/workstreamsPersonal";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import * as Tool from "effect/ai/Tool";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Projection from "../../../orchestration-v2/ProjectionStore.ts";
 import * as ServerConfig from "../../../config.ts";
 import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
+import * as Invocation from "../../../mcp/McpInvocationContext.ts";
+import * as Access from "../../../mcp/McpToolAccess.ts";
 import * as ProviderRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
-import * as ProviderReplay from "../../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderReplay from "../../../../testkit/ProviderReplayHarness.ts";
 import * as Workstreams from "../../workstreams/personal/service.ts";
 import * as RoutingIndex from "./RoutingIndexMcpService.ts";
+import { RoutingIndexHandlersLive } from "./handlers.ts";
+import { rankThreads, type RoutingCandidate } from "./ranking.ts";
 import { ownerMessageBatch } from "./reads.ts";
+import { RoutingIndexToolkit } from "./tools.ts";
 
 const stamp = "2026-12-19T10:00:00.000Z";
 const now = DateTime.makeUnsafe(stamp);
@@ -217,4 +225,110 @@ it.effect("seeks owner excerpts by index and hydrates only matched winners", () 
     expect(filtered.totalUnsettled).toBe(0);
     expect(hydrated).toHaveLength(2);
   }).pipe(Effect.provide(layer));
+});
+
+it.effect("requires orchestration capability before exposing owner text", () =>
+  Effect.gen(function* () {
+    let calls = 0;
+    const service = Layer.succeed(RoutingIndex.RoutingIndexMcpService, {
+      read: ({ limit }) =>
+        Effect.sync(() => {
+          calls++;
+          expect(limit).toBe(1);
+          return {
+            threads: [],
+            workstreams: [],
+            returnedCount: 0,
+            totalUnsettled: 0,
+            truncated: false,
+          };
+        }),
+    });
+    const toolkit = yield* RoutingIndexToolkit.pipe(
+      Effect.provide(
+        Access.HandlersLayer.layer(RoutingIndexHandlersLive).pipe(Layer.provide(service)),
+      ),
+    );
+    const invoke = (capabilities: ReadonlySet<Invocation.McpCapability>) =>
+      toolkit.handle("t3_routing_index", { limit: 1 }).pipe(
+        Stream.unwrap,
+        Stream.runCollect,
+        Effect.provide(service),
+        Effect.provideService(Invocation.McpInvocationContext, {
+          environmentId: EnvironmentId.make("local"),
+          requestNamespace: "test",
+          thread: undefined,
+          client: undefined,
+          capabilities,
+          issuedAt: 1,
+        }),
+      );
+    const denied = yield* invoke(new Set());
+    expect(denied.at(-1)?.result).toMatchObject({
+      _tag: "McpCapabilityUnavailableError",
+      capability: "orchestration",
+    });
+    expect(calls).toBe(0);
+    const allowed = yield* invoke(new Set(["orchestration"]));
+    expect(allowed.at(-1)?.result).toMatchObject({ returnedCount: 0 });
+    expect(calls).toBe(1);
+    const { annotations } = RoutingIndexToolkit.tools.t3_routing_index;
+    expect(Context.getOrUndefined(annotations, Tool.Readonly)).toBe(true);
+    expect(Context.getOrUndefined(annotations, Tool.Destructive)).toBe(false);
+  }),
+);
+
+const thread = (id: string, fields: Partial<RoutingCandidate> = {}): RoutingCandidate => ({
+  threadId: ThreadId.make(id),
+  projectId: ProjectId.make("project-1"),
+  projectTitle: null,
+  title: id,
+  branch: null,
+  updatedAt: "2026-12-18T12:00:00.000Z",
+  workstreamName: null,
+  workstreamId: null,
+  workstreamDescription: null,
+  lastNonTrivialOwnerExcerpt: null,
+  ...fields,
+});
+
+it("scores NFKC matches across fields and keeps reasons bounded", () => {
+  const rows = [
+    thread("recent", { updatedAt: "2026-12-19T12:00:00.000Z" }),
+    thread("excerpt", { lastNonTrivialOwnerExcerpt: "The routing index is ready" }),
+    thread("desc", { workstreamDescription: "Engine for the index routing work" }),
+    thread("prefix", { title: "Improve routing index now" }),
+    thread("workstream", { workstreamName: "Routing Index" }),
+    thread("project", { projectTitle: "routing index" }),
+    thread("branch", { branch: "ROUTING INDEX" }),
+    thread("exact", { title: "Ｒｏｕｔｉｎｇ Index" }),
+  ];
+  const compact = (includeAll: boolean) =>
+    rankThreads(rows, { query: " routing  Index ", includeAll }).page.map(
+      ({ candidate, matchReason }) => [candidate.threadId, matchReason],
+    );
+  expect(compact(true)).toEqual([
+    ["exact", "exact_title"],
+    ["branch", "branch"],
+    ["project", "project"],
+    ["workstream", "workstream"],
+    ["prefix", "title"],
+    ["desc", "description"],
+    ["excerpt", "owner_excerpt"],
+    ["recent", "recent"],
+  ]);
+  expect(compact(false)).toHaveLength(7);
+});
+
+it("sorts by recency and then ascending id with or without a query", () => {
+  const rows = [
+    thread("z", { title: "Title" }),
+    thread("a", { title: "Title" }),
+    thread("b", { title: "Title", updatedAt: "2026-12-19T12:00:00.000Z" }),
+  ];
+  for (const query of ["Title", " "]) {
+    const result = rankThreads(rows, { query, limit: 2 });
+    expect(result.truncated).toBe(true);
+    expect(result.page.map(({ candidate }) => candidate.threadId)).toEqual(["b", "a"]);
+  }
 });

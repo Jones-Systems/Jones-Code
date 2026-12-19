@@ -17,7 +17,7 @@ import {
   useWorkspaceTabsSelector,
 } from "../layout/workspace/WorkspaceTabsContext";
 import { FabTopContext } from "./FabScrollContext";
-import { HostPressurePill, type OpenThread } from "./HostPressurePill";
+import type { OpenThread } from "./HostPressurePill";
 import {
   dismissThreadUndoNotice,
   readThreadUndoNotice,
@@ -25,9 +25,9 @@ import {
 } from "./thread-undo-notice";
 
 /**
- * The bottom notice slot: an undo while one is offered, otherwise the machine load pill.
- * `onClearanceChange` reports how far above the bottom a list must end to stay clear of the
- * pill. The brief undo notice keeps what was reserved, so the list does not jump around it.
+ * The bottom notice slot: the selection bar while selecting threads, otherwise an undo toast
+ * while one is offered. `onClearanceChange` reports how far above the bottom a list must end
+ * to stay clear of the active notice.
  */
 export function ThreadUndoNotice(props: {
   readonly visible: boolean;
@@ -153,15 +153,7 @@ export function ThreadUndoNotice(props: {
     >
       {hasSelectionBar ? (
         props.selectionBar
-      ) : notice === null ? (
-        <HostPressurePill
-          onOpenThread={props.onOpenThread}
-          onCollapsedHeightChange={(height) => {
-            pillHeight.current = height;
-            reportClearance();
-          }}
-        />
-      ) : (
+      ) : notice === null ? null : (
         <Toast
           message={undoMessage}
           action={{

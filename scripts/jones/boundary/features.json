@@ -7,8 +7,6 @@
       "id": "routing-index",
       "tests": [
         "apps/server/src/jones/mcp/routingIndex/RoutingIndexMcpService.test.ts",
-        "apps/server/src/jones/mcp/routingIndex/handlers.test.ts",
-        "apps/server/src/jones/mcp/routingIndex/ranking.test.ts",
         "packages/contracts/src/jones/routingIndex.test.ts",
         "apps/server/src/jones/mcp/registrationInventory.test.ts",
         "apps/server/src/jones/ingressProvenance/IngressProvenanceService.test.ts",
@@ -244,8 +242,6 @@
         "infra/relay/stories/jones/DispatcherDegradation.story.ts",
         "apps/server/src/jones/dispatcher/DispatcherSlotService.test.ts",
         "apps/server/src/jones/dispatcher/DispatcherRunTelemetry.test.ts",
-        "apps/server/src/jones/dispatcher/rotationPolicy.test.ts",
-        "apps/server/src/jones/dispatcher/rotationSafety.test.ts",
         "apps/server/src/jones/dispatcher/failoverOrderStore.test.ts",
         "apps/web/src/jones/dispatcher/model.test.ts",
         "apps/web/src/jones/dispatcher/DispatcherNotificationCoordinator.browser.test.tsx",
@@ -3430,7 +3426,6 @@
       "tests": [
         "apps/server/src/workspace/WorkspaceEntries.test.ts",
         "apps/server/src/jones/workspace/workspaceEntriesRefresh.test.ts",
-        "apps/server/src/jones/workspace/writeRefreshBarrier.test.ts",
         "apps/server/src/workspace/WorkspaceFileSystem.test.ts",
         "apps/server/src/workspace/WorkspaceSearchIndex.test.ts"
       ],
@@ -3968,7 +3963,6 @@
         "apps/server/src/serverRuntimeStartup.test.ts",
         "apps/server/src/workspace/WorkspaceEntries.test.ts",
         "apps/server/src/jones/workspace/workspaceEntriesRefresh.test.ts",
-        "apps/server/src/jones/workspace/writeRefreshBarrier.test.ts",
         "apps/server/src/workspace/WorkspaceFileSystem.test.ts",
         "apps/server/src/workspace/WorkspaceSearchIndex.test.ts",
         "packages/shared/src/jones/sqliteReadPriority.test.ts",
@@ -5298,6 +5292,11 @@
         "apps/server/src/jones/composition/serverComposition.test.ts"
       ],
       "scope": "The desktop's port-forward locality probe stays bounded per established connection. The Jones-owned apps/web/src/jones/portForwards/forwardLocality.ts owns the retry policy, tested in the sibling forwardLocality.test.ts: exponential backoff capped at 30 seconds, at most 5 retries after the first probe, and none once the desktop reports LoopbackTunnelRouteRejectedError; apps/web/src/state/portForwards.ts calls it as a hook. The accepted-shared edit to apps/desktop/src/preview/LoopbackTunnel.ts reports a tunnel handshake answered without an upgrade and without the port-refused header as LoopbackTunnelRouteRejectedError (HTTP status below 500 other than 408 and 429), so an absent route, a refused ticket or a switched-off tunnel ends the probe while a gateway error stays retryable; its cases are Jones tests in the upstream LoopbackTunnel.test.ts. apps/server/src/server.ts mounts the upstream PreviewTunnel.routeLayer, which an upstream sync had replaced; serverComposition.test.ts pins that mount, and the resolutions.json anchor for server.ts carries its new hash. No wire, schema or persisted event change."
+    },
+    {
+      "id": "remove-host-pressure-warnings",
+      "tests": ["apps/web/src/jones/navigation/hostPressureSuppression.browser.test.tsx"],
+      "scope": "Unmount upstream host-pressure warning notices ('low on memory', 'almost out of disk space', 'overloaded') and per-thread culprit warning icons across web/desktop, mobile, and mobile-nitro, since Jones Code uses its own host status markers. Accepted shared edits remove mount points in SidebarThreadRow.tsx, ThreadUndoNotice.tsx, thread-list-v2-items.tsx, HomeScreen.tsx, ThreadListRow.tsx, and ThreadScreen.tsx while retaining upstream warning components, tests, wire contracts, and server telemetry (still used by providerAutoUpdater, environment MCP tools, and the opt-in ThreadDetailsMachineLoad section) for clean upstream syncs. knip.jsonc ignores the retained unmounted upstream UI modules and helpers."
     }
   ]
 }
