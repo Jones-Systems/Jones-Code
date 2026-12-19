@@ -7979,6 +7979,14 @@
       ]
     },
     {
+      "id": "jones-slow-span-log",
+      "tests": ["apps/server/src/jones/resourceTelemetry/ProcessAttribution.test.ts"],
+      "commands": [
+        "vp test run apps/server/src/jones/resourceTelemetry/ProcessAttribution.test.ts",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-boolean-option-values",
       "tests": [
         "apps/server/src/jones/platformCompatibility/mcp/OrchestratorMcpService.test.ts",
@@ -8019,6 +8027,18 @@
       "tests": ["apps/desktop/src/app/DesktopUserDataOverride.test.ts"],
       "commands": [
         "cd apps/desktop && vp test run src/app/DesktopUserDataOverride.test.ts",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
+      "id": "jones-port-forward-locality-probe",
+      "tests": [
+        "apps/web/src/jones/portForwards/forwardLocality.test.ts",
+        "apps/desktop/src/preview/LoopbackTunnel.test.ts",
+        "apps/server/src/jones/composition/serverComposition.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/web/src/jones/portForwards/forwardLocality.test.ts apps/desktop/src/preview/LoopbackTunnel.test.ts apps/server/src/jones/composition/serverComposition.test.ts --maxWorkers=1 --no-file-parallelism",
         "node scripts/jones/check-boundary.ts --strict"
       ]
     }

@@ -5180,6 +5180,11 @@
       "scope": "Linux HostResources memory bounds the server cgroup by its own memory.max and every capped ancestor below the cgroup root (or the container root cgroup), taking the tightest total and headroom so an uncapped service under a capped slice reports the slice limit its memory PSI already reflects. Reclaimable page cache excludes shmem/tmpfs, file_dirty and file_writeback. Agents in a slice outside the server cgroup keep host memory."
     },
     {
+      "id": "slow-span-log",
+      "tests": ["apps/server/src/jones/resourceTelemetry/ProcessAttribution.test.ts"],
+      "scope": "The server trace sink also writes spans lasting at least one second, and spans that end in failure, to a separate rotating slow-spans.ndjson (2 MiB, 3 files) beside the server trace, so slow starts and stalls stay attributable after the main trace rotates. The main trace's format, size and rotation are unchanged."
+    },
+    {
       "id": "boolean-option-values",
       "tests": [
         "apps/server/src/jones/platformCompatibility/mcp/OrchestratorMcpService.test.ts",
@@ -5207,6 +5212,15 @@
       "id": "desktop-client-profile-override",
       "tests": ["apps/desktop/src/app/DesktopUserDataOverride.test.ts"],
       "scope": "Let an explicit T3CODE_DESKTOP_USER_DATA_DIR select an isolated desktop client profile before Electron reads user data, so test and secondary clients never share the installed app's state."
+    },
+    {
+      "id": "port-forward-locality-probe",
+      "tests": [
+        "apps/web/src/jones/portForwards/forwardLocality.test.ts",
+        "apps/desktop/src/preview/LoopbackTunnel.test.ts",
+        "apps/server/src/jones/composition/serverComposition.test.ts"
+      ],
+      "scope": "The desktop's port-forward locality probe stays bounded per established connection. The Jones-owned apps/web/src/jones/portForwards/forwardLocality.ts owns the retry policy, tested in the sibling forwardLocality.test.ts: exponential backoff capped at 30 seconds, at most 5 retries after the first probe, and none once the desktop reports LoopbackTunnelRouteRejectedError; apps/web/src/state/portForwards.ts calls it as a hook. The accepted-shared edit to apps/desktop/src/preview/LoopbackTunnel.ts reports a tunnel handshake answered without an upgrade and without the port-refused header as LoopbackTunnelRouteRejectedError (HTTP status below 500 other than 408 and 429), so an absent route, a refused ticket or a switched-off tunnel ends the probe while a gateway error stays retryable; its cases are Jones tests in the upstream LoopbackTunnel.test.ts. apps/server/src/server.ts mounts the upstream PreviewTunnel.routeLayer, which an upstream sync had replaced; serverComposition.test.ts pins that mount, and the resolutions.json anchor for server.ts carries its new hash. No wire, schema or persisted event change."
     }
   ]
 }

@@ -20,6 +20,7 @@ import * as Projections from "../../orchestration-v2/ProjectionStore.ts";
 import * as Sessions from "../../orchestration-v2/ProviderSessionManager.ts";
 import { makeClassifyManagedWorktreePath } from "../../worktreesDirectory.ts";
 import * as Agent from "./AgentProposal.ts";
+import { threadOwesCheckout } from "./CheckoutOwed.ts";
 import { canonical, dependsOnCheckout, inside, sha256 } from "./Filesystem.ts";
 import { binding } from "./OutputAttestation.ts";
 import * as OwnerAction from "./OwnerAction.ts";
@@ -175,6 +176,8 @@ export const make = Effect.gen(function* () {
       thread.pendingBackgroundTasks?.length ||
       thread.runningSubagentCount ||
       thread.blockedOnThreadWait ||
+      // An owner answer, pull request watch wake or pin still needs this checkout.
+      threadOwesCheckout(thread) ||
       !["idle", "completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(
         thread.status,
       ) ||
