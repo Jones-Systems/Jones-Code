@@ -88,11 +88,18 @@ export const settingsAppearance: VisualScene = {
       },
     });
     await ctx.waitForVisible('[data-slot="sidebar-inner"]', { label: "the workspace" });
-    await app.router.navigate({ to: "/settings/jones-code/appearance" });
-    await ctx.waitForVisible('#ui-variations [aria-label="Available UI variations"]', {
-      label: "named builds",
-    });
-    await ctx.settle();
+    const openVariations = async () => {
+      await app.router.navigate({ to: "/settings/jones-code/appearance" });
+      await ctx.waitForVisible('#ui-variations [aria-label="Available UI variations"]', {
+        label: "named builds",
+      });
+      // Navigation can restore the previous settings scroll offset between themes.
+      await ctx.settle();
+      const section = await ctx.waitForVisible("#ui-variations", { label: "variations heading" });
+      section.scrollIntoView({ block: "start", behavior: "instant" });
+      await ctx.settle();
+    };
+    await openVariations();
     await ctx.capture("variations", { title: "UI variations and sidebar actions" });
     const board = await ctx.waitForVisible("#thread-board-appearance", {
       label: "thread board controls",
@@ -132,5 +139,7 @@ export const settingsAppearance: VisualScene = {
     narrow.closest("section")?.scrollIntoView({ block: "start" });
     await ctx.settle();
     await ctx.capture("narrow", { title: "Publish permissions in a narrow window" });
+    await openVariations();
+    await ctx.capture("narrow-variations", { title: "UI variations in a narrow window" });
   },
 };
