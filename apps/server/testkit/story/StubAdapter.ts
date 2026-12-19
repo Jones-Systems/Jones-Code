@@ -36,6 +36,7 @@ export interface StoryProviderConfig {
   readonly scriptEnsureThread?: boolean;
   readonly scriptResumeThread?: boolean;
   readonly supportsResumeTurn?: boolean;
+  readonly reportsSteerAcceptance?: boolean;
   readonly prefersMessageReferences?: boolean;
   readonly backgroundTasksEndWithProcess?: true;
   readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
@@ -144,6 +145,7 @@ export const make = (input: {
         threadId: providerThread.appThreadId ?? session.threadId,
         providerThreadId: providerThread.id,
       });
+      let freshThreads = 0;
       const newProviderThread = (
         threadId: ThreadId,
         at: DateTime.Utc,
@@ -215,6 +217,7 @@ export const make = (input: {
         },
         prefersMessageReferences: input.config.prefersMessageReferences === true,
         supportsRestartSteerReceipts: () => driver === "codex",
+        reportsSteerAcceptance: input.config.reportsSteerAcceptance === true,
         ...(input.config.backgroundTasksEndWithProcess === true
           ? { backgroundTasksEndWithProcess: true as const }
           : {}),
@@ -282,11 +285,22 @@ export const make = (input: {
           threadId,
           existingProviderThread,
           modelSelection,
+          forceNewNativeThread,
         }) {
           if (input.config.scriptEnsureThread) {
             yield* calls.suspend("ensureThread", { ...base, threadId });
           }
-          const minted = newProviderThread(threadId, now, null);
+          const thread = newProviderThread(threadId, now, null);
+          const minted =
+            forceNewNativeThread === true && thread.nativeThreadRef !== null
+              ? {
+                  ...thread,
+                  nativeThreadRef: {
+                    ...thread.nativeThreadRef,
+                    nativeId: `${thread.nativeThreadRef.nativeId}:fresh-${++freshThreads}`,
+                  },
+                }
+              : thread;
           return yield* publishBinding(
             existingProviderThread === undefined
               ? minted
