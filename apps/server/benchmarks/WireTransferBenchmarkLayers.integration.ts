@@ -46,6 +46,7 @@ import * as EnvironmentAuth from "../src/auth/EnvironmentAuth.ts";
 import * as PairingGrantStore from "../src/auth/PairingGrantStore.ts";
 import * as ServerSecretStore from "../src/auth/ServerSecretStore.ts";
 import * as SessionStore from "../src/auth/SessionStore.ts";
+import { mockSessionInvalidation } from "../src/jones/auth/SessionInvalidation.testkit.ts";
 import * as BackgroundPolicy from "../src/background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "../src/background/HostPowerMonitor.ts";
 import * as CheckpointStore from "../src/checkpointing/CheckpointStore.ts";
@@ -445,9 +446,12 @@ export function makeWireBenchmarkServicesLayer(input: WireBenchmarkServicesInput
           ...base,
           markConnected: Effect.fn("wireBench.SessionStore.markConnected")(() => Effect.void),
           markDisconnected: Effect.fn("wireBench.SessionStore.markDisconnected")(() => Effect.void),
-          awaitInvalidation: Effect.fn("wireBench.SessionStore.awaitInvalidation")(
-            () => Effect.never,
+          // Jones: the socket upgrade admits through watchInvalidation, and Jones records each
+          // client's surface and version when its socket upgrades.
+          ...mockSessionInvalidation(
+            Effect.fn("wireBench.SessionStore.awaitInvalidation")(() => Effect.never),
           ),
+          recordClientConnection: () => Effect.void,
         }),
       ),
     ).pipe(Layer.provide(SessionStore.layer)),
