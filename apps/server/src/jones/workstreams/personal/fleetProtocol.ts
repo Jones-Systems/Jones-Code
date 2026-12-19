@@ -17,6 +17,7 @@ export const FleetPeerReadDefinition = Schema.Struct({
   workstreamId: P.PersonalWorkstreamId,
 });
 export const FleetPeerDefinition = Schema.Struct({
+  supportsDescriptions: Schema.optionalKey(Schema.Literal(true)),
   workstream: Schema.NullOr(P.PersonalWorkstream),
   lastRequestId: Schema.NullOr(P.PersonalWorkstreamId),
   lastOrdinal: Schema.NullOr(NonNegativeInt),

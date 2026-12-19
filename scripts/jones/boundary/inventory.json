@@ -7,6 +7,7 @@
   },
   "baseline": "597f909ce78fcea2bbd7081f89d66c003ceeb50a",
   "paths": {
+    "scripts/jones/boundary/fragments/routing-index.json": "jones-owned",
     "scripts/jones/boundary/fragments/attachment-upload-recovery.json": "jones-owned",
     "apps/desktop/src/jones/networkDiagnostics.ts": "jones-owned",
     "apps/desktop/src/jones/networkDiagnostics.test.ts": "jones-owned",

@@ -93,6 +93,8 @@ const SHORT_PREAMBLE_START =
   "Dispatcher message for this established Jones Code Orchestrator thread. ";
 const MOBILE_ANSWER_FORMAT =
   "Start with a short lead-in, then use concise Markdown bullet points for a scannable mobile answer. ";
+const ROUTING_DISCOVERY =
+  "Use t3_routing_index first and avoid broad thread listings. Verify the selected destination with at most one targeted t3_thread_read and send with its verified createdAt as expectedThreadCreatedAt. ";
 const THIN_ROUTING =
   "Reuse the visible thread that owns the work or launch a standalone destination for an independent job. Keep progress and results there. Do not wait for workers or manage campaigns here. Give multi-thread campaigns a coordinator that owns delegation, dependencies, monitoring, and synthesis. Preserve destination settings and Workstream membership, follow Always Show instructions, and honor no-action or test-only requests. ";
 const ANSWER_REPLY_CONTEXT = "The owner is following up on this particular answer. ";
@@ -124,12 +126,14 @@ export function orchestratorRequest(
     return (
       header +
       SHORT_PREAMBLE_START +
+      ROUTING_DISCOVERY +
       THIN_ROUTING +
       "Use earlier full guidance for settings, verification, and receipts. Follow the routing and answer rules here if earlier guidance differs. " +
       `${answerContract}\n\n${text}`
     );
   }
   const routing =
+    ROUTING_DISCOVERY +
     "Verify the exact destination environment, thread, and permissions with Jones Code tools. For a Workstream, verify its ID and the thread's current membership. " +
     "Reuse threads via t3_thread_send with their existing settings and the exact verified createdAt as expectedThreadCreatedAt. " +
     "Use t3_thread_launch with Gemini Mode when an independent job needs its own visible destination. Verify the provider instance, model, and options in the destination catalog. " +
@@ -149,7 +153,8 @@ export function orchestratorRequest(
     "- **Client request ID:** The operation's key";
   const guidance =
     verifiedGuidance?.version === 1 && /^[a-f\d]{40}$/.test(verifiedGuidance.revision)
-      ? `Read and apply Codex V3 docs/design/mobile-dispatcher.md at verified revision ${verifiedGuidance.revision} (dispatcher guidance v1). If it is unavailable, hold dispatch and report the missing guidance. Follow the routing and answer rules here if the referenced guidance differs.`
+      ? ROUTING_DISCOVERY +
+        `Read and apply Codex V3 docs/design/mobile-dispatcher.md at verified revision ${verifiedGuidance.revision} (dispatcher guidance v1). If it is unavailable, hold dispatch and report the missing guidance. Follow the routing and answer rules here if the referenced guidance differs.`
       : routing;
   return `${header}${guidance}\n${THIN_ROUTING.trimEnd()}\n${answerContract}\n${receipt}\n\n${text}`;
 }

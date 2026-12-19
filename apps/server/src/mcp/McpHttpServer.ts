@@ -82,6 +82,9 @@ import {
   DecisionSnapshotToolkitAccess,
 } from "../jones/mcp/decisionSnapshot/handlers.ts";
 import { DecisionSnapshotToolkit } from "../jones/mcp/decisionSnapshot/tools.ts";
+import * as RoutingIndex from "../jones/mcp/routingIndex/RoutingIndexMcpService.ts";
+import { RoutingIndexHandlersLive } from "../jones/mcp/routingIndex/handlers.ts";
+import { RoutingIndexToolkit } from "../jones/mcp/routingIndex/tools.ts";
 import { OrganizationMetadataHandlersLive } from "../jones/mcp/organizationMetadata/handlers.ts";
 import { OrganizationMetadataToolkit } from "../jones/mcp/organizationMetadata/tools.ts";
 import { ProviderUsageLimitsHandlersLive } from "../jones/mcp/providerUsageLimits/handlers.ts";
@@ -1859,6 +1862,11 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
     registrations,
   }).pipe(Layer.provide(layerMcpAuthMiddleware));
 
+const RoutingIndexRegistrationLive = toolkitRegistration(
+  RoutingIndexToolkit,
+  RoutingIndexHandlersLive,
+).pipe(Layer.provide(RoutingIndex.layer));
+
 export const OrganizationMetadataRegistrationLive = toolkitRegistration(
   OrganizationMetadataToolkit,
   OrganizationMetadataHandlersLive,
@@ -1927,6 +1935,7 @@ export const layerTools = Layer.mergeAll(
     Layer.provide(UserResponseRequest.layer),
   ),
   OrganizationMetadataRegistrationLive,
+  RoutingIndexRegistrationLive,
   ProviderUsageLimitsRegistrationLive,
   layerStorageCleanupReportToolkit,
   toolkitRegistration(CheckoutRetirement.toolkit, CheckoutRetirement.handlers),

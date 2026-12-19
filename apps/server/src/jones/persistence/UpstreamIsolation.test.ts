@@ -491,6 +491,7 @@ it.effect(
         [197, "IngressProvenanceThreadIndex"],
         [198, "RemoteDelegationTaskIndex"],
         [199, "ThreadChecklistsMulti"],
+        [200, "WorkstreamDescriptions"],
       ]);
       assert.deepStrictEqual(
         yield* sql`SELECT * FROM jones_sql_migrations WHERE migration_id <= 107 ORDER BY migration_id`,

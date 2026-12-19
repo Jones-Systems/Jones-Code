@@ -4,6 +4,22 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "routing-index",
+      "tests": [
+        "apps/server/src/jones/mcp/routingIndex/RoutingIndexMcpService.test.ts",
+        "apps/server/src/jones/mcp/routingIndex/handlers.test.ts",
+        "apps/server/src/jones/mcp/routingIndex/ranking.test.ts",
+        "packages/contracts/src/jones/routingIndex.test.ts",
+        "apps/server/src/jones/mcp/registrationInventory.test.ts",
+        "apps/server/src/jones/ingressProvenance/IngressProvenanceService.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/draft.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/preambleCadence.test.ts",
+        "apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts",
+        "apps/server/src/provider/AgentContextBudget.test.ts"
+      ],
+      "scope": "Search eligible unsettled main threads by routing metadata and owner excerpts, hydrate the winning page, and guide Dispatcher turns to verify one target before sending."
+    },
+    {
       "id": "attachment-upload-recovery",
       "tests": [
         "packages/client-runtime/src/rpc/http.test.ts",
