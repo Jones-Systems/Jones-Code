@@ -23,7 +23,7 @@ const ROUTE_REJECTED_TAG = "LoopbackTunnelRouteRejectedError";
  * route is absent, the ticket refused or the tunnel switched off. Asking again on the same
  * connection gets the same answer.
  */
-export const isRouteRejection = (cause: unknown): boolean =>
+const isRouteRejection = (cause: unknown): boolean =>
   (cause instanceof Error ? cause.message : String(cause)).includes(ROUTE_REJECTED_TAG);
 
 /** Retries a locality probe with backoff, a bounded number of times, unless the route rejects it. */
