@@ -14,6 +14,9 @@ import {
 } from "./envelope.ts";
 
 export const WORKFLOW_PATH = ".github/workflows/ci.yml";
+const ORACLE_PATH = ".github/workflows/jones-nightly-oracle.yml";
+const MAX_ORACLE_RUNS = 5;
+const STALE_WEIGHTS_MS = 7 * 24 * 60 * 60 * 1000;
 export const SOURCE_BRANCH = "main";
 export const DEFAULT_SHARD_COUNT = 8;
 const ALLOWED_SHARD_COUNTS = [6, 7, 8, 9];
@@ -24,9 +27,8 @@ const PR_SOURCE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const PR_SOURCE_PAGE_SIZE = 100;
 const MAX_PR_SOURCE_PAGES = 5;
 const MAX_PR_ATTEMPT_PROBES = 8;
-const PR_LOOKUP_TIMEOUT_MS = 20_000;
-const PR_WEIGHTS_ARTIFACT_NAME = "server-shard-weights-a1";
-const PR_SOURCE_PATHS = new Set([
+const LOOKUP_TIMEOUT_MS = 20_000;
+const CI_SOURCE_PATHS = new Set([
   WORKFLOW_PATH,
   `${WORKFLOW_PATH}@${SOURCE_BRANCH}`,
   `${WORKFLOW_PATH}@refs/heads/${SOURCE_BRANCH}`,
@@ -44,7 +46,6 @@ const UNSUCCESSFUL_CONCLUSIONS = new Set([
 ]);
 /** The combined weights file inside each `server-shard-weights-a<attempt>` artifact. */
 export const WEIGHTS_FILE_NAME = "server-shard-weights.json";
-const WEIGHTS_ARTIFACT_PATTERN = /^server-shard-weights-a([1-9][0-9]{0,3})$/;
 /**
  * Shards receive the weights through an environment variable, and Linux caps a
  * single one at 128 KiB. About 600 files take roughly 40 KB.
@@ -88,6 +89,7 @@ export interface RunArtifact {
 
 /** The Actions API calls the picker makes. Every method throws when the request fails. */
 export interface ActionsClient {
+  listOracleRuns(signal: AbortSignal): Promise<WorkflowRun[]>;
   /** Without a creation range, lists this workflow's newest successful source-branch pushes. */
   listSourceRuns(
     limit: number,
@@ -97,7 +99,7 @@ export interface ActionsClient {
   getOriginalAttempt(runId: string, signal: AbortSignal): Promise<WorkflowRun>;
   listArtifacts(
     runId: string,
-    filter?: { name: string; signal: AbortSignal },
+    filter: { name: string; signal: AbortSignal },
   ): Promise<RunArtifact[]>;
   /** The artifact's zip archive, at most `maxBytes` long. */
   downloadArtifact(artifactId: number, maxBytes: number, signal?: AbortSignal): Promise<Uint8Array>;
@@ -110,12 +112,13 @@ export type Selection =
       reason: string;
       skipped: string[];
       sourceRunId: string;
+      created: number;
       artifactName: string;
       text: string;
       digest: string;
     };
 
-/** A pinned source that cannot be used. The run must fail rather than switch weights. */
+/** An invalid manual pin must never silently select a different runtime source. */
 // oxlint-disable-next-line effecttsgo/extends-native-error -- Plain Node CLI error matched with instanceof; this module has no Effect failure channel.
 export class SelectionRefusal extends Error {
   constructor(message: string) {
@@ -124,7 +127,9 @@ export class SelectionRefusal extends Error {
   }
 }
 
-type Candidate = { ok: true; artifactName: string; text: string } | { ok: false; reason: string };
+type Candidate =
+  | { ok: true; artifactName: string; text: string; created: number }
+  | { ok: false; reason: string };
 type SelectionOptions = {
   repository: string;
   currentRunId: string;
@@ -137,12 +142,28 @@ function sourceIdentityProblem(
   { repository, currentRunId }: SelectionOptions,
 ): string | undefined {
   if (String(run.id) === currentRunId) return "it is the current run";
-  if (run.repository.full_name !== repository) return "it ran in another repository";
-  if (run.head_repository?.full_name !== repository) return "its head is from another repository";
-  if (run.path !== WORKFLOW_PATH && !run.path.startsWith(`${WORKFLOW_PATH}@`)) {
-    return `it ran ${run.path}`;
+  if (
+    !positiveId(run.id) ||
+    !positiveId(run.run_attempt) ||
+    typeof run.head_sha !== "string" ||
+    !SHA_PATTERN.test(run.head_sha)
+  ) {
+    return "invalid run ID, attempt or head SHA";
   }
-  if (run.event !== "push") return `it was a ${run.event} run`;
+  if (
+    repository !== CANONICAL_REPOSITORY ||
+    run.repository?.full_name !== repository ||
+    !positiveId(run.repository.id)
+  )
+    return "it ran in another repository";
+  if (run.head_repository?.full_name !== repository || run.head_repository.id !== run.repository.id)
+    return "its head is from another repository";
+  if (run.path === ORACLE_PATH) {
+    if (run.event !== "schedule" && run.event !== "workflow_dispatch")
+      return "unexpected oracle event";
+  } else if (!CI_SOURCE_PATHS.has(run.path) || run.event !== "push") {
+    return "unexpected CI workflow or event";
+  }
   if (run.head_branch !== SOURCE_BRANCH) return `it ran on ${run.head_branch ?? "no branch"}`;
   return undefined;
 }
@@ -213,38 +234,10 @@ export function readSingleZipEntry(
   return data.toString("utf8");
 }
 
-async function candidate(
-  client: ActionsClient,
-  run: WorkflowRun,
-  repository: string,
-): Promise<Candidate> {
-  const artifacts = (await client.listArtifacts(String(run.id)))
-    .map((artifact) => ({
-      artifact,
-      attempt: Number(WEIGHTS_ARTIFACT_PATTERN.exec(artifact.name)?.[1]),
-    }))
-    .filter(
-      ({ artifact, attempt }) =>
-        Number.isSafeInteger(attempt) &&
-        attempt === run.run_attempt &&
-        !artifact.expired &&
-        (artifact.workflow_run?.id === undefined || artifact.workflow_run.id === run.id),
-    )
-    .toSorted((a, b) => b.attempt - a.attempt);
-  const newest = artifacts[0];
-  if (newest === undefined) return { ok: false, reason: "it has no unexpired combined weights" };
-  const { artifact } = newest;
-  if (artifact.size_in_bytes > MAX_WEIGHTS_BYTES) {
-    return { ok: false, reason: `${artifact.name} is too large` };
-  }
-  // A failed download is an API problem; a bad archive or file only rules out this run.
-  const archive = await client.downloadArtifact(artifact.id, MAX_WEIGHTS_BYTES);
-  return inspectCandidate(archive, artifact.name, run, repository);
-}
-
 function inspectCandidate(
   archive: Uint8Array,
   artifactName: string,
+  created: number,
   run: WorkflowRun,
   repository: string,
 ): Candidate {
@@ -256,15 +249,22 @@ function inspectCandidate(
   } catch (error) {
     return { ok: false, reason: describe(error) };
   }
+  // Only the trusted aggregate step can publish this file. It requires full, disjoint
+  // serial captures for every shard. Raw timing artifacts expire before the weights do.
+  const workflow = run.path === ORACLE_PATH ? ORACLE_PATH : WORKFLOW_PATH;
   const mismatch = [
     source.repository === repository ? undefined : "repository",
-    source.workflowRef === `${repository}/${WORKFLOW_PATH}@refs/heads/${SOURCE_BRANCH}`
+    source.workflowRef === `${repository}/${workflow}@refs/heads/${SOURCE_BRANCH}`
       ? undefined
       : "workflow",
     source.runId === String(run.id) ? undefined : "run ID",
     source.runAttempt === run.run_attempt ? undefined : "attempt",
     source.headSha === run.head_sha ? undefined : "head SHA",
-    source.event === "push" ? undefined : "event",
+    source.event === run.event ? undefined : "event",
+    source.shardCount === DEFAULT_SHARD_COUNT ? undefined : "shard count",
+    workflow !== ORACLE_PATH || source.weightsInput.mode === "checked-in"
+      ? undefined
+      : "oracle input",
     source.ref === `refs/heads/${SOURCE_BRANCH}` ? undefined : "ref",
   ].filter((field) => field !== undefined);
   if (mismatch.length > 0) {
@@ -273,7 +273,9 @@ function inspectCandidate(
   if (Buffer.byteLength(text, "utf8") > MAX_TRANSPORT_BYTES) {
     return { ok: false, reason: `${artifactName} is too large to hand to the shards` };
   }
-  return { ok: true, artifactName, text };
+  if (!text.endsWith("\n"))
+    return { ok: false, reason: "weights file is missing the final newline" };
+  return { ok: true, artifactName, text, created };
 }
 
 function githubTimestamp(value: unknown): number | undefined {
@@ -312,12 +314,8 @@ async function findPrAnchor(
         time === undefined ||
         time < start ||
         time > cutoff ||
-        !positiveId(run.id) ||
         !positiveId(run.workflow_id) ||
-        !positiveId(run.repository?.id) ||
-        run.repository.id !== run.head_repository?.id ||
-        !PR_SOURCE_PATHS.has(run.path) ||
-        !SHA_PATTERN.test(run.head_sha) ||
+        !CI_SOURCE_PATHS.has(run.path) ||
         sourceIdentityProblem(run, options) !== undefined
       ) {
         throw new Error("invalid main run in the pull request creation window");
@@ -337,7 +335,7 @@ async function findPrAnchor(
       original.head_sha !== run.head_sha ||
       original.repository?.id !== run.repository.id ||
       original.head_repository?.id !== run.head_repository?.id ||
-      !PR_SOURCE_PATHS.has(original.path) ||
+      !CI_SOURCE_PATHS.has(original.path) ||
       sourceIdentityProblem(original, options) !== undefined
     ) {
       throw new Error(`run ${run.id} returned a different original attempt identity`);
@@ -375,29 +373,36 @@ async function findPrAnchor(
   );
 }
 
-async function readPrAnchor(
+async function candidate(
   client: ActionsClient,
-  { run, started, completed }: PrAnchor,
+  run: WorkflowRun,
   repository: string,
   signal: AbortSignal,
+  anchor?: PrAnchor,
 ): Promise<Candidate> {
+  const started = anchor?.started ?? githubTimestamp(run.run_started_at);
+  const completed = anchor?.completed ?? githubTimestamp(run.updated_at);
+  const name = `server-shard-weights-a${run.run_attempt}`;
   const [artifact, duplicate] = await client.listArtifacts(String(run.id), {
-    name: PR_WEIGHTS_ARTIFACT_NAME,
+    name,
     signal,
   });
-  if (!artifact || duplicate || artifact.name !== PR_WEIGHTS_ARTIFACT_NAME) {
-    return { ok: false, reason: "it has no unique original weights artifact" };
+  if (!artifact || duplicate || artifact.name !== name) {
+    return { ok: false, reason: "it has no unique weights artifact for this attempt" };
   }
   const created = githubTimestamp(artifact.created_at);
   const expires = githubTimestamp(artifact.expires_at);
   if (artifact.expired === true || (expires !== undefined && expires <= Date.now())) {
-    return { ok: false, reason: "its original weights artifact expired" };
+    return { ok: false, reason: "its weights artifact expired" };
   }
   if (
     artifact.expired !== false ||
     expires === undefined ||
     created === undefined ||
+    started === undefined ||
+    completed === undefined ||
     created < started ||
+    created > Date.now() ||
     created > completed ||
     artifact.workflow_run?.id !== run.id ||
     artifact.workflow_run.head_sha !== run.head_sha ||
@@ -410,20 +415,16 @@ async function readPrAnchor(
     typeof artifact.digest !== "string" ||
     !/^sha256:[a-f0-9]{64}$/.test(artifact.digest)
   ) {
-    return { ok: false, reason: "its original weights artifact metadata is invalid" };
+    return { ok: false, reason: "its weights artifact metadata is invalid" };
   }
   const archive = await client.downloadArtifact(artifact.id, artifact.size_in_bytes, signal);
   if (
     archive.byteLength !== artifact.size_in_bytes ||
     artifact.digest !== `sha256:${sha256(archive)}`
   ) {
-    return { ok: false, reason: "its original weights artifact failed size or digest validation" };
+    return { ok: false, reason: "its weights artifact failed size or digest validation" };
   }
-  const found = inspectCandidate(archive, artifact.name, run, repository);
-  if (found.ok && !found.text.endsWith("\n")) {
-    return { ok: false, reason: "its original weights file is missing the final newline" };
-  }
-  return found;
+  return inspectCandidate(archive, artifact.name, created, run, repository);
 }
 
 function describe(error: unknown): string {
@@ -432,9 +433,9 @@ function describe(error: unknown): string {
 
 function runtime(
   run: WorkflowRun,
-  found: { artifactName: string; text: string },
+  found: Extract<Candidate, { ok: true }>,
   skipped: string[],
-  reason = `using ${found.artifactName} from run ${run.id}`,
+  reason = `using ${found.artifactName} from ${run.path === ORACLE_PATH ? "nightly oracle" : "main push"} run ${run.id}`,
 ) {
   return {
     mode: "runtime",
@@ -442,16 +443,47 @@ function runtime(
     skipped,
     sourceRunId: String(run.id),
     artifactName: found.artifactName,
+    created: found.created,
     text: found.text,
     digest: weightsDigest(found.text),
   } as const;
 }
 
+/** Try the newest successful runs from one workflow within a single lookup budget. */
+async function recentWeights(
+  client: ActionsClient,
+  options: SelectionOptions,
+  skipped: string[],
+  workflow: typeof ORACLE_PATH | typeof WORKFLOW_PATH,
+  rejectedAnchorRunId?: number,
+) {
+  const signal = AbortSignal.timeout(LOOKUP_TIMEOUT_MS);
+  const oracle = workflow === ORACLE_PATH;
+  const runs = oracle
+    ? (await client.listOracleRuns(signal)).slice(0, MAX_ORACLE_RUNS)
+    : (await client.listSourceRuns(MAX_SOURCE_RUNS)).slice(0, MAX_SOURCE_RUNS);
+  for (const run of runs) {
+    if (run.id === rejectedAnchorRunId && run.run_attempt === 1) continue;
+    const reason = disqualify(run, options);
+    if (reason || (run.path === ORACLE_PATH) !== oracle) {
+      skipped.push(`run ${run.id}: ${reason ?? "wrong workflow"}`);
+      continue;
+    }
+    try {
+      const found = await candidate(client, run, options.repository, signal);
+      if (found.ok) return runtime(run, found, skipped);
+      skipped.push(`run ${run.id}: ${found.reason}`);
+    } catch (error) {
+      if (signal.aborted) throw error;
+      skipped.push(`run ${run.id}: Actions API: ${describe(error)}`);
+    }
+  }
+  return undefined;
+}
+
 /**
- * Picks one weights source for the whole run. An explicit pin must qualify.
- * A supplied PR creation time prefers the original main attempt that was
- * newest and successful by then. The ordinary fallbacks are the newest usable
- * main weights and the checked-in map.
+ * Pins name exactly one run. Otherwise prefer the serial oracle. Among CI pushes,
+ * cache-eligible PRs still prefer the original success at PR creation.
  */
 export async function selectWeights(
   client: ActionsClient,
@@ -466,9 +498,10 @@ export async function selectWeights(
     let found: Candidate;
     try {
       run = await client.getRun(pinnedRunId);
+      if (String(run.id) !== pinnedRunId) throw new SelectionRefusal("pinned run ID mismatch");
       const reason = disqualify(run, options);
       if (reason !== undefined) throw new SelectionRefusal(`pinned run ${pinnedRunId}: ${reason}`);
-      found = await candidate(client, run, repository);
+      found = await candidate(client, run, repository, AbortSignal.timeout(LOOKUP_TIMEOUT_MS));
     } catch (error) {
       if (error instanceof SelectionRefusal) throw error;
       throw new SelectionRefusal(`pinned run ${pinnedRunId}: ${describe(error)}`);
@@ -478,15 +511,23 @@ export async function selectWeights(
   }
 
   const skipped: string[] = [];
+  if (repository === CANONICAL_REPOSITORY) {
+    try {
+      const oracle = await recentWeights(client, options, skipped, ORACLE_PATH);
+      if (oracle) return oracle;
+    } catch (error) {
+      skipped.push(`Nightly oracle: ${describe(error)}`);
+    }
+  }
   let rejectedAnchorRunId: number | undefined;
   if (repository === CANONICAL_REPOSITORY && options.pullRequestCreatedAt) {
     try {
-      const signal = AbortSignal.timeout(PR_LOOKUP_TIMEOUT_MS);
+      const signal = AbortSignal.timeout(LOOKUP_TIMEOUT_MS);
       const anchor = await findPrAnchor(client, options, signal);
       // Pick the attempt before checking artifact availability. Expiry or a
       // broken archive must never promote an older attempt to the PR anchor.
       rejectedAnchorRunId = anchor.run.id;
-      const found = await readPrAnchor(client, anchor, repository, signal);
+      const found = await candidate(client, anchor.run, repository, signal, anchor);
       if (!found.ok) throw new Error(found.reason);
       return runtime(
         anchor.run,
@@ -501,20 +542,14 @@ export async function selectWeights(
     }
   }
   try {
-    const runs = (await client.listSourceRuns(MAX_SOURCE_RUNS)).slice(0, MAX_SOURCE_RUNS);
-    for (const run of runs) {
-      if (run.id === rejectedAnchorRunId && run.run_attempt === 1) continue;
-      const reason = disqualify(run, options);
-      const found = reason === undefined ? await candidate(client, run, repository) : undefined;
-      if (found?.ok) return runtime(run, found, skipped);
-      skipped.push(`run ${run.id}: ${reason ?? (found && !found.ok ? found.reason : "unusable")}`);
-    }
+    const push = await recentWeights(client, options, skipped, WORKFLOW_PATH, rejectedAnchorRunId);
+    if (push) return push;
   } catch (error) {
     return { mode: "checked-in", reason: `Actions API: ${describe(error)}`, skipped };
   }
   return {
     mode: "checked-in",
-    reason: `no usable weights in the newest ${MAX_SOURCE_RUNS} successful ${SOURCE_BRANCH} pushes`,
+    reason: `no usable weights from the nightly oracle or the newest ${MAX_SOURCE_RUNS} successful ${SOURCE_BRANCH} pushes`,
     skipped,
   };
 }
@@ -562,6 +597,13 @@ export function formatOutputs(
   return `${lines.join("\n")}\n`;
 }
 
+function selectionWarning(selection: Selection): string | undefined {
+  if (selection.mode === "checked-in") return "Using checked-in server shard weights.";
+  if (Date.now() - selection.created > STALE_WEIGHTS_MS)
+    return `Server shard weights from run ${selection.sourceRunId} are more than 7 days old.`;
+  return undefined;
+}
+
 export function formatSummary(selection: Selection, shardCount: number): string {
   const lines = [
     "### Server shard weights",
@@ -572,6 +614,8 @@ export function formatSummary(selection: Selection, shardCount: number): string 
   if (selection.mode === "runtime") {
     lines.push(`- Source run: ${selection.sourceRunId}`, `- Digest: \`${selection.digest}\``);
   }
+  const warning = selectionWarning(selection);
+  if (warning) lines.push(`- **Warning:** ${warning}`);
   if (selection.skipped.length > 0) {
     lines.push("", "Skipped sources:", ...selection.skipped.map((reason) => `- ${reason}`));
   }
@@ -596,7 +640,7 @@ export function restActionsClient({
   const json = async <T>(path: string, signal?: AbortSignal): Promise<T> => {
     const response = await fetch(`${apiUrl}/repos/${repository}${path}`, {
       headers,
-      signal: signal ?? null,
+      signal: signal ?? AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
     });
     if (!response.ok) throw new Error(`${path} returned ${response.status}`);
     return (await response.json()) as T;
@@ -612,6 +656,13 @@ export function restActionsClient({
   };
   const workflowFile = WORKFLOW_PATH.split("/").at(-1);
   return {
+    listOracleRuns: async (signal) => {
+      const result = await json<{ workflow_runs: WorkflowRun[] }>(
+        `/actions/workflows/${ORACLE_PATH.split("/").at(-1)}/runs?branch=${SOURCE_BRANCH}&status=success&per_page=${MAX_ORACLE_RUNS}`,
+        signal,
+      );
+      return result.workflow_runs;
+    },
     listSourceRuns: async (limit, range) => {
       const query = new URLSearchParams({
         branch: SOURCE_BRANCH,
@@ -651,18 +702,13 @@ export function restActionsClient({
     getOriginalAttempt: (runId, signal) =>
       json<WorkflowRun>(`/actions/runs/${runId}/attempts/1`, signal),
     listArtifacts: async (runId, filter) => {
-      const query = filter
-        ? new URLSearchParams({ name: filter.name, per_page: "2" })
-        : new URLSearchParams({ per_page: "100" });
+      const query = new URLSearchParams({ name: filter.name, per_page: "2" });
       const page = await json<{ total_count: number; artifacts: RunArtifact[] }>(
         `/actions/runs/${runId}/artifacts?${query}`,
-        filter?.signal,
+        filter.signal,
       );
-      if (
-        filter &&
-        (!Array.isArray(page.artifacts) || page.total_count !== page.artifacts.length)
-      ) {
-        throw new Error("incomplete original weights artifact list");
+      if (!Array.isArray(page.artifacts) || page.total_count !== page.artifacts.length) {
+        throw new Error("incomplete weights artifact list");
       }
       return page.artifacts;
     },
@@ -689,21 +735,28 @@ function required(name: string): string {
 }
 
 async function main(): Promise<void> {
-  const repository = required("GITHUB_REPOSITORY");
   const shardCount = parseShardCount(process.env.INPUT_SERVER_SHARDS);
-  const selection = await selectWeights(
-    restActionsClient({
-      apiUrl: process.env.GITHUB_API_URL ?? "https://api.github.com",
-      repository,
-      token: required("GH_TOKEN"),
-    }),
-    {
-      repository,
-      currentRunId: required("GITHUB_RUN_ID"),
-      pinnedRunId: process.env.INPUT_WEIGHTS_SOURCE_RUN_ID?.trim(),
-      pullRequestCreatedAt: process.env.PR_WEIGHTS_CREATED_AT,
-    },
-  );
+  let selection: Selection;
+  try {
+    const repository = required("GITHUB_REPOSITORY");
+    selection = await selectWeights(
+      restActionsClient({
+        apiUrl: process.env.GITHUB_API_URL ?? "https://api.github.com",
+        repository,
+        token: required("GH_TOKEN"),
+      }),
+      {
+        repository,
+        currentRunId: required("GITHUB_RUN_ID"),
+        pinnedRunId: process.env.INPUT_WEIGHTS_SOURCE_RUN_ID?.trim(),
+        pullRequestCreatedAt: process.env.PR_WEIGHTS_CREATED_AT,
+      },
+    );
+  } catch (error) {
+    selection = { mode: "checked-in", reason: describe(error), skipped: [] };
+  }
+  const warning = selectionWarning(selection);
+  if (warning) process.stdout.write(`::warning::${warning}\n`);
   NodeFS.appendFileSync(required("GITHUB_OUTPUT"), formatOutputs(selection, shardCount));
   const summary = formatSummary(selection, shardCount);
   if (process.env.GITHUB_STEP_SUMMARY) {
