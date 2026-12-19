@@ -190,7 +190,16 @@ export const make = Effect.gen(function* () {
       yield* workstreams.recordDelivery(leg, "blocked", reason);
       return { kind: "blocked" } as const;
     }
-    const { workstream, lastRequestId, lastOrdinal } = response.success;
+    const { workstream, lastRequestId, lastOrdinal, supportsDescriptions } = response.success;
+    // Older peers drop additive fields before their CAS and receipt write.
+    // Wait for an upgrade before claiming delivery of a description or clear.
+    if (
+      !supportsDescriptions &&
+      (operation.candidate.description !== undefined || operation.base?.description !== undefined)
+    ) {
+      yield* workstreams.recordDelivery(leg, "blocked", "peer_update_required");
+      return { kind: "blocked" } as const;
+    }
     if (operation.kind === "recovery") {
       const partialClose =
         workstream !== null &&

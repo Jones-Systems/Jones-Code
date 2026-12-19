@@ -16,6 +16,7 @@ const jonesRegistrations = [
   "layerAgentSettingsToolkit",
   "UserResponseRequestToolkit",
   "OrganizationMetadataRegistrationLive",
+  "RoutingIndexRegistrationLive",
   "ProviderUsageLimitsRegistrationLive",
   "layerStorageCleanupReportToolkit",
   "layerHostStartAdmissionToolkit",

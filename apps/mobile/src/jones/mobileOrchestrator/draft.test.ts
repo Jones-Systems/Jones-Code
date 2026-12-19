@@ -47,6 +47,8 @@ describe("mobile dispatcher envelope", () => {
 
   it.each([undefined, verified])("keeps the v1 envelope and answer protocol (%j)", (guidance) => {
     const request = orchestratorRequest(ownerText, "original-id", guidance);
+    expect(request).toContain("Use t3_routing_index first");
+    expect(request).toContain("at most one targeted t3_thread_read");
     expect(request.startsWith(prefix)).toBe(true);
     expect(request.slice(request.indexOf("\n\n"))).toBe(`\n\n${ownerText}`);
     expect(request).toContain("## Jones mobile answer v1: original-id");

@@ -37,6 +37,7 @@ import snoozeMigration from "../../persistence/Migrations/160_JonesWorkstreamSno
 import nameIconMigration from "../../persistence/Migrations/161_JonesWorkstreamNameIcons.ts";
 import fleetMigration from "../../persistence/Migrations/168_JonesPersonalWorkstreamFleet.ts";
 import routedUnseenMigration from "../../persistence/Migrations/182_JonesWorkstreamRoutedUnseen.ts";
+import descriptionsMigration from "../../persistence/Migrations/200_JonesWorkstreamDescriptions.ts";
 import alwaysShowMigration from "../../persistence/Migrations/195_JonesWorkstreamAlwaysShow.ts";
 import * as Personal from "./service.ts";
 import * as FleetWorker from "./fleetWorker.ts";
@@ -70,6 +71,7 @@ const database = Layer.effectDiscard(
     yield* nameIconMigration;
     yield* fleetMigration;
     yield* routedUnseenMigration;
+    yield* descriptionsMigration;
     yield* alwaysShowMigration;
   }),
 ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })));
@@ -1150,6 +1152,7 @@ it.effect(
         yield* nameIconMigration;
         yield* fleetMigration;
         yield* routedUnseenMigration;
+        yield* descriptionsMigration;
         yield* stage();
         const s = yield* fresh;
         yield* s.assign({ threadId, workstream: null, expectedRevision: 1 });
@@ -1384,5 +1387,59 @@ it.effect("a carried tombstone rejected by assign cannot clear any existing assi
       "workstream_deleted",
     );
     assert.deepEqual(yield* s.snapshot(), before);
+  }).pipe(Effect.provide(fixture)),
+);
+
+it.effect("preserves descriptions and explicit clears through legacy writes and reloads", () =>
+  Effect.gen(function* () {
+    const service = yield* Personal.PersonalWorkstreams;
+    const sql = yield* SqlClient.SqlClient;
+    const { workstream: named } = yield* service.create({
+      id: "described",
+      name: "Description",
+      description: "  Operations and routing  ",
+    });
+    assert.equal(named.description, "Operations and routing");
+    const legacy = P.withoutPersonalWorkstreamDescription(named);
+    const edited = P.editPersonalWorkstream(
+      legacy,
+      { name: "New name" },
+      named.updatedAt,
+      "legacy",
+    );
+    const updated = yield* service.put(edited, legacy);
+    assert.equal(updated.workstream.description, named.description);
+    const cleared = P.editPersonalWorkstream(
+      updated.workstream,
+      { description: "  " },
+      named.updatedAt,
+      "new",
+    );
+    yield* service.put(cleared);
+    assert.equal((yield* sql`SELECT 1 FROM jones_workstream_descriptions`).length, 0);
+    const reloaded = yield* fresh;
+    const observed = (yield* reloaded.readDefinitions())[0]!;
+    assert.equal(observed.description, null);
+    const offline = P.editPersonalWorkstream(
+      P.withoutPersonalWorkstreamDescription(cleared),
+      { name: "Offline" },
+      named.updatedAt,
+      "legacy",
+    );
+    assert.equal((yield* reloaded.put(offline)).workstream.description, null);
+    assert.equal((yield* reloaded.put(named)).workstream.description, null);
+    const failure = yield* service
+      .create({
+        id: "oversize",
+        name: "Oversize",
+        description: "x".repeat(201),
+      })
+      .pipe(Effect.flip);
+    assert.equal(failure.code, "invalid_request");
+    yield* reloaded.put(P.deletePersonalWorkstream(offline, named.updatedAt, "new"));
+    assert.deepEqual(
+      yield* sql`SELECT key FROM jones_personal_workstream_meta WHERE key LIKE 'description-clear:%'`,
+      [],
+    );
   }).pipe(Effect.provide(fixture)),
 );

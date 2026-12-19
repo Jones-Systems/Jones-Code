@@ -93,6 +93,8 @@ const SHORT_PREAMBLE_START =
   "Dispatcher message for this established Jones Code Orchestrator thread. ";
 const MOBILE_ANSWER_FORMAT =
   "Start with a short lead-in, then use concise Markdown bullet points for a scannable mobile answer. ";
+const ROUTING_DISCOVERY =
+  "Use t3_routing_index first and avoid broad thread listings. Verify the selected destination with at most one targeted t3_thread_read and send with its verified createdAt as expectedThreadCreatedAt. ";
 const ANSWER_REPLY_CONTEXT = "The owner is following up on this particular answer. ";
 export type OrchestratorPreamble = "full" | "short";
 
@@ -118,6 +120,7 @@ export function orchestratorRequest(
     return (
       header +
       SHORT_PREAMBLE_START +
+      ROUTING_DISCOVERY +
       "Follow the standing routing, receipt, and answer rules from the earlier full preamble in this thread (or read Codex V3 docs/design/mobile-dispatcher.md if needed). " +
       `For an explicit answer request, use \`${ORCHESTRATOR_ANSWER_HEADER}${requestId}\` (without backticks). ${MOBILE_ANSWER_FORMAT.trimEnd()}\n\n${text}`
     );
@@ -129,6 +132,7 @@ export function orchestratorRequest(
     MOBILE_ANSWER_FORMAT +
     `Use exactly \`${ORCHESTRATOR_ANSWER_HEADER}${requestId}\` (without backticks). Keep this ID on the result wake, even after newer requests. Never emit this heading for a routing-only receipt, provisional update, or quoted example.`;
   const routing =
+    ROUTING_DISCOVERY +
     "Verify the exact destination environment, thread, and permissions with Jones Code tools. For a Workstream, verify its ID and the thread's current membership. " +
     "Reuse threads via t3_thread_send with their existing settings and the exact verified createdAt as expectedThreadCreatedAt. " +
     "Launch a new independent thread only when the owner requests one. Use t3_thread_launch with Gemini Mode and a provider instance, model, and options verified in the destination catalog. " +
@@ -148,7 +152,8 @@ export function orchestratorRequest(
     "- **Client request ID:** The operation's key";
   const guidance =
     verifiedGuidance?.version === 1 && /^[a-f\d]{40}$/.test(verifiedGuidance.revision)
-      ? `Read and apply Codex V3 docs/design/mobile-dispatcher.md at verified revision ${verifiedGuidance.revision} (dispatcher guidance v1). If it is unavailable, hold dispatch and report the missing guidance.`
+      ? ROUTING_DISCOVERY +
+        `Read and apply Codex V3 docs/design/mobile-dispatcher.md at verified revision ${verifiedGuidance.revision} (dispatcher guidance v1). If it is unavailable, hold dispatch and report the missing guidance.`
       : routing;
   return `${header}${guidance}\n${answerContract}\n${receipt}\n\n${text}`;
 }

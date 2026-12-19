@@ -25,6 +25,7 @@ export type PersonalRoutedAcknowledgment = { readonly accepted: boolean };
 export interface PersonalWorkstreamView {
   readonly id: string;
   readonly name: string;
+  readonly description?: string | null;
   readonly lifecycle: PersonalWorkstreamLifecycle;
   readonly color: string | null;
   readonly nameIcon?: { readonly projectKey: string | null; readonly updatedAt: string };
@@ -106,6 +107,7 @@ export type PersonalWorkstreamsAction =
   | "rename"
   | "recolor"
   | "nameIcon"
+  | "description"
   | "snooze"
   | "unsnooze"
   | "lifecycle"
@@ -153,9 +155,14 @@ export interface PersonalWorkstreamsController {
   create(input: {
     name: string;
     nameIconProjectKey?: string;
+    description?: string | null;
   }): Promise<PersonalResult<PersonalWorkstreamView>>;
   rename(id: string, name: string): Promise<PersonalResult<PersonalWorkstreamView>>;
   setColor(id: string, color: string | null): Promise<PersonalResult<PersonalWorkstreamView>>;
+  setDescription?(
+    id: string,
+    description: string | null,
+  ): Promise<PersonalResult<PersonalWorkstreamView>>;
   setNameIcon?(
     id: string,
     projectKey: string | null,

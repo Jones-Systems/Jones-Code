@@ -39,6 +39,7 @@ import snoozeMigration from "../../persistence/Migrations/160_JonesWorkstreamSno
 import nameIconMigration from "../../persistence/Migrations/161_JonesWorkstreamNameIcons.ts";
 import fleetMigration from "../../persistence/Migrations/168_JonesPersonalWorkstreamFleet.ts";
 import routedUnseenMigration from "../../persistence/Migrations/182_JonesWorkstreamRoutedUnseen.ts";
+import descriptionsMigration from "../../persistence/Migrations/200_JonesWorkstreamDescriptions.ts";
 import * as Agent from "./agentService.ts";
 import * as BearerHttp from "./bearerHttp.ts";
 import * as Personal from "./service.ts";
@@ -62,6 +63,7 @@ const database = Layer.effectDiscard(
     yield* nameIconMigration;
     yield* fleetMigration;
     yield* routedUnseenMigration;
+    yield* descriptionsMigration;
   }),
 ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })));
 const dependencies = Layer.mergeAll(
