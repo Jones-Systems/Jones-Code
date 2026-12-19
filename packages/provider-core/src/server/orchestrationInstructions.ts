@@ -1,10 +1,7 @@
 import type { ProviderInteractionMode } from "@t3tools/contracts";
 import type { McpToolExposureMode } from "./mcpSession.ts";
 
-import {
-  JONES_CODE_BROWSER_TOOL_INSTRUCTIONS,
-  JONES_CODE_ORCHESTRATION_SECTIONS,
-} from "./jones/OrchestrationInstructions.ts";
+import { JONES_CODE_ORCHESTRATION_SECTIONS } from "./jones/OrchestrationInstructions.ts";
 
 // Without it Haiku wrote WidgetKit code into an empty project. Only servers with the
 // `home_widgets` feature flag serve `t3_widget_set`, so only they carry it.
@@ -62,7 +59,12 @@ ${t3CodeOrchestrationSections(undefined, options).join("\n\n")}
 
 export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = t3CodeOrchestrationInstructions();
 
-export const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = JONES_CODE_BROWSER_TOOL_INSTRUCTIONS;
+export const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = `
+
+## T3 Code browser
+
+When browser work was asked, \`preview_*\` is the browser you share with the user: \`preview_status\` first, then \`preview_open\` if no tab can be automated. Prefer snapshot locators over coordinates. Switch browsers only if the tools are absent or \`preview_open\` says unsupported, the user asks, or two preview calls fail on one step. Then quote the error and switch.
+`;
 
 const T3_CODE_DEVICE_TOOLS = [
   "device_list",

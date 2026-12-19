@@ -59,7 +59,7 @@ import { refuseUnsolicitedSupervision } from "../mcp/delegatedTaskSupervision/De
 
 import type { RemoteDelegation } from "../../peer/RemoteDelegation.ts";
 import * as FollowerSupervision from "./FollowerSupervision.ts";
-import { FollowRetrySchedule } from "./retrySchedule.ts";
+import { FollowRetrySchedule, makeStopContactGate } from "./retrySchedule.ts";
 import { bootWorkerStarted } from "../composition/BootWorkers.ts";
 const FOLLOW_WAIT_MS = 50_000;
 /** Scan cadence and minimum age for periodic follow-up recovery. */
@@ -97,6 +97,8 @@ export const make = Effect.gen(function* () {
   // Followers live as long as this service, so shutting down stops them.
   const followers = yield* Scope.Scope;
   const followRetrySchedule = yield* FollowRetrySchedule;
+  // Owed Stops to one environment back off together, across tasks and re-activations.
+  const stopContact = yield* makeStopContactGate;
   const monitor = yield* PeerMonitor.make;
   const durableFollowUps = yield* DurableFollowUp.make;
   const lifecycle = yield* RemoteLifecycle.make(
@@ -820,7 +822,12 @@ export const make = Effect.gen(function* () {
         ((task.status === "cancelled" || task.status === "interrupted") &&
           remote.stoppedThere !== true)
       ) {
-        if ((yield* stopThere(scope, taskId, remote)) === "parked") return true;
+        const stopped = yield* stopContact.guard(
+          remote.environmentId,
+          stopThere(scope, taskId, remote),
+          (outcome) => outcome === "confirmed",
+        );
+        if (stopped === "parked") return true;
         yield* complete(
           parentThreadId,
           taskId,

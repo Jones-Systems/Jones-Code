@@ -53,10 +53,12 @@
         "apps/server/src/provider/AgentContextBudget.test.ts",
         "apps/web/src/components/chat/threadDetailsItems.test.ts",
         "apps/web/src/rightPanelStore.test.ts",
-        "apps/web/src/jones/threadChecklist/ThreadChecklistPanel.browser.test.tsx"
+        "apps/web/src/jones/threadChecklist/ThreadChecklistPanel.browser.test.tsx",
+        "packages/contracts/src/jones/threadChecklistOrdering.test.ts",
+        "packages/shared/src/jones/threadChecklistCard.test.ts"
       ],
       "commands": [
-        "vp test run packages/contracts/src/jones/threadChecklist.test.ts packages/client-runtime/src/jones/threadChecklist.test.ts apps/server/src/jones/threadChecklists/ThreadChecklistService.test.ts apps/server/src/jones/persistence/Migrations.test.ts apps/server/src/jones/persistence/UpstreamIsolation.test.ts apps/server/src/jones/updates/migrationPlan.test.ts apps/server/src/jones/mcp/registrationInventory.test.ts apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts apps/server/src/provider/AgentContextBudget.test.ts apps/web/src/components/chat/threadDetailsItems.test.ts apps/web/src/rightPanelStore.test.ts apps/web/src/jones/threadChecklist/ThreadChecklistPanel.browser.test.tsx",
+        "vp test run packages/contracts/src/jones/threadChecklist.test.ts packages/client-runtime/src/jones/threadChecklist.test.ts apps/server/src/jones/threadChecklists/ThreadChecklistService.test.ts apps/server/src/jones/persistence/Migrations.test.ts apps/server/src/jones/persistence/UpstreamIsolation.test.ts apps/server/src/jones/updates/migrationPlan.test.ts apps/server/src/jones/mcp/registrationInventory.test.ts apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts apps/server/src/provider/AgentContextBudget.test.ts apps/web/src/components/chat/threadDetailsItems.test.ts apps/web/src/rightPanelStore.test.ts apps/web/src/jones/threadChecklist/ThreadChecklistPanel.browser.test.tsx packages/contracts/src/jones/threadChecklistOrdering.test.ts packages/shared/src/jones/threadChecklistCard.test.ts",
         "node scripts/jones/check-boundary.ts --strict"
       ]
     },
@@ -1102,22 +1104,6 @@
         "vp run knip --workspace packages/contracts --workspace apps/server",
         "node scripts/jones/check-boundary.ts --strict",
         "git diff --check"
-      ]
-    },
-    {
-      "id": "jones-preview-input-isolation",
-      "tests": [
-        "apps/desktop/src/jones/previewInputIsolation.test.ts",
-        "apps/desktop/src/preview/GuestInput.test.ts",
-        "apps/desktop/src/preview/DesktopBrowserHost.test.ts",
-        "apps/desktop/src/preview/Manager.test.ts"
-      ],
-      "commands": [
-        "cd apps/desktop && vp test run src/jones/previewInputIsolation.test.ts src/preview/GuestInput.test.ts src/preview/DesktopBrowserHost.test.ts src/preview/Manager.test.ts --maxWorkers=1 --no-file-parallelism",
-        "vp run --filter @t3tools/desktop typecheck",
-        "vp lint apps/desktop/src/jones/previewInputIsolation.test.ts apps/desktop/src/preview/GuestInput.ts apps/desktop/src/preview/DesktopBrowserHost.ts apps/desktop/src/preview/GuestInput.test.ts apps/desktop/src/preview/DesktopBrowserHost.test.ts",
-        "vp fmt --check apps/desktop/src/jones/previewInputIsolation.test.ts apps/desktop/src/preview/GuestInput.ts apps/desktop/src/preview/DesktopBrowserHost.ts apps/desktop/src/preview/GuestInput.test.ts apps/desktop/src/preview/DesktopBrowserHost.test.ts scripts/jones/boundary/fragments/preview-input-isolation.json scripts/jones/boundary/inventory.json scripts/jones/boundary/features.json scripts/jones/boundary/checks.json",
-        "node scripts/jones/check-boundary.ts --strict"
       ]
     },
     {
@@ -2176,12 +2162,15 @@
       "tests": [
         "packages/ssh/src/jones/persistentRemoteLifecycle.test.ts",
         "packages/ssh/src/tunnel.test.ts",
-        "packages/ssh/src/jones/hostRuntime.test.ts"
+        "packages/ssh/src/jones/hostRuntime.test.ts",
+        "apps/web/src/connection/platform.test.ts"
       ],
       "commands": [
         "vp run --filter @t3tools/ssh typecheck",
-        "vp lint packages/ssh/src/tunnel.ts packages/ssh/src/tunnel.test.ts packages/ssh/src/launcherTestHarness.ts packages/ssh/src/jones/persistentRemoteLifecycle.ts packages/ssh/src/jones/persistentRemoteLifecycle.test.ts",
-        "vp test run packages/ssh/src/jones/persistentRemoteLifecycle.test.ts packages/ssh/src/tunnel.test.ts packages/ssh/src/jones/hostRuntime.test.ts"
+        "vp run --filter @t3tools/web typecheck",
+        "vp lint packages/ssh/src/tunnel.ts packages/ssh/src/tunnel.test.ts packages/ssh/src/launcherTestHarness.ts packages/ssh/src/jones/persistentRemoteLifecycle.ts packages/ssh/src/jones/persistentRemoteLifecycle.test.ts apps/web/src/jones/sshHostSetup/setupRequired.ts apps/web/src/connection/platform.ts",
+        "vp test run packages/ssh/src/jones/persistentRemoteLifecycle.test.ts packages/ssh/src/tunnel.test.ts packages/ssh/src/jones/hostRuntime.test.ts",
+        "vp test run apps/web/src/connection/platform.test.ts"
       ]
     },
     {
@@ -2961,32 +2950,6 @@
       ]
     },
     {
-      "id": "jones-preview-runtime-identity",
-      "tests": [
-        "apps/web/src/browser/previewRuntime.test.ts",
-        "apps/desktop/src/preview/CdpRelay.test.ts",
-        "apps/desktop/src/ipc/methods/preview.test.ts",
-        "apps/desktop/src/preview/DesktopBrowserHost.test.ts",
-        "apps/desktop/src/preview/Manager.test.ts",
-        "apps/server/src/mcp/PreviewAutomationBroker.test.ts",
-        "apps/server/src/mcp/toolkits/preview/handlers.test.ts",
-        "apps/server/src/jones/platformCompatibility/preview/DesktopBrowserChannel.test.ts",
-        "apps/server/src/preview/ServerBrowser.test.ts",
-        "apps/server/src/preview/SessionControl.test.ts",
-        "packages/contracts/src/jones/previewHostIdentity.test.ts",
-        "packages/contracts/src/jones/previewCompatibility.test.ts",
-        "apps/server/src/preview/ServerBrowserContexts.test.ts",
-        "apps/server/src/jones/previewTabAffinity/tabAffinity.test.ts",
-        "apps/server/src/mcp/toolkits/previewControls/handlers.test.ts"
-      ],
-      "commands": [
-        "vp test run apps/desktop/src/ipc/methods/preview.test.ts apps/desktop/src/preview/DesktopBrowserHost.test.ts apps/desktop/src/preview/Manager.test.ts apps/server/src/mcp/PreviewAutomationBroker.test.ts apps/server/src/mcp/toolkits/preview/handlers.test.ts apps/server/src/jones/platformCompatibility/preview/DesktopBrowserChannel.test.ts apps/server/src/preview/ServerBrowser.test.ts apps/server/src/preview/SessionControl.test.ts packages/contracts/src/jones/previewHostIdentity.test.ts",
-        "vp test run apps/web/src/browser/previewRuntime.test.ts apps/desktop/src/preview/CdpRelay.test.ts packages/contracts/src/jones/previewCompatibility.test.ts --maxWorkers=1 --no-file-parallelism --maxConcurrency=1",
-        "vp test run apps/server/src/preview/ServerBrowserContexts.test.ts --maxWorkers=1 --no-file-parallelism",
-        "vp test run apps/server/src/jones/previewTabAffinity/tabAffinity.test.ts apps/server/src/mcp/PreviewAutomationBroker.test.ts apps/server/src/mcp/toolkits/previewControls/handlers.test.ts apps/server/src/jones/previewRecordingOperation/broker.test.ts apps/server/src/preview/ServerBrowser.test.ts --maxWorkers=1 --no-file-parallelism --maxConcurrency=1"
-      ]
-    },
-    {
       "id": "jones-persistent-private-services",
       "tests": [
         "apps/server/src/jones/cloud/launcherPointer.test.ts",
@@ -3024,74 +2987,6 @@
         "vp run --filter @t3tools/tailscale typecheck",
         "vp run --filter @t3tools/scripts typecheck",
         "vp test run apps/server/src/jones/hostService/linuxPriorityPolicy.test.ts apps/server/src/jones/hostService/systemBootService.test.ts apps/server/src/cloud/bootService.test.ts apps/server/src/cloud/pinnedRuntime.test.ts apps/server/src/cloud/selfUpdate.test.ts apps/server/src/cli/service.test.ts apps/server/src/cli/update.test.ts apps/server/src/cli/pair.test.ts apps/server/src/jones/hostService/artifactVerification.test.ts apps/server/src/jones/hostService/releasePolicy.test.ts apps/server/src/jones/hostService/HostServiceConfig.test.ts apps/server/src/jones/hostService/HostService.test.ts apps/server/src/jones/hostService/runtimeProcessIdentity.test.ts apps/server/src/jones/hostService/cli.test.ts packages/tailscale/src/tailscale.test.ts packages/tailscale/src/jones/serveOwnership.test.ts scripts/lib/dev-share.test.ts scripts/dev-runner.test.ts scripts/jones/dev-runner/voiceQueueEnv.test.ts packages/ssh/src/tunnel.test.ts packages/ssh/src/jones/persistentRemoteLifecycle.test.ts apps/server/src/jones/hostService/adoption.test.ts apps/server/src/jones/hostService/privateSetupCompatibility.test.ts apps/server/src/jones/hostService/systemServiceControl.test.ts apps/server/src/jones/hostService/systemAdoption.test.ts"
-      ]
-    },
-    {
-      "id": "jones-preview-browser-host",
-      "tests": [
-        "apps/desktop/scripts/main-process-bundle.test.mjs",
-        "apps/desktop/src/app/DesktopClerk.test.ts",
-        "apps/desktop/src/app/DesktopEarlyElectronStartup.test.ts",
-        "apps/desktop/src/app/DesktopEnvironment.test.ts",
-        "apps/desktop/src/app/DesktopLinuxUrlHandler.test.ts",
-        "apps/desktop/src/app/DesktopPreReadyPlatform.test.ts",
-        "apps/desktop/src/app/DesktopUserDataOverride.test.ts",
-        "apps/desktop/src/ipc/methods/localEnvironment.test.ts",
-        "apps/desktop/src/jones/previewCompanion/CompanionCdpPolicy.test.ts",
-        "apps/desktop/src/jones/previewCompanion/CompanionConfig.test.ts",
-        "apps/desktop/src/jones/previewCompanion/CompanionIsolation.test.ts",
-        "apps/desktop/src/jones/previewCompanion/CompanionPermissions.test.ts",
-        "apps/desktop/src/jones/previewCompanion/CompanionPopup.test.ts",
-        "apps/desktop/src/jones/previewCompanion/CompanionProduct.test.ts",
-        "apps/desktop/src/jones/previewCompanion/CompanionProductUpdates.test.ts",
-        "apps/desktop/src/jones/previewCompanion/CompanionUplink.test.ts",
-        "apps/desktop/src/jones/previewCompanion/Startup.test.ts",
-        "apps/desktop/src/jones/previewCompanion/ipcMethods.test.ts",
-        "apps/desktop/src/preview/BrowserSession.test.ts",
-        "apps/desktop/src/preview/CdpRelay.test.ts",
-        "apps/desktop/src/settings/DesktopAppSettings.test.ts",
-        "apps/desktop/src/updates/DesktopUpdates.test.ts",
-        "apps/desktop/src/window/DesktopWindow.test.ts",
-        "apps/server/src/jones/previewCompanion/CompanionHostRegistry.test.ts",
-        "apps/server/src/jones/previewCompanion/CompanionSimulator.test.ts",
-        "apps/server/src/jones/previewCompanion/RenderHostSelection.test.ts",
-        "apps/server/src/jones/previewCompanion/RenderPlacement.test.ts",
-        "apps/server/src/jones/previewCompanion/outcome.test.ts",
-        "apps/server/src/jones/previewCompanion/stream.test.ts",
-        "apps/server/src/jones/previewCompanion/http.test.ts",
-        "apps/server/src/preview/ServerBrowserPage.test.ts",
-        "apps/server/src/preview/ServerBrowserStream.test.ts",
-        "apps/web/src/components/preview/PreviewView.browser.test.tsx",
-        "apps/web/src/components/settings/IntegrationsSettings.logic.test.ts",
-        "apps/web/src/jones/previewCompanion/controller.test.ts",
-        "apps/web/src/jones/previewCompanion/inventory.test.ts",
-        "packages/client-runtime/src/jones/previewCompanion/http.test.ts",
-        "packages/client-runtime/src/jones/previewCompanion/streamUnavailable.test.ts",
-        "packages/client-runtime/src/preview/serverBrowserStream.test.ts",
-        "packages/client-runtime/src/state/environmentHttpAuth.test.ts",
-        "packages/contracts/src/jones/environmentHttpGroups.test.ts",
-        "packages/contracts/src/jones/previewCompanion.test.ts",
-        "scripts/build-desktop-artifact.test.ts",
-        "scripts/jones/preview-companion/packageVariant.test.ts",
-        "apps/server/src/persistence/AuthPairingLinks.test.ts",
-        "apps/server/src/preview/SessionControl.test.ts",
-        "apps/server/src/preview/ServerBrowser.test.ts",
-        "apps/server/src/mcp/toolkits/preview/handlers.test.ts",
-        "apps/server/src/ws.test.ts",
-        "apps/web/src/jones/previewCompanion/BrowserHostsSettings.browser.test.tsx"
-      ],
-      "commands": [
-        "vp test run apps/desktop/src/ipc/methods/localEnvironment.test.ts apps/desktop/src/jones/previewCompanion/CompanionCdpPolicy.test.ts apps/desktop/src/jones/previewCompanion/CompanionConfig.test.ts apps/desktop/src/jones/previewCompanion/CompanionIsolation.test.ts apps/desktop/src/jones/previewCompanion/CompanionPermissions.test.ts apps/desktop/src/jones/previewCompanion/CompanionPopup.test.ts apps/desktop/src/jones/previewCompanion/CompanionUplink.test.ts apps/desktop/src/jones/previewCompanion/Startup.test.ts apps/desktop/src/jones/previewCompanion/ipcMethods.test.ts apps/desktop/src/preview/BrowserSession.test.ts apps/desktop/src/preview/CdpRelay.test.ts apps/desktop/src/settings/DesktopAppSettings.test.ts apps/desktop/src/window/DesktopWindow.test.ts apps/server/src/jones/previewCompanion/CompanionHostRegistry.test.ts apps/server/src/jones/previewCompanion/CompanionSimulator.test.ts apps/server/src/jones/previewCompanion/RenderHostSelection.test.ts apps/server/src/jones/previewCompanion/RenderPlacement.test.ts apps/server/src/jones/previewCompanion/outcome.test.ts apps/server/src/jones/previewCompanion/stream.test.ts apps/server/src/jones/previewCompanion/http.test.ts apps/server/src/preview/ServerBrowserPage.test.ts apps/server/src/preview/ServerBrowserStream.test.ts packages/contracts/src/jones/previewCompanion.test.ts apps/desktop/src/jones/previewCompanion/CompanionProduct.test.ts apps/desktop/src/jones/previewCompanion/CompanionProductUpdates.test.ts apps/web/src/jones/previewCompanion/controller.test.ts apps/web/src/jones/previewCompanion/inventory.test.ts packages/client-runtime/src/jones/previewCompanion/http.test.ts packages/client-runtime/src/jones/previewCompanion/streamUnavailable.test.ts scripts/jones/preview-companion/packageVariant.test.ts packages/contracts/src/jones/environmentHttpGroups.test.ts packages/client-runtime/src/preview/serverBrowserStream.test.ts packages/client-runtime/src/state/environmentHttpAuth.test.ts apps/web/src/components/preview/PreviewView.browser.test.tsx apps/web/src/components/settings/IntegrationsSettings.logic.test.ts scripts/build-desktop-artifact.test.ts apps/desktop/src/app/DesktopPreReadyPlatform.test.ts apps/desktop/src/app/DesktopEarlyElectronStartup.test.ts apps/desktop/src/app/DesktopUserDataOverride.test.ts apps/desktop/src/app/DesktopClerk.test.ts apps/desktop/src/app/DesktopEnvironment.test.ts apps/desktop/src/app/DesktopLinuxUrlHandler.test.ts apps/desktop/src/updates/DesktopUpdates.test.ts apps/desktop/scripts/main-process-bundle.test.mjs apps/server/src/persistence/AuthPairingLinks.test.ts",
-        "vp run --filter @t3tools/contracts typecheck",
-        "vp run --filter @t3tools/shared typecheck",
-        "vp run --filter @t3tools/desktop typecheck",
-        "vp run --filter t3 typecheck",
-        "vp run --filter @t3tools/client-runtime typecheck",
-        "vp run --filter @t3tools/web typecheck",
-        "vp run --filter @t3tools/scripts typecheck",
-        "vp test run apps/server/src/preview/SessionControl.test.ts apps/server/src/preview/ServerBrowser.test.ts apps/server/src/mcp/toolkits/preview/handlers.test.ts --maxWorkers=1 --no-file-parallelism",
-        "vp test run apps/server/src/jones/previewCompanion/RenderHostSelection.test.ts apps/server/src/jones/previewCompanion/RenderPlacement.test.ts apps/server/src/ws.test.ts --maxWorkers=1 --no-file-parallelism --maxConcurrency=1",
-        "cd apps/web && vp test run --project browser src/jones/previewCompanion/BrowserHostsSettings.browser.test.tsx --maxWorkers=1 --no-file-parallelism"
       ]
     },
     {
@@ -4427,11 +4322,10 @@
       "id": "jones-apple-silicon-platforms",
       "tests": [
         "scripts/jones/platforms/supportedTargets.test.ts",
-        "scripts/build-desktop-artifact.test.ts",
-        "scripts/jones/preview-companion/packageVariant.test.ts"
+        "scripts/build-desktop-artifact.test.ts"
       ],
       "commands": [
-        "vp test run scripts/jones/platforms/supportedTargets.test.ts scripts/build-desktop-artifact.test.ts scripts/jones/preview-companion/packageVariant.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run scripts/jones/platforms/supportedTargets.test.ts scripts/build-desktop-artifact.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp lint scripts/jones/platforms/supportedTargets.ts scripts/jones/platforms/supportedTargets.test.ts scripts/build-desktop-artifact.ts scripts/build-cli-archive.ts",
         "vp run --filter @t3tools/scripts typecheck",
         "node scripts/jones/check-boundary.ts --strict"
@@ -6379,26 +6273,6 @@
       ]
     },
     {
-      "id": "jones-preview-recording-operation",
-      "tests": [
-        "packages/contracts/src/jones/previewRecordingOperation.test.ts",
-        "apps/server/src/jones/previewRecordingOperation/broker.test.ts",
-        "apps/server/src/jones/previewRecordingOperation/mcp.test.ts",
-        "packages/contracts/src/jones/previewCompatibility.test.ts",
-        "apps/server/src/mcp/PreviewAutomationBroker.test.ts",
-        "apps/server/src/mcp/toolkits/preview/tools.test.ts",
-        "apps/server/src/mcp/toolkits/preview/handlers.test.ts",
-        "apps/server/src/mcp/McpHttpServer.test.ts",
-        "apps/server/src/jones/previewRecordingOperation/recordingAttempt.test.ts",
-        "packages/contracts/src/jones/previewRecordingState.test.ts",
-        "apps/server/src/preview/ServerBrowser.test.ts",
-        "apps/server/src/preview/SessionControl.test.ts"
-      ],
-      "commands": [
-        "vp test run packages/contracts/src/jones/previewRecordingOperation.test.ts apps/server/src/jones/previewRecordingOperation/broker.test.ts apps/server/src/jones/previewRecordingOperation/mcp.test.ts packages/contracts/src/jones/previewCompatibility.test.ts apps/server/src/mcp/PreviewAutomationBroker.test.ts apps/server/src/mcp/toolkits/preview/tools.test.ts apps/server/src/mcp/toolkits/preview/handlers.test.ts apps/server/src/mcp/McpHttpServer.test.ts apps/server/src/jones/previewRecordingOperation/recordingAttempt.test.ts packages/contracts/src/jones/previewRecordingState.test.ts apps/server/src/preview/ServerBrowser.test.ts apps/server/src/preview/SessionControl.test.ts --maxConcurrency=1 --maxWorkers=1 --no-file-parallelism"
-      ]
-    },
-    {
       "id": "fleet-checkpoint",
       "tests": [
         "apps/server/src/jones/fleetCheckpoint/Checkpoint.test.ts",
@@ -8006,7 +7880,6 @@
         "apps/server/src/jones/device/DeviceDirectAdmission.test.ts",
         "apps/server/src/jones/device/DeviceDirectGrants.test.ts",
         "apps/server/src/jones/historyMirror/wsWiring.test.ts",
-        "apps/server/src/jones/previewCompanion/stream.test.ts",
         "apps/server/src/milestones/MilestoneEvents.test.ts",
         "apps/server/src/preview/PreviewTunnel.test.ts",
         "apps/server/src/preview/ServerBrowserStream.test.ts",
@@ -8016,7 +7889,7 @@
         "apps/server/src/ws.test.ts"
       ],
       "commands": [
-        "vp test run apps/server/integration/wireTransferBenchmark.integration.test.ts apps/server/src/device/DeviceHubProxy.stream.test.ts apps/server/src/device/DeviceHubProxy.test.ts apps/server/src/jones/device/DeviceDirectAdmission.test.ts apps/server/src/jones/device/DeviceDirectGrants.test.ts apps/server/src/jones/historyMirror/wsWiring.test.ts apps/server/src/jones/previewCompanion/stream.test.ts apps/server/src/milestones/MilestoneEvents.test.ts apps/server/src/preview/PreviewTunnel.test.ts apps/server/src/preview/ServerBrowserStream.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/integration/wireTransferBenchmark.integration.test.ts apps/server/src/device/DeviceHubProxy.stream.test.ts apps/server/src/device/DeviceHubProxy.test.ts apps/server/src/jones/device/DeviceDirectAdmission.test.ts apps/server/src/jones/device/DeviceDirectGrants.test.ts apps/server/src/jones/historyMirror/wsWiring.test.ts apps/server/src/milestones/MilestoneEvents.test.ts apps/server/src/preview/PreviewTunnel.test.ts apps/server/src/preview/ServerBrowserStream.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/server/src/jones/auth/connectionBookkeeping.test.ts apps/server/src/jones/auth/SessionPresentation.test.ts apps/server/src/auth/SessionStore.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/server/src/ws.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp run --filter t3 typecheck",
@@ -8108,6 +7981,14 @@
       ]
     },
     {
+      "id": "jones-slow-span-log",
+      "tests": ["apps/server/src/jones/resourceTelemetry/ProcessAttribution.test.ts"],
+      "commands": [
+        "vp test run apps/server/src/jones/resourceTelemetry/ProcessAttribution.test.ts",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-boolean-option-values",
       "tests": [
         "apps/server/src/jones/platformCompatibility/mcp/OrchestratorMcpService.test.ts",
@@ -8130,6 +8011,36 @@
       ],
       "commands": [
         "vp test run packages/client-runtime/src/state/threadRequests.test.ts apps/web/src/pendingUserInput.test.ts apps/mobile/src/jones/questionAnswer/requestSelection.test.ts --maxWorkers=1 --no-file-parallelism",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
+      "id": "jones-review-history-eval",
+      "tests": ["evals/review-history/run.test.ts"],
+      "commands": [
+        "cd evals && vp test run --config ../vite.config.ts --dir . review-history/run.test.ts",
+        "vp exec effect-tsgo vp lint evals/review-history/run.ts evals/review-history/grade.ts evals/review-history/run.test.ts",
+        "vp run --filter @t3tools/evals typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
+      "id": "jones-desktop-client-profile-override",
+      "tests": ["apps/desktop/src/app/DesktopUserDataOverride.test.ts"],
+      "commands": [
+        "cd apps/desktop && vp test run src/app/DesktopUserDataOverride.test.ts",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
+      "id": "jones-port-forward-locality-probe",
+      "tests": [
+        "apps/web/src/jones/portForwards/forwardLocality.test.ts",
+        "apps/desktop/src/preview/LoopbackTunnel.test.ts",
+        "apps/server/src/jones/composition/serverComposition.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/web/src/jones/portForwards/forwardLocality.test.ts apps/desktop/src/preview/LoopbackTunnel.test.ts apps/server/src/jones/composition/serverComposition.test.ts --maxWorkers=1 --no-file-parallelism",
         "node scripts/jones/check-boundary.ts --strict"
       ]
     }

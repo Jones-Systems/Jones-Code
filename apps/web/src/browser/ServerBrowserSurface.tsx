@@ -1,8 +1,4 @@
 import {
-  previewHostUnavailableMessage,
-  type PreviewHostUnavailable,
-} from "@t3tools/client-runtime/jones/preview-companion/stream-unavailable";
-import {
   createPreviewFramePainter,
   createPreviewStreamClient,
   previewStreamControlLabel,
@@ -239,7 +235,6 @@ export function ServerBrowserSurface(props: {
   const sizeRef = useRef<{ width: number; height: number } | null>(null);
   const hasFrameRef = useRef(false);
   const controlRef = useRef<PreviewStreamControl | null>(null);
-  const [hostUnavailable, setHostUnavailable] = useState<PreviewHostUnavailable | null>(null);
   // Persists across reconnects so an open dialog keeps its draft only for the same instance.
   const dialogIdentityRef = useRef<DialogIdentity | null>(null);
   const [control, setControl] = useState<PreviewStreamControl | null>(null);
@@ -525,7 +520,6 @@ export function ServerBrowserSurface(props: {
       !visible ||
       accessDenied ||
       hostSetup ||
-      hostUnavailable ||
       unavailable !== null ||
       !access ||
       capGeneration === 0 ||
@@ -628,7 +622,6 @@ export function ServerBrowserSurface(props: {
           clearInput();
         },
         onHostSetup: setHostSetup,
-        onHostUnavailable: setHostUnavailable,
         onUnavailable: setUnavailable,
         onUnauthorized: () => {
           const refusals = ++unauthorizedRef.current;
@@ -665,7 +658,6 @@ export function ServerBrowserSurface(props: {
     environmentId,
     followSize,
     hostSetup,
-    hostUnavailable,
     tabId,
     threadId,
     unavailable,
@@ -1216,23 +1208,6 @@ export function ServerBrowserSurface(props: {
           </div>
         ) : null}
       </div>
-      {visible && hostUnavailable ? (
-        <div className="visible absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-background p-4 text-center">
-          <p role="status" className="max-w-sm text-sm text-muted-foreground">
-            {previewHostUnavailableMessage(hostUnavailable)}
-          </p>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              refreshPreviewStreamAccess(environmentId);
-              setHostUnavailable(null);
-            }}
-          >
-            Try again
-          </Button>
-        </div>
-      ) : null}
       {visible && hostSetup ? (
         <div className="visible absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-background p-4 text-center">
           <p role="alert" className="max-w-sm text-sm text-muted-foreground">

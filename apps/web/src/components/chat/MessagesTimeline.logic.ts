@@ -83,6 +83,10 @@ import type { ToolCallVisibility } from "@t3tools/contracts/settings";
 import { resolveT3McpToolDefinition } from "@t3tools/shared/t3McpToolPresentation";
 import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import { htmlRenderReferencesEqual, type HtmlRenderReference } from "@t3tools/shared/htmlRender";
+import {
+  threadChecklistCardsEqual,
+  type ThreadChecklistCardReference,
+} from "../../jones/threadChecklist/chatCardEntry";
 import { mcpAppReferencesEqual, type McpAppReference } from "@t3tools/shared/mcpApp";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { formatWorkspaceRelativePath } from "../../filePathDisplay";
@@ -107,7 +111,8 @@ export function timelineEntryRunId(entry: TimelineEntry): RunId | null {
     entry.kind === "html-render" ||
     entry.kind === "home-widget" ||
     entry.kind === "mcp-app" ||
-    entry.kind === "sent-message"
+    entry.kind === "sent-message" ||
+    entry.kind === "thread-checklist"
   ) {
     return entry.runId;
   }
@@ -767,6 +772,12 @@ type MessagesTimelineRowContent =
       widgetId: string;
     }
   | {
+      kind: "thread-checklist";
+      id: string;
+      createdAt: string;
+      checklistCard: ThreadChecklistCardReference;
+    }
+  | {
       kind: "mcp-app";
       id: string;
       createdAt: string;
@@ -956,6 +967,7 @@ function deriveSupersededAttemptFolds(
       entry.kind === "home-widget" ||
       entry.kind === "mcp-app" ||
       entry.kind === "sent-message" ||
+      entry.kind === "thread-checklist" ||
       timelineEntryIsPersistentResourceCard(entry) ||
       liveSubagentEntryIds.has(entry.id) ||
       (entry.kind === "work" && entry.entry.itemType === "system_notice")
@@ -2744,6 +2756,17 @@ export function deriveMessagesTimelineRows(
       continue;
     }
 
+    if (timelineEntry.kind === "thread-checklist") {
+      nextRows.push({
+        kind: "thread-checklist",
+        id: timelineEntry.id,
+        historyEndOrdinal: timelineEntry.historyOrdinal,
+        createdAt: timelineEntry.createdAt,
+        checklistCard: timelineEntry.checklistCard,
+      });
+      continue;
+    }
+
     if (timelineEntry.kind === "sent-message") {
       nextRows.push({
         kind: "sent-message",
@@ -3413,6 +3436,13 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
     case "home-widget": {
       const bw = b as typeof a;
       return a.createdAt === bw.createdAt && a.widgetId === bw.widgetId;
+    }
+
+    case "thread-checklist": {
+      const bc = b as typeof a;
+      return (
+        a.createdAt === bc.createdAt && threadChecklistCardsEqual(a.checklistCard, bc.checklistCard)
+      );
     }
 
     case "mcp-app": {

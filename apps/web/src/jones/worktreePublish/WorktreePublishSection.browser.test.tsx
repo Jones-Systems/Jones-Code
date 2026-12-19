@@ -10,6 +10,8 @@ import {
 } from "@t3tools/contracts/jones/worktreePublish";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { page, userEvent } from "vite-plus/test/browser";
+
 import "~/index.css";
 import { render } from "../../../test/render";
 import { WorktreePublishSection } from "./WorktreePublishSection";
@@ -53,7 +55,24 @@ vi.mock(import("~/state/session"), async (original) => ({
 vi.mock(import("~/state/entities"), async (original) => ({
   ...(await original()),
   useProjects: (() => [
-    { id: ProjectId.make("proj-1"), title: "Jones Code", environmentId: laptop },
+    {
+      id: ProjectId.make("proj-1"),
+      title: "Website",
+      workspaceRoot: "/team/web",
+      environmentId: laptop,
+    },
+    {
+      id: ProjectId.make("proj-2"),
+      title: "Website",
+      workspaceRoot: "/staging/web",
+      environmentId: laptop,
+    },
+    {
+      id: ProjectId.make("proj-3"),
+      title: "Website",
+      workspaceRoot: "/team/web",
+      environmentId: laptop,
+    },
   ]) as never,
 }));
 
@@ -298,7 +317,7 @@ describe("WorktreePublish UI", () => {
           sessionId: AuthSessionId.make("sess-mini"),
           label: "Mac Mini",
           mode: "ask_owner",
-          excludedProjectIds: [],
+          excludedProjectIds: [ProjectId.make("proj-1")],
           revision: 0,
           updatedAt: null,
         },
@@ -306,7 +325,11 @@ describe("WorktreePublish UI", () => {
       activeFences: [],
     };
 
-    await using screen = await render(<WorktreePublishSettings environmentId={laptop} />);
+    await using screen = await render(
+      <div style={{ width: 280 }}>
+        <WorktreePublishSettings environmentId={laptop} />
+      </div>,
+    );
     await expect.element(screen.getByText("Inbound worktree publish requests")).toBeVisible();
     await screen.getByRole("switch", { name: "Allow automatic worktree publishing" }).click();
     await expect.poll(() => mockState.policyUpdates.length).toBe(1);
@@ -315,5 +338,33 @@ describe("WorktreePublish UI", () => {
       autoPublishEnabled: true,
       expectedRevision: 0,
     });
+    await screen.getByText("Excluded projects (1)").click();
+    await expect.element(screen.getByRole("checkbox", { name: /proj-1/ })).toBeChecked();
+    await expect.element(screen.getByRole("checkbox", { name: /proj-3/ })).not.toBeChecked();
+    const staging = screen.getByRole("checkbox", { name: /staging/ });
+    await staging.click();
+    await expect.element(staging).toBeChecked();
+    await expect.element(screen.getByText("Excluded projects (2)")).toBeVisible();
+    await screen.getByRole("combobox", { name: "Worktree publish policy for Mac Mini" }).click();
+    await page.getByRole("option", { name: "Deny all publish requests" }).click();
+    await expect
+      .poll(() => mockState.policyUpdates[2])
+      .toEqual({
+        kind: "link",
+        sessionId: "sess-mini",
+        mode: "deny",
+        expectedRevision: 1,
+        excludedProjectIds: ["proj-1", "proj-2"],
+      });
+    await expect.element(staging).toBeEnabled();
+    (staging.element() as HTMLElement).focus();
+    await userEvent.keyboard(" ");
+    await expect.element(staging).not.toBeChecked();
+    expect(mockState.policyUpdates[3]).toMatchObject({
+      mode: "deny",
+      excludedProjectIds: ["proj-1"],
+    });
+    const section = screen.container.querySelector("section")!;
+    expect(section.scrollWidth).toBeLessThanOrEqual(section.clientWidth);
   });
 });

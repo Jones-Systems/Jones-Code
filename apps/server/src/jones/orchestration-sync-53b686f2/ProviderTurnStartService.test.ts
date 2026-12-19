@@ -257,6 +257,8 @@ function startWithMissingWorktree(
     readonly branch: string | null;
     readonly failedRestore?: boolean;
     readonly replay?: boolean;
+    /** Replaces the triggering message's identity and provenance fields. */
+    readonly message?: Record<string, unknown>;
   },
   createWorktreeFailure?: GitCommandError,
 ) {
@@ -270,7 +272,10 @@ function startWithMissingWorktree(
   const providerSessionId = ProviderSessionId.make(
     "provider_session_provider_turn_start_projection_failure",
   );
-  const messageId = MessageId.make("message_provider_turn_start_projection_failure");
+  const messageId = MessageId.make(
+    (recovery?.message?.id as string | undefined) ??
+      "message_provider_turn_start_projection_failure",
+  );
   const recoveryId = RuntimeRequestId.make("earlier-checkout-recovery");
   const checkpointScopeId = CheckpointScopeId.make(
     "checkpoint_scope_provider_turn_start_projection_failure",
@@ -322,6 +327,7 @@ function startWithMissingWorktree(
         text: "Continue",
         attachments: [],
         ...(recovery === undefined ? {} : { createdBy: "user", creationSource: "web" }),
+        ...recovery?.message,
         ...(!branchAnswer
           ? {}
           : {
@@ -609,6 +615,111 @@ effectIt.effect.each([
       expect(request?.questions[0]?.question).toMatch(/remote or branch could not be resolved/);
     expect(harness.startRootRun).not.toHaveBeenCalled();
     expect(harness.createWorktree).not.toHaveBeenCalled();
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+const ownerAnswerId = "async-answer:user-response-owner-answer";
+
+// An owner's answer to a deferred question reaches the turn as a server-created message. It must
+// be offered the same recovery as a typed message, with the answer kept for the recovered turn.
+effectIt.effect("offers recovery when the owner's deferred answer starts the turn", () =>
+  Effect.gen(function* () {
+    const f = yield* startRecreationFixture;
+    const harness = startWithMissingWorktree(
+      `${f.root}/managed/project/removed`,
+      {
+        [`${f.root}/managed`]: `${f.root}/managed`,
+        [`${f.root}/managed/project`]: `${f.root}/managed/project`,
+      },
+      {
+        projectRoot: f.repo,
+        baseDir: `${f.root}/state`,
+        worktreesDir: `${f.root}/managed`,
+        fileSystem: f.fs,
+      },
+      {
+        branch: "feature/restore",
+        message: {
+          id: ownerAnswerId,
+          text: "Use the second option",
+          createdBy: "user",
+          creationSource: "server",
+          context: {
+            version: 1,
+            records: [],
+            ownerAnswer: { requestId: "user-response-owner-answer" },
+          },
+        },
+      },
+    );
+    yield* harness.run;
+    const { messages, turnItems, runtimeRequests } = harness.projection();
+    expect(messages[0]?.text).toBe("Use the second option");
+    expect(turnItems.find((item) => item.type === "user_input_request")?.questions[0]?.id).toBe(
+      "checkout-recovery",
+    );
+    expect(runtimeRequests).toMatchObject([
+      {
+        status: "pending",
+        responseCapability: { type: "message", checkoutRecovery: { messageId: ownerAnswerId } },
+      },
+    ]);
+    expect(harness.startRootRun).not.toHaveBeenCalled();
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+effectIt.effect.each([
+  {
+    label: "an answer an agent relayed",
+    message: { id: ownerAnswerId, createdBy: "user", creationSource: "server" },
+  },
+  {
+    label: "a marked answer sent from another thread",
+    message: {
+      id: ownerAnswerId,
+      createdBy: "user",
+      creationSource: "server",
+      senderThreadId: "sender-thread",
+      context: {
+        version: 1,
+        records: [],
+        ownerAnswer: { requestId: "user-response-owner-answer" },
+      },
+    },
+  },
+  {
+    label: "a marker on a message that is not that answer",
+    message: {
+      createdBy: "user",
+      creationSource: "server",
+      context: {
+        version: 1,
+        records: [],
+        ownerAnswer: { requestId: "user-response-owner-answer" },
+      },
+    },
+  },
+])("does not offer checkout recovery for $label", ({ message }) =>
+  Effect.gen(function* () {
+    const f = yield* startRecreationFixture;
+    const harness = startWithMissingWorktree(
+      `${f.root}/managed/project/removed`,
+      {
+        [`${f.root}/managed`]: `${f.root}/managed`,
+        [`${f.root}/managed/project`]: `${f.root}/managed/project`,
+      },
+      {
+        projectRoot: f.repo,
+        baseDir: `${f.root}/state`,
+        worktreesDir: `${f.root}/managed`,
+        fileSystem: f.fs,
+      },
+      { branch: "feature/restore", message },
+    );
+    const error = yield* harness.start;
+    expect(error).toMatchObject({ cause: { reason: "source_unavailable" } });
+    expect(harness.projection().runtimeRequests).toEqual([]);
+    expect(harness.startRootRun).not.toHaveBeenCalled();
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

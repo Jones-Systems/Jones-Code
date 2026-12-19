@@ -969,7 +969,7 @@ describe("AcpAdapter", () => {
         const firstDef = yield* runTurn("First default request.");
         assert.equal(firstDef.textBlockCount, 2);
         assert.include(firstDef.prompt, "Jones Code interaction mode: Default");
-        assert.notInclude(firstDef.prompt, "## Jones Code collaborative browser");
+        assert.notInclude(firstDef.prompt, "## T3 Code browser");
         assert.include(firstDef.prompt, "Jones Code orchestration");
         assert.include(firstDef.prompt, "<runtime_info>");
         assert.equal(firstDef.configWriteCount, 0);
@@ -1009,7 +1009,7 @@ describe("AcpAdapter", () => {
   ) => {
     const text = blocks[0]?.text ?? "";
     assert.include(text, "Jones Code interaction mode: Default");
-    assert.include(text, "## Jones Code collaborative browser");
+    assert.include(text, "## T3 Code browser");
     assert.include(text, "Jones Code orchestration");
     assert.include(text, `<user_request>\n${request}\n</user_request>`);
     assert.include(blocks[1]?.text ?? "", "<runtime_info>");

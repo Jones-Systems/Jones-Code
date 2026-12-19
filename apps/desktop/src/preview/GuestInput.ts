@@ -567,7 +567,6 @@ export const sendPageCommand = async (
   beforeDispatch?: () => void,
   routeKeys?: KeyRoute,
 ): Promise<unknown> => {
-  beforeDispatch?.();
   if (method === "Input.dispatchMouseEvent") {
     return sendPointerCommand(
       webContents,

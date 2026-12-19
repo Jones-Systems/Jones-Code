@@ -13,7 +13,6 @@ export type JonesUnpresentedT3McpToolId =
   | "pool_drain"
   | "pool_set_target"
   | "pool_status"
-  | "preview_recording_operation"
   | "t3_delegate_task_lookup"
   | "t3_document_sections"
   | "t3_install_status"

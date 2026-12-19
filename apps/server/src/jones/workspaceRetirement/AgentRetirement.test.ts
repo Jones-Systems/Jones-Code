@@ -6,11 +6,16 @@ import {
   AuthAdministrativeScopes,
   AuthSessionId,
   CommandId,
+  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   EventId,
   ProjectId,
   ProviderInstanceId,
+  RunId,
+  RuntimeRequestId,
   ThreadId,
+  type OrchestrationV2ThreadShell,
+  type ThreadPullRequestLink,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as TestClock from "effect/testing/TestClock";
@@ -18,7 +23,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
-import { expect, it, vi } from "@effect/vitest";
+import { describe, expect, it, vi } from "@effect/vitest";
 import type { AuthenticatedSession } from "../../auth/EnvironmentAuth.ts";
 import * as Config from "../../config.ts";
 import type { McpThreadInvocationScope } from "../../mcp/McpInvocationContext.ts";
@@ -28,6 +33,8 @@ import * as Projections from "../../orchestration-v2/ProjectionStore.ts";
 import * as Sessions from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as Settings from "../../serverSettings.ts";
+import { checkoutOwedListing } from "./CheckoutOwed.ts";
+import { storageCleanupThreadIdle } from "../../storageCleanup.ts";
 import * as Git from "../../vcs/GitVcsDriver.ts";
 import type { UserInputRequestRecordCommand } from "../orchestration/userInputRequestRecord.ts";
 import * as Agent from "./AgentProposal.ts";
@@ -1688,3 +1695,148 @@ it("requires one unambiguous approval for the exact question", () => {
   expect(Agent.isApproval({ q: "Approve", other: "Approve" }, "q")).toBe(false);
   expect(Agent.isApproval({ other: "Approve" }, "q")).toBe(false);
 });
+
+// Synthetic facts that mean a thread still owes its checkout to a later answer, wake or owner.
+const owedSince = DateTime.makeUnsafe(Date.parse("2026-06-10T11:58:00.000Z"));
+
+const ownerRequest = {
+  id: RuntimeRequestId.make("user-response:owner-question"),
+  kind: "user_input",
+  createdAt: owedSince,
+  blocking: false,
+} as const;
+
+const watchedPullRequest: ThreadPullRequestLink = {
+  host: "github.com",
+  repository: "example/repo",
+  number: 7,
+  url: "https://github.com/example/repo/pull/7",
+  source: "created",
+  linkedAt: "2026-06-10T11:00:00.000Z",
+  snapshot: null,
+  stack: null,
+  watch: {
+    startedAt: "2026-06-10T11:00:00.000Z",
+    headSha: null,
+    failedChecks: [],
+    passed: false,
+    passedChecks: [],
+    remarksThrough: "2026-06-10T11:00:00.000Z",
+    remarkIds: [],
+    conflicting: false,
+    wakes: 0,
+  },
+};
+
+const owedCheckouts = [
+  ["an open owner user-response request", { pendingRuntimeRequest: ownerRequest }],
+  ["an active pull request watch", { pullRequests: [watchedPullRequest] }],
+  ["a pin", { pinnedAt: owedSince }],
+] as const satisfies ReadonlyArray<readonly [string, Partial<OrchestrationV2ThreadShell>]>;
+
+const OWED_NOW_MS = Date.parse("2026-06-10T12:00:00.000Z");
+const owedAt = (offsetMs: number) => DateTime.makeUnsafe(OWED_NOW_MS + offsetMs);
+
+// A finished, unsettled, unpinned worktree thread with nothing pending.
+const completed = (overrides: Partial<OrchestrationV2ThreadShell> = {}) =>
+  ({
+    id: ThreadId.make("thread-1"),
+    projectId: ProjectId.make("project-1"),
+    branch: "feature",
+    worktreePath: "/worktrees/feature",
+    status: "completed",
+    activeRunId: null,
+    activityRunStatus: null,
+    latestRunId: RunId.make("run-1"),
+    latestRunCompletedAt: owedAt(-60_000),
+    pendingRuntimeRequest: null,
+    pendingBackgroundTasks: [],
+    pullRequests: [],
+    archivedAt: null,
+    settledAt: null,
+    settledOverride: null,
+    pinnedAt: null,
+    deletedAt: null,
+    createdAt: owedAt(-86_400_000),
+    updatedAt: owedAt(-60_000),
+    ...overrides,
+  }) as OrchestrationV2ThreadShell;
+
+describe("storage cleanup idleness for a checkout its thread still owes", () => {
+  it("keeps a plain completed, unpinned thread with nothing pending eligible", () => {
+    expect(storageCleanupThreadIdle(completed(), OWED_NOW_MS, DEFAULT_SERVER_SETTINGS)).toBe(true);
+  });
+
+  it.each(owedCheckouts)("is not idle while the thread holds %s", (_name, owed) => {
+    expect(storageCleanupThreadIdle(completed(owed), OWED_NOW_MS, DEFAULT_SERVER_SETTINGS)).toBe(
+      false,
+    );
+  });
+
+  it("lists every reason, and a deleted thread owes nothing", () => {
+    expect(checkoutOwedListing(completed({ settledAt: owedSince }))).toEqual({
+      checkoutOwed: false,
+      checkoutOwedReasons: [],
+    });
+    // Unsettled alone is advisory: the plain completed thread above stays eligible.
+    expect(checkoutOwedListing(completed())).toEqual({
+      checkoutOwed: true,
+      checkoutOwedReasons: ["unsettled"],
+    });
+    expect(
+      checkoutOwedListing(
+        completed({
+          pendingRuntimeRequest: ownerRequest,
+          pullRequests: [watchedPullRequest],
+          pinnedAt: owedSince,
+          runningSubagentCount: 1,
+          blockedOnThreadWait: true,
+        }),
+      ).checkoutOwedReasons,
+    ).toEqual([
+      "pending_input",
+      "pr_watch",
+      "pinned",
+      "live_or_queued_work",
+      "pending_dependency",
+      "unsettled",
+    ]);
+    expect(checkoutOwedListing(completed({ pinnedAt: owedSince, deletedAt: owedSince }))).toEqual({
+      checkoutOwed: false,
+      checkoutOwedReasons: [],
+    });
+  });
+
+  it("does not count a watch on a dismissed stack link", () => {
+    expect(
+      storageCleanupThreadIdle(
+        completed({ pullRequests: [{ ...watchedPullRequest, source: "stack-dismissed" }] }),
+        OWED_NOW_MS,
+        DEFAULT_SERVER_SETTINGS,
+      ),
+    ).toBe(true);
+  });
+});
+
+it.effect.each(owedCheckouts)(
+  "holds a completed thread's checkout while the thread holds %s",
+  ([_name, owed]) =>
+    Effect.gen(function* () {
+      const f = yield* setup;
+      const finished = {
+        status: "completed",
+        latestRunId: "finished",
+        latestRunCompletedAt: DateTime.nowUnsafe(),
+      };
+      Object.assign(f.thread, finished, owed);
+      expect(yield* f.propose()).toMatchObject({ state: "refused", reasons: ["active_consumer"] });
+      expect(f.requests.size).toBe(0);
+      Object.assign(f.thread, finished, {
+        pendingRuntimeRequest: null,
+        pullRequests: [],
+        pinnedAt: null,
+      });
+      f.target.clientRequestId = "unrelated";
+      expect((yield* f.propose()).state).toBe("proposed");
+    }),
+);

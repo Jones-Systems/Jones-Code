@@ -36,7 +36,7 @@ describe("T3 device instructions", () => {
 
   it.each([
     ["device", "## T3 Code devices"],
-    ["browser", "## Jones Code collaborative browser"],
+    ["browser", "## T3 Code browser"],
   ] as const)(
     "reach OpenCode and Cursor only when the session holds %s access",
     (tool, heading) => {
@@ -121,7 +121,7 @@ describe("T3 device instructions", () => {
         state: next,
         previousState: state,
       });
-      assert.equal(text.includes("## Jones Code collaborative browser"), hasBrowserTools);
+      assert.equal(text.includes("## T3 Code browser"), hasBrowserTools);
       assert.equal(
         t3AcpPromptWithInstructions({ prompt: "Again.", state: next, previousState: next }),
         "Again.",
@@ -132,7 +132,7 @@ describe("T3 device instructions", () => {
           state,
           previousState: { ...state, hasBrowserTools: true },
         }),
-        "## Jones Code collaborative browser",
+        "## T3 Code browser",
       );
     }
     assert.include(withDevices, T3_CODE_DEVICE_TOOL_INSTRUCTIONS);

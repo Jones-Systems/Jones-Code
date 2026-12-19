@@ -15,7 +15,6 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SynchronizedRef from "effect/SynchronizedRef";
-import { isCompanionGuest } from "../jones/previewCompanion/CompanionIsolation.ts";
 
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
@@ -888,10 +887,6 @@ ${{ url: truncateForPrompt(url) }}`),
                 return;
               }
               if (permission === "clipboard-read" || permission === "geolocation") {
-                if (isCompanionGuest(webContents)) {
-                  callback(false);
-                  return;
-                }
                 confirmOriginPermission(
                   webContents,
                   permission,
@@ -914,12 +909,11 @@ ${{ url: truncateForPrompt(url) }}`),
             },
           );
           browserSession.setPermissionCheckHandler(
-            (webContents, permission, requestingOrigin, details) => {
+            (_webContents, permission, requestingOrigin, details) => {
               if (permission === "clipboard-read" || permission === "geolocation") {
                 return (
-                  !isCompanionGuest(webContents) &&
                   permissionDecisions[permission].get(permissionOrigin(requestingOrigin) ?? "") ===
-                    true
+                  true
                 );
               }
               if (permission === "media") {

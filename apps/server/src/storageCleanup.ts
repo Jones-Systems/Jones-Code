@@ -3,6 +3,10 @@ import * as NodeFSP from "node:fs/promises";
 import { retainOwnerReport } from "./jones/storageCleanup/RetirementReport.ts";
 import * as RetirementOwnerAction from "./jones/workspaceRetirement/OwnerAction.ts";
 import * as AgentRetirement from "./jones/workspaceRetirement/AgentRetirement.ts";
+import {
+  checkoutOwedKeepReason,
+  threadOwesCheckout,
+} from "./jones/workspaceRetirement/CheckoutOwed.ts";
 import type { WorkspaceRetirementAction, WorkspaceRetirementOutcome } from "@t3tools/contracts";
 import * as RetirementGate from "./jones/workspaceRetirement/RemovalGate.ts";
 import * as RetirementRuntime from "./jones/workspaceRetirement/Runtime.ts";
@@ -215,6 +219,8 @@ function threadIdle(
       thread.status === "rolled_back") &&
     (thread.pendingBackgroundTasks?.length ?? 0) === 0 &&
     thread.pendingRuntimeRequest === null &&
+    // Jones: an owner answer, pull request watch wake or pin still needs the checkout.
+    !threadOwesCheckout(thread) &&
     !threadHasQueuedTurnStart(thread, now) &&
     !heldForLimitRecovery(thread, now, settings)
   );
@@ -1539,6 +1545,8 @@ const make = Effect.gen(function* () {
         if (elsewhere > 0 || (members.length > 1 && worktreeOwner(members) === undefined))
           return keep(`shared by ${members.length + elsewhere} threads`);
         if (project === undefined) return keep("project is unavailable");
+        const owedReason = checkoutOwedKeepReason(group);
+        if (owedReason !== null) return keep(owedReason);
         if (!group.every((member) => storageCleanupThreadIdle(member, now, serverSettings)))
           return keep(waitForStop("thread is running or has pending work"));
         if (thread.branch === null && !scratch) return keep("thread has no branch");

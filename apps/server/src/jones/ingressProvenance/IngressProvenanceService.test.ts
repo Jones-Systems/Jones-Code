@@ -22,6 +22,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
+import dispatcherSlotsMigration from "../persistence/Migrations/185_JonesDispatcherSlots.ts";
 import migration from "../persistence/Migrations/186_JonesIngressProvenanceGuardHolds.ts";
 import threadIndexMigration from "../persistence/Migrations/197_JonesIngressProvenanceThreadIndex.ts";
 import {
@@ -32,6 +33,7 @@ import {
 import { AGENT_INGRESS_PRINCIPAL, classifyIngressSession } from "./principal.ts";
 import {
   applyMessageOriginNote,
+  DISPATCHER_ROUTING_NOTE,
   formatMessageOriginNote,
   withMessageOriginNote,
 } from "./turnOriginNote.ts";
@@ -708,6 +710,136 @@ describe("IngressProvenanceService message origins", () => {
           batched.text,
           '[Queued message 1/1; sender: user; source: server]\n[Jones Code message origin: channel=voice_wake, label="Jarvis"]\n\nactually cancel that',
         );
+      }),
+    ),
+  );
+});
+
+describe("Dispatcher routing note", () => {
+  const dispatcherThreadId = ThreadId.make("dispatcher:primary");
+  const bindDispatcher = Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* dispatcherSlotsMigration;
+    yield* sql`
+      INSERT INTO jones_dispatcher_slots (
+        slot_id, thread_id, thread_created_at, project_id, previous_thread_id, revision, updated_at
+      ) VALUES (
+        'primary', ${dispatcherThreadId}, '2026-12-09T02:57:28.655Z', 'project-1', NULL, 1,
+        '2026-12-09T02:57:28.655Z'
+      )
+    `;
+  });
+  const prompt = (
+    service: IngressProvenanceService["Service"],
+    message: Parameters<typeof withMessageOriginNote>[0]["message"],
+  ) => withMessageOriginNote({ message, text: message.text, ingressProvenance: service });
+
+  it.effect("routes owner turns in the bound Dispatcher to visible threads", () =>
+    run({}, (service) =>
+      Effect.gen(function* () {
+        yield* bindDispatcher;
+        assert.equal(yield* service.readBoundDispatcherThreadId, dispatcherThreadId);
+
+        // A typed desktop request to the Dispatcher carries no origin marker, only the routing note.
+        assert.equal(
+          yield* prompt(service, {
+            id: MessageId.make("message-desktop"),
+            threadId: dispatcherThreadId,
+            text: "Clean up storage across every environment",
+            createdBy: "user",
+            creationSource: "web",
+          }),
+          `${DISPATCHER_ROUTING_NOTE}\n\nClean up storage across every environment`,
+        );
+        assert.include(DISPATCHER_ROUTING_NOTE, "t3_thread_launch");
+        assert.include(DISPATCHER_ROUTING_NOTE, "Workstream");
+        assert.include(DISPATCHER_ROUTING_NOTE, "Always Show");
+
+        // A Jarvis request keeps its origin marker ahead of the routing note.
+        assert.equal(
+          yield* prompt(service, {
+            id: MessageId.make("vcp-message-cleanup"),
+            threadId: dispatcherThreadId,
+            text: "do a storage cleanup",
+            createdBy: "user",
+            creationSource: "server",
+          }),
+          `[Jones Code message origin: channel=voice, label="Jarvis"]\n${DISPATCHER_ROUTING_NOTE}\n\ndo a storage cleanup`,
+        );
+
+        // Other threads, agent and relayed messages, mobile envelopes and commands are unchanged.
+        assert.equal(
+          yield* prompt(service, {
+            id: MessageId.make("message-other-thread"),
+            threadId: ThreadId.make("thread-elsewhere"),
+            text: "Ship it",
+            createdBy: "user",
+            creationSource: "web",
+          }),
+          "Ship it",
+        );
+        assert.equal(
+          yield* prompt(service, {
+            id: MessageId.make("message-agent"),
+            threadId: dispatcherThreadId,
+            text: "Cleanup finished",
+            createdBy: "agent",
+            creationSource: "mcp",
+          }),
+          "Cleanup finished",
+        );
+        assert.equal(
+          yield* prompt(service, {
+            id: MessageId.make("message-relayed"),
+            threadId: dispatcherThreadId,
+            senderThreadId: ThreadId.make("thread-worker"),
+            text: "Status update",
+            createdBy: "user",
+            creationSource: "mcp",
+          }),
+          "Status update",
+        );
+        const mobileRequest =
+          "Handle the following owner request as the Jones Code Orchestrator. \nJones mobile routing request v1: request-1\nCheck the build";
+        assert.equal(
+          yield* prompt(service, {
+            id: MessageId.make("message-mobile"),
+            threadId: dispatcherThreadId,
+            text: mobileRequest,
+            createdBy: "user",
+            creationSource: "mobile",
+          }),
+          `[Jones Code message origin: channel=mobile_ui, label="Mobile"]\n\n${mobileRequest}`,
+        );
+        assert.equal(
+          yield* prompt(service, {
+            id: MessageId.make("message-command"),
+            threadId: dispatcherThreadId,
+            text: "/compact",
+            createdBy: "user",
+            creationSource: "web",
+          }),
+          "/compact",
+        );
+      }),
+    ),
+  );
+
+  it.effect("leaves turns unchanged when no Dispatcher is bound or the slot is unreadable", () =>
+    run({}, (service) =>
+      Effect.gen(function* () {
+        const message = {
+          id: MessageId.make("message-desktop"),
+          threadId: dispatcherThreadId,
+          text: "Clean up storage",
+          createdBy: "user",
+          creationSource: "web",
+        } as const;
+        // The slot table is absent: the read fails and the turn proceeds without a note.
+        assert.equal(yield* prompt(service, message), "Clean up storage");
+        yield* dispatcherSlotsMigration;
+        assert.isNull(yield* service.readBoundDispatcherThreadId);
+        assert.equal(yield* prompt(service, message), "Clean up storage");
       }),
     ),
   );

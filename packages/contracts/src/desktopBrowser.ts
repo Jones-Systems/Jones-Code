@@ -1,7 +1,5 @@
 import * as Schema from "effect/Schema";
 
-import { PreviewAutomationRuntimeIdentity } from "./previewAutomation.ts";
-
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 
 const TabKey = {
@@ -10,11 +8,7 @@ const TabKey = {
 };
 
 export const DesktopBrowserEvent = Schema.Union([
-  Schema.Struct({
-    type: Schema.Literal("attached"),
-    ...TabKey,
-    runtimeIdentity: Schema.optional(Schema.NullOr(PreviewAutomationRuntimeIdentity)),
-  }),
+  Schema.Struct({ type: Schema.Literal("attached"), ...TabKey }),
   /** Its `<webview>` went away: closed, crashed, swapped, or devtools took the debugger. */
   Schema.Struct({ type: Schema.Literal("detached"), ...TabKey }),
   Schema.Struct({ type: Schema.Literal("cdp"), ...TabKey, message: Schema.String }),

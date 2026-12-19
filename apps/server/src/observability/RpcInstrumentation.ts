@@ -348,6 +348,7 @@ const RPC_AGGREGATES = {
   "threadChecklist.reorderItems": "threadChecklist",
   "threadChecklist.setTitle": "threadChecklist",
   "threadChecklist.clear": "threadChecklist",
+  "threadChecklist.create": "threadChecklist",
   "workstreamsPersonal.subscribe": "workstreamsPersonal",
   "workstreamsPersonal.members": "workstreamsPersonal",
   "workstreamsPersonal.put": "workstreamsPersonal",

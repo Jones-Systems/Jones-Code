@@ -593,7 +593,7 @@ describe("CursorAdapter", () => {
         return [
           sent.includes("## Jones Code orchestration"),
           sent.includes("## T3 Code devices"),
-          sent.includes("## Jones Code collaborative browser"),
+          sent.includes("## T3 Code browser"),
           sent.includes("<runtime_info>"),
         ] as const;
       });

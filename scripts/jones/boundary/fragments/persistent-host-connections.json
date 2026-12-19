@@ -2,6 +2,7 @@
   "schema": "jones.boundary-fragment/v1",
   "feature": "persistent-host-connections",
   "jonesOwnedPaths": [
+    "apps/web/src/jones/sshHostSetup/setupRequired.ts",
     "packages/ssh/src/jones/hostRuntime.test.ts",
     "packages/ssh/src/jones/hostRuntime.ts",
     "packages/ssh/src/jones/persistentRemoteLifecycle.test.ts",
@@ -10,6 +11,14 @@
   "hookPaths": ["apps/desktop/src/ssh/DesktopSshEnvironment.ts", "packages/ssh/src/tunnel.ts"],
   "tombstones": ["apps/desktop/src/ssh/DesktopSshEnvironment.test.ts"],
   "allowedImports": [
+    {
+      "from": "apps/web/src/connection/platform.ts",
+      "to": "apps/web/src/jones/sshHostSetup/setupRequired.ts"
+    },
+    {
+      "from": "apps/web/src/connection/platform.test.ts",
+      "to": "apps/web/src/jones/sshHostSetup/setupRequired.ts"
+    },
     {
       "from": "packages/ssh/src/tunnel.ts",
       "to": "packages/ssh/src/jones/persistentRemoteLifecycle.ts"

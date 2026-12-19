@@ -1,4 +1,4 @@
-import { scopedThreadKey, parseScopedThreadKey } from "@t3tools/client-runtime/environment";
+import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   AuthPreviewOperateScope,
   type DesktopPreviewBridge,
@@ -10,10 +10,6 @@ import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { type ComponentProps, useState } from "react";
 
-import { Atom, AsyncResult } from "effect/reactivity";
-import { useAssignedCompanionSessions } from "../jones/previewCompanion/sessions";
-import { bindingsQuery } from "../jones/previewCompanion/state";
-import { mergeCompanionSessions } from "../jones/previewCompanion/inventory";
 import { primaryEnvironmentIdAtom } from "~/state/primaryEnvironment";
 
 import { isElectron } from "~/env";
@@ -139,75 +135,36 @@ export function ElectronBrowserHost() {
   const previewByThreadKey = useActivePreviewSessions();
   const primaryEnvironmentId = useAtomValue(primaryEnvironmentIdAtom);
   useDesktopHostedPreviewSessions(primaryEnvironmentId);
-  const assignedSessions = useAssignedCompanionSessions();
-  const bindingResults = useAtomValue(
-    Atom.make(
-      (get) =>
-        new Map(
-          Object.keys(previewByThreadKey).flatMap((key) => {
-            const threadRef = parseScopedThreadKey(key);
-            return threadRef
-              ? [
-                  [
-                    key,
-                    get(
-                      bindingsQuery({
-                        environmentId: threadRef.environmentId,
-                        input: { threadId: threadRef.threadId },
-                      }),
-                    ),
-                  ] as const,
-                ]
-              : [];
-          }),
-        ),
-    ),
-  );
-  const ordinarySessions = hostedBrowserSessions(previewByThreadKey, primaryEnvironmentId).filter(
-    ({ threadRef, snapshot }) => {
-      if (snapshot.runtime !== "server") return true;
-      const result = bindingResults.get(scopedThreadKey(threadRef));
-      const binding = result ? getBindingValue(result) : null;
-      return (
-        binding !== null && binding.tabs.find((tab) => tab.tabId === snapshot.tabId)?.hostId == null
-      );
-    },
-  );
-  const sessions = mergeCompanionSessions(ordinarySessions, assignedSessions).toSorted(
-    (left, right) => left.runtimeTabId.localeCompare(right.runtimeTabId),
-  );
+  const sessions = hostedBrowserSessions(previewByThreadKey, primaryEnvironmentId);
 
   if (!isElectron) return null;
   return (
     <div className="contents" data-electron-browser-host>
-      {sessions.map(
-        ({ threadRef, snapshot, runtimeTabId, pictureInPicture, zoomFactor, companion }) => {
-          const url = snapshot.navStatus._tag === "Idle" ? null : snapshot.navStatus.url;
-          return (
-            <AuthorizedBrowserWebview
-              key={runtimeTabId}
-              threadRef={threadRef}
-              tabId={snapshot.tabId}
-              runtimeTabId={runtimeTabId}
-              initialUrl={url}
-              {...(companion === undefined ? {} : { companion })}
-              viewport={snapshot.viewport ?? FILL_PREVIEW_VIEWPORT}
-              pictureInPicture={pictureInPicture}
-              profileId={snapshot.profileId}
-              zoomFactor={zoomFactor}
-              serverDriven={snapshot.runtime === "server"}
-              {...(snapshot.runtime === "server"
-                ? {
-                    serverRendering: {
-                      colorScheme: snapshot.colorScheme ?? "system",
-                      zoomFactor: snapshot.zoomFactor ?? 1,
-                    },
-                  }
-                : {})}
-            />
-          );
-        },
-      )}
+      {sessions.map(({ threadRef, snapshot, runtimeTabId, pictureInPicture, zoomFactor }) => {
+        const url = snapshot.navStatus._tag === "Idle" ? null : snapshot.navStatus.url;
+        return (
+          <AuthorizedBrowserWebview
+            key={runtimeTabId}
+            threadRef={threadRef}
+            tabId={snapshot.tabId}
+            runtimeTabId={runtimeTabId}
+            initialUrl={url}
+            viewport={snapshot.viewport ?? FILL_PREVIEW_VIEWPORT}
+            pictureInPicture={pictureInPicture}
+            profileId={snapshot.profileId}
+            zoomFactor={zoomFactor}
+            serverDriven={snapshot.runtime === "server"}
+            {...(snapshot.runtime === "server"
+              ? {
+                  serverRendering: {
+                    colorScheme: snapshot.colorScheme ?? "system",
+                    zoomFactor: snapshot.zoomFactor ?? 1,
+                  },
+                }
+              : {})}
+          />
+        );
+      })}
     </div>
   );
 }
@@ -230,8 +187,4 @@ function useTabProfileId(profileId: string | undefined): string | undefined {
     setFallback(defaultProfileId);
   }
   return profileId ?? fallback;
-}
-
-function getBindingValue(value: Atom.Type<ReturnType<typeof bindingsQuery>>) {
-  return AsyncResult.isSuccess(value) && value.value.status === "ready" ? value.value.value : null;
 }

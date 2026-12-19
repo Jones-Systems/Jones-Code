@@ -787,7 +787,7 @@ function _assertReinjectedInstructions(
 ) {
   const text = blocks[0]?.text ?? "";
   assert.include(text, "Jones Code interaction mode: Default");
-  assert.include(text, "## Jones Code collaborative browser");
+  assert.include(text, "## T3 Code browser");
   assert.include(text, "Jones Code orchestration");
   assert.include(text, `<user_request>\n${request}\n</user_request>`);
   assert.include(blocks[1]?.text ?? "", "<runtime_info>");

@@ -844,25 +844,22 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     Effect.gen(function* () {
       const path = yield* Path.Path;
       const repoRoot = path.resolve(import.meta.dirname, "..");
-      for (const variant of [undefined, "preview-companion"] as const) {
-        const config = yield* createBuildConfig(
-          "mac",
-          "dmg",
-          "1.2.3-preview.20261011.1.1",
-          false,
-          false,
-          undefined,
-          undefined,
-          false,
-          "arm64",
-          variant,
-        );
-        assert.deepStrictEqual(config.extraResources, [
-          ...DESKTOP_EXTRA_RESOURCES,
-          ...MAC_APPLE_SPEECH_EXTRA_RESOURCES,
-        ]);
-        assert.equal(config.afterPack, path.join(repoRoot, "scripts/macos-after-pack.ts"));
-      }
+      const config = yield* createBuildConfig(
+        "mac",
+        "dmg",
+        "1.2.3-preview.20261011.1.1",
+        false,
+        false,
+        undefined,
+        undefined,
+        false,
+        "arm64",
+      );
+      assert.deepStrictEqual(config.extraResources, [
+        ...DESKTOP_EXTRA_RESOURCES,
+        ...MAC_APPLE_SPEECH_EXTRA_RESOURCES,
+      ]);
+      assert.equal(config.afterPack, path.join(repoRoot, "scripts/macos-after-pack.ts"));
     }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })))),
   );
 

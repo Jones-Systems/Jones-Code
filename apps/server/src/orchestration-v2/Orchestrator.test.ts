@@ -483,6 +483,207 @@ it.effect("answering checkout recovery resumes the original message exactly once
   }).pipe(Effect.provide(layer)),
 );
 
+// Jones: the owner's answer to a deferred question carries a server-only marker, so a missing
+// checkout can ask the owner how to recover; recovery then resumes that same answer once.
+it.effect.each([
+  { label: "the owner", responder: { createdBy: "user", creationSource: "web" }, marked: true },
+  {
+    label: "an agent",
+    responder: { createdBy: "agent", creationSource: "mcp", senderThreadId: threadId },
+    marked: false,
+  },
+] as const)("a deferred answer from $label is marked only for the owner", ({ responder, marked }) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const { run, node } = yield* seedRun("waiting");
+    const requestId = RuntimeRequestId.make("user-response-deferred");
+    yield* orchestrator.dispatch({
+      type: "user_input_request.record",
+      commandId: CommandId.make("record-deferred"),
+      threadId,
+      runId: run.id,
+      rootNodeId: node.id,
+      providerInstanceId: instanceId,
+      requestId,
+      requestNodeId: NodeId.make("deferred-node"),
+      turnItemId: TurnItemId.make("deferred-card"),
+      question: {
+        id: "response",
+        header: "Review",
+        question: "Review the prepared result.",
+        options: [],
+        required: true,
+        allowCustomAnswer: true,
+      },
+    });
+    yield* orchestrator.dispatch({
+      type: "runtime-request.respond",
+      commandId: CommandId.make("answer-deferred"),
+      threadId,
+      requestId,
+      answers: { response: ["Ship it"] },
+      ...responder,
+    });
+    const answered = yield* orchestrator.getThreadProjection(threadId);
+    const answerId = MessageId.make(`async-answer:${requestId}`);
+    const answer = answered.messages.find((item) => item.id === answerId);
+    assert.equal(answer?.createdBy, "user");
+    assert.equal(answer?.creationSource, "server");
+    assert.deepEqual(answer?.context?.ownerAnswer, marked ? { requestId } : undefined);
+    assert.equal(answer !== undefined && CheckoutRecovery.isOwnerAnswer(answer), marked);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("checkout recovery resumes the owner's deferred answer once, keeping its marker", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const { run, node, now } = yield* seedRun("running");
+    const projection = yield* orchestrator.getThreadProjection(threadId);
+    const answeredId = RuntimeRequestId.make("user-response-deferred");
+    const message = {
+      ...fixture.messages[0]!,
+      id: MessageId.make(`async-answer:${answeredId}`),
+      text: "Review the prepared result.\nShip it",
+      createdBy: "user" as const,
+      creationSource: "server" as const,
+      context: { version: 1 as const, records: [], ownerAnswer: { requestId: answeredId } },
+    };
+    const requestId = RuntimeRequestId.make("checkout-recovery-deferred");
+    const record = buildUserInputRequestRecord({
+      command: {
+        type: "user_input_request.record",
+        commandId: CommandId.make("record-deferred-recovery"),
+        threadId,
+        runId: run.id,
+        rootNodeId: node.id,
+        providerInstanceId: instanceId,
+        requestId,
+        requestNodeId: NodeId.make("deferred-recovery-node"),
+        turnItemId: TurnItemId.make("deferred-recovery-card"),
+        question: CheckoutRecovery.question({ branch: null, conversationAvailable: true }),
+      },
+      projection,
+      now,
+      ordinal: 2,
+      providerTurnId: null,
+    });
+    if ("error" in record) return yield* Effect.die(record.error);
+    yield* sink.write({
+      events: (
+        [
+          {
+            type: "thread.metadata-updated",
+            payload: { ...projection.thread, worktreePath: "/missing/feature", branch: "feature" },
+          },
+          { type: "run.updated", payload: { ...run, status: "failed", completedAt: now } },
+          { type: "message.updated", payload: message },
+          { type: "node.updated", payload: record.node },
+          { type: "turn-item.updated", payload: record.item },
+          {
+            type: "runtime-request.updated",
+            payload: {
+              ...record.request,
+              responseCapability: {
+                type: "message",
+                checkoutRecovery: {
+                  worktreePath: "/missing/feature",
+                  branch: "feature",
+                  messageId: message.id,
+                },
+              },
+            },
+          },
+        ] as const
+      ).map((event, index) => ({
+        ...event,
+        id: EventId.make(`seed-deferred-recovery:${index}`),
+        threadId,
+        runId: run.id,
+        occurredAt: now,
+      })),
+    });
+    assert.isTrue(CheckoutRecovery.isOwnerAnswer(message));
+    const choice = {
+      type: "runtime-request.respond" as const,
+      commandId: CommandId.make("resume-deferred"),
+      threadId,
+      requestId,
+      answers: { [CheckoutRecovery.questionId]: ["conversation"] },
+      createdBy: "user" as const,
+      creationSource: "web" as const,
+    };
+    yield* orchestrator.dispatch(choice);
+    assert.isTrue((yield* orchestrator.dispatch(choice)).replayed);
+    // Once the recovery question is resolved, another choice cannot start the answer again.
+    yield* orchestrator
+      .dispatch({ ...choice, commandId: CommandId.make("resume-deferred-again") })
+      .pipe(Effect.flip);
+    const resumed = yield* orchestrator.getThreadProjection(threadId);
+    assert.deepEqual(
+      resumed.messages.map((item) => item.id),
+      [message.id],
+    );
+    assert.equal(resumed.messages[0]?.text, message.text);
+    assert.deepEqual(resumed.messages[0]?.context?.ownerAnswer, { requestId: answeredId });
+    assert.deepEqual(resumed.messages[0]?.context?.checkoutRecovery, {
+      requestId,
+      choice: "conversation",
+    });
+    assert.lengthOf(resumed.runs, 2);
+    assert.equal(resumed.runs[1]?.userMessageId, message.id);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a cancelled deferred question records no answer for the owner", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const { run, node } = yield* seedRun("waiting");
+    const requestId = RuntimeRequestId.make("user-response-cancelled");
+    yield* orchestrator.dispatch({
+      type: "user_input_request.record",
+      commandId: CommandId.make("record-cancelled"),
+      threadId,
+      runId: run.id,
+      rootNodeId: node.id,
+      providerInstanceId: instanceId,
+      requestId,
+      requestNodeId: NodeId.make("cancelled-node"),
+      turnItemId: TurnItemId.make("cancelled-card"),
+      question: {
+        id: "response",
+        header: "Review",
+        question: "Review the prepared result.",
+        options: [],
+        required: true,
+        allowCustomAnswer: true,
+      },
+    });
+    yield* orchestrator.dispatch({
+      type: "runtime-request.respond",
+      commandId: CommandId.make("cancel-deferred"),
+      threadId,
+      requestId,
+      decision: "cancel",
+    });
+    // A late owner answer to the cancelled question is refused, so nothing runs it.
+    yield* orchestrator
+      .dispatch({
+        type: "runtime-request.respond",
+        commandId: CommandId.make("late-answer"),
+        threadId,
+        requestId,
+        answers: { response: ["Ship it"] },
+        createdBy: "user",
+        creationSource: "web",
+      })
+      .pipe(Effect.flip);
+    const projection = yield* orchestrator.getThreadProjection(threadId);
+    assert.isUndefined(projection.messages.find((item) => item.id === `async-answer:${requestId}`));
+    assert.lengthOf(projection.runs, 1);
+  }).pipe(Effect.provide(layer)),
+);
+
 it.effect.each([false, true])(
   "Stop reconciles a waiting run only without a live checkpoint capture (pending=%s)",
   (pending) =>

@@ -1,5 +1,5 @@
-import { CompanionToolbar } from "../../jones/previewCompanion/HostControls";
-import { useCompanionBindings } from "../../jones/previewCompanion/state";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
@@ -120,7 +120,6 @@ import { fileAttachmentTooLargeMessage } from "@t3tools/client-runtime/state/att
 import { observeResize } from "~/lib/observeResize";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 type SavedCaptureArtifact = Pick<
   DesktopPreviewScreenshotArtifact | SavedBrowserRecording,
@@ -244,10 +243,6 @@ export function PreviewView({
         : findActiveBrowserRecordingRuntimeTabId(threadRef, tabId)
       : null;
   const snapshot = tabId ? (previewState.sessions[tabId] ?? null) : null;
-  const companionBinding = useCompanionBindings(threadRef);
-  const companionTab =
-    companionBinding?.status === "ready" &&
-    companionBinding.value.tabs.some((tab) => tab.tabId === tabId && tab.hostId !== null);
   const nativeServerTab = useRendersServerTabNatively(threadRef.environmentId, snapshot);
   const isServerTab = snapshot?.runtime === "server" && !nativeServerTab;
   const serverOwnsRendering = snapshot?.runtime === "server";
@@ -1000,7 +995,6 @@ export function PreviewView({
       data-thread-key={scopedThreadKey(threadRef)}
       data-preview-view
     >
-      {serverOwnsRendering ? <CompanionToolbar threadRef={threadRef} tabId={tabId} /> : null}
       {pickActive && runtimeTabId && annotationVoice ? (
         <PreviewAnnotationSpeech
           key={annotationVoice.sessionId}
@@ -1024,9 +1018,7 @@ export function PreviewView({
         onStopLoading={handleStopLoading}
         onSubmit={(next) => void handleSubmitUrl(next)}
         onOpenInBrowser={tabId ? handleOpenInBrowser : undefined}
-        onCapture={
-          previewBridge && tabId && !isServerTab && !companionTab ? handleCapture : undefined
-        }
+        onCapture={previewBridge && tabId && !isServerTab ? handleCapture : undefined}
         captureDisabled={!desktopOverlay || isUnreachable}
         recording={recordingRuntimeTabId !== null}
         onPictureInPicture={
@@ -1035,9 +1027,7 @@ export function PreviewView({
         pictureInPictureDisabled={
           isUnreachable || (!isServerTab && !desktopOverlay?.hasWebContents)
         }
-        onPickElement={
-          previewBridge && tabId && !isServerTab && !companionTab ? handlePickElement : undefined
-        }
+        onPickElement={previewBridge && tabId && !isServerTab ? handlePickElement : undefined}
         pickActive={pickActive}
         pickDisabled={!tabId || isUnreachable}
         pickDisabledReason={
@@ -1056,7 +1046,7 @@ export function PreviewView({
           ) : null
         }
         trailingActions={
-          moreMenuActions && !companionTab ? (
+          moreMenuActions ? (
             <PreviewMoreMenu
               enabled={
                 runtimeTabId !== null &&

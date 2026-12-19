@@ -48,7 +48,6 @@ import {
   SettlementRestoreInspectResult,
 } from "./settlementRestore.ts";
 import { makeFleetUpdatesHttpGroup } from "./fleetUpdates/http.ts";
-import { makePreviewCompanionHttpGroup } from "./previewCompanionHttp.ts";
 import { JonesSourceRelation, JonesSourceRelationQuery } from "./jonesSourceRelation.ts";
 import {
   VoiceReviewRecentList,
@@ -619,14 +618,6 @@ export const makeJonesHttpGroups = ({
       EnvironmentHttpConflictError,
     }),
     EnvironmentFleetUpdatesHttpApi: makeFleetUpdatesHttpGroup({
-      OptionalBearerHeaders,
-      EnvironmentAuthenticatedAuth,
-      EnvironmentScopeRequiredError,
-      EnvironmentInternalError,
-      EnvironmentHttpBadRequestError,
-      EnvironmentHttpConflictError,
-    }),
-    EnvironmentPreviewCompanionHttpApi: makePreviewCompanionHttpGroup({
       OptionalBearerHeaders,
       EnvironmentAuthenticatedAuth,
       EnvironmentScopeRequiredError,

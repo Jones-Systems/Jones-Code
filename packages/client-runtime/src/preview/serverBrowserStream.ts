@@ -2,15 +2,10 @@
 import { type DeviceHubAccess, withDeviceHubQuery } from "../device/hubAccess.ts";
 import {
   PREVIEW_STREAM_HOST_SETUP_CLOSE_CODE,
-  PREVIEW_STREAM_RENDER_HOST_UNAVAILABLE_CLOSE_CODE,
   PREVIEW_STREAM_UNAVAILABLE_CLOSE_CODE,
   type PreviewStreamHostSetup,
   type PreviewViewportSetting,
 } from "@t3tools/contracts";
-import {
-  decodePreviewHostUnavailable,
-  type PreviewHostUnavailable,
-} from "../jones/previewCompanion/streamUnavailable.ts";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
@@ -246,7 +241,6 @@ export interface PreviewStreamEvents {
   readonly onUnauthorized: () => void;
   readonly onGone?: () => void;
   readonly onHostSetup?: (setup: PreviewStreamHostSetup) => void;
-  readonly onHostUnavailable?: (host: PreviewHostUnavailable) => void;
   /** The server's browser cannot start; `reason` says why. */
   readonly onUnavailable?: (reason: string) => void;
 }
@@ -473,13 +467,6 @@ export function createPreviewStreamClient(
       if (event.code === PREVIEW_STREAM_HOST_SETUP_CLOSE_CODE) {
         stopped = true;
         events.onHostSetup?.(hostSetup ?? decodeHostSetup(event.reason));
-        return;
-      }
-      if (event.code === PREVIEW_STREAM_RENDER_HOST_UNAVAILABLE_CLOSE_CODE) {
-        stopped = true;
-        const host = decodePreviewHostUnavailable(event.reason);
-        if (events.onHostUnavailable) events.onHostUnavailable(host);
-        else if (!opened) events.onConnectedChange(false);
         return;
       }
       if (event.code === PREVIEW_STREAM_UNAVAILABLE_CLOSE_CODE) {

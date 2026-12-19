@@ -2302,7 +2302,9 @@ export const layer: Layer.Layer<
             message.createdBy === "user" &&
             (checkoutAnswer !== undefined ||
               message.creationSource === "web" ||
-              message.creationSource === "mobile") &&
+              message.creationSource === "mobile" ||
+              // Jones: the owner's answer to a deferred question is a server message.
+              CheckoutRecovery.isOwnerAnswer(message)) &&
             message.scheduledTaskId === undefined &&
             message.senderThreadId === undefined;
           const offerRecovery = Effect.fn("CheckoutRecovery.offer")(function* (

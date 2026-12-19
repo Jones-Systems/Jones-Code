@@ -21,7 +21,7 @@ export const sourcePins = {
     "apps/desktop/src/snapShot/DesktopSnapShot.ts":
       "5ca3ae0ad5560bfcc27713f35dc928d04f143d51ee63d8a10e02761606afa5cf",
     "scripts/build-desktop-artifact.ts":
-      "46cd51480a52f3870847a9587d2d76e81daed296ff658b0987453dd5ea5237e7",
+      "b38533cc276e825e590461ff1dbdaa43b0a3c6db6e136a650e61dc0a3f4b3ec0",
   },
   pgrep: {
     "apps/desktop/scripts/electron-launcher.test.mjs":
@@ -29,7 +29,7 @@ export const sourcePins = {
   },
   hyprctl: {
     "apps/desktop/src/app/DesktopPreReadyPlatform.ts":
-      "09fc98cbde1bac83f440cab3b01b9abb02783fdaba9f57589261dfde02ce87bc",
+      "c19ad932e0cf62f56afdcfa66a29bb9871a4ebeef7b99c40051a26a355978477",
     "apps/desktop/src/app/DesktopEarlyElectronStartup.ts":
       "3985233587a9852aac552461b33a80a66bf1b05b1680418b7b2f39534e4d8015",
   },

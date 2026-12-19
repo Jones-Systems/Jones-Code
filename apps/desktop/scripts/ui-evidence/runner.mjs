@@ -394,11 +394,6 @@ export async function runInner() {
       node: process.versions.node,
       appVersion: app.getVersion(),
     }));
-    result.runtime.previewAutomationIdentity = await page.evaluate(async () =>
-      window.desktopBridge.getPreviewAutomationRuntimeIdentity
-        ? await window.desktopBridge.getPreviewAutomationRuntimeIdentity()
-        : null,
-    );
     result.runtime.os = {
       // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone evidence script has no Effect runtime.
       platform: NodeOS.platform(),

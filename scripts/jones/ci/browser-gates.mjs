@@ -4,14 +4,9 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
 const root = NodeURL.fileURLToPath(new URL("../../../", import.meta.url));
-const companion = "apps/server/src/jones/previewCompanion/CompanionSimulator.test.ts";
 const html = "apps/server/src/htmlRender/HtmlRender.test.ts";
 
 export const requiredCases = [
-  [
-    companion,
-    "mounts through the authenticated uplink and real CDP relay, drives and streams the companion page",
-  ],
   [html, "matches preview media queries and text colors to the requested appearance"],
   [html, "uses the viewing client's palette for a preview of its thread"],
   [html, "keeps every local file but the page itself out of the browser"],
@@ -63,7 +58,6 @@ async function main() {
     [
       "test",
       "run",
-      companion,
       html,
       "--maxWorkers=1",
       "--no-file-parallelism",
@@ -82,8 +76,6 @@ async function main() {
         TEMP: scratch.path,
         T3CODE_SERVER_BROWSER_SANDBOX: "1",
         T3CODE_TEST_HEADLESS_SHELL: executable,
-        JONES_PREVIEW_COMPANION_CHROMIUM: executable,
-        JONES_PREVIEW_COMPANION_SCRATCH: scratch.path,
       },
     },
   );
