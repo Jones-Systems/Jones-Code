@@ -3994,9 +3994,11 @@ it.effect("restores and deletes checkpoints inside populated submodules", () =>
       yield* fileSystem.writeFileString(file, "changed\n");
       yield* fileSystem.writeFileString(`${file}.added`, "new\n");
     }
+    yield* fileSystem.remove(path.join(root, ".gitmodules"));
     assert.isTrue(
       yield* driver.checkpoints.restoreCheckpoint({
         cwd: root,
+        excludePaths: [".gitmodules"],
         checkpointRef,
         fallbackToHead: false,
       }),

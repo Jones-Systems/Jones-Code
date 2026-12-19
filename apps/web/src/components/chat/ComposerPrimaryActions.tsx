@@ -17,6 +17,7 @@ import {
   CornerUpRightIcon,
   ListPlusIcon,
 } from "lucide-react";
+import { useStableCallback } from "~/hooks/useStableCallback";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 import type { MessageResolver } from "~/i18n/messages";
 import { formatContextWindowTokens } from "~/lib/contextWindow";
@@ -311,16 +312,43 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   const pointerFocusProps = preserveComposerFocusOnPointerDown
     ? { onPointerDown: preventPointerFocus }
     : undefined;
-  const shortcutModifiers = useShortcutModifierState();
+  const isMac = isMacPlatform(navigator.platform);
+  const key = isMac ? "metaKey" : "ctrlKey";
+  const keyboard = useShortcutModifierState()[key];
+  const [pointer, setPointer] = useState<boolean | null>(null);
+
+  // Paste clears shortcut hints for dictation. Over Send, preview what a click would do.
+  const syncPointer: PointerEventHandler<HTMLButtonElement> = (event) => {
+    const override = event[key] === keyboard ? null : event[key];
+    if (override !== pointer) setPointer(override);
+  };
+
+  // Send can be replaced by Stop without a pointerleave or a change to the keyboard snapshot.
+  const watchModifier = useStableCallback((button: HTMLButtonElement | null) => {
+    const view = button?.ownerDocument.defaultView;
+    if (!view) return;
+    const controller = new AbortController();
+    const capture = { capture: true, signal: controller.signal };
+    const clear = () => setPointer(null);
+    const onKey = (event: KeyboardEvent) => {
+      setPointer((current) => (event[key] === current ? current : null));
+    };
+    view.addEventListener("keydown", onKey, capture);
+    view.addEventListener("keyup", onKey, capture);
+    view.addEventListener("paste", clear, capture);
+    view.addEventListener("blur", clear, { signal: controller.signal });
+    return () => {
+      controller.abort();
+      clear();
+    };
+  });
   const isQueuing =
     !isEditingQueuedMessage &&
     resolveComposerDispatchMode({
       running: isRunning,
       activeTurnDefault: followUpBehavior,
       canSteer,
-      alternateModifier: isMacPlatform(navigator.platform)
-        ? shortcutModifiers.metaKey
-        : shortcutModifiers.ctrlKey,
+      alternateModifier: pointer ?? keyboard,
     }) === "queue";
   const alternateAction = alternateComposerDispatchAction(followUpBehavior);
   const isSendDisabled = !canOperateThread || sendDisabledReason !== null;
@@ -455,7 +483,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
               ? gt`Updating queued message`
               : gt`Submitting message`
             : null));
-  const modifier = isMacPlatform(navigator.platform) ? "⌘" : "Ctrl";
+  const modifier = isMac ? "⌘" : "Ctrl";
   const dispatchTooltip =
     alternateAction === "queue"
       ? alternateShortcutLabel
@@ -478,6 +506,11 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
       type={showResume ? "button" : "submit"}
       className="relative flex size-9 shrink-0 items-center justify-center rounded-full bg-message-action text-message-action-foreground shadow-xs transition-all duration-150 enabled:cursor-pointer enabled:shadow-message-action/24 enabled:inset-shadow-control-highlight hover:scale-105 hover:bg-message-action-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background active:inset-shadow-control-pressed active:shadow-none disabled:pointer-events-none disabled:bg-foreground/12 disabled:text-muted-foreground disabled:shadow-none disabled:hover:scale-100 sm:size-8 [&_svg]:pointer-events-none"
       {...pointerFocusProps}
+      ref={pointer === null ? undefined : watchModifier}
+      onPointerEnter={syncPointer}
+      onPointerMove={syncPointer}
+      onPointerDownCapture={syncPointer}
+      onPointerLeave={() => setPointer(null)}
       onClick={(event) => {
         if (stopPhase === "landed") {
           event.preventDefault();
