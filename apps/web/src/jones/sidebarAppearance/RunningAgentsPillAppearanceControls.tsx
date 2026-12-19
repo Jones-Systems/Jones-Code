@@ -87,7 +87,11 @@ export function RunningAgentsPillAppearanceControls({
 
   return (
     <div className={compact ? "space-y-3" : "space-y-4"}>
-      <div className={compact ? "space-y-2.5" : "grid gap-x-6 gap-y-4 sm:grid-cols-2"}>
+      <div
+        className={
+          compact ? "space-y-2.5" : "grid gap-x-6 gap-y-4 @min-[28rem]/controls:grid-cols-2"
+        }
+      >
         <div className="min-w-0 space-y-1.5">
           <div className="flex items-center justify-between gap-2">
             <p className={compact ? "text-xs text-muted-foreground" : "text-sm font-medium"}>
@@ -210,19 +214,16 @@ export function RunningAgentsPillAppearanceControls({
           data-running-agents-appearance-preview=""
           aria-label={gt`Agents pill and Jarvis status preview`}
           role="group"
-          className="dark flex flex-wrap items-center gap-3 rounded-lg border border-border/70 px-3 py-2"
-          style={{
-            background: "linear-gradient(125deg, #251345 0%, #3d1d66 52%, #4a2172 100%)",
-          }}
+          className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,7rem),1fr))] gap-3 rounded-lg border border-border/70 bg-sidebar p-3"
         >
-          <div className="flex items-center gap-1.5">
-            <span className="text-2xs text-white/70">
+          <div className="flex flex-col items-center gap-1.5">
+            <span className="text-xs text-sidebar-muted-foreground">
               <T>Off</T>
             </span>
             <RunningAgentsPill summary={previewSummary} jarvisStatus={null} appearance={resolved} />
           </div>
-          <div className="flex items-center gap-1.5">
-            <span className="text-2xs text-white/70">
+          <div className="flex flex-col items-center gap-1.5">
+            <span className="text-xs text-sidebar-muted-foreground">
               <T>Ready</T>
             </span>
             <RunningAgentsPill
@@ -231,8 +232,8 @@ export function RunningAgentsPillAppearanceControls({
               appearance={resolved}
             />
           </div>
-          <div className="flex items-center gap-1.5">
-            <span className="text-2xs text-white/70">
+          <div className="flex flex-col items-center gap-1.5">
+            <span className="text-xs text-sidebar-muted-foreground">
               <T>Recording</T>
             </span>
             <RunningAgentsPill

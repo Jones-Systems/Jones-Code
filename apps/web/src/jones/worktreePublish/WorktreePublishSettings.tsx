@@ -11,12 +11,19 @@ import { useEffect, useState } from "react";
 
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
-import { Checkbox } from "~/components/ui/checkbox";
+import {
+  Select,
+  SelectTrigger,
+  SelectValue,
+  SelectPopup,
+  SelectItem,
+} from "~/components/ui/select";
 import { Switch } from "~/components/ui/switch";
 import { useSidebarProjectGroups } from "~/hooks/useSidebarProjectGroups";
 import { useProjects } from "~/state/entities";
 import { useEnvironment } from "~/state/environments";
 import { useEnvironmentScope } from "~/state/session";
+import { ProjectExclusions } from "../workspaceInspection/ProjectExclusions";
 import { worktreePublishApi } from "./api";
 
 const POLICY_MODES: readonly WorktreePublishPolicyMode[] = [
@@ -162,12 +169,12 @@ export function WorktreePublishSettings({
   };
 
   return (
-    <section className="space-y-3 border-t border-border px-4 py-3">
+    <section className="space-y-3 wrap-anywhere border-t border-border px-3 py-4 sm:px-4">
       <div>
         <h3 className="text-sm font-medium">
           <T>Inbound worktree publish requests</T>
         </h3>
-        <p className="text-xs text-muted-foreground">
+        <p className="mt-1 max-w-prose text-xs leading-relaxed text-muted-foreground">
           <T>
             Control how paired machines request branches or WIP snapshots from this environment.
             Requests default to owner approval; takeover always requires owner approval.
@@ -183,7 +190,7 @@ export function WorktreePublishSettings({
 
       {snapshot ? (
         <div className="space-y-3">
-          <div className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2">
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-border/70 bg-background/40 p-3">
             <div className="space-y-0.5">
               <p className="text-sm font-medium">
                 <T>Allow automatic worktree publishing</T>
@@ -213,56 +220,44 @@ export function WorktreePublishSettings({
             snapshot.policies.map((policy) => (
               <div
                 key={policy.sessionId}
-                className="space-y-2 rounded-md border border-border px-3 py-2.5"
+                className="space-y-3 rounded-lg border border-border/70 bg-background/40 p-3"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-sm font-medium">{policy.label}</span>
-                  <select
-                    aria-label={gt`Worktree publish policy for ${{ label: policy.label }}`}
-                    className="rounded-md border border-input bg-background px-2 py-1 text-xs"
+                  <h4 className="min-w-0 text-sm font-medium">{policy.label}</h4>
+                  <Select
+                    items={POLICY_MODES.map((mode) => ({
+                      value: mode,
+                      label: policyModeLabel(mode),
+                    }))}
                     value={policy.mode}
                     disabled={busy}
-                    onChange={(event) => {
-                      const nextMode = event.target.value as WorktreePublishPolicyMode;
-                      void updateLink(policy, nextMode, policy.excludedProjectIds);
+                    onValueChange={(mode) => {
+                      if (mode !== null) void updateLink(policy, mode, policy.excludedProjectIds);
                     }}
                   >
-                    {POLICY_MODES.map((mode) => (
-                      <option key={mode} value={mode}>
-                        {policyModeLabel(mode)}
-                      </option>
-                    ))}
-                  </select>
+                    <SelectTrigger
+                      size="compact"
+                      valueSizing
+                      aria-label={gt`Worktree publish policy for ${{ label: policy.label }}`}
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectPopup align="end" alignItemWithTrigger={false}>
+                      {POLICY_MODES.map((mode) => (
+                        <SelectItem key={mode} value={mode}>
+                          {policyModeLabel(mode)}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
                 </div>
-
-                {projects.length > 0 ? (
-                  <div className="space-y-1">
-                    <p className="text-xs text-muted-foreground">
-                      <T>Excluded projects:</T>
-                    </p>
-                    <div className="flex flex-wrap gap-3">
-                      {projects.map((project) => {
-                        const excluded = policy.excludedProjectIds.includes(project.id);
-                        return (
-                          <label key={project.id} className="flex items-center gap-1.5 text-xs">
-                            <Checkbox
-                              checked={excluded}
-                              disabled={busy}
-                              onCheckedChange={(checked) => {
-                                const next =
-                                  checked === true
-                                    ? [...policy.excludedProjectIds, project.id]
-                                    : policy.excludedProjectIds.filter((id) => id !== project.id);
-                                void updateLink(policy, policy.mode, next);
-                              }}
-                            />
-                            <span>{project.title}</span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ) : null}
+                <ProjectExclusions
+                  projects={projects}
+                  excludedProjectIds={policy.excludedProjectIds}
+                  disabled={busy}
+                  limit={100}
+                  onChange={(ids) => void updateLink(policy, policy.mode, ids)}
+                />
               </div>
             ))
           )}
