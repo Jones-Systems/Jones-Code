@@ -20,7 +20,7 @@ import * as Projection from "../../../orchestration-v2/ProjectionStore.ts";
 import * as ServerConfig from "../../../config.ts";
 import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
 import * as ProviderRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
-import * as ProviderReplay from "../../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderReplay from "../../../../testkit/ProviderReplayHarness.ts";
 import * as Workstreams from "../../workstreams/personal/service.ts";
 import * as RoutingIndex from "./RoutingIndexMcpService.ts";
 import { ownerMessageBatch } from "./reads.ts";
