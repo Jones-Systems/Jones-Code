@@ -1242,10 +1242,22 @@ it.effect.each([
       queued(projection).map((run) => [run.userMessageId, run.queueHeld === true]);
     let sdkMessages: Queue.Queue<SDKMessage, Cause.Done>;
     const offers: SDKUserMessage[] = [];
+    // Jones: upstream hands a resume whose Claude home lacks the conversation to a fresh session,
+    // so this home saves the fixture session's conversation, as upstream's savedClaudeHome does.
+    const homeFiles = yield* FileSystem.FileSystem;
+    const claudeHome = yield* homeFiles.makeTempDirectoryScoped({
+      prefix: "claude-unread-steer-home-",
+    });
+    const claudeProject = (yield* Path.Path).join(claudeHome, "projects", "-workspace");
+    yield* homeFiles.makeDirectory(claudeProject, { recursive: true });
+    yield* homeFiles.writeFileString(
+      (yield* Path.Path).join(claudeProject, `${sessionId}.jsonl`),
+      `{"type":"user","message":{"role":"user","content":"hello"},"sessionId":"${sessionId}"}\n`,
+    );
     const adapter = yield* ClaudeAdapter.makeClaudeAdapter({
       instanceId: modelSelection.instanceId,
       settings,
-      environment: {},
+      environment: { CLAUDE_CONFIG_DIR: claudeHome },
       attachmentsDir: cwd,
       fileSystem: yield* FileSystem.FileSystem,
       path: yield* Path.Path,
