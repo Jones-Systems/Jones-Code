@@ -179,9 +179,26 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   // The options group is named by its question text.
   const questionTextId = useId();
 
+  const optionsRef = useRef<HTMLDivElement>(null);
+  // An answer can bring the next question's options, which replace the focused one.
+  const refocusOptionsRef = useRef(false);
   const handleOptionSelection = (questionId: string, optionValue: string) => {
-    if (!responseDisabled) onToggleOption(questionId, optionValue);
+    if (responseDisabled) return;
+    refocusOptionsRef.current = optionsRef.current?.contains(ownerDocument.activeElement) ?? false;
+    onToggleOption(questionId, optionValue);
   };
+  // Runs after each render: keyboard focus follows the answer onto the next question's options.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Moves DOM focus onto the options that replaced the answered ones; it sets no state.
+  useEffect(() => {
+    if (!refocusOptionsRef.current) return;
+    refocusOptionsRef.current = false;
+    const options = optionsRef.current;
+    if (!options || options.contains(ownerDocument.activeElement)) return;
+    (
+      options.querySelector<HTMLElement>('[aria-pressed="true"]') ??
+      options.querySelector<HTMLElement>("button")
+    )?.focus();
+  });
 
   const selectOptionFromShortcut = useEffectEvent(handleOptionSelection);
   const backgroundThread = use(BackgroundThreadContext);
@@ -373,6 +390,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
               </div>
               {/* Rows span the header row's width so the radios align with the question text and the shortcut column sits under the dismiss button. */}
               <div
+                ref={optionsRef}
                 role="group"
                 aria-labelledby={questionTextId}
                 className="-ms-2 mt-1.5 sm:-ms-1.5"

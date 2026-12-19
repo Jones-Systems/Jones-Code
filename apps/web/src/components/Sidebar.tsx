@@ -4688,12 +4688,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       if (blockConfirmationShortcut(event)) return;
       if (traversalDirection !== null) {
         if (tryHandleFocusedQuestionTraversal(event, traversalDirection)) return;
+        // Jones: a row a status filter just hid steps from its former place; upstream would
+        // restart from the first or last row for any thread it doesn't list.
         navigateToRowKey(
-          resolveAdjacentThreadId({
-            threadIds: traversalRowKeys,
-            currentThreadId: routeRowKey,
-            direction: traversalDirection,
-          }) ?? hiddenRowNeighbor(traversalDirection),
+          hiddenRowNeighbor(traversalDirection) ??
+            resolveAdjacentThreadId({
+              threadIds: traversalRowKeys,
+              currentThreadId: routeRowKey,
+              direction: traversalDirection,
+            }),
         );
         return;
       }

@@ -626,6 +626,9 @@ export function usePendingThreadRequests(input: {
       [activePendingRequestKey]: drafts,
     }));
     if (question.multiSelect) return true;
+    // Jones answers and moves on from the option itself, so it keeps upstream's hold on a
+    // question whose attachments are still being prepared.
+    if (questionTarget && notifyIfDraftWorkPending(questionTarget, m)) return true;
     const answers = buildPendingUserInputAnswers(activePendingUserInput.questions, drafts, {
       notes,
     });

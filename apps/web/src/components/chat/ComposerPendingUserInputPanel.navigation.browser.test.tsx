@@ -188,15 +188,17 @@ it("stays on an unanswered question or one with pending draft work when the comp
   await userEvent.click(submit);
   await expect.element(screen.getByRole("status")).toHaveTextContent("Question 1");
 
-  await userEvent.click(screen.getByRole("button", { name: "Choose Incremental" }));
   const questionKey = questionAttachmentDraftId(
     environmentId,
     threadRef.threadId,
     "first",
     "question-0",
   );
+  // Jones answers from the option itself, so the pending work must hold that move too.
   pendingDraftWork.begin(questionKey);
   try {
+    await userEvent.click(screen.getByRole("button", { name: "Choose Incremental" }));
+    await expect.element(screen.getByRole("status")).toHaveTextContent("Question 1");
     await userEvent.click(submit);
     await expect.element(screen.getByRole("status")).toHaveTextContent("Question 1");
   } finally {
@@ -227,8 +229,7 @@ function PanelProbe(props: ProbeProps) {
   );
 }
 
-// Jones: an answer does not advance the card, so keyboard focus and the question on screen stay put.
-it("keeps keyboard focus and the question in place when an option is answered", async () => {
+it("keeps keyboard focus on the options when an answer moves to the next question", async () => {
   await using screen = await render(
     <PanelProbe
       environmentId={EnvironmentId.make("focus-environment")}
@@ -240,17 +241,17 @@ it("keeps keyboard focus and the question in place when an option is answered", 
   option.element().focus();
   await userEvent.keyboard("{Enter}");
   await act(() => vi.advanceTimersByTime(200));
-  await expect.element(screen.getByText("Choose for question 1")).toBeVisible();
+  await expect.element(screen.getByText("Choose for question 2")).toBeVisible();
   await expect.element(option).toHaveFocus();
   await expect
-    .element(screen.getByRole("group", { name: "Choose for question 1" }))
+    .element(screen.getByRole("group", { name: "Choose for question 2" }))
     .toContainElement(option.element() as HTMLElement);
 
   const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
   elsewhere.element().focus();
   await userEvent.keyboard("1");
   await act(() => vi.advanceTimersByTime(200));
-  await expect.element(screen.getByText("Choose for question 1")).toBeVisible();
+  await expect.element(screen.getByText("Choose for question 3")).toBeVisible();
   await expect.element(elsewhere).toHaveFocus();
 });
 
