@@ -15,9 +15,7 @@ export interface NativeSessionRequirement {
   readonly runId: RunId;
   readonly attemptId: RunAttemptId;
   readonly nativeSessionId: string;
-  readonly confirm: (
-    input: NativeSessionObservation,
-  ) => Effect.Effect<void, ProviderAdapterError>;
+  readonly confirm: (input: NativeSessionObservation) => Effect.Effect<void, ProviderAdapterError>;
 }
 
 export const RequiredNativeSession = Context.Reference<NativeSessionRequirement | undefined>(

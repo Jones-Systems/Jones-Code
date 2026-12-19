@@ -45,7 +45,7 @@ export default function OfficeViewer(
     if (exceedsSizeLimit) {
       // Metadata bounds are checked before fetching or starting an engine.
       // oxlint-disable-next-line react/set-state-in-effect
-      setError(m(msg("Preview limited to files under 50 MB.")));
+      setError(readMessages()(msg("Preview limited to files under 50 MB.")));
       return;
     }
     const controller = new AbortController();

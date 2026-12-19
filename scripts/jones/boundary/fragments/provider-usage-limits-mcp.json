@@ -19,7 +19,7 @@
       "to": "apps/server/src/jones/mcp/providerUsageLimits/tools.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts",
       "to": "apps/server/src/jones/mcp/providerUsageLimits/tools.ts"
     },
     {

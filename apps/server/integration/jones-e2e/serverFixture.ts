@@ -55,8 +55,7 @@ import * as PeerForwarding from "../../src/peer/PeerForwarding.ts";
 import * as PeerLinks from "../../src/peer/PeerLinks.ts";
 import * as PeerMcpClient from "../../src/peer/PeerMcpClient.ts";
 import * as RemoteDelegation from "../../src/peer/RemoteDelegation.ts";
-import * as HandoffImport from "../../src/peer/handoff/HandoffImport.ts";
-import * as ThreadHandoff from "../../src/peer/handoff/ThreadHandoff.ts";
+import * as HandoffTestkit from "../../src/jones/mcp/handoffUnused.testkit.ts";
 import { descriptorOf } from "../../src/peer/PeerLinks.testkit.ts";
 import * as Sqlite from "../../src/persistence/Sqlite.ts";
 import * as ProcessRunner from "../../src/processRunner.ts";
@@ -110,7 +109,7 @@ const notCloudLinked: EnvironmentCloudLinkStateResult = {
   publishAgentActivity: false,
 };
 
-export const makeHome = Effect.fn("JonesE2E.makeHome")(function* (prefix: string) {
+export const makeHome = Effect.fn("JonesE2e.makeHome")(function* (prefix: string) {
   // The native writer fence must never pick up a running desktop's protected profile.
   // oxlint-disable-next-line effecttsgo/process-env-in-effect -- the fence inspects the real host environment, not Effect Config.
   if (process.env.T3CODE_DESKTOP_USER_DATA_DIR || process.env.T3CODE_JONES_TRIAL_DESCRIPTOR) {
@@ -126,7 +125,7 @@ export const makeHome = Effect.fn("JonesE2E.makeHome")(function* (prefix: string
  * Workstream registry/enrollment is unclaimed; loopbackControlPlane's injected authority is a separate boundary.
  * Scope close stops the listener and SQLite before home removal.
  */
-export const startServer = Effect.fn("JonesE2E.startServer")(function* (
+export const startServer = Effect.fn("JonesE2e.startServer")(function* (
   home: string,
   afterListening?: (url: string) => Effect.Effect<void, Error>,
 ) {
@@ -218,13 +217,7 @@ export const startServer = Effect.fn("JonesE2E.startServer")(function* (
       }),
     ),
     Layer.provide(Layer.mock(ThreadLaunch.ThreadLaunchService)({})),
-    // The toolkit declares the handoff services; these servers never move a thread.
-    Layer.provide(
-      Layer.merge(
-        Layer.mock(ThreadHandoff.ThreadHandoff)({}),
-        Layer.mock(HandoffImport.HandoffImport)({}),
-      ),
-    ),
+    Layer.provide(HandoffTestkit.layerUnused),
     Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
     Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
     Layer.provide(Layer.mock(ScheduledTasks.ScheduledTaskService)({})),

@@ -30,7 +30,10 @@ const layerDatabase = SqlitePersistence.layerMemory;
 const layerStoresProvided = Layer.mergeAll(
   layerDatabase,
   EventStore.layer.pipe(Layer.provideMerge(layerDatabase)),
-  ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provideMerge(layerDatabase)),
+  ProjectionStore.layer.pipe(
+    Layer.provide(NodeCrypto.layerDigest),
+    Layer.provideMerge(layerDatabase),
+  ),
 );
 const layerTest = Layer.mergeAll(
   layerStoresProvided,

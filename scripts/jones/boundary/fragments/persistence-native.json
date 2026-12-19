@@ -131,7 +131,7 @@
       "to": "apps/server/src/jones/nativeCreation/NativeCreationProviderGuard.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
       "to": "apps/server/src/jones/nativeCreation/NativeCreationProviderGuard.ts"
     },
     {
@@ -199,7 +199,7 @@
       "to": "apps/server/src/jones/persistence/JonesMigrations.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/testkit/ProviderReplayHarness.ts",
+      "from": "apps/server/testkit/ProviderReplayHarness.ts",
       "to": "apps/server/src/jones/nativeCreation/NativeStartAdmission.ts"
     },
     {

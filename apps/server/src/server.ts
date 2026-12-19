@@ -984,56 +984,58 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       );
     }),
   ),
-).pipe(
-  Layer.provideMerge(layerOrchestrationApplication),
-  Layer.provideMerge(
-    Layer.mergeAll(MilestoneHub.layer, layerTaskFolders, LayoutCommandApprovalWrites.layer),
-  ),
-  Layer.provideMerge(layerRepoFreshness),
-  Layer.provideMerge(
-    RuntimeLayer.layerEventInfrastructure.pipe(Layer.provide(DependencyChanges.layer)),
-  ),
-  Layer.provideMerge(
-    Layer.mergeAll(ProjectStore.layer, ThreadSearch.layer, PendingSettleScripts.layer),
-  ),
-  Layer.provideMerge(SecretCheck.layer.pipe(Layer.provideMerge(SecretResolver.layer))),
-  // Above the settings it writes when a theme is applied.
-  Layer.provideMerge(Layer.merge(EnvironmentTheme.layer, HomeWidgets.layer)),
-  Layer.provideMerge(layerServerSettings),
-  Layer.provideMerge(layerSourceControlProviderRegistry),
-  Layer.provideMerge(layerGit),
-  Layer.provideMerge(layerVcs),
-  Layer.provideMerge(Layer.mergeAll(layerTerminal, layerPreview, layerDevice)),
-  Layer.provideMerge(DeviceDirectGrants.layer),
-  Layer.provideMerge(layerPersistence),
-  Layer.provideMerge(HistoryReads.layer.pipe(Layer.provideMerge(layerPersistence))),
-  Layer.provideMerge(Layer.mergeAll(Keybindings.layer, UsageLimitSources.layer)),
-).pipe(
-  Layer.provideMerge(ProviderRegistry.layer),
-  Layer.provideMerge(
-    ProviderInstanceRegistryHydration.layer.pipe(
-      Layer.provide(SqlitePersistence.layerConfig),
-      // Codex adapters check the control admission the runtime records into. The
-      // layer memoizes by reference, so this is the start-admission instance.
-      Layer.provide(ControlAdmission.layer),
+)
+  .pipe(
+    Layer.provideMerge(layerOrchestrationApplication),
+    Layer.provideMerge(
+      Layer.mergeAll(MilestoneHub.layer, layerTaskFolders, LayoutCommandApprovalWrites.layer),
     ),
-  ),
-  // One gate for the server, below hydration so the Claude adapter sees it: layers memoize by
-  // reference, so the runtime layer shares it.
-  Layer.provideMerge(ProviderInstallationGate.layer),
-  // Provider hydration builds the Claude runner, which reports agents to the same scanner the
-  // terminal and preview layers share.
-  Layer.provideMerge(layerPortScanner),
-  Layer.provideMerge(
-    Layer.mergeAll(
-      AntigravityInstallation.AntigravityInstallation.layer.pipe(
-        Layer.provide(layerServerSettings),
+    Layer.provideMerge(layerRepoFreshness),
+    Layer.provideMerge(
+      RuntimeLayer.layerEventInfrastructure.pipe(Layer.provide(DependencyChanges.layer)),
+    ),
+    Layer.provideMerge(
+      Layer.mergeAll(ProjectStore.layer, ThreadSearch.layer, PendingSettleScripts.layer),
+    ),
+    Layer.provideMerge(SecretCheck.layer.pipe(Layer.provideMerge(SecretResolver.layer))),
+    // Above the settings it writes when a theme is applied.
+    Layer.provideMerge(Layer.merge(EnvironmentTheme.layer, HomeWidgets.layer)),
+    Layer.provideMerge(layerServerSettings),
+    Layer.provideMerge(layerSourceControlProviderRegistry),
+    Layer.provideMerge(layerGit),
+    Layer.provideMerge(layerVcs),
+    Layer.provideMerge(Layer.mergeAll(layerTerminal, layerPreview, layerDevice)),
+    Layer.provideMerge(DeviceDirectGrants.layer),
+    Layer.provideMerge(layerPersistence),
+    Layer.provideMerge(HistoryReads.layer.pipe(Layer.provideMerge(layerPersistence))),
+    Layer.provideMerge(Layer.mergeAll(Keybindings.layer, UsageLimitSources.layer)),
+  )
+  .pipe(
+    Layer.provideMerge(ProviderRegistry.layer),
+    Layer.provideMerge(
+      ProviderInstanceRegistryHydration.layer.pipe(
+        Layer.provide(SqlitePersistence.layerConfig),
+        // Codex adapters check the control admission the runtime records into. The
+        // layer memoizes by reference, so this is the start-admission instance.
+        Layer.provide(ControlAdmission.layer),
       ),
-      CodexInstallation.CodexInstallation.layer,
-      VendorCliInstallation.layer,
     ),
-  ),
-);
+    // One gate for the server, below hydration so the Claude adapter sees it: layers memoize by
+    // reference, so the runtime layer shares it.
+    Layer.provideMerge(ProviderInstallationGate.layer),
+    // Provider hydration builds the Claude runner, which reports agents to the same scanner the
+    // terminal and preview layers share.
+    Layer.provideMerge(layerPortScanner),
+    Layer.provideMerge(
+      Layer.mergeAll(
+        AntigravityInstallation.AntigravityInstallation.layer.pipe(
+          Layer.provide(layerServerSettings),
+        ),
+        CodexInstallation.CodexInstallation.layer,
+        VendorCliInstallation.layer,
+      ),
+    ),
+  );
 
 const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   Layer.provideMerge(layerPtyAdapter),
@@ -1125,8 +1127,8 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(PeerClientPairingHttp.layer.pipe(Layer.provide(PeerClientPairing.layerIssuer))),
       Layer.provide(CloudHttp.layer),
       Layer.provide(jonesUpdatesHttpApiLayer.pipe(Layer.provide(JonesSourceRelation.layer))),
-      Layer.provide(fleetUpdatesHttpApiLayer),
-      Layer.provide(importedHistoryHttpApiLayer),
+      // Pipe accepts at most 20 arguments; paired route groups share one provide.
+      Layer.provide(Layer.merge(fleetUpdatesHttpApiLayer, importedHistoryHttpApiLayer)),
       Layer.provide(
         Layer.mergeAll(
           JonesHttp.remoteAdmissionHttpApiLayer,
@@ -1134,16 +1136,13 @@ const layerMakeRoutes = Layer.mergeAll(
           JonesHttp.requestManagementHttpApiLayer,
         ),
       ),
-      Layer.provide(providerQueueHttpApiLayer),
-      Layer.provide(queueCompatibilityHttpApiLayer),
-    ).pipe(
+      Layer.provide(Layer.merge(providerQueueHttpApiLayer, queueCompatibilityHttpApiLayer)),
       JonesHttp.provideConversationAndVoiceReview,
       Layer.provide(Layer.merge(PersonalHttp.layer, JonesHttp.hostStatusHttpApiLayer)),
       Layer.provide(OrchestrationHttp.layer),
       Layer.provide(PullRequestHttp.layer),
       Layer.provide(PreviewHttp.layer.pipe(Layer.provide(ThreadBrowser.layer))),
       Layer.provide(ProjectHttp.layer),
-      // Pipe accepts at most 20 arguments; these two route groups share one provide.
       Layer.provide(Layer.merge(speechHttpApiLayer, ServerHttp.layerServerEnvironmentHttpApi)),
       Layer.provide(WebhookRoute.layer.pipe(Layer.provide(RelayDeliveryProof.layer))),
       Layer.provide(AuthHttp.layerAuthenticatedAuth),

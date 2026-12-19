@@ -125,7 +125,9 @@ const setup = Effect.fn("setup")(function* (
   yield* fileSystem.writeFileString(at("hold.ts"), hold);
   const sqlite = NodeSqliteClient.layer({ filename: path.join(home, "state.sqlite") });
   const database =
-    options.databaseLifetime === "runtime" ? Layer.succeedContext(yield* Layer.build(sqlite)) : sqlite;
+    options.databaseLifetime === "runtime"
+      ? Layer.succeedContext(yield* Layer.build(sqlite))
+      : sqlite;
   yield* Effect.provide(
     Effect.andThen(WorkflowsMigration, WorkflowSkippedRunsMigration).pipe(
       Effect.andThen(WorkflowRunTagsMigration),
@@ -1111,22 +1113,22 @@ it.live(
       yield* Effect.addFinalizer(() => Effect.sync(() => delete globals.t3CancelledCleanupCalls));
       const { at, fileSystem, runtime } = yield* setup({
         agents: {
-        start: () =>
-          Effect.succeed({ threadId: "peer-thread", environment: "peer", turnId: "peer-turn" }),
-        result: () => Effect.never,
-        interrupt: (target) =>
-          Effect.sync(() => interrupted.push(target)).pipe(
-            Effect.andThen(
-              Effect.fail(
-                new WorkflowAgentMutationUncertain({
-                  environment: "peer",
-                  operation: "interruption of turn peer-turn",
-                  threadId: "peer-thread",
-                  requestId: "original-stop",
-                }),
+          start: () =>
+            Effect.succeed({ threadId: "peer-thread", environment: "peer", turnId: "peer-turn" }),
+          result: () => Effect.never,
+          interrupt: (target) =>
+            Effect.sync(() => interrupted.push(target)).pipe(
+              Effect.andThen(
+                Effect.fail(
+                  new WorkflowAgentMutationUncertain({
+                    environment: "peer",
+                    operation: "interruption of turn peer-turn",
+                    threadId: "peer-thread",
+                    requestId: "original-stop",
+                  }),
+                ),
               ),
             ),
-          ),
         },
       });
       yield* fileSystem.writeFileString(

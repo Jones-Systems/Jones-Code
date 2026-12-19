@@ -12,6 +12,7 @@ import {
   getProviderUpdateRunOutcome,
   type ProviderUpdateRun,
 } from "~/components/ProviderUpdateLaunchNotification.logic";
+import { jonesMachineProviderFailure, jonesProviderRunOutcomes } from "./providerRunOutcomes";
 import {
   createProviderUpdateController,
   PROVIDER_UPDATE_CLIENT_TIMEOUT_MS,
@@ -628,5 +629,71 @@ describe("buildProviderUpdateSidebarPillSnapshot", () => {
       title: "Provider updates available",
       dismissible: true,
     });
+  });
+});
+
+function outcomeRun(
+  instanceId: string,
+  result: ProviderUpdateRun["result"],
+  driver = "codex",
+): ProviderUpdateRun {
+  return {
+    environmentId: EnvironmentId.make("mini"),
+    machineLabel: "Mini",
+    driver: ProviderDriverKind.make(driver),
+    instanceId: ProviderInstanceId.make(instanceId),
+    result,
+  };
+}
+
+function finishedRun(instanceId: string, status: "succeeded" | "unchanged", driver = "codex") {
+  return outcomeRun(
+    instanceId,
+    AsyncResult.success({
+      providers: [
+        {
+          instanceId: ProviderInstanceId.make(instanceId),
+          driver: ProviderDriverKind.make(driver),
+          enabled: true,
+          installed: true,
+          version: "1.0.0",
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: "2026-12-18T00:00:00.000Z",
+          models: [],
+          skills: [],
+          slashCommands: [],
+          updateState: {
+            status,
+            startedAt: "2026-12-18T00:00:00.000Z",
+            finishedAt: "2026-12-18T00:01:00.000Z",
+            message: status === "unchanged" ? "Version did not change." : null,
+            output: null,
+          },
+        },
+      ],
+    }),
+    driver,
+  );
+}
+
+describe("Jones Update everything provider outcomes", () => {
+  it("reports unverified and interrupted installs as failures with every line", () => {
+    const outcomes = jonesProviderRunOutcomes([
+      finishedRun("personal", "succeeded"),
+      finishedRun("work", "unchanged", "claudeAgent"),
+      outcomeRun("team", AsyncResult.failure(Cause.interrupt())),
+    ]);
+    expect(outcomes.map((outcome) => outcome.status)).toEqual(["updated", "failed", "failed"]);
+    const failure = jonesMachineProviderFailure(outcomes)?.split("\n");
+    expect(failure).toHaveLength(2);
+    expect(failure?.[0]).toContain("Version did not change.");
+    expect(failure?.[1]).toBe("Mini · team: Provider update interrupted");
+  });
+
+  it("has no failure when every provider updated", () => {
+    expect(
+      jonesMachineProviderFailure(jonesProviderRunOutcomes([finishedRun("a", "succeeded")])),
+    ).toBe(null);
   });
 });

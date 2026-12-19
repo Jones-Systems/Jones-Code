@@ -56,6 +56,7 @@ const base = {
   "packages/shared/src/testing/gitEnv.ts": 'import "./gitRepositoryEnv.ts";',
   "packages/shared/src/testing/gitRepositoryEnv.ts": "export {};",
   "packages/shared/src/testing/providerEnv.ts": "export {};",
+  "packages/shared/src/testing/i18n.ts": "export {};",
   "vite.config.ts": "export default {};\n",
   "apps/server/package.json": '{"name":"t3"}\n',
   "apps/server/vite.config.ts": "export default { test: {} };\n",
@@ -147,6 +148,7 @@ NodeTest.test("every shared setup, configuration and lock file invalidates every
     "packages/shared/src/testing/gitEnv.ts",
     "packages/shared/src/testing/gitRepositoryEnv.ts",
     "packages/shared/src/testing/providerEnv.ts",
+    "packages/shared/src/testing/i18n.ts",
     "apps/server/package.json",
     "apps/server/vite.config.ts",
     ...configHelpers,
@@ -332,11 +334,11 @@ NodeTest.test(
   "tests that must run fresh are never eligible, and unknown or odd paths are refused",
   (t) => {
     const root = repository(t, {
-      "apps/server/integration/transferBudgetV2.integration.test.ts": "export {};\n",
+      "apps/server/benchmarks/transferBudgetV2.integration.test.ts": "export {};\n",
       "apps/server/src/jones/hostService/systemServiceControl.test.ts": "export {};\n",
     });
     for (const test of [
-      "integration/transferBudgetV2.integration.test.ts",
+      "benchmarks/transferBudgetV2.integration.test.ts",
       "src/jones/hostService/systemServiceControl.test.ts",
     ])
       NodeAssert.deepEqual(inspector(root).inspect(test), {
@@ -946,7 +948,7 @@ NodeTest.test(
         NodeAssert.ok(result.paths().includes("apps/server/src/provider/" + fixture), fixture);
     }
     for (const fresh of [
-      "integration/transferBudgetV2.integration.test.ts",
+      "benchmarks/transferBudgetV2.integration.test.ts",
       "src/jones/hostService/systemServiceControl.test.ts",
     ])
       NodeAssert.equal(excluded.get(fresh), "always-fresh", fresh);

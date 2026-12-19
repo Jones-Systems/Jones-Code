@@ -205,9 +205,7 @@ function commandThreadIds(command: OrchestrationV2Command): ReadonlyArray<Thread
   }
 }
 
-function scenarioSteps(
-  scenario: OrchestratorScenario,
-): ReadonlyArray<OrchestratorV2ScenarioStep> {
+function scenarioSteps(scenario: OrchestratorScenario): ReadonlyArray<OrchestratorV2ScenarioStep> {
   return (
     scenario.steps ??
     scenario.commands.map((command) => ({

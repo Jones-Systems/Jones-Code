@@ -12,33 +12,33 @@
     "packages/provider-core/src/server/runtimeInstructions.ts",
     "packages/provider-core/src/server/orchestrationInstructions.ts",
     "packages/provider-pi/src/server/mcpExtensionSource.ts",
-    "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.testkit.ts",
+    "apps/server/src/orchestration-v2/Adapters/CodexAdapter.testkit.ts",
     "packages/provider-core/src/server/ProviderHost.ts",
     "packages/provider-pi/src/server/adapter.ts",
-    "apps/server/src/orchestration-v2/testkit/ReplayRuntimeInstructions.ts",
+    "apps/server/testkit/ReplayRuntimeInstructions.ts",
     "apps/server/src/provider/CodexDeveloperInstructions.ts",
     "apps/server/src/provider/ProviderHostLive.ts"
   ],
   "tombstones": [],
   "allowedImports": [
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/CursorAdapterV2.testkit.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/CursorAdapter.testkit.ts",
       "to": "apps/server/src/jones/runtimeIdentity/AppIdentity.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/FxAdapterV2.testkit.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/FxAdapter.testkit.ts",
       "to": "apps/server/src/jones/runtimeIdentity/AppIdentity.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/KiroAdapterV2.testkit.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/KiroAdapter.testkit.ts",
       "to": "apps/server/src/jones/runtimeIdentity/AppIdentity.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/AcpRegistryAdapterV2.testkit.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/AcpRegistryAdapter.testkit.ts",
       "to": "apps/server/src/jones/runtimeIdentity/AppIdentity.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/MuseAdapterV2.testkit.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/MuseAdapter.testkit.ts",
       "to": "apps/server/src/jones/runtimeIdentity/AppIdentity.ts"
     },
     {
@@ -50,7 +50,7 @@
       "to": "packages/provider-core/src/server/jones/AppIdentity.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
       "to": "apps/server/src/jones/runtimeIdentity/AppIdentity.ts"
     },
     {
@@ -58,15 +58,15 @@
       "to": "packages/provider-core/src/server/jones/AppIdentity.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts",
       "to": "apps/server/src/jones/mcp/organizationMetadata/tools.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.testkit.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.testkit.ts",
       "to": "apps/server/src/jones/runtimeIdentity/CodexReplayIdentity.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts",
       "to": "apps/server/src/jones/runtimeIdentity/CodexReplayIdentity.ts"
     },
     {
@@ -82,11 +82,11 @@
       "to": "packages/provider-core/src/server/jones/AppIdentity.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts",
       "to": "apps/server/src/jones/runtimeIdentity/AppIdentity.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/testkit/ReplayRuntimeInstructions.ts",
+      "from": "apps/server/testkit/ReplayRuntimeInstructions.ts",
       "to": "apps/server/src/jones/runtimeIdentity/AppIdentity.ts"
     },
     {
@@ -102,7 +102,7 @@
       "to": "packages/provider-core/src/server/jones/OrchestrationInstructions.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts",
       "to": "apps/server/src/jones/runtimeIdentity/AppIdentity.ts"
     }
   ]

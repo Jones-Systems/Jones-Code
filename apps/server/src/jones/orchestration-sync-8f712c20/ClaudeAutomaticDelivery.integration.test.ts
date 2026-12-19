@@ -915,9 +915,7 @@ const laterWakeAfterCancellation = (cancel: (typeof cancelCommands)[number]) =>
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const continuations: ProviderContinuationRequests.ProviderContinuationRequest[] = [];
     const services =
-      yield* Effect.context<
-        Effect.Services<ReturnType<typeof ClaudeAdapter.makeClaudeAdapter>>
-      >();
+      yield* Effect.context<Effect.Services<ReturnType<typeof ClaudeAdapter.makeClaudeAdapter>>>();
     const registry = ProviderAdapterRegistry.layerFromAdaptersEffect(
       Effect.gen(function* () {
         const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
