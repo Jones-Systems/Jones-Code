@@ -242,8 +242,6 @@
         "infra/relay/stories/jones/DispatcherDegradation.story.ts",
         "apps/server/src/jones/dispatcher/DispatcherSlotService.test.ts",
         "apps/server/src/jones/dispatcher/DispatcherRunTelemetry.test.ts",
-        "apps/server/src/jones/dispatcher/rotationPolicy.test.ts",
-        "apps/server/src/jones/dispatcher/rotationSafety.test.ts",
         "apps/server/src/jones/dispatcher/failoverOrderStore.test.ts",
         "apps/web/src/jones/dispatcher/model.test.ts",
         "apps/web/src/jones/dispatcher/DispatcherNotificationCoordinator.browser.test.tsx",
