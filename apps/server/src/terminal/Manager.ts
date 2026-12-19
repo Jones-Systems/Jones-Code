@@ -3652,7 +3652,9 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
             sequence: action.sequence,
             data: action.data,
           },
-          () => session.process === process,
+          // Jones: only a replacement process makes this output stale. A process stopped while
+          // its output fans out (a setup terminal closed at completion) still reaches every listener.
+          () => session.process === process || session.process === null,
         );
         continue;
       }
