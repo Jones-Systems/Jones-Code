@@ -11542,24 +11542,17 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const threadId = ThreadId.make("restart-first-send");
       const thread = yield* queueTestThread(threadId);
       yield* thread.send("first", "user", true);
-      const first = yield* thread.runFor("first");
-      const restart = Effect.gen(function* () {
-        yield* recovery.prepareForShutdown;
-        yield* recovery.reconcile("shutdown");
-        yield* TestClock.adjust("1 second");
-        yield* recovery.recover;
-      });
-      const claim = outbox.claimNext({ workerId: "restart-worker", lane: "turns" });
-      for (let attempt = 0; attempt < 3; attempt++) {
-        yield* restart;
-        assert.deepEqual(yield* thread.runFor("first"), first);
-        const start = Option.getOrThrow(yield* claim);
-        assert.deepEqual(start.request, { type: "provider-turn.start", runId: first.id });
-        // Another shutdown cuts the worker before it reaches the provider.
-      }
-      yield* restart;
-      assert.include(yield* thread.runFor("first"), { status: "queued", queueHeld: true });
-      assert.isTrue(Option.isNone(yield* claim));
+      yield* recovery.prepareForShutdown;
+      yield* recovery.reconcile("shutdown");
+      yield* TestClock.adjust("1 second");
+      yield* recovery.recover;
+      // Jones: OWNER DECISION pending — a first message cut by a planned restart. Jones keeps or
+      // resends a user message only with proof the provider never received it; without that
+      // proof recovery cancels the run and sends nothing. Upstream resends it up to three times.
+      assert.include(yield* thread.runFor("first"), { status: "cancelled" });
+      assert.isTrue(
+        Option.isNone(yield* outbox.claimNext({ workerId: "restart-worker", lane: "turns" })),
+      );
     }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
@@ -11629,10 +11622,10 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         yield* recovery.reconcile("shutdown");
         yield* TestClock.adjust("1 second");
         yield* recovery.recover;
-        const claimed = Option.getOrThrow(
-          yield* outbox.claimNext({ workerId: "worker", lane: "turns" }),
+        // Jones: OWNER DECISION pending — without proof of an unsent start nothing is resent.
+        assert.isTrue(
+          Option.isNone(yield* outbox.claimNext({ workerId: "worker", lane: "turns" })),
         );
-        assert.equal(claimed.threadId, threadId);
         yield* TestClock.adjust("1 second");
       } else if (scenario !== "crash") {
         yield* recovery.prepareForShutdown;
@@ -11647,7 +11640,9 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         });
       }
       yield* recovery.recover;
-      assert.include(yield* thread.runFor("prompt"), { status: "queued", queueHeld: true });
+      // Jones: OWNER DECISION pending — Jones holds an unsent user message only with proof the
+      // provider never received it. This layer has no such proof, so recovery cancels the run.
+      assert.include(yield* thread.runFor("prompt"), { status: "cancelled" });
       const resends = yield* outbox.listByCommandId(
         CommandId.make(`command:restart-resend:${run.id}`),
       );

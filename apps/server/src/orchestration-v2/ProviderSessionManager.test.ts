@@ -16833,6 +16833,8 @@ it.effect(
           events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
         });
         const runtime = yield* manager.open({
+          // JONES: managed session use requires the original start admission.
+          ...makeTestAdmission().input,
           threadId,
           providerSessionId,
           modelSelection,
