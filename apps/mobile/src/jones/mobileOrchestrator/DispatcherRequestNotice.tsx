@@ -9,10 +9,14 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { useOpenThreadLink } from "../../features/threads/useOpenThreadLink";
 import { OrchestratorDraftSwitchContext } from "./draftSwitchContext";
-import type { DispatcherIssue, DispatcherNoticeRequest } from "./dispatcherNoticePresentation";
+import type {
+  DispatcherIssue,
+  DispatcherNoticeDismissal,
+  DispatcherNoticeRequest,
+} from "./dispatcherNoticePresentation";
 import { OrchestratorMessageSheet } from "./OrchestratorMessageSheet";
 import { OrchestratorNotification } from "./OrchestratorNotification";
-import { OrchestratorRecoveryNotice, type RecoveryAction } from "./OrchestratorRecoveryNotice";
+import type { RecoveryAction } from "./OrchestratorRecoveryNotice";
 import { RequestIdentityCue, requestAccentRail } from "./RequestCardHeading";
 import type { RequestIdentity } from "./requestIdentity";
 
@@ -84,7 +88,7 @@ export function DispatcherRequestNotice(props: {
   readonly title: string;
   readonly subtitle?: string | undefined;
   readonly composerVisible?: boolean | undefined;
-  readonly notification: "failure" | null;
+  readonly notification: DispatcherNoticeDismissal | null;
   readonly text: string;
   readonly attachmentNames?: readonly string[] | undefined;
   readonly destinations?: readonly ScopedThreadRef[] | undefined;
@@ -142,14 +146,8 @@ export function DispatcherRequestNotice(props: {
 
   return (
     <>
-      {props.request && props.notification ? (
-        <OrchestratorNotification
-          notice={{ ...props.request, kind: props.notification }}
-          onOpen={openDetails}
-          identity={props.identity}
-        />
-      ) : null}
-      <OrchestratorRecoveryNotice
+      <OrchestratorNotification
+        notice={props.notification}
         title={title}
         accentRail={requestAccentRail(props.identity)}
         heading={
@@ -199,7 +197,7 @@ export function DispatcherRequestNotice(props: {
             onPress={() => openThread(destination)}
           />
         ))}
-      </OrchestratorRecoveryNotice>
+      </OrchestratorNotification>
       {open ? (
         <OrchestratorMessageSheet
           title={title}

@@ -587,6 +587,23 @@ describe("Orchestrator answer and dispatcher status", () => {
     expect(mocks.openThread).toHaveBeenCalledExactlyOnceWith(destination);
   });
 
+  it("keeps a failed request dismissed through preference hydration and projection replay", async () => {
+    projection = {
+      ...completed,
+      runs: [{ ...completed.runs[0]!, status: "failed" }],
+      messages: [request],
+    };
+    await renderStatus();
+    expect(container.textContent).toContain("Dispatcher failed");
+    await click("Full left swipe: Dismiss failure notification");
+    expect(container.textContent).not.toContain("Dispatcher failed");
+    await restart();
+    expect(container.textContent).not.toContain("Dispatcher failed");
+    projection = completed;
+    await renderStatus();
+    expect(container.querySelectorAll('[aria-label="Open the full answer"]')).toHaveLength(1);
+  });
+
   it("clears the working tile after normal completion", async () => {
     projection = {
       ...completed,
