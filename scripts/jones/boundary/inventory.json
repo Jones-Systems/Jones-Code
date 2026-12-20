@@ -3,9 +3,9 @@
   "upstream": {
     "repository": "pingdotgg/t3code",
     "ref": "refs/heads/main",
-    "commit": "b1105c8d8acbfe58ff36e5d84d8890e86c126c28"
+    "commit": "48de72d4eafdd1119e81b55b75e485fc7db96d3f"
   },
-  "baseline": "b1105c8d8acbfe58ff36e5d84d8890e86c126c28",
+  "baseline": "48de72d4eafdd1119e81b55b75e485fc7db96d3f",
   "paths": {
     "apps/server/src/jones/accountRouting/claudeLaunch.testkit.ts": "jones-owned",
     "packages/provider-core/src/server/usageLimits.ts": "accepted-shared",

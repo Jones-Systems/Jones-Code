@@ -150,7 +150,7 @@
       "anchors": [
         {
           "path": "apps/web/package.json",
-          "sha256": "97ac04411165e460f893e2fe40746ebf6aa8e76a74dc29b081c732fe3457972a"
+          "sha256": "bdc21da4dc126cba5940c8442996d6532d4cb4f214e69fa4dccc5c2f3023f488"
         },
         {
           "path": "scripts/package.json",
@@ -188,7 +188,7 @@
         },
         {
           "path": "apps/server/src/binCli.ts",
-          "sha256": "41ccaaf01c9b825baffcc09138f7f2296bb395f194e3343a339c81c386298d24"
+          "sha256": "0fc4ba6d666005131ac55a7cad80e9994fb9049e6fda64ed5a651eb1f2705bd2"
         },
         {
           "path": "scripts/prepare-server-compile-cache.cjs",
@@ -224,7 +224,7 @@
         },
         {
           "path": "apps/server/src/server.ts",
-          "sha256": "f51ea3249737eb222046a322e2bb2845f0d4b84bfc3237f1dc6d957ceba14ae0"
+          "sha256": "2a4dd799c73452de8097f7baa1b6195b6e806dc67e05c664d4e49e35179e83b0"
         },
         {
           "path": "scripts/prepare-server-compile-cache.cjs",
@@ -283,47 +283,47 @@
         },
         {
           "path": "apps/web/src/i18n/translations/de.json",
-          "sha256": "764ce717a42e3dd1db2e7c86eda182d05e3677a5adf2377fd18a5eb19df47e17"
+          "sha256": "e8b0abb18a2071156b4dffaa079aea5d546b926200b0f77c39620d31f2977de6"
         },
         {
           "path": "apps/web/src/i18n/translations/en.json",
-          "sha256": "c7c02657468bef77d9f4bac1114e25d043a5c82b8f978d8dc3b2e60842cc3cc8"
+          "sha256": "587b377289644ae240afd05f21f5c379e971181b0fb8726252138bc237315804"
         },
         {
           "path": "apps/web/src/i18n/translations/es.json",
-          "sha256": "fc971223a926f459fd0ff2c98260fed8f7805af590d560ce22cf30824e160364"
+          "sha256": "8a44a2f385573387081bc4eb4888282b2b086d533b9804c7a7a6f131ca851153"
         },
         {
           "path": "apps/web/src/i18n/translations/fr.json",
-          "sha256": "ce070e9eede2d84f0a12ce5296f03b78ad704e5754e3913d9cb69a4bdd8a496b"
+          "sha256": "cc51604cdfceae7e3b31571173cec0f7507ff7d7b642f5776bf0273a8e96773d"
         },
         {
           "path": "apps/web/src/i18n/translations/ja.json",
-          "sha256": "94fe57ec21ab2407a8e1d9934e880cdae0abc43571326708d6f0d7071ce92fdd"
+          "sha256": "22fc8e7c5b022db6f2e8bba7f8bfda09d7e46532d244165aab66b7fb766fc3bd"
         },
         {
           "path": "apps/web/src/i18n/translations/ko.json",
-          "sha256": "fccbaf885ef0ab9b39608fca92449f5a8823caac65600402cc41a31433d5a4d9"
+          "sha256": "de8ebec9e76ce030e640bf13971439a78e01b0dda7ea1c812d28f15286117753"
         },
         {
           "path": "apps/web/src/i18n/translations/pl.json",
-          "sha256": "44fb486d9ccccdec7117d9cf7d7a1671a36448eeceac6be7d15a5c7ea08edac4"
+          "sha256": "7ddbce94487d4f9f6e5f335beab330e8bb14f444284ed19b3d5f26457ec4f3ee"
         },
         {
           "path": "apps/web/src/i18n/translations/pt-BR.json",
-          "sha256": "880ba0dd149120e1a6eb5bf7dd57b67cbbf4a96a3bb5722ac3d33f57923a48f7"
+          "sha256": "a672452822caaca53f7cd6e0833dc8c934723db51be41e5b01de46727cba361a"
         },
         {
           "path": "apps/web/src/i18n/translations/ru.json",
-          "sha256": "8a3f1f15078699228ecbc50a084dbbe74b032ab652a08a28c6dc18cd84043669"
+          "sha256": "5b4d28c7ee42b10fb74b776d2e504ab03296736f70e9bfe5c0223c4f8d007c92"
         },
         {
           "path": "apps/web/src/i18n/translations/sv.json",
-          "sha256": "16a694e91199cc5e339a98f1a0aad654f120e1f578cb1928e5c71ecdb4ee767b"
+          "sha256": "1e0e2e4ba1935310195eebc16926b988de0d8f9618967db544138a4f165a64ae"
         },
         {
           "path": "apps/web/src/i18n/translations/zh.json",
-          "sha256": "e765b2833a1b33bdab3a951388e2a5f6bba7f12ec6cf0429c63ee9813c7f35fa"
+          "sha256": "acb79e5bd95030ff38cace79942df04efe52bab3d0793b72f5fd7a166590cf5e"
         }
       ],
       "targets": [
@@ -398,7 +398,7 @@
       "anchors": [
         {
           "path": "apps/web/package.json",
-          "sha256": "97ac04411165e460f893e2fe40746ebf6aa8e76a74dc29b081c732fe3457972a"
+          "sha256": "bdc21da4dc126cba5940c8442996d6532d4cb4f214e69fa4dccc5c2f3023f488"
         }
       ],
       "targets": []
@@ -435,7 +435,7 @@
       "anchors": [
         {
           "path": "apps/web/package.json",
-          "sha256": "97ac04411165e460f893e2fe40746ebf6aa8e76a74dc29b081c732fe3457972a"
+          "sha256": "bdc21da4dc126cba5940c8442996d6532d4cb4f214e69fa4dccc5c2f3023f488"
         }
       ],
       "targets": []
@@ -766,7 +766,7 @@
     },
     {
       "from": "apps/web/src/terminal/ghostty/surface.test.ts",
-      "sourceSha256": "bc35e5226f78b02dcdbe1ebbfd588423cfce9d595187ecfa2720cc4ed90b89b8",
+      "sourceSha256": "b84fdde4fd424c06a11d2cdcdff460404c4b7b9f5465085bf86f43fdfe8b046c",
       "expression": "\"@t3tools/terminal-ghostty/vendor/ghostty-vt.wasm?inline\"",
       "reason": "Upstream test inlines the vendored Ghostty WebAssembly through the package's ./vendor/* wildcard export, which this boundary does not resolve.",
       "anchors": [
@@ -779,7 +779,7 @@
     },
     {
       "from": "apps/web/src/terminal/ghostty/surface.test.ts",
-      "sourceSha256": "bc35e5226f78b02dcdbe1ebbfd588423cfce9d595187ecfa2720cc4ed90b89b8",
+      "sourceSha256": "b84fdde4fd424c06a11d2cdcdff460404c4b7b9f5465085bf86f43fdfe8b046c",
       "expression": "\"@t3tools/terminal-ghostty/vendor/ghostty-write-pty.wasm?inline\"",
       "reason": "Upstream test inlines the vendored Ghostty WebAssembly through the package's ./vendor/* wildcard export, which this boundary does not resolve.",
       "anchors": [
