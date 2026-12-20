@@ -1030,7 +1030,7 @@ export function createServerInputs(options) {
         ["../bin.ts", "./bin.mjs"],
       ],
       "src/orchestration-v2/Adapters/ClaudeAdapter.ts": [
-        "5ea2811fcbcfc637b36423d56ffff5eafb5c9762a7687b3e925fbb66e2bfaf81",
+        "550001411a06419d1f0a48ed9e9e3eee8915845421cefe931c5d33b22f9f69e4",
         ["make"],
         ["../../claude-history-worker.ts", "./claude-history-worker.mjs"],
       ],
@@ -1226,7 +1226,7 @@ export function createServerInputs(options) {
       const vettedTerminalCwd =
         name === "makeAcpClientTerminals" &&
         fileName === "packages/provider-acp/src/server/adapter.ts" &&
-        info.hash === "64970647683525b2e99a99faa04a4f2ce370b452ff52c35a69257ee61e4328b1" &&
+        info.hash === "5ceeea59f5fddef4b56328be3681383c36527c2569a6a770138d1d81a490f526" &&
         rawFile(NodePath.join(dir, "clientTerminals.ts")).hash ===
           "00ca0f494721f441af774979def5ec3ece7f48a00d86b8c5db637bf8c975cf37";
       // The standalone pairing client builds a descriptor with automatic
