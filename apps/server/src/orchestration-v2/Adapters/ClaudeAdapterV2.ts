@@ -6297,6 +6297,7 @@ interface ActiveClaudeTurnContext {
   // True from the prompt's offer until the turn shows it started; routine frames in between
   // (queued, init, hook progress) restart the silence budget instead of clearing it.
   awaitingPromptStart?: boolean | undefined;
+  runningPublished?: true;
   promptOfferCommitted?: true;
   promptOfferAbandoned?: true;
   // When the current stretch without real progress began; restarts keep it, so the whole stretch
@@ -8415,6 +8416,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           usage: ClaudeMessageUsage | number,
           requestStarted = false,
         ) {
+          // SDK frames can reach an attached turn while its prompt is still subject to refusal.
+          if (!context.runningPublished) return;
           const now = yield* DateTime.now;
           // Only message_start marks the request start; an assistant snapshot
           // arrives after generation, so it leaves the cache expiry unknown.
@@ -17604,9 +17607,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 return null;
               });
             const revalidateAttached =
-              autoGuard && turnInput.revalidateStartAdmission
-                ? turnInput.revalidateStartAdmission.pipe(Effect.onError(detachUnsentTurn))
-                : (turnInput.revalidateStartAdmission ?? Effect.void);
+              turnInput.revalidateStartAdmission?.pipe(Effect.onError(detachUnsentTurn)) ??
+              Effect.void;
             const attachTurn = Effect.gen(function* () {
               yield* turnInput.revalidateStartAdmission ?? Effect.void;
               if (querySession.nativeSessionFailure !== undefined) {
@@ -17707,6 +17709,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               }
               // An init that arrived before this turn attached, as on a reused session.
               yield* announceAutoFallback(context, querySession);
+            });
+            // A failed start can restore lastTurn in memory, but cannot retract a persisted turn.
+            const publishRunning = Effect.gen(function* () {
               yield* emitProviderEvent({
                 type: "provider_turn.updated",
                 driver: CLAUDE_PROVIDER,
@@ -17716,6 +17721,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   completedAt: null,
                 }),
               });
+              context.runningPublished = true;
             });
             // `offer` may call this twice; a second call must not restore notes compaction cleared.
             const commitOffer = () => {
@@ -17754,6 +17760,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               // Read when offered: an adopted native session can replace the opened id.
               yield* startUserTurnForWakeReports(context.nativeThreadId);
               if (!autoGuard) yield* revalidateAttached;
+              yield* publishRunning;
               const offerStartedAtMs = yield* silenceNowMs;
               if (!turnInput.resume) context.awaitingPromptStart = true;
               // The offer is inside the budget too: a write to a wedged CLI never returns.
@@ -17804,6 +17811,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     .confirm(querySession.observedNativeSessionId, querySession.runtimeGeneration)
                     .pipe(Effect.onError((cause) => rejectNativeSessionQuery(querySession, cause)));
                 }
+                // Only a native continuation has no offer gate. A resume may still send a prompt.
+                if (userMessage === null) yield* publishRunning;
                 const buffered = (yield* Ref.get(wakeBuffers)).get(nativeThreadId)?.messages ?? [];
                 const latch = (yield* Ref.get(requestedContinuations)).get(nativeThreadId);
                 // This run carries the Monitor tag, which starts no delegated follow-up, so a wake

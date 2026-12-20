@@ -37,6 +37,7 @@ import { availableRoutingPolicyStore } from "../accountRouting/routingPolicyStor
 import routingMigration from "../persistence/Migrations/187_JonesAccountRoutingPolicies.ts";
 import {
   ClaudeSettings,
+  CommandId,
   MessageId,
   type ModelSelection,
   NodeId,
@@ -69,6 +70,7 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as PortScanner from "../../preview/PortScanner.ts";
@@ -84,6 +86,12 @@ import {
   PROVIDER_RETRY_BUDGET_MS,
 } from "@t3tools/provider-core/server/failure";
 import * as ClaudeAdapterV2 from "../../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
+import * as EventStore from "../../orchestration-v2/EventStore.ts";
+import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
+import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as Replay from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import {
   confirmProviderControlTerminalIngested,
@@ -100,7 +108,10 @@ import {
   type NativeSessionObservation,
   type NativeSessionRequirement,
 } from "../taskContinuation/requiredNativeSession.ts";
-import { accountIdentityDigest } from "../accountRouting/accountBinding.ts";
+import {
+  accountIdentityDigest,
+  withAccountLaunchBinding,
+} from "../accountRouting/accountBinding.ts";
 import { claudeAutoAccountIdentity } from "../accountRouting/claudeEvidence.ts";
 import * as Clock from "effect/Clock";
 import { ChildProcessSpawner } from "effect/process";
@@ -1790,6 +1801,36 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
     );
 
+    const boundClaudeHome = Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped();
+      const environment = { HOME: home, CLAUDE_CONFIG_DIR: home };
+      const initialAccount = {
+        email: "bound@example.invalid",
+        organization: "Synthetic",
+        subscriptionType: "pro",
+        tokenSource: "oauth",
+        apiProvider: "firstParty",
+      } satisfies ClaudeSdk.AccountInfo;
+      const identity = claudeAutoAccountIdentity(
+        "bound",
+        initialAccount.email,
+        initialAccount.organization,
+      )!;
+      yield* fs.writeFileString(
+        path.join(home, ".claude.json"),
+        JSON.stringify({
+          oauthAccount: {
+            organizationUuid: "bound",
+            organizationName: initialAccount.organization,
+            emailAddress: initialAccount.email,
+          },
+        }),
+      );
+      return { home, environment, initialAccount, identity, path };
+    });
+
     it.effect.each([
       "reactive",
       "companion",
@@ -1802,32 +1843,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       "rechecks %s evidence between Claude Auto selection and the first prompt offer",
       (scenario) =>
         Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem;
-          const path = yield* Path.Path;
-          const home = yield* fs.makeTempDirectoryScoped();
-          const environment = { HOME: home, CLAUDE_CONFIG_DIR: home };
-          const initialAccount = {
-            email: "bound@example.invalid",
-            organization: "Synthetic",
-            subscriptionType: "pro",
-            tokenSource: "oauth",
-            apiProvider: "firstParty",
-          } satisfies ClaudeSdk.AccountInfo;
-          const identity = claudeAutoAccountIdentity(
-            "bound",
-            initialAccount.email,
-            initialAccount.organization,
-          )!;
-          yield* fs.writeFileString(
-            path.join(home, ".claude.json"),
-            JSON.stringify({
-              oauthAccount: {
-                organizationUuid: "bound",
-                organizationName: initialAccount.organization,
-                emailAddress: initialAccount.email,
-              },
-            }),
-          );
+          const { home, environment, initialAccount, identity, path } = yield* boundClaudeHome;
           yield* reactiveMigration;
           const store = (yield* availableRoutingPolicyStore)!;
           const model = "claude-fable-5-2";
@@ -2010,6 +2026,190 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             assert.lengthOf(harness.processQueues, 1);
           }
         }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+    );
+
+    it.effect(
+      "keeps a warm Claude query usable after a late Auto refusal through orchestration",
+      () =>
+        Effect.gen(function* () {
+          const { home, environment, initialAccount, identity } = yield* boundClaudeHome;
+          const digest = accountIdentityDigest("claudeAgent", identity);
+          const store = (yield* availableRoutingPolicyStore)!;
+          const sql = yield* SqlClient.SqlClient;
+          const checkingOffer = yield* Deferred.make<void>();
+          const resume = yield* Deferred.make<void>();
+          const runningAttempts = new Set<RunAttemptId | null>();
+          let allowanceReads = 0;
+          let pauseOffer = false;
+          const h = yield* makeWakeHarnessWithOptions({
+            environment,
+            initialAccount,
+            usageAccess: Effect.gen(function* () {
+              if (pauseOffer) {
+                yield* Deferred.succeed(checkingOffer, undefined);
+                yield* Deferred.await(resume);
+              }
+              return true;
+            }),
+            reinitializeAccount: Effect.succeed(initialAccount),
+            readUsage: Effect.sync(() => {
+              allowanceReads++;
+              return autoClaudeUsage(false);
+            }),
+          }).pipe(
+            Effect.provideService(HostProcess.Environment, environment),
+            Effect.provideService(HostProcess.HomeDirectory, home),
+          );
+          const registry = ProviderAdapterRegistry.layerSingle({
+            ...h.adapter,
+            openSession: (input) =>
+              h.adapter.openSession(input).pipe(
+                Effect.map((session) => ({
+                  ...session,
+                  events: session.events.pipe(
+                    Stream.tap((event) =>
+                      Effect.sync(() => {
+                        if (
+                          event.type === "provider_turn.updated" &&
+                          event.providerTurn.status === "running"
+                        )
+                          runningAttempts.add(event.providerTurn.runAttemptId);
+                      }),
+                    ),
+                  ),
+                  startTurn: (turn) =>
+                    session.startTurn({
+                      ...turn,
+                      revalidateStartAdmission: Effect.gen(function* () {
+                        yield* turn.revalidateStartAdmission ?? Effect.void;
+                        // Only the final offer check follows admission after the second native read.
+                        pauseOffer = allowanceReads === 2;
+                      }),
+                    }),
+                })),
+              ),
+          });
+          yield* Effect.gen(function* () {
+            const orchestrator = yield* Orchestrator.OrchestratorV2;
+            const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+            const events = yield* EventStore.EventStoreV2;
+            const threadId = ThreadId.make("warm-auto");
+            const commandId = CommandId.make("create-warm-auto");
+            yield* withAccountLaunchBinding(
+              orchestrator.dispatch({
+                type: "thread.create",
+                commandId,
+                threadId,
+                projectId: ProjectId.make("warm-auto"),
+                title: "Warm Auto",
+                modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                branch: null,
+                worktreePath: null,
+                createdBy: "user",
+                creationSource: "web",
+              }),
+              commandId,
+              { instanceId: CLAUDE_TEST_MODEL_SELECTION.instanceId, digest },
+            );
+            const dispatch = (key: string) =>
+              orchestrator
+                .dispatch({
+                  type: "message.dispatch",
+                  commandId: CommandId.make(key),
+                  threadId,
+                  messageId: MessageId.make(key),
+                  text: key,
+                  attachments: [],
+                  dispatchMode: { type: "start_immediately" },
+                  createdBy: "user",
+                  creationSource: "web",
+                })
+                .pipe(Effect.andThen(worker.drain()));
+            const complete = Effect.fnUntraced(function* (key: string, offers: number) {
+              yield* dispatch(key);
+              assert.lengthOf(h.offeredMessages, offers);
+              const committed = yield* orchestrator.acquireDomainEvents;
+              yield* h.offerAndWait(makeResultFrame({ uuid: key, result: "Done" }));
+              yield* committed.pipe(
+                Stream.filter(
+                  (event) =>
+                    event.type === "run.updated" &&
+                    event.threadId === threadId &&
+                    event.payload.status === "completed",
+                ),
+                Stream.take(1),
+                Stream.runDrain,
+              );
+              yield* worker.drain();
+            });
+            yield* complete("first", 1);
+            const afterSequence = yield* events.latestSequence({ threadId });
+            const starting = yield* dispatch("refused").pipe(Effect.forkChild);
+            yield* Deferred.await(checkingOffer);
+            // An SDK usage update during admission must not open a running turn either.
+            yield* h.offerAndWait({
+              type: "conversation_reset",
+              session_id: WAKE_NATIVE_SESSION,
+              uuid: "00000000-0000-4000-8000-000000000201",
+              new_conversation_id: "00000000-0000-4000-8000-000000000202",
+            });
+            const now = yield* Clock.currentTimeMillis;
+            const limit = rejection(
+              ClaudeAdapterV2.CLAUDE_PROVIDER,
+              digest,
+              now + 60_000,
+              now,
+              "five_hour",
+            )!;
+            yield* store.limits.record(limit);
+            yield* Deferred.succeed(resume, undefined);
+            yield* Fiber.join(starting);
+            assert.lengthOf(h.offeredMessages, 1);
+            const refused = yield* orchestrator.getThreadProjection(threadId);
+            assert.deepEqual(
+              refused.runs.map((run) => run.status),
+              ["completed", "failed"],
+            );
+            const failure = refused.turnItems.find((item) => item.type === "error")?.failure;
+            assert.include(failure?.message ?? "", "usage limit");
+            assert.include(failure?.message ?? "", "prompt was not sent");
+            assert.deepEqual(
+              refused.providerTurns.map((turn) => turn.status),
+              ["completed"],
+            );
+            assert.isEmpty(
+              yield* events
+                .read({ threadId, afterSequence, eventType: "provider-turn.updated" })
+                .pipe(Stream.runCollect),
+            );
+
+            yield* store.limits.clear(limit);
+            yield* complete("eligible", 2);
+            const after = yield* orchestrator.getThreadProjection(threadId);
+            assert.deepEqual(
+              after.runs.map((run) => run.status),
+              ["completed", "failed", "completed"],
+            );
+            assert.deepEqual(
+              after.providerTurns.map((turn) => turn.status),
+              ["completed", "completed"],
+            );
+            assert.deepEqual(
+              [...runningAttempts],
+              after.providerTurns.map((turn) => turn.runAttemptId),
+            );
+            assert.lengthOf(h.openedInputs, 1);
+          }).pipe(
+            Effect.provide(
+              Replay.layerWithRegistryAndServices({ name: "warm-claude-auto" }, registry, {
+                runEffectWorker: false,
+                databaseLayer: Layer.succeed(SqlClient.SqlClient, sql),
+              }),
+            ),
+          );
+        }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
     );
 
     it.effect(
