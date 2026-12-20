@@ -556,6 +556,30 @@ const handlers: Record<string, (input: never) => unknown> = {
         if (isSend && sendHandler)
           return sendHandler(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, command);
         if (!holdCommand(command)) {
+          // An accepted fork joins the shell as the server's thread event would. Scenarios add
+          // side chats themselves with addSideChat.
+          if (
+            acceptCommands &&
+            command.type === "thread.fork" &&
+            !command.sideChat &&
+            shellSubscribers.size > 0
+          ) {
+            const fork: FakeThread = {
+              id: command.targetThreadId,
+              title: command.title ?? "Fork",
+              runs: [],
+              items: [],
+            };
+            threads = [...threads, fork];
+            const event = {
+              kind: "thread.updated",
+              sequence: ++sequence,
+              location: "active",
+              thread: shellOf(fork),
+            } as const;
+            for (const queue of shellSubscribers) Effect.runSync(Queue.offer(queue, event));
+            return Effect.succeed({ sequence });
+          }
           if (!isSend) return Effect.succeed({ sequence: ++sequence });
           if (acceptCommands) return Effect.succeed({ sequence: sequence + 1 });
         }
