@@ -102,12 +102,11 @@ import { toMcpElicitationResponse } from "../../provider/CodexMcpElicitation.ts"
 import { forkClaudeHistorySession } from "../../claudeHistoryWorker.ts";
 import { accountIdentityDigest } from "../../jones/accountRouting/accountBinding.ts";
 import {
-  claudeObservedPaidSafety,
-  claudeCompanionPaidOn,
+  claudeAutoAllowanceRefusal,
+  claudeAutoOfferRefusal,
   hasNativeClaudeRoute,
   verifyClaudeAutoIdentity,
 } from "../../jones/accountRouting/claudeEvidence.ts";
-import { isPaidSafetyOff, paidSafetyStatus } from "../../jones/accountRouting/policy.ts";
 import {
   recordReactiveAccountLimit,
   rejection,
@@ -1009,6 +1008,7 @@ export interface ClaudeAgentSdkQueryOpenInput {
   readonly options: ClaudeAgentSdkQueryOptions;
   readonly threadId: ThreadId;
   readonly providerSessionId: OrchestrationV2ProviderSession["id"];
+  readonly autoUsageAccess?: Effect.Effect<boolean>;
   readonly verifyAutoAccount?: (
     account: Awaited<ReturnType<ClaudeQuery["initializationResult"]>>["account"] | undefined,
   ) => Effect.Effect<boolean>;
@@ -1254,6 +1254,17 @@ const isProviderAdapterProtocolError = Schema.is(ProviderAdapter.ProviderAdapter
 const isProviderAdapterRollbackThreadError = Schema.is(
   ProviderAdapter.ProviderAdapterRollbackThreadError,
 );
+
+const checkAutoUsageAccess = Effect.fn("ClaudeAdapterV2.checkAutoUsageAccess")(function* (
+  usageAccess: Effect.Effect<boolean> | undefined,
+) {
+  if (!usageAccess || !(yield* usageAccess))
+    return yield* new ClaudeAgentSdkQueryRunnerError({
+      method: "verifyAutoAllowance",
+      cause: "usage_access",
+      nativeOutcome: "not_spawned",
+    });
+});
 
 function queryRunnerError(cause: unknown, method: string): ClaudeAgentSdkQueryRunnerError {
   return isClaudeAgentSdkQueryRunnerError(cause)
@@ -2237,6 +2248,8 @@ export const layerQueryRunner: Layer.Layer<
           Deferred.doneUnsafe(spawnObserved, Effect.void);
         }
       };
+      // History reads and a registration retry can outlive the grant checked by the adapter.
+      if (input.verifyAutoAccount) yield* checkAutoUsageAccess(input.autoUsageAccess);
       const queryRuntime = yield* Effect.uninterruptibleMask((restore) =>
         Effect.try({
           try: () =>
@@ -6284,6 +6297,7 @@ interface ActiveClaudeTurnContext {
   // True from the prompt's offer until the turn shows it started; routine frames in between
   // (queued, init, hook progress) restart the silence budget instead of clearing it.
   awaitingPromptStart?: boolean | undefined;
+  runningPublished?: true;
   promptOfferCommitted?: true;
   promptOfferAbandoned?: true;
   // When the current stretch without real progress began; restarts keep it, so the whole stretch
@@ -7095,16 +7109,19 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
       environment,
       cwd,
     }).pipe(Effect.provideService(Path.Path, path));
+  const usageAccess = adapterOptions.usageAccess ?? Effect.succeed(false);
+  const requireAutoUsageAccess = checkAutoUsageAccess(usageAccess);
   const verifyAutoAccount = (
     digest: string,
     cwd: string | null,
     environment = adapterOptions.environment,
   ): NonNullable<ClaudeAgentSdkQueryOpenInput["verifyAutoAccount"]> =>
     Effect.fn("ClaudeAdapterV2.verifyAutoAccount")(function* (account) {
-      if (cwd === null || !account) return false;
+      if (cwd === null || !account || !(yield* usageAccess)) return false;
       const files = yield* autoAccountFiles(cwd, environment);
       const identity = yield* verifyClaudeAutoIdentity({
         ...files,
+        usageAccess,
         binaryPath: adapterOptions.settings.binaryPath,
         environment,
         account,
@@ -7120,6 +7137,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
     environment: NodeJS.ProcessEnv,
   ) {
     if (policy.autoAccountDigest === undefined) return;
+    yield* requireAutoUsageAccess;
     const cwd = policy.cwd;
     const native =
       cwd !== null &&
@@ -7150,6 +7168,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         return;
       const identity = yield* verifyClaudeAutoIdentity({
         ...files,
+        usageAccess,
         binaryPath: adapterOptions.settings.binaryPath,
         environment,
         account,
@@ -7170,8 +7189,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
     resetAt: string | null,
     now: number,
   ) {
-    const { usageAccess } = adapterOptions;
-    if (!usageAccess || !(yield* usageAccess)) return;
+    if (!(yield* usageAccess)) return;
     const digest =
       context.input.runtimePolicy.autoAccountDigest ??
       (yield* verifyRejectedAccount(live, context));
@@ -8398,6 +8416,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           usage: ClaudeMessageUsage | number,
           requestStarted = false,
         ) {
+          // SDK frames can reach an attached turn while its prompt is still subject to refusal.
+          if (!context.runningPublished) return;
           const now = yield* DateTime.now;
           // Only message_start marks the request start; an assistant snapshot
           // arrives after generation, so it leaves the cache expiry unknown.
@@ -16358,6 +16378,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             }
             yield* requireAutoRoute(turnInput.runtimePolicy, adapterOptions.environment);
             yield* turnInput.revalidateStartAdmission ?? Effect.void;
+            yield* requireAutoUsageAccess;
             const account = yield* live.query.reinitializeAccount ?? Effect.undefined;
             if (!(yield* verifyAutoAccount(accountDigest, turnInput.runtimePolicy.cwd)(account))) {
               return yield* queryRunnerError(
@@ -16747,6 +16768,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               Effect.void
             );
             yield* turnInput.revalidateStartAdmission ?? Effect.void;
+            if (accountDigest !== undefined) yield* requireAutoUsageAccess;
             const querySession = yield* queryRunner.open({
               threadId: turnInput.threadId,
               providerSessionId: input.providerSessionId,
@@ -16754,6 +16776,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ...(accountDigest === undefined
                 ? {}
                 : {
+                    autoUsageAccess: usageAccess,
                     verifyAutoAccount: verifyAutoAccount(
                       accountDigest,
                       turnInput.runtimePolicy.cwd,
@@ -17443,42 +17466,38 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ],
               { concurrency: "unbounded" },
             );
+            const digest = turnInput.runtimePolicy.autoAccountDigest;
+            const autoGuard =
+              digest === undefined
+                ? undefined
+                : {
+                    digest,
+                    model: turnInput.modelSelection.model,
+                    usageAccess,
+                    store: routingPolicyStore,
+                  };
             const verifyAutoAllowance = Effect.gen(function* () {
-              const digest = turnInput.runtimePolicy.autoAccountDigest;
-              if (digest === undefined) return;
+              if (!autoGuard) return;
               const cwd = turnInput.runtimePolicy.cwd;
               const environment = querySession.options.env ?? adapterOptions.environment;
-              const companionPaid =
-                cwd !== null &&
-                (yield* claudeCompanionPaidOn(
-                  {
-                    ...(yield* autoAccountFiles(cwd, environment)),
-                    cwd,
-                    environment,
-                    settings: adapterOptions.settings,
-                  },
-                  digest,
-                ).pipe(
-                  Effect.provideService(FileSystem.FileSystem, fileSystem),
-                  Effect.provideService(Path.Path, path),
-                  Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-                ));
-              const usage = yield* querySession.query.readUsage ?? Effect.undefined;
-              const observed = claudeObservedPaidSafety(usage);
-              const ownerAttested =
-                observed.status === "unknown" &&
-                observed.attestationAllowed &&
-                (yield* (
-                  routingPolicyStore
-                    ?.hasClaudeBillingAttestation(digest)
-                    .pipe(Effect.orElseSucceed(() => false)) ?? Effect.succeed(false)
-                ));
-              if (companionPaid || !isPaidSafetyOff(paidSafetyStatus(observed, ownerAttested))) {
-                return yield* queryRunnerError(
-                  "Claude Auto requires extra usage to be verifiably disabled on the running provider.",
-                  "verifyAutoAllowance",
-                );
-              }
+              const refusal = yield* claudeAutoAllowanceRefusal({
+                launch:
+                  cwd === null
+                    ? undefined
+                    : {
+                        ...(yield* autoAccountFiles(cwd, environment)),
+                        cwd,
+                        environment,
+                        settings: adapterOptions.settings,
+                      },
+                ...autoGuard,
+                readUsage: querySession.query.readUsage,
+              }).pipe(
+                Effect.provideService(FileSystem.FileSystem, fileSystem),
+                Effect.provideService(Path.Path, path),
+                Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+              );
+              if (refusal) return yield* queryRunnerError(refusal, "verifyAutoAllowance");
               if ((yield* Ref.get(queryContext)) !== querySession || querySession.stopping) {
                 return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                   driver: CLAUDE_PROVIDER,
@@ -17575,6 +17594,21 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               executedModel: undefined,
             };
             const previousTurn = querySession.lastTurn;
+            const detachUnsentTurn = () =>
+              Ref.update(activeTurn, (current) => {
+                if (
+                  current !== context ||
+                  context.nativeWakeStarted ||
+                  context.promptOfferCommitted
+                )
+                  return current;
+                attachedStartInputs.delete(turnInput);
+                if (querySession.lastTurn === context) querySession.lastTurn = previousTurn;
+                return null;
+              });
+            const revalidateAttached =
+              turnInput.revalidateStartAdmission?.pipe(Effect.onError(detachUnsentTurn)) ??
+              Effect.void;
             const attachTurn = Effect.gen(function* () {
               yield* turnInput.revalidateStartAdmission ?? Effect.void;
               if (querySession.nativeSessionFailure !== undefined) {
@@ -17675,6 +17709,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               }
               // An init that arrived before this turn attached, as on a reused session.
               yield* announceAutoFallback(context, querySession);
+            });
+            // A failed start can restore lastTurn in memory, but cannot retract a persisted turn.
+            const publishRunning = Effect.gen(function* () {
               yield* emitProviderEvent({
                 type: "provider_turn.updated",
                 driver: CLAUDE_PROVIDER,
@@ -17684,6 +17721,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   completedAt: null,
                 }),
               });
+              context.runningPublished = true;
             });
             // `offer` may call this twice; a second call must not restore notes compaction cleared.
             const commitOffer = () => {
@@ -17697,9 +17735,32 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             // True when the offer never returned within the pre-start budget and was abandoned.
             const offerUserMessage = Effect.gen(function* () {
               if (userMessage === null) return false;
+              if (autoGuard) {
+                // Admission and the attached turn's events can outlive the allowance check.
+                // Keep all asynchronous admission work ahead of this final read.
+                yield* revalidateAttached;
+                const refusal = yield* claudeAutoOfferRefusal(autoGuard).pipe(
+                  Effect.onError(detachUnsentTurn),
+                );
+                if (refusal) {
+                  yield* detachUnsentTurn();
+                  return yield* queryRunnerError(refusal, "verifyAutoAllowance");
+                }
+                if (
+                  (yield* Ref.get(activeTurn)) !== context ||
+                  (yield* Ref.get(queryContext)) !== querySession ||
+                  querySession.stopping
+                ) {
+                  return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver: CLAUDE_PROVIDER,
+                    detail: CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL,
+                  });
+                }
+              }
               // Read when offered: an adopted native session can replace the opened id.
               yield* startUserTurnForWakeReports(context.nativeThreadId);
-              yield* turnInput.revalidateStartAdmission ?? Effect.void;
+              if (!autoGuard) yield* revalidateAttached;
+              yield* publishRunning;
               const offerStartedAtMs = yield* silenceNowMs;
               if (!turnInput.resume) context.awaitingPromptStart = true;
               // The offer is inside the budget too: a write to a wedged CLI never returns.
@@ -17725,7 +17786,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             });
             if (userMessage !== null && !turnInput.resume) {
               const offer = attachTurn.pipe(
-                Effect.andThen(turnInput.revalidateStartAdmission ?? Effect.void),
+                Effect.andThen(revalidateAttached),
                 Effect.andThen(offerUserMessage),
               );
               const hungOffer = yield* nativeSessionProof === undefined
@@ -17739,7 +17800,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             yield* sdkMessageLock.withPermits(1)(
               Effect.gen(function* () {
                 yield* attachTurn;
-                yield* turnInput.revalidateStartAdmission ?? Effect.void;
+                yield* revalidateAttached;
                 const nativeThreadId = context.nativeThreadId;
                 // Buffered SDK output is accepted only for the captured observed query.
                 if (
@@ -17750,6 +17811,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     .confirm(querySession.observedNativeSessionId, querySession.runtimeGeneration)
                     .pipe(Effect.onError((cause) => rejectNativeSessionQuery(querySession, cause)));
                 }
+                // Only a native continuation has no offer gate. A resume may still send a prompt.
+                if (userMessage === null) yield* publishRunning;
                 const buffered = (yield* Ref.get(wakeBuffers)).get(nativeThreadId)?.messages ?? [];
                 const latch = (yield* Ref.get(requestedContinuations)).get(nativeThreadId);
                 // This run carries the Monitor tag, which starts no delegated follow-up, so a wake
@@ -17918,15 +17981,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   if ((yield* Ref.get(activeTurn)) !== context) return false;
                   // A native wake replay can settle the resume without offering any input.
                   // Check only when the still-active resume will actually send its input.
-                  yield* verifyAutoAllowance.pipe(
-                    Effect.onError(() =>
-                      Ref.update(activeTurn, (current) => {
-                        if (current !== context || context.nativeWakeStarted) return current;
-                        if (querySession.lastTurn === context) querySession.lastTurn = previousTurn;
-                        return null;
-                      }),
-                    ),
-                  );
+                  yield* verifyAutoAllowance.pipe(Effect.onError(detachUnsentTurn));
                   return yield* offerUserMessage;
                 }),
               );

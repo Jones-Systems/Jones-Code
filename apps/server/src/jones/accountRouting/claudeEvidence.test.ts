@@ -19,7 +19,7 @@ import { vi } from "vite-plus/test";
 import { BUNDLED_CLAUDE_MODEL_CATALOG } from "../../provider/ClaudeModelCatalog.ts";
 import {
   claudeAutoAccountIdentity,
-  claudeCompanionPaidOn,
+  claudeCompanionVeto,
   observeClaudeNativeAccount,
   verifyClaudeAutoIdentity,
 } from "./claudeEvidence.ts";
@@ -65,6 +65,9 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
           extra_usage: { is_enabled: false },
         },
       };
+      let revokeDuringInit = false;
+      let allowed = true;
+      let usageReads = 0;
       const query = vi.spyOn(ClaudeSdk, "query").mockImplementation(({ prompt, options }) => {
         assert.isNotString(prompt);
         assert.equal(options?.persistSession, false);
@@ -76,13 +79,17 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
           path.dirname(options!.pathToClaudeCodeExecutable!),
         );
         return {
-          initializationResult: async () => ({
-            account,
-            commands: [],
-            models: [{ value: model, displayName: "Sonnet", description: "" }],
-          }),
+          initializationResult: async () => {
+            if (revokeDuringInit) allowed = false;
+            return {
+              account,
+              commands: [],
+              models: [{ value: model, displayName: "Sonnet", description: "" }],
+            };
+          },
           getSettings: async () => ({ effective: {}, sources: [] }),
           usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async (input: unknown) => {
+            usageReads++;
             assert.deepEqual(input, { skipBehaviors: true });
             return usage;
           },
@@ -112,7 +119,8 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
           binaryPath,
           homePath: configDir,
         });
-        const evidence = yield* observeClaudeNativeAccount({
+        const probe = observeClaudeNativeAccount({
+          usageAccess: Effect.sync(() => allowed),
           cwd: root,
           configDir,
           customHome: true,
@@ -120,6 +128,7 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
           environment: { HOME: root, PATH: "/usr/bin:/bin" },
           catalog: BUNDLED_CLAUDE_MODEL_CATALOG,
         });
+        const evidence = yield* probe;
         if (typeof evidence === "string") assert.fail(evidence);
         const now = yield* Clock.currentTimeMillis;
         assert.deepEqual(evidence.billingSafety(now), { status: "verified_off" });
@@ -135,9 +144,15 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
           model,
         );
         identities.push(evidence.accountIdentity);
+        if (id === "newly-configured-third") {
+          assert.equal(query.mock.calls.length, 3);
+          revokeDuringInit = true;
+          assert.equal(yield* probe, "identityUnverified");
+        }
       }
       assert.equal(new Set(identities).size, 3);
-      assert.equal(query.mock.calls.length, 3);
+      assert.equal(query.mock.calls.length, 4);
+      assert.equal(usageReads, 3);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
@@ -205,6 +220,7 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       yield* writeReceipt(NodeCrypto.createHash("sha256").update(account.email).digest("hex"));
       yield* fs.chmod(receiver, 0o700);
       const launch = {
+        usageAccess: Effect.succeed(true),
         binaryPath,
         configDir: path.join(home, ".claude"),
         accountConfigPath,
@@ -291,19 +307,21 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       const matched = yield* observe;
       assert.equal(matched.allowance?.status, "eligible");
       assert.deepEqual(matched.billing, { status: "unknown", attestationAllowed: true });
-      const veto = claudeCompanionPaidOn(
+      const veto = claudeCompanionVeto(
         { ...launch, settings, cwd: home },
         accountIdentityDigest("claudeAgent", verified!),
+        model,
+        Effect.succeed(true),
       ).pipe(
         Effect.provideService(HostProcess.Environment, { HOME: home }),
         Effect.provideService(HostProcess.Hostname, hostname),
       );
-      assert.isFalse(yield* veto);
+      assert.isUndefined(yield* veto);
       paid = true;
-      assert.isTrue(yield* veto);
+      assert.equal(yield* veto, "paid_on");
       assert.deepEqual((yield* observe).billing, { status: "on" });
       nativeEmail = "different@example.invalid";
-      assert.isFalse(yield* veto);
+      assert.isUndefined(yield* veto);
       assert.equal((yield* observe).allowance?.status, "unknown");
       yield* writeBinding("node");
       query.mockClear();

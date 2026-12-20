@@ -436,6 +436,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       shortResetSessionDetour: true,
       observe: Effect.fn("ClaudeDriver.observeAccount")(
         function* (cwd, runtimeMode, _snapshot, recordPaid) {
+          if (!(yield* usageAccess)) return "identityUnverified" as const;
           if (runtimeMode === "auto" || runtimeMode === "full-access") {
             const modes = yield* resolveClaudeModeAvailability({
               settings: effectiveConfig,
@@ -450,6 +451,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
               return "modeUnsupported" as const;
           }
           return yield* observeClaudeNativeAccount({
+            usageAccess,
             cwd,
             recordPaid,
             configDir,

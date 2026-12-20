@@ -10,6 +10,7 @@ import {
   AutoRoutingFamily,
   type AccountRoutingPreview,
   type AccountRoutingPreviewInput,
+  type AccountRoutingProvenance,
   type AccountRoutingRearmInput,
   type AccountRoutingUpdateInput,
   type FamilyRoutingPolicy,
@@ -24,9 +25,11 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { makeAccountBindingStore } from "./accountBindingStore.ts";
+import { matchingLimit } from "./reactiveAccountLimits.ts";
 import {
   billingSnapshot,
   activeRoutingRule,
+  deduplicateCandidatesByAccount,
   isAccountInPreferredSet,
   reroutesAgentPins,
 } from "./routingPolicy.ts";
@@ -64,6 +67,75 @@ const fromStore = (error: { readonly _tag: string; readonly message?: string }) 
   if (isInvalidPolicy(error)) return invalid(error.message);
   return unavailable();
 };
+
+function boundAccountStaleness(
+  {
+    observed,
+    evaluation,
+    previewPolicy,
+    previewLimits,
+    provenance,
+  }: Effect.Success<ReturnType<typeof previewRoutingPolicy>>,
+  boundKey: string,
+  { instanceId, model }: ModelSelection,
+  stored: AccountRoutingProvenance | undefined,
+): boolean | undefined {
+  // Baseline preferences are built from completed probes. Only an explicit rule
+  // can exclude a missing account by preferred-set membership alone.
+  const member = evaluation.launchCandidates.find(
+    (candidate) => candidate.accountIdentityDigest === boundKey,
+  );
+  // Resolve the freshest compatible reading before billing filters out launchers.
+  const [observedAccount] = deduplicateCandidatesByAccount(
+    observed.members.filter((candidate) => candidate.accountIdentityDigest === boundKey),
+  );
+  if (
+    previewPolicy?.exclude.includes(boundKey) ||
+    (evaluation.preferenceSource === "rule" && !isAccountInPreferredSet(evaluation, boundKey)) ||
+    evaluation.billingSafety.some((row) => row.accountKey === boundKey && row.paidOnVeto) ||
+    matchingLimit(previewLimits, { accountIdentityDigest: boundKey, allowanceKey: model }) ||
+    member?.allowance.status === "blocked" ||
+    (observedAccount?.evidence?.zeroAllowance ?? observedAccount?.allowance)?.status === "blocked"
+  )
+    return true;
+
+  const drop = observed.candidateDrops.find((row) => row.instanceId === instanceId)?.reason;
+  if (drop !== undefined) {
+    return drop === "settingsOverride" || drop === "modelUnsupported" || drop === "modeUnsupported"
+      ? true
+      : undefined;
+  }
+  const bound = observed.members.find((candidate) => candidate.instanceId === instanceId);
+  if (bound && bound.accountIdentityDigest !== boundKey) return true;
+  if (evaluation.billingDrops.has(instanceId)) {
+    // An unsupported wrapper needs a current attestation. A failed usage
+    // read also blocks new launches, but says nothing about a running worker.
+    const billing = evaluation.billingSafety.find((row) => row.instanceId === instanceId);
+    return billing?.attestationAllowed ? true : undefined;
+  }
+  // An alias can supply allowance for selection, but cannot complete the
+  // running instance's missing probe. Only a verified winner settles identity.
+  if (
+    !bound ||
+    bound.allowance.status === "unknown" ||
+    !member ||
+    member.allowance.status === "unknown"
+  )
+    return undefined;
+  const winner = evaluation.decision;
+  if ("instanceId" in winner && winner.allowanceVerified) {
+    const selected = evaluation.launchCandidates.find(
+      (candidate) => candidate.instanceId === winner.instanceId,
+    );
+    if (selected?.accountIdentityDigest !== undefined)
+      return selected.accountIdentityDigest !== boundKey;
+  }
+  return (
+    stored !== undefined &&
+    (stored.policyRevision !== provenance.policyRevision ||
+      stored.familyEpoch !== provenance.familyEpoch)
+  );
+}
 
 const make = Effect.gen(function* () {
   const store = yield* RoutingPolicyStore;
@@ -391,13 +463,13 @@ const make = Effect.gen(function* () {
       runtimeMode: thread.runtimeMode,
       ...(thread.worktreePath === null ? {} : { cwd: thread.worktreePath }),
     }).pipe(Effect.provide(probeContext), Effect.option);
+    const routingStale =
+      result._tag === "None"
+        ? undefined
+        : boundAccountStaleness(result.value, boundKey, thread.modelSelection, provenance);
     return {
       ...(provenance === undefined ? {} : { accountRoutingProvenance: provenance }),
-      ...(result._tag === "None"
-        ? {}
-        : {
-            routingStale: !isAccountInPreferredSet(result.value.evaluation, boundKey),
-          }),
+      ...(routingStale === undefined ? {} : { routingStale }),
     };
   });
 

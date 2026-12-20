@@ -20,7 +20,11 @@ import * as IdAllocator from "./IdAllocator.ts";
 import type { ProviderAdapterFailureReason } from "./ProviderAdapter.ts";
 import * as Schema from "effect/Schema";
 import { providerRuntimeBindingFailureCodeFromCause } from "./jones/ProviderRuntimeBindingDiagnostics.ts";
-import { classifyStartRefusal, codexRefusalMessage } from "./jones/startRefusal.ts";
+import {
+  classifyStartRefusal,
+  claudeAutoAllowanceMessage,
+  codexRefusalMessage,
+} from "./jones/startRefusal.ts";
 
 export class ContextHandoffBudgetError extends Schema.TaggedError<ContextHandoffBudgetError>()(
   "ContextHandoffBudgetError",
@@ -188,8 +192,7 @@ function curatedCauseMessages(cause: unknown): {
           const error = cause as Record<string, unknown>;
           if (error.method === "verifyAutoAllowance") {
             return {
-              known:
-                "Claude Auto paused this turn because it could not confirm that extra usage is disabled. Check the subscription's extra usage setting, then retry.",
+              known: claudeAutoAllowanceMessage(error.cause),
               category: categoryMessage(),
             };
           }
