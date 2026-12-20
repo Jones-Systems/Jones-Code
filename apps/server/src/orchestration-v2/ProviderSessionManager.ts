@@ -551,7 +551,7 @@ interface LiveSessionEntry {
   readonly failureOwnership: { readonly permit: Semaphore.Semaphore; failed: boolean };
   readonly completedThreadTransfers: ReadonlyMap<ThreadId, CompletedThreadTransfer>;
   readonly attachedThreadIds: ReadonlySet<ThreadId>;
-  readonly idleDetachedThreadId?: ThreadId;
+  readonly lastDetachedThreadId?: ThreadId;
   readonly loadedProviderThreadKeyByThread: ReadonlyMap<ThreadId, string>;
   /** null marks an unknown catalog; undefined means MCP refresh is not configured. */
   readonly openedWithLinkedEnvironments: boolean | null | undefined;
@@ -1935,17 +1935,17 @@ export const layerWithOptions = (
         // write with publication of a replacement generation of this session.
         const sessionId = input.entry.runtime.providerSessionId;
         const key = sessionKey(sessionId);
-        const { attachedThreadIds, idleDetachedThreadId } = input.entry;
-        // With every thread idle-detached, the status still needs a thread to persist through;
+        const { attachedThreadIds, lastDetachedThreadId } = input.entry;
+        // With every thread detached, the status still needs a thread to persist through;
         // detaching it again in the same write keeps live clients from re-adding the session.
-        const viaDetached = attachedThreadIds.size === 0 && idleDetachedThreadId !== undefined;
+        const viaDetached = attachedThreadIds.size === 0 && lastDetachedThreadId !== undefined;
         yield* sessionStatus.withLock(
           sessionId,
           Effect.gen(function* () {
             if (latestOpenGeneration.get(key) !== input.entry.openGeneration) return;
             yield* writeProviderSessionEvents({
               runtime: input.entry.runtime,
-              threadIds: viaDetached ? [idleDetachedThreadId] : attachedThreadIds,
+              threadIds: viaDetached ? [lastDetachedThreadId] : attachedThreadIds,
               type: "provider-session.updated",
               payload,
               ...(viaDetached
@@ -1953,7 +1953,7 @@ export const layerWithOptions = (
                     append: [
                       yield* makeIdleDetachEvent({
                         runtime: input.entry.runtime,
-                        threadId: idleDetachedThreadId,
+                        threadId: lastDetachedThreadId,
                       }),
                     ],
                   }
@@ -4109,7 +4109,7 @@ export const layerWithOptions = (
                         ...latest,
                         attachedThreadIds,
                         linkedEnvironmentsByThread,
-                        ...(detach ? { idleDetachedThreadId: input.threadId } : {}),
+                        ...(detach ? { lastDetachedThreadId: input.threadId } : {}),
                       }),
                     ] as const;
                   }),
@@ -8120,6 +8120,7 @@ export const layerWithOptions = (
               const updatedEntry = {
                 ...entry,
                 attachedThreadIds,
+                lastDetachedThreadId: input.threadId,
                 loadedProviderThreadKeyByThread,
                 linkedEnvironmentsByThread,
                 mcpCredentialIdByThread,

@@ -446,7 +446,13 @@ import {
   latestRestartContinuation,
   runOutcome,
 } from "./RestartBackgroundNote.ts";
-import { isBufferedProviderNotification, isSettledMailboxSteer } from "./NotificationMailbox.ts";
+import {
+  isBufferedProviderNotification,
+  isLaunchCompletion,
+  isLaunchNoticeItem,
+  isSettledMailboxSteer,
+  isUnreadSteer,
+} from "./NotificationMailbox.ts";
 import { EventSinkV2, EventSinkWriteError, isQueueAdvanceDeferred } from "./EventSink.ts";
 import {
   decideGuestMessageSend,
@@ -3401,8 +3407,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // A steer that fell back to the queue keeps its user item, hidden while the
     // run is queued. Republish it before the failure so clients whose bounded
     // snapshot omitted it can show the prompt beside the error.
-    const retainedUserItems = projection.turnItems.filter(
-      (item) => item.type === "user_message" && item.runId === queuedRun.id,
+    const retainedUserItems = projection.turnItems.flatMap((item) =>
+      item.type === "user_message" && item.runId === queuedRun.id ? [item] : [],
     );
     const now = yield* DateTime.now;
     const rootNode = projection.nodes.find((node) => node.id === queuedRun.rootNodeId);
@@ -3429,15 +3435,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       class: handoffUnsupported ? "validation_error" : "unknown",
     });
     const events: ReadonlyArray<Omit<OrchestrationV2DomainEvent, "id">> = [
-      ...retainedUserItems.map((item) => ({
-        type: "turn-item.updated" as const,
-        threadId,
-        runId: queuedRun.id,
-        ...(rootNode === undefined ? {} : { nodeId: rootNode.id }),
-        providerInstanceId: queuedRun.providerInstanceId,
-        occurredAt: now,
-        payload: { ...item, status: "failed" as const, completedAt: now, updatedAt: now },
-      })),
+      ...retainedUserItems.map((item) => {
+        const failedItem = {
+          ...item,
+          status: "failed" as const,
+          completedAt: now,
+          updatedAt: now,
+        };
+        const retainedMessage = projection.messages.find(
+          (candidate) => candidate.id === item.messageId,
+        );
+        return {
+          type: "turn-item.updated" as const,
+          threadId,
+          runId: queuedRun.id,
+          ...(rootNode === undefined ? {} : { nodeId: rootNode.id }),
+          providerInstanceId: queuedRun.providerInstanceId,
+          occurredAt: now,
+          payload:
+            retainedMessage?.notification !== undefined
+              ? notificationTurnItem(failedItem, retainedMessage, [])
+              : failedItem,
+        };
+      }),
       ...(attempt !== undefined && rootNode !== undefined
         ? [
             {
@@ -5100,11 +5120,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     (effect) => Effect.ignore(effect),
   );
 
-  const isUnreadSteer = (item: OrchestrationV2TurnItem) =>
-    item.type === "user_message" &&
-    item.status === "pending" &&
-    (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer");
-
   const requeueUnreadSteers = Effect.fn("Orchestrator.requeueUnreadSteers")(function* (
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId>,
@@ -5113,21 +5128,39 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const recovering = runIds === undefined;
     const orderedOnly = mode !== "all";
     const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
-      turnItemTypes: ["user_message"],
+      turnItemTypes: ["user_message", "notification"],
       turnItemStatuses: ["pending", "completed"],
       ...(runIds === undefined ? {} : { turnItemRunIds: runIds }),
     });
     // Jones: a completed steer is still a candidate. Below, it is restored only with retained
     // recovery evidence (an unclaimed retired offer, a batch restoration or a discard).
-    const unread = turnItems.filter(
-      (item) =>
-        item.type === "user_message" &&
-        (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer"),
+    // An unread launch result is a pending notification item and joins the queue too.
+    const unread = turnItems.flatMap((item) =>
+      (item.type === "user_message" &&
+        (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer")) ||
+      (item.type === "notification" && isLaunchNoticeItem(item) && item.status === "pending")
+        ? [item]
+        : [],
     );
     if (unread.length === 0) return;
-    const messageIds = unread.flatMap((item) =>
-      item.type === "user_message" ? [item.messageId] : [],
+    // Notification items keep the message's derived item id but omit the message id.
+    const notices = unread.filter((item) => item.type === "notification");
+    const noticeMessages: ReadonlyArray<OrchestrationV2ConversationMessage> =
+      notices.length === 0
+        ? []
+        : (yield* projectionStore.getThreadRecords(threadId, ["messages"], {
+            messageRunIds: notices.flatMap((item) => item.runId ?? []),
+            messageRoles: ["user"],
+          })).messages;
+    const noticeMessageIds = new Map(
+      noticeMessages.map((message) => [
+        idAllocator.derive.userTurnItem({ messageId: message.id }),
+        message.id,
+      ]),
     );
+    const itemMessageId = (item: (typeof unread)[number]) =>
+      item.type === "user_message" ? item.messageId : noticeMessageIds.get(item.id);
+    const messageIds = unread.flatMap((item) => itemMessageId(item) ?? []);
     const discarded = yield* discardedSteerBatches.list(threadId);
     if (!unread.some((item) => item.status === "pending")) {
       // Completed items require retained recovery evidence. Probe the indexed outbox
@@ -5158,9 +5191,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       threadId,
       ["runs", "messages", "providerTurns"],
       {
-        messageIds: candidates.flatMap((item) =>
-          item.type === "user_message" ? [item.messageId] : [],
-        ),
+        messageIds: candidates.flatMap((item) => itemMessageId(item) ?? []),
         providerTurnIds: candidates.flatMap((item) =>
           item.providerTurnId == null ? [] : [item.providerTurnId],
         ),
@@ -5184,10 +5215,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
     const placed: SteerRecoveryCandidate[] = [];
     for (const item of candidates) {
-      if (item.type !== "user_message") continue;
       const run = projection.runs.find((candidate) => candidate.id === item.runId);
+      const messageId = itemMessageId(item);
       const message = projection.messages.find(
-        (candidate) => candidate.id === item.messageId && candidate.runId === item.runId,
+        (candidate) => candidate.id === messageId && candidate.runId === item.runId,
       );
       if (
         run === undefined ||
@@ -5197,7 +5228,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ) {
         continue;
       }
-      const attempts = steersByMessage.get(item.messageId) ?? [];
+      const attempts = steersByMessage.get(message.id) ?? [];
       const latest = attempts.at(-1);
       if (message.delegatedCompletion !== undefined) continue;
       const systemDelivery = message.notification !== undefined;
@@ -5214,6 +5245,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       let proof: SteerRecoveryCandidate["proof"];
       if (
         !systemDelivery &&
+        item.type === "user_message" &&
         latest !== undefined &&
         ((lostProcess && unclaimedRetiredSteer(latest)) || refusedBatch)
       ) {
@@ -5268,7 +5300,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (item.status !== "pending" && !provedUnsent) continue;
       const stopped = yield* hasRunStop(threadId, run.id);
       const uncertainBatch = latest?.request.type === "provider-turn.steer-batch";
-      if (stopped || ((lostProcess || uncertainBatch) && !provedUnsent && !systemDelivery)) {
+      // Stop drops user steers. An unread launch result joins the held queue instead.
+      if (
+        (stopped && item.type === "user_message") ||
+        ((lostProcess || uncertainBatch) && !provedUnsent && !systemDelivery)
+      ) {
         if (orderedOnly) continue;
         const before = stopped ? "Stop" : lostProcess ? "the server stopped" : "the turn ended";
         const now = yield* DateTime.now;
@@ -5320,6 +5356,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (
         !lostProcess &&
         !systemDelivery &&
+        item.type === "user_message" &&
         item.inputIntent === "promoted_queued_to_steer" &&
         latest?.request.type === "provider-turn.steer" &&
         latest.request.steerFollowUpQueuePredecessors !== undefined &&
@@ -5333,7 +5370,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       const steer = (proof?.effect ?? livePromotion?.effect ?? attempts[0])?.request;
       const promotedRun =
-        item.inputIntent === "promoted_queued_to_steer"
+        item.type === "user_message" && item.inputIntent === "promoted_queued_to_steer"
           ? findPromotedSteerRun(projection.runs, message.id, run.id)
           : undefined;
       // Batch membership follows the promoted order, which can differ from run birth order.
@@ -5400,7 +5437,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       messageId: message.id,
       steerFollowUpOfRunId: run.id,
       steerFollowUpAfterRunOrdinal: afterRunOrdinal,
-      ...(message.followsThreadSelection === true
+      ...(message.followsThreadSelection === true || isLaunchCompletion(message)
         ? {}
         : {
             modelSelection:
@@ -9449,7 +9486,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           messageInput.providerTurnId !== null &&
           session.reportsSteerAcceptance &&
           message.delegatedCompletion === undefined &&
-          message.notification === undefined;
+          (message.notification === undefined || isLaunchCompletion(message));
         const turnItem: OrchestrationV2TurnItem = {
           createdBy: input.createdBy,
           creationSource: input.creationSource,
@@ -10297,8 +10334,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
       projection = yield* refreshMessageProjection();
     }
+    const launchNotice = isLaunchCompletion(command);
+    let stoppedFollowUp = false;
     if (command.steerFollowUpOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.steerFollowUpOfRunId);
+      stoppedFollowUp =
+        source !== undefined && (yield* stopReachedRun(command, command.threadId, source.id));
       if (
         source === undefined ||
         command.dispatchMode.type !== "queue_after_active" ||
@@ -10307,7 +10348,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ) ||
         projection.thread.archivedAt !== null ||
         projection.thread.deletedAt !== null ||
-        (yield* stopReachedRun(command, command.threadId, source.id))
+        (stoppedFollowUp && !launchNotice)
       ) {
         yield* emit(
           events,
@@ -11145,6 +11186,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               projection.subagents.find((task) => task.id === id)?.completionWake === "always",
           )
         : noticeKind === "delegated_task" ||
+          launchNotice ||
           goalNotice ||
           goalNotificationMaySteer({
             message: command,
@@ -11174,6 +11216,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         activeTurn !== undefined &&
         providerThread?.providerSessionId != null &&
         (!goalNotice || providerThread.goal?.status === "active") &&
+        (!launchNotice ||
+          unattendedSteerAllowed(
+            projection,
+            active.id,
+            active.modelSelection,
+            command.attachments.length > 0,
+          )) &&
         (activeMessage === undefined || !isNativeMaintenanceCommand(activeMessage))
       ) {
         const session = yield* providerSessions
@@ -11183,6 +11232,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           Option.isSome(session) &&
           session.value.providerSession.capabilities.turns.supportsActiveSteering &&
           session.value.providerSession.capabilities.turns.activeSteeringInterruptsTools !== true &&
+          // Only a steer receipt proves the model read a launch notice; elsewhere it queues.
+          (!launchNotice || session.value.reportsSteerAcceptance) &&
           !(yield* stopReachedRun(command, command.threadId, active.id))
         ) {
           dispatchMode = { type: "steer_active", targetRunId: active.id };
@@ -11542,6 +11593,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command.createdBy === "agent" &&
         command.creationSource === "provider" &&
         !(yield* stopReachedRun(command, command.threadId, activeRun.id));
+      const existingItem =
+        projection.turnItems.find(
+          (item) => item.type === "user_message" && item.messageId === command.messageId,
+        ) ??
+        (command.steerFollowUpOfRunId === undefined
+          ? undefined
+          : yield* projectionStore
+              .getTurnItem({
+                threadId: command.threadId,
+                itemId: idAllocator.derive.userTurnItem({ messageId: command.messageId }),
+              })
+              .pipe(mapDispatchError(command)));
       let steerFollowUpQueuePosition =
         steerFollowUpSource === undefined
           ? undefined
@@ -11551,10 +11614,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command.steerFollowUpAfterRunOrdinal !== undefined
       ) {
         const afterRunOrdinal = command.steerFollowUpAfterRunOrdinal;
-        const steerOrdinal =
-          projection.turnItems.find(
-            (item) => item.type === "user_message" && item.messageId === command.messageId,
-          )?.ordinal ?? -1;
+        const steerOrdinal = existingItem?.ordinal ?? -1;
         // Earlier declined steers have newer runs but retain their original turn-item ordinals.
         const earlierSteerMessageIds = new Set(
           projection.turnItems.flatMap((item) =>
@@ -11610,6 +11670,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(steerWhenReadyRunId === undefined ? {} : { steerWhenReadyRunId }),
         ...(worktreeMissingRun !== undefined ||
         stoppedNotificationSource !== undefined ||
+        stoppedFollowUp ||
         (steerFollowUpSource !== undefined && (yield* HoldRecoveredSteer)) ||
         (queueIsHeld && !wakeSkipsHold && queuedRunStop?.skipsHeldQueue !== true)
           ? { queueHeld: true }
@@ -11775,9 +11836,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         occurredAt: now,
         payload: message,
       });
-      const existingItem = projection.turnItems.find(
-        (item) => item.type === "user_message" && item.messageId === command.messageId,
-      );
       if (existingItem?.type === "user_message") {
         yield* emitEvent({
           type: "turn-item.updated",
@@ -11797,6 +11855,52 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             startedAt: null,
             completedAt: null,
             updatedAt: now,
+          },
+        });
+      } else if (
+        existingItem?.type === "notification" &&
+        existingItem.runId === command.steerFollowUpOfRunId
+      ) {
+        yield* emitEvent({
+          type: "turn-item.updated",
+          threadId: command.threadId,
+          runId,
+          nodeId: rootNodeId,
+          providerInstanceId: modelSelection.instanceId,
+          occurredAt: now,
+          payload: {
+            id: existingItem.id,
+            threadId: command.threadId,
+            runId,
+            nodeId: rootNodeId,
+            providerThreadId: queuedProviderThread.id,
+            providerTurnId: null,
+            nativeItemRef: existingItem.nativeItemRef,
+            parentItemId: existingItem.parentItemId,
+            ordinal: existingItem.ordinal,
+            status: "pending",
+            title: existingItem.title,
+            startedAt: null,
+            completedAt: null,
+            updatedAt: now,
+            createdBy: command.createdBy,
+            creationSource: command.creationSource,
+            ...(command.scheduledTaskId === undefined
+              ? {}
+              : { scheduledTaskId: command.scheduledTaskId }),
+            ...(command.senderThreadId === undefined
+              ? {}
+              : { senderThreadId: command.senderThreadId }),
+            ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
+            ...(command.idleCompaction === undefined
+              ? {}
+              : { idleCompaction: command.idleCompaction }),
+            type: "user_message",
+            messageId: command.messageId,
+            inputIntent: "queued_turn",
+            text: dispatchText,
+            attachments: command.attachments,
+            ...(command.context ? { context: command.context } : {}),
           },
         });
       }
@@ -21457,7 +21561,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       {
         messageRoles: ["user"],
         delegatedTaskMessagesOnly: true,
-        turnItemTypes: ["user_message"],
+        turnItemTypes: ["user_message", "notification"],
         turnItemStatuses: ["pending"],
       },
     );
@@ -26580,7 +26684,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const child = yield* projectionStore.getThreadRecords(
         childThreadId,
         ["runs", "messages", "subagents", "providerThreads", "turnItems"],
-        { messageRoles: ["user"], turnItemTypes: ["user_message"], turnItemStatuses: ["pending"] },
+        {
+          messageRoles: ["user"],
+          turnItemTypes: ["user_message", "notification"],
+          turnItemStatuses: ["pending"],
+        },
       );
       if (taskId !== undefined)
         return (

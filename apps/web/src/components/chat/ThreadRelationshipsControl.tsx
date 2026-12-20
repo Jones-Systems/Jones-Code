@@ -62,7 +62,7 @@ import {
   UnplugIcon,
 } from "lucide-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
-import { useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { memo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import type { MessageResolver } from "~/i18n/messages";
 
 import { useArchivedThreadSnapshots } from "../../lib/archivedThreadsState";
@@ -1214,7 +1214,8 @@ function NativeThreadRelationshipsPanel(props: {
   );
 }
 
-export function ThreadRelationshipsPanel(props: {
+// Memoized: ancestors re-render on every environment config push, and its props are all primitives.
+export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly showLineage?: boolean;
@@ -1232,4 +1233,4 @@ export function ThreadRelationshipsPanel(props: {
   return props.showSideChats !== false ? (
     <NativeThreadRelationshipsPanel {...props} showLineage={false} showSideChats />
   ) : null;
-}
+});

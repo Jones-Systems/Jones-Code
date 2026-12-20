@@ -38,7 +38,7 @@ import * as Stream from "effect/Stream";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { ProviderControlDeadline } from "@t3tools/provider-core/server/jones/providerControlOutcome";
 import * as EventSink from "./EventSink.ts";
-import { withMessageReferences } from "./NotificationMailbox.ts";
+import { isLaunchCompletion, withMessageReferences } from "./NotificationMailbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import { capturedTurnEnded } from "../jones/remoteDelegation/StopScope.ts";
@@ -772,6 +772,7 @@ export const layer: Layer.Layer<
               ...(ownership !== undefined && input.onNativeSteerOutcome !== undefined
                 ? { onNativeSteerOutcome: input.onNativeSteerOutcome }
                 : {}),
+              ...(isLaunchCompletion(storedMessage) ? { requeuedIfUnread: true } : {}),
               message: {
                 messageId: message.id,
                 text: steerText,

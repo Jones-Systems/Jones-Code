@@ -944,6 +944,11 @@ export interface ProviderAdapterSteerInput {
   readonly onNativeSteerOutcome?: ProviderAdapterSteerOutcomeCallback;
   /** Rechecks this steer’s control authority after asynchronous preparation. */
   readonly revalidateSteerAdmission?: Effect.Effect<void, ProviderAdapterError>;
+  /**
+   * The orchestrator sends this steer again as a turn if the provider never reads it. Report one
+   * that could not be submitted as `cancelled`, and tell nobody to resend one dropped unread.
+   */
+  readonly requeuedIfUnread?: boolean;
 }
 
 export interface ProviderAdapterInterruptInput {
