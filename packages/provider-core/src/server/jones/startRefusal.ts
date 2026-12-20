@@ -65,6 +65,20 @@ export function codexRefusalMessage(error: unknown): string {
   return "Codex could not prepare this turn. The prompt was not sent. Check the provider and retry.";
 }
 
+// Older adapters pass an opaque billing diagnostic. Never render provider text.
+export function claudeAutoAllowanceMessage(reason: unknown): string {
+  switch (reason) {
+    case "usage_access":
+      return "Claude Auto needs Usage access to check this subscription. The prompt was not sent.";
+    case "exhausted":
+      return "The selected Claude subscription has reached a usage limit for this model. The prompt was not sent. Retry after the limit resets or start a new Auto session.";
+    case "limits_unavailable":
+      return "Claude Auto could not verify the current subscription limits. The prompt was not sent. Try again later.";
+    default:
+      return "Claude Auto paused this turn because it could not confirm that extra usage is disabled. Check the subscription's extra usage setting, then retry.";
+  }
+}
+
 /** Claude's query exited before the turn attached, so the prompt was never offered. */
 export const CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL =
   "Claude provider query ended before the turn could start.";

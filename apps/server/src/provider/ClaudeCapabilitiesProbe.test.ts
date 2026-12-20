@@ -159,7 +159,7 @@ it.effect("refuses the Claude Auto probe before SDK startup when MCP is managed"
       {},
       "/synthetic/project",
       true,
-      true,
+      Effect.succeed(true),
     ).pipe(Effect.result);
     assert.equal(Result.isFailure(result), true);
     if (Result.isFailure(result)) {

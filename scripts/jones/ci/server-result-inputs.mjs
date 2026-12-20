@@ -1030,7 +1030,7 @@ export function createServerInputs(options) {
         ["../bin.ts", "./bin.mjs"],
       ],
       "src/orchestration-v2/Adapters/ClaudeAdapter.ts": [
-        "41c1b40db9e00b3efb07b84d85d06952337405ccff90ad5ea883b63ea62dc9b4",
+        "5ea2811fcbcfc637b36423d56ffff5eafb5c9762a7687b3e925fbb66e2bfaf81",
         ["make"],
         ["../../claude-history-worker.ts", "./claude-history-worker.mjs"],
       ],

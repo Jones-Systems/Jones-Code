@@ -464,11 +464,12 @@ const assess = Effect.fn("AccountRouting.assess")(function* (
           .read(observed.family, now)
           .pipe(Effect.mapError(verificationUnavailable))
       : transientLimits(observed.family, now);
+  const activeLimits = reconciledLimits(limits, evaluationInput.candidates, now);
   const evaluation =
     live ??
     evaluateRoutingPolicy({
       ...evaluationInput,
-      limits: reconciledLimits(limits, evaluationInput.candidates, now),
+      limits: activeLimits,
       ...(persisted === undefined ? {} : persisted),
       now,
     });
@@ -490,7 +491,13 @@ const assess = Effect.fn("AccountRouting.assess")(function* (
       return yield* verificationUnavailable();
     }
   }
-  return { observed, evaluation, provenance, previewPolicy: persisted?.policy };
+  return {
+    observed,
+    evaluation,
+    provenance,
+    previewPolicy: persisted?.policy,
+    previewLimits: activeLimits,
+  };
 });
 
 export const previewRoutingPolicy = (input: SelectAutoAccountInput) => assess(input, "preview");

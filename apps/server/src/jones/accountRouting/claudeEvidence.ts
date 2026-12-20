@@ -1,5 +1,9 @@
 import { resolveSettings } from "@anthropic-ai/claude-agent-sdk";
-import type { ClaudeSettings, ServerProviderModel } from "@t3tools/contracts";
+import {
+  ProviderDriverKind,
+  type ClaudeSettings,
+  type ServerProviderModel,
+} from "@t3tools/contracts";
 import { resolveClaudeLaunchOptions } from "../provider/claudeLaunchOptions.ts";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import * as Clock from "effect/Clock";
@@ -29,13 +33,18 @@ import { classifyClaudeEvaluatorLaunchArgs } from "../../textGeneration/jones/cl
 import {
   claudeAllowance,
   currentObservation,
+  isPaidSafetyOff,
   isReportedUsagePercent,
+  paidSafetyStatus,
+  readRoutingEvidence,
   withRoutingEvidence,
   type AllowanceWindow,
   type AccountAllowance,
   type ObservedPaidSafety,
 } from "./policy.ts";
 
+import { matchingLimit, reconciledLimits, transientLimits } from "./reactiveAccountLimits.ts";
+import type { RoutingPolicyStore } from "./routingPolicyStore.ts";
 import { timestamp as routingTimestamp } from "./routingPolicy.ts";
 import { accountIdentityDigest } from "./accountBinding.ts";
 import type { PaidUsageEvidence } from "./accountObservation.ts";
@@ -243,10 +252,12 @@ const verifyClaudeAccount = Effect.fn("AccountRouting.verifyClaudeAccount")(func
   readonly binaryPath: string;
   readonly environment: NodeJS.ProcessEnv;
   readonly account: ClaudeSubscriptionAccount;
+  readonly usageAccess: Effect.Effect<boolean>;
   readonly discoverCompanion?: boolean;
 }) {
+  if (!input.usageAccess || !(yield* input.usageAccess)) return undefined;
   const metadata = yield* readClaudeAccountMetadata(input.accountConfigPath);
-  if (!metadata) return undefined;
+  if (!metadata || !(yield* input.usageAccess)) return undefined;
   const { organizationUuid, organizationName, emailAddress } = metadata;
   const identity = claudeAutoAccountIdentity(organizationUuid, emailAddress, organizationName);
   if (!identity) return undefined;
@@ -363,19 +374,22 @@ const probeCompanion = Effect.fn("AccountRouting.probeCompanion")(function* (
   },
   binaryPath: string,
   identity: string,
+  usageAccess: Effect.Effect<boolean>,
 ) {
+  if (!(yield* usageAccess)) return;
   const probe = yield* probeClaudeCapabilities(
     { ...input.settings, binaryPath },
     input.environment,
     input.cwd,
     true,
-    true,
+    usageAccess,
   ).pipe(Effect.orElseSucceed(() => undefined));
   if (
     probe &&
     hasClaudeSubscription(probe) &&
     probe.settingsForRouting?.every((settings) => !hasAlternateSettings(settings)) &&
-    (yield* verifyClaudeAutoIdentity({ ...input, binaryPath, account: probe })) === identity
+    (yield* verifyClaudeAutoIdentity({ ...input, usageAccess, binaryPath, account: probe })) ===
+      identity
   )
     return probe;
   return;
@@ -383,29 +397,104 @@ const probeCompanion = Effect.fn("AccountRouting.probeCompanion")(function* (
 
 // Re-discover the controlled launcher and re-bind the companion immediately
 // before prompt offer. Missing or negative evidence never authorizes a wrapper.
-export const claudeCompanionPaidOn = Effect.fn("AccountRouting.claudeCompanionPaidOn")(
-  function* (input: Parameters<typeof probeCompanion>[0], digest: string) {
+export const claudeCompanionVeto = Effect.fn("AccountRouting.claudeCompanionVeto")(
+  function* (
+    input: Parameters<typeof probeCompanion>[0],
+    digest: string,
+    model: string,
+    usageAccess: Effect.Effect<boolean>,
+  ) {
     const binaryPath = input.settings.binaryPath;
-    if (!claudeFleetLauncherAlias(binaryPath)) return false;
+    if (!claudeFleetLauncherAlias(binaryPath) || !(yield* usageAccess)) return;
     const wrapper = yield* verifyClaudeAccount({
       ...input,
+      usageAccess,
       binaryPath,
       account: {},
       discoverCompanion: true,
     });
     if (
       !wrapper?.companionBinary ||
-      accountIdentityDigest("claudeAgent", wrapper.identity) !== digest
+      accountIdentityDigest("claudeAgent", wrapper.identity) !== digest ||
+      !(yield* usageAccess)
     )
-      return false;
-    const probe = yield* probeCompanion(input, wrapper.companionBinary, wrapper.identity);
-    return (
-      currentObservation(Date.parse(probe?.usageCheckedAt ?? ""), yield* Clock.currentTimeMillis) &&
-      claudeObservedPaidSafety(probe?.usage).status === "on"
+      return;
+    const observedAt = yield* Clock.currentTimeMillis;
+    const probe = yield* probeCompanion(
+      input,
+      wrapper.companionBinary,
+      wrapper.identity,
+      usageAccess,
     );
+    const now = yield* Clock.currentTimeMillis;
+    if (!probe || !currentObservation(Date.parse(probe.usageCheckedAt ?? ""), now)) return;
+    if (claudeObservedPaidSafety(probe.usage).status === "on") return "paid_on" as const;
+    const allowance = claudeProbeAllowance(probe, model, observedAt, now);
+    // Admission reserves can be relaxed by a drain phase or an expiring week.
+    // Only actual exhaustion vetoes a launch that already passed selection.
+    if (allowance && readRoutingEvidence(allowance)?.zeroAllowance?.status === "blocked")
+      return "exhausted" as const;
   },
   Effect.timeout("10 seconds"),
-  Effect.orElseSucceed(() => false),
+  Effect.orElseSucceed(() => undefined),
+);
+
+interface ClaudeAutoGuard {
+  readonly digest: string;
+  readonly model: string;
+  readonly usageAccess: Effect.Effect<boolean>;
+  readonly store: RoutingPolicyStore["Service"] | undefined;
+}
+
+export const claudeAutoAllowanceRefusal = Effect.fn("AccountRouting.claudeAutoAllowanceRefusal")(
+  function* (
+    input: ClaudeAutoGuard & {
+      readonly launch: Parameters<typeof probeCompanion>[0] | undefined;
+      readonly readUsage: Effect.Effect<ClaudeCapabilitiesProbe["usage"]> | undefined;
+    },
+  ) {
+    const { launch, digest, model, usageAccess, store } = input;
+    if (!usageAccess || !(yield* usageAccess)) return "usage_access" as const;
+    const veto = launch && (yield* claudeCompanionVeto(launch, digest, model, usageAccess));
+    if (!(yield* usageAccess)) return "usage_access" as const;
+    const usage = yield* input.readUsage ?? Effect.undefined;
+    if (!(yield* usageAccess)) return "usage_access" as const;
+    const observed = claudeObservedPaidSafety(usage);
+    const ownerAttested =
+      observed.status === "unknown" &&
+      observed.attestationAllowed &&
+      (yield* (
+        store?.hasClaudeBillingAttestation(digest).pipe(Effect.orElseSucceed(() => false)) ??
+        Effect.succeed(false)
+      ));
+    if (veto === "paid_on" || !isPaidSafetyOff(paidSafetyStatus(observed, ownerAttested)))
+      return "billing" as const;
+    if (veto === "exhausted") return "exhausted" as const;
+
+    return yield* claudeAutoOfferRefusal(input);
+  },
+);
+
+// Also run after the last asynchronous start admission, without repeating the
+// native controls. A read here must never clear a rejection or advance a phase.
+export const claudeAutoOfferRefusal = Effect.fn("AccountRouting.claudeAutoOfferRefusal")(
+  function* ({ digest, model, usageAccess, store }: ClaudeAutoGuard) {
+    if (!usageAccess || !(yield* usageAccess)) return "usage_access" as const;
+    const family = ProviderDriverKind.make("claudeAgent");
+    const now = yield* Clock.currentTimeMillis;
+    const limits = store
+      ? yield* store.limits.read(family, now).pipe(Effect.orElseSucceed(() => undefined))
+      : transientLimits(family, now);
+    if (!(yield* usageAccess)) return "usage_access" as const;
+    if (!limits) return "limits_unavailable" as const;
+    if (
+      matchingLimit(reconciledLimits(limits, [], now), {
+        accountIdentityDigest: digest,
+        allowanceKey: model,
+      })
+    )
+      return "exhausted" as const;
+  },
 );
 
 export const observeClaudeNativeAccount = Effect.fn("AccountRouting.observeClaudeNativeAccount")(
@@ -416,9 +505,12 @@ export const observeClaudeNativeAccount = Effect.fn("AccountRouting.observeClaud
     readonly settings: ClaudeSettings;
     readonly environment: NodeJS.ProcessEnv;
     readonly catalog: ClaudeModelCatalog;
+    readonly usageAccess: Effect.Effect<boolean>;
     readonly recordPaid?: (evidence: PaidUsageEvidence) => void;
   }) {
     if (!input.settings.enabled) return "providerUnavailable" as const;
+    const { usageAccess } = input;
+    if (!usageAccess || !(yield* usageAccess)) return "identityUnverified" as const;
     const args = classifyClaudeEvaluatorLaunchArgs(input.settings);
     // Auto's promptless probe owns its setting sources and model selection.
     const modelOverridden = resolveClaudeLaunchOptions(input.settings).tokens.some((arg) =>
@@ -429,9 +521,12 @@ export const observeClaudeNativeAccount = Effect.fn("AccountRouting.observeClaud
     const { configDir, accountConfigPath } = yield* resolveClaudeAccountFiles(input);
     const routeSettings = yield* readNativeClaudeRoute({ ...input, configDir });
     if (!routeSettings) return "settingsOverride" as const;
+    if (!(yield* usageAccess)) return "identityUnverified" as const;
     const prior = yield* readClaudeAccountMetadata(accountConfigPath);
     if (!prior) return "identityMissing" as const;
+    if (!(yield* usageAccess)) return "identityUnverified" as const;
     const identityInput = {
+      usageAccess,
       configDir,
       accountConfigPath,
       binaryPath: input.settings.binaryPath,
@@ -443,7 +538,7 @@ export const observeClaudeNativeAccount = Effect.fn("AccountRouting.observeClaud
       input.environment,
       input.cwd,
       true,
-      true,
+      usageAccess,
     ).pipe(Effect.orElseSucceed(() => undefined));
     if (!verified) return "probeError" as const;
     if (!verified.settingsForRouting?.every((settings) => !hasAlternateSettings(settings)))
@@ -492,7 +587,9 @@ export const observeClaudeNativeAccount = Effect.fn("AccountRouting.observeClaud
             { ...identityInput, settings: input.settings, cwd: input.cwd },
             account.companionBinary,
             accountIdentity,
+            usageAccess,
           );
+    if (!(yield* usageAccess)) return "identityUnverified" as const;
     const launchCaps = parseClaudeEffortCapSources({
       sources: routeSettings.map((settings) => ({ settings })),
     });
