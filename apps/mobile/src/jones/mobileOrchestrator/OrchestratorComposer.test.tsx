@@ -161,6 +161,8 @@ const mocks = vi.hoisted(() => ({
   dismissModal: undefined as (() => void) | undefined,
 }));
 const screenState = createContext({ keyboardShowing: false, screenFocused: true });
+// Notify memoized preference readers when a delivery arrives without changing composer props.
+const recoveryState = createContext<readonly DispatcherRecovery[]>([]);
 const navigationState = createContext<NavigationState | undefined>(undefined);
 const fallbackAction = vi.hoisted(() => ({
   confirm: vi.fn<(request: { onConfirm: () => void }) => void>(),
@@ -694,12 +696,12 @@ function threadDetail() {
 
 const testRegistry = AtomRegistry.make();
 
-function readPreferences(): Preferences {
+function readPreferences(recoveries = mocks.recoveries): Preferences {
   return {
     manualThreadOverride: mocks.manualOverride,
     ...(mocks.failoverOrder ? { dispatcherFailoverOrder: mocks.failoverOrder } : {}),
     ...(mocks.savedTarget ? { mobileOrchestratorTarget: mocks.savedTarget } : {}),
-    mobileDispatcherRecoveries: mocks.recoveries,
+    mobileDispatcherRecoveries: recoveries,
     mobileOrchestratorAnswers: [...mocks.answers, ...mocks.dismissedAnswers],
     mobileOrchestratorNoticeDismissals: mocks.noticeDismissals,
     mobileOrchestratorReplies: mocks.replies,
@@ -755,7 +757,9 @@ vi.mock("../../state/peerLinks", () => ({
     mocks.linkedReader ? new Map([[routedTarget.environmentId, "Laptop"]]) : new Map(),
 }));
 vi.mock("../../state/preferences", () => ({
-  mobilePreferencesAtom: () => AsyncResult.success(readPreferences()),
+  mobilePreferencesAtom: function useMobilePreferences() {
+    return AsyncResult.success(readPreferences(useContext(recoveryState)));
+  },
   saveMobilePreferences: mocks.savePreferences,
 }));
 vi.mock("../../state/presentation", async () => {
@@ -1111,7 +1115,9 @@ function mountScreen() {
                 screenFocused: top ? top.name === "Home" : mocks.screenFocused,
               }}
             >
-              <MobileOrchestratorScreen />
+              <recoveryState.Provider value={mocks.recoveries}>
+                <MobileOrchestratorScreen />
+              </recoveryState.Provider>
             </screenState.Provider>
           </NativeWorkspaceTabActivityContext>
           {top?.name === ORCHESTRATOR_DIRECT_THREAD_ROUTE ? (
@@ -2730,6 +2736,7 @@ describe("Dispatcher failure and selection", () => {
       using screen = mountScreen();
       await act(async () => button(screen.container, "Send")!.click());
       const submitted = mocks.storeRequest.mock.calls[0]![2];
+      expect(submitted).toMatchObject(target);
       const accepted = {
         ...target,
         messageId: submitted.messageId,
@@ -2748,7 +2755,13 @@ describe("Dispatcher failure and selection", () => {
       );
       expect(button(screen.container, "Dispatcher is working")).toBeUndefined();
       act(() => {
-        vi.advanceTimersByTime(2_000);
+        vi.advanceTimersByTime(1_999);
+      });
+      expect(screen.container.querySelector('[role="status"]')?.textContent).toBe(
+        "Sent to Dispatcher",
+      );
+      act(() => {
+        vi.advanceTimersByTime(1);
       });
       expect(screen.container.textContent).not.toContain("Sent to Dispatcher");
       mocks.recoveries = [{ ...accepted, terminalStatus: "completed" }];
