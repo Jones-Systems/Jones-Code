@@ -1908,7 +1908,13 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           // A deferred snapshot is published in one step so it never lands after the turn's completion.
           yield* Effect.sync(() => {
             if (coalesced && turn.finalized) return;
-            Queue.offerAllUnsafe(events, out);
+            // Jones: a captured-origin session drops events without the producer's stamp.
+            Queue.offerAllUnsafe(
+              events,
+              out.map((event) =>
+                ProviderEventOrigin.stampProviderEvent(event, { producer: eventProducer.origin }),
+              ),
+            );
             if (sendsNode) turn.lastRunningTextNode = runningNode;
           });
         });
