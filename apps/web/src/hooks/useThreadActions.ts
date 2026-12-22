@@ -68,6 +68,7 @@ import {
 } from "../lib/archivedThreadsState";
 import { releaseComposerDraftUploads } from "../lib/composerDraftUploads";
 import { announce } from "../lib/announce";
+import { readNewThreadProjectRef } from "../lib/newThreadProject";
 import { readLocalApi } from "../localApi";
 import {
   readDelegatedUnderParent,
@@ -522,7 +523,9 @@ export function useThreadActions() {
 
     if (shouldNavigateToDraft && !navigatedDuringArchive) {
       const navigationResult = await settlePromise(() =>
-        handleNewThread(scopeProjectRef(thread.environmentId, thread.projectId)),
+        handleNewThread(
+          readNewThreadProjectRef(scopeProjectRef(thread.environmentId, thread.projectId)),
+        ),
       );
       if (navigationResult._tag === "Failure") {
         return navigationResult;
@@ -746,8 +749,9 @@ export function useThreadActions() {
       shouldDeleteWorktree = confirmationResult.value;
     }
 
+    // Not awaited: a thread's commands run in order, and the delete hides the row at once.
     if (thread.runtime !== null) {
-      await stopThreadSession({
+      void stopThreadSession({
         environmentId: threadRef.environmentId,
         input: { threadId: threadRef.threadId },
       });

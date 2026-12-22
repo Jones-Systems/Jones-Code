@@ -205,6 +205,7 @@ export const makeAdapterRuntimeProbe = Effect.fn("C9.makeAdapterRuntimeProbe")(f
                 });
                 const closed = Deferred.makeUnsafe<void>();
                 return {
+                  hasListeningServer: Effect.succeed(false),
                   messages: Stream.fromEffect(Deferred.await(closed)).pipe(Stream.drain),
                   close: Deferred.succeed(closed, undefined).pipe(Effect.asVoid),
                   offer: (_message, onQueued) =>

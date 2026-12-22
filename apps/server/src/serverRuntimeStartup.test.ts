@@ -656,6 +656,49 @@ it.effect("automatic pull backs off failing checkouts and paces slow ones", () =
   }),
 );
 
+it.effect("automatic pull backs off a project folder that is gone or not a repository", () =>
+  Effect.gen(function* () {
+    const attempts: string[] = [];
+    // What the Git driver returns when the project folder was deleted: a success, not a failure.
+    const git = Layer.mock(GitVcsDriver.GitVcsDriver)({
+      statusDetailsRemote: (cwd: string) =>
+        Effect.sync(() => {
+          attempts.push(cwd);
+          return {
+            isRepo: false,
+            hasPrimaryRemote: false,
+            defaultBranch: null,
+            isDefaultBranch: false,
+            branch: null,
+            upstreamRef: null,
+            hasUpstream: false,
+            aheadCount: 0,
+            behindCount: 0,
+            aheadOfDefaultCount: 0,
+          };
+        }),
+    });
+    const workflow = Layer.mock(GitWorkflowService.GitWorkflowService)({});
+    const pacing: ServerRuntimeStartup.AutoPullPacing = {
+      interval: Duration.seconds(30),
+      roots: new Map(),
+    };
+    const pass = ServerRuntimeStartup.autoPullProjects(
+      [{ id: ProjectId.make("/gone"), workspaceRoot: "/gone" }],
+      { ...DEFAULT_SERVER_SETTINGS, defaultAutoPull: true },
+      pacing,
+    ).pipe(Effect.provide([git, workflow]));
+
+    yield* pass;
+    for (let i = 0; i < 5; i++) {
+      yield* TestClock.adjust(Duration.seconds(30));
+      yield* pass;
+    }
+    // Six passes over three minutes: a missing folder must not spawn Git on every one of them.
+    assert.isBelow(attempts.length, 6);
+  }),
+);
+
 it.effect("automatic pull only updates enabled, behind, clean default-branch checkouts", () =>
   Effect.gen(function* () {
     const pulled: string[] = [];
@@ -736,7 +779,8 @@ it.effect("automatic pull only updates enabled, behind, clean default-branch che
     ).pipe(Effect.provide([git, workflow]));
 
     assert.deepStrictEqual(pulled, ["/clean"]);
-    assert.deepStrictEqual(workingTreeReads, ["/clean", "/dirty", "/switched"]);
+    // Roots are checked concurrently, so the read order is not fixed.
+    assert.deepStrictEqual(workingTreeReads.toSorted(), ["/clean", "/dirty", "/switched"]);
 
     pulled.length = 0;
     yield* ServerRuntimeStartup.autoPullProjects(

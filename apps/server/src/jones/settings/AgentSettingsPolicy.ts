@@ -43,6 +43,7 @@ export const agentSettingsPolicy = {
   disabledAgentMcpServers: "read_write",
   disabledSkills: "read_write",
   dismissedMcpSignIns: "read_write",
+  eagerMcpServers: "excluded",
   easDeviceHosts: "read_write",
   enableAgentBrowserAccess: "read_write",
   enableAgentDecisionSnapshotAccess: "read_write",

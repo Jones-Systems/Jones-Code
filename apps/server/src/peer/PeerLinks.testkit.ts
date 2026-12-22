@@ -69,7 +69,7 @@ export const layerEnvironmentAuth = (
   > = Sqlite.layerMemory,
 ) =>
   EnvironmentAuth.layer.pipe(
-    Layer.provide(ManagedPolicy.layerTest()),
+    Layer.provideMerge(ManagedPolicy.layerTest()),
     Layer.provideMerge(ServerSettings.layerTest()),
     Layer.provide(databaseLayer),
     Layer.provideMerge(ServerSecretStore.layer),

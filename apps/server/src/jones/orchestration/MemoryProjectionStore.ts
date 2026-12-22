@@ -1037,6 +1037,32 @@ export const makeMemoryLayer = (
             archivedThreads: visible.filter((thread) => thread.archivedAt !== null),
           };
         }),
+        getPullRequestThreadContext: (threadId) =>
+          service.getThreadProjection(threadId).pipe(
+            Effect.map(({ thread, runs, visibleTurnItems }) => ({
+              thread,
+              runs,
+              visibleItems: visibleTurnItems.map(({ item }) => ({
+                threadId: item.threadId,
+                runId: item.runId,
+              })),
+              history: visibleTurnItems.flatMap(({ item, visibility }) =>
+                visibility === "synthetic" ? [] : [item],
+              ),
+            })),
+          ),
+        getRestoreIsolationThreads: (threadId, worktreePath) =>
+          service.getShellSnapshot().pipe(
+            Effect.map((snapshot) => {
+              const threads = [...snapshot.threads, ...snapshot.archivedThreads];
+              return {
+                threads,
+                peers: threads.filter(
+                  (thread) => thread.worktreePath === worktreePath && thread.id !== threadId,
+                ),
+              };
+            }),
+          ),
         applyStoredEvents: (events) =>
           Effect.forEach(events, ({ event }) => service.apply(event), { discard: true }),
         getPendingHandoffSnapshot: Effect.fn("ProjectionStore.getPendingHandoffSnapshot")(

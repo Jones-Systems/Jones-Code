@@ -189,6 +189,7 @@ it.effect.each(deliveries)(
           allocateSessionId: Effect.succeed(sessionId),
           open: () =>
             Effect.succeed({
+              hasListeningServer: Effect.succeed(false),
               messages: Stream.fromQueue(sdkMessages),
               offer: (message) =>
                 Effect.sync(() => {
@@ -597,6 +598,7 @@ it.effect("applies an effort change to the running Claude query without waiting 
         allocateSessionId: Effect.succeed(sessionId),
         open: () =>
           Effect.succeed({
+            hasListeningServer: Effect.succeed(false),
             messages: Stream.fromQueue(sdkMessages),
             offer: () => Effect.void,
             setModel: () => Effect.void,
@@ -719,6 +721,7 @@ const renamedClaudeSessionTitles = (options: { readonly renameDuringStartup: boo
         allocateSessionId: Effect.succeed(sessionId),
         open: () =>
           Effect.succeed({
+            hasListeningServer: Effect.succeed(false),
             messages: Stream.fromQueue(sdkMessages),
             offer: () => Effect.void,
             setModel: () => Effect.void,
@@ -955,6 +958,7 @@ const laterWakeAfterCancellation = (cancel: (typeof cancelCommands)[number]) =>
                 sdkMessages = messages;
                 return {
                   // Resolve each frame's Deferred once the adapter pulls the next one.
+                  hasListeningServer: Effect.succeed(false),
                   messages: Stream.fromQueue(messages).pipe(
                     Stream.flatMap((message) =>
                       Stream.make(message).pipe(
@@ -1270,6 +1274,7 @@ it.effect.each([
             const messages = yield* Queue.unbounded<SDKMessage, Cause.Done>();
             sdkMessages = messages;
             return {
+              hasListeningServer: Effect.succeed(false),
               messages: Stream.fromQueue(messages),
               offer: (message) => Effect.sync(() => void offers.push(message)),
               setModel: () => Effect.void,
@@ -2100,6 +2105,7 @@ const exitWhileIdle = (options: {
                   const sdkMessages = yield* Queue.unbounded<SDKMessage, Cause.Done>();
                   processes.push(sdkMessages);
                   return {
+                    hasListeningServer: Effect.succeed(false),
                     messages: Stream.fromQueue(sdkMessages),
                     offer: (message: SDKUserMessage) =>
                       Effect.sync(() => void offers.push(message)),

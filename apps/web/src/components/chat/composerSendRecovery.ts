@@ -28,6 +28,11 @@ type SendOwner = {
   promptRef: Ref<string>;
   expectedDraft: ComposerThreadDraftState | null;
   isCurrentSend: () => boolean;
+  /**
+   * False while the composer shows another draft of this thread, such as a question's answer or a
+   * queued message opened for an edit. Then only the store takes the prompt.
+   */
+  ownsEditor?: () => boolean;
 };
 type RecoveryCursor = { cursor: number; prompt: string; detectTrigger: boolean };
 
@@ -65,7 +70,9 @@ export function clearSubmittedComposer(
   ) {
     return null;
   }
-  const isDisplayed = input.currentRouteThreadKeyRef.current === input.routeThreadKey;
+  const isDisplayed =
+    input.currentRouteThreadKeyRef.current === input.routeThreadKey &&
+    input.ownsEditor?.() !== false;
   if (isDisplayed) input.promptRef.current = "";
   store.clearComposerContent(
     input.composerDraftTarget,
@@ -88,7 +95,9 @@ export function restoreFailedComposerSend(
   },
 ): boolean {
   const isDisplayed =
-    !input.backgroundDraftOpened && input.currentRouteThreadKeyRef.current === input.routeThreadKey;
+    !input.backgroundDraftOpened &&
+    input.currentRouteThreadKeyRef.current === input.routeThreadKey &&
+    input.ownsEditor?.() !== false;
   const store = useComposerDraftStore.getState();
   const draft = store.getComposerDraft(input.composerDraftTarget);
   if (!input.isCurrentSend() || !matchesDraftContent(draft, input.expectedDraft)) return false;

@@ -52,6 +52,7 @@ import * as GitManager from "./git/GitManager.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import * as Settings from "./serverSettings.ts";
 import * as PendingSettleScripts from "./orchestration-v2/PendingSettleScripts.ts";
+import * as ThreadCommandExecutor from "./orchestration-v2/ThreadCommandExecutor.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
@@ -60,7 +61,7 @@ import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts
 import * as TerminalManager from "./terminal/Manager.ts";
 import { ServerActivation } from "./serverActivation.ts";
 import { withTurnStartLease } from "./workspace/workspaceLease.ts";
-import { describe, expect, it } from "@effect/vitest";
+import { assert, describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import { storageCleanupPullRequestMerged, storageCleanupThreadIdle } from "./storageCleanup.ts";
 import { NativeObservations } from "./jones/workspaceRetirement/NativeObservations.ts";
@@ -416,7 +417,10 @@ const cleanupFixture = (
     const deletionRefusals: string[] = [];
     let qualifiedDeletions = 0;
     let gitInspections = 0;
-    const worktreeListCalls: Array<string> = [];
+    const worktreeListCalls: Array<{
+      cwd: string;
+      include: Parameters<GitVcsDriver.GitVcsDriver["Service"]["listWorktreePaths"]>[1];
+    }> = [];
     let snapshotReads = 0;
     const snapshotReadPriorities: string[] = [];
     let settingsFailure: ServerSettingsError | null = null;
@@ -426,6 +430,7 @@ const cleanupFixture = (
     let findTaskFolder: TaskFolders.TaskFolders["Service"]["find"] = () => Effect.succeed(null);
     let terminals: TerminalSummary[] = [];
     let events: Stream.Stream<OrchestrationV2DomainEvent> = Stream.empty;
+    const threadCommands = yield* ThreadCommandExecutor.make;
     const activated = yield* Deferred.make<void>();
     const lifetime = yield* Effect.scope;
     const fixturePath = yield* Path.Path;
@@ -677,9 +682,9 @@ const cleanupFixture = (
           fullStatusCalls++;
           return git.statusDetailsLocal(...args);
         },
-        listWorktreePaths: (cwd) => {
-          worktreeListCalls.push(cwd);
-          return git.listWorktreePaths(cwd);
+        listWorktreePaths: (cwd, include) => {
+          worktreeListCalls.push({ cwd, include });
+          return git.listWorktreePaths(cwd, include);
         },
       }),
       Effect.provideService(Settings.ServerSettingsService, {
@@ -800,7 +805,7 @@ const cleanupFixture = (
       } as unknown as ProviderSessionManager.ProviderSessionManagerV2["Service"]),
       Effect.provideService(Orchestrator.OrchestratorV2, {
         recoverUsageLimitObligations: Effect.void,
-        streamDomainEvents: Stream.suspend(() => events),
+        streamReactorEvents: () => Stream.suspend(() => events),
       } as unknown as Orchestrator.OrchestratorV2["Service"]),
       Effect.provideService(SqlClient.SqlClient, reportSql),
       Effect.provideService(NativeObservations, {
@@ -858,6 +863,7 @@ const cleanupFixture = (
         settle: () => Effect.void,
         isPersisted: () => Effect.succeed(false),
       }),
+      Effect.provideService(ThreadCommandExecutor.ThreadCommandExecutor, threadCommands),
       Effect.provideService(ServerActivation, Deferred.await(activated)),
       Effect.provideService(TaskFolders.TaskFolders, {
         find: (target: string) => findTaskFolder(target),
@@ -1050,10 +1056,11 @@ const legacyCheckpointRef = (threadId: string, turn: number) =>
 
 const checkpointCleanupFixture = Effect.fn("test.checkpointCleanupFixture")(function* (
   sqlOverride?: SqlClient.SqlClient,
+  storageCleanup: StorageCleanupSettings = DEFAULT_SERVER_SETTINGS.storageCleanup,
 ) {
   const sql = yield* SqlClient.SqlClient;
   const git = yield* GitVcsDriver.GitVcsDriver;
-  const fixture = yield* cleanupFixture(DEFAULT_SERVER_SETTINGS.storageCleanup, sqlOverride ?? sql);
+  const fixture = yield* cleanupFixture(storageCleanup, sqlOverride ?? sql);
   const { repo, worktree, command } = fixture;
   const timestamp = DateTime.formatIso(at(0));
   yield* sql`INSERT INTO projection_projects ${sql.insert({
@@ -1102,6 +1109,7 @@ const checkpointCleanupFixture = Effect.fn("test.checkpointCleanupFixture")(func
       : [
           yield* checkpointRefForScopeOrdinal({ scopeId, ordinalWithinScope: 0 }),
           yield* checkpointRefForScopeOrdinal({ scopeId, ordinalWithinScope: 1 }),
+          `${yield* checkpointRefForScopeOrdinal({ scopeId, ordinalWithinScope: 2 })}-start`,
           legacyCheckpointRef(id, 0),
         ];
     for (const ref of refs) yield* command(repo, ["update-ref", ref, "HEAD"]);
@@ -1308,10 +1316,48 @@ describe("checkpoint ref cleanup", () => {
         // A correlated CO-ROUTINE re-runs the recursive CTE once per deleted thread.
         const candidates = yield* planOf((text) => text.includes("retained_checkpoint_threads"));
         expect(candidates).not.toContain("CO-ROUTINE retained_checkpoint_threads");
+        // A bare SCAN reads every live thread to find the few deleted ones.
+        expect(candidates).not.toMatch(/^SCAN t$/m);
         const batchDelete = yield* planOf((text) =>
           text.includes("DELETE FROM orchestration_v2_projection_checkpoint_scopes"),
         );
         expect(batchDelete).not.toMatch(/SCAN orchestration_v2_projection_threads/);
+      }).pipe(Effect.provide(Sqlite.layerMemory)),
+    ),
+  );
+
+  it.live("reads only deleted threads that still have a worktree, by index", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const statements: Array<Statement.Statement<unknown>> = [];
+        const { service, addThread } = yield* checkpointCleanupFixture(
+          new Proxy(sql, {
+            apply(target, thisArg, args) {
+              const statement = Reflect.apply(target, thisArg, args);
+              if (Array.isArray(args[0])) statements.push(statement);
+              return statement;
+            },
+          }),
+          { ...DEFAULT_SERVER_SETTINGS.storageCleanup, worktreeOnDelete: true },
+        );
+        yield* addThread("active");
+        yield* addThread("deleted", { deleted: true });
+        yield* service.runNow;
+        const statement = statements.find((candidate) => {
+          const text = candidate.compile()[0];
+          return (
+            text.includes('SELECT t.payload_json, p.workspace_root AS "workspaceRoot"') &&
+            text.includes("t.deleted_at IS NOT NULL")
+          );
+        });
+        expect(statement).toBeDefined();
+        const [text, params] = statement!.compile();
+        const plan = yield* sql
+          .unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${text}`, params)
+          .pipe(Effect.map((rows) => rows.map((row) => row.detail)));
+        // A bare SCAN reads and decodes every live thread and worktree-less tombstone.
+        expect(plan).not.toContain("SCAN t");
       }).pipe(Effect.provide(Sqlite.layerMemory)),
     ),
   );
@@ -2574,6 +2620,29 @@ describe("deleted thread worktrees", () => {
 });
 
 describe("orphan worktree reports", () => {
+  it.live("reports a linked worktree inside a plain folder and probes only those", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const fixture = yield* cleanupFixture();
+        fixture.setThreads([]);
+        const replay = `${fixture.config.worktreesDir}/repository/replay`;
+        const nested = `${replay}/1376`;
+        yield* fixture.command(fixture.repo, ["worktree", "add", "-b", "nested", nested]);
+        for (const folder of [nested, replay]) yield* fixture.fs.utimes(folder, 1, 1);
+        const { entries } = yield* fixture.service.runNow;
+        expect(entries.map(({ path, reason }) => ({ path, reason }))).toEqual([
+          { path: nested, reason: "No thread uses this worktree" },
+        ]);
+        const [call, ...rest] = fixture.worktreeListCalls();
+        expect(rest).toEqual([]);
+        const include = call?.include;
+        assert(typeof include === "function");
+        expect(include(nested)).toBe(true);
+        expect(include(fixture.worktree)).toBe(false);
+      }),
+    ),
+  );
+
   it.live.each(["nested", "direct", "annexed"] as const)(
     "reports a linked orphan's size without removing its files (%s)",
     (location) =>

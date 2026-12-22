@@ -203,7 +203,7 @@ export interface BoxThread {
   /** The run the box names as that wake's answer, and the reply's run. */
   readonly nestedRunId: Ref.Ref<RunId>;
   /** The queued run started there; one wait on it then ends without it, as a timed-out wait does. */
-  readonly queuedStarted: Deferred.Deferred<void>;
+  readonly queuedStarted: Deferred.Deferred<"started" | "promoted">;
   /** Once set, the box's thread calls go to this real orchestration. */
   readonly real: Ref.Ref<ThreadManagement.ThreadManagementService["Service"] | null>;
   /** The descriptor the box serves, once `serveBox` serves it. */
@@ -258,7 +258,7 @@ export const makeBoxThread = Effect.gen(function* () {
     afterLaunch: yield* Ref.make<Effect.Effect<void>>(Effect.void),
     nestedReply: yield* Ref.make<string | null>(null),
     nestedRunId: yield* Ref.make(boxWakeRunId),
-    queuedStarted: yield* Deferred.make<void>(),
+    queuedStarted: yield* Deferred.make<"started" | "promoted">(),
     real: yield* Ref.make<ThreadManagement.ThreadManagementService["Service"] | null>(null),
     served: yield* Ref.make<Ref.Ref<ExecutionEnvironmentDescriptor> | null>(null),
   } satisfies BoxThread;
@@ -297,8 +297,13 @@ const boxProjects: ReadonlyArray<Project> = [
   },
 ];
 
-export const serveBox = (thread: BoxThread) =>
-  servePeer(box, boxToolkitLayer(thread)).pipe(
+interface BoxOptions {
+  readonly defaultThreadEnvMode?: "local" | "worktree";
+  readonly workspaceRoot?: string;
+}
+
+export const serveBox = (thread: BoxThread, options?: BoxOptions) =>
+  servePeer(box, boxToolkitLayer(thread, options)).pipe(
     Effect.tap((served) => Ref.set(thread.served, served.descriptor)),
   );
 
@@ -335,7 +340,14 @@ const boxOrchestratorPorts: Pick<
 
 export type ScopedStopInput = Tool.Parameters<typeof ScopedTaskStop.StopDelegatedTaskTool>;
 
-export const boxToolkitLayer = (thread: BoxThread) => {
+export const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
+  const workspaceRoot = options?.workspaceRoot;
+  const projects =
+    workspaceRoot === undefined
+      ? boxProjects
+      : boxProjects.map((project) =>
+          project.id === boxProject ? { ...project, workspaceRoot } : project,
+        );
   const runId = boxRunId;
   const interrupts = new Set<string>();
   const shellOf = (threadId: ThreadId) =>
@@ -530,7 +542,18 @@ export const boxToolkitLayer = (thread: BoxThread) => {
           }
           // The queued run's own task stays open while the follow-up ahead of it settles.
           if (input.runId === boxQueuedRunId) {
-            yield* Deferred.await(thread.queuedStarted);
+            if ((yield* Deferred.await(thread.queuedStarted)) === "promoted") {
+              yield* Deferred.await(thread.laterFinished);
+              return {
+                threadId: input.threadId,
+                run: { id: boxQueuedRunId, status: "completed" } as OrchestrationV2Run,
+                resultRun: { id: boxLaterRunId, status: "completed" } as OrchestrationV2Run,
+                ...((yield* attestsResults)
+                  ? { resultForRunId: input.delegatedResultForRunId }
+                  : {}),
+                timedOut: false,
+              };
+            }
             if (queuedStartSeen) return yield* Effect.never;
             queuedStartSeen = true;
             return {
@@ -1047,21 +1070,25 @@ export const boxToolkitLayer = (thread: BoxThread) => {
       Layer.provide(
         Layer.mock(ProjectService.ProjectService)({
           getById: (id) =>
-            Effect.succeed(
-              Option.fromUndefinedOr(boxProjects.find((project) => project.id === id)),
-            ),
+            Effect.succeed(Option.fromUndefinedOr(projects.find((project) => project.id === id))),
           // More than a page, so finding the project with this repository pages.
           listPage: ({ cursor, limit }) =>
             Effect.succeed({
-              projects: boxProjects.slice(cursor, cursor + limit),
-              nextCursor: cursor + limit < boxProjects.length ? cursor + limit : null,
+              projects: projects.slice(cursor, cursor + limit),
+              nextCursor: cursor + limit < projects.length ? cursor + limit : null,
             }),
         }),
       ),
       Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
     )
     .pipe(
-      Layer.provide(ServerSettings.layerTest()),
+      Layer.provide(
+        ServerSettings.layerTest(
+          options?.defaultThreadEnvMode === undefined
+            ? {}
+            : { defaultThreadEnvMode: options.defaultThreadEnvMode },
+        ),
+      ),
       Layer.provide(DocumentText.layer),
       Layer.provide(NodeServices.layer),
     );
@@ -1625,10 +1652,11 @@ export const setupDelegation = (options?: {
   readonly access?: AuthMcpClientAccess;
   readonly parentModelSelection?: ModelSelection;
   readonly startRemote?: boolean;
+  readonly box?: BoxOptions;
 }) =>
   Effect.gen(function* () {
     const thread = yield* makeBoxThread;
-    const b = yield* serveBox(thread);
+    const b = yield* serveBox(thread, options?.box);
     const offers = yield* SubscriptionRef.make<
       ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
     >([]);

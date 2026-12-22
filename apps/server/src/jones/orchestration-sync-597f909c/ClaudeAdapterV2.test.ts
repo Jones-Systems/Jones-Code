@@ -140,6 +140,7 @@ const silentClaudeQueryFrames = () => {
   return {
     messages: Stream.fromEffect(Deferred.await(closed)).pipe(Stream.drain),
     close: Deferred.succeed(closed, undefined).pipe(Effect.asVoid),
+    hasListeningServer: Effect.succeed(false),
   };
 };
 
@@ -1130,6 +1131,7 @@ describe("ClaudeAdapter background wake turns", () => {
               if (options?.freshQueueOnReopen === true && processQueues.length > 0) {
                 processQueues.push(processMessages);
                 return {
+                  hasListeningServer: Effect.succeed(false),
                   messages,
                   reinitializeAccount: options?.reinitializeAccount ?? Effect.undefined,
                   initialAccount: Effect.succeed(options?.initialAccount),
@@ -1166,6 +1168,7 @@ describe("ClaudeAdapter background wake turns", () => {
               }
               processQueues.push(sdkMessages);
               return {
+                hasListeningServer: Effect.succeed(false),
                 messages,
                 reinitializeAccount: options?.reinitializeAccount ?? Effect.undefined,
                 initialAccount: Effect.succeed(options?.initialAccount),
@@ -4244,6 +4247,7 @@ describe("ClaudeAdapter background wake turns", () => {
                 const isFirstProcess = processQueues.length === 0;
                 processQueues.push(sdkMessages);
                 return {
+                  hasListeningServer: Effect.succeed(false),
                   messages: Stream.fromQueue(sdkMessages),
                   offer: () => Effect.void,
                   setModel: () => Effect.void,
@@ -4464,6 +4468,7 @@ describe("ClaudeAdapter background wake turns", () => {
             const sdkMessages = yield* Queue.unbounded<SDKMessage>();
             return {
               // The first CLI exits without writing a frame.
+              hasListeningServer: Effect.succeed(false),
               messages:
                 opened === 1
                   ? firstQueryExit.pipe(
@@ -4574,6 +4579,7 @@ describe("ClaudeAdapter background wake turns", () => {
                 const queue = yield* Queue.unbounded<SDKMessage>();
                 processQueues.push({ nativeThreadId, queue });
                 return {
+                  hasListeningServer: Effect.succeed(false),
                   messages: Stream.fromQueue(queue),
                   offer: () => Effect.void,
                   setModel: () => Effect.void,
@@ -4844,6 +4850,7 @@ describe("ClaudeAdapter background wake turns", () => {
             >();
             queryQueues.push(queue);
             return {
+              hasListeningServer: Effect.succeed(false),
               messages: Stream.fromQueue(queue),
               offer: () => Effect.void,
               setModel: () => Effect.void,
@@ -5793,6 +5800,7 @@ describe("ClaudeAdapter background wake turns", () => {
               closeCounts.push(0);
               processQueues.push(sdkMessages);
               return {
+                hasListeningServer: Effect.succeed(false),
                 messages: Stream.fromQueue(sdkMessages).pipe(
                   Stream.ensuring(Deferred.succeed(sourceExit, undefined)),
                 ),
@@ -6290,6 +6298,7 @@ describe("ClaudeAdapter background wake turns", () => {
               const sdkMessages = yield* Queue.unbounded<SDKMessage>();
               processQueues.push(sdkMessages);
               return {
+                hasListeningServer: Effect.succeed(false),
                 messages: Stream.fromQueue(sdkMessages),
                 offer: () => Effect.void,
                 setModel: () => Effect.void,
@@ -6472,6 +6481,7 @@ describe("ClaudeAdapter background wake turns", () => {
                 const sdkMessages = yield* Queue.unbounded<SDKMessage>();
                 processQueues.push(sdkMessages);
                 return {
+                  hasListeningServer: Effect.succeed(false),
                   messages: Stream.fromQueue(sdkMessages),
                   offer: () => Effect.void,
                   setModel: () => Effect.void,
@@ -6715,6 +6725,7 @@ describe("ClaudeAdapter background wake turns", () => {
                   const isFirstQuery = processQueues.length === 0;
                   processQueues.push(sdkMessages);
                   return {
+                    hasListeningServer: Effect.succeed(false),
                     messages: isFirstQuery
                       ? Stream.fromQueue(sdkMessages).pipe(
                           Stream.concat(
@@ -6999,6 +7010,7 @@ describe("ClaudeAdapter background wake turns", () => {
               const sdkMessages = yield* Queue.unbounded<SDKMessage>();
               processQueues.push(sdkMessages);
               return {
+                hasListeningServer: Effect.succeed(false),
                 messages: Stream.fromQueue(sdkMessages),
                 offer: () => Effect.void,
                 setModel: () => Effect.void,
@@ -7150,6 +7162,7 @@ describe("ClaudeAdapter background wake turns", () => {
                 const sdkMessages = yield* Queue.unbounded<SDKMessage>();
                 processQueues.push(sdkMessages);
                 return {
+                  hasListeningServer: Effect.succeed(false),
                   messages: Stream.fromQueue(sdkMessages),
                   offer: () => Effect.void,
                   setModel: () => Effect.void,
@@ -7297,6 +7310,7 @@ describe("ClaudeAdapter background wake turns", () => {
                   const sdkMessages = yield* Queue.unbounded<SDKMessage>();
                   processQueues.push(sdkMessages);
                   return {
+                    hasListeningServer: Effect.succeed(false),
                     messages: Stream.fromQueue(sdkMessages),
                     offer: () => Effect.void,
                     setModel: () => Effect.void,
@@ -7704,6 +7718,7 @@ describe("ClaudeAdapter background wake turns", () => {
                 const query = { input, queue, exited, closeStarted, releaseClose, closeCount: 0 };
                 queries.push(query);
                 return {
+                  hasListeningServer: Effect.succeed(false),
                   messages: Stream.fromQueue(queue).pipe(
                     Stream.ensuring(Deferred.succeed(exited, undefined)),
                   ),
@@ -8601,6 +8616,7 @@ describe("ClaudeAdapter background wake turns", () => {
           allocateSessionId: Effect.succeed(WAKE_NATIVE_SESSION),
           open: () =>
             Effect.succeed({
+              hasListeningServer: Effect.succeed(false),
               messages: Stream.fromQueue(sdkMessages),
               offer: () => Effect.void,
               setModel: () => Effect.void,

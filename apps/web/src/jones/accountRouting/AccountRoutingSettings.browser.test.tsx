@@ -213,7 +213,6 @@ async function setup() {
   vi.mocked(useEnvironments).mockReturnValue({
     environments,
     isReady: true,
-    networkStatus: "online",
     presentationById: new Map(),
   });
   vi.mocked(readEnvironment).mockImplementation(

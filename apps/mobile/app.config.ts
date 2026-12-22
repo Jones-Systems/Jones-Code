@@ -334,9 +334,7 @@ const config: ExpoConfig = {
         ]
       : undefined,
     entitlements: {
-      "keychain-access-groups": [
-        `$(AppIdentifierPrefix)${jonesTestFlight?.bundleIdentifier ?? variant.iosBundleIdentifier}`,
-      ],
+      "keychain-access-groups": [`$(AppIdentifierPrefix)${iosBundleIdentifier}`],
       ...(isJonesTestFlight ? { "aps-environment": "production" } : {}),
     },
     infoPlist: {

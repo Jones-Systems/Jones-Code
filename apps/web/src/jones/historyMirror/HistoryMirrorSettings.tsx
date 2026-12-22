@@ -42,7 +42,8 @@ import { useEnvironment } from "~/state/environments";
 import { useEnvironmentQuery } from "~/state/query";
 import { useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
-import { formatExpiresInLabel, formatRelativeTimeLabel } from "~/timestampFormat";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
+import { formatExpiresInLabel } from "~/timestampFormat";
 import { ProjectExclusions, type ExclusionProject } from "../workspaceInspection/ProjectExclusions";
 
 const historyMirror = createHistoryMirrorAtoms(connectionAtomRuntime);
@@ -565,7 +566,7 @@ function HistoryMirrorSubscriptionRow({
           <li>
             {subscription.lastSyncedAt === null
               ? gt`Not synced yet`
-              : gt`Last synced ${{ elapsed: formatRelativeTimeLabel(subscription.lastSyncedAt, nowMs, m) }}`}
+              : gt`Last synced ${{ elapsed: formatRelativeTimeLabel(subscription.lastSyncedAt, m, nowMs) }}`}
           </li>
           {lease !== null && lease.kind !== "none" ? (
             <li>{gt`Offline lease: ${{ expiry: formatExpiresInLabel(lease.expiresAt, nowMs, m) }}`}</li>

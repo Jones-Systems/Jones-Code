@@ -1,6 +1,7 @@
 import type { LinkedDelegatedSendResult } from "./SendProof.ts";
 import * as DurableFollowUp from "./FollowUp.ts";
 import {
+  canonicalJsonDigest,
   CommandId,
   type EnvironmentId,
   NodeId,
@@ -17,6 +18,7 @@ import {
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
 import * as Cause from "effect/Cause";
@@ -96,6 +98,7 @@ export const make = Effect.gen(function* () {
   );
   // Followers live as long as this service, so shutting down stops them.
   const followers = yield* Scope.Scope;
+  const resultLocks = yield* KeyedLock.make<string>();
   const followRetrySchedule = yield* FollowRetrySchedule;
   // Owed Stops to one environment back off together, across tasks and re-activations.
   const stopContact = yield* makeStopContactGate;
@@ -408,9 +411,12 @@ export const make = Effect.gen(function* () {
         });
       // The destination resolves omitted worktree base/defaults in its normal launch service.
       // A parent commit or uncommitted files from this host never substitute for that base.
+      // Shared is explicit so the peer's own new-thread default (possibly worktree) does not apply.
       const workspaceStrategy =
         input.workspaceStrategy ??
-        (input.isolation === "worktree" ? { type: "worktree" as const } : undefined);
+        (input.isolation === "worktree"
+          ? { type: "worktree" as const }
+          : { type: "root" as const });
       // The provider and model inherit as they do for a task here. Another
       // provider there has no model to inherit, so the caller names one.
       const inherited = parent.thread.modelSelection;
@@ -496,7 +502,7 @@ export const make = Effect.gen(function* () {
               modelSelection,
               ...(runtimeMode === undefined ? {} : { runtimeMode }),
               ...(interactionMode === undefined ? {} : { interactionMode }),
-              ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
+              workspaceStrategy,
               message: task,
               clientRequestId: launchKey,
               delegatedFrom: {
@@ -539,6 +545,8 @@ export const make = Effect.gen(function* () {
     stopCount?: number,
     /** Only what the provider there reported for the result run; never the requested model. */
     executedModel?: string,
+    /** The run there whose answer this is, when every task it ends gets that same answer. */
+    remoteResultRunId?: RunId,
   ) {
     const attempt = yield* random.uuidV4().pipe(Effect.orDie);
     yield* threads
@@ -552,6 +560,7 @@ export const make = Effect.gen(function* () {
         ...(stoppedThere === undefined ? {} : { stoppedThere }),
         ...(stopCount === undefined ? {} : { stopCount }),
         ...(executedModel === undefined ? {} : { executedModel }),
+        ...(remoteResultRunId === undefined ? {} : { remoteResultRunId }),
       })
       .pipe(
         Effect.catch((error) =>
@@ -1018,7 +1027,23 @@ export const make = Effect.gen(function* () {
         code: "orchestration_error",
         message: "The linked peer returned no result for the accepted restart.",
       });
-    const reply = yield* lastReplyWithExecutedModel(
+    const finish = Effect.fn("RemoteDelegation.finish")(function* (
+      report: { readonly text: string; readonly executedModel: string | undefined },
+      remoteResultRunId?: RunId,
+    ) {
+      yield* complete(
+        parentThreadId,
+        taskId,
+        terminalStatus(resultRun.status),
+        report.text,
+        "ran-out",
+        undefined,
+        report.executedModel,
+        remoteResultRunId,
+      );
+      return yield* settled(parentThreadId, taskId);
+    });
+    const readAnswer = lastReplyWithExecutedModel(
       scope,
       remote,
       resultRun.runId,
@@ -1026,27 +1051,42 @@ export const make = Effect.gen(function* () {
       resultRun.status === "completed",
       acceptedSend,
       generation,
-    ).pipe(Effect.result);
-    if (reply._tag === "Failure")
-      return yield* followFailure(
-        parentThreadId,
-        taskId,
-        remote.environmentId,
-        generation,
-        "read",
-        reply.failure,
-      );
-    const result = reply.success;
-    yield* complete(
-      parentThreadId,
-      taskId,
-      terminalStatus(resultRun.status),
-      `${result.text ?? noReply}${goalStopNote(waited.remoteObservation?.blockingQuestions)}`,
-      "ran-out",
-      undefined,
-      result.executedModel,
+    ).pipe(
+      Effect.map((reply) => ({
+        text: `${reply.text ?? noReply}${goalStopNote(waited.remoteObservation?.blockingQuestions)}`,
+        executedModel: reply.executedModel,
+      })),
+      Effect.result,
     );
-    return yield* settled(parentThreadId, taskId);
+    const readFailed = (failure: OrchestratorMcpFailure) =>
+      followFailure(parentThreadId, taskId, remote.environmentId, generation, "read", failure);
+    // An accepted send names its own reply, so tasks that share a run can still differ.
+    if (acceptedSend !== undefined) {
+      const answer = yield* readAnswer;
+      return answer._tag === "Failure"
+        ? yield* readFailed(answer.failure)
+        : yield* finish(answer.success);
+    }
+    // Promoting queued sends can give several tasks one answer. Serialize only that answer
+    // through the first commit so late followers (including after restart) can reuse it.
+    const { environmentId, threadId } = remote;
+    const { runId } = resultRun;
+    return yield* resultLocks.withLock(
+      canonicalJsonDigest([parentThreadId, environmentId, threadId, runId]),
+      Effect.gen(function* () {
+        const {
+          subagents: [owner],
+        } = yield* projections.getThreadRecords(parentThreadId, ["subagents"], {
+          subagentRemoteResult: { environmentId, threadId, runId },
+        });
+        if (owner?.result != null)
+          return yield* finish({ text: owner.result, executedModel: owner.executedModel }, runId);
+        const answer = yield* readAnswer;
+        return answer._tag === "Failure"
+          ? yield* readFailed(answer.failure)
+          : yield* finish(answer.success, runId);
+      }),
+    );
   });
 
   /**
