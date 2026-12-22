@@ -51,7 +51,9 @@ Known shared consumers:
   [the status-filter model](../../apps/web/src/jones/threadStatusFilter/model.ts).
   A proposed plan alone creates no input status; explicit own/child requests and
   native approvals retain precedence. Working includes displayed Waiting rows in
-  its count and selection; double-click Hide working excludes both. Filtering
+  its count and selection; double-click Hide working excludes both. Triple-click
+  opens Recent: one list of unsettled, awake threads by the user's own latest message,
+  without groups, pins or reordering; the next click returns to All. Other filtering
   preserves the roster order, including pin order. Counts and positive status
   selections include only unsettled top-level threads, excluding forks, subagents and
   delegated tasks even when their parent is unavailable. The optional activity window

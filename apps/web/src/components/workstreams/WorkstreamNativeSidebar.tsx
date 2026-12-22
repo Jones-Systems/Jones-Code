@@ -95,6 +95,7 @@ export function WorkstreamNativeSidebar({
   unpinSelectionThread,
   retainedPeek,
   clearRetainedPeek,
+  onShowRecent,
 }: {
   controller: PersonalWorkstreamsController;
   nameIconProjects?: readonly WorkstreamNameIconProject[] | undefined;
@@ -134,6 +135,7 @@ export function WorkstreamNativeSidebar({
   unpinSelectionThread?: (thread: EnvironmentThreadShell) => Promise<boolean>;
   retainedPeek?: RetainedPersonalThreadPeek | null;
   clearRetainedPeek?: (ids: readonly string[]) => void;
+  onShowRecent?: () => void;
 }) {
   const allWorkstreams = useAtomValue(controller.state);
   const snoozedIds = new Set(snoozedWorkstreams.map((item) => item.id));
@@ -741,6 +743,7 @@ export function WorkstreamNativeSidebar({
         dropTargetId={drop}
         retainedPeek={retainedPeek}
         clearRetainedPeek={clearRetainedPeek}
+        onShowRecent={onShowRecent}
         membersByGroup={membersByGroup}
         summaries={
           new Map(

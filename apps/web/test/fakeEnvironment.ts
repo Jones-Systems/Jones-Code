@@ -250,6 +250,7 @@ export interface FakeThread {
   readonly pinOrderKey?: OrchestrationV2ThreadShell["pinOrderKey"];
   readonly activeOrderKey?: OrchestrationV2ThreadShell["activeOrderKey"];
   readonly snoozedUntil?: OrchestrationV2ThreadShell["snoozedUntil"];
+  readonly latestUserAuthoredMessageAt?: OrchestrationV2ThreadShell["latestUserAuthoredMessageAt"];
   readonly lastSnoozeWakeAt?: OrchestrationV2ThreadShell["lastSnoozeWakeAt"];
   readonly handoff?: OrchestrationV2ThreadShell["handoff"];
   readonly settled?: true;
@@ -358,6 +359,9 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     ...(thread.pinOrderKey === undefined ? {} : { pinOrderKey: thread.pinOrderKey }),
     ...(thread.activeOrderKey === undefined ? {} : { activeOrderKey: thread.activeOrderKey }),
     ...(thread.snoozedUntil === undefined ? {} : { snoozedUntil: thread.snoozedUntil }),
+    ...(thread.latestUserAuthoredMessageAt === undefined
+      ? {}
+      : { latestUserAuthoredMessageAt: thread.latestUserAuthoredMessageAt }),
     ...(thread.lastSnoozeWakeAt === undefined ? {} : { lastSnoozeWakeAt: thread.lastSnoozeWakeAt }),
     ...(thread.handoff === undefined ? {} : { handoff: thread.handoff }),
     id: thread.id,

@@ -44,7 +44,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   statusFilter,
   onCycleStatusFilter,
   onHideWorkingThreads,
-  onFilterPinnedThreads,
+  onShowRecentThreads,
   onOpenJarvisDispatcher,
 }: {
   isElectron: boolean;
@@ -52,7 +52,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   statusFilter?: ThreadStatusFilter;
   onCycleStatusFilter?: () => void;
   onHideWorkingThreads?: () => void;
-  onFilterPinnedThreads?: () => void;
+  onShowRecentThreads?: () => void;
   onOpenJarvisDispatcher?: (target: JarvisDispatcherTarget) => void;
 }) {
   const stageLabel = useEnvironmentStageLabel();
@@ -101,7 +101,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
             filter={statusFilter ?? "all"}
             onCycle={onCycleStatusFilter}
             onHideWorking={onHideWorkingThreads}
-            onPinnedOnly={onFilterPinnedThreads}
+            onRecent={onShowRecentThreads}
           />
         ) : null}
         <SidebarRunningAgentsPill onOpenDispatcher={onOpenJarvisDispatcher} />
