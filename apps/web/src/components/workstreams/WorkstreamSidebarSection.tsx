@@ -98,6 +98,7 @@ import { PersonalWorkstreamsHeader } from "../../jones/workstreams/PersonalWorks
 import type { WorkstreamThreadAction } from "../../jones/workstreams/useStartWorkstreamThread";
 
 import {
+  personalRecentAction,
   usePersonalStatusFilter,
   useSharedPersonalStatusFilter,
   type PersonalStatusFilter,
@@ -341,6 +342,7 @@ export function WorkstreamGroup<T extends PersonalThreadRef>({
   onMinimize,
   snoozedIds,
   sharedFilter,
+  onShowRecent,
   gutter,
 }: {
   item: PersonalWorkstreamView;
@@ -354,6 +356,7 @@ export function WorkstreamGroup<T extends PersonalThreadRef>({
   onMinimize: (arrivals: ReturnType<typeof getPersonalWorkstreamRoutedUnseenArrivals>) => void;
   snoozedIds: ReadonlySet<string>;
   sharedFilter: PersonalStatusFilter | null;
+  onShowRecent?: (() => void) | undefined;
   gutter?: WorkstreamGroupGutter | undefined;
   summary: PersonalThreadSummary;
   rosterTotal: number;
@@ -545,6 +548,7 @@ export function WorkstreamGroup<T extends PersonalThreadRef>({
           forceFilterButtons={gutter !== undefined}
           statusFilter={statusFilter}
           onStatusFilterChange={setStatusFilter}
+          recent={onShowRecent && personalRecentAction(item.id, onShowRecent)}
           snoozeControl={
             canSnooze ? (
               <Menu
@@ -844,6 +848,7 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
   membersByGroup,
   retainedPeek,
   clearRetainedPeek,
+  onShowRecent,
   dropTargetId,
   snoozedIds = new Set<string>(),
 }: {
@@ -852,6 +857,7 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
   newThreadAction?: ((workstream: PersonalWorkstreamView) => WorkstreamThreadAction) | undefined;
   drafts?: ReactNode;
   afterHeader?: ReactNode;
+  onShowRecent?: (() => void) | undefined;
   dropTargetId?: string | null | undefined;
   snoozedIds?: ReadonlySet<string>;
   onOpenHistoryThread?: ((thread: PersonalThreadRef) => void) | undefined;
@@ -1176,6 +1182,7 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
           }}
           statusFilter={sharedStatus.filter}
           onStatusFilterChange={sharedStatus.setFilter}
+          recent={onShowRecent && personalRecentAction(null, onShowRecent)}
           controlsId={namedGroupsId}
         />
       ) : null}
@@ -1275,6 +1282,7 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
                   onMinimize={(arrivals) => dismissRoutedPeeks([item.id], arrivals)}
                   snoozedIds={snoozedIds}
                   sharedFilter={sharedStatus.filter}
+                  onShowRecent={onShowRecent}
                   dragging={draggedId === item.id}
                   dropTarget={dropTargetId === item.id}
                   confirmingDelete={deleteTarget?.id === item.id}

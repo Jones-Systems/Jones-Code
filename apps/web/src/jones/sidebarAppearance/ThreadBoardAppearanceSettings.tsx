@@ -324,14 +324,17 @@ function ThreadBoardPreview({
 }) {
   const gt = useGT();
   const [collapsed, setCollapsed] = useState(false);
-  const [filter, setFilter] = useState<PersonalStatusFilter | null>(null);
+  const [previewFilter, setFilter] = useState<PersonalStatusFilter | "recent" | null>(null);
+  // Recent belongs to the top bar; Workstream pills stay idle behind it.
+  const filter = previewFilter === "recent" ? null : previewFilter;
   const previewPillFilter: ThreadStatusFilter =
-    filter === "working" ||
-    filter === "input" ||
-    filter === "done" ||
-    filter === "hide-working" ||
-    filter === "pinned"
-      ? filter
+    previewFilter === "recent" ||
+    previewFilter === "working" ||
+    previewFilter === "input" ||
+    previewFilter === "done" ||
+    previewFilter === "hide-working" ||
+    previewFilter === "pinned"
+      ? previewFilter
       : "all";
   const showStatus = (status: "done" | "failed") =>
     !collapsed &&
@@ -342,11 +345,14 @@ function ThreadBoardPreview({
       (filter.startsWith("hide-") && filter !== `hide-${status}`));
   const sidebarScope = sidebarAppearanceScope(sidebar);
   const boardScope = threadBoardAppearanceScope(board);
-  const previewStates: ReadonlyArray<readonly [PersonalStatusFilter | null, string]> = [
+  const previewStates: ReadonlyArray<
+    readonly [PersonalStatusFilter | "recent" | null, string]
+  > = [
     [null, gt`Idle`],
     ["done", gt`Done`],
     ["hide-working", gt`2× Hide`],
-    ["pinned", gt`3× Pinned`],
+    ["recent", gt`3× Recent`],
+    ["pinned", gt`Pinned`],
   ];
   const card = (title: string, metadata: string) => (
     <div data-jones-sidebar-card>
@@ -416,7 +422,7 @@ function ThreadBoardPreview({
                 )
               }
               onHideWorking={() => setFilter("hide-working")}
-              onPinnedOnly={() => setFilter("pinned")}
+              onRecent={() => setFilter("recent")}
             />
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -429,6 +435,7 @@ function ThreadBoardPreview({
               statusFilter={filter}
               boardAppearance={board}
               onStatusFilterChange={setFilter}
+              recent={{ capture: () => () => setFilter(null), show: () => setFilter("recent") }}
             />
           </div>
           <div
@@ -440,8 +447,8 @@ function ThreadBoardPreview({
               <Button
                 key={stateValue ?? "idle"}
                 size="xs"
-                variant={filter === stateValue ? "secondary" : "ghost"}
-                aria-pressed={filter === stateValue}
+                variant={previewFilter === stateValue ? "secondary" : "ghost"}
+                aria-pressed={previewFilter === stateValue}
                 onClick={() => setFilter(stateValue)}
               >
                 {stateLabel}
@@ -485,6 +492,7 @@ function ThreadBoardPreview({
             summary={{ total: 2, running: 0, attention: 0, failed: 1, done: 1 }}
             statusFilter={filter}
             onStatusFilterChange={setFilter}
+            recent={{ capture: () => () => setFilter(null), show: () => setFilter("recent") }}
           />
           {board.clickRailToCollapse !== false && sidebar.workstreamAccentLine !== "hidden" ? (
             <WorkstreamRailToggle

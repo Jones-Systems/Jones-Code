@@ -11,7 +11,7 @@ import {
 import { useStoredThreadBoardAppearance } from "../sidebarAppearance/useThreadBoardAppearance";
 import { DOUBLE_CLICK_WINDOW_MS } from "../useTimedClick";
 import type { PersonalThreadSummary } from "./personalPresentation";
-import type { PersonalStatusFilter } from "./personalStatusFilter";
+import type { PersonalRecentAction, PersonalStatusFilter } from "./personalStatusFilter";
 
 const statuses = [
   {
@@ -79,12 +79,15 @@ export function observePersonalStatusSpacing(
  * Status counters that double as filters, shared by the Workstreams header and
  * optional per-Workstream headers. Click selects or clears a status (or resets
  * from hide-working / pinned); double-click anywhere within 250 ms hides
- * working threads; triple-click anywhere filters to pinned threads only.
+ * working threads; triple-click anywhere restores the filter the sequence began
+ * with and opens the sidebar's Recent view. A host without that view, such as a
+ * pop-out gutter, filters to pinned threads instead.
  */
 export function PersonalStatusPill({
   summary,
   statusFilter = null,
   onStatusFilterChange,
+  recent,
   onInteract,
   surface = "group",
   boardAppearance,
@@ -93,6 +96,7 @@ export function PersonalStatusPill({
   summary: Pick<PersonalThreadSummary, "running" | "attention" | "done">;
   statusFilter?: PersonalStatusFilter | null;
   onStatusFilterChange?: (filter: PersonalStatusFilter | null) => void;
+  recent?: PersonalRecentAction | undefined;
   // Lets a host discard state that a counter click supersedes, such as a pending title-click undo.
   onInteract?: () => void;
   surface?: "header" | "group";
@@ -103,6 +107,8 @@ export function PersonalStatusPill({
   const storedBoard = useStoredThreadBoardAppearance();
   const resolved = resolveStatusPillAppearance(boardAppearance ?? storedBoard);
   const pointerSequence = useRef<{ at: number; count: number } | null>(null);
+  const restoreFilter = useRef<(() => void) | null>(null);
+  const tripleClickResult = recent ? "recent threads" : "pinned only";
   const effectiveFilter = statusFilter === "all" ? null : statusFilter;
   const isIdle = effectiveFilter === null;
   const isPinned = effectiveFilter === "pinned";
@@ -139,9 +145,16 @@ export function PersonalStatusPill({
       event.timeStamp - previous.at <= DOUBLE_CLICK_WINDOW_MS;
     const count = rapid ? previous.count + 1 : 1;
     pointerSequence.current = { at: event.timeStamp, count };
-    if (count === 1) onSingle();
-    else if (count === 2) onStatusFilterChange("hide-working");
-    else if (count === 3) onStatusFilterChange("pinned");
+    if (count === 1) {
+      restoreFilter.current = recent?.capture() ?? null;
+      onSingle();
+    } else if (count === 2) onStatusFilterChange("hide-working");
+    else if (count === 3) {
+      if (recent) {
+        restoreFilter.current?.();
+        recent.show();
+      } else onStatusFilterChange("pinned");
+    }
   };
 
   const segmentPadding = `calc(${resolved.itemPadding}px * ${filterSpacing})`;
@@ -168,7 +181,7 @@ export function PersonalStatusPill({
       : {}),
   } as CSSProperties;
 
-  const pinnedAriaLabel = gt`Pinned threads only. Click to use global status filter; double-click within ${DOUBLE_CLICK_WINDOW_MS} ms to hide working threads; triple-click for pinned only.`;
+  const pinnedAriaLabel = gt`Pinned threads only. Click to use global status filter; double-click within ${DOUBLE_CLICK_WINDOW_MS} ms to hide working threads; triple-click for ${tripleClickResult}.`;
 
   return (
     <span
@@ -310,7 +323,7 @@ export function PersonalStatusPill({
               active || isExcludedMode
                 ? "use global status filter"
                 : `show only ${statusName.toLowerCase()}`;
-            const segmentLabel = gt`${statusName}: ${countValue}, ${state}. Click to ${actionText}; double-click within ${DOUBLE_CLICK_WINDOW_MS} ms to hide working threads; triple-click for pinned only.`;
+            const segmentLabel = gt`${statusName}: ${countValue}, ${state}. Click to ${actionText}; double-click within ${DOUBLE_CLICK_WINDOW_MS} ms to hide working threads; triple-click for ${tripleClickResult}.`;
             const content = (
               <>
                 {resolved.dotSize > 0 ? (

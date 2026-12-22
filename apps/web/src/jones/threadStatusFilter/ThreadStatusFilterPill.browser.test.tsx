@@ -69,7 +69,7 @@ function Fixture({
         filter={state.statusFilter}
         onCycle={state.cycleStatusFilter}
         onHideWorking={state.hideWorkingThreads}
-        onPinnedOnly={state.filterPinnedThreads}
+        onRecent={state.showRecentThreads}
       />
       <ul>
         {state.threads.map((row) => (
@@ -119,7 +119,7 @@ async function setupTest(): Promise<AsyncDisposable> {
 }
 
 describe.each(["current", "legacy"] as const)("%s status shortcut", (layout) => {
-  it("applies the first click immediately, hides working on double click, filters pinned on triple click, consumes a fourth click and resets", async () => {
+  it("applies the first click immediately, hides working on double click, shows recent on triple click, consumes a fourth click and resets", async () => {
     await using _fixture = await setupTest();
     const pinnedDone = { ...done, pinnedAt: "2026-10-17T11:30:00.000Z" };
     const pinnedIdle = { ...idle, pinnedAt: "2026-10-17T11:20:00.000Z" };
@@ -144,23 +144,14 @@ describe.each(["current", "legacy"] as const)("%s status shortcut", (layout) => 
     )!;
     expect(getComputedStyle(workingNumber).textDecorationLine).toContain("line-through");
     await clickAt(1400);
-    expect(titles()).toEqual(["Done", "Idle"]);
-    expect(target.textContent).toContain("Pinned");
+    expect(titles()).toEqual(["Working", "Input", "Done", "Idle"]);
+    expect(target.textContent).toBe("Recent");
     expect(target.getAttribute("aria-label")).toContain(
-      "1 working, 1 needs input, 1 done. Showing pinned. Next: all threads.",
+      "1 working, 1 needs input, 1 done. Showing recent. Next: all threads.",
     );
     await clickAt(1500);
-    expect(titles()).toEqual(["Done", "Idle"]);
-    await act(
-      async () =>
-        await root.rerender(
-          <Fixture
-            layout={layout}
-            rows={[working, input, pinnedDone, { ...pinnedIdle, runtime: working.runtime }]}
-          />,
-        ),
-    );
-    expect(titles()).toEqual(["Done", "Idle"]);
+    expect(target.textContent).toBe("Recent");
+    expect(window.sessionStorage.getItem(THREAD_STATUS_FILTER_SESSION_KEY)).toBe('"recent"');
     await clickAt(1751);
     expect(titles()).toEqual(["Working", "Input", "Done", "Idle"]);
     expect(target.getAttribute("aria-label")).toContain("Showing all threads.");
@@ -264,6 +255,18 @@ describe.each(["current", "legacy"] as const)("%s status shortcut", (layout) => 
     expect(target.querySelector("[data-status-pill-pinned-badge]")).toBeNull();
     expect(target.textContent).toBe("429");
     expect(target.querySelectorAll("[data-status-pill-dot]")).toHaveLength(3);
+  });
+  it("still opens a stored pinned filter", async () => {
+    await using _fixture = await setupTest();
+    window.sessionStorage.setItem(THREAD_STATUS_FILTER_SESSION_KEY, '"pinned"');
+    const pinnedIdle = { ...idle, pinnedAt: "2026-10-17T11:20:00.000Z" };
+    const pinnedWorking = { ...pinnedIdle, ...working, pinnedAt: pinnedIdle.pinnedAt };
+    await act(
+      async () =>
+        await root.rerender(<Fixture layout={layout} rows={[input, pinnedWorking, pinnedIdle]} />),
+    );
+    expect(titles()).toEqual(["Working", "Idle"]);
+    expect(button().textContent).toBe("Pinned");
   });
   it("persists status filter in sessionStorage and ignores unknown values", async () => {
     await using _fixture = await setupTest();

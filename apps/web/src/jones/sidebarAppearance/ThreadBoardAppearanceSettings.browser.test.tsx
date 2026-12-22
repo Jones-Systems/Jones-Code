@@ -203,7 +203,7 @@ it("exposes full-range 0.5-increment status pill sliders, P1/P2 pinned style, an
     expect(topPill().querySelectorAll("[data-status-pill-dot]")).toHaveLength(0);
     expect(wsPill().querySelectorAll("[data-status-pill-dot]")).toHaveLength(0);
 
-    // Apply L preset (24px) then switch preview to 3x Pinned and toggle P1 <-> P2.
+    // Apply L preset (24px) then switch preview to Recent, then Pinned, and toggle P1 <-> P2.
     await screen
       .getByRole("group", { name: "Status pill size presets" })
       .getByRole("button", { name: "L · 24px" })
@@ -214,7 +214,12 @@ it("exposes full-range 0.5-increment status pill sliders, P1/P2 pinned style, an
 
     await screen
       .getByRole("group", { name: "Preview filter state" })
-      .getByRole("button", { name: "3× Pinned" })
+      .getByRole("button", { name: "3× Recent" })
+      .click();
+    expect(topPill().querySelector("[data-status-pill-recent-badge]")).not.toBeNull();
+    await screen
+      .getByRole("group", { name: "Preview filter state" })
+      .getByRole("button", { name: "Pinned", exact: true })
       .click();
     expect(topPill().querySelector("[data-status-pill-pinned-badge]")).not.toBeNull();
     expect(wsPill().querySelector("[data-status-pill-pinned-badge]")).not.toBeNull();
