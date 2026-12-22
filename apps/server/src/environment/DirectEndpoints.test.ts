@@ -442,6 +442,8 @@ describe("DirectEndpoints over T3 Connect", () => {
               getEnvironmentId: Effect.succeed(EnvironmentId.make("connect-test")),
               getDescriptor: Effect.die("unused"),
             }),
+            // A CI runner is itself a cloud VM, where the LAN address stays hidden.
+            Layer.succeed(DirectEndpoints.CloudVmProbe, Effect.succeed(false)),
             // Another process holds the port on the tailnet address.
             layerConnect(Stream.fromQueue(tunnelWanted), (addresses) =>
               Queue.offer(listened, addresses).pipe(

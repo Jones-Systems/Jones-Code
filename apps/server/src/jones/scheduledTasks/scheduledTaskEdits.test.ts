@@ -81,10 +81,10 @@ it.effect.each([
     saved: ONCE,
     edited: ONCE,
     pause: true,
-    expected: "2026-11-01T08:00:00.000Z",
+    expected: MOVED,
   },
 ] as const)(
-  "a title save keeps the stored next run only while nothing else changed: $change",
+  "a title save keeps the stored next run and pause that landed while it was saving: $change",
   ({ saved, edited, pause, expected }) =>
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse("2026-11-01T07:00:00.000Z"));
@@ -124,7 +124,7 @@ it.effect.each([
             title: "Renamed",
           }),
         );
-        expect(renamed.task.enabled).toBe(true);
+        expect(renamed.task.enabled).toBe(!pause);
         expect(renamed.task.nextRunAt).toBe(expected);
       }).pipe(Effect.provide(layer));
     }).pipe(

@@ -308,10 +308,10 @@ it.effect.each(["primary", "tracked"] as const)(
       const service = yield* ProjectService.make.pipe(
         Effect.provideService(ServerSettings.ServerSettingsService, {
           ...settings,
-          updateSettings: (patch) =>
+          updateProjectSettingsOverrides: (id, update, patch) =>
             Effect.suspend(() => {
               writes.push("write");
-              return settings.updateSettings(patch);
+              return settings.updateProjectSettingsOverrides(id, update, patch);
             }),
         }),
       );

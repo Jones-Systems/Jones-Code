@@ -502,7 +502,8 @@ it.effect(
           let output = forwarding ? FORWARDS_HELD : "";
           let bootstrapExit = 0;
           if (forwarding) {
-            expect(command.options.stdin).toBe("pipe");
+            // The server writes the tunnel's heartbeat; ssh must not inherit stdin.
+            expect(Stream.isStream(command.options.stdin)).toBe(true);
             commands.push(
               command.args.map((word) => (Redacted.isRedacted(word) ? Redacted.value(word) : word)),
             );
@@ -640,9 +641,10 @@ it.effect(
         expect(args).toContain("-T");
         expect(args).not.toContain("-N");
         expect(args.slice(args.indexOf("vps-mini") + 1)).toEqual([
+          "exec",
           "sh",
           "-c",
-          "'echo t3-device-forwards-held; exec cat >/dev/null'",
+          expect.stringMatching(/echo t3-device-forwards-held; .*kill \$PPID'$/),
         ]);
       }
       yield* host.stop;

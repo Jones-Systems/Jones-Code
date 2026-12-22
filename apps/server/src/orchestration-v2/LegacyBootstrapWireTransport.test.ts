@@ -1355,7 +1355,7 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
                         else if (
                           args.includes("rev-parse") &&
                           args.includes("--symbolic-full-name") &&
-                          args.at(-1) === "main"
+                          (args.at(-1) === "main" || args.at(-1) === "refs/heads/main")
                         )
                           stdout = "refs/heads/main\n";
                         else if (args.includes("rev-parse")) stdout = `${oid}\n`;

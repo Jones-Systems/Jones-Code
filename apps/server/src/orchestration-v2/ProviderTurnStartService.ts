@@ -4295,7 +4295,8 @@ export const layer: Layer.Layer<
           if (
             keepWarm ||
             preserveNativeConversation ||
-            manualResume ||
+            // Jones: nothing was sent, so a missing native conversation loses nothing.
+            (manualResume && resumeDisposition !== "unsent") ||
             guarded ||
             continuityRequired
           ) {

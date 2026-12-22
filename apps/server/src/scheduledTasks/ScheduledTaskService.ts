@@ -2608,9 +2608,14 @@ export const layer = Layer.effect(
         input.requireExisting === true,
         input.sendMode,
         scheduleUnchanged ? existingTask.schedule : null,
+        // Jones: compare with the row this edit started from. A selection saved since then
+        // is newer than the one an unrelated edit carries along.
         existingTask === null ||
           (input.modelSelectionChanged ??
-            !scheduledTaskModelSelectionsEqual(input.modelSelection, existingTask.modelSelection)),
+            !scheduledTaskModelSelectionsEqual(
+              input.modelSelection,
+              (initial ?? existingTask).modelSelection,
+            )),
         threadId === null && input.unbindThread === true ? (existingTask?.threadId ?? null) : null,
         webhook,
       );

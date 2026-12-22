@@ -437,7 +437,12 @@ it.effect(
           ProviderReplayHarness.layerWithRegistry(
             { name: "thread-message-intake-rejected-send" },
             ProviderAdapterRegistry.layerFromAdapters([]),
-            { databaseLayer: SqlitePersistence.layerMemory, runEffectWorker: false },
+            // Jones hook: the production thread management reads these receipts.
+            {
+              databaseLayer: SqlitePersistence.layerMemory,
+              runEffectWorker: false,
+              useProductionThreadManagement: true,
+            },
           ),
         ),
       );
@@ -498,7 +503,12 @@ it.effect("replays an accepted queued-run.edit receipt even after its pending up
         ProviderReplayHarness.layerWithRegistry(
           { name: "thread-message-intake-edit-replay" },
           ProviderAdapterRegistry.layerFromAdapters([]),
-          { databaseLayer: SqlitePersistence.layerMemory, runEffectWorker: false },
+          // Jones hook: the production thread management reads these receipts.
+          {
+            databaseLayer: SqlitePersistence.layerMemory,
+            runEffectWorker: false,
+            useProductionThreadManagement: true,
+          },
         ),
       ),
     );

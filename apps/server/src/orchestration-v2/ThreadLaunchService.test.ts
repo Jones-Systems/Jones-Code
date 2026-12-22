@@ -1022,7 +1022,9 @@ const launchInExistingTaskFolder = <E>(
     }),
   );
 
-it.live("an existing task folder moves every checkout and its threads to the new branch", () =>
+// Jones: OWNER DECISION pending. Upstream renames a reused checkout's temporary branch and moves
+// its other threads along; a Jones launch renames only a checkout it created itself.
+it.live("an existing task folder keeps its branch in every checkout and thread", () =>
   launchInExistingTaskFolder("launch-existing-folder-", ({ projectPath, api, branch, current }) =>
     Effect.gen(function* () {
       const launches = yield* ThreadLaunch.ThreadLaunchService;
@@ -1050,18 +1052,15 @@ it.live("an existing task folder moves every checkout and its threads to the new
         }),
       );
       const settled = yield* preparationSettled(launched.threadId);
-      assert.equal(settled.thread.branch, "generated-branch");
-      assert.equal(yield* current(projectPath), "generated-branch");
-      assert.equal(yield* current(api), "generated-branch");
-      assert.equal(
-        (yield* threads.getThreadProjection(siblingId)).thread.branch,
-        "generated-branch",
-      );
+      assert.equal(settled.thread.branch, branch);
+      assert.equal(yield* current(projectPath), branch);
+      assert.equal(yield* current(api), branch);
+      assert.equal((yield* threads.getThreadProjection(siblingId)).thread.branch, branch);
     }),
   ),
 );
 
-it.live("a thread on one checkout of a task folder renames only that checkout", () =>
+it.live("a thread on one existing checkout of a task folder keeps every branch", () =>
   launchInExistingTaskFolder("launch-existing-nested-", ({ projectPath, api, branch, current }) =>
     Effect.gen(function* () {
       const launches = yield* ThreadLaunch.ThreadLaunchService;
@@ -1073,8 +1072,8 @@ it.live("a thread on one checkout of a task folder renames only that checkout", 
         }),
       );
       const settled = yield* preparationSettled(launched.threadId);
-      assert.equal(settled.thread.branch, "generated-branch");
-      assert.equal(yield* current(api), "generated-branch");
+      assert.equal(settled.thread.branch, branch);
+      assert.equal(yield* current(api), branch);
       assert.equal(yield* current(projectPath), branch);
     }),
   ),

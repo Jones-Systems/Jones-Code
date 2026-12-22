@@ -5550,7 +5550,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           }),
           Layer.succeed(Orchestrator.OrchestratorV2, {
             ...orchestrator,
-            streamDomainEvents: Stream.fromPubSub(agentEvents),
+            streamReactorEvents: () => Stream.fromPubSub(agentEvents),
           }),
           // Only the read at a command's end asks for one thread's watches.
           Layer.effect(
@@ -6570,7 +6570,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             remoteSendReceipts: orchestrator.remoteSendReceipts,
             followUpCommandOwner: orchestrator.followUpCommandOwner,
             dispatch: orchestrator.dispatch,
-            streamDomainEvents: Stream.fromPubSub(domainEvents),
+            streamReactorEvents: () => Stream.fromPubSub(domainEvents),
           }),
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
             getThreadsWithPullRequests: (id) =>
@@ -6956,7 +6956,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
                   commits: [],
                 }),
               threadComments: (input) => {
-                pagesRead += 1;
+                // Earlier tests can leave watches in other projects; only this one's reads count.
+                if (input.projectId === projectId) pagesRead += 1;
                 assert.equal(input.threadId, "review-thread");
                 if (input.cursor === "after-10") {
                   return Effect.succeed({ comments: [eleventh], nextCursor: "after-11" });

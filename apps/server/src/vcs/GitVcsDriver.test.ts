@@ -3516,7 +3516,7 @@ it.effect.each(["ignored", "ordinary", "ignored beside a large import"])(
       const root = yield* fs.makeTempDirectoryScoped();
       const cwd = yield* fs.makeTempDirectoryScoped();
       const driver = yield* GitVcsDriver.makeVcsDriverShape();
-      const { git, checkpointRef } = yield* makeCheckpointFixture(driver, root);
+      const { git, checkpointRef, gitCommonDir } = yield* makeCheckpointFixture(driver, root);
       yield* git(["worktree", "add", "-b", "task", cwd]);
       const file = path.join(cwd, "fixture.json");
       if (kind === "ignored beside a large import") {
@@ -3534,7 +3534,7 @@ it.effect.each(["ignored", "ordinary", "ignored beside a large import"])(
       }
       if (kind !== "ordinary") {
         yield* fs.writeFileString(
-          path.join(root, ".git", "info", "exclude"),
+          path.join(gitCommonDir, "info", "exclude"),
           "fixture.json\ncommitted/\n",
         );
       }
