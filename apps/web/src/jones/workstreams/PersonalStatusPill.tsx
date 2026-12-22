@@ -76,12 +76,10 @@ export function observePersonalStatusSpacing(
 }
 
 /**
- * Status counters that double as filters, shared by the Workstreams header and
- * optional per-Workstream headers. Click selects or clears a status (or resets
- * from hide-working / pinned); double-click anywhere within 250 ms hides
- * working threads; triple-click anywhere restores the filter the sequence began
- * with and opens the sidebar's Recent view. A host without that view, such as a
- * pop-out gutter, filters to pinned threads instead.
+ * Status counters that double as filters, for Workstreams and group headers. Click toggles a status
+ * or resets hide-working / pinned; double-click within 250 ms hides working threads. Triple-click
+ * restores the filter the sequence began with and opens Recent, or filters to pinned threads in a
+ * host without Recent, such as a pop-out gutter.
  */
 export function PersonalStatusPill({
   summary,

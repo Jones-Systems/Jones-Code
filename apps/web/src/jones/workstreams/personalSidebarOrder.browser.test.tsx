@@ -470,6 +470,10 @@ it("keeps sidebar drafts visible across every status filter without showing an e
     const draftRows = page.getByTestId("sidebar-draft-row");
     const clickPillAt = async (timeStamp: number) =>
       act(() => {
+        // The press tells the shift guard that the user moved the rows, so it keeps the next click.
+        for (const type of ["pointerdown", "pointerup"]) {
+          pill.element().dispatchEvent(new PointerEvent(type, { bubbles: true }));
+        }
         const event = new MouseEvent("click", { bubbles: true, detail: 1 });
         Object.defineProperty(event, "timeStamp", { value: timeStamp });
         pill.element().dispatchEvent(event);
