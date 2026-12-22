@@ -210,7 +210,7 @@ describe("Codex inline handoff rejection recovery", () => {
         const runtime = yield* Deferred.await(sessionOpened);
         yield* runtime.unloadThread!({ providerThread: stopped.providerThreads[0]! });
         yield* TestClock.adjust(0);
-        const completed = yield* orchestrator.streamDomainEvents.pipe(
+        const completed = yield* (yield* orchestrator.acquireDomainEvents).pipe(
           Stream.filter(
             (event) =>
               event.type === "run.updated" &&
@@ -1080,7 +1080,7 @@ describe("Codex inline handoff rejection recovery", () => {
           return;
         }
         if (boundQueuedStop) {
-          const published = yield* orchestrator.streamDomainEvents.pipe(
+          const published = yield* (yield* orchestrator.acquireDomainEvents).pipe(
             Stream.filter(
               (event) =>
                 event.type === "provider-turn.updated" &&
@@ -1134,7 +1134,7 @@ describe("Codex inline handoff rejection recovery", () => {
             assert.isAbove(failedStopReads, 0, "the queued Stop observer must miss a read");
           assert.equal(interruptsSent, 0);
 
-          const interrupted = yield* orchestrator.streamDomainEvents.pipe(
+          const interrupted = yield* (yield* orchestrator.acquireDomainEvents).pipe(
             Stream.filter(
               (event) =>
                 event.type === "run.updated" &&
@@ -1232,9 +1232,10 @@ describe("Codex inline handoff rejection recovery", () => {
               AND json_extract(NEW.payload_json, '$.nativeTurnRef.nativeId') = 'original-native-turn'
             BEGIN SELECT RAISE(ABORT, 'synthetic late delivery rollback'); END`;
         }
+        // A stream forked without its baseline can start after the delivery it waits for.
         const acceptedDelivery =
           (commitsInline || recordsLateReceipt) && !lostAfterCommit
-            ? yield* orchestrator.streamDomainEvents.pipe(
+            ? yield* (yield* orchestrator.acquireDomainEvents).pipe(
                 Stream.filter((event) =>
                   commitsInline
                     ? event.type === "context-handoff.updated" &&
@@ -1251,7 +1252,7 @@ describe("Codex inline handoff rejection recovery", () => {
             : undefined;
         const initialCompletion =
           acceptsPrompt && !late
-            ? yield* orchestrator.streamDomainEvents.pipe(
+            ? yield* (yield* orchestrator.acquireDomainEvents).pipe(
                 Stream.filter(
                   (event) =>
                     event.type === "run.updated" &&
@@ -1264,7 +1265,7 @@ describe("Codex inline handoff rejection recovery", () => {
             : undefined;
         const projectedQueuedTurn =
           queuedWithoutInput || queuedWithInput
-            ? yield* orchestrator.streamDomainEvents.pipe(
+            ? yield* (yield* orchestrator.acquireDomainEvents).pipe(
                 Stream.filter(
                   (event) =>
                     event.type === "provider-turn.updated" &&
@@ -1477,7 +1478,7 @@ describe("Codex inline handoff rejection recovery", () => {
         }
         assert.equal((yield* getProjection()).contextHandoffs[0]?.delivery?.status, "injected");
 
-        const completed = yield* orchestrator.streamDomainEvents.pipe(
+        const completed = yield* (yield* orchestrator.acquireDomainEvents).pipe(
           Stream.filter(
             (event) =>
               event.type === "run.updated" &&
@@ -1648,7 +1649,7 @@ describe("Codex inline handoff rejection recovery", () => {
         assert.deepEqual(reopened.attempts, retained.attempts);
         assert.deepEqual(reopened.providerTurns, retained.providerTurns);
         const completed = commitsInline
-          ? yield* orchestrator.streamDomainEvents.pipe(
+          ? yield* (yield* orchestrator.acquireDomainEvents).pipe(
               Stream.filter(
                 (event) =>
                   event.type === "run.updated" &&
