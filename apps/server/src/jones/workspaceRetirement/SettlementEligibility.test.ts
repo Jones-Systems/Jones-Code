@@ -417,7 +417,10 @@ describe.skipIf(nativePlatform !== "darwin")("native Darwin owner retirement", (
             const [intent] = yield* store.recoveryBatch(0);
             yield* store.startScript(intent!.event_id);
             yield* store.finishScript(intent!.event_id, "completed", 0);
-            const requestOnce = (ownerCoverage?: { fingerprint: string; paths: readonly string[] }) =>
+            const requestOnce = (ownerCoverage?: {
+              fingerprint: string;
+              paths: readonly string[];
+            }) =>
               evaluate({
                 worktree: f.linked,
                 projectRoot: f.repo,
