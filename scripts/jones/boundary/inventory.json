@@ -1462,6 +1462,7 @@
     "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts": "jones-tests-in-upstream",
     "apps/server/src/jones/orchestration/ProviderTurnStart.testkit.ts": "hook",
     "apps/server/src/orchestration-v2/ProviderTurnStartService.ts": "hook",
+    "apps/server/src/orchestration-v2/ProviderTurnStartWorkspace.test.ts": "jones-tests-in-upstream",
     "apps/server/src/orchestration-v2/PullRequestSyncReactor.ts": "hook",
     "apps/server/src/orchestration-v2/PullRequestWatchReactor.ts": "accepted-shared",
     "apps/server/src/orchestration-v2/PullRequestWatchReactor.test.ts": "accepted-shared",
