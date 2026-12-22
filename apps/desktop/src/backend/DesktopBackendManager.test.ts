@@ -422,8 +422,14 @@ describe("DesktopBackendManager", () => {
                 resolveId(id) {
                   if (id === "electron") return "\0cold-fixture-electron.cjs";
                 },
-                load(id) {
+                async load(id) {
                   if (id === "\0cold-fixture-electron.cjs") return "module.exports = {};";
+                  // The packer has no ?raw loader; the desktop build supplies its own the same way.
+                  if (id.endsWith("?raw"))
+                    return {
+                      code: await NodeFSP.readFile(id.slice(0, -"?raw".length), "utf8"),
+                      moduleType: "text",
+                    };
                   return sources.get(id);
                 },
               },

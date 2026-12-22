@@ -755,6 +755,8 @@ vi.mock("../../state/environments", () => ({
 vi.mock("../../state/peerLinks", () => ({
   useLinkedEnvironments: () =>
     mocks.linkedReader ? new Map([[routedTarget.environmentId, "Laptop"]]) : new Map(),
+  useLinkedEnvironmentNameReader: () => (target: string) =>
+    mocks.linkedReader && target === routedTarget.environmentId ? "Laptop" : undefined,
 }));
 vi.mock("../../state/preferences", () => ({
   mobilePreferencesAtom: function useMobilePreferences() {
