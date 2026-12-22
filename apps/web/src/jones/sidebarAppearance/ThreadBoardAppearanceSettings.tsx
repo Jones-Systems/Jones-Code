@@ -345,9 +345,7 @@ function ThreadBoardPreview({
       (filter.startsWith("hide-") && filter !== `hide-${status}`));
   const sidebarScope = sidebarAppearanceScope(sidebar);
   const boardScope = threadBoardAppearanceScope(board);
-  const previewStates: ReadonlyArray<
-    readonly [PersonalStatusFilter | "recent" | null, string]
-  > = [
+  const previewStates: ReadonlyArray<readonly [PersonalStatusFilter | "recent" | null, string]> = [
     [null, gt`Idle`],
     ["done", gt`Done`],
     ["hide-working", gt`2× Hide`],
