@@ -24984,7 +24984,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             plan.updateDelegatedCompletionOnlyRunId !== undefined)
             ? { wakeDeliveryStillCurrent }
             : {}),
-          ...(command.type === "message.dispatch" && command.steerFollowUpOfRunId !== undefined
+          ...(command.type === "message.dispatch" &&
+          command.steerFollowUpOfRunId !== undefined &&
+          // Jones: Stop holds an unread launch notice instead of dropping it, so the commit
+          // admits one the plan already holds. An unheld follow-up keeps the Stop fence.
+          !(
+            isLaunchCompletion(command) &&
+            plan.events.some(
+              (event) =>
+                event.type === "run.created" &&
+                event.payload.userMessageId === command.messageId &&
+                event.payload.queueHeld === true,
+            )
+          )
             ? { steerFollowUpOfRunId: command.steerFollowUpOfRunId }
             : {}),
           ...(plan.queuedActionBasis === undefined

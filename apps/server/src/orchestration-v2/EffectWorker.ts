@@ -66,6 +66,7 @@ import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
+import { isLaunchCompletion } from "./NotificationMailbox.ts";
 import * as ProviderTurnStartService from "./ProviderTurnStartService.ts";
 import * as RuntimeRequestService from "./RuntimeRequestService.ts";
 import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationService.ts";
@@ -760,8 +761,12 @@ export const layerExecutor: Layer.Layer<
               const steerMessage = records?.messages.find(
                 (message) => message.id === request.messageId,
               );
+              // Jones: a launch completion's steer receipt reports whether it was read, so a
+              // failed steer retries like an ordinary one instead of ending as unknown delivery.
               const notificationMessage =
-                steerMessage?.notification === undefined ? undefined : steerMessage;
+                steerMessage?.notification === undefined || isLaunchCompletion(steerMessage)
+                  ? undefined
+                  : steerMessage;
               const delegatedWake = steerMessage?.delegatedCompletion !== undefined;
               const retryWakeReceipt = <A, E>(receipt: Effect.Effect<A, E>) =>
                 receipt.pipe(
@@ -921,7 +926,8 @@ export const layerExecutor: Layer.Layer<
                         !steerDeclined &&
                         !isGoalNotificationNotDelivered(error)
                       ) {
-                        return yield* message.notification === undefined
+                        return yield* message.notification === undefined ||
+                        isLaunchCompletion(message)
                           ? error
                           : new GoalNotificationDeliveryUnknown({ cause: error });
                       }
