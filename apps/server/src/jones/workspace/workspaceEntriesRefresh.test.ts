@@ -290,8 +290,9 @@ it.layer(fileSystemLayerTest, { excludeTestServices: true })("WorkspaceFileSyste
 
         yield* Fiber.interrupt(writing);
 
-        expect(yield* Deferred.isDone(gates.paths.interrupted)).toBe(true);
-        expect(yield* Deferred.isDone(gates.content.interrupted)).toBe(true);
+        // The save runs detached and passes the interrupt on after its caller is released.
+        yield* Deferred.await(gates.paths.interrupted);
+        yield* Deferred.await(gates.content.interrupted);
         expect(yield* Deferred.isDone(gates.paths.finished)).toBe(false);
         expect(yield* Deferred.isDone(gates.content.finished)).toBe(false);
         expect(yield* fileSystem.readFileString(path.join(cwd, "new.txt"))).toBe("already written");

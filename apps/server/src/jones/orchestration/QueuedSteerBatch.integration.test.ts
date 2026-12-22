@@ -387,7 +387,8 @@ it.effect.each([
           Stream.filter(
             ({ event }) =>
               event.threadId === threadId &&
-              event.type === "run.updated" &&
+              // The provider turn lands after its run, and a steer needs both.
+              event.type === "provider-turn.updated" &&
               event.payload.status === "running",
           ),
           Stream.take(1),

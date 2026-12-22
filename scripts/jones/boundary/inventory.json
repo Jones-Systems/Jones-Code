@@ -736,6 +736,8 @@
     "apps/server/src/device/sshDeviceScript.ts": "hook",
     "apps/server/src/diagnostics/ProcessDiagnostics.test.ts": "jones-tests-in-upstream",
     "apps/server/src/entrypoint.test.ts": "jones-tests-in-upstream",
+    "apps/server/src/environment/DirectEndpoints.test.ts": "jones-tests-in-upstream",
+    "apps/server/src/environment/DirectEndpoints.ts": "hook",
     "apps/server/src/environment/NativePlacementTrust.ts": "jones-owned",
     "apps/server/src/environment/NativeStoreAuthority.test.ts": "jones-owned",
     "apps/server/src/environment/NativeStoreAuthority.ts": "jones-owned",
