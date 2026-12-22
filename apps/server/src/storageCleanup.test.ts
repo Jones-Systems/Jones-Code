@@ -518,7 +518,10 @@ const cleanupFixture = (
     });
     const reportSql = new Proxy(retirementSql, {
       apply: (target, thisArg, argumentsList) => {
-        const [strings] = argumentsList as [TemplateStringsArray];
+        const [strings] = argumentsList as [TemplateStringsArray | string];
+        // An identifier helper call, such as sql(table), builds a fragment for the caller's query.
+        if (!Array.isArray(strings))
+          return Reflect.apply(sqlOverride ?? target, thisArg, argumentsList);
         const text = strings.join("");
         const candidates = [...threads, ...deletedThreads];
         if (text.includes('AS "threadId", deleted_at IS NOT NULL AS deleted'))
@@ -532,9 +535,7 @@ const cleanupFixture = (
         if (
           sqlOverride !== undefined &&
           (text.includes("DELETE FROM orchestration_v2_projection_checkpoint") ||
-            text.includes(
-              "SELECT thread_id FROM orchestration_v2_projection_threads WHERE deleted_at IS NOT NULL",
-            ))
+            text.includes("SELECT 1 FROM orchestration_v2_projection_threads t"))
         )
           return Reflect.apply(sqlOverride, thisArg, argumentsList);
         if (text.includes("scheduled_tasks"))

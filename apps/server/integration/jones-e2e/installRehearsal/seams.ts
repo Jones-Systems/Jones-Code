@@ -159,7 +159,9 @@ export async function activeThreadContinuation(
         let bytes = 0;
         for (const name of await NodeFSP.readdir(root))
           bytes += (await NodeFSP.stat(NodePath.join(root, name))).size;
-        check(bytes <= 4 * 1024 * 1024, `The WAL database grew to ${bytes} bytes.`);
+        // A fresh fully migrated database sits a little above 4 MiB; the margin catches a
+        // continuation pass that rewrites or duplicates rows, not new schema pages.
+        check(bytes <= 4.5 * 1024 * 1024, `The WAL database grew to ${bytes} bytes.`);
         sample(bytes);
         return bytes;
       },
