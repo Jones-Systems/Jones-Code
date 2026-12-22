@@ -1463,7 +1463,10 @@ export function useComposerSend(input: ComposerSendInput) {
       composerEnvironmentContextsRef.current = [];
     };
     const clearSendingComposer = (keepSavedUntil?: Promise<unknown>) => {
+      const ownsEditor =
+        composerRef.current?.getAttachmentTargetKey() === composerTargetKey(composerDraftTarget);
       const cleared = clearSubmittedComposer({
+        ownsEditor: () => ownsEditor,
         ...(keepSavedUntil === undefined ? {} : { keepSavedUntil }),
         routeThreadKey,
         currentRouteThreadKeyRef,
@@ -1473,7 +1476,7 @@ export function useComposerSend(input: ComposerSendInput) {
         isCurrentSend: isCurrentComposerSend,
         resetCursor: () => composerRef.current?.resetCursorState(),
       });
-      if (cleared && isCurrentRouteThread()) resetSubmittedAttachmentRefs();
+      if (cleared && ownsEditor && isCurrentRouteThread()) resetSubmittedAttachmentRefs();
       return cleared;
     };
     const attachmentCapabilitiesBeforeUpload = readLiveAttachmentCapabilities();

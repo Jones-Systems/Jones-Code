@@ -13864,11 +13864,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           if (message.type === "stream_event") {
             if (
               !message.parent_tool_use_id &&
-              (context.unansweredRequestWatch !== undefined ||
+              (context.awaitingPromptStart === true ||
+                context.unansweredRequestWatch !== undefined ||
                 context.unansweredRequestSince !== undefined ||
                 reportedStartupPhase !== undefined) &&
               context === (yield* Ref.get(activeTurn))
             ) {
+              // Jones: a CLI without lifecycle frames shows its prompt started only by streaming.
+              context.awaitingPromptStart = false;
               context.unansweredRequestSince = undefined;
               if (context.unansweredRequestWatch !== undefined) {
                 yield* clearUnansweredRequestWatch(context);

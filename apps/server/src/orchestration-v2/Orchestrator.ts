@@ -2758,6 +2758,39 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
       );
 
+  // Jones: the title policy reads only the thread, its runs and its user messages.
+  const readTitleProjection = (threadId: ThreadId) =>
+    projectionStore
+      .getThreadRecords(threadId, ["runs", "messages"], { messageRoles: ["user"] })
+      .pipe(
+        Effect.flatMap((records) =>
+          Effect.map(
+            holdRunAwaitingCapture(records.runs),
+            (runs): OrchestrationV2ThreadProjection => ({
+              thread: records.thread,
+              runs,
+              messages: records.messages,
+              attempts: [],
+              nodes: [],
+              subagents: [],
+              providerSessions: [],
+              providerThreads: [],
+              providerTurns: [],
+              runtimeRequests: [],
+              turnItems: [],
+              checkpointScopes: [],
+              contextTransfers: [],
+              checkpoints: [],
+              plans: [],
+              contextHandoffs: [],
+              visibleTurnItems: [],
+              updatedAt: records.thread.updatedAt,
+            }),
+          ),
+        ),
+        Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
+      );
+
   // Commands decide as if the latest run were still `waiting` until its turn-end capture commits:
   // the capture keeps the thread's effect lane, and steers and queued turns must line up behind it.
   const holdRunAwaitingCapture = Effect.fn("Orchestrator.holdRunAwaitingCapture")(function* (
@@ -2887,6 +2920,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       threadId: ThreadId,
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
       recent?: ProjectionRecordFilter["recentCommandRuns"],
+      read: typeof readCommandProjection = readCommandProjection,
     ) {
       const pending = (yield* Ref.get(events)).filter((event) => event.threadId === threadId);
       const created = pending.find(
@@ -2898,7 +2932,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // A thread created here has no stored row: create and fork refuse used ids, delegation derives a fresh one.
       let projection: OrchestrationV2ThreadProjection;
       if (created === undefined) {
-        projection = yield* readCommandProjection(threadId, recent);
+        projection = yield* read(threadId, recent);
       } else {
         projection = emptyProjection(created);
       }
@@ -10738,7 +10772,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           },
           source,
           now,
-          isRestartNoteSource(source, projection.providerTurns),
+          // Jones: a confirmed silence stop ends its own provider turn before it continues.
+          silence || isRestartNoteSource(source, projection.providerTurns),
         ) !== undefined ||
         (yield* stopReachedRun(command, command.threadId, source.id))
       ) {
@@ -22400,7 +22435,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       readonly leadingEvents?: ReadonlyArray<Omit<OrchestrationV2DomainEvent, "id">>;
       /** Jones: written between the task updates and the parent run update. */
       readonly trailingTaskEvents?: ReadonlyArray<Omit<OrchestrationV2DomainEvent, "id">>;
-      /** Jones: the write keeps only delegatedCompletion and rechecks the wake it settles. */
+      /** Jones: the write rechecks the wake it settles. */
       readonly wakeDeliveryStillCurrent?: Effect.Effect<boolean, EventSinkWriteError>;
       readonly retryDelayMs?: number;
     }) {
@@ -22494,12 +22529,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           },
         ],
         [],
-        input.wakeDeliveryStillCurrent === undefined
-          ? {}
-          : {
-              updateDelegatedCompletionOnly: true,
-              wakeDeliveryStillCurrent: input.wakeDeliveryStillCurrent,
-            },
+        {
+          updateDelegatedCompletionOnly: true,
+          ...(input.wakeDeliveryStillCurrent === undefined
+            ? {}
+            : { wakeDeliveryStillCurrent: input.wakeDeliveryStillCurrent }),
+        },
       );
       if (nextDelivery !== null) {
         yield* offerDelegatedCompletionDelivery(
@@ -25103,7 +25138,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       const threadId = commandThreadId(command);
       const pending = yield* Ref.make<Array<OrchestrationV2DomainEvent>>([...plan.events]);
-      const projection = yield* getProjectionWithPendingEvents(threadId, pending);
+      const projection = yield* getProjectionWithPendingEvents(
+        threadId,
+        pending,
+        undefined,
+        readTitleProjection,
+      );
       const current =
         titleCommand.type === "thread.title.regeneration.complete" ||
         titleCommand.type === "message.dispatch"

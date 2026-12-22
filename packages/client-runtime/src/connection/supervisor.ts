@@ -1610,7 +1610,17 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     }
     // One that already failed decides nothing, so this attempt connects afresh.
     const pendingExit = pending?.pollUnsafe();
-    const adopting = pendingExit !== undefined && Exit.isFailure(pendingExit) ? undefined : pending;
+    // Jones: nor does an upgrade whose saved entry, account and lease were never confirmed.
+    const unconfirmed =
+      !seamless &&
+      pendingExit !== undefined &&
+      Exit.isSuccess(pendingExit) &&
+      pendingExit.value.upgraded === true;
+    if (pending !== undefined && unconfirmed) yield* closeReplacement(pending);
+    const adopting =
+      unconfirmed || (pendingExit !== undefined && Exit.isFailure(pendingExit))
+        ? undefined
+        : pending;
     if (!seamless) {
       yield* setLease(prepared, Option.none());
       if (adopting !== undefined) {
