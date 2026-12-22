@@ -534,7 +534,7 @@ export function createServerInputs(options) {
     // reviewed `.pipe(Effect.orDie)` only unwraps the conversion error.
     const workerPipeHash = {
       "src/vcs/worktreeRemoval.ts":
-        "0a5178657c48c1c3d802063f73992079b17525ea893a4197a23e1dd4f71797ce",
+        "ecd76ce094cd81c2d269105b4613edf7f766051b25d1ad31fb83bb362c23d59f",
       "src/provider/ProviderOrchestrationAdapterInfrastructure.ts":
         "2b4e37a4cd7656aba5f4889a32c44188610d337faa4fc6a93a5026fec04285b6",
     }[posix(NodePath.relative(server, file))];
@@ -976,9 +976,14 @@ export function createServerInputs(options) {
     // The static-client resolver returns one of the two fixed build locations.
     const vettedStaticClient =
       fileName === relative(NodePath.join(server, "src/config.ts")) &&
-      info.hash === "26e62827c97f80b1799e937858acb0250b6591adba928afe3e0bdd4c9faef85b";
+      info.hash === "55f74ba48eaca225c29a37ff0b4e4def61e30a2f0c8befc2b3a82962b0e3970b";
 
     // The replay agent selects one of ten reviewed transcripts by scenario ID.
+    // Pi loads this extension from a generated copy and compares its own launch folder with an
+    // edit's path there. Server tests only read the source as text, which is hashed as an input.
+    const vettedPiExtension =
+      relative(file) === "packages/provider-pi/src/server/mcpExtension.ts" &&
+      info.hash === "c34c8518833cda865c4b44d9936ad8afc1ec9200bc59f79841964da85706c77f";
     const vettedReplayAgent =
       fileName === relative(NodePath.join(server, "scripts/dev-replay-agent.ts")) &&
       info.hash === "2d44e58dbda9d9cdca1e50e9b6f8d147d8584b74ff16f74a83e27331e1ee2593";
@@ -1007,15 +1012,15 @@ export function createServerInputs(options) {
     // repository's bin.ts entrypoint in source mode. Cover both launch filenames.
     const vettedWorkers = {
       "src/speech/native.ts": [
-        "cf01330b936a22a433237057d557ca58d403dfde1fb4d095cff33ae3ee8d33ec",
+        "370a66763f968250896e6f4f9403234121d13f3655f0ac5932252c87da7e460f",
         ["run", "stringify"],
       ],
       "src/speech/localSynthesisWorker.ts": [
-        "6afacc71031a2593a7f3f025d718fb3a5f7e223621d349ce7ba1779360dc6260",
+        "23ad665e0719536154000ffe0fed8529d6def3bed7082d29d174c75d7c08eb62",
         ["run", "stringify"],
       ],
       "src/provider/DocumentText.ts": [
-        "4902615d699fb186faadddfede2c2453e333bf5d2b4c38e884866c5da9a7a096",
+        "a1d7abbe1b9078849045150d565d69f3be9e85db3cf12ac4d89f1a053d84aba2",
         ["execFile"],
         ["../bin.ts", "./bin.mjs"],
       ],
@@ -1030,7 +1035,7 @@ export function createServerInputs(options) {
         ["../bin.ts", "./bin.mjs"],
       ],
       "src/orchestration-v2/Adapters/ClaudeAdapter.ts": [
-        "550001411a06419d1f0a48ed9e9e3eee8915845421cefe931c5d33b22f9f69e4",
+        "2e51fa8c696a0e693272ec942343df4a1e8c6f9afffc0676cd2a96d3513d686a",
         ["make"],
         ["../../claude-history-worker.ts", "./claude-history-worker.mjs"],
       ],
@@ -1127,6 +1132,7 @@ export function createServerInputs(options) {
                       : undefined;
       const vettedEscape =
         (vettedMonitor && ["ForOfStatement", "ReturnStatement"].includes(node.type)) ||
+        (vettedPiExtension && node.type === "ReturnStatement") ||
         (vettedStaticClient &&
           node.type === "ReturnStatement" &&
           ["bundledClient", "monorepoClient"].includes(escapingValue?.name));
@@ -1212,21 +1218,21 @@ export function createServerInputs(options) {
       const vettedCliCwd =
         name === "expandHomePath" &&
         fileName === relative(NodePath.join(server, "src/cli/config.ts")) &&
-        info.hash === "97513333941700b28d8826d673a9cbc02fc423559ec81c6d93f3f1d4b9672ddd" &&
+        info.hash === "2004e89caf62a7032b23b193ae75ba4e70561100d4e6e5877e433cf16352f3c0" &&
         rawFile(NodePath.join(server, "src/os-jank.ts")).hash ===
-          "0bd531b9f8e1b9bcbe1054bfe1c1a8b70758a0714d3844b3051a5d8c71766bf6";
+          "531273e7d37cb22c7aaffa51642406a061e4c80c4ef07b0e0e91ec16b88118ed";
       const vettedCleanupLoader =
         name === "loadCleanupTagger" &&
         fileName === relative(NodePath.join(server, "src/speech/cleanup/CleanupTagger.ts")) &&
         info.hash === "afc34ff5ed72b565b707afdf46f393abef2c45105ab3c2c4f7cc2ac73040900d" &&
         rawFile(NodePath.join(dir, "runtime.ts")).hash ===
-          "b2e60cd5e21f6ca47a6d7cde289ce09cf581592cdeec9c7c482aeb40a0d8f4d6";
+          "94759ec16c5e1e2c75dfffa29ea7a4a4dd1e2e296f03f09a76f1e342470061dd";
       // The ACP terminal's default cwd goes to the child process. The executable
       // resolver scans PATH independently of that option.
       const vettedTerminalCwd =
         name === "makeAcpClientTerminals" &&
         fileName === "packages/provider-acp/src/server/adapter.ts" &&
-        info.hash === "5ceeea59f5fddef4b56328be3681383c36527c2569a6a770138d1d81a490f526" &&
+        info.hash === "a7e8630ef2cb4f4174d45b1c9480034d236657edf178dc4f05f204a9aa820137" &&
         rawFile(NodePath.join(dir, "clientTerminals.ts")).hash ===
           "00ca0f494721f441af774979def5ec3ece7f48a00d86b8c5db637bf8c975cf37";
       // The standalone pairing client builds a descriptor with automatic
@@ -1236,7 +1242,7 @@ export function createServerInputs(options) {
         fileName === relative(NodePath.join(server, "src/cli/pair.ts")) &&
         info.hash === "1f3a8f7492de0c76f525a0bf2b7ae6630a87c67742d6ea5f8f1174eff1c3ac90" &&
         rawFile(NodePath.join(server, "src/config.ts")).hash ===
-          "26e62827c97f80b1799e937858acb0250b6591adba928afe3e0bdd4c9faef85b";
+          "55f74ba48eaca225c29a37ff0b4e4def61e30a2f0c8befc2b3a82962b0e3970b";
       // The verified test config uses this ambient cwd as a setting and provisions its
       // own scratch directory. Explicit checkout-derived path arguments still escape.
       const vettedTestConfig =
@@ -1248,8 +1254,9 @@ export function createServerInputs(options) {
         first.callee.object?.name === "process" &&
         anchor(node.arguments[1]) === undefined &&
         rawFile(NodePath.join(server, "src/config.ts")).hash ===
-          "26e62827c97f80b1799e937858acb0250b6591adba928afe3e0bdd4c9faef85b";
+          "55f74ba48eaca225c29a37ff0b4e4def61e30a2f0c8befc2b3a82962b0e3970b";
       if (
+        vettedPiExtension ||
         vettedCliCwd ||
         vettedCleanupLoader ||
         vettedTerminalCwd ||
@@ -1296,7 +1303,7 @@ export function createServerInputs(options) {
         name === "withCodexAppServerClient" &&
         imported.includes(codexProvider) &&
         rawFile(codexProvider).hash ===
-          "25949ac08d4fd470cd7034031569b20268727ae23bdca424564dad8a5390657b";
+          "9bf3f669005a6970299d18624f4d97f8ec7ec50c08cdafc4734f200a706f4d98";
       const checkoutArgument = (arg) =>
         vettedCodexCwd && arg.type === "ObjectExpression"
           ? arg.properties.some(
@@ -1446,9 +1453,28 @@ export function createServerInputs(options) {
         if (!typeOnly && mode === "import") importedFiles.set(specifier, resolved.files);
       }
     }
+    // `rawAsset` reads one source file next to itself, named by a literal at each call. Its text is
+    // data here: hash the named file for the caller. Any other use of the reader fails closed.
+    const rawAssetFile = NodePath.join(server, "src/rawAsset.ts");
+    const vettedRawAsset =
+      file === rawAssetFile &&
+      info.hash === "487a72b4a04aed9d6ae45376b5ee08a3b529c57f392caa90744dd90c71332aab";
+    if ([...importedFiles.values()].some((targets) => targets.includes(rawAssetFile))) {
+      const calls = [...source.matchAll(/\brawAsset\("([\w./-]+\.raw\.(?:html|c?js|mjs))"\)/g)];
+      const imported = /^import \{ rawAsset \} from "[./]+rawAsset\.ts";$/m.test(source);
+      if (!imported || source.match(/\brawAsset\b(?!\.ts)/g).length !== calls.length + 1)
+        info.problem ??= "dynamic-raw-asset:" + relative(file);
+      for (const [, name] of calls) {
+        const target = canonical(NodePath.join(server, "src", name));
+        const asset = target && rawFile(target);
+        if (!asset || asset.problem) info.problem ??= "unresolved-raw-asset:" + relative(file);
+        else info.trees.push([relative(target), asset.hash]);
+      }
+    }
     info.runtimeDeps = [...deps];
     const found = literalInputs(file, source, typeOffsets);
-    if (
+    if (vettedRawAsset) found.clear();
+    else if (
       (importedFiles.size &&
         (isTestCode(relative(file)) || /\b(?:join|resolve|cwd)\b/.test(source))) ||
       /\b(?:readdir|glob|opendir|readDirectory)(?:Sync)?\b/.test(source) ||

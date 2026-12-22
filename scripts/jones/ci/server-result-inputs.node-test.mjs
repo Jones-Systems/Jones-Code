@@ -430,6 +430,37 @@ NodeTest.test("only stable test environment inputs affect reuse", (t) => {
 const pathSource = `import * as fs from "node:fs"; import * as path from "node:path";
 import {join, resolve} from "node:path"; import {fileURLToPath} from "node:url";\n`;
 
+NodeTest.test(
+  "a literal rawAsset file is an input; any other use of the reader runs fresh",
+  (t) => {
+    const reader = NodeFS.readFileSync(
+      new URL("../../../apps/server/src/rawAsset.ts", import.meta.url),
+      "utf8",
+    );
+    const files = {
+      "apps/server/src/rawAsset.ts": reader,
+      "apps/server/src/worker.raw.mjs": "before",
+    };
+    const load = 'import { rawAsset } from "./rawAsset.ts";\n';
+    const helper = "apps/server/src/helper.ts";
+    const root = repository(t, { ...files, [helper]: load + 'rawAsset("worker.raw.mjs");' });
+    const before = digest(root);
+    append(root, "apps/server/src/worker.raw.mjs");
+    NodeAssert.notEqual(digest(root), before);
+    for (const [source, problem] of [
+      [load + "rawAsset(name);", "dynamic-raw-asset:"],
+      [load + "export const read = rawAsset;", "dynamic-raw-asset:"],
+      ['import * as raw from "./rawAsset.ts";\nraw.rawAsset(name);', "dynamic-raw-asset:"],
+      [load + 'rawAsset("missing.raw.mjs");', "unresolved-raw-asset:"],
+    ]) {
+      const result = inspector(repository(t, { ...files, [helper]: source })).inspect(
+        "src/feature.test.ts",
+      );
+      NodeAssert.deepEqual([result.eligible, result.reason], [false, problem + helper], source);
+    }
+  },
+);
+
 NodeTest.test("anchored path bindings and literal segments cover files and trees", (t) => {
   for (const expression of [
     'join(import.meta.dirname, "fixtures", "vectors", "one")',
