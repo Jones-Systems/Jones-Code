@@ -1845,9 +1845,18 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                   cwd: input.cwd,
                   args: stagedDiffArgs("A"),
                   env: { GIT_OPTIONAL_LOCKS: "0" },
-                  maxOutputBytes: 1,
+                  // Enough for Git's complaint about the index as well.
+                  maxOutputBytes: 4_096,
                   outputMode: "truncate",
-                }).pipe(Effect.map((staged) => staged.stdout.length > 0)),
+                  allowNonZeroExit: true,
+                }).pipe(
+                  Effect.map((staged) =>
+                    staged.exitCode === 0
+                      ? staged.stdout.length > 0
+                      : // Jones: Git cannot read a corrupt index, so it holds no additions to keep.
+                        !/index file (?:corrupt|smaller than expected)/.test(staged.stderr),
+                  ),
+                ),
             ),
             Effect.orElseSucceed(() => true),
           );

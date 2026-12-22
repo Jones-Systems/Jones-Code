@@ -8035,6 +8035,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             const link = existing
               ? {
                   ...existing,
+                  // Jones: a new link does not revive the unlinked watch or its queued last notice.
+                  endedWatch: undefined,
                   source: command.source,
                   // Restoring a dismissed link links it anew; settlement and sync read linkedAt.
                   linkedAt: DateTime.formatIso(now),
