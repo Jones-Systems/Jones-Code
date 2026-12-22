@@ -2717,6 +2717,8 @@ export const ClientSettingsPatch = Schema.Struct({
   showHistoryNavigationButtons: Schema.optionalKey(Schema.Boolean),
   promptsDefaultStage: Schema.optionalKey(Schema.Literals(["pending", "queued", "sent"])),
   notificationMode: Schema.optionalKey(NotificationMode),
+  notificationsOnlyWhenNeeded: Schema.optionalKey(Schema.Boolean),
+  hostRequestNotificationsEnabled: Schema.optionalKey(Schema.Boolean),
   dispatcherFailureNotifications: Schema.optionalKey(Schema.Boolean),
   inAppNotificationsEnabled: Schema.optionalKey(Schema.Boolean),
   diffColorScheme: Schema.optionalKey(DiffColorScheme),
