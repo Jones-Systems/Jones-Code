@@ -20,7 +20,7 @@ export function codePointBefore(line: string, index: number): string | undefined
 
 // fff's grep filter grammar. A glob needs a wildcard plus a `/` or a lettered `{a,b}`, so
 // `api/users` is text but `(?i)api/users` is a glob. A word that starts with `\` is always text.
-function isGrepGlob(word: string): boolean {
+export function isGrepGlob(word: string): boolean {
   const braces = /\{(.*)\}/s.exec(word)?.[1] ?? "";
   return (
     /[*?[{]/.test(word) && (word.includes("/") || (braces.includes(",") && /[A-Za-z]/.test(braces)))

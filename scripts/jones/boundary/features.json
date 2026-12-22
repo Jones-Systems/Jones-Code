@@ -1896,8 +1896,7 @@
         "apps/server/src/jones/hostService/systemServiceControl.test.ts",
         "apps/server/src/jones/hostService/systemAdoption.test.ts",
         "apps/server/src/jones/hostService/linuxPriorityPolicy.test.ts",
-        "apps/server/src/jones/hostService/systemBootService.test.ts",
-        "apps/server/src/jones/hostService/releasePolicy.test.ts"
+        "apps/server/src/jones/hostService/systemBootService.test.ts"
       ],
       "scope": "Host-owned Jones service identity and stable loopback configuration, verified local runtime staging, guarded persistent Tailscale pairing/removal, read-only host status, and bounded system-service native adoption through the fixed root-owned controller. Clients retain the existing direct transport and reconnect owner; live host rollout requires separate verification. The existing launcher lease also owns bounded Linux and macOS boot-log writes while the native manager retains its append descriptors. On Linux and macOS the server records its exact OS start identity in its runtime record, and host status and setup compare it verbatim. Older records are compared with a bounded process start-time probe and count as live only when the process provably started before the record. Reused PIDs are stale; unavailable or ambiguous evidence is reported as unknown."
     },

@@ -1,5 +1,4 @@
 import type {
-  MessageId,
   OrchestrationV2ProviderFailure,
   OrchestrationV2ProviderTurn,
 } from "@t3tools/contracts";
@@ -18,7 +17,7 @@ export interface PiPromptSend {
   readonly providerTurnId: TurnId;
   readonly kind: "turn_start" | "steer";
   readonly record: PiRpcRecord;
-  readonly messageId?: MessageId;
+  readonly steer?: ProviderAdapter.ProviderAdapterTurnMessage;
   readonly onNativeSteerOutcome?: ProviderAdapter.ProviderAdapterSteerOutcomeCallback;
 }
 

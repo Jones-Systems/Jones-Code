@@ -1466,23 +1466,37 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
                     exitObserved: true,
                   })),
                 onReady: Effect.fn("desktop.backendInstance.onReady")(function* (pid) {
-                  const isCurrentRun = yield* SubscriptionRef.modify(state, (latest) => {
-                    const activeRun = Option.getOrUndefined(latest.active);
-                    if (activeRun?.id !== runId) {
-                      return [false, latest] as const;
-                    }
+                  // Hold mutex across spec.onReady so stop/finalizeRun cannot run onShutdown before it fires.
+                  const becameReady = yield* mutex.withPermits(1)(
+                    Effect.gen(function* () {
+                      const isCurrentRun = yield* SubscriptionRef.modify(state, (latest) => {
+                        const activeRun = Option.getOrUndefined(latest.active);
+                        if (
+                          activeRun?.id !== runId ||
+                          !latest.desiredRunning ||
+                          activeRun.stopRequested ||
+                          activeRun.exitObserved
+                        ) {
+                          return [false, latest] as const;
+                        }
 
-                    // The restart count resets only after the run stays ready; see finalizeRun.
-                    return [true, { ...latest, ready: true }] as const;
-                  });
-                  if (!isCurrentRun) {
+                        // The restart count resets only after the run stays ready; see finalizeRun.
+                        return [true, { ...latest, ready: true }] as const;
+                      });
+                      if (!isCurrentRun) {
+                        return false;
+                      }
+                      yield* Ref.set(readySince, { runId, atMs: yield* Clock.currentTimeMillis });
+
+                      yield* Ref.set(migrationProgress, null);
+                      yield* spec.onMigrationProgress?.(null) ?? Effect.void;
+                      yield* spec.onReady?.(config.value.httpBaseUrl, pid) ?? Effect.void;
+                      return true;
+                    }),
+                  );
+                  if (!becameReady) {
                     return;
                   }
-                  yield* Ref.set(readySince, { runId, atMs: yield* Clock.currentTimeMillis });
-
-                  yield* Ref.set(migrationProgress, null);
-                  yield* spec.onMigrationProgress?.(null) ?? Effect.void;
-                  yield* spec.onReady?.(config.value.httpBaseUrl, pid) ?? Effect.void;
                   if (
                     config.value.runningDistro !== undefined &&
                     config.value.wslRuntimeId !== undefined

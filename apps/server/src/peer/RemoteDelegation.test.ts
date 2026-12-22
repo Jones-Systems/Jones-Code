@@ -1,4 +1,5 @@
 import { NodeHttpServer } from "@effect/platform-node";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
   EventId,
@@ -16,7 +17,9 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -1397,7 +1400,7 @@ it.effect("a follow-up queued there runs here once its run starts there", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const { thread, a, queued } = yield* followUpsBehindEachOther();
-      yield* Deferred.succeed(thread.queuedStarted, undefined);
+      yield* Deferred.succeed(thread.queuedStarted, "started");
       const started = yield* a.orchestrator
         .streamStoredEventsFrom({
           threadId: parentThreadId,
@@ -1422,6 +1425,33 @@ it.effect("a follow-up queued there runs here once its run starts there", () =>
       ).toBe("running");
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("remote follow-ups promoted into one turn read and deliver its answer once", () =>
+  Effect.gen(function* () {
+    const { reads, fetch } = captureThreadReads(yield* FetchHttpClient.Fetch);
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a, started, queued } = yield* followUpsBehindEachOther();
+        reads.length = 0;
+        yield* Ref.set(thread.pageSize, 100);
+        // A different turn gave the same answer. It still gets its own delivery.
+        yield* Ref.set(thread.laterReply, "All green.");
+        yield* Deferred.succeed(thread.queuedStarted, "promoted");
+        yield* Deferred.succeed(thread.laterFinished, undefined);
+        const tasks = yield* Effect.all([taskResult(a, started), taskResult(a, queued!)]);
+        for (const task of tasks) {
+          expect(task).toMatchObject({ status: "completed", result: "All green." });
+        }
+        const parent = yield* a.orchestrator.getThreadProjection(parentThreadId);
+        const deliveries = parent.runs.flatMap(
+          (run) => run.delegatedCompletion?.delivery?.taskIds ?? [],
+        );
+        expect(deliveries.filter((id) => id === started || id === queued)).toHaveLength(1);
+        expect(reads).toHaveLength(1);
+      }),
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
+  }).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("a follow-up ends here when its own run ends there, with another queued behind it", () =>
@@ -1563,4 +1593,69 @@ it.effect("a task cancelled while the box is unreachable is stopped there after 
       expect(yield* taskResult(after, delegated.taskId)).toMatchObject({ status: "cancelled" });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("delegations stay in the peer project root unless worktree isolation is asked for", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const repo = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-remote-delegation-repo-",
+      });
+      const runGit = (args: ReadonlyArray<string>) =>
+        spawner
+          .exitCode(ChildProcess.make("git", [...args], { cwd: repo }))
+          .pipe(Effect.tap((code) => Effect.sync(() => expect(code).toBe(0))));
+      yield* runGit(["init", "-b", "main"]);
+      yield* runGit([
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "user.name=Test",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "init",
+      ]);
+      // The peer defaults new threads to worktrees, which a task without worktree isolation must not inherit.
+      const { thread, a } = yield* setupDelegation({
+        box: { defaultThreadEnvMode: "worktree", workspaceRoot: repo },
+      });
+      const target = {
+        environmentId: box.environmentId,
+        providerInstanceId: instanceId,
+        model: "gpt-5.4",
+      };
+
+      const shared = yield* a.call("delegate_task", {
+        task: "Inspect the repo in place.",
+        target,
+        isolation: "shared",
+        clientRequestId: "shared",
+      });
+      expect(shared.isError, JSON.stringify(shared.content)).toBe(false);
+      expect((yield* Ref.get(thread.launchedWith))?.workspaceStrategy).toEqual({ type: "root" });
+
+      const omitted = yield* a.call("delegate_task", {
+        task: "Inspect the repo with default isolation.",
+        target,
+        clientRequestId: "omitted",
+      });
+      expect(omitted.isError, JSON.stringify(omitted.content)).toBe(false);
+      expect((yield* Ref.get(thread.launchedWith))?.workspaceStrategy).toEqual({ type: "root" });
+
+      const worktree = yield* a.call("delegate_task", {
+        task: "Edit in a separate worktree.",
+        target,
+        isolation: "worktree",
+        clientRequestId: "worktree",
+      });
+      expect(worktree.isError, JSON.stringify(worktree.content)).toBe(false);
+      expect((yield* Ref.get(thread.launchedWith))?.workspaceStrategy).toMatchObject({
+        type: "worktree",
+        startFromOrigin: true,
+      });
+    }),
+  ).pipe(Effect.provide(Layer.merge(NodeHttpServer.layerTest, NodeServices.layer))),
 );

@@ -84,7 +84,7 @@ import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { liveThreadShell, idleThreadProjection } from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
-import { resolveRuntimeMode } from "./delegatedTaskModes.ts";
+import { resolveRuntimeMode, taskPrompt } from "./delegatedTaskModes.ts";
 import type {
   ProjectionRecordFilter,
   ProjectionRecordField,
@@ -6463,6 +6463,14 @@ describe("OrchestratorMcpService provider resolution", () => {
       ),
     ),
   );
+
+  describe("taskPrompt", () => {
+    // Providers run a prompt as a native slash command only when it starts with one.
+    it("keeps a leading slash command first when the task has a role", () => {
+      const prompt = taskPrompt({ task: "/echo-probe alpha", role: "research" });
+      assert.isTrue(prompt.startsWith("/echo-probe alpha"), JSON.stringify(prompt));
+    });
+  });
 });
 
 describe("OrchestratorMcpService background work reads", () => {
@@ -6851,7 +6859,7 @@ describe("OrchestratorMcpService thread list", () => {
         ]
       : [],
   });
-  const shells = [
+  const shells: Array<OrchestrationV2ThreadShell> = [
     shell("thread:a-snoozed", "project:a", true),
     {
       ...shell("thread:a-awake", "project:a", false),
@@ -6877,6 +6885,10 @@ describe("OrchestratorMcpService thread list", () => {
         { taskId: "sleep-600", kind: "command" as const, awaited: true as const },
       ],
     },
+    {
+      ...shell("thread:a-archived", "project:a", false),
+      archivedAt: DateTime.makeUnsafe("2026-01-03T00:00:00Z"),
+    },
   ];
   const shellRequests: Array<ReadonlyArray<ThreadId>> = [];
   const service = layerOrchestratorService.pipe(
@@ -6888,7 +6900,9 @@ describe("OrchestratorMcpService thread list", () => {
           listProjectThreads: (input) =>
             Effect.succeed(
               shells.filter(
-                (thread) => input.projectId === undefined || thread.projectId === input.projectId,
+                (thread) =>
+                  (input.projectId === undefined || thread.projectId === input.projectId) &&
+                  (thread.archivedAt !== null) === (input.archived === true),
               ),
             ),
           listActiveShellIndex: () =>
@@ -6902,8 +6916,14 @@ describe("OrchestratorMcpService thread list", () => {
           getShellSnapshot: (options) => {
             const threadIds = options?.threadIds ?? shells.map((thread) => thread.id);
             shellRequests.push(threadIds);
+            const requested = shells.filter((thread) => threadIds.includes(thread.id));
+            // As the store does, archived shells come back in `archivedThreads`.
             return Effect.succeed({
-              threads: shells.filter((thread) => threadIds.includes(thread.id)),
+              threads: requested.filter((thread) => thread.archivedAt === null),
+              archivedThreads:
+                options?.location === "active"
+                  ? []
+                  : requested.filter((thread) => thread.archivedAt !== null),
             } as never);
           },
         }),
@@ -6977,6 +6997,20 @@ describe("OrchestratorMcpService thread list", () => {
     }).pipe(Effect.provide(service)),
   );
 
+  it.effect("lists archived threads only when asked", () =>
+    Effect.gen(function* () {
+      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const archived = yield* mcp.listThreads(client, { allProjects: true, archived: true });
+      assert.equal(archived.total, 1);
+      assert.deepStrictEqual(
+        archived.threads.map((thread) => [thread.threadId, thread.archivedAt]),
+        [["thread:a-archived", "2026-01-03T00:00:00.000Z"]],
+      );
+      const active = yield* mcp.listThreads(client, { allProjects: true });
+      assert.isFalse(active.threads.some((thread) => thread.threadId === "thread:a-archived"));
+    }).pipe(Effect.provide(service)),
+  );
+
   it.effect("counts a thread holding awaited background work as live in the status filter", () =>
     Effect.gen(function* () {
       const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
@@ -7006,6 +7040,25 @@ describe("OrchestratorMcpService thread list", () => {
       assert.deepStrictEqual(shellRequests, [[ThreadId.make("thread:a-snoozed")]]);
     }).pipe(Effect.provide(service)),
   );
+
+  it.effect("keeps one row's long background command within the result budget", () => {
+    const long = {
+      ...shell("thread:long-command", "project:a", false),
+      pendingBackgroundTasks: [
+        { taskId: "shell-1", kind: "command" as const, description: "x".repeat(40_000) },
+      ],
+    };
+    shells.push(long);
+    return Effect.gen(function* () {
+      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const page = yield* mcp.listThreads(client, { projectId: long.projectId, limit: 100 });
+      assert.include(
+        page.threads.map((thread) => thread.threadId),
+        long.id,
+      );
+      assert.isAtMost(Buffer.byteLength(JSON.stringify(page), "utf8"), 30_000);
+    }).pipe(Effect.provide(service), Effect.ensuring(Effect.sync(() => shells.pop())));
+  });
 });
 
 describe("OrchestratorMcpService thread stop", () => {
@@ -7230,6 +7283,44 @@ describe("OrchestratorMcpService thread stop", () => {
       }),
   });
 
+  const layerLiveService = (name: string, cwd: string) => {
+    const layerAdapters = ProviderAdapterRegistry.layerSingle(liveAdapter(cwd));
+    const layerDatabase = SqlitePersistence.layerMemory;
+    const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
+      { name: name, runtimePolicyOverride: { cwd } },
+      layerAdapters,
+      { databaseLayer: layerDatabase, runEffectWorker: false },
+    );
+    const layerThreads = ThreadManagementService.layer.pipe(
+      Layer.provideMerge(layerOrchestrator),
+      Layer.provide(ServerSettings.layerTest()),
+      Layer.provide(
+        LegacyV1ThreadImporter.layer.pipe(
+          Layer.provide(layerOrchestrator),
+          Layer.provide(layerDatabase),
+        ),
+      ),
+      Layer.provide(layerDatabase),
+      Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
+    );
+    return layerOrchestratorService.pipe(
+      Layer.provideMerge(layerThreads),
+      Layer.provide(
+        Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          layerAdapters,
+          ServerSettings.layerTest(),
+          Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+          Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+        ),
+      ),
+    );
+  };
+
   it.effect.each([
     {
       name: "a running turn with a queued message",
@@ -7239,41 +7330,7 @@ describe("OrchestratorMcpService thread stop", () => {
   ])("t3_thread_interrupt stop reports the run it interrupted on $name", ({ queued, stop }) =>
     Effect.gen(function* () {
       const cwd = yield* checkpointWorkspace("mcp-thread-stop");
-      const layerAdapters = ProviderAdapterRegistry.layerSingle(liveAdapter(cwd));
-      const layerDatabase = SqlitePersistence.layerMemory;
-      const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
-        { name: "mcp-thread-stop", runtimePolicyOverride: { cwd } },
-        layerAdapters,
-        { databaseLayer: layerDatabase, runEffectWorker: false },
-      );
-      const layerThreads = ThreadManagementService.layer.pipe(
-        Layer.provideMerge(layerOrchestrator),
-        Layer.provide(ServerSettings.layerTest()),
-        Layer.provide(
-          LegacyV1ThreadImporter.layer.pipe(
-            Layer.provide(layerOrchestrator),
-            Layer.provide(layerDatabase),
-          ),
-        ),
-        Layer.provide(layerDatabase),
-        Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
-      );
-      const layerTest = layerOrchestratorService.pipe(
-        Layer.provideMerge(layerThreads),
-        Layer.provide(
-          Layer.mergeAll(
-            NodeServices.layer,
-            NodeCrypto.layer,
-            layerAdapters,
-            ServerSettings.layerTest(),
-            Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
-            Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
-            Layer.mock(SecretRequests.SecretRequests)({}),
-            Layer.mock(RemoteDelegation.RemoteDelegation)({}),
-            Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
-          ),
-        ),
-      );
+      const layerTest = layerLiveService("mcp-thread-stop", cwd);
       yield* Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
@@ -7396,6 +7453,94 @@ describe("OrchestratorMcpService thread stop", () => {
       linkFence: true,
     },
   };
+
+  it.effect("t3_thread_send refuses a different message under a clientRequestId already used", () =>
+    Effect.gen(function* () {
+      const cwd = yield* checkpointWorkspace("mcp-thread-send-reused-key");
+      const layerTest = layerLiveService("mcp-thread-send-reused-key", cwd);
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create"),
+          threadId,
+          projectId: ProjectId.make("project:mcp-send-reused-key"),
+          title: "Reused key",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const running = yield* orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped,
+        );
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("send:work"),
+          threadId,
+          messageId: MessageId.make("message:work"),
+          text: "work",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* worker.drain();
+        yield* Fiber.join(running);
+
+        const first = yield* service.sendToThread(client, {
+          threadId,
+          message: "Message A",
+          mode: "queue",
+          clientRequestId: "k1",
+        });
+        assert.equal(first.delivery, "queued");
+        yield* orchestrator.dispatch({
+          type: "queued-run.edit",
+          commandId: CommandId.make("edit:k1"),
+          threadId,
+          runId: RunId.make(first.runId),
+          text: "Message A, edited by the user",
+        });
+
+        // The same call again is a retry and returns the first result, even after an edit.
+        const retried = yield* service.sendToThread(client, {
+          threadId,
+          message: "Message A",
+          mode: "queue",
+          clientRequestId: "k1",
+        });
+        assert.equal(retried.runId, first.runId);
+
+        const reused = yield* service
+          .sendToThread(client, {
+            threadId,
+            message: "Message B",
+            mode: "queue",
+            clientRequestId: "k1",
+          })
+          .pipe(Effect.result);
+        const texts = (yield* orchestrator.getThreadProjection(threadId)).messages.map(
+          (message) => message.text,
+        );
+        // Either B is refused with an error, or it is delivered; never dropped in silence.
+        assert.isTrue(
+          Result.isFailure(reused) || texts.includes("Message B"),
+          `Message B was neither refused nor delivered: ${JSON.stringify({ reused, texts })}`,
+        );
+      }).pipe(Effect.provide(layerTest));
+    }),
+  );
 
   it.effect(
     "task_cancel cancels a parent-queued follow-up and task_status accepts the listed id only from the owner",

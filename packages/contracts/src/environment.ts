@@ -370,6 +370,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   cloudVoiceTranscription: Schema.optionalKey(Schema.Boolean),
   /** Server reads 16-bit PCM voice uploads; older servers read only Float32 and reject them. */
   voicePcm16: Schema.optionalKey(Schema.Boolean),
+  /** Both modes forward AAC to compatible providers. Decode also supports local STT and WAV-only providers. */
+  voiceM4a: Schema.optionalKey(Schema.Literals(["passthrough", "decode"])),
   /**
    * The server config's flags of the same names. A server that names them here lets a client
    * load the shell snapshot before the socket opens, and answers its `resumeFrom`.
@@ -380,6 +382,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Publishes a pull request refresh when linked-thread answers change; older servers need polling. */
   linkedThreadRefreshes: Schema.optionalKey(Schema.Boolean),
   requestManagement: Schema.optionalKey(Schema.Boolean),
+  /** `review.getDiffPreview` answers a group of `files`; older servers ignore the list. */
+  reviewFileGroups: Schema.optionalKey(Schema.Boolean),
   /** Reads linked GitLab issues through `issues.summaries`. */
   gitLabIssueSummaries: Schema.optionalKey(Schema.Boolean),
   /** Max count-windowed stream chunks a single WebSocket Ack releases when `?ackWindow=<n>` is set. */

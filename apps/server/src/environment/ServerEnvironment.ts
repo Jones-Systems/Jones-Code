@@ -18,6 +18,7 @@ import {
   SETTLEMENT_RESTORE_CAPABILITY,
   type ExecutionEnvironmentDescriptor,
 } from "@t3tools/contracts";
+import { findVoiceDecoder } from "@t3tools/shared/m4a";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   readJonesBuildSource,
@@ -293,6 +294,7 @@ export const make = Effect.gen(function* () {
       issues: true,
       issueLinkedThreads: true,
       gitLabIssueSummaries: true,
+      reviewFileGroups: true,
       issueTrackerAccounts: true,
       linkedThreadRefreshes: true,
       requestManagement: true,
@@ -373,6 +375,7 @@ export const make = Effect.gen(function* () {
       voiceTranscription: isSpeechPlatformSupported(hostPlatform, hostArchitecture, hostLibc),
       cloudVoiceTranscription: true,
       voicePcm16: true,
+      voiceM4a: (yield* findVoiceDecoder) ? "decode" : "passthrough",
       ...(serverSelfUpdate === null ? {} : { serverSelfUpdate }),
       ...(serverInstallation === null ? {} : { serverInstallation }),
       ...(serverSelfUpdate === "boot-service" || desktopAppUpdate

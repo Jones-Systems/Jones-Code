@@ -17,6 +17,7 @@ import {
   type GitHubStackBranchedError,
   type GitHubStackTooTallError,
 } from "./githubStackLink.ts";
+import * as Arr from "effect/Array";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
 import * as Clock from "effect/Clock";
@@ -66,6 +67,7 @@ import * as GitHubRest from "./GitHubRest.ts";
 import * as GitHubPullRequestEvents from "./gitHubPullRequestEvents.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import * as GitHubGraphQlClient from "./gitHubGraphQlClient.ts";
+import * as GitHubPullRequestLists from "./gitHubPullRequestLists.ts";
 import {
   PullRequestBatchesGraphQLGroup,
   type NodesPullRequest,
@@ -135,6 +137,8 @@ import {
   buildLabelRequest,
   PULL_REQUEST_SEARCH_MAX_ROWS,
   gitHubReactionContent,
+  hasReactorsToName,
+  toNamedReactions,
   reviewThreadConversation,
   reviewBody,
   toConversationPage,
@@ -654,6 +658,9 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly cursor?: ProviderAcrossListCursor | undefined;
       readonly filters?: PullRequestListFilters | undefined;
     }) => Effect.Effect<GitHubPullRequestSearchBatch, GitHubPullRequestApiError>;
+
+    /** The next `searchPullRequests` asks for everything, also of rows that did not move. */
+    readonly forgetPullRequestLists: Effect.Effect<void>;
 
     readonly listMergeability: (input: {
       readonly cwd: string;
@@ -1886,6 +1893,12 @@ export const make = Effect.gen(function* () {
     );
   };
 
+  // A commit never changes its size. Its node ID names the repository too.
+  const commitStatsByIds = yield* Cache.make({
+    capacity: 128,
+    lookup: (_ids: string) => Effect.succeed(toPullRequestCommitStats({ nodes: [] })),
+  });
+
   // Checks access applies to the repository. A hidden reviewer only affects its pull request.
   const refusedChecks = yield* Cache.make({
     capacity: 512,
@@ -2237,6 +2250,7 @@ export const make = Effect.gen(function* () {
   const setFileViewedResolver = GraphQLResolver.aliased(client.SetFileViewed, {
     batchKey: GitHubGraphQlClient.batchKey,
   }).pipe(RequestResolver.batchN(FILES_VIEWED_PER_REQUEST));
+  const lists = yield* GitHubPullRequestLists.make;
 
   return GitHubPullRequestApi.of({
     withVerifiedCredential,
@@ -2427,18 +2441,16 @@ export const make = Effect.gen(function* () {
         truncated,
       } = yield* collect(
         Math.min(input.limit + 1, PULL_REQUEST_SEARCH_MAX_ROWS) + seenAt.size,
-        (after, rows) =>
-          (stacks
-            ? client.PullRequestSearchWithStacks({
-                q: query,
-                first: pageRows(rows),
-                after,
-                stats: false,
-              })
-            : client.PullRequestSearch({ q: query, first: pageRows(rows), after, stats: false })
-          ).pipe(
+        (after, rows) => {
+          const list = { q: query, first: pageRows(rows), after };
+          const whole = (
+            stacks
+              ? client.PullRequestSearchWithStacks({ ...list, stats: false })
+              : client.PullRequestSearch({ ...list, stats: false })
+          ).pipe(Effect.map(({ search }) => search));
+          return (stacks ? lists.search(list, whole) : whole).pipe(
             graphql({ ...input, operation: "searchPullRequests" }),
-            Effect.map(({ search }) => {
+            Effect.map((search) => {
               const page = toPullRequestRows(search);
               // A short page that says it has more is where this read stops, not a gap to read past.
               const short = page.endCursor !== null && page.rawCount < pageRows(rows);
@@ -2451,7 +2463,8 @@ export const make = Effect.gen(function* () {
                 endCursor: short ? null : page.endCursor,
               };
             }),
-          ),
+          );
+        },
       );
       const items = rawItems.filter(
         (item) =>
@@ -2464,6 +2477,8 @@ export const make = Effect.gen(function* () {
           truncated || endedShort || rawCount - (rawItems.length - items.length) > input.limit,
       };
     }),
+
+    forgetPullRequestLists: lists.forget,
 
     listMergeability: Effect.fn("GitHubPullRequestApi.listMergeability")((input) =>
       client.PullRequestMergeability({ ids: input.ids }, { partial: true }).pipe(
@@ -2740,14 +2755,23 @@ export const make = Effect.gen(function* () {
           }
         });
         const emptyStats = toPullRequestCommitStats({ nodes: [] });
+        const ids = nonMergeCommitIds.join();
+        const held = yield* Cache.getOption(commitStatsByIds, ids);
         const [, commitStats] = yield* Effect.all(
           [
             laterPages,
-            nonMergeCommitIds.length === 0
-              ? Effect.succeed(emptyStats)
+            nonMergeCommitIds.length === 0 || Option.isSome(held)
+              ? Effect.succeed(Option.getOrElse(held, () => emptyStats))
               : client.PullRequestCommitStats({ ids: nonMergeCommitIds }).pipe(
                   graphql(target),
                   Effect.map(toPullRequestCommitStats),
+                  Effect.tap((stats) =>
+                    // GitHub can count the files of a commit later than its lines.
+                    [...stats.values()].filter((stat) => "changedFiles" in stat).length ===
+                    nonMergeCommitIds.length
+                      ? Cache.set(commitStatsByIds, ids, stats)
+                      : Effect.void,
+                  ),
                   Effect.orElseSucceed(() => emptyStats),
                 ),
           ],
@@ -2895,7 +2919,7 @@ export const make = Effect.gen(function* () {
         const entries: GitHubReviewThreadEntry[] = [...first.threads];
         const avatarsByLogin = new Map(first.avatarsByLogin);
         const botLogins = new Set(first.botLogins);
-        const { reviewers, reactions, reactionsById, editedAtById, commits, viewer } = first;
+        const { reviewers, reactions, reactionsById, editedAtById, viewer } = first;
         const dismissalsByReviewId = new Map(first.dismissalsByReviewId);
         const dismissalCursor = first.nextDismissalCursor;
         let cursor = first.nextCursor;
@@ -2947,16 +2971,30 @@ export const make = Effect.gen(function* () {
               dismissalsByReviewId.set(id, message);
         }
 
+        const unnamed = [
+          ...entries.flatMap(({ thread }) => thread.comments),
+          ...Array.from(reactionsById, ([id, reactions]) => ({ id, reactions })),
+        ].flatMap(({ id, reactions }) => (hasReactorsToName(reactions) ? [id] : []));
+        // Only a hover shows the names, so without an answer the totals stand alone.
+        const named = yield* Effect.forEach(
+          Arr.chunksOf(unnamed, 100),
+          (ids) =>
+            client.ReactorNames({ ids }, { partial: true }).pipe(
+              graphql(target),
+              Effect.map(({ data }) => toNamedReactions(data)),
+              Effect.orElseSucceed(() => []),
+            ),
+          { concurrency: 4 },
+        );
         return {
           ...threadConversation(entries, cursor),
           dismissalsByReviewId,
           reactions,
-          reactionsById,
+          reactionsById: new Map([...reactionsById, ...named.flat()]),
           editedAtById,
           reviewers,
           avatarsByLogin,
           botLogins,
-          commits,
           viewer,
         };
       },

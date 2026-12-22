@@ -269,7 +269,11 @@ function WordTextLayer(props: {
               cursor: span.link ? "pointer" : "text",
             }}
             onClick={(event) => {
-              if (span.link && event.button === 0 && (getSelection()?.isCollapsed ?? true))
+              if (
+                span.link &&
+                event.button === 0 &&
+                (event.currentTarget.ownerDocument.getSelection()?.isCollapsed ?? true)
+              )
                 follow(span.link);
             }}
             onKeyDown={(event) => {

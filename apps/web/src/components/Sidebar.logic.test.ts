@@ -58,7 +58,14 @@ import {
   adjacentGroupMembers,
   placePinnedGroups,
 } from "@t3tools/client-runtime/state/thread-groups";
-import { EnvironmentId, ProjectId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  type ExecutionEnvironmentCapabilities,
+  ProjectId,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts";
 
 import { DEFAULT_INTERACTION_MODE, DEFAULT_RUNTIME_MODE, type Thread } from "../types";
 import { makeThreadFixture, type ThreadFixtureOverrides } from "../test-fixtures";
@@ -1247,25 +1254,20 @@ describe("Working shelf (beta)", () => {
     describe("reordering with cached offline configuration", () => {
       const onlineEnvironmentId = EnvironmentId.make("online");
       const offlineEnvironmentId = EnvironmentId.make("offline");
-      const capabilities = {
-        repositoryIdentity: true,
-        threadPinning: true,
-        threadPinReorder: true,
-        threadActiveReorder: true,
-      };
-      const config = (environmentId: EnvironmentId) => ({
-        environment: {
-          environmentId,
-          label: environmentId,
-          platform: { os: "linux" as const, arch: "x64" as const },
-          serverVersion: "0.1.1",
-          capabilities,
-        },
-      });
-      const serverConfigs = new Map([
-        [onlineEnvironmentId, config(onlineEnvironmentId)],
-        [offlineEnvironmentId, config(offlineEnvironmentId)],
-      ]);
+      const serverConfigs = new Map(
+        [onlineEnvironmentId, offlineEnvironmentId].map((id) => [
+          id,
+          {
+            environment: {
+              // Jones: older servers stay supported, so rows reorder only where it is advertised.
+              capabilities: {
+                threadPinReorder: true,
+                threadActiveReorder: true,
+              } as ExecutionEnvironmentCapabilities,
+            },
+          },
+        ]),
+      );
       const thread = (
         id: string,
         environmentId = onlineEnvironmentId,

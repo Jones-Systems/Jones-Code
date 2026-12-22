@@ -9,7 +9,7 @@ import {
   type VerifyJonesArtifactInput,
   type JonesArtifactMetadata,
 } from "./artifactVerification.ts";
-import { JonesRuntimePolicyError } from "./releasePolicy.ts";
+import { JonesRuntimePolicyError, requireExplicitJonesReleaseBaseUrl } from "./releasePolicy.ts";
 
 const encode = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const source = "a".repeat(40);
@@ -102,4 +102,21 @@ it.effect.each(invalidProvenance)(
       assert.instanceOf(error, JonesRuntimePolicyError);
       assert.include(error.message, "t3 jones host stage-runtime");
     }),
+);
+
+it.effect.each([undefined, "", "   "])("refuses an implicit download origin (%s)", (baseUrl) =>
+  Effect.gen(function* () {
+    const error = yield* requireExplicitJonesReleaseBaseUrl(baseUrl).pipe(Effect.flip);
+    assert.instanceOf(error, JonesRuntimePolicyError);
+    assert.include(error.message, "t3 jones host stage-runtime");
+  }),
+);
+
+it.effect("accepts an explicitly supplied release origin", () =>
+  Effect.gen(function* () {
+    assert.equal(
+      yield* requireExplicitJonesReleaseBaseUrl(" https://jones.example/releases/download "),
+      "https://jones.example/releases/download",
+    );
+  }),
 );

@@ -3,9 +3,9 @@
   "upstream": {
     "repository": "pingdotgg/t3code",
     "ref": "refs/heads/main",
-    "commit": "48de72d4eafdd1119e81b55b75e485fc7db96d3f"
+    "commit": "e5de24868934f335f1857b00bcbe1cf544199680"
   },
-  "baseline": "48de72d4eafdd1119e81b55b75e485fc7db96d3f",
+  "baseline": "e5de24868934f335f1857b00bcbe1cf544199680",
   "paths": {
     "apps/server/src/jones/accountRouting/claudeLaunch.testkit.ts": "jones-owned",
     "packages/provider-core/src/server/usageLimits.ts": "accepted-shared",
@@ -1462,6 +1462,7 @@
     "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts": "jones-tests-in-upstream",
     "apps/server/src/jones/orchestration/ProviderTurnStart.testkit.ts": "hook",
     "apps/server/src/orchestration-v2/ProviderTurnStartService.ts": "hook",
+    "apps/server/src/orchestration-v2/ProviderTurnStartWorkspace.test.ts": "jones-tests-in-upstream",
     "apps/server/src/orchestration-v2/PullRequestSyncReactor.ts": "hook",
     "apps/server/src/orchestration-v2/PullRequestWatchReactor.ts": "accepted-shared",
     "apps/server/src/orchestration-v2/PullRequestWatchReactor.test.ts": "accepted-shared",
@@ -1739,7 +1740,6 @@
     "apps/web/src/bootstrap.workQueue.test.ts": "jones-owned",
     "apps/web/src/branding.ts": "accepted-shared",
     "apps/web/src/browser/HostedBrowserWebview.browser.test.tsx": "upstream-deleted",
-    "apps/web/src/bundledDev.test.ts": "jones-tests-in-upstream",
     "apps/web/src/components/BranchToolbar.logic.test.ts": "jones-tests-in-upstream",
     "apps/web/src/components/BranchToolbar.logic.ts": "accepted-shared",
     "apps/web/src/components/BranchToolbar.panel.browser.test.tsx": "upstream-deleted",
@@ -4436,7 +4436,12 @@
     "apps/mobile-nitro/src/features/home/ThreadListRow.tsx": "accepted-shared",
     "apps/mobile-nitro/src/features/thread/ThreadScreen.tsx": "accepted-shared",
     "apps/web/src/jones/navigation/hostPressureSuppression.browser.test.tsx": "jones-owned",
-    "scripts/jones/boundary/fragments/remove-host-pressure-warnings.json": "jones-owned"
+    "scripts/jones/boundary/fragments/remove-host-pressure-warnings.json": "jones-owned",
+    "apps/server/src/device/sshDevice.raw.cjs": "hook",
+    "apps/server/src/sourceControl/ServerSourceControlHost.ts": "hook",
+    "apps/server/src/peer/remoteQuestion.ts": "hook",
+    "apps/web/src/jones/navigation/sidebarServerCapabilities.ts": "jones-owned",
+    "packages/provider-pi/src/server/mcpExtension.ts": "hook"
   },
   "jonesOwnedPaths": [
     "apps/desktop/scripts/ui-evidence/",
@@ -5598,6 +5603,18 @@
     {
       "from": "packages/client-runtime/src/state/threadLifecycle.ts",
       "to": "packages/contracts/src/jones/guardedThreadSettlement.ts"
+    },
+    {
+      "from": "apps/web/src/components/Sidebar.tsx",
+      "to": "apps/web/src/jones/navigation/sidebarServerCapabilities.ts"
+    },
+    {
+      "from": "apps/web/src/components/Sidebar.logic.ts",
+      "to": "apps/web/src/jones/navigation/sidebarServerCapabilities.ts"
+    },
+    {
+      "from": "apps/web/src/components/Sidebar.browser.test.tsx",
+      "to": "apps/web/src/jones/navigation/sidebarServerCapabilities.ts"
     }
   ]
 }

@@ -45,7 +45,11 @@ import type { workflowCommand } from "./cli/workflow.ts";
 import type { workstreamCommand } from "./cli/workstream.ts";
 import { isServerRunning } from "./cli/serverStop.ts";
 import { hasCloudPublicConfig } from "./cloud/hasCloudPublicConfig.ts";
-import { extendConnectionAttemptTimeout, keepOutboundFetchOnHttp1 } from "./outboundHttp.ts";
+import {
+  extendConnectionAttemptTimeout,
+  keepOutboundFetchOnHttp1,
+  trustSystemCertificates,
+} from "./outboundHttp.ts";
 import type { routingCommand } from "./jones/cli/accountRouting.ts";
 import type { settingsCommand } from "./jones/cli/settings.ts";
 import type { requestsCommand } from "./jones/remoteAdmissionIntegration/requestManagementCli.ts";
@@ -456,6 +460,7 @@ export const runCliWith = (
 export function runCli() {
   extendConnectionAttemptTimeout();
   keepOutboundFetchOnHttp1();
+  trustSystemCertificates();
   const args = process.argv.slice(2);
   // A child started over IPC (a service launcher) has no one to answer.
   const interactive =

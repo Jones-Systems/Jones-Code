@@ -2958,6 +2958,7 @@ export class Launcher {
         ? {}
         : { startupGateProtocol: this.#startupGateProtocol }),
       ...(update === undefined ? {} : { update }),
+      waitsForMigrations: true,
     };
     const spawnArguments = runtimeSpawnArguments(paths);
     const bootLog = this.#bootLog;
@@ -3453,7 +3454,7 @@ export class Launcher {
         type: "update-rejected",
         reason,
         ...(message.operationId === undefined ? {} : { operationId: message.operationId }),
-      });
+      }).catch(() => undefined);
     };
     if (child.role !== "active") {
       await reject("Only the active server can request an update.");
@@ -3744,7 +3745,7 @@ export class Launcher {
       type: "update-accepted",
       updateId: pending.id,
       ...(migrationPlan === undefined ? {} : { migrationPlan }),
-    });
+    }).catch(() => undefined);
     this.#timer = setTimeout(() => this.#enqueue(() => this.#beginTrial(child)), HANDOFF_DELAY_MS);
   }
 
@@ -3886,6 +3887,9 @@ export class Launcher {
               startupGateProtocol: 1 as const,
               qualified: { ...startupReceipt, generation: committed.id },
             }),
+      }).catch((cause: unknown) => {
+        // A qualified commit reports an undelivered reply as its last uncertain step.
+        if (pending.qualified !== undefined) throw cause;
       });
       await cleanupTerminalDatabaseBackup(this.#baseDir, pending, "committed", false, this.#log);
       await this.#proposeRuntimeRetention();

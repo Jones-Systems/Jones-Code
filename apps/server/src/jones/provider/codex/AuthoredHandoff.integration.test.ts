@@ -715,6 +715,12 @@ const scenario = (
           restoreFiles: false,
         });
         yield* Effect.promise(() => revertReached.promise);
+        const early = yield* Effect.flip(dispatch("SYNTHETIC_EARLY_TARGET", target, queued));
+        expect(String(early.cause)).toContain("finish rewinding before changing providers");
+        releaseRevert.resolve();
+        yield* outbox.awaitSettled(
+          (yield* outbox.listByCommandId(CommandId.make("synthetic-rewind")))[0]!.id,
+        );
       }
       const runCount = prior.runs.length + 1;
       const send = dispatch("SYNTHETIC_TARGET", target, queued);
@@ -763,16 +769,6 @@ const scenario = (
         }
         yield* rollBackRoot();
         releaseTransport.resolve();
-      }
-      if (outcome === "rollback-pending") {
-        const accepted = yield* read;
-        expect(accepted.runs[1]?.status).toBe("completed");
-        expect(
-          accepted.contextHandoffs[0]?.history?.messages.some(({ text }) =>
-            text.includes("SYNTHETIC_REWIND_ME"),
-          ),
-        ).toBe(true);
-        releaseRevert.resolve();
       }
       if (queued) {
         expect((yield* read).runs.at(-1)?.status).toBe("queued");
@@ -964,8 +960,9 @@ describe("managed outgoing Codex portable switches", () => {
   it.live("sends no source bytes when the source root changes immediately before fetch", () =>
     scenario("immediate", "changed-before-fetch"),
   );
-  it.live("filters the saved transcript when a switch is accepted before the revert reply", () =>
-    scenario("immediate", "rollback-pending"),
+  it.live(
+    "holds a provider switch until the rewind ends, then sends only the kept transcript",
+    () => scenario("immediate", "rollback-pending"),
   );
   it.live("opens a portable successor after an idle unload if a pooled sibling survives", () =>
     scenario("immediate", "idle-unloaded"),

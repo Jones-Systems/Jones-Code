@@ -289,7 +289,6 @@
   "src/jones/hostService/cli.test.ts": 1.599,
   "src/jones/hostService/linuxPriorityPolicy.test.ts": 0.154,
   "src/jones/hostService/privateSetupCompatibility.test.ts": 0.542,
-  "src/jones/hostService/releasePolicy.test.ts": 0.168,
   "src/jones/hostService/runtimeProcessIdentity.test.ts": 0.281,
   "src/jones/hostService/systemAdoption.test.ts": 2.723,
   "src/jones/hostService/systemBootService.test.ts": 0.942,

@@ -528,7 +528,7 @@ it.effect.each([
     const answerId = MessageId.make(`async-answer:${requestId}`);
     const answer = answered.messages.find((item) => item.id === answerId);
     assert.equal(answer?.createdBy, "user");
-    assert.equal(answer?.creationSource, "server");
+    assert.equal(answer?.creationSource, marked ? "web" : "server");
     assert.deepEqual(answer?.context?.ownerAnswer, marked ? { requestId } : undefined);
     assert.equal(answer !== undefined && CheckoutRecovery.isOwnerAnswer(answer), marked);
   }).pipe(Effect.provide(layer)),

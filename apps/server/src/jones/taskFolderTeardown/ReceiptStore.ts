@@ -26,6 +26,7 @@ const FolderRow = Schema.Struct({
   realRoot: FolderOwner.fields.realRoot,
   projectIsWorktree: Schema.BooleanFromBit,
   repositories: Schema.fromJsonString(Schema.Array(TaskFolderRepository)),
+  baseBranch: Schema.NullOr(Schema.String),
 });
 const decodeFolder = Schema.decodeUnknownEffect(FolderRow);
 
@@ -103,11 +104,14 @@ export const make = (sql: SqlClient.SqlClient) => {
     const rows = yield* sql`
       SELECT root, real_root AS "realRoot", created_at AS "createdAt", project_id AS "projectId",
         project_root AS "projectRoot", project_path AS "projectPath",
-        project_is_worktree AS "projectIsWorktree", anchor, repositories_json AS "repositories"
+        project_is_worktree AS "projectIsWorktree", anchor, repositories_json AS "repositories",
+        base_branch AS "baseBranch"
       FROM task_folders WHERE root = ${root}
     `;
     if (rows[0] === undefined) return null;
-    const { realRoot, createdAt, ...folder } = yield* decodeFolder(rows[0]);
+    const { realRoot, createdAt, baseBranch, ...row } = yield* decodeFolder(rows[0]);
+    // Shaped like TaskFolderStore's rows: the two are compared field by field before a removal.
+    const folder = { ...row, ...(baseBranch ? { baseBranch } : {}) };
     return { folder, realRoot, createdAt } satisfies FolderOwner;
   }, Effect.mapError(mapFailure));
   const read = Effect.fn("TaskFolderTeardown.readReceipt")(function* (owner: FolderOwner) {

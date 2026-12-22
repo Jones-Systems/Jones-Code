@@ -7,6 +7,7 @@ import {
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 
 import { hasPendingKeys } from "../components/chat/pendingKeys";
+import { countPreparingComposerImages } from "../components/chat/preparingComposerImages";
 import { carryFanoutSelections } from "../components/chat/useDraftEnvironmentRouting";
 import {
   composerDraftHasUserContent,
@@ -21,8 +22,8 @@ import { retargetDraftWorkspace } from "./retargetDraftWorkspace";
 import { seedDraftModelSelection } from "./seedDraftModelSelection";
 
 /**
- * Moves an unsent draft with content, pending keys, active dictation or explicit retention to
- * `project`, keeping its content. For an untouched empty draft, the caller should open the
+ * Moves an unsent draft with content, preparing images, pending keys, active dictation or
+ * explicit retention to `project`, keeping its content. For an untouched empty draft, the caller should open the
  * project's own draft: moving it would replace that draft and strand browser tabs on it, and
  * other routes can still open it.
  */
@@ -37,6 +38,7 @@ export function moveDraftToProject(draftId: DraftId, project: EnvironmentProject
       pastedSecretReferenceFiles(draft?.prompt ?? "").length > 0) ||
     (session.retained !== true &&
       !composerDraftHasUserContent(draft) &&
+      countPreparingComposerImages(composerTargetKey(draftId)) === 0 &&
       !hasPendingKeys(composerTargetKey(draftId)) &&
       !hasActiveVoiceInput(composerTargetKey(draftId)))
   ) {

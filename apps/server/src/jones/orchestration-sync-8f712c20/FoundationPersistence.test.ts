@@ -188,8 +188,9 @@ it.effect("paces scheduled compaction while preserving retention state and fixed
       compactionSpans.map((span) => span.status._tag),
       ["Ended"],
     );
-    // 151 stopped being the stream head when 152 committed mid-pass; 152 is past the bound.
+    // Newest first: 151 was still the stream head when its page ran, before 152 committed.
     assert.deepEqual(yield* sql`SELECT sequence FROM orchestration_events ORDER BY sequence`, [
+      { sequence: 151 },
       { sequence: 152 },
     ]);
     assert.deepEqual(yield* sql`SELECT command_id FROM orchestration_command_receipts`, [

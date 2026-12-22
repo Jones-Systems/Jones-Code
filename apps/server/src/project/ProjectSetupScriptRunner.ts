@@ -35,7 +35,7 @@ import * as TerminalManager from "../terminal/Manager.ts";
 import * as ProjectService from "./ProjectService.ts";
 import * as WorkspaceDuty from "../jones/workspaceRetirement/Duty.ts";
 import * as ProjectProduction from "../jones/workspaceRetirement/ProjectProduction.ts";
-import { cutGraphemes } from "./WorktreeSetupTracker.ts";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 
 export interface ProjectSetupScriptRunnerResultNoScript {
   readonly status: "no-script";
@@ -431,7 +431,7 @@ export const make = Effect.gen(function* () {
           ) {
             return Effect.void;
           }
-          return input.onOutputLine(cutGraphemes(cleaned, OUTPUT_LINE_MAX_LENGTH));
+          return input.onOutputLine(graphemePrefix(cleaned, OUTPUT_LINE_MAX_LENGTH));
         });
 
       const unsubscribe = yield* terminalManager.subscribe((event) => {
@@ -906,7 +906,7 @@ export const make = Effect.gen(function* () {
       onStartupPrompt: observed?.flushPartialLine ?? Effect.void,
     });
 
-    yield* open.pipe(
+    const opened = yield* open.pipe(
       Effect.mapError(
         (cause) =>
           new ProjectSetupScriptOperationError({
@@ -933,6 +933,12 @@ export const make = Effect.gen(function* () {
           : Effect.void,
       ),
     );
+    // A shell that exited can be replaced in the same terminal; closing names the one opened here.
+    const openedShell = {
+      threadId: input.threadId,
+      terminalId,
+      ...(opened.pid === null ? {} : { expectedPid: opened.pid }),
+    };
     let terminalExitedBeforeShellLookup = false;
     if (!owned) {
       const shell = yield* terminalManager.getShell({ threadId: input.threadId, terminalId }).pipe(
@@ -954,7 +960,7 @@ export const make = Effect.gen(function* () {
         const actual = resolveCompletionShell(shell);
         if (observe && completionToken !== null) {
           if (actual === null) {
-            yield* terminalManager.closeIdle({ threadId: input.threadId, terminalId });
+            yield* terminalManager.closeIdle(openedShell);
             return yield* new ProjectSetupScriptUnsupportedShellError({ shell });
           }
           selectedCompletionShell = actual;
@@ -1113,7 +1119,7 @@ export const make = Effect.gen(function* () {
           : legacy === undefined
             ? observeRequested && result.exitCode === 0
               ? trigger === "settle" && input.preferredTerminalId === undefined
-                ? terminalManager.close({ threadId: input.threadId, terminalId }).pipe(
+                ? terminalManager.close(openedShell).pipe(
                     Effect.catch((error) =>
                       Effect.logWarning("failed to close settle script terminal", {
                         ...errorContext,
@@ -1122,7 +1128,7 @@ export const make = Effect.gen(function* () {
                       }),
                     ),
                   )
-                : terminalManager.closeIdle({ threadId: input.threadId, terminalId })
+                : terminalManager.closeIdle(openedShell)
               : Effect.void
             : legacy.afterCompletion(result).pipe(
                 Effect.mapError(

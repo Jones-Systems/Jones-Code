@@ -38,6 +38,7 @@ import {
   type PendingThreadRequests,
   type ThreadUserInputQuestion,
   appendUnsentAnswers,
+  displacedCustomAnswer,
   onThreadRequestsResolved,
   pruneResolvedUserInputDrafts,
   questionAnswerModel,
@@ -81,29 +82,26 @@ function seededDraft(
   return seedUserInputDraftAnswers([question], drafts ?? {})[question.id];
 }
 
+/** Returns the new draft and the typed answer text the option replaced, "" when none. */
 function setUserInputDraftOption(
   requestKey: string,
   question: ThreadUserInputQuestion,
   value: string,
   notes: boolean,
-): PendingUserInputDraftAnswer {
+): { readonly draft: PendingUserInputDraftAnswer; readonly displaced: string } {
   const current = appAtomRegistry.get(userInputDraftsByRequestKeyAtom);
+  const before = seededDraft(current[requestKey], question);
   const draft = togglePendingUserInputOptionSelection(
     question,
-    question.multiSelect
-      ? seededDraft(current[requestKey], question)
-      : { ...seededDraft(current[requestKey], question), selectedOptionValues: [] },
+    question.multiSelect ? before : { ...before, selectedOptionValues: [] },
     value,
     { notes },
   );
   appAtomRegistry.set(userInputDraftsByRequestKeyAtom, {
     ...current,
-    [requestKey]: {
-      ...current[requestKey],
-      [question.id]: draft,
-    },
+    [requestKey]: { ...current[requestKey], [question.id]: draft },
   });
-  return draft;
+  return { draft, displaced: displacedCustomAnswer(before, draft) };
 }
 
 function setUserInputDraftCustomAnswer(
@@ -557,7 +555,15 @@ export function useSelectedThreadRequests() {
       }
     }
     const notes = supportsUserResponseAnswerNotes(activePendingUserInput.responseCapability);
-    const draft = setUserInputDraftOption(requestKey, currentQuestion, value, notes);
+    const { draft, displaced } = setUserInputDraftOption(requestKey, currentQuestion, value, notes);
+    // The typed text is the user's own words: keep it in the thread's draft, not nowhere.
+    if (displaced) {
+      const threadKey = scopedThreadKey(selectedThreadShell.environmentId, selectedThreadShell.id);
+      setComposerDraftText(
+        threadKey,
+        appendUnsentAnswers(getComposerDraftSnapshot(threadKey).text, [displaced]),
+      );
+    }
     if (currentQuestion.multiSelect) return;
     const latest = appAtomRegistry.get(userInputDraftsByRequestKeyAtom)[requestKey] ?? {};
     const drafts = Object.fromEntries(

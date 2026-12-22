@@ -173,6 +173,9 @@ export interface ServiceLauncherContext {
   readonly launcherHandoffProtocol?: 1;
   readonly startupGateProtocol?: 1;
   readonly update?: ServiceUpdateRecord | LegacyPendingServiceUpdate;
+  /** The launcher restarts its trial deadline on `migrating`. Absent means unknown: the first
+      nightlies that do so, from 0.1.18-nightly.20261219.6465 on, do not say it. */
+  readonly waitsForMigrations?: boolean;
 }
 
 export interface ServiceUpdateRetirement {
@@ -572,6 +575,7 @@ export function decodeServiceLauncherContext(value: string): ServiceLauncherCont
     ...(parsed.launcherHandoffProtocol === 1 ? { launcherHandoffProtocol: 1 as const } : {}),
     ...(parsed.startupGateProtocol === 1 ? { startupGateProtocol: 1 as const } : {}),
     ...(update === undefined ? {} : { update }),
+    ...(parsed.waitsForMigrations === true ? { waitsForMigrations: true } : {}),
   };
 }
 

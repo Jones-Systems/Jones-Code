@@ -57,6 +57,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { makeForegroundWorkTracker } from "./foregroundWork.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
@@ -438,7 +439,11 @@ export const make = Effect.gen(function* () {
   const settleScriptRuns = yield* FiberSet.make<void>();
   const settleScriptSlot = yield* Semaphore.make(1);
   // Repeated thread.settled retains settledAt; run the action only once per settlement.
-  const settleActionRunAt = new Map<ThreadId, number>();
+  // After a slot timeout several shells can cover the same settlement. Zero means completed.
+  const settleActions = new Map<
+    ThreadId,
+    { at: number; pendingWrites: number; waiting: boolean }
+  >();
   const noPullRequestRechecks = makeNoPullRequestRechecks();
   const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
   const usageLimitRecovery = Option.isSome(sql)
@@ -1049,6 +1054,7 @@ export const make = Effect.gen(function* () {
   ) =>
     sweep(mergedPullRequest, threadId).pipe(
       Effect.provideService(GitVcsDriver.BackgroundGitWork, true),
+      Effect.provideService(VcsProcess.Background, true),
       Effect.catchCauseIf(
         (cause) => !Cause.hasInterruptsOnly(cause),
         (cause) =>
@@ -1115,6 +1121,15 @@ export const make = Effect.gen(function* () {
       expected?: RetirementReceipts.SettlementIntent;
       queuedAt?: DateTime.Utc | undefined;
     }) {
+      const action = settleActions.get(threadId);
+      if (queuedAt !== undefined && action?.at === DateTime.toEpochMillis(queuedAt)) {
+        if (action.pendingWrites > 0) {
+          action.waiting = true;
+        } else if (pendingSettleScripts.isQueued(threadId, queuedAt)) {
+          return yield* pendingSettleScripts.settle(threadId, queuedAt);
+        }
+        return;
+      }
       // Leaving the script queued instead runs it again after a restart.
       const dequeue =
         queuedAt === undefined ? Effect.void : pendingSettleScripts.settle(threadId, queuedAt);
@@ -1174,7 +1189,8 @@ export const make = Effect.gen(function* () {
         toMillis(thread.settledAt) !== toMillis(settled.settledAt)
       )
         return yield* dequeue;
-      const settledAtMs = toMillis(thread.settledAt);
+      const { settledAt } = thread;
+      const settledAtMs = toMillis(settledAt);
       // The parent's worktree belongs to the parent; shared-worktree children
       // skip duplicate cleanup there.
       if (thread.lineage.parentThreadId !== null) {
@@ -1185,23 +1201,19 @@ export const make = Effect.gen(function* () {
         );
         if (parent?.worktreePath === worktreePath) return yield* dequeue;
       }
-      if (settledAtMs === null) return yield* dequeue;
+      if (settledAt === null || settledAtMs === null) return yield* dequeue;
       // The run that started this settlement's script dequeues it once its command is written.
-      if (retirement === null && settleActionRunAt.get(threadId) === settledAtMs) return;
+      if (retirement === null && settleActions.get(threadId)?.at === settledAtMs) return;
       const worktree = yield* projections.getShellSnapshot({ worktreePath });
       // Stays queued: the last thread to leave the worktree retries it.
       if (worktreeUsedByOtherThread(threadId, worktree)) {
-        heldSettleScripts.set(threadId, { worktreePath, settledAt: queuedAt ?? thread.settledAt! });
+        heldSettleScripts.set(threadId, { worktreePath, settledAt: queuedAt ?? settledAt });
         return;
       }
       const retirementIntent =
         retirement === null
           ? null
-          : yield* retirement.settlement(
-              threadId,
-              worktreePath,
-              DateTime.formatIso(thread.settledAt!),
-            );
+          : yield* retirement.settlement(threadId, worktreePath, DateTime.formatIso(settledAt));
       if (retirement !== null && retirementIntent === null) return yield* dequeue;
       if (expected && retirementIntent?.event_id !== expected.event_id) return yield* dequeue;
       if (retirementIntent !== null && retirementIntent.script_state !== "pending") {
@@ -1266,6 +1278,9 @@ export const make = Effect.gen(function* () {
               Effect.logWarning("Settle-script observation unavailable", { threadId, cause }),
             ),
           );
+      const primary = { at: settledAtMs, pendingWrites: 1, waiting: false };
+      // A ready shell can check permission before runForThread returns.
+      settleActions.set(threadId, primary);
       const run = yield* projectScripts
         .runForThread({
           threadId,
@@ -1273,8 +1288,21 @@ export const make = Effect.gen(function* () {
           worktreePath,
           trigger: "settle",
           observeCompletion: {},
+          // A newer settlement can already be queued while this shell still holds the slot.
+          // Jones: a script started from a retirement intent has no queue row to check.
+          canWriteCommand: Effect.sync(
+            () =>
+              settleActions.get(threadId) === primary &&
+              primary.pendingWrites > 0 &&
+              (queuedAt === undefined || pendingSettleScripts.isQueued(threadId, settledAt)),
+          ),
         })
         .pipe(
+          Effect.onError(() =>
+            Effect.sync(() => {
+              if (settleActions.get(threadId) === primary) settleActions.delete(threadId);
+            }),
+          ),
           Effect.tapError(() =>
             retirement !== null && retirementIntent !== null
               ? retirement
@@ -1291,45 +1319,6 @@ export const make = Effect.gen(function* () {
               : Effect.void,
           ),
         );
-      settleActionRunAt.set(threadId, settledAtMs);
-      yield* (
-        run.status === "started"
-          ? (run.commandWritten ?? Effect.succeed(true))
-          : Effect.succeed(true)
-      ).pipe(
-        // An unwritten command stays queued: a re-emitted settlement or a restart retries it.
-        Effect.flatMap((written) =>
-          written
-            ? // The script that ran is for the thread's current settlement, which may be newer.
-              pendingSettleScripts.settle(threadId, thread.settledAt!).pipe(
-                Effect.andThen(
-                  Effect.forEach(
-                    [...worktree.threads, ...worktree.archivedThreads],
-                    (other) => {
-                      if (
-                        other.id === threadId ||
-                        other.settledAt === null ||
-                        !pendingSettleScripts.isQueued(other.id, other.settledAt)
-                      ) {
-                        return Effect.void;
-                      }
-                      // Covered like its own run: a repeated settle event must not queue it again.
-                      settleActionRunAt.set(other.id, DateTime.toEpochMillis(other.settledAt));
-                      heldSettleScripts.delete(other.id);
-                      return pendingSettleScripts.settle(other.id, other.settledAt);
-                    },
-                    { discard: true },
-                  ),
-                ),
-              )
-            : Effect.sync(() => {
-                if (settleActionRunAt.get(threadId) === settledAtMs) {
-                  settleActionRunAt.delete(threadId);
-                }
-              }),
-        ),
-        FiberSet.run(settleScriptRuns),
-      );
       const complete = (exitCode: number) =>
         retirement !== null && retirementIntent !== null
           ? retirement
@@ -1340,7 +1329,68 @@ export const make = Effect.gen(function* () {
               )
               .pipe(Effect.andThen(recordRetirementProposal(thread, worktreePath)))
           : Effect.void;
-      if (run.status === "started" && run.completion) {
+      // A link can be barred from running a script that another thread may run.
+      if (run.status !== "started") {
+        primary.pendingWrites = 0;
+        yield* pendingSettleScripts.settle(threadId, settledAt);
+        return yield* complete(0);
+      }
+      // A re-settlement can replace the map entry while the old shell still checks its action.
+      const covered = [{ id: threadId, settledAt, action: primary }];
+      // The snapshot can include a committed settlement before its event reaches the queue.
+      // Claim those exact settlements while holding the slot, even if the shell is still starting.
+      for (const other of [...worktree.threads, ...worktree.archivedThreads]) {
+        if (other.id === threadId || other.settledAt === null) continue;
+        const at = DateTime.toEpochMillis(other.settledAt);
+        let action = settleActions.get(other.id);
+        if (action?.at !== at) {
+          action = { at, pendingWrites: 1, waiting: false };
+          settleActions.set(other.id, action);
+        } else if (action.pendingWrites > 0) {
+          action.pendingWrites++;
+        } else if (!pendingSettleScripts.isQueued(other.id, other.settledAt)) {
+          // Only retry a completed action's dequeue if its row survived the earlier attempts.
+          continue;
+        }
+        covered.push({ id: other.id, settledAt: other.settledAt, action });
+      }
+      yield* (run.commandWritten ?? Effect.succeed(true)).pipe(
+        Effect.flatMap((written): Effect.Effect<void> => {
+          if (!written) {
+            // Release all claims before retrying only the siblings that yielded their turn.
+            // Retrying every claimed thread would bounce failed writes between siblings.
+            const waiting = covered.filter(({ id, action }) => {
+              if (settleActions.get(id) !== action || action.pendingWrites === 0) return false;
+              action.pendingWrites--;
+              if (action.pendingWrites > 0) return false;
+              settleActions.delete(id);
+              return id !== threadId && action.waiting;
+            });
+            return Effect.forEach(
+              waiting,
+              ({ id, settledAt }) =>
+                runSettleScript({ threadId: id, queuedAt: settledAt }).pipe(
+                  FiberSet.run(settleScriptRuns),
+                ),
+              { discard: true },
+            );
+          }
+          // A slower shell can fail during the first delete. Consume all claims before any I/O.
+          for (const { id, action } of covered) {
+            action.pendingWrites = 0;
+            if (toMillis(heldSettleScripts.get(id)?.settledAt) === action.at) {
+              heldSettleScripts.delete(id);
+            }
+          }
+          return Effect.forEach(
+            covered,
+            ({ id, settledAt }) => pendingSettleScripts.settle(id, settledAt),
+            { discard: true },
+          );
+        }),
+        FiberSet.run(settleScriptRuns),
+      );
+      if (run.completion) {
         const completion = yield* run.completion.pipe(
           Effect.orElseSucceed(() => ({ exitCode: null })),
           Effect.flatMap((result) => {
@@ -1372,7 +1422,7 @@ export const make = Effect.gen(function* () {
             terminalId: run.terminalId,
           });
         }
-      } else if (run.status !== "started") yield* complete(0);
+      }
     },
     (effect) => settleScriptSlot.withPermits(1)(effect),
   );
@@ -1419,8 +1469,7 @@ export const make = Effect.gen(function* () {
       const queuedAt =
         settled.worktreePath !== null &&
         settled.settledAt !== null &&
-        settleActionRunAt.get(threadId) !== toMillis(settled.settledAt) &&
-        // Marking it here keeps storage cleanup off the worktree while its terminals close.
+        // Even a claimed sibling needs a waiter in case the covering shell fails to write.
         (yield* pendingSettleScripts.enqueue(threadId, settled.settledAt))
           ? settled.settledAt
           : undefined;

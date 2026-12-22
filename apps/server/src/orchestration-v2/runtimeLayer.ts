@@ -709,6 +709,7 @@ export const layerScheduledTask = layerScheduledTaskProvided;
 import * as LegacyCleanup from "../jones/legacyBootstrap/TerminalCleanupWorker.ts";
 
 export const layerProduction = Layer.mergeAll(
+  layerCommandReceiptStoreProvided,
   WorktreeBranchSync.layer.pipe(
     Layer.provide(Layer.merge(layerThreadManagementProvided, ProjectionStore.layer)),
   ),
