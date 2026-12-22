@@ -248,8 +248,8 @@ const unchanged = (
   expect(SubscriptionRef.getUnsafe(supervisor.state).phase).toBe("connected");
   expect(SubscriptionRef.getUnsafe(supervisor.state).generation).toBe(1);
   expect(Option.getOrThrow(SubscriptionRef.getUnsafe(supervisor.prepared)).target).toBe(fallback);
-  expect(harness.sockets).toHaveLength(1);
-  expect(harness.released).toHaveLength(0);
+  // A rejected route may have connected beside the fallback; it must be closed again.
+  expect(harness.released).toEqual(harness.sockets.slice(1));
 };
 
 describe("Connect preferred route recovery through the production driver and supervisor", () => {
@@ -331,7 +331,7 @@ describe("Connect preferred route recovery through the production driver and sup
   );
 
   it.effect(
-    "recovers unchecked Connect with fresh switch preparation and no validation socket or descriptor",
+    "recovers unchecked Connect with fresh switch preparation and no descriptor request",
     () =>
       Effect.gen(function* () {
         const h = yield* makeHarness();
@@ -340,14 +340,19 @@ describe("Connect preferred route recovery through the production driver and sup
         h.restore({ holdConsumption: true });
         yield* h.wake;
         yield* Deferred.await(h.consuming);
-        expect(h.prepared).toHaveLength(2);
-        expect(h.sockets).toHaveLength(1);
+        // The preferred route is up beside the fallback, which stays live until confirmation.
+        expect(h.prepared).toHaveLength(3);
+        expect(h.sockets).toHaveLength(2);
+        expect(h.released).toHaveLength(0);
+        expect(SubscriptionRef.getUnsafe(supervisor.state).generation).toBe(1);
         yield* h.releaseConsumption;
         yield* connected(supervisor, 2);
         expect(h.prepared).toHaveLength(3);
+        expect(h.sockets).toHaveLength(2);
         expect(h.sockets[1]).toBe(h.prepared[2]);
         expect(h.sockets[1]).not.toBe(h.prepared[1]);
         expect(h.sockets[1]!.target).toBe(preferred);
+        yield* drain;
         expect(h.released).toEqual([h.sockets[0]]);
       }),
   );
@@ -457,6 +462,7 @@ describe("Connect preferred route recovery through the production driver and sup
         yield* h.releaseConsumption;
         yield* drain;
         unchanged(h, supervisor, session);
+        expect(h.sockets).toHaveLength(when === "after enqueue" ? 2 : 1);
         // A later independent replacement still follows catalog order, proving
         // the stale signal did not leave a hidden preferred-route override.
         h.restore({ preparation: Effect.fail(unavailable()) });
@@ -464,7 +470,7 @@ describe("Connect preferred route recovery through the production driver and sup
         yield* drain;
         yield* TestClock.adjust("2 seconds");
         yield* connected(supervisor, 2);
-        expect(h.sockets[1]!.target).toBe(fallback);
+        expect(h.sockets.at(-1)!.target).toBe(fallback);
       }),
   );
 
@@ -524,7 +530,8 @@ describe("Connect preferred route recovery through the production driver and sup
         yield* drain;
         expect(Option.getOrThrow(yield* SubscriptionRef.get(supervisor.session))).toBe(replacement);
         expect(SubscriptionRef.getUnsafe(supervisor.state).generation).toBe(2);
-        expect(h.sockets).toHaveLength(2);
+        expect(h.sockets.at(-1)!.target).toBe(fallback);
+        expect(new Set(h.released)).toEqual(new Set(h.sockets.slice(0, -1)));
       }),
   );
 
@@ -552,34 +559,40 @@ describe("Connect preferred route recovery through the production driver and sup
         yield* drain;
         expect(SubscriptionRef.getUnsafe(old.state).generation).toBe(1);
         expect(SubscriptionRef.getUnsafe(replacement.state).generation).toBe(1);
-        expect(h.sockets).toHaveLength(2);
+        expect(h.released).toEqual(h.sockets.slice(0, -1));
         expect(Option.getOrThrow(yield* SubscriptionRef.get(replacement.prepared)).target).toBe(
           fallback,
         );
       }),
   );
 
-  it.effect("preserves the five-minute cooldown after a failed actual switch", () =>
+  it.effect("keeps the fallback and the five-minute cooldown after a failed actual switch", () =>
     Effect.gen(function* () {
       const h = yield* makeHarness();
       const supervisor = yield* h.start();
       yield* connected(supervisor);
-      h.restore({ holdConsumption: true });
+      const session = Option.getOrThrow(yield* SubscriptionRef.get(supervisor.session));
+      let preparations = 0;
+      h.restore({
+        // The check prepares once; the switch's own preparation then fails.
+        preparation: Effect.suspend(() =>
+          ++preparations === 1 ? Effect.void : Effect.fail(unavailable()),
+        ),
+      });
       yield* h.wake;
-      yield* Deferred.await(h.consuming);
-      h.restore({ preparation: Effect.fail(unavailable()) });
-      yield* h.releaseConsumption;
-      yield* connected(supervisor, 2);
+      yield* drain;
+      expect(preparations).toBe(2);
+      unchanged(h, supervisor, session);
       const preparedCount = h.prepared.length;
       h.restore();
       yield* h.wake;
       yield* drain;
       expect(h.prepared).toHaveLength(preparedCount);
-      expect(h.sockets).toHaveLength(2);
+      expect(h.sockets).toHaveLength(1);
       yield* TestClock.adjust("5 minutes");
       yield* h.wake;
-      yield* connected(supervisor, 3);
-      expect(h.sockets[2]!.target).toBe(preferred);
+      yield* connected(supervisor, 2);
+      expect(h.sockets[1]!.target).toBe(preferred);
     }),
   );
 

@@ -52,9 +52,9 @@ const makeInstance = (instanceId: ProviderInstanceId, auth: Controller): Provide
   enabled: true,
   displayName: undefined,
   continuationIdentity: { driverKind, continuationKey: instanceId },
-  get snapshot(): never {
-    throw new Error("Credential changes do not need provider snapshots");
-  },
+  snapshot: {
+    getSnapshot: Effect.succeed({ auth: { status: "unknown" } }),
+  } as unknown as ProviderInstance["snapshot"],
   get orchestrationAdapter(): never {
     throw new Error("No provider adapter is required");
   },

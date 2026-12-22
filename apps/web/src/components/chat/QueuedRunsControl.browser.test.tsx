@@ -21,17 +21,6 @@ const state = vi.hoisted(() => ({
   promote: vi.fn(async (_input: unknown): Promise<void> => undefined),
 }));
 
-vi.mock(import("../../state/server"), async (original) => {
-  const actual = await original();
-  const { Atom } = await import("effect/reactivity");
-  const config = () =>
-    Atom.make({ environment: { capabilities: { queuedRunStart: state.queuedRunStart } } });
-  return {
-    ...actual,
-    serverEnvironment: { ...actual.serverEnvironment, configValueAtom: config },
-  } as never;
-});
-
 vi.mock(import("@t3tools/client-runtime/state/thread-workflows"), async (importOriginal) => ({
   ...(await importOriginal()),
   deriveThreadQueueWorkflowState: (() => state.workflow) as never,
@@ -76,8 +65,12 @@ vi.mock(import("../../state/query"), async (importOriginal) => {
 vi.mock(import("../../state/server"), async (importOriginal) => {
   const actual = await importOriginal();
   const { Atom } = await import("effect/reactivity");
-  const config = Atom.make({
-    environment: { platform: { os: "linux" }, capabilities: {} },
+  // Built per read: the Jones queue gate reads `queuedRunStart`, which each test sets.
+  const makeConfig = () => ({
+    environment: {
+      platform: { os: "linux" },
+      capabilities: { queuedRunStart: state.queuedRunStart },
+    },
     availableEditors: [],
     settings: { providerInstances: {} },
     providers: [
@@ -89,11 +82,12 @@ vi.mock(import("../../state/server"), async (importOriginal) => {
       },
     ],
   });
+  const configAtom = Atom.readable(makeConfig);
   return {
     ...actual,
     serverEnvironment: {
       ...actual.serverEnvironment,
-      configValueAtom: (() => config) as never,
+      configValueAtom: (() => configAtom) as never,
     },
   };
 });

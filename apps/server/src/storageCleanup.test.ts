@@ -595,12 +595,14 @@ const cleanupFixture = (
         if (text.includes("orchestration_v2_effect_outbox"))
           return Effect.sync(() => (outboxStatus === null ? [] : [{ status: outboxStatus }]));
         if (text.includes("WHERE t.deleted_at IS NOT NULL"))
-          return Effect.sync(() =>
-            deletedThreads.map((thread) => ({
-              payload_json: JSON.stringify(thread),
-              workspaceRoot: repo,
-            })),
-          );
+          return sqlOverride !== undefined
+            ? Reflect.apply(sqlOverride, thisArg, argumentsList)
+            : Effect.sync(() =>
+                deletedThreads.map((thread) => ({
+                  payload_json: JSON.stringify(thread),
+                  workspaceRoot: repo,
+                })),
+              );
         if (text.includes('AS "worktreePath"'))
           // A test that supplies its own database reads the stored threads from it.
           return sqlOverride !== undefined

@@ -1257,7 +1257,15 @@ describe("Working shelf (beta)", () => {
       const serverConfigs = new Map(
         [onlineEnvironmentId, offlineEnvironmentId].map((id) => [
           id,
-          { environment: { capabilities: {} as ExecutionEnvironmentCapabilities } },
+          {
+            environment: {
+              // Jones: older servers stay supported, so rows reorder only where it is advertised.
+              capabilities: {
+                threadPinReorder: true,
+                threadActiveReorder: true,
+              } as ExecutionEnvironmentCapabilities,
+            },
+          },
         ]),
       );
       const thread = (

@@ -16507,9 +16507,14 @@ describe("CodexAdapter post-settle continuation", () => {
             ? [event.turnItem]
             : [],
         );
-        assert.lengthOf(fileChanges, 1);
-        assert.equal(fileChanges[0]?.fileName, "/w/c.ts");
-        assert.deepEqual(fileChanges[0]?.changes, [
+        // The patch shows while Codex applies it, then settles in place.
+        assert.deepEqual(
+          fileChanges.map((item) => item.status),
+          ["running", "completed"],
+        );
+        assert.equal(new Set(fileChanges.map((item) => item.id)).size, 1);
+        assert.equal(fileChanges[1]?.fileName, "/w/c.ts");
+        assert.deepEqual(fileChanges[1]?.changes, [
           { operation: "update", path: "/w/d.ts", oldPath: "/w/c.ts" },
           { operation: "delete", path: "/w/e.ts" },
           { operation: "add", path: "/w/a.ts" },
@@ -16545,21 +16550,26 @@ describe("CodexAdapter post-settle continuation", () => {
             ? [event.turnItem.diffStr]
             : [],
         );
-        assert.deepEqual(diffStrs, [
+        // The running and the completed item carry the same patch.
+        assert.lengthOf(diffStrs, 2);
+        assert.deepEqual(
+          [...new Set(diffStrs)],
           [
-            'diff --git "a//w/note.patch" "b//w/note.patch"',
-            // Upstream marks an added file's mode, as Git does.
-            "new file mode 100644",
-            "--- /dev/null",
-            '+++ "b//w/note.patch"',
-            "@@ -0,0 +1,4 @@",
-            "+--- /dev/null",
-            "++++ b//w/note.patch",
-            "+@@ -0,0 +1 @@",
-            "++payload",
-            "",
-          ].join("\n"),
-        ]);
+            [
+              'diff --git "a//w/note.patch" "b//w/note.patch"',
+              // Upstream marks an added file's mode, as Git does.
+              "new file mode 100644",
+              "--- /dev/null",
+              '+++ "b//w/note.patch"',
+              "@@ -0,0 +1,4 @@",
+              "+--- /dev/null",
+              "++++ b//w/note.patch",
+              "+@@ -0,0 +1 @@",
+              "++payload",
+              "",
+            ].join("\n"),
+          ],
+        );
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
     );
 

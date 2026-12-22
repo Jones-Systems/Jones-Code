@@ -29,6 +29,7 @@ vi.mock(
       readEnvironmentSupportsVisitedTracking: () => state.supportsVisits,
     }) as never,
 );
+vi.mock(import("../../state/session"), () => ({ readEnvironmentScope: () => true }) as never);
 vi.mock(
   import("../../state/threads"),
   () =>
@@ -136,7 +137,7 @@ async function setupTest(): Promise<AsyncDisposable> {
     vi.spyOn(document, "hasFocus").mockReturnValue(true);
     state.supportsVisits = true;
     state.visit.mockReset().mockResolvedValue(AsyncResult.success(undefined));
-    state.unread.mockClear();
+    state.unread.mockReset().mockResolvedValue(AsyncResult.success(undefined));
     useUiStateStore.setState({ threadLastVisitedAtById: {} });
     registry = AtomRegistry.make();
     container = document.createElement("div");

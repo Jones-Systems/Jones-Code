@@ -4081,28 +4081,29 @@ it.effect.each(["cancels", "settles"] as const)(
   "keeps a parent run completed while its delivery %s",
   (step) => {
     const quiescence = Quiescence.makeController();
-    const parentRead = Deferred.makeUnsafe<void>();
-    const releaseRead = Deferred.makeUnsafe<void>();
+    // Jones: reads run in a short transaction, so the parent completes from the read's own fiber.
+    let completeParent: Effect.Effect<void> | undefined;
     const threadId = ThreadId.make("thread:delivery-settlement-race");
     let deliveryRunId: RunId | undefined;
     const layer = makeTestLayer((store) => ({
       ...store,
       getThreadRecords: (id, fields, filter) =>
-        store
-          .getThreadRecords(id, fields, filter)
-          .pipe(
-            Effect.tap(() =>
-              deliveryRunId !== undefined &&
-              (step === "cancels" ? filter?.messageRunIds : filter?.runIds)?.includes(
-                deliveryRunId,
-              ) &&
-              fields.some((field) => field === "subagents")
-                ? Deferred.succeed(parentRead, undefined).pipe(
-                    Effect.andThen(Deferred.await(releaseRead)),
-                  )
-                : Effect.void,
-            ),
+        store.getThreadRecords(id, fields, filter).pipe(
+          Effect.tap(() =>
+            completeParent !== undefined &&
+            deliveryRunId !== undefined &&
+            (step === "cancels" ? filter?.messageRunIds : filter?.runIds)?.includes(
+              deliveryRunId,
+            ) &&
+            fields.some((field) => field === "subagents")
+              ? Effect.suspend(() => {
+                  const complete = completeParent!;
+                  completeParent = undefined;
+                  return complete;
+                })
+              : Effect.void,
           ),
+        ),
     })).pipe(Layer.provide(Layer.succeed(Quiescence.Quiescence, quiescence.tracker)));
     return Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -4208,31 +4209,24 @@ it.effect.each(["cancels", "settles"] as const)(
         delegatedCompletion: { parentRunId: parent.id, generation: 1, taskIds: [task.id] },
       });
       deliveryRunId = (yield* runFor(deliveryMessageId)).id;
-      const cancel = yield* orchestrator
-        .dispatch({
-          type: "queued-run.cancel",
-          commandId: CommandId.make("cancel:delivery-settlement-race"),
+      completeParent = projections
+        .apply({
+          id: EventId.make("event:delivery-settlement-race:completed"),
+          type: "run.updated",
           threadId,
-          runId: deliveryRunId,
+          runId: parent.id,
+          occurredAt: completedAt,
+          payload: { ...parentLifecycle, status: "completed", startedAt: now, completedAt },
         })
-        .pipe(Effect.forkChild);
-
-      yield* Deferred.await(parentRead);
-      yield* eventSink.write({
-        events: [
-          {
-            id: EventId.make("event:delivery-settlement-race:completed"),
-            type: "run.updated",
-            threadId,
-            runId: parent.id,
-            occurredAt: completedAt,
-            payload: { ...parentLifecycle, status: "completed", startedAt: now, completedAt },
-          },
-        ],
+        .pipe(Effect.orDie);
+      yield* orchestrator.dispatch({
+        type: "queued-run.cancel",
+        commandId: CommandId.make("cancel:delivery-settlement-race"),
+        threadId,
+        runId: deliveryRunId,
       });
-      yield* Deferred.succeed(releaseRead, undefined);
-      yield* Fiber.join(cancel);
       yield* quiescence.awaitIdle;
+      assert.isUndefined(completeParent);
 
       const settled = yield* runFor(parentMessageId);
       assert.equal(settled.status, "completed");

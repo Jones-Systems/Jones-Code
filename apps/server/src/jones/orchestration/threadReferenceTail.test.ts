@@ -189,7 +189,7 @@ const tracePayloadStatements = () => {
         }
         if (
           typeof query === "string" &&
-          /SELECT\s+(?:item\.thread_id,\s*item\.turn_item_id,\s*item\.)?payload_json\s+FROM\s+orchestration_v2_projection_turn_items\b/.test(
+          /SELECT\s+(?:item\.thread_id,\s*item\.turn_item_id,\s*item\.)?payload_json\s+FROM\s+(?:json_each\(\?\) AS wanted\s+CROSS JOIN\s+)?orchestration_v2_projection_turn_items\b/.test(
             query,
           )
         ) {

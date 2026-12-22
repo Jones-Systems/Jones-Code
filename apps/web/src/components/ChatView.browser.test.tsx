@@ -2147,7 +2147,11 @@ it.each([
   ["its file finishes uploading", true],
   ["the thread's earlier command is answered", false],
 ])("a sent message keeps its prompt in the saved draft until %s", async (_until, hasFile) => {
-  const thread = threadWithHistory(hasFile ? "thread-56383" : "thread-behind-command", 1);
+  const thread = {
+    ...threadWithHistory(hasFile ? "thread-56383" : "thread-behind-command", 1),
+    // Jones: only an unread thread records a visit when it opens.
+    lastVisitedAt: null,
+  };
   const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
   using _environment = installFakeEnvironment([thread], {
     acceptCommands: true,
@@ -2183,6 +2187,12 @@ it.each([
     input!.dispatchEvent(new Event("change", { bubbles: true }));
     await expect.element(page.getByText("build.log").first()).toBeVisible();
     await userEvent.click(editor);
+  } else {
+    // Jones: opening a thread records its visit only after the read dwell.
+    await vi.waitFor(
+      () => expect(dispatchedCommands().map((sent) => sent.type)).toContain("thread.visit"),
+      { timeout: 8_000 },
+    );
   }
   await insertText("Summarise the slowest steps");
   await userEvent.keyboard("{Enter}");

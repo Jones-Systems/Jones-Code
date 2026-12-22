@@ -2972,11 +2972,18 @@ it.effect.each([
           providerSessionId,
           modelSelection,
           runtimePolicy,
+          ...makeTestAdmission().input,
         });
         yield* TestClock.adjust(startMs);
         yield* Ref.set(armed, true);
         const opening = yield* manager
-          .open({ threadId: second, providerSessionId, modelSelection, runtimePolicy })
+          .open({
+            threadId: second,
+            providerSessionId,
+            modelSelection,
+            runtimePolicy,
+            ...makeTestAdmission().input,
+          })
           .pipe(Effect.forkChild({ startImmediately: true }));
         yield* Deferred.await(paused);
         yield* TestClock.adjust(200);
@@ -9361,9 +9368,12 @@ const makeTestProviderInstance = (
   enabled: true,
   displayName: undefined,
   continuationIdentity: { driverKind: CODEX_DRIVER, continuationKey: instanceId },
-  get snapshot(): never {
-    throw new Error("Sign-out does not refresh provider snapshots");
-  },
+  // Sign-out carries the snapshot along but must not read it.
+  snapshot: {
+    get getSnapshot(): never {
+      throw new Error("Sign-out does not refresh provider snapshots");
+    },
+  } as never,
   get orchestrationAdapter(): ProviderAdapter.ProviderAdapter["Service"] {
     if (adapter !== undefined) return adapter;
     throw new Error("Sign-out does not need an adapter");

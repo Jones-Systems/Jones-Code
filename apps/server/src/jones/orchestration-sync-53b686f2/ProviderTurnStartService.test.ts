@@ -440,6 +440,7 @@ function startWithMissingWorktree(
           pruneWorktrees,
           createWorktree,
           listLocalBranchNames,
+          repositoryRoot: (cwd) => Effect.succeed(cwd),
           ...(recovery === undefined
             ? {}
             : {
@@ -470,12 +471,14 @@ function startWithMissingWorktree(
           getById: () =>
             Effect.succeedSome({
               workspaceRoot: native?.projectRoot ?? "/tmp/provider-turn-start-project",
+              trackedFolders: [],
             } as never),
         }),
         Layer.mock(ProjectStore.ProjectStoreV2)({
           get: () =>
             Effect.succeedSome({
               workspaceRoot: native?.projectRoot ?? "/tmp/provider-turn-start-project",
+              trackedFolders: [],
             } as never),
         }),
         layerDelegateLaunches,
@@ -1853,7 +1856,12 @@ function makeLocalCommandHarness(
   const resolveRuntimePolicy = vi.fn(
     ({ thread }: Parameters<RuntimePolicy.RuntimePolicyV2Shape["resolve"]>[0]) =>
       Effect.succeed({
-        cwd: thread.worktreePath ?? "/tmp/native-account-command",
+        // The project folder: a policy outside it makes the start lease that folder and read again.
+        cwd:
+          thread.worktreePath ??
+          input.recreation?.projectRoot ??
+          input.workspaceRoot ??
+          "/tmp/native-account-project",
         runtimeMode: thread.runtimeMode,
       } as never),
   );
@@ -1953,7 +1961,8 @@ function makeLocalCommandHarness(
     id: projection.thread.projectId,
     workspaceRoot:
       input.recreation?.projectRoot ?? input.workspaceRoot ?? "/tmp/native-account-project",
-  } as Project;
+    trackedFolders: [],
+  } as unknown as Project;
   let setupPending = input.recreatedBeforeDispatch === true;
   const markSetupPending = vi.fn(() => Effect.void);
   const setupDone = vi.fn<ThreadWorktreeRestore["Service"]["setupDone"]>(() => Effect.void);
@@ -2084,6 +2093,7 @@ function makeLocalCommandHarness(
               listLocalBranchNames: () => Effect.succeed(["feature/restore"]),
               createWorktree,
               updateWorktreeSubmodules,
+              repositoryRoot: (cwd) => Effect.succeed(cwd),
             })
           : Layer.succeed(GitWorkflow.GitWorkflowService, input.gitWorkflow),
         Layer.mock(ProjectService.ProjectService)({
@@ -4503,6 +4513,8 @@ effectIt.effect.each(["complete", "expired", "cancelled", "selection-changed"] a
         ],
       });
       const starting = yield* harness.startWithRetry.pipe(Effect.forkChild);
+      // The start reads the project's folders from disk, which the test clock does not wait for.
+      yield* Effect.promise(() => vi.waitFor(() => expect(detach).toHaveBeenCalledTimes(1)));
       yield* TestClock.adjust("1 minute");
       expect(starting.pollUnsafe()).toBeUndefined();
       expect(harness.projection().runs.at(-1)?.status).toBe("starting");

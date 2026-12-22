@@ -3634,7 +3634,10 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
     (state) =>
       Effect.gen(function* () {
         const previous = yield* openCodexHarness({ scenario: "codex-previous-session" });
-        const providerThread = previous.thread.currentProviderThread();
+        // Jones: a stored generation proves another process loaded the thread, and unload leaves
+        // it alone. Only a row without one reaches Codex's archive check.
+        const { runtimeIdentity: _runtimeIdentity, ...providerThread } =
+          previous.thread.currentProviderThread();
         const id = previous.nativeThreadId();
         const { harness, controller } = yield* openCodexHarness({
           scenario: "codex-restarted-session",
@@ -3830,8 +3833,6 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
       const resuming = yield* thread.resume().pipe(Effect.forkChild({ startImmediately: true }));
       yield* Deferred.await(resumeSent);
 
-      const { terminal } = yield* other.turn("work");
-      assert.equal(terminal.status, "completed");
       yield* other.applyTitle("New title");
       assert.deepEqual(renames(), []);
 
@@ -3844,6 +3845,10 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
           name: "New title",
         },
       ]);
+      // Jones: startups share one lifecycle permit per Codex process, so another thread's turn
+      // waits for the resume, within the startup budget, instead of overtaking it.
+      const { terminal } = yield* other.turn("work");
+      assert.equal(terminal.status, "completed");
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
