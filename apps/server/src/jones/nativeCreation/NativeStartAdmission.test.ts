@@ -11,6 +11,7 @@ import {
   RunAttemptId,
   RunId,
   ThreadId,
+  WORKSPACE_MISSING_ERROR_CODE,
   type OrchestrationV2Run,
   type OrchestrationV2ProviderThread,
 } from "@t3tools/contracts";
@@ -67,6 +68,8 @@ function fixture(
     originalNativeId?: string;
     prefix?: "refused" | "crossed" | "unknown";
     unclaimed?: number;
+    /** Settles the source start instead of cancelling it, with this failure code. */
+    settledCode?: string | null;
     pruned?: boolean;
     generation?: string;
     chained?: boolean;
@@ -153,7 +156,7 @@ function fixture(
     commandId: sourceCommandId,
     id: `effect:${sourceCommandId}:provider-turn.start:${sourceId}`,
     request: { type: "provider-turn.start" as const, runId: sourceId },
-    status: "cancelled" as const,
+    status: options.settledCode === undefined ? ("cancelled" as const) : ("succeeded" as const),
     leaseOwner: null,
     attemptCount: options.unclaimed ?? 0,
     payloadIdentity: JSON.stringify({ type: "provider-turn.start", runId: sourceId }),
@@ -317,6 +320,7 @@ function fixture(
           runs: [source],
           attempts: [sourceAttempt],
           providerThreads: [provider],
+          turnItems: [{ type: "error", failure: { code: options.settledCode ?? null } }],
         } as never),
     }),
     Layer.mock(PreparedStartCheckout)({
@@ -459,6 +463,22 @@ it.effect.each([
         attemptId,
         providerThread: provider,
       });
+      assert.equal(yield* capture.classifyResume, expected);
+    }).pipe(Effect.provide(f.layer));
+  },
+);
+
+it.effect.each([
+  [1, WORKSPACE_MISSING_ERROR_CODE, "unsent"],
+  [2, WORKSPACE_MISSING_ERROR_CODE, "held"],
+  [1, null, "held"],
+] as const)(
+  "original settled effect count=%s, failure=%s classifies %s",
+  ([count, settledCode, expected]) => {
+    const f = fixture({ unclaimed: count, settledCode });
+    return Effect.gen(function* () {
+      const owner = yield* StartAdmission.StartAdmission;
+      const capture = yield* owner.capture({ threadId, run, attemptId, providerThread: provider });
       assert.equal(yield* capture.classifyResume, expected);
     }).pipe(Effect.provide(f.layer));
   },
