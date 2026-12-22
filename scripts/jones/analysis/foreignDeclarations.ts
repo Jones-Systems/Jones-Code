@@ -25,7 +25,7 @@ export const sourcePins = {
   },
   pgrep: {
     "apps/desktop/scripts/electron-launcher.test.mjs":
-      "f25bc78386ed6be81f9a2a04962600b3582f53ac5b0187594a233d183b77bb22",
+      "433980549f10b21f70854a6cc8993528a38193192b3ac32dcb054406ed972ad7",
   },
   hyprctl: {
     "apps/desktop/src/app/DesktopPreReadyPlatform.ts":
