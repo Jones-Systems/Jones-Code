@@ -9,7 +9,7 @@ import {
   usePendingUserInputAnswers,
   usePendingUserInputQuestionIndex,
 } from "../../questionAttachments";
-import { startAnswerDraftBridge } from "./answerDraftBridge";
+import { readLocalAnswerDraft, startAnswerDraftBridge } from "./answerDraftBridge";
 
 const localKey = userInputDraftKey("env-1", "thread-1", "request-1");
 const sharedKey = answerDraftKey("env-1", "thread-1", "request-1");
@@ -23,7 +23,11 @@ function resetLocalDrafts() {
 function bridge(beforeStart?: () => void) {
   resetLocalDrafts();
   beforeStart?.();
-  const shared = createAnswerDraftStore({ windowId: "test", createChannel: () => null });
+  const shared = createAnswerDraftStore({
+    windowId: "test",
+    createChannel: () => null,
+    readLocalDraft: readLocalAnswerDraft,
+  });
   const stop = startAnswerDraftBridge(shared);
   return {
     shared,
@@ -96,6 +100,45 @@ describe("answer draft bridge", () => {
 
     app.shared.setQuestionIndex(sharedKey, 1);
     expect(usePendingUserInputQuestionIndex.getState()[localKey]).toBe(1);
+  });
+
+  describe("after the shared draft was retired while the question is still open", () => {
+    const answers = { first: { customAnswer: "long answer" } };
+    const retired = () => {
+      const app = bridge();
+      setLocalAnswers(answers);
+      usePendingUserInputQuestionIndex.setState({ [localKey]: 1 });
+      app.shared.prune(new Set());
+      expect(app.shared.get(sharedKey)).toBeUndefined();
+      return app;
+    };
+
+    it("keeps the answers when the question changes", () => {
+      using app = retired();
+      usePendingUserInputQuestionIndex.setState({ [localKey]: 0 });
+      expect(usePendingUserInputAnswers.getState()[localKey]).toEqual(answers);
+      expect(app.shared.get(sharedKey)).toMatchObject({ answers, questionIndex: 0 });
+    });
+
+    it("stays on the open question when an answer changes", () => {
+      using app = retired();
+      const next = { ...answers, second: { customAnswer: "pasted" } };
+      setLocalAnswers(next);
+      expect(usePendingUserInputQuestionIndex.getState()[localKey]).toBe(1);
+      expect(app.shared.get(sharedKey)).toMatchObject({ answers: next, questionIndex: 1 });
+    });
+
+    it.each(["inline", "popout"] as const)("keeps both when the %s panel claims it", (surface) => {
+      using app = retired();
+      app.shared.claimLease(sharedKey, surface);
+      expect(usePendingUserInputAnswers.getState()[localKey]).toEqual(answers);
+      expect(usePendingUserInputQuestionIndex.getState()[localKey]).toBe(1);
+      expect(app.shared.get(sharedKey)).toMatchObject({
+        answers,
+        questionIndex: 1,
+        lease: surface,
+      });
+    });
   });
 
   it("leaves keys that are not request drafts alone", () => {
