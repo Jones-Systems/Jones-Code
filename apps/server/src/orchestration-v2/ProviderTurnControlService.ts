@@ -704,6 +704,9 @@ export const layer: Layer.Layer<
                   message.notification.source.kind === "delegated_task" &&
                   message.notification.outcome === "updated"
                 ) &&
+                  // Jones: a launch completion steers without a goal. The orchestrator steers one
+                  // only into a session whose steer receipts prove the model read it.
+                  !isLaunchCompletion(message) &&
                   fresh.providerThread?.goal?.status !== "active") ||
                 (stopped?.turnItems.length ?? 0) > 0)) ||
             fresh.run?.id !== run.id ||
@@ -813,8 +816,11 @@ export const layer: Layer.Layer<
                       Effect.map(({ providerTurn }) => providerTurn?.status === "completed"),
                       Effect.orElseSucceed(() => false),
                     ));
+                  // Jones: a launch completion's steer receipt reports whether it was read, and
+                  // an unread one is requeued, so its failed steer is not an unknown delivery.
                   if (
                     message.notification !== undefined &&
+                    !isLaunchCompletion(message) &&
                     !explicitlyNotDelivered &&
                     !rejectedByCompletedTurn
                   ) {
