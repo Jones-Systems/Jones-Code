@@ -936,10 +936,16 @@ function batchRetirementFixture(count: number) {
 
 async function openRetireAll(screen: Screen) {
   await screen.getByRole("button", { name: /Last run/ }).click();
-  await screen
+  const retireAll = screen
     .getByRole("region", { name: "env-a: Ready to retire", exact: true })
-    .getByRole("button", { name: "Retire all", exact: true })
-    .click();
+    .getByRole("button", { name: "Retire all", exact: true });
+  await expect.element(retireAll).toBeInTheDocument();
+  const collapsiblePanel = screen.container.querySelector<HTMLElement>(
+    '[data-slot="collapsible-panel"]',
+  )!;
+  retireAll.element().scrollIntoView({ block: "center" });
+  expect(collapsiblePanel.scrollTop).toBe(0);
+  await retireAll.click();
   return page.getByRole("alertdialog", { name: /Retire .* worktrees on env-a/ });
 }
 
