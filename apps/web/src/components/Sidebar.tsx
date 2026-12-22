@@ -21,6 +21,7 @@ import { ensureEnvironmentScope } from "../state/session";
 import { SIDEBAR_DRAG_DISTANCE } from "./Sidebar.pointer";
 import { usePendingSidebarThreads } from "../jones/pendingSends/sidebar";
 import { nextThreadStatusWakeAt } from "../jones/threadStatusFilter/model";
+import { recentThreadRoster } from "../jones/threadStatusFilter/recentThreads";
 import { useThreadStatusFilter } from "../jones/threadStatusFilter/useThreadStatusFilter";
 import { filterSidebarEnvironmentThreads } from "../jones/environmentFilters/model";
 import { useSidebarEnvironmentFilter } from "../jones/environmentFilters/useSidebarEnvironmentFilter";
@@ -615,6 +616,7 @@ function threadShellKey(thread: Pick<SidebarThreadSummary, "environmentId" | "id
 }
 
 const NO_DRAGGED_ORDER: readonly string[] = [];
+const NO_REORDERABLE_KEYS: ReadonlySet<string> = new Set();
 function resolveDraggedSettledOrder(
   drag: { readonly activeKey: string; readonly occurredAt: string },
   threadByKey: ReadonlyMap<string, EnvironmentThreadShell>,
@@ -706,7 +708,8 @@ function useSidebarThreads(input: {
     statusFilter,
     cycleStatusFilter,
     hideWorkingThreads,
-    filterPinnedThreads,
+    showRecentThreads,
+    showAllThreads,
     counts: statusCounts,
     threads: globallyVisibleThreads,
   } = useThreadStatusFilter(sidebarThreads, "current", statusWakeAt, routeRowThreadKey);
@@ -717,7 +720,10 @@ function useSidebarThreads(input: {
     statusWakeAt,
     routeRowThreadKey,
   );
-  const visibleThreads = input.workstreamsEnabled ? personalVisibleThreads : globallyVisibleThreads;
+  // Jones: Recent replaces groups, pins, folders and the Working shelf with one computed list.
+  const recentView = statusFilter === "recent";
+  const visibleThreads =
+    input.workstreamsEnabled && !recentView ? personalVisibleThreads : globallyVisibleThreads;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- schedules the status roster's precise snooze wake, including filtered rows
   useEffect(() => {
     // oxlint-disable-next-line react/purity -- the effect samples the clock to schedule the next snooze wake
@@ -774,13 +780,15 @@ function useSidebarThreads(input: {
   });
 
   const { snoozedThreads, settledThreads } = partition;
-  const { pinnedThreads, activeThreads, workingThreads } = input.workstreamsEnabled
-    ? personalSidebarRoster(
-        workstreamSnooze.visibleState,
-        partition,
-        workstreamSnooze.keepsAwakeMemberUnassigned,
-      )
-    : partition;
+  const { pinnedThreads, activeThreads, workingThreads } = recentView
+    ? recentThreadRoster(partition)
+    : input.workstreamsEnabled
+      ? personalSidebarRoster(
+          workstreamSnooze.visibleState,
+          partition,
+          workstreamSnooze.keepsAwakeMemberUnassigned,
+        )
+      : partition;
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
   const olderSettledShelf = useOlderSettledShelf({
     scopes: resolveOlderSettledScopes({
@@ -817,7 +825,7 @@ function useSidebarThreads(input: {
     visibleWorkingThreads,
   } = shelves;
   const projectFolders =
-    folderGroups === null
+    folderGroups === null || recentView
       ? null
       : groupSidebarThreadsByProject(folderGroups, activeThreads, keepEmpty).map((folder) => {
           const collapsed = !resolveProjectExpanded(
@@ -880,6 +888,14 @@ function useSidebarThreads(input: {
   };
   return {
     ...partition,
+    // The Recent order is computed, so no row can be dragged to a new place in it.
+    ...(recentView
+      ? {
+          draggableThreadKeys: NO_REORDERABLE_KEYS,
+          activeReorderableThreadKeys: NO_REORDERABLE_KEYS,
+        }
+      : {}),
+    recentView,
     pinnedThreads,
     activeThreads,
     workingThreads,
@@ -899,7 +915,8 @@ function useSidebarThreads(input: {
     statusFilter,
     cycleStatusFilter,
     hideWorkingThreads,
-    filterPinnedThreads,
+    showRecentThreads,
+    showAllThreads,
     statusCounts,
     workingShelfEnabled,
     searchableThreads: [
@@ -1752,6 +1769,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           }),
         );
   const {
+    recentView,
     workingShelfEnabled,
     pinnedThreads,
     draggableThreadKeys,
@@ -1798,7 +1816,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     statusFilter,
     cycleStatusFilter,
     hideWorkingThreads,
-    filterPinnedThreads,
+    showRecentThreads,
+    showAllThreads,
     statusCounts,
   } = useSidebarThreads({
     excludedEnvironmentIds: jonesExcludedEnvironmentIds,
@@ -1825,8 +1844,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
   });
 
+  // Workstreams stay enabled in Recent, for menus and snoozes, but no group is drawn.
+  const workstreamLayout = workstreamsEnabled && !recentView;
+
   useWorkstreamSidebarReveal({
     openSidebar: () => {
+      if (recentView) showAllThreads();
       if (isMobile) setOpenMobile(true);
       else setSidebarOpen(true);
     },
@@ -1901,11 +1924,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     ...visibleSnoozedThreads,
     ...renderedSettledThreads,
   ];
-  const orderedThreads = workstreamsEnabled
+  const orderedThreads = workstreamLayout
     ? [...workstreamActiveThreads.visible, ...orderedShelfThreads]
     : null;
   const listedThreadKeys = orderedThreads?.map(threadShellKey) ?? fallbackOrderedThreadKeys;
-  const traversalThreadKeys = workstreamsEnabled
+  const traversalThreadKeys = workstreamLayout
     ? [...workstreamActiveThreads.traversal, ...orderedShelfThreads].map(threadShellKey)
     : fallbackOrderedThreadKeys;
   const threadByKey = orderedThreads
@@ -1919,7 +1942,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     useSidebarOutlines({
       sections: [
         ["pinned", pinnedThreads],
-        ["active", projectFolders === null ? activeThreads : []],
+        ["active", projectFolders === null && !recentView ? activeThreads : []],
         ["working", workingShelfExpanded ? visibleWorkingThreads : []],
         ["snoozed", snoozedShelfExpanded ? visibleSnoozedThreads : []],
         ["settled", settledShelfExpanded ? renderedSettledThreads : []],
@@ -2064,7 +2087,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const routeDraftRowKey = `draft:${routeDraftIdForRows}`;
   const routeRowKey = draftIdByRowKey.has(routeDraftRowKey) ? routeDraftRowKey : routeRowThreadKey;
   const hiddenRowNeighbor = useHiddenPersonalSidebarNeighbor(
-    workstreamsEnabled ? routeRowKey : null,
+    workstreamLayout ? routeRowKey : null,
     traversalRowKeys,
     () => [
       ...draftRowKeys,
@@ -3094,14 +3117,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       return [];
     }
     const items: SidebarListItem[] = [];
-    if (!workstreamsEnabled) {
+    if (!workstreamLayout) {
       items.push({ kind: "marker", marker: "pinned-header" }, ...rowsOf(pinnedThreads, "pinned"), {
         kind: "marker",
         marker: "pinned-divider",
       });
     }
     const activeRows = rowsOf(
-      workstreamsEnabled ? workstreamActiveThreads.unassigned : workstreamGrouping.ungrouped,
+      recentView
+        ? activeThreads
+        : workstreamsEnabled
+          ? workstreamActiveThreads.unassigned
+          : workstreamGrouping.ungrouped,
       "active",
     );
     items.push({ kind: "marker", marker: "active-placeholder" });
@@ -4803,7 +4830,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           statusFilter={statusFilter}
           onCycleStatusFilter={cycleStatusFilter}
           onHideWorkingThreads={hideWorkingThreads}
-          onFilterPinnedThreads={filterPinnedThreads}
+          onShowRecentThreads={showRecentThreads}
           onOpenJarvisDispatcher={(target) =>
             void navigateToThread(scopeThreadRef(target.environmentId, target.threadId))
           }
@@ -5338,12 +5365,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           />
                         );
                         const items: ReactNode[] = [
-                          workstreamsEnabled ? (
+                          workstreamLayout ? (
                             <li key="native-workstream-groups" className="list-none">
                               <WorkstreamNativeSidebar
                                 controller={workstreamController.controller}
                                 retainedPeek={workstreamActiveThreads.retainedPeek}
                                 clearRetainedPeek={workstreamActiveThreads.clearRetainedPeek}
+                                onShowRecent={showRecentThreads}
                                 nameIconProjects={nameIconProjects}
                                 newThreadAction={newWorkstreamThreadAction}
                                 drafts={drafts}
@@ -5488,7 +5516,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           }
                           if (item.kind === "thread") {
                             // The mounted Workstream section owns every active row, including Unassigned.
-                            if (workstreamsEnabled && item.section === "active") continue;
+                            if (workstreamLayout && item.section === "active") continue;
                             // Folders draw active rows in their own place below.
                             if (projectFolders !== null && item.section === "active") continue;
                             if (!item.hidden)
@@ -5496,7 +5524,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             continue;
                           }
                           if (item.marker === "active-placeholder") {
-                            if (workstreamsEnabled) continue;
+                            if (workstreamLayout) continue;
                             items.push(
                               <li key="dispatcher" className="list-none">
                                 {dispatcherCard}
@@ -5563,7 +5591,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               );
                               break;
                             case "active-placeholder":
-                              if (workstreamsEnabled) break;
+                              if (workstreamLayout) break;
                               items.push(
                                 <SidebarSectionPlaceholder
                                   key="active-placeholder"

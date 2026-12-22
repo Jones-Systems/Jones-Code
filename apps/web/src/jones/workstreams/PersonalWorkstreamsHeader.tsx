@@ -3,7 +3,7 @@ import { ChevronDownIcon, MinusIcon, PlusIcon } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { observePersonalStatusSpacing, PersonalStatusPill } from "./PersonalStatusPill";
 import type { PersonalThreadSummary } from "./personalPresentation";
-import type { PersonalStatusFilter } from "./personalStatusFilter";
+import type { PersonalRecentAction, PersonalStatusFilter } from "./personalStatusFilter";
 
 /**
  * Inline header above the named Workstream groups: bulk expand/collapse, one
@@ -18,6 +18,7 @@ export function PersonalWorkstreamsHeader({
   onCollapseAll,
   statusFilter,
   onStatusFilterChange,
+  recent,
   controlsId,
 }: {
   summary: Pick<PersonalThreadSummary, "running" | "attention" | "done">;
@@ -27,6 +28,7 @@ export function PersonalWorkstreamsHeader({
   onCollapseAll: () => void;
   statusFilter: PersonalStatusFilter | null;
   onStatusFilterChange: (filter: PersonalStatusFilter | null) => void;
+  recent?: PersonalRecentAction | undefined;
   controlsId: string;
 }) {
   const rowRef = useRef<HTMLDivElement>(null);
@@ -93,6 +95,7 @@ export function PersonalWorkstreamsHeader({
           summary={summary}
           statusFilter={statusFilter}
           onStatusFilterChange={onStatusFilterChange}
+          recent={recent}
         />
         <span aria-hidden className="size-5" />
       </div>
