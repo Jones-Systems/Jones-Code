@@ -303,7 +303,7 @@ const mutateDevice = (
   action: Parameters<typeof AgentDeviceInteraction.mutate>[1],
 ) =>
   resolveOpenSession(input).pipe(
-    Effect.flatMap((session) => AgentDeviceInteraction.mutate(session, action)),
+    Effect.flatMap((session) => AgentDeviceInteraction.mutate(session, action, settleClaims)),
   );
 
 const handlers = {
@@ -358,6 +358,8 @@ const handlers = {
             "Agent device access requires enabled device support, agent access, and an available simulator platform on this host.",
         });
       }
+      // The client runs here even for an SSH host, whose own readiness does not install it.
+      yield* devices.prepareAgentLauncher;
       const session = yield* devices
         .open(
           {
@@ -433,7 +435,9 @@ const handlers = {
     mutateDevice(input, { kind: "open", appId: input.appId, relaunch: input.relaunch }),
   ),
   device_snapshot: McpToolAccess.readsAsCaller((input) =>
-    resolveOpenSession(input).pipe(Effect.flatMap(AgentDeviceInteraction.snapshot)),
+    resolveOpenSession(input).pipe(
+      Effect.flatMap((session) => AgentDeviceInteraction.snapshot(session, settleClaims)),
+    ),
   ),
   device_press: McpToolAccess.actsAsCaller((input) =>
     mutateDevice(input, { kind: "press", ref: input.ref }),

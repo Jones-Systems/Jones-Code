@@ -997,6 +997,7 @@ it.effect.each(["shutdown", "close"] as const)(
         undefined,
         undefined,
         {
+          prepare: Effect.void,
           bind: ({ session }) =>
             Effect.gen(function* () {
               if (pauseBind) {
