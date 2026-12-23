@@ -1680,6 +1680,186 @@ async function automaticRetentionFixture(root, setup = "") {
   return { manifestPath, calls, run };
 }
 
+// Four manual installs, then two automatic updates with the selection and attempt records they leave behind.
+const mixedSeed = String.raw`
+updates = manifest_path.parent / 'jones-updates'
+transactions = updates / 'transactions'
+def journal(digit, at, **fields):
+    path = transactions / (digit * 64) / 'journal.json'
+    durable(path, dict(read(path) if path.exists() else {}, **fields))
+    os.utime(path, ns=(at, at))
+def automatic(digit, prior, at):
+    identifier, handle = digit * 64, 'abcdef'[int(digit) % 6] * 64
+    directory = transactions / identifier
+    directory.mkdir(parents=True)
+    pair_state(prior, directory / 'previous-pair')
+    selection = updates / 'staging' / (digit + '.json')
+    durable(selection, {'active': prior, 'app': {'handle': handle}})
+    sha = digest(selection)
+    key = hashlib.sha256((str(selection) + '\n' + sha).encode()).hexdigest()
+    durable(updates / 'attempt-selections' / (key + '.json'),
+            {'protocol': 1, 'transactionId': identifier, 'stagedHandle': handle, 'selectionPath': str(selection), 'selectionSha256': sha, 'expected': prior})
+    claim = preparation_claim(prior, handle, identifier, selection, sha)
+    for name, value in (('prepare-intent.json', claim), ('prepare-dispatched.json', claim), ('continuation.json', dict(claim, prepared=True))):
+        durable(directory / name, value)
+    intent = {'protocol': 1, 'transactionId': identifier, 'expected': prior, 'staged': {'handle': handle},
+              'continuationReceipt': str(directory / 'continuation.json'), 'processes': [{'pid': 1, 'identity': 'synthetic'}], 'listener': 'synthetic'}
+    durable(directory / 'intent.json', intent)
+    journal(digit, at, intent=intent, phase='resumed', pairedState=str(directory / 'previous-pair'))
+    return dict(base, generation=identifier, transactionId=identifier)
+fifth = automatic('5', manifest_for('x'), 5 * 10 ** 18)
+sixth = automatic('6', fifth, 6 * 10 ** 18)
+durable(manifest_path, sixth)
+older = ['manual:' + W[name] for name in chain] + ['warm:' + '5' * 64]
+running = 'warm:' + '6' * 64
+def offered(): return install_retention_plan()['databaseCandidates']
+def kept(): return {value['snapshot']: value['reason'] for value in install_retention_plan()['preservedDatabases']}
+def copy(snapshot): return database_directory(*snapshot.split(':')) / 'previous-pair' / 'state.sqlite'
+`;
+const mixedPython = (body) => lineagePython(`${mixedSeed}\n${body}`);
+
+NodeTest.test("R2: only the running version's database copy stays across mixed installs", () =>
+  mixedPython(String.raw`
+plan = install_retention_plan()
+assert plan['mode'] == 'propose' and plan['databaseCandidates'] == older and plan['preservedDatabases'] == [], plan
+assert plan['databaseBytes'] == 6 * len(older), plan['databaseBytes']
+assert install_retention_summary()['databaseBytes'] == plan['databaseBytes']
+# The proposal never widens what startup retires without the setting.
+assert plan['snapshot']['warmKeep'] == ['5' * 64, '6' * 64] and plan['candidates'] == []
+result = retirement_command('inspect-retirement', sixth, '5' * 64)
+assert result['reason'] == 'protected-recovery-parent', result
+# A manual install over automatic updates moves the kept copy to that install.
+W['y'] = '7' * 64
+earlier = manifest_for
+prior_of = lambda name: 'sixth'
+manifest_for = lambda name: sixth if name == 'sixth' else earlier(name)
+install('y', 7 * 10 ** 18)
+durable(manifest_path, manifest_for('y'))
+assert offered() == older + [running] and kept() == {}, (offered(), kept())
+assert copy('manual:' + W['y']).exists()
+`),
+);
+
+NodeTest.test("R2: nothing is offered unless the running version's own copy is intact", () =>
+  mixedPython(String.raw`
+pair = copy(running).parent
+unproved = {running: 'running-version-copy-unproved'}
+for name in ('state.sqlite', 'state.sqlite-wal', 'environment-id'):
+    (pair / name).rename(root / 'saved')
+    assert offered() == [] and kept() == unproved, name
+    (root / 'saved').rename(pair / name)
+os.link(copy(running), root / 'second-link')
+assert offered() == [] and kept() == unproved
+(root / 'second-link').unlink()
+assert offered() == older
+journal('6', 6 * 10 ** 18, recoveryReserveCleanup='held')
+assert offered() == []
+journal('6', 6 * 10 ** 18, recoveryReserveCleanup='released')
+assert offered() == older
+ready = database_retirement_command(False, [running])
+assert database_retirement_command(True, [running], ready['planSha256'])['status'] == 'retired'
+assert offered() == [] and kept() == unproved
+durable(manifest_path, dict(sixth, generation='bootstrap', transactionId='bootstrap'))
+assert offered() == []
+`),
+);
+
+NodeTest.test("R2: a missing or damaged install record keeps every copy", () =>
+  mixedPython(String.raw`
+previous = transactions / ('5' * 64)
+for path in (manual / W['w2'] / 'receipt.json', previous / 'journal.json', previous / 'previous-pair' / 'pair.json'):
+    raw, info = path.read_bytes(), path.stat()
+    for damage in (None, b'{', b'{}'):
+        path.unlink(missing_ok=True)
+        if damage is not None: path.write_bytes(damage)
+        before = tree()
+        held = propose_install_retention()
+        assert held['status'] == 'held' and 'databaseCandidates' not in held, (path, damage, held)
+        assert tree() == before
+    path.write_bytes(raw)
+    os.utime(path, ns=(info.st_mtime_ns, info.st_mtime_ns))
+assert offered() == older
+# Damage confined to one copy keeps that copy without holding the others.
+(copy(older[0]).parent / 'state.sqlite-shm').unlink()
+(copy(older[4]).parent / 'state.sqlite-wal').rename(root / 'saved')
+assert offered() == older[1:4] and kept() == {older[0]: 'unproved', older[4]: 'unproved'}, (offered(), kept())
+`),
+);
+
+NodeTest.test("R2: unresolved installs, live selections and newer copies stay pinned", () =>
+  mixedPython(String.raw`
+def without(name): return [value for value in older if value != 'manual:' + W[name]]
+journal('5', 5 * 10 ** 18, recoveryReserveCleanup='held')
+assert offered() == older[:3] and kept() == {'manual:' + W['x']: 'pinned'}, (offered(), kept())
+journal('5', 5 * 10 ** 18, recoveryReserveCleanup='released')
+assert offered() == older
+# A selection for a version no finished install replaced can still be acted on.
+pending = updates / 'staging' / 'pending.json'
+durable(pending, {'active': dict(manifest_for('w2'), generation='unreplaced')})
+assert offered() == without('w2') and kept() == {'manual:' + W['w2']: 'pinned'}, (offered(), kept())
+pending.unlink()
+saved = manifest_path.with_name(manifest_path.name + '.superseded')
+durable(saved, manifest_for('w3'))
+assert offered() == without('w3') and kept() == {'manual:' + W['w3']: 'pinned'}, (offered(), kept())
+saved.unlink()
+for at in (6 * 10 ** 18, 8 * 10 ** 18):
+    stamp('w1', at)
+    assert offered() == older[1:], at
+`),
+);
+
+NodeTest.test("R2: after a rollback the version running again keeps its own copy", () =>
+  mixedPython(String.raw`
+journal('6', 6 * 10 ** 18, phase='rolled-back')
+durable(manifest_path, fifth)
+assert offered() == older[:4] and kept() == {}, (offered(), kept())
+`),
+);
+
+NodeTest.test("R2: approved cleanup removes automatic and manual copies one at a time", () =>
+  fixture(async (root) => {
+    const { manifestPath, calls, run } = await automaticRetentionFixture(root, mixedSeed);
+    const runtime = NodePath.dirname(manifestPath);
+    const files = async (snapshot) => {
+      const [store, id] = snapshot.split(":");
+      const parent = store === "manual" ? "jones-manual-installs" : "jones-updates/transactions";
+      return (await NodeFSP.readdir(NodePath.join(runtime, parent, id, "previous-pair"))).sort();
+    };
+    const older = ["1", "2", "3", "4"].map((digit) => `manual:${digit.repeat(64)}`);
+    older.push(`warm:${"5".repeat(64)}`);
+    const running = `warm:${"6".repeat(64)}`;
+    const complete = await files(running);
+    NodeAssert.strict.ok(complete.includes("state.sqlite"));
+
+    const proposed = await runBoundedInstallRetention({ manifestPath, helper: run });
+    NodeAssert.strict.equal(proposed.status, "proposed", JSON.stringify(proposed));
+    NodeAssert.strict.equal(proposed.pending.databaseSnapshots, older.length);
+    for (const snapshot of older)
+      NodeAssert.strict.deepEqual(await files(snapshot), complete, snapshot);
+
+    await NodeFSP.writeFile(
+      NodePath.join(root, "userdata", "settings.json"),
+      JSON.stringify({ storageCleanup: { installRetention: "retire" } }),
+      { mode: 0o600 },
+    );
+    calls.length = 0;
+    const retired = await runBoundedInstallRetention({ manifestPath, helper: run });
+    NodeAssert.strict.equal(retired.status, "retired", JSON.stringify(retired));
+    NodeAssert.strict.deepEqual(retired.retiredDatabaseSnapshots, older);
+    const removals = calls.filter((call) => call === "--retire-database-snapshots");
+    NodeAssert.strict.equal(removals.length, older.length);
+    for (const snapshot of older)
+      NodeAssert.strict.deepEqual(
+        await files(snapshot),
+        ["database-retirement.json", "environment-id", "pair.json"],
+        snapshot,
+      );
+    NodeAssert.strict.deepEqual(await files(running), complete);
+    const again = await runBoundedInstallRetention({ manifestPath, helper: run });
+    NodeAssert.strict.equal(again.status, "clean", JSON.stringify(again));
+  }),
+);
+
 for (const drift of ["active rollback", "new pin", "proposal mode"]) {
   NodeTest.test(`R1: automatic database retirement holds on ${drift}`, () =>
     fixture(async (root) => {
@@ -1693,7 +1873,8 @@ for name in chain[:-1]: previous_of(name).rename(root / name)
       const runtime = NodePath.dirname(manifestPath);
       const manual = NodePath.join(runtime, "jones-manual-installs");
       const active = JSON.parse(await NodeFSP.readFile(manifestPath, "utf8"));
-      const id = "3".repeat(64);
+      // Copies retire oldest first, so the drift names the first one.
+      const id = "1".repeat(64);
       const rollback = { ...active, generation: id, transactionId: `manual-${id}` };
       const beforeInspect = drift === "proposal mode";
       const helper = async (args) => {

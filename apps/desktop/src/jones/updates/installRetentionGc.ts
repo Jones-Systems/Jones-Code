@@ -67,7 +67,7 @@ const reasonOf = (value: Record<string, unknown>, fallback: string) =>
   );
 
 const HEX = /^[a-f0-9]{64}$/;
-const SNAPSHOT = /^manual:[a-f0-9]{64}$/;
+const SNAPSHOT = /^(?:manual|warm):[a-f0-9]{64}$/;
 
 function decodePlan(value: Record<string, unknown>): Plan {
   if (value.protocol !== 1 || value.operation !== "install-retention")
@@ -185,11 +185,10 @@ export async function runBoundedInstallRetention(input: {
         if (typeof result.reclaimedBundleBytes === "number")
           reclaimedBundleBytes += result.reclaimedBundleBytes;
       }
-      if (plan.databaseCandidates.length > 0) {
-        const selection = [
-          "--automatic-install-retention",
-          ...plan.databaseCandidates.flatMap((snapshot) => ["--snapshot", snapshot]),
-        ];
+      // One copy per command: each is read in full for its digests, so a batch could outlast
+      // the timeout mid-removal, and one changed copy must not decide for the others.
+      for (const snapshot of plan.databaseCandidates) {
+        const selection = ["--automatic-install-retention", "--snapshot", snapshot];
         const inspected = await call(["--inspect-database-retirement", ...selection], 600_000);
         if (inspected.status === "ready" && typeof inspected.planSha256 === "string") {
           const args = ["--retire-database-snapshots", ...selection];
@@ -199,7 +198,7 @@ export async function runBoundedInstallRetention(input: {
           const retired = await call(args, 600_000);
           if (retired.status !== "retired")
             throw new Held(reasonOf(retired, "Database snapshot retirement did not complete."));
-          retiredDatabaseSnapshots.push(...plan.databaseCandidates);
+          retiredDatabaseSnapshots.push(snapshot);
           if (typeof retired.logicalBytes === "number")
             reclaimedDatabaseBytes += retired.logicalBytes;
         } else if (inspected.status !== "retired") {

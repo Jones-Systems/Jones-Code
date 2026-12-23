@@ -47,6 +47,22 @@ describe("retentionInspection", () => {
     );
     expect(retentionInspection(base).status).toBe("could-not-inspect");
   });
+
+  it.each([
+    ["propose", "Nothing is removed until Install retention is set to Retire in Storage settings."],
+    ["retire", "Jones Code removes them at its next start."],
+  ])("names the older database copies on offer in %s mode", (mode, next) => {
+    const inspection = retentionInspection({
+      protocol: 1,
+      operation: "install-retention",
+      mode,
+      databaseCandidates: ["manual:a", "warm:b"],
+      databaseBytes: 48_200_000_000,
+    });
+    expect(formatDoctorFindings([], inspection)).toContain(
+      `Older database copies: 2 (48.2 GB) can be removed; the running version's rollback copy stays. ${next}`,
+    );
+  });
 });
 
 describe("doctorFindings", () => {

@@ -2122,8 +2122,12 @@ export class JonesDesktopUpdateController {
       // startup reconciliation. Bounded retention retires only under the owner's
       // Retire setting; a hold or failure is recorded and never blocks startup.
       try {
-        await NodeFSP.lstat(
-          NodePath.join(NodePath.dirname(this.manifestPath), "jones-manual-installs"),
+        // Automatic updates and manual installs each save a recovery copy; either store is enough.
+        await Promise.any(
+          [
+            NodePath.join(NodePath.dirname(this.manifestPath), "jones-manual-installs"),
+            NodePath.join(this.updaterRoot, "transactions"),
+          ].map((store) => NodeFSP.lstat(store)),
         );
         const retentionHelper = await this.#helperPath();
         const report = await runBoundedInstallRetention({

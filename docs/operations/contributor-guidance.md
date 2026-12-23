@@ -181,7 +181,11 @@ owned backend, snapshot the database, and trial-start before committing.
 - Use one recovery snapshot of the database, WAL/SHM, and required settings.
   Release the task's snapshot after commit or durably recorded rollback;
   do not copy browser caches or retain a second failed database indefinitely.
-  Existing historical backups are outside routine update cleanup.
+  Install retention keeps only the database copy that undoes the running
+  version, for automatic updates and manual installs alike. It proposes older
+  copies and removes them only while **Install retention** is set to Retire. A
+  copy with a missing, damaged or unresolved record stays. Backup folders that
+  no install record names are outside this cleanup.
 - Restart recovery must not guess. Restore the snapshot over live state only
   when the launcher recorded that the trial child was the last writer. When
   another writer, such as the desktop app, changed that state, hold with an

@@ -2943,10 +2943,11 @@ def database_retirement_command(execute, snapshots, plan_sha=None, *, automatic=
 
 # Bounded retention floor: the active install, its newest verified rollback pair
 # and every unresolved pin. Older superseded launched receipts stay as lineage;
-# only their external previous bundle and database copy become retirable.
+# only their external previous bundle becomes retirable. Database copies follow
+# superseded_database_copies, for manual and automatic installs alike.
 MANUAL_BUNDLE_RETIREMENT = 'previous-bundle-retirement.json'
 # Plan fields that describe later work; a whole-receipt removal never acts on them.
-RETENTION_DERIVED = ('bundleCandidates', 'preservedBundles', 'databaseCandidates')
+RETENTION_DERIVED = ('bundleCandidates', 'preservedBundles', 'databaseCandidates', 'databaseBytes', 'preservedDatabases')
 
 def retention_bundle_inventory(path, identity):
     # Read-only proof that remove_retention_tree(links=True) can remove every entry.
@@ -2988,6 +2989,56 @@ def retention_core(plan):
 
 def retention_overlaps(left, right):
     return left == right or left.startswith(right + os.sep) or right.startswith(left + os.sep)
+
+INSTALL_BINDING = ('home', 'databasePath', 'profile', 'environmentId', 'generation', 'transactionId')
+
+def install_binding(manifest):
+    return tuple(manifest.get(key) for key in INSTALL_BINDING) if isinstance(manifest, dict) else None
+
+def finished_install(record):
+    # Manual receipts and automatic journals name their settled phase differently.
+    value, phase = (record['receipt'], 'launched') if 'receipt' in record else (record['journal.json'], 'resumed')
+    return value.get('phase') == phase and value.get('recoveryReserveCleanup') != 'held'
+
+def replaced_binding(record):
+    value = record['receipt'].get('originalManifest', 'null') if 'receipt' in record else record['intent.json']['expected']
+    return install_binding(json.loads(value) if isinstance(value, str) else value)
+
+def database_copy_bytes(active, store, identifier):
+    # The record, binding and inventory checks that restore and retirement repeat; contents are not read.
+    pair, value, snap = database_pair_metadata(active, store, identifier)
+    names = {'state.sqlite' + suffix for suffix in DATABASE_SUFFIXES if value['files'][suffix]}
+    if 'state.sqlite' not in names or {child.name for child in pair.iterdir()} != names | {item['name'] for item in snap['preserved']} | {'pair.json'}:
+        raise SelectionRefused('pair-inventory-changed')
+    targets = [database_file(pair / name) for name in sorted(names)]
+    database_live_exclusion(active, pair, targets)
+    return sum(target['bytes'] for target in targets)
+
+def superseded_database_copies(active, records, anchor, settled_at, pins):
+    # Keep only the newest: once the running install's own copy is proved on disk, every
+    # strictly older finished install's copy is offered. Anything unproved or pinned stays.
+    result = {'databaseCandidates': [], 'databaseBytes': 0, 'preservedDatabases': []}
+    def inspect(identifier):
+        store, key = 'manual' if identifier.startswith('manual-') else 'warm', identifier.removeprefix('manual-')
+        try: return store + ':' + key, database_copy_bytes(active, store, key)
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError, SelectionRefused): return store + ':' + key, None
+    if anchor not in records or not finished_install(records[anchor]): return result
+    name, size = inspect(anchor)
+    if size is None:
+        result['preservedDatabases'].append({'snapshot': name, 'reason': 'running-version-copy-unproved'})
+        return result
+    for identifier in sorted(records, key=lambda name: (settled_at[name], name)):
+        if identifier == anchor or not finished_install(records[identifier]) or settled_at[identifier] >= settled_at[anchor]: continue
+        name, size = inspect(identifier)
+        pair = database_directory(*name.split(':')) / 'previous-pair'
+        # A retired copy, or one a rollback already moved back, leaves nothing to offer.
+        if not any(database_present(pair / ('state.sqlite' + suffix)) for suffix in DATABASE_SUFFIXES): continue
+        reason = 'pinned' if identifier in pins else 'unproved' if size is None else None
+        if reason is not None: result['preservedDatabases'].append({'snapshot': name, 'reason': reason})
+        else:
+            result['databaseCandidates'].append(name)
+            result['databaseBytes'] += size
+    return result
 
 def install_retention_plan(in_progress=None, retiring=None):
     require_retention_exclusion()
@@ -3065,16 +3116,25 @@ def install_retention_plan(in_progress=None, retiring=None):
     # Root the transaction so both retention consumers preserve its dependencies.
     roots.update(identifier for identifier, record in warm_records.items()
                  if record['journal.json'].get('recoveryReserveCleanup') == 'held')
+    unresolved = set(roots)
     stores = ((root, 'manual-'), (transactions, ''))
     payloads = [(value[field], identifier) for identifier, record in records.items()
                 for value in (record['receipt'] if identifier.startswith('manual-') else record['journal.json'],)
                 for field in ('incomingBundle', 'previousBundle') if isinstance(value.get(field), str)]
     roots.update(retention_references(active, records, stores, payloads))
+    # Database copies have their own pins: unresolved installs with what they replaced (unless
+    # aborted before the swap), the saved preimage and selections for a version not yet replaced.
+    copy_pins = set(unresolved)
+    for identifier in unresolved:
+        if identifier.startswith('manual-') and database_present(root / identifier.removeprefix('manual-') / MANUAL_ABORT): continue
+        copy_pins.update(retention_references(records[identifier], records, stores, payloads))
+    replaced = {replaced_binding(record) for record in records.values() if finished_install(record)} - {None, install_binding(active)}
     superseded_manifest = manifest_path.with_name(manifest_path.name + '.superseded')
     bindings, protected_apps = [], [active.get('appPath')]
     if database_present(superseded_manifest):
         value, raw, _ = bounded_native_json(superseded_manifest)
-        roots.update(retention_references(value, records, stores, payloads))
+        references = retention_references(value, records, stores, payloads)
+        roots.update(references); copy_pins.update(references)
         bindings.append(hashlib.sha256(raw).hexdigest())
         protected_apps.append(value.get('appPath'))
     for name in ('staging', 'attempt-selections'):
@@ -3088,7 +3148,10 @@ def install_retention_plan(in_progress=None, retiring=None):
             bindings.append([str(path), hashlib.sha256(raw).hexdigest()])
             def missing(target):
                 holds.append(RetentionHold(f'stale-attempt-selection:{path.stem}->missing:{target}', path, 'transactionId'))
-            roots.update(retention_references(value, records, stores, payloads, missing if name == 'attempt-selections' else None))
+            references = retention_references(value, records, stores, payloads, missing if name == 'attempt-selections' else None)
+            roots.update(references)
+            # Finished updates leave their selection and attempt records behind for good.
+            if install_binding(value.get('active' if name == 'staging' else 'expected')) not in replaced: copy_pins.update(references)
     audit = manifest_path.parent / 'jones-install-retention'
     if database_present(audit):
         retention_identity(audit)
@@ -3182,21 +3245,12 @@ def install_retention_plan(in_progress=None, retiring=None):
                      'bytes': inventory['bytes'], 'entries': inventory['entries'], 'receiptSha256': receipt_digests[identifier]}
         if wrapper_identity is not None: candidate['wrapperIdentity'] = wrapper_identity[1]
         bundle_candidates.append(candidate)
-    database_candidates = []
-    for value in snapshots:
-        identifier = 'manual-' + value['transactionId']
-        pair = records[identifier]['pair']
-        if identifier not in manual_keep or pair is None or value['databaseMarkerSha256'] is not None or not superseded(identifier): continue
-        files = pair.get('files')
-        if isinstance(files, dict) and any(files.get(suffix) is True for suffix in DATABASE_SUFFIXES):
-            database_candidates.append('manual:' + value['transactionId'])
+    settled_at = dict(launched_at, **{identifier: (transactions / identifier / 'journal.json').stat().st_mtime_ns for identifier in warm_records})
+    # A receipt outside the closure is removed whole, together with its copy.
+    copies = superseded_database_copies(active, {identifier: record for identifier, record in records.items()
+                                                 if identifier in manual_keep or identifier in warm_records}, anchor, settled_at, copy_pins)
     if holds:
-        total = sum(candidate['bytes'] for candidate in bundle_candidates)
-        for entry in database_candidates:
-            pair = root / entry.split(':')[1] / 'previous-pair'
-            for suffix in DATABASE_SUFFIXES:
-                try: total += database_file(pair / ('state.sqlite' + suffix))['bytes']
-                except (OSError, SelectionRefused): pass
+        total = sum(candidate['bytes'] for candidate in bundle_candidates) + copies['databaseBytes']
         holds[0].details.update(reclaimableBytes=total, issues=[dict(item.details, reason=str(item)) for item in holds])
         raise holds[0]
     snapshot = {'manifestSha256': hashlib.sha256(manifest_raw).hexdigest(), 'manifestIdentity': manifest_info.st_ino,
@@ -3207,7 +3261,7 @@ def install_retention_plan(in_progress=None, retiring=None):
             'snapshot': snapshot, 'closureGeneration': retirement_digest(snapshot),
             'keep': sorted(keep), 'candidates': retention_candidates(snapshots, keep, bundle_candidates + preserved),
             'rollbackAnchor': anchor if anchor_at is not None else None,
-            'bundleCandidates': bundle_candidates, 'preservedBundles': preserved, 'databaseCandidates': database_candidates,
+            'bundleCandidates': bundle_candidates, 'preservedBundles': preserved, **copies,
             'externalBundles': 'superseded-manual-previous-bundles'}
 
 def require_retention_exclusion():
@@ -3367,6 +3421,7 @@ def install_retention_summary():
     pending = {'receipts': len(plan['candidates']), 'bundles': len(plan['bundleCandidates']), 'databaseSnapshots': len(plan['databaseCandidates'])}
     return {'status': 'clean' if not any(pending.values()) else 'retirable' if plan['mode'] == 'retire' else 'proposed',
             'mode': plan['mode'], 'rollbackAnchor': plan['rollbackAnchor'], 'pending': pending,
+            'databaseBytes': plan['databaseBytes'], 'preservedDatabases': len(plan['preservedDatabases']),
             'bundleBytes': sum(value['bytes'] for value in plan['bundleCandidates']), 'preservedBundles': len(plan['preservedBundles'])}
 
 # A held receipt remains an accurate history. Only this companion, committed after
