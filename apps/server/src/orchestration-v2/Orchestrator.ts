@@ -3595,7 +3595,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly failedRunId?: RunId;
     readonly endedRunId?: RunId;
     readonly queuedRunId?: RunId;
-    readonly recoveringQueue?: boolean;
     /** Treat the latest executed run as the one that just ended, as its run-end handler would. */
     readonly latestRunEnded?: boolean;
     readonly restoredSteerSourceRunId?: RunId;
@@ -3768,11 +3767,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? failedRun.id
           : options?.failedRunId;
       const handlingFailure = failedRunId !== undefined && failedRun?.id === failedRunId;
-      // Recovery can see checkout loss before the run-end subscriber commits the hold.
+      // Any automatic start can see checkout loss before the run-end subscriber commits the hold.
       const failure =
-        handlingFailure || options?.recoveringQueue === true
-          ? latestRootProviderFailure(failedRun, projection.turnItems)
-          : null;
+        options?.userStarted === true || options?.reviewed !== undefined
+          ? null
+          : latestRootProviderFailure(failedRun, projection.turnItems);
       const workspaceUnavailable =
         checkoutFailedBeforeStart(failedRun, failure) ||
         (endedRunId !== undefined &&
@@ -5504,10 +5503,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     for (const threadId of threadIds) {
       const resumedThread = yield* Effect.gen(function* () {
         if (!(yield* projectionStore.canStartQueuedRun(threadId))) return false;
-        yield* threadDispatch.withLock(
-          threadId,
-          startNextQueuedRun(threadId, { recoveringQueue: true }),
-        );
+        yield* threadDispatch.withLock(threadId, startNextQueuedRun(threadId));
         return true;
       }).pipe(
         Effect.catch((cause) =>
