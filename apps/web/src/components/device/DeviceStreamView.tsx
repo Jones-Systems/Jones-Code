@@ -7,6 +7,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { cn } from "~/lib/utils";
 import { Button } from "~/components/ui/button";
 import { renewDeviceHubAccess } from "~/state/device";
+import { StreamDiagnosticsOverlay } from "~/jones/device/StreamDiagnostics";
 import { useDeviceStreamRoute } from "~/jones/device/useDeviceStreamRoute";
 import { resolveDeviceShape } from "@t3tools/client-runtime/device/shape-profile";
 import { deviceKeyboard, deviceModel } from "./deviceModels";
@@ -301,6 +302,7 @@ export function DeviceStreamView(props: {
           {route?.reason ? <span className="block">{route.reason}</span> : null}
         </div>
       ) : null}
+      <StreamDiagnosticsOverlay stream={client} route={route?.kind ?? null} />
       {props.renderControls ? (
         <DeviceControlsSlot
           renderControls={props.renderControls}
