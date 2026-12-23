@@ -17,7 +17,7 @@ export type ProfileMenuId = "move-to-profile" | `profile:${string}`;
 const NO_PROFILE = "profile:none";
 const PROFILE_PREFIX = "profile:id:";
 
-export async function putThreadsInProfile(
+async function putThreadsInProfile(
   threads: readonly PersonalThreadRef[],
   profileId: string | null,
 ): Promise<void> {

@@ -93,7 +93,7 @@ const selectedProfileIdAtom = Atom.writable<string | null, string | null>(
  * The selected profile, or null for All. An unknown ID reads as All but stays stored, so a choice
  * survives a start before the profiles have loaded.
  */
-export const activeSidebarProfileAtom = Atom.make((get): SidebarProfile | null => {
+const activeSidebarProfileAtom = Atom.make((get): SidebarProfile | null => {
   const id = get(selectedProfileIdAtom);
   return get(sidebarProfilesController.state).profiles.find((profile) => profile.id === id) ?? null;
 }).pipe(Atom.keepAlive);

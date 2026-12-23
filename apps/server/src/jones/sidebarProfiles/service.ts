@@ -40,7 +40,7 @@ const profileColumns = `id, name, color, order_key AS orderKey, created_at AS cr
 const memberColumns = `m.member_kind AS kind, m.member_id AS id, m.profile_id AS profileId,
   m.updated_at AS updatedAt, m.rev, m.origin`;
 
-export const make = Effect.gen(function* () {
+const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const environmentId = yield* (yield* ServerEnvironment.ServerEnvironmentIdentity)
     .getEnvironmentId;
