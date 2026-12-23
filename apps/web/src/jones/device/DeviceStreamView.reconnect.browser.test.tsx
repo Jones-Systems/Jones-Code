@@ -1,6 +1,3 @@
-import type { DeviceStreamClient } from "@t3tools/client-runtime/device/stream";
-import type { StreamDiagnostics } from "@t3tools/client-runtime/jones/device/stream-diagnostics";
-import { StreamDiagnosticsOverlay, useStreamDiagnosticsSetting } from "./StreamDiagnostics";
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { RegistryContext } from "@effect/atom-react";
 import { AtomRegistry } from "effect/reactivity";
@@ -8,6 +5,9 @@ import { useSyncExternalStore } from "react";
 import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
 import { EnvironmentId } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
+import type { DeviceStreamClient } from "@t3tools/client-runtime/device/stream";
+import type { StreamDiagnostics } from "@t3tools/client-runtime/jones/device/stream-diagnostics";
+import { StreamDiagnosticsOverlay, useStreamDiagnosticsSetting } from "./StreamDiagnostics";
 
 const accessStore = {
   value: { httpBase: "http://test", wsBase: "ws://test", query: {}, credentials: true },
