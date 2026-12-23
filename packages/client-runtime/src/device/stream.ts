@@ -14,6 +14,7 @@ import type { DevicePlatform } from "@t3tools/contracts";
 import { mFallback, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 import { createDecoderRecovery, DECODER_OVERLOAD } from "../jones/device/decodeOverload.ts";
+import { createSimulatorPaste, type DevicePasteFailure } from "../jones/device/simulatorPaste.ts";
 import type {
   StreamDiagnostics,
   StreamReconnectReason,
@@ -171,8 +172,10 @@ const IOS_MSG_TOUCH = 0x03;
 const IOS_MSG_BUTTON = 0x04;
 const IOS_MSG_KEY = 0x06;
 const IOS_MSG_ORIENTATION = 0x07;
+const IOS_MSG_PASTE = 0x12;
 const IOS_TAG_SCREEN_CONFIG = 0x82;
 const IOS_TAG_INPUT_ADMITTED = 0x83;
+const IOS_TAG_PASTE_DONE = 0x92;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -329,8 +332,8 @@ export interface DeviceStreamClient {
   /** Normalized 0..1 coordinates in the displayed frame. */
   readonly sendTouch: (phase: "begin" | "move" | "end", x: number, y: number) => void;
   readonly sendKey: (event: KeyboardEvent, phase: "down" | "up") => void;
-  /** Android only: iOS input is HID key codes, which cannot carry arbitrary text. */
-  readonly sendText: (text: string) => void;
+  /** Enters text into the focused field: typed on Android, pasted on iOS. Resolves null when done. */
+  readonly sendText: (text: string) => Promise<DevicePasteFailure | null>;
   readonly pressButton: (button: DeviceHardwareButton) => void;
   readonly rotate: () => void;
   readonly setOrientation: (orientation: DeviceScreenSize["orientation"]) => void;
@@ -476,6 +479,10 @@ export function createDeviceStreamClient(
   const touchMoves = createTouchMoves<Uint8Array<ArrayBuffer> | string>({
     send: (payload) => write(payload),
     backlogged: () => (socket?.bufferedAmount ?? 0) > 0,
+  });
+  const simulatorPaste = createSimulatorPaste({
+    encode: (body) => taggedJson(IOS_MSG_PASTE, body),
+    send: (message) => send(message),
   });
   const duoControl = createDuoControl({
     send(request) {
@@ -1268,6 +1275,8 @@ export function createDeviceStreamClient(
         if (bytes[0] === 0x90) {
           const reply = decodeControlReply(payload);
           if (Option.isSome(reply)) duoControl.receive(reply.value);
+        } else if (bytes[0] === IOS_TAG_PASTE_DONE) {
+          simulatorPaste.receive(payload);
         } else if (bytes[0] === IOS_TAG_SCREEN_CONFIG) {
           const config = decodeScreenConfig(payload);
           if (Option.isSome(config)) {
@@ -1310,6 +1319,7 @@ export function createDeviceStreamClient(
       if (socket !== ws) return;
       socket = null;
       touchMoves.discard();
+      simulatorPaste.disconnect();
       iosInputAdmitted = false;
       duoControl.clear();
       rotationCursor = null;
@@ -1473,6 +1483,7 @@ export function createDeviceStreamClient(
     controller = null;
     closePeer();
     touchMoves.discard();
+    simulatorPaste.disconnect();
     const discarded = socket;
     socket = null;
     discarded?.close();
@@ -1481,16 +1492,18 @@ export function createDeviceStreamClient(
 
   const write = (payload: Uint8Array<ArrayBuffer> | string) => {
     if (
-      !stopped &&
-      (!avcc || (iosInputAdmitted && !iosInputUnavailable)) &&
-      socket?.readyState === WebSocket.OPEN
+      stopped ||
+      (avcc && (!iosInputAdmitted || iosInputUnavailable)) ||
+      socket?.readyState !== WebSocket.OPEN
     )
-      socket.send(payload);
+      return false;
+    socket.send(payload);
+    return true;
   };
 
   const send = (payload: Uint8Array<ArrayBuffer> | string) => {
     touchMoves.flush();
-    write(payload);
+    return write(payload);
   };
 
   const sendTouchPayload = (
@@ -1582,8 +1595,10 @@ export function createDeviceStreamClient(
         send(JSON.stringify({ type: "text", text: event.key }));
       }
     },
-    sendText: (text) => {
-      if (avcc) return;
+    sendText: async (text) => {
+      // Only expo-device-hub is known to answer the paste message; a Simlock lease may drop it.
+      if (serveSimOnly) return "unsupported";
+      if (avcc) return simulatorPaste.send(text);
       let chunk = "";
       let chunkBytes = 0;
       let sentChunks = 0;
@@ -1591,7 +1606,7 @@ export function createDeviceStreamClient(
         const characterBytes = utf8ByteLength(character.codePointAt(0)!);
         if (chunkBytes + characterBytes > ANDROID_MAX_TEXT_BYTES) {
           send(JSON.stringify({ type: "text", text: chunk }));
-          if (++sentChunks >= ANDROID_MAX_TEXT_CHUNKS) return;
+          if (++sentChunks >= ANDROID_MAX_TEXT_CHUNKS) return null;
           chunk = "";
           chunkBytes = 0;
         }
@@ -1599,6 +1614,7 @@ export function createDeviceStreamClient(
         chunkBytes += characterBytes;
       }
       if (chunk.length > 0) send(JSON.stringify({ type: "text", text: chunk }));
+      return null;
     },
     pressButton: (pressed) => {
       const now = Date.now();
