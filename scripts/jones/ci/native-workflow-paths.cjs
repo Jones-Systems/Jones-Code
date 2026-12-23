@@ -4,6 +4,7 @@ const { execFileSync } = require("node:child_process");
 // This is the labelled native workflow's single path allowlist. Keep dependency
 // and harness roots here so the anonymous Git-object consumer uses the same list.
 const roots = [
+  /^\.github\/actions\/jones-setup-vp\//,
   /^\.github\/workflows\/jones-native-workflows\.yml$/,
   /^apps\/desktop\//,
   /^apps\/web\/src\/components\/(Sidebar[^/]*(?:\/.*)?|ChatView[^/]*(?:\/.*)?|sidebar\/.*|chat\/.*)$/,
