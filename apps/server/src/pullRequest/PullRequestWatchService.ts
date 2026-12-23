@@ -14,6 +14,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
+import { startsAwaitingChecks } from "../jones/pullRequestWatch/checkObservation.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as PullRequestService from "./PullRequestService.ts";
 import {
@@ -189,7 +190,8 @@ const make = Effect.gen(function* () {
           }),
         );
       if (read?.state === "merged" || read?.state === "closed") return alreadyEnded(read.state);
-      checksPendingAtStart = read === undefined ? undefined : read.checksState === "pending";
+      checksPendingAtStart =
+        read === undefined ? undefined : startsAwaitingChecks(read.checksState, before?.endedWatch);
       checksStateAtStart = read?.checksState ?? undefined;
     }
     if (watching && (stoppedBy.get(callKey) ?? 0) > call) {

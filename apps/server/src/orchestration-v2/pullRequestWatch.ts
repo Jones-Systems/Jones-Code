@@ -26,6 +26,7 @@ export type PullRequestWatchChange =
       readonly kind: "checks-finished";
       readonly passed: number;
       readonly failing: ReadonlyArray<PullRequestCheck>;
+      readonly awaiting?: ReadonlyArray<string>;
     }
   | { readonly kind: "checks-settled" }
   | ObservedPass
@@ -119,7 +120,12 @@ export function evaluatePullRequestWatch(
           baselineIsNews: baselineIsNews(watch, now),
         });
   if (observed !== undefined) {
-    if (checks.length > 0) checksPending = checks.some((check) => check.status === "pending");
+    if (checks.length > 0) {
+      checksPending =
+        observed.running ||
+        checks.some((check) => check.status === "pending") ||
+        (checksBaseline && unread && watch.checksPending === true);
+    }
     changes.push(...observed.changes);
     ({ failedChecks, passed, passedChecks, owedChecks } = observed);
   } else if (checks.length > 0) {
@@ -454,7 +460,9 @@ function changeLines(
       return [`- Checks failed${context.commit}:`, ...listed(change.failed, failedCheckLine)];
     case "checks-finished":
       return [
-        `- Every check has finished${context.commit}: ${change.passed} passed, ${change.failing.length} still failing:`,
+        change.awaiting === undefined
+          ? `- Every check has finished${context.commit}: ${change.passed} passed, ${change.failing.length} still failing:`
+          : `- CI is not confirmed finished${context.commit}: no result for ${change.awaiting.join(", ")}, which is required. Of the checks reported so far, ${change.passed} passed, ${change.failing.length} still failing:`,
         ...listed(change.failing, failedCheckLine),
       ];
     case "checks-awaiting-approval":
@@ -606,7 +614,11 @@ export function pullRequestWatchMessage(input: {
       change.kind === "needs-rebase" ||
       change.kind === "merge-queue-removed",
   );
-  const summary = changes.map((change) => SUMMARY[change.kind]);
+  const summary = changes.map((change) =>
+    change.kind === "checks-finished" && change.awaiting !== undefined
+      ? "required check missing"
+      : SUMMARY[change.kind],
+  );
   if (exhausted) summary.push("stopped watching");
   return {
     text,
