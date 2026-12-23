@@ -1,7 +1,7 @@
 // oxlint-disable effecttsgo/global-timers -- This browser and WebView transport runs without an Effect runtime.
 
 /** One touch sample per 60 Hz frame, which is what a simulator consumes. */
-export const TOUCH_MOVE_INTERVAL_MS = 16;
+const TOUCH_MOVE_INTERVAL_MS = 16;
 
 /**
  * Drops drag positions that a newer one has already replaced. A drag's first move goes out at
