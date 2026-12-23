@@ -327,7 +327,17 @@ it("opens the Workstream's own sidebar beside the live chat of its top thread", 
   expect(sidebar.querySelector('[data-jones-board-section="workstream"]')).not.toBeNull();
   expect(sidebar.querySelector('[data-workstream-group-slot="ws-gutter"]')).not.toBeNull();
   expect(sidebar.querySelector("[data-workstream-header]")?.textContent).toContain("Gutter Work");
-  expect(sidebar.querySelector('[data-status-pill="option-c"]')).not.toBeNull();
+  // The status pill sits above the card, so the header is one row: name, then count or actions.
+  const pill = sidebar.querySelector('[data-status-pill="option-c"]')!;
+  const card = sidebar.querySelector("[data-native-workstream]")!;
+  expect(card.contains(pill)).toBe(false);
+  expect(pill.getBoundingClientRect().bottom).toBeLessThanOrEqual(card.getBoundingClientRect().top);
+  const middle = (selector: string) => {
+    const box = card.querySelector(selector)!.getBoundingClientRect();
+    return (box.top + box.bottom) / 2;
+  };
+  const titleMiddle = middle('[data-testid="personal-workstream-title"]');
+  expect(Math.abs(middle("[data-personal-group-count]") - titleMiddle)).toBeLessThan(3);
   expect(sidebar.textContent).not.toContain("Other Work");
   expect(railRow("elsewhere")).toBeNull();
   expect(railRow("alpha")).toBeNull();

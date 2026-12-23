@@ -14,6 +14,7 @@ import {
   SidebarAppearanceProvider,
   useSidebarAppearanceHost,
 } from "../sidebarAppearance/useSidebarAppearanceHost";
+import { PersonalStatusPill } from "../workstreams/PersonalStatusPill";
 import { useStartWorkstreamThread } from "../workstreams/useStartWorkstreamThread";
 import {
   finishWorkstreamReferenceDrag,
@@ -29,8 +30,9 @@ const noop = () => {};
 
 /**
  * The Workstream-only sidebar of a gutter: the same card the main sidebar draws for the
- * Workstream, with its colors, status pill and thread rows, over the sidebar's own background so it
- * reads as the sidebar and not as a pane. It lists this one Workstream, keeps its own status filter,
+ * Workstream, with its colors and thread rows, over the sidebar's own background so it reads as the
+ * sidebar and not as a pane. The status pill sits above the card, which leaves the narrow header one
+ * row for the name, count and actions. It lists this one Workstream, keeps its own status filter,
  * and picks the thread the gutter shows without moving the main chat.
  */
 export function WorkstreamGutterSidebar(props: {
@@ -74,6 +76,13 @@ export function WorkstreamGutterSidebar(props: {
         className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-y-auto px-2 py-1 text-sidebar-foreground"
         onDragEnd={finishWorkstreamReferenceDrag}
       >
+        <div data-jones-gutter-filter="" className="flex shrink-0 justify-end px-2 pt-1">
+          <PersonalStatusPill
+            summary={roster.summary}
+            statusFilter={filter}
+            onStatusFilterChange={setFilter}
+          />
+        </div>
         <div data-workstream-group-slot={workstream.id} className="relative py-1">
           <WorkstreamGroup
             item={workstream}
