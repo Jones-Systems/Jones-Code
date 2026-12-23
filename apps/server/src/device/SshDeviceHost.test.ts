@@ -546,6 +546,7 @@ it.effect(
               nodePath: "/node",
               platforms: [{ platform: "ios", available: true }],
               hubPort: 1234,
+              hubToken: "hub-token",
               helpers: { serveSimAxSettings: null, serveSimCli: null },
               ...(mode === "agent-start"
                 ? { daemonPort: 1235, token: "fixture", entryPath: "/agent.mjs" }
@@ -812,6 +813,7 @@ it.effect(
               nodePath: "/node",
               platforms: [{ platform: "ios", available: true }],
               hubPort: 1234,
+              hubToken: "hub-token",
               helpers: { serveSimAxSettings: null, serveSimCli: null },
               ...(bootGeneration
                 ? {

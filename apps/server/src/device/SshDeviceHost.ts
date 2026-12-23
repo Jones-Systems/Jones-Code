@@ -82,6 +82,8 @@ const Probe = Schema.Struct({
 const Started = Schema.Struct({
   ...Probe.fields,
   hubPort: Schema.Int,
+  /** The hub's own token; `token` below is the agent-device daemon's. */
+  hubToken: Schema.optionalKey(Schema.String),
   directMedia: Schema.optionalKey(
     Schema.Struct({
       gatewayPort: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 })),
@@ -408,6 +410,13 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
             }),
         ),
       );
+      const { hubToken } = remote;
+      if (!hubToken)
+        return yield* new DeviceHost.DeviceHostError({
+          hostId: config.id,
+          step: "reading the device hub token",
+          cause: new Error("The host started its device hub without reporting the hub's token."),
+        });
       summary = {
         ...summary,
         platforms: remote.platforms,
@@ -553,10 +562,12 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
       const hubOrigin = `http://127.0.0.1:${hubPort}`;
       const next = {
         nodePath: remote.nodePath,
-        hub: { origin: hubOrigin },
+        // The forward and the remote hub both require the hub's token.
+        hub: { origin: hubOrigin, token: hubToken },
         devices: makeDeviceHubOperations({
           hostId: config.id,
           origin: hubOrigin,
+          token: hubToken,
           http,
           run,
           // Keep probing negative reports so tooling installed after connecting is still found.
