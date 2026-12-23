@@ -12,6 +12,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
 
+import { listUnlistedSimulators } from "../jones/device/unlistedSimulators.ts";
 import type { DeviceHostReady, DeviceOperations, HostDevice } from "./DeviceHost.ts";
 
 const BOOT_TIMEOUT = Duration.minutes(3);
@@ -286,6 +287,12 @@ export const makeDeviceHubOperations = (options: {
     const simulatorsUnlisted =
       hubList.simulators.length === 0 &&
       (hubList.errors ?? []).some((error) => SIMULATOR_LIST_FAILED.test(error.message));
+    // A simctl that just failed for the hub would only fail or hang again.
+    if (!simulatorsUnlisted && (yield* options.platformAvailable("ios"))) {
+      const unlisted = yield* listUnlistedSimulators(run, hubList.simulators);
+      devices.push(...unlisted.devices);
+      if (unlisted.warning) details.push(unlisted.warning);
+    }
     return {
       devices,
       detail: details.join("\n") || undefined,
