@@ -7,8 +7,7 @@
     "packages/client-runtime/src/jones/device/touchMoves.ts",
     "packages/client-runtime/src/jones/device/streamDiagnostics.ts",
     "packages/client-runtime/src/jones/device/streamDiagnostics.test.ts",
-    "apps/web/src/jones/device/StreamDiagnostics.tsx",
-    "apps/web/src/jones/device/StreamDiagnostics.browser.test.tsx"
+    "apps/web/src/jones/device/StreamDiagnostics.tsx"
   ],
   "hookPaths": [
     "packages/client-runtime/src/device/stream.ts",

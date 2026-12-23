@@ -5284,7 +5284,7 @@
       "tests": [
         "packages/client-runtime/src/jones/device/streamResponsiveness.test.ts",
         "packages/client-runtime/src/jones/device/streamDiagnostics.test.ts",
-        "apps/web/src/jones/device/StreamDiagnostics.browser.test.tsx"
+        "apps/web/src/jones/device/DeviceStreamView.reconnect.browser.test.tsx"
       ],
       "scope": "Recovers the AVCC video at once from a client decoder overload, with a bounded rate and without reporting a lost connection, and drops drag positions a newer one replaced. The shared stream client keeps small hooks into both modules; its network backoff, transports and input formats are unchanged. An opt-in overlay, switched in the device Tools panel, shows local stream counters."
     }
