@@ -445,6 +445,37 @@ it("keeps an explicit pick when the filter hides its row, and the sidebar's own 
   await expect.poll(() => railRows()).toEqual(["beta", "gamma", "delta"]);
 });
 
+it("switches the gutter's Workstream from the button beside the filter", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  await using _gutter = await renderGutter();
+  await expect.poll(() => railRows()).toEqual(["beta", "gamma", "delta"]);
+
+  await userEvent.click(page.getByRole("button", { name: "Switch Workstream: Gutter Work" }));
+  await userEvent.click(page.getByRole("menuitemradio", { name: "Other Work" }));
+
+  await expect.poll(() => railRows()).toEqual(["elsewhere"]);
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("elsewhere");
+  // Only this gutter moved: no thread was reassigned and the main chat stayed put.
+  expect(mainChat()?.dataset.threadId).toBe("alpha");
+  expect(rail()?.querySelector("[data-jones-gutter-workstream-picker]")?.textContent).toBe(
+    "Other Work",
+  );
+});
+
+it("wraps a long thread title onto a second line and keeps a short one at one", async () => {
+  const long = make("long", {
+    title: "Diagnose the TestFlight install failures on every device we still support",
+    activeOrderKey: "b",
+  });
+  using _environment = installFakeEnvironment([main, beta, long, elsewhere]);
+  await using _gutter = await renderGutter({ assigned: ["beta", "long"] });
+  await expect.poll(() => railRows()).toEqual(["beta", "long"]);
+
+  const titleHeight = (id: string) =>
+    railRow(id)!.querySelector("[data-jones-thread-title]")!.getBoundingClientRect().height;
+  expect(titleHeight("long")).toBeCloseTo(titleHeight("beta") * 2, 0);
+});
+
 it("falls back to the top thread when the picked thread leaves the Workstream", async () => {
   using _environment = installFakeEnvironment([main, ...members, elsewhere]);
   await using gutter = await renderGutter();
