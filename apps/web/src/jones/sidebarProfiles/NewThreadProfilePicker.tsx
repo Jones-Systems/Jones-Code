@@ -15,7 +15,7 @@ import {
 } from "../../components/ui/menu";
 import { useComposerDraftStore, type DraftId } from "../../composerDraftStore";
 import { draftProfileId } from "./filter";
-import { chooseDraftProfile } from "./newThreadProfile";
+import { chooseDraftProfile } from "./draftProfile";
 import { ProfileSwatch } from "./ProfileSwatch";
 import { profileColors } from "./presentation";
 import { sidebarProfilesController, useSidebarProfiles } from "./state";

@@ -33,11 +33,11 @@ import {
 } from "../jones/composer/NewThreadWorkstreamPicker";
 import { NewThreadProfilePicker } from "../jones/sidebarProfiles/NewThreadProfilePicker";
 import {
-  assignNewThreadProfile,
   chooseDraftWorkstream,
   readDraftProfileId,
   startedThreadProfileId,
-} from "../jones/sidebarProfiles/newThreadProfile";
+} from "../jones/sidebarProfiles/draftProfile";
+import { assignNewThreadProfile } from "../jones/sidebarProfiles/newThreadProfile";
 import {
   applyNewThreadAlwaysShow,
   assignNewThreadWorkstream,

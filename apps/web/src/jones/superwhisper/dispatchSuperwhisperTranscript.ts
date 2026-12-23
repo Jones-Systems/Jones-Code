@@ -34,10 +34,8 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { environmentServerConfigsAtom } from "../../state/server";
 import { threadEnvironment } from "../../state/threads";
 import { assignNewThreadWorkstream } from "../composer/newThreadWorkstream";
-import {
-  assignNewThreadProfile,
-  startedThreadProfileId,
-} from "../sidebarProfiles/newThreadProfile";
+import { startedThreadProfileId } from "../sidebarProfiles/draftProfile";
+import { assignNewThreadProfile } from "../sidebarProfiles/newThreadProfile";
 import { pendingSends } from "../pendingSends/store";
 import type { usePendingTurn } from "../pendingSends/usePendingTurn";
 import { acknowledgeAccountRouting } from "../accountRouting/composerAccountRouting";

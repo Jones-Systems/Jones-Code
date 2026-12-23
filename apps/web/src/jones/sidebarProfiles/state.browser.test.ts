@@ -11,7 +11,7 @@ import {
   readDraftProfileId,
   seedDraftProfile,
   startedThreadProfileId,
-} from "./newThreadProfile";
+} from "./draftProfile";
 import {
   bindSidebarProfiles,
   readActiveSidebarProfile,

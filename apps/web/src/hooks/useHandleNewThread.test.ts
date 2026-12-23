@@ -68,6 +68,7 @@ const testState = vi.hoisted(() => {
     setDraftThreadContext: vi.fn(),
     setLogicalProjectDraftThreadId: vi.fn(),
     setModelSelection: vi.fn(),
+    setNewThreadProfile: vi.fn(),
     setNewThreadWorkstream: vi.fn(),
     setPrompt: vi.fn(),
   };
