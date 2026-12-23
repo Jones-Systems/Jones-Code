@@ -1,4 +1,4 @@
-import { unavailablePlatformReason } from "../jones/device/xcodeReadiness.ts";
+import { unavailablePlatformReason, xcodeSetupFailure } from "../jones/device/xcodeReadiness.ts";
 import {
   type DeviceActionInput,
   type DeviceCloseInput,
@@ -137,7 +137,10 @@ const actionableHostFailure = (error: DeviceHost.DeviceHostError): string | unde
   if (error.step === "probe") return sshProbeFailureMessage(error);
   if (isToolchainInstallError(error.cause) && error.cause.reason === "npm_not_found")
     return error.cause.message;
-  return undefined;
+  return xcodeSetupFailure(
+    error.step,
+    isSshCommandError(error.cause) ? error.cause.stderr : undefined,
+  );
 };
 
 export interface DeviceScreenshot {
@@ -230,6 +233,11 @@ export class DeviceService extends Context.Service<
       readonly deviceId: DeviceId;
       readonly targetArgs: ReadonlyArray<string>;
     }) => Effect.Effect<Option.Option<string>, DeviceError>;
+    /**
+     * Installs this environment's agent-device client when it is missing. Devices on every host
+     * need it, so call this before opening one: a failure afterwards leaves the device open.
+     */
+    readonly prepareAgentLauncher: Effect.Effect<void, DeviceError>;
     readonly state: Effect.Effect<DeviceServiceState>;
     readonly subscribe: Effect.Effect<PubSub.Subscription<DeviceServiceState>, never, Scope.Scope>;
     readonly configure: (
@@ -318,6 +326,7 @@ interface ServiceState {
 }
 
 export interface AgentDeviceLaunchers {
+  readonly prepare: Effect.Effect<void, DeviceError>;
   readonly bind: (input: {
     readonly session: string;
     readonly targetArgs: ReadonlyArray<string>;
@@ -1520,6 +1529,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           }),
         );
       }),
+      prepareAgentLauncher: launchers?.prepare ?? Effect.void,
       state: SynchronizedRef.get(stateRef).pipe(Effect.map(({ state }) => state)),
       subscribe: PubSub.subscribe(statePubSub),
       configure,
@@ -1634,6 +1644,7 @@ export const make = Effect.gen(function* () {
     ),
   );
   const launchers: AgentDeviceLaunchers = {
+    prepare: Effect.asVoid(agentCli),
     bind: Effect.fn("DeviceService.bindLauncher")(
       function* (input) {
         const entryPath = yield* agentCli;

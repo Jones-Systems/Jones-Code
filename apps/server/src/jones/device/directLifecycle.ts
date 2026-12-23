@@ -4,24 +4,52 @@ import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 import { DeviceHostError } from "../../device/DeviceHost.ts";
 
-/** Registered before bootstrap so cancellation reconciles a partially started gateway. */
-export const registerDirectRetirement = <E>(input: {
-  readonly scope: Scope.Closeable;
-  readonly direct: boolean;
-  readonly retire: Effect.Effect<unknown, E>;
-  readonly deactivate: () => void;
-  readonly onFailure: (cause: E) => void;
-}) =>
-  Scope.addFinalizer(
-    input.scope,
-    Effect.gen(function* () {
-      input.deactivate();
-      if (input.direct)
-        yield* input.retire.pipe(
-          Effect.catch((cause) => Effect.sync(() => input.onFailure(cause))),
-        );
-    }),
-  );
+/**
+ * Owns the one gateway retirement an SSH host can owe. A gateway outlives the tunnel that started
+ * it, so a retirement the host did not confirm, such as while it was offline, stays owed under its
+ * captured generation. Nothing may connect until `settle` confirms it.
+ */
+export const makeDirectRetirement = (hostId: string) => {
+  let owed: {
+    readonly retire: Effect.Effect<unknown, DeviceHostError>;
+    readonly failure: DeviceHostError;
+  } | null = null;
+  const attempt = (retire: Effect.Effect<unknown, DeviceHostError>) =>
+    retire.pipe(
+      Effect.mapError(
+        (cause) => new DeviceHostError({ hostId, step: "retiring direct gateway", cause }),
+      ),
+      Effect.tap(() =>
+        Effect.sync(() => {
+          owed = null;
+        }),
+      ),
+      Effect.tapError((failure) =>
+        Effect.sync(() => {
+          owed = { retire, failure };
+        }),
+      ),
+    );
+  return {
+    /** Registered before bootstrap so cancellation reconciles a partially started gateway. */
+    register: (input: {
+      readonly scope: Scope.Closeable;
+      readonly direct: boolean;
+      readonly retire: Effect.Effect<unknown, DeviceHostError>;
+      readonly deactivate: () => void;
+    }) =>
+      Scope.addFinalizer(
+        input.scope,
+        Effect.gen(function* () {
+          input.deactivate();
+          if (input.direct) yield* attempt(input.retire).pipe(Effect.ignore);
+        }),
+      ),
+    owedFailure: () => owed?.failure ?? null,
+    /** Retries an owed retirement once; the caller owns the backoff. */
+    settle: Effect.suspend(() => (owed ? attempt(owed.retire) : Effect.void)),
+  };
+};
 
 export const directGatewayHealth = (
   http: HttpClient.HttpClient,
