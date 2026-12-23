@@ -73,6 +73,7 @@ import {
 import { usePersonalStatusSelection } from "../jones/workstreams/personalStatusFilter";
 import { resolveSendAndAdvanceTarget } from "../jones/workstreams/sendAndAdvance";
 import { placePersonalThread } from "../jones/workstreams/personalThreadPlacement";
+import { registerWorkstreamThreadPlacement } from "../jones/workstreams/workstreamThreadPlacement";
 import { usePersonalWorkstreams } from "../state/workstreamsPersonal";
 import {
   personalThreadAssignmentMenu,
@@ -3224,6 +3225,42 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         onPositionFailure: showPersonalPositionUnconfirmed,
       });
     },
+  );
+  const canMoveWorkstreamThread = useStableCallback((thread: EnvironmentThreadShell) => {
+    const section = sectionByThreadKey.get(threadShellKey(thread));
+    return (section === "active" || section === "pinned") && canOperateThreads([thread]);
+  });
+  const canPositionWorkstreamThread = useStableCallback(
+    (thread: EnvironmentThreadShell, neighbor: EnvironmentThreadShell) => {
+      if (thread.pinnedAt != null || neighbor.pinnedAt != null)
+        return (
+          thread.pinnedAt != null &&
+          neighbor.pinnedAt != null &&
+          canReorderWorkstreamPin(thread) &&
+          canReorderWorkstreamPin(neighbor)
+        );
+      return (
+        !workingShelfEnabled &&
+        activeReorderableThreadKeys.has(threadShellKey(thread)) &&
+        activeReorderableThreadKeys.has(threadShellKey(neighbor))
+      );
+    },
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Lends this sidebar's guarded order writes to the Workstream lists in Focus Mode gutters while it is mounted.
+  useLayoutEffect(
+    () =>
+      registerWorkstreamThreadPlacement({
+        canMove: canMoveWorkstreamThread,
+        canPosition: canPositionWorkstreamThread,
+        place: placeWorkstreamThread,
+        reorderPinned: reorderWorkstreamPin,
+      }),
+    [
+      canMoveWorkstreamThread,
+      canPositionWorkstreamThread,
+      placeWorkstreamThread,
+      reorderWorkstreamPin,
+    ],
   );
   const operableEnvironments = useEnvironmentsWithScope(
     connectedEnvironmentIds.map((environmentId) => ({ environmentId })),

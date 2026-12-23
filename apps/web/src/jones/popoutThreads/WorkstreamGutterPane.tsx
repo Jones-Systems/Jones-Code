@@ -33,7 +33,7 @@ import {
   type PopoutSlotName,
   type WorkstreamPopoutSlot,
 } from "./popoutSlots";
-import { usePopoutPaneDrop } from "./useThreadPaneDrop";
+import { usePopoutPaneDrop, type PopoutPaneDrop } from "./useThreadPaneDrop";
 import { useWorkstreamGutterFilter } from "./workstreamGutterFilter";
 import {
   buildWorkstreamGutterRoster,
@@ -65,7 +65,7 @@ export function WorkstreamGutterPane(props: {
   const { slot, entry, mainThreadRef } = props;
   const { workstreamId } = entry;
   const gt = useGT();
-  const drop = usePopoutPaneDrop(slot);
+  const paneDrop = usePopoutPaneDrop(slot);
   const closeSlot = usePopoutSlotStore((state) => state.closeSlot);
   const selectThread = usePopoutSlotStore((state) => state.selectWorkstreamThread);
   const setSidebarOpen = usePopoutSlotStore((state) => state.setWorkstreamSidebarOpen);
@@ -126,6 +126,15 @@ export function WorkstreamGutterPane(props: {
     setDrawerOpen(false);
   };
 
+  const drop: PopoutPaneDrop = {
+    ...paneDrop,
+    dropThread: (dropped) => {
+      // A member is shown inside its Workstream; taking the slot would close the Workstream.
+      const key = personalThreadKey({ environmentId: dropped.environmentId, id: dropped.threadId });
+      if (roster.memberKeys.has(key)) selectInSidebar(dropped);
+      else paneDrop.dropThread(dropped);
+    },
+  };
   const dropScope: PopoutDropScope =
     activeThreadRef === null
       ? { environmentId: WORKSTREAM_DROP_SCOPE, key: `workstream:${slot}:${workstreamId}` }
