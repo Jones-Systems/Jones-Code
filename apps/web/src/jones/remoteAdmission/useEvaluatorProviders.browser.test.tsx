@@ -109,7 +109,7 @@ it("selects and saves a supported Codex evaluator while the configuration subscr
     <RegistryProvider>
       <TooltipProvider>
         <SubscriptionProbe />
-        <RemoteAdmissionSettings environmentId={environmentId} />
+        <RemoteAdmissionSettings environmentIds={[environmentId]} />
       </TooltipProvider>
     </RegistryProvider>,
   );

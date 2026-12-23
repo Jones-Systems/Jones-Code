@@ -45,8 +45,12 @@ export function requestBlockedReason(state: AdmissionState, bindingKey: string) 
             : null;
 }
 
+/** This session was refused or the receiver has no such review; polling cannot change either. */
+export const hasTerminalLoadFailure = (state: Pick<AdmissionState, "loadFailure">) =>
+  state.loadFailure === "unauthorized" || state.loadFailure === "unsupported";
+
 export function actionableAdmissions(state: AdmissionState) {
-  if (state.loadFailure === "unauthorized" || state.loadFailure === "unsupported") return [];
+  if (hasTerminalLoadFailure(state)) return [];
   return (
     state.snapshot?.pending.filter(
       (record) => record.status === "held" && !state.unconfirmed.has(admissionBindingKey(record)),

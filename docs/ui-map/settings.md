@@ -235,11 +235,12 @@ limits; source inspection alone does not qualify installed desktop behavior.
 ### Background remote evaluation
 
 [Connections](../../apps/web/src/components/settings/ConnectionsSettings.tsx)
-mounts [evaluator configuration](../../apps/web/src/jones/remoteAdmission/RemoteAdmissionSettings.tsx)
-for each registered environment. Request review lives in the separate
+mounts one [evaluator section](../../apps/web/src/jones/remoteAdmission/RemoteAdmissionSettings.tsx)
+for all registered environments: receivers this session can manage first, with
+controls, then a read-only status row for each of the others. Request review lives in the separate
 [Requests inbox and global notifications](requests.md); Connections does not
 contain the inbox. The route's device scope does not make evaluator policy a
-device preference: each card names its receiving environment.
+device preference: each entry names its receiving environment.
 
 Using only a synthetic owner-authorized endpoint, follow Requests → Configure
 background evaluation, then verify the receiving-environment label, exact
@@ -250,10 +251,12 @@ and inspect policy readback, then restore the fixture's original policy. The
 background service uses this selection independently of a chat's model or modes.
 Disabling evaluation must leave existing held requests in Requests.
 
-Use separate fixtures for an owner-only refusal, an unsupported receiving server,
-and a transient connection error. Owner-only and unsupported sections stop
-automatic polling and explain the receiving environment's required action;
-Refresh explicitly rechecks access. Transient failures back off and remain
+Use separate fixtures for a session that cannot manage the receiver, a server
+that does not report its status, an offline receiver, and a transient connection
+error. Read-only rows show On, Off, Checking…, Offline or Unavailable and do not
+poll; a last known On or Off is cleared once a read fails or the receiver goes
+offline, and a missing answer never reads as Off. Refresh rechecks every
+receiver. Transient failures on managed receivers back off and remain
 retryable. No provider-absence claim or disabled-policy claim is valid while
 the corresponding data is unknown. Configured instances that cannot be selected
 are listed with the first applicable snapshot-supported reason: missing support,

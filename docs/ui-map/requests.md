@@ -10,7 +10,8 @@ section if it is not connected. Display names never select another receiver.
 The renderer discovers V2 support through the existing authenticated environment
 runtime and switches reactively when its adapter is registered. Unsupported receivers retain
 V1 review with its explicit 200-record cap, without access or creation features.
-Owner authorization and API support are separate.
+Owner authorization and API support are separate. A receiver this session cannot
+review for shows one line naming where to review, without views or a warning.
 
 Each receiver has one navigation row for Current, Blocked, In flight, Unresolved,
 Access, and Done. Current and Blocked count held admissions. Access shows the active

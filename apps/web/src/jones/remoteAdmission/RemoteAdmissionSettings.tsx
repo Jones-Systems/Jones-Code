@@ -1,10 +1,10 @@
 import { useOptionalReviewState } from "./reviewHooks";
 import { useState } from "react";
+import { T } from "gt-react";
 import { Link } from "@tanstack/react-router";
 import { ChevronDownIcon } from "lucide-react";
 import type { EnvironmentId, ModelSelection } from "@t3tools/contracts";
 import { createModelSelection } from "@t3tools/shared/model";
-import { Badge } from "../../components/ui/badge";
 import { Button, InlineButton } from "../../components/ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../components/ui/collapsible";
 import { RefreshIcon } from "../../components/ui/refresh-icon";
@@ -30,26 +30,82 @@ import {
 import { useAdmission } from "./useAdmission";
 import { UnavailableControl } from "./UnavailableControl";
 import { ownerLoadMessage } from "./availability";
+import { ReportedScreening, ScreeningStatusRow, screeningStatus } from "./ScreeningStatusRow";
 import { useEvaluatorProviders } from "./useEvaluatorProviders";
+import { useScreeningReceivers } from "./useScreeningReceivers";
 
 const SECTION_TITLE = "Background remote evaluation";
 
 export function RemoteAdmissionConfigurations() {
   const { environments } = useEnvironments();
-  return environments.map((environment) => (
+  return (
     <RemoteAdmissionSettings
-      key={environment.environmentId}
-      environmentId={environment.environmentId}
+      environmentIds={environments.map((environment) => environment.environmentId)}
     />
-  ));
+  );
 }
 
 export function RemoteAdmissionSettings({
-  environmentId,
+  environmentIds,
 }: {
-  readonly environmentId: EnvironmentId;
+  readonly environmentIds: readonly EnvironmentId[];
 }) {
-  return <EvaluatorConfiguration key={environmentId} environmentId={environmentId} />;
+  const { activity, manageable, elsewhere, refresh } = useScreeningReceivers(environmentIds);
+  if (environmentIds.length === 0) return null;
+  return (
+    <SettingsSection
+      title={SECTION_TITLE}
+      headerAction={
+        <RefreshButton
+          reason={
+            activity === "saving"
+              ? "Saving evaluator settings…"
+              : activity === "loading"
+                ? "Loading evaluator settings…"
+                : null
+          }
+          onRefresh={refresh}
+        />
+      }
+    >
+      {[...manageable, ...elsewhere].map((environmentId) => (
+        <Receiver
+          key={environmentId}
+          environmentId={environmentId}
+          manages={manageable.includes(environmentId)}
+        />
+      ))}
+      {elsewhere.length > 0 ? (
+        <p className="px-3 py-3 text-xs text-muted-foreground sm:px-4">
+          <T>
+            To change screening for another computer, open Settings → Connections in that computer's
+            app or signed-in browser.
+          </T>
+        </p>
+      ) : null}
+    </SettingsSection>
+  );
+}
+
+interface ReceiverProps {
+  readonly environmentId: EnvironmentId;
+  readonly manages: boolean;
+}
+
+/** A receiver that reports its own status is not polled for owner settings it will refuse. */
+function Receiver({ environmentId, manages }: ReceiverProps) {
+  const { controller, state: review } = useOptionalReviewState(environmentId);
+  const environment = useEnvironment(environmentId);
+  return controller && review && !manages ? (
+    <ReportedScreening
+      computer={environment?.label ?? environmentId}
+      controller={controller}
+      phase={environment?.connection.phase}
+      review={review}
+    />
+  ) : (
+    <EvaluatorConfiguration environmentId={environmentId} manages={manages} />
+  );
 }
 
 function sameSelection(a: ModelSelection | null | undefined, b: ModelSelection | null | undefined) {
@@ -77,7 +133,7 @@ function RefreshButton({ reason, onRefresh }: { reason: string | null; onRefresh
   );
 }
 
-function EvaluatorConfiguration({ environmentId }: { readonly environmentId: EnvironmentId }) {
+function EvaluatorConfiguration({ environmentId, manages }: ReceiverProps) {
   const {
     snapshot,
     loadFailed,
@@ -168,6 +224,15 @@ function EvaluatorConfiguration({ environmentId }: { readonly environmentId: Env
     }
     return [{ entry, reason }];
   });
+  if (loadFailure === "unauthorized" || loadFailure === "unsupported" || !manages) {
+    return (
+      <ScreeningStatusRow
+        computer={receiver}
+        status={screeningStatus(environment?.connection.phase, review, { loadFailure })}
+      />
+    );
+  }
+
   // Full explanation for disabled-control tooltips.
   const blocked =
     reviewBlocked ??
@@ -199,9 +264,6 @@ function EvaluatorConfiguration({ environmentId }: { readonly environmentId: Env
                 ? `Saved model ${selected.instanceId} / ${selected.model} is unavailable. No fallback will be saved.`
                 : null);
   const statusId = `evaluator-status-${environmentId}`;
-  const refresh = () => {
-    void store.refresh();
-  };
   const save = async (enabled: boolean) => {
     if (!snapshot || !policyKnown || busy || (enabled && !available)) return;
     const write = () =>
@@ -214,43 +276,10 @@ function EvaluatorConfiguration({ environmentId }: { readonly environmentId: Env
     else await write();
   };
 
-  if (loadFailure === "unauthorized" || loadFailure === "unsupported") {
-    return (
-      <SettingsSection
-        title={SECTION_TITLE}
-        aria-label={`Remote evaluator on ${receiver}`}
-        headerAction={
-          <RefreshButton reason={loading ? "Checking owner access…" : null} onRefresh={refresh} />
-        }
-      >
-        <SettingsRow
-          title="Evaluate remote requests"
-          description={<span role="status">{ownerLoadMessage(loadFailure, receiver)}</span>}
-          control={
-            <Badge variant="outline" size="sm">
-              Unknown
-            </Badge>
-          }
-        />
-      </SettingsSection>
-    );
-  }
-
   const controlsDisabled = busy || !policyKnown || !providersKnown;
   const toggleDisabled = busy || !policyKnown || (!snapshot?.policy.enabled && !available);
   return (
-    <SettingsSection
-      title={SECTION_TITLE}
-      aria-label={`Remote evaluator on ${receiver}`}
-      headerAction={
-        <RefreshButton
-          reason={
-            busy ? "Saving evaluator settings…" : loading ? "Loading evaluator settings…" : null
-          }
-          onRefresh={refresh}
-        />
-      }
-    >
+    <>
       <SettingsRow
         title="Evaluate remote requests"
         description={
@@ -409,6 +438,6 @@ function EvaluatorConfiguration({ environmentId }: { readonly environmentId: Env
           </div>
         }
       />
-    </SettingsSection>
+    </>
   );
 }

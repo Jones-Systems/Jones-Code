@@ -21,7 +21,7 @@ import { ReceiverAccessUnavailable } from "../remoteAdmission/ReceiverAccess.ts"
 import { ReviewHistoryUnavailable } from "../remoteAdmission/ReviewProjection.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as Intake from "./RemoteAdmissionIntake.ts";
-import { isRemoteAdmissionOwner } from "./owner.ts";
+import { canReadRemoteScreening, isRemoteAdmissionOwner } from "./owner.ts";
 import { makeRecoveryStore, ReceiverRecoveryEvidence, RecoveryConflict } from "./RecoveryStore.ts";
 
 const decodeReviewItem = Schema.decodeUnknownEffect(DTO.RemoteAdmissionReviewItem);
@@ -461,10 +461,17 @@ export function makeReviewService(
       : read;
   });
   return {
-    capabilities: (
+    capabilities: Effect.fn("AdmissionReview.capabilities")(function* (
       principal: EnvironmentSessionPrincipalShape,
-    ): Effect.Effect<DTO.RemoteAdmissionReviewCapabilities> =>
-      Effect.succeed({
+    ): Effect.fn.Return<DTO.RemoteAdmissionReviewCapabilities> {
+      // A failed read reports nothing, so capability discovery still succeeds.
+      const screeningEnabled = canReadRemoteScreening(principal)
+        ? yield* intake.screeningEnabled().pipe(
+            Effect.tapError(Effect.logDebug),
+            Effect.orElseSucceed(() => null),
+          )
+        : null;
+      return {
         version: DTO.REMOTE_ADMISSION_REVIEW_VERSION,
         features: {
           reviewV2: true,
@@ -480,7 +487,9 @@ export function makeReviewService(
           managedAccess: true,
         },
         principal: { canDecide: isRemoteAdmissionOwner(principal) },
-      } satisfies DTO.RemoteAdmissionReviewCapabilities),
+        ...(screeningEnabled === null ? {} : { screeningEnabled }),
+      };
+    }),
     page: (q: DTO.RemoteAdmissionReviewQuery, p: EnvironmentSessionPrincipalShape) =>
       mapFailure(settings.withSettingsSnapshot(() => page(q, p, linksAllowed))),
     item: (id: string, p: EnvironmentSessionPrincipalShape) =>
