@@ -17,6 +17,9 @@ import "~/index.css";
 import { usePromptStashStore } from "~/promptStashStore";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { getRouter, type AppRouter } from "~/router";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { environmentSession } from "~/state/session";
+import { ENVIRONMENT_ID } from "../../../../test/fakeEnvironment";
 import { render, type Screen } from "../../../../test/render";
 import {
   freezeSyntheticClock,
@@ -107,6 +110,9 @@ export async function mountApp(options: {
 
     const environment = await installSeed(seed);
     cleanups.push(() => environment[Symbol.dispose]());
+    // The registry outlives a scene and holds the session answer for minutes. Without a new read,
+    // a scene that grants other scopes runs with those of the scene before it.
+    appAtomRegistry.refresh(environmentSession.sessionStateAtom(ENVIRONMENT_ID));
 
     __setClientSettingsForTests({
       ...DEFAULT_CLIENT_SETTINGS,
