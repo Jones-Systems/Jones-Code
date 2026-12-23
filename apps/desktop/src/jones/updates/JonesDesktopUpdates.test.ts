@@ -1168,6 +1168,8 @@ describe("Jones desktop updates", () => {
         const receipt = await NodeFSP.readFile(receiptPath, "utf8");
         const digest = await hashMacApp(appPath);
         preflight.mockResolvedValueOnce(undefined);
+        // Startup already inspected install retention.
+        nativeCommand.mockClear();
         nativeCommand.mockImplementation((_command, args, _options, callback) => {
           if (typeof callback !== "function") throw new Error("Missing callback.");
           if (args?.[0] === "--version") callback(null, "Python 3", "");
@@ -1626,6 +1628,33 @@ describe("Jones desktop updates", () => {
       }
     },
   );
+  it.each([
+    { store: "jones-manual-installs", inspected: true },
+    { store: "jones-updates/transactions", inspected: true },
+    { store: undefined, inspected: false },
+  ])(
+    "inspects install retention at startup when the saved installs are $store",
+    async (example) => {
+      const f = await fixture();
+      const nativeCommand = vi.mocked(NodeChildProcess.execFile);
+      const operations: string[] = [];
+      try {
+        if (example.store !== undefined)
+          await NodeFSP.mkdir(NodePath.join(f.home, "runtime", example.store), { recursive: true });
+        nativeCommand.mockImplementation((_command, args, _options, callback) => {
+          if (typeof callback !== "function") throw new Error("Missing callback.");
+          operations.push(...(args?.slice(3) ?? []).map(String));
+          callback(null, "{}", "");
+          return new NodeChildProcess.ChildProcess();
+        });
+        await f.controller.configure();
+        expect(operations).toEqual(example.inspected ? ["--inspect-install-retention"] : []);
+      } finally {
+        nativeCommand.mockReset();
+        await f.cleanup();
+      }
+    },
+  );
   it.each(["retired", "writer-busy", "uncertain", "wrong-binding"] as const)(
     "retains current and failed generations while guarded old-success retirement reports %s",
     async (outcome) => {
@@ -1663,6 +1692,11 @@ describe("Jones desktop updates", () => {
           if (typeof callback !== "function") throw new Error("Missing callback.");
           const operation = String(args?.[3]).slice(2);
           operations.push(operation);
+          if (operation === "inspect-install-retention") {
+            // Startup also inspects retention once any update has run here.
+            callback(null, "{}", "");
+            return new NodeChildProcess.ChildProcess();
+          }
           expect(args?.[4]).toBe(oldId);
           if (operation === "retire-transaction" && outcome === "retired")
             NodeFS.unlinkSync(NodePath.join(old, "retained-payload"));
@@ -1694,8 +1728,8 @@ describe("Jones desktop updates", () => {
         await f.controller.configure();
         expect(operations).toEqual(
           outcome === "wrong-binding"
-            ? ["inspect-retirement"]
-            : ["inspect-retirement", "retire-transaction"],
+            ? ["inspect-retirement", "inspect-install-retention"]
+            : ["inspect-retirement", "retire-transaction", "inspect-install-retention"],
         );
         expect(
           await NodeFSP.readFile(NodePath.join(transactions, handle, "journal.json"), "utf8"),
@@ -1822,6 +1856,7 @@ describe("Jones desktop updates", () => {
             "withdraw-preparation",
             "inspect-preparation",
             "retire-preparation",
+            "inspect-install-retention",
           ]);
           expect(restarted.state.jones?.capability.install).toBe(true);
           await expect(NodeFSP.lstat(directory)).rejects.toMatchObject({ code: "ENOENT" });
@@ -1860,6 +1895,11 @@ describe("Jones desktop updates", () => {
           expect(command).toBe("/usr/bin/python3");
           const operation = String(args?.[3]).slice(2);
           operations.push(operation, ...(args?.slice(5) ?? []).map(String));
+          if (operation === "inspect-install-retention") {
+            // Startup also inspects retention once any update has run here.
+            callback(null, "{}", "");
+            return new NodeChildProcess.ChildProcess();
+          }
           expect(args?.[4]).toBe(handle);
           void (async () => {
             if (operation === "retire-preparation") {
@@ -1891,6 +1931,7 @@ describe("Jones desktop updates", () => {
             "retire-preparation",
             "--plan-sha256",
             "a".repeat(64),
+            "inspect-install-retention",
           ]);
           expect(f.controller.state.jones?.capability.install).toBe(true);
           expect(await NodeFSP.readdir(transactions)).toEqual([]);

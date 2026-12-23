@@ -139,6 +139,36 @@ describe("runBoundedInstallRetention", () => {
     ]);
   });
 
+  it("removes manual and automatic copies separately and keeps the count when a later one holds", async () => {
+    const { root, manifestPath } = await runtime();
+    const copies = [`manual:${id("1")}`, `warm:${id("2")}`, `warm:${id("3")}`];
+    const { calls, helper } = scripted(root, [{ ...plan({}), databaseCandidates: copies }]);
+    const report = await runBoundedInstallRetention({
+      manifestPath,
+      helper: async (args, options) =>
+        args[0] === "--retire-database-snapshots" && args.includes(copies[2]!)
+          ? JSON.stringify({ status: "refused", reason: "target-content-changed" })
+          : helper(args, options),
+    });
+    expect(report).toMatchObject({
+      status: "held",
+      reason: "target-content-changed",
+      retiredDatabaseSnapshots: copies.slice(0, 2),
+      reclaimedDatabaseBytes: 8192,
+    });
+    expect(
+      calls
+        .filter((call) => call.includes("--snapshot"))
+        .map((call) => [call[0], call.filter((item) => copies.includes(item))]),
+    ).toEqual([
+      ["--inspect-database-retirement", [copies[0]]],
+      ["--retire-database-snapshots", [copies[0]]],
+      ["--inspect-database-retirement", [copies[1]]],
+      ["--retire-database-snapshots", [copies[1]]],
+      ["--inspect-database-retirement", [copies[2]]],
+    ]);
+  });
+
   it("is a no-op on a clean second pass", async () => {
     const { root, manifestPath } = await runtime();
     const { calls, helper } = scripted(root, [plan({})]);

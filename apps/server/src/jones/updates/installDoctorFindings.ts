@@ -49,6 +49,8 @@ export const InstallRetentionReport = Schema.Struct({
   mode: Schema.optionalKey(Schema.String),
   keep: Schema.optionalKey(Schema.Array(Schema.String)),
   candidates: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+  databaseCandidates: Schema.optionalKey(Schema.Array(Schema.String)),
+  databaseBytes: Schema.optionalKey(Schema.Number),
 });
 export type InstallRetentionReport = typeof InstallRetentionReport.Type;
 
@@ -58,6 +60,8 @@ export type RetentionInspection =
       readonly mode: string;
       readonly kept: number;
       readonly candidates: number;
+      /** Superseded database copies on offer; absent when there are none. */
+      readonly databaseCopies?: { readonly count: number; readonly bytes: number };
     }
   | ({ readonly status: "held"; readonly reason: string } & Pick<
       InstallRetentionReport,
@@ -93,6 +97,14 @@ export function retentionInspection(report: InstallRetentionReport): RetentionIn
     mode: report.mode,
     kept: report.keep?.length ?? 0,
     candidates: report.candidates?.length ?? 0,
+    ...(report.databaseCandidates?.length
+      ? {
+          databaseCopies: {
+            count: report.databaseCandidates.length,
+            bytes: report.databaseBytes ?? 0,
+          },
+        }
+      : {}),
   };
 }
 
@@ -258,10 +270,20 @@ export function formatDoctorFindings(
       );
     }
   }
-  if (retention.status === "proposed")
+  if (retention.status === "proposed") {
     lines.push(
       `Install retention: ${retention.mode} mode; ${retention.kept} kept, ${retention.candidates} cleanup candidate${retention.candidates === 1 ? "" : "s"}.`,
     );
+    const copies = retention.databaseCopies;
+    if (copies !== undefined)
+      lines.push(
+        `Older database copies: ${copies.count} (${(copies.bytes / 1e9).toFixed(1)} GB) can be removed; the running version's rollback copy stays. ${
+          retention.mode === "retire"
+            ? "Jones Code removes them at its next start."
+            : "Nothing is removed until Install retention is set to Retire in Storage settings."
+        }`,
+      );
+  }
   const code = doctorExitCode(findings);
   const cleanupHeld = findings.some((finding) => finding.severity === "holds-cleanup-only");
   lines.push(
