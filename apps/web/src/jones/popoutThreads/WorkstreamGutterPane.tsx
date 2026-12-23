@@ -1,4 +1,4 @@
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { personalThreadKey } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { EnvironmentId, type ScopedThreadRef } from "@t3tools/contracts";
 import { useGT } from "gt-react";
@@ -26,6 +26,7 @@ import {
   usePopoutThreadController,
   type PopoutDropScope,
 } from "./PopoutThreadPane";
+import { useWorkstreamGutterTraversal } from "./gutterThreadTraversal";
 import { usePopoutSlot, usePopoutSlotStore } from "./popoutSlotStore";
 import {
   isSameThread,
@@ -93,6 +94,10 @@ export function WorkstreamGutterPane(props: {
           roster,
           loadedKeys: new Set(shells.map(personalThreadKey)),
         });
+  useWorkstreamGutterTraversal(slot, {
+    shown: activeThreadRef,
+    listed: roster.members.map((thread) => scopeThreadRef(thread.environmentId, thread.id)),
+  });
   // One thread has one composer, one draft and one read watermark: it stays out of this pane
   // while a desktop pop-out window, the main chat, or a mounted pop-out of the other gutter shows it.
   const poppedOutInWindow = useThreadPopout(activeThreadRef) !== undefined;

@@ -476,6 +476,47 @@ it("wraps a long thread title onto a second line and keeps a short one at one", 
   expect(titleHeight("long")).toBeCloseTo(titleHeight("beta") * 2, 0);
 });
 
+const pressNextThread = () => userEvent.keyboard("{Control>}{Shift>}]{/Shift}{/Control}");
+
+it("steps the Workstream gutter under the mouse, and leaves it alone once the mouse is elsewhere", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+  await using gutter = await renderGutter();
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("beta");
+  const mainPath = gutter.router.history.location.pathname;
+
+  await userEvent.hover(page.elementLocator(paneChat()!));
+  await pressNextThread();
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("gamma");
+  await pressNextThread();
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("delta");
+  // The last row is the end: the main chat does not move in its place.
+  await pressNextThread();
+  expect(selectedThread()).toBe("delta");
+  expect(gutter.router.history.location.pathname).toBe(mainPath);
+
+  await userEvent.hover(page.elementLocator(mainChat()!));
+  await pressNextThread();
+  expect(selectedThread()).toBe("delta");
+});
+
+it("steps a thread gutter through the sidebar's threads when the mouse is over it", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+  await using _gutter = await renderGutter({
+    slots: { left: threadSlot(ref("beta")), right: threadSlot(ref("gamma")) },
+  });
+  await expect.poll(() => paneChat("left")?.dataset.threadId).toBe("beta");
+  await expect.poll(() => paneChat("right")?.dataset.threadId).toBe("gamma");
+
+  await userEvent.hover(page.elementLocator(paneChat("left")!));
+  await pressNextThread();
+  // The other gutter already shows gamma, so the step passes over it.
+  await expect.poll(() => paneChat("left")?.dataset.threadId).toBe("delta");
+  expect(paneChat("right")?.dataset.threadId).toBe("gamma");
+  expect(mainChat()?.dataset.threadId).toBe("alpha");
+});
+
 it("falls back to the top thread when the picked thread leaves the Workstream", async () => {
   using _environment = installFakeEnvironment([main, ...members, elsewhere]);
   await using gutter = await renderGutter();
