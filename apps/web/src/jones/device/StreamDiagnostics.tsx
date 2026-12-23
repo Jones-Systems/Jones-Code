@@ -89,7 +89,7 @@ function Overlay({ stream, route }: OverlayProps) {
   return (
     <dl
       aria-label="Stream diagnostics"
-      className="pointer-events-none absolute left-2 top-2 z-20 grid grid-cols-[auto_auto] gap-x-3 rounded-md bg-background/85 px-2 py-1 font-mono text-3xs text-muted-foreground"
+      className="pointer-events-none absolute bottom-2 left-2 z-20 grid grid-cols-[auto_auto] gap-x-3 rounded-md bg-background/85 px-2 py-1 font-mono text-3xs text-muted-foreground"
     >
       {streamDiagnosticsRows(snapshot, route).map(([label, value]) => (
         <div key={label} className="contents">
