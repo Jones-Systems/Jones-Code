@@ -3705,6 +3705,11 @@
       "scope": "Use native XCTest pixels for Simlock iOS simulator screenshots. The device toolkit gives the CLI density flags and reports the PNG's pixel dimensions. The shared host adapter and MCP toolkit own capture and response formatting. The existing integration fixtures cover platform-specific arguments and invalid dimensions."
     },
     {
+      "id": "ssh-recorded-process-identity",
+      "tests": ["apps/server/src/jones/device/recordedProcess.test.ts"],
+      "scope": "Prove that the PID in an SSH host's hub, agent daemon or direct gateway record is still the helper that wrote it before reusing or signalling it, using its command line and start time. sshDeviceScript.ts calls the generated checks where it already read those records. No change to local device hosts, record formats or agent-device's own retirement."
+    },
+    {
       "id": "unlisted-simulators",
       "tests": ["apps/server/src/jones/device/unlistedSimulators.test.ts"],
       "scope": "List available iOS simulators that expo-device-hub omits because they have never been booted, on local and SSH hosts, with a bounded simctl read gated on completed Xcode setup. DeviceHubOperations.list holds the only hook; its private listing state cannot be wrapped without repeating the hub request. No simulator creation, erasure or Xcode installation."
