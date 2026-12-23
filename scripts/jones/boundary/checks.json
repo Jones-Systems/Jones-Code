@@ -8110,9 +8110,13 @@
     },
     {
       "id": "jones-device-stream-responsiveness",
-      "tests": ["packages/client-runtime/src/jones/device/streamResponsiveness.test.ts"],
+      "tests": [
+        "packages/client-runtime/src/jones/device/streamResponsiveness.test.ts",
+        "packages/client-runtime/src/jones/device/streamDiagnostics.test.ts",
+        "apps/web/src/jones/device/StreamDiagnostics.browser.test.tsx"
+      ],
       "commands": [
-        "vp test run packages/client-runtime/src/jones/device/streamResponsiveness.test.ts --maxWorkers=1 --no-file-parallelism"
+        "vp test run packages/client-runtime/src/jones/device/streamResponsiveness.test.ts packages/client-runtime/src/jones/device/streamDiagnostics.test.ts apps/web/src/jones/device/StreamDiagnostics.browser.test.tsx --maxWorkers=1 --no-file-parallelism"
       ]
     }
   ]

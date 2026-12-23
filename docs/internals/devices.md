@@ -153,6 +153,11 @@ Network failures keep the one-second retry. Drag moves are sent at most once per
 frame and wait while the input socket is backed up; begin, end and the last position
 before an end are always sent in order.
 
+**Show stream diagnostics** in the Tools panel overlays frame rates, frame gaps, drops and
+reconnects, counted in memory by this browser only. Reasons are fixed names rather than error
+text, which can carry a credentialed URL. WebRTC and MJPEG values the browser does not report
+show as not available.
+
 serve-sim can also be locked to WebRTC, as on Expo Simulators, and then refuses
 AVCC with a 409 naming the transport. The viewer still asks for AVCC first, so
 hubs that serve it pay nothing, and switches on that 409, or when its MJPEG

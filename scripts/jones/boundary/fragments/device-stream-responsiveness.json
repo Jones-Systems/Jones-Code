@@ -4,9 +4,16 @@
   "jonesOwnedPaths": [
     "packages/client-runtime/src/jones/device/decodeOverload.ts",
     "packages/client-runtime/src/jones/device/streamResponsiveness.test.ts",
-    "packages/client-runtime/src/jones/device/touchMoves.ts"
+    "packages/client-runtime/src/jones/device/touchMoves.ts",
+    "packages/client-runtime/src/jones/device/streamDiagnostics.ts",
+    "packages/client-runtime/src/jones/device/streamDiagnostics.test.ts",
+    "apps/web/src/jones/device/StreamDiagnostics.tsx",
+    "apps/web/src/jones/device/StreamDiagnostics.browser.test.tsx"
   ],
-  "hookPaths": ["packages/client-runtime/src/device/stream.ts"],
+  "hookPaths": [
+    "packages/client-runtime/src/device/stream.ts",
+    "apps/web/src/components/device/DeviceToolsPanel.tsx"
+  ],
   "tombstones": [],
   "allowedImports": [
     {
@@ -16,6 +23,18 @@
     {
       "from": "packages/client-runtime/src/device/stream.ts",
       "to": "packages/client-runtime/src/jones/device/touchMoves.ts"
+    },
+    {
+      "from": "packages/client-runtime/src/device/stream.ts",
+      "to": "packages/client-runtime/src/jones/device/streamDiagnostics.ts"
+    },
+    {
+      "from": "apps/web/src/components/device/DeviceStreamView.tsx",
+      "to": "apps/web/src/jones/device/StreamDiagnostics.tsx"
+    },
+    {
+      "from": "apps/web/src/components/device/DeviceToolsPanel.tsx",
+      "to": "apps/web/src/jones/device/StreamDiagnostics.tsx"
     }
   ]
 }
