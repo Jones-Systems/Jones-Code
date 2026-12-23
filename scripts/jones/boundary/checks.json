@@ -5598,6 +5598,14 @@
       ]
     },
     {
+      "id": "jones-serve-sim-isolation",
+      "tests": ["apps/server/src/jones/device/serveSimIsolation.test.ts"],
+      "commands": [
+        "vp test run apps/server/src/jones/device/serveSimIsolation.test.ts apps/server/src/device/LocalDeviceHost.test.ts apps/server/src/device/sshDeviceScript.test.ts --maxWorkers=1 --no-file-parallelism",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-ssh-recorded-process-identity",
       "tests": ["apps/server/src/jones/device/recordedProcess.test.ts"],
       "commands": [

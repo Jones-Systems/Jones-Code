@@ -1,5 +1,6 @@
 import { remoteXcodeReadinessSource } from "../jones/device/xcodeReadiness.ts";
 import { remoteRecordedProcessSource } from "../jones/device/recordedProcess.ts";
+import { remoteServeSimIsolationSource } from "../jones/device/serveSimIsolation.ts";
 import { directDeviceGatewaySource } from "../jones/device/directDeviceGateway.ts";
 import { deviceToolMaintenanceScript } from "./deviceToolMaintenance.ts";
 import { AGENT_DEVICE_VERSION, DEVICE_HUB_VERSION } from "./DeviceToolchain.ts";
@@ -48,6 +49,7 @@ const run = (command, args, options = {}) => spawnSync(command, args, { encoding
 ` +
   remoteXcodeReadinessSource +
   remoteRecordedProcessSource +
+  remoteServeSimIsolationSource +
   String.raw`
 const read = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
 const write = (file, value) => { const tmp = file + '.' + process.pid; fs.writeFileSync(tmp, JSON.stringify(value), { mode: 0o600 }); fs.renameSync(tmp, file); };
@@ -303,7 +305,7 @@ const inspectPlatforms = () => {
       // logStart is a byte offset, so cut the log before decoding any multibyte text in it.
       const announcedToken = () => /\btoken=([\w.~-]+)/.exec(fs.readFileSync(logFile).subarray(logStart).toString('utf8'))?.[1];
       const child = spawn(process.execPath, [hubEntry, '--port', String(hubPort), '--host', '127.0.0.1', '--require-token', '--hide-sidebar', '--hide-boot-device', ...(hubPlatform ? ['--platform', hubPlatform] : [])], {
-        cwd: state, detached: true, stdio: ['ignore', log, log], env: { ...process.env, EXPO_DEVICE_HUB_STATE_DIR: state, EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS: emulatorExtraArgs, FORCE_COLOR: '0', NO_COLOR: '1' },
+        cwd: state, detached: true, stdio: ['ignore', log, log], env: { ...process.env, ...serveSimIsolation(process.env.EXPO_DEVICE_HUB_SERVE_SIM_OPTIONS, path.join(state, 'serve-sim')), EXPO_DEVICE_HUB_STATE_DIR: state, EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS: emulatorExtraArgs, FORCE_COLOR: '0', NO_COLOR: '1' },
       });
       try { await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); }); }
       finally { fs.closeSync(log); }

@@ -846,6 +846,8 @@
     "apps/server/src/jones/device/directDeviceGateway.ts": "jones-owned",
     "apps/server/src/jones/device/directLifecycle.ts": "jones-owned",
     "apps/server/src/jones/device/directMediaPolicy.ts": "jones-owned",
+    "apps/server/src/jones/device/serveSimIsolation.test.ts": "jones-owned",
+    "apps/server/src/jones/device/serveSimIsolation.ts": "jones-owned",
     "apps/server/src/jones/device/sshHubAuthentication.test.ts": "jones-owned",
     "apps/server/src/jones/device/sshXcodeReadiness.test.ts": "jones-owned",
     "apps/server/src/jones/device/recordedProcess.test.ts": "jones-owned",
