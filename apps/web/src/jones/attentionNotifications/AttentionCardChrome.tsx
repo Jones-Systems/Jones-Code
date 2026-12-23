@@ -281,7 +281,11 @@ export function AttentionRequestHeader({
         ) : null}
         <HeaderIconButton
           slot="attention-hide"
-          label={gt`Hide from notifications (stays pending in thread)`}
+          label={
+            entry.kind === "start_failure"
+              ? gt`Dismiss`
+              : gt`Hide from notifications (stays pending in thread)`
+          }
           onClick={onHide}
         >
           <XIcon />
@@ -392,6 +396,7 @@ export function AttentionQueueBar({
       <ul className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {entries.map((entry) => {
           const destructive = entry.kind === "destructive";
+          const dismissible = entry.kind === "start_failure";
           const selected = entry.key === selectedKey;
           return (
             <li key={entry.key} className="group/pill relative flex shrink-0">
@@ -428,7 +433,11 @@ export function AttentionQueueBar({
                       <button
                         type="button"
                         data-slot="attention-pill-hide"
-                        aria-label={gt`Hide ${{ title: entry.title }} from notifications`}
+                        aria-label={
+                          dismissible
+                            ? gt`Dismiss ${{ title: entry.title }}`
+                            : gt`Hide ${{ title: entry.title }} from notifications`
+                        }
                         className="absolute -end-1 -top-1 hidden size-3.5 items-center justify-center rounded-full border border-border bg-popover text-muted-foreground outline-none group-focus-within/pill:flex group-hover/pill:flex hover:text-foreground"
                         onClick={() => onHide(entry)}
                       />
@@ -436,7 +445,11 @@ export function AttentionQueueBar({
                   >
                     <XIcon aria-hidden className="size-2.5" />
                   </TooltipTrigger>
-                  <TooltipPopup>{gt`Hide from notifications (stays pending in thread)`}</TooltipPopup>
+                  <TooltipPopup>
+                    {dismissible
+                      ? gt`Dismiss`
+                      : gt`Hide from notifications (stays pending in thread)`}
+                  </TooltipPopup>
                 </Tooltip>
               )}
             </li>

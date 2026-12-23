@@ -1,109 +1,32 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
-import {
-  CommandId,
-  EventId,
-  MessageId,
-  NodeId,
-  ProviderDriverKind,
-  RunId,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2Run,
-  type OrchestrationV2ServerCommand,
-} from "@t3tools/contracts";
+import { CommandId, NodeId, type OrchestrationV2Run, type RunId } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
-import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
-import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
-import * as ProviderReplayHarness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import { sweepHeldQueue } from "../orchestration/HeldQueueExpiry.ts";
 import { makeQueueHoldStore } from "../orchestration/QueueHoldStore.ts";
+import {
+  complete,
+  dispatch,
+  harness,
+  instanceId,
+  read,
+  readRun,
+  seedThread as seedThreadWith,
+  send,
+  threadId,
+} from "../orchestration/queuedRuns.testkit.ts";
 import { buildUserInputRequestRecord } from "../orchestration/userInputRequestRecord.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
-import { workModeFixture } from "../workMode/Fixtures.testkit.ts";
 import * as CheckoutRecovery from "./Recovery.ts";
 import * as WaitingWake from "./WaitingWake.ts";
 
-// The real decider, SQL projection, receipts and run-end reactions. No provider opens: each test
-// plays the start service by parking the run it would have parked, and the provider by ending runs.
-const fixture = workModeFixture();
-const threadId = fixture.thread.id;
-const instanceId = fixture.thread.providerInstanceId;
 const checkout = { worktreePath: "/missing/feature", branch: "feature" };
-const adapter = {
-  instanceId,
-  driver: ProviderDriverKind.make("codex"),
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
-  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
-  openSession: () => Effect.die("No provider process is needed to wait for a checkout"),
-} as ProviderAdapter.ProviderAdapterV2["Service"];
-const layer = Layer.mergeAll(
-  IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
-  ProviderReplayHarness.layerWithRegistryAndServices(
-    { name: "waiting-wake" },
-    ProviderAdapterRegistry.layerSingle(adapter),
-    { runEffectWorker: false, recoverOnStartup: false },
-  ),
-);
-
-const seedThread = Effect.gen(function* () {
-  const sink = yield* EventSink.EventSinkV2;
-  const now = yield* DateTime.now;
-  yield* sink.write({
-    events: [
-      {
-        id: EventId.make("seed-thread"),
-        type: "thread.created",
-        threadId,
-        occurredAt: now,
-        payload: {
-          ...fixture.thread,
-          ...checkout,
-          activeProviderThreadId: null,
-          createdAt: now,
-          updatedAt: now,
-        },
-      },
-    ],
-  });
-});
-
-const read = Effect.gen(function* () {
-  const orchestrator = yield* Orchestrator.OrchestratorV2;
-  return yield* orchestrator.getThreadProjection(threadId);
-});
-const dispatch = (command: OrchestrationV2ServerCommand) =>
-  Effect.flatMap(Orchestrator.OrchestratorV2, (orchestrator) => orchestrator.dispatch(command));
-
-const send = (name: string, from: "another thread" | "the owner" = "another thread") =>
-  Effect.gen(function* () {
-    const messageId = MessageId.make(name);
-    yield* dispatch({
-      type: "message.dispatch",
-      commandId: CommandId.make(`send:${name}`),
-      threadId,
-      messageId,
-      text: name,
-      attachments: [],
-      ...(from === "the owner"
-        ? { createdBy: "user" as const, creationSource: "web" as const }
-        : {
-            createdBy: "agent" as const,
-            creationSource: "mcp" as const,
-            senderThreadId: threadId,
-          }),
-      dispatchMode: { type: "queue_after_active" },
-    });
-    const run = (yield* read).runs.find((candidate) => candidate.userMessageId === messageId);
-    return run ?? (yield* Effect.die(`No run was recorded for ${name}`));
-  });
+const layer = harness("waiting-wake");
+const seedThread = seedThreadWith(checkout);
 
 /** What the start service does with a starting wake whose checkout is missing. */
 const park = (runId: RunId) =>
@@ -111,7 +34,7 @@ const park = (runId: RunId) =>
     const eventSink = yield* EventSink.EventSinkV2;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const projection = yield* read;
-    const run = projection.runs.find((candidate) => candidate.id === runId)!;
+    const run = yield* readRun(runId);
     assert.equal(run.status, "starting");
     const now = yield* DateTime.now;
     const asked = WaitingWake.openQuestion(projection.runtimeRequests, projection.thread);
@@ -161,27 +84,6 @@ const park = (runId: RunId) =>
     return questionId;
   });
 
-let ended = 0;
-/** What a provider's finished turn records, as far as the queue reads it. */
-const complete = (runId: RunId) =>
-  Effect.gen(function* () {
-    const sink = yield* EventSink.EventSinkV2;
-    const now = yield* DateTime.now;
-    const run = (yield* read).runs.find((candidate) => candidate.id === runId)!;
-    assert.equal(run.status, "starting");
-    ended += 1;
-    const event: OrchestrationV2DomainEvent = {
-      id: EventId.make(`completed:${ended}`),
-      type: "run.updated",
-      threadId,
-      runId,
-      providerInstanceId: instanceId,
-      occurredAt: now,
-      payload: { ...run, status: "completed", startedAt: now, completedAt: now },
-    };
-    yield* sink.write({ events: [event] });
-  });
-
 const answer = (requestId: ReturnType<typeof WaitingWake.nextQuestionId>, attempt = "answer") => ({
   type: "runtime-request.respond" as const,
   commandId: CommandId.make(`${attempt}:${requestId}`),
@@ -192,10 +94,9 @@ const answer = (requestId: ReturnType<typeof WaitingWake.nextQuestionId>, attemp
   creationSource: "web" as const,
 });
 
-const waitState = (run: OrchestrationV2Run | undefined) =>
-  run?.status === "queued" && run.queueHeld === true ? "held" : run?.status;
-const stateOf = (runId: RunId) =>
-  Effect.map(read, ({ runs }) => waitState(runs.find((candidate) => candidate.id === runId)));
+const waitState = (run: OrchestrationV2Run) =>
+  run.status === "queued" && run.queueHeld === true ? "held" : run.status;
+const stateOf = (runId: RunId) => Effect.map(readRun(runId), waitState);
 const position = Effect.gen(function* () {
   const sink = yield* EventSink.EventSinkV2;
   return yield* sink.latestSequence({ threadId });

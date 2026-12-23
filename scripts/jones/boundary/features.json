@@ -189,6 +189,7 @@
         "apps/server/src/jones/destructiveGuardHold/resolution.test.ts",
         "apps/server/src/jones/destructiveGuardHold/tools.test.ts",
         "apps/server/src/jones/attentionInbox/AttentionInboxService.test.ts",
+        "apps/server/src/jones/attentionInbox/startFailures.test.ts",
         "apps/server/src/jones/attentionInbox/ws.test.ts",
         "apps/server/src/jones/persistence/Migrations.test.ts",
         "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
