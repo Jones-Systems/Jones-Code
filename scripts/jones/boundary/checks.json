@@ -1316,8 +1316,13 @@
     },
     {
       "id": "jones-pr-cache-capacity",
-      "tests": ["scripts/jones/ci/pr-cache-capacity.node-test.mjs"],
-      "commands": ["node --test scripts/jones/ci/pr-cache-capacity.node-test.mjs"]
+      "tests": [
+        "scripts/jones/ci/pr-cache-capacity.node-test.mjs",
+        "scripts/jones/ci/pnpm-store-writers.node-test.mjs"
+      ],
+      "commands": [
+        "node --test --test-concurrency=1 scripts/jones/ci/pr-cache-capacity.node-test.mjs scripts/jones/ci/pnpm-store-writers.node-test.mjs"
+      ]
     },
     {
       "id": "jones-test-economy-budget",

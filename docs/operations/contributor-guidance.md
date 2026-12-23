@@ -796,6 +796,14 @@ into the overlay. Jobs register no post step, because the hosted VM is discarded
 Each image is about 1.3 GiB. They live in `main`'s scope, outside the PR cache
 capacity cleanup.
 
+A pnpm store takes about 2 GB of the repository's 10 GB cache, so only runs on
+`main` save one. Pull requests and manual branch runs restore `main`'s store
+read-only. Set up a new Linux job through `jones-setup-vp`, which follows this
+rule; pass `image: "false"` to install without the image, or `install-args` for
+a filtered install.
+[`pnpm-store-writers.node-test.mjs`](../../scripts/jones/ci/pnpm-store-writers.node-test.mjs)
+fails when any other run can save a store.
+
 ### Standing delivery and merge contract
 
 M Jones authorizes ordinary scoped task delivery in the canonical

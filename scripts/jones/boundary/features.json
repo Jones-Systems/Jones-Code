@@ -959,8 +959,11 @@
     },
     {
       "id": "jones-pr-cache-capacity",
-      "tests": ["scripts/jones/ci/pr-cache-capacity.node-test.mjs"],
-      "scope": "A default-branch Actions workflow frees space below the included cache cap by evicting least recently used PR archives first. Policy tests cover paginated inventory, exact deletion IDs, shared archive protection, and refusal on incomplete evidence."
+      "tests": [
+        "scripts/jones/ci/pr-cache-capacity.node-test.mjs",
+        "scripts/jones/ci/pnpm-store-writers.node-test.mjs"
+      ],
+      "scope": "No pull request or manual branch run saves a pnpm store: a contract test follows every workflow and local composite action to each step that can save one and requires conditions that hold only on main. A default-branch Actions workflow frees space below the included cache cap by evicting least recently used PR archives first. Policy tests cover paginated inventory, exact deletion IDs, shared archive protection, and refusal on incomplete evidence."
     },
     {
       "id": "jones-test-economy-budget",
