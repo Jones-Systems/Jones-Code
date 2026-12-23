@@ -5599,6 +5599,14 @@
       ]
     },
     {
+      "id": "jones-ssh-recorded-process-identity",
+      "tests": ["apps/server/src/jones/device/recordedProcess.test.ts"],
+      "commands": [
+        "vp test run apps/server/src/jones/device/recordedProcess.test.ts apps/server/src/jones/device/directGatewayRetirement.test.ts apps/server/src/device/sshDeviceScript.test.ts --maxWorkers=1 --no-file-parallelism",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-unlisted-simulators",
       "tests": ["apps/server/src/jones/device/unlistedSimulators.test.ts"],
       "commands": [

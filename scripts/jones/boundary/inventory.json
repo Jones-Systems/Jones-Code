@@ -849,6 +849,8 @@
     "apps/server/src/jones/device/directRetirementRecovery.test.ts": "jones-owned",
     "apps/server/src/jones/device/sshHubAuthentication.test.ts": "jones-owned",
     "apps/server/src/jones/device/sshXcodeReadiness.test.ts": "jones-owned",
+    "apps/server/src/jones/device/recordedProcess.test.ts": "jones-owned",
+    "apps/server/src/jones/device/recordedProcess.ts": "jones-owned",
     "apps/server/src/jones/device/unlistedSimulators.test.ts": "jones-owned",
     "apps/server/src/jones/device/unlistedSimulators.ts": "jones-owned",
     "apps/server/src/jones/device/xcodeReadiness.test.ts": "jones-owned",
