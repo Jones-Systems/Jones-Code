@@ -33,13 +33,8 @@ export interface HeldQueuedRunRow {
 const DEFERRED_ANSWER_MESSAGE_PREFIX = "async-answer:";
 
 /**
- * A person wrote this message. A missing message row counts as human, so the sweep never
- * discards words it cannot classify; only positive machine markers make a message automatic.
- *
- * The server also delivers a person's words under its own name: the answer to a deferred
- * question, and a typed message sent again after a checkout-recovery choice. Answers recorded
- * before `context.ownerAnswer` look the same as answers an agent relayed, so every deferred
- * answer is kept, marked or not.
+ * Unclassifiable rows count as human; only positive machine markers make a message automatic.
+ * Older owner answers look the same as agent-relayed ones, so every deferred answer is kept.
  */
 export function isHumanTypedHeldMessage(row: HeldQueuedRunRow): boolean {
   if (row.message_id === null) return true;
