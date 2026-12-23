@@ -5,6 +5,7 @@ import {
   IsoDateTime,
   NonNegativeInt,
   ProjectId,
+  RunId,
   RuntimeRequestId,
   ThreadId,
   TrimmedNonEmptyString,
@@ -23,8 +24,19 @@ export const AttentionInboxItemKind = Schema.Literals([
   "tool_approval",
   "guard_hold",
   "secret_request",
+  "start_failure",
 ]);
 export type AttentionInboxItemKind = typeof AttentionInboxItemKind.Type;
+
+/**
+ * Names the kinds a client can show beyond the first four. A client released before a kind existed
+ * cannot decode it, so the server sends one of these only to a client that lists it. A name this
+ * server does not know is ignored.
+ */
+export const AttentionInboxInput = Schema.Struct({
+  accepts: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+export type AttentionInboxInput = typeof AttentionInboxInput.Type;
 
 /**
  * The longest `itemId` a client accepts. `itemId` only keys an item in the list: a client answers
@@ -82,11 +94,29 @@ export const AttentionInboxSecretRequestItem = Schema.Struct({
 });
 export type AttentionInboxSecretRequestItem = typeof AttentionInboxSecretRequestItem.Type;
 
+/**
+ * The owner answered, the answer is saved, and the run that should deliver it failed before the
+ * agent began. It leaves the list when a later run in the thread begins or the thread is settled.
+ */
+export const AttentionInboxStartFailureItem = Schema.Struct({
+  ...threadFields,
+  kind: Schema.Literal("start_failure"),
+  runId: RunId,
+  /**
+   * `not_sent`: the answer never went to the agent. `unconfirmed`: it was being handed over and
+   * nothing shows the agent took it, so sending it again could deliver it twice.
+   */
+  delivery: Schema.Literals(["not_sent", "unconfirmed"]),
+  reason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(400))),
+});
+export type AttentionInboxStartFailureItem = typeof AttentionInboxStartFailureItem.Type;
+
 export const AttentionInboxItem = Schema.Union([
   AttentionInboxUserInputItem,
   AttentionInboxToolApprovalItem,
   AttentionInboxGuardHoldItem,
   AttentionInboxSecretRequestItem,
+  AttentionInboxStartFailureItem,
 ]);
 export type AttentionInboxItem = typeof AttentionInboxItem.Type;
 
