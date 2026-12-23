@@ -2425,6 +2425,7 @@
     "evals/mcp-tool-use/backgroundWait.ts": "accepted-shared",
     "evals/mcp-tool-use/cases/device-manager.ndjson": "jones-tests-in-upstream",
     "evals/mcp-tool-use/cases/scheduled-tasks.ndjson": "jones-tests-in-upstream",
+    "evals/mcp-tool-use/devices.ts": "accepted-shared",
     "evals/mcp-tool-use/run.test.ts": "jones-tests-in-upstream",
     "evals/mcp-tool-use/run.ts": "accepted-shared",
     "evals/package.json": "accepted-shared",
