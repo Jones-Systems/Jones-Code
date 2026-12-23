@@ -16,11 +16,13 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import * as Statement from "effect/sql/Statement";
+import * as TestClock from "effect/testing/TestClock";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import { unusedCorePorts } from "../testing/UnusedCorePorts.testkit.ts";
 import * as Forwarding from "../../peer/PeerForwarding.ts";
 import * as Reactor from "./DependencyReactor.ts";
 import * as Watch from "./RequestWatch.ts";
+import * as Probe from "../startRefusal/Probe.ts";
 import * as StartRefusals from "../startRefusal/Store.ts";
 import { makeDependencyStore } from "./DependencyStore.ts";
 import { pruneEventLogLikeUpstream } from "../persistence/prunedEventLog.testkit.ts";
@@ -386,6 +388,60 @@ it.effect(
       assert.equal((yield* restarted.get(held.dependencyId))?.wakeHold, "held");
       assert.lengthOf(yield* f.sql`SELECT * FROM jones_peer_wake_holds`, 1);
     }).pipe(Effect.provide(Fixture.layer)),
+);
+
+it.effect("an accepted start releases a held wake after its first read fails", () =>
+  Effect.gen(function* () {
+    const f = yield* Fixture.seed;
+    const wake = yield* admit(f);
+    yield* wake.refuse();
+    const wakeHold = f.store
+      .get(wake.dependency.dependencyId)
+      .pipe(Effect.map((dependency) => dependency?.wakeHold));
+    const settle = Effect.forEach(Array.from({ length: 300 }), () => Effect.yieldNow, {
+      discard: true,
+    });
+    let failedReads = 0;
+    const failFirstRead: Statement.Transformer = (statement, make) =>
+      Effect.sync(() => {
+        const armedRead = "WHERE release_event_id = ? AND state = 'armed'";
+        if (failedReads > 0 || !statement.compile()[0].includes(armedRead)) return statement;
+        failedReads++;
+        return make`SELECT * FROM unavailable_holds`;
+      });
+    const afterSequence = yield* f.sink.latestSequence();
+    const ports = Layer.mergeAll(
+      Layer.mock(Orchestrator.OrchestratorV2)({
+        ...unusedCorePorts(),
+        acquireDomainEvents: Effect.succeed(
+          f.sink.stream({ afterSequence }).pipe(
+            Stream.map((stored) => stored.event),
+            Stream.mapError(
+              (cause) => new Orchestrator.OrchestratorDomainEventStreamError({ cause }),
+            ),
+          ),
+        ),
+        dispatch: () => Effect.never,
+        finalizeDelegatedTask: () => Effect.void,
+      }),
+      Layer.mock(Watch.RequestWatch)({ observe: () => Effect.never }),
+      Layer.mock(Forwarding.PeerForwarding)({ call: () => Effect.never }),
+      Layer.succeed(Probe.Probe, { open: () => Effect.succeed(true) }),
+      NodeCrypto.layer,
+    );
+    yield* Effect.gen(function* () {
+      yield* (yield* Reactor.DependencyReactor)
+        .start()
+        .pipe(Effect.provideService(Statement.CurrentTransformer, failFirstRead));
+      yield* witness(f, wake);
+      yield* settle;
+      assert.equal(failedReads, 1);
+      assert.equal(yield* wakeHold, "armed");
+      yield* TestClock.adjust(1_000);
+      yield* settle;
+      assert.equal(yield* wakeHold, "consumed");
+    }).pipe(Effect.provide(Reactor.layer.pipe(Layer.provide(ports))));
+  }).pipe(Effect.provide(Fixture.layer)),
 );
 
 it.effect(
