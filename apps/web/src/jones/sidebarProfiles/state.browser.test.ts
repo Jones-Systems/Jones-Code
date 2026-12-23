@@ -163,6 +163,21 @@ describe("a new thread's profile", () => {
     expect(startedThreadProfileId(session())).toBe("home");
   });
 
+  it("follows a switch while the draft is untouched, but not once it has text or its own choice", async () => {
+    using _draft = await openDraft();
+    seedDraftProfile(draftId, undefined);
+    selectSidebarProfile("work");
+    expect(readDraftProfileId(draftId)).toBe("work");
+    chooseDraftProfile(draftId, "home");
+    selectSidebarProfile(null);
+    expect(readDraftProfileId(draftId)).toBe("home");
+    chooseDraftProfile(draftId, null);
+    useComposerDraftStore.getState().setPrompt(draftId, "Fix the total");
+    selectSidebarProfile("work");
+    expect(readDraftProfileId(draftId)).toBeNull();
+    useComposerDraftStore.getState().setPrompt(draftId, "");
+  });
+
   it("keeps a Workstream of the chosen profile and clears any other", async () => {
     using _draft = await openDraft();
     chooseDraftWorkstream(draftId, "release");

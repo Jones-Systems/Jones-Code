@@ -12,6 +12,11 @@ import {
 } from "@t3tools/contracts/jones/sidebarProfiles";
 import * as Schema from "effect/Schema";
 import { Atom } from "effect/reactivity";
+import {
+  composerDraftHasUserContent,
+  useComposerDraftStore,
+  type DraftId,
+} from "../../composerDraftStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { randomUUID, writerOrigin } from "../workstreams/writerIdentity";
 
@@ -121,12 +126,28 @@ export function selectSidebarProfile(id: string | null, direction?: SwitchDirect
   const from = readActiveSidebarProfile()?.id ?? null;
   appAtomRegistry.set(selectedProfileIdAtom, id);
   if (from === id) return;
+  moveEmptyDrafts(from, id);
   const order = profileOrder();
   const previous = appAtomRegistry.get(sidebarProfileSwitchAtom);
   appAtomRegistry.set(sidebarProfileSwitchAtom, {
     sequence: previous.sequence + 1,
     direction: direction ?? (order.indexOf(id) < order.indexOf(from) ? "back" : "forward"),
   });
+}
+
+/** An open new thread nobody has typed in follows the switch, unless the owner chose otherwise. */
+function moveEmptyDrafts(from: string | null, to: string | null): void {
+  const store = useComposerDraftStore.getState();
+  for (const [key, draft] of Object.entries(store.draftThreadsByThreadKey)) {
+    if (
+      draft.promotedTo == null &&
+      draft.retained !== true &&
+      !draft.newThreadWorkstreamId &&
+      (draft.newThreadProfileId ?? null) === from &&
+      !composerDraftHasUserContent(store.draftsByThreadKey[key])
+    )
+      store.setNewThreadProfile(key as DraftId, to);
+  }
 }
 
 /** One step along the circles. Past the last profile comes All; before All comes the last one. */

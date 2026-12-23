@@ -19,6 +19,7 @@ Deleting a profile keeps its Workstreams and threads, which then appear only in 
   threads first.
 - A new Workstream joins the selected profile.
 - A new thread starts in the selected profile. Change it beside the Workstream picker before you send.
+  If you switch profiles while the new thread is still empty, it follows you.
 
 A thread with a Workstream always uses the Workstream's profile. Threads and Workstreams without a
 profile appear only in **All**.

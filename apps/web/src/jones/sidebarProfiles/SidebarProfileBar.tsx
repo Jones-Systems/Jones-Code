@@ -212,7 +212,8 @@ function ProfileCircle({
             }
             className={cn(
               "relative inline-flex size-6 shrink-0 select-none items-center justify-center rounded-full text-xs font-semibold outline-hidden ring-ring transition-[background-color,box-shadow,color] focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-foreground [-webkit-app-region:no-drag]",
-              color === null && (selected ? "bg-foreground/15" : "bg-muted/40 hover:bg-muted/70"),
+              color === null &&
+                (selected ? "bg-foreground/15" : "bg-foreground/8 hover:bg-foreground/12"),
               selected
                 ? "text-foreground ring-2 ring-inset forced-colors:outline-2 forced-colors:-outline-offset-2"
                 : "text-foreground/65 hover:text-foreground",
