@@ -183,6 +183,10 @@ history remains intact.
 
 ### Jones Code: evaluate and review incoming requests
 
+When linked computers can send work to each other, the receiving computer can
+have a model screen each incoming request before it starts. Screening is off
+until you turn it on, separately for each computer.
+
 On the receiving machine, open **Settings → Connections → Background remote
 evaluation**. Choose the provider account, model and options, then enable
 evaluation. Each environment has its own selection; it runs independently of
@@ -208,9 +212,12 @@ problem or invalid response. Older holds may contain only a generic reason;
 changing the evaluator does not retry or release them.
 This warning does not establish that the machine has no evaluator providers.
 
-Review requires an owner session on the receiving environment. A working linked
-connection does not grant that permission. If a linked environment says owner
-access is required, use that machine's own Jones Code app or signed-in browser.
+Changing screening and reviewing requests require an owner session on the
+receiving environment: that machine's own Jones Code app or signed-in browser. A
+working linked connection does not grant that permission. From another computer,
+Settings shows whether each one screens requests, without controls to change it.
+If it can't tell, it says why instead of guessing. A computer running an older
+version doesn't report its status until it is updated.
 
 Agents can use `t3_requests_list` and `t3_requests_read` for request status on
 their own environment. On a linked receiver, the tools show records associated

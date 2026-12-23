@@ -132,6 +132,8 @@ export interface Capabilities {
     | "recoveredResult"
     | "managedAccess"
   >;
+  /** Whether the receiver screens incoming requests. Absent when it did not say, which is not "off". */
+  screening?: "on" | "off" | "unread";
 }
 export type Mutation =
   | { action: "decide"; input: RemoteAdmissionDecision & { grant?: { durationSeconds: Duration } } }
@@ -561,6 +563,10 @@ export function createReviewController(
     } catch {
       if (ordinal === readOrdinal)
         publish({
+          // A failed read must not leave an old On or Off on screen.
+          ...(state.capabilities
+            ? { capabilities: { ...state.capabilities, screening: "unread" as const } }
+            : {}),
           loadFailed: true,
           error: "Request review is unavailable for this session. Refresh server state.",
         });
