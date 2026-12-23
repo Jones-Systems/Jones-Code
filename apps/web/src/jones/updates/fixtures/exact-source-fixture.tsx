@@ -476,7 +476,7 @@ export function ExactSourcePreview({ runId }: { readonly runId: string }) {
           environmentId={environmentId}
           state={state}
           freshness={snapshot.freshness}
-          extraAction={
+          renderExtraAction={(onAttempt) =>
             state?.installedSource?.sha === APP_SOURCE_SHA ||
             (state?.stagedHandle !== undefined &&
               state.provenance?.sourceSha === APP_SOURCE_SHA) ? undefined : (
@@ -489,6 +489,7 @@ export function ExactSourcePreview({ runId }: { readonly runId: string }) {
                 allowInstall={false}
                 buttonLabel="Match laptop"
                 compact
+                onAttempt={onAttempt}
                 host={store.hostFor(snapshot, environmentId)}
               />
             )
