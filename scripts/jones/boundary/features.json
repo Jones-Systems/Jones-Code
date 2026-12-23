@@ -1640,7 +1640,8 @@
         "apps/web/src/jones/files/AttachmentFilePreview.browser.test.tsx",
         "apps/web/src/jones/device/deviceStreamSession.test.ts",
         "apps/web/src/components/device/DeviceStreamView.browser.test.tsx",
-        "apps/server/src/jones/device/directGatewayRetirement.test.ts"
+        "apps/server/src/jones/device/directGatewayRetirement.test.ts",
+        "apps/server/src/jones/device/directRetirementRecovery.test.ts"
       ],
       "scope": "Adapted rebuild #80 direct device admission, generation-bound grants, server gateway lifecycle, desktop media tunnel IPC, shared media routing and proxy fallback. Existing device schemas, SSH host lifecycle, stream view and connection checks retain exact shared seams."
     },
