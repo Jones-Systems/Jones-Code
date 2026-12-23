@@ -3544,6 +3544,7 @@ export const layerWsRpc = (
                                   message: error.message,
                                   deliveryEvidence,
                                   cause: error.cause,
+                                  ...(error.threadIdTaken ? { threadIdTaken: true } : {}),
                                 }),
                               ),
                             ),

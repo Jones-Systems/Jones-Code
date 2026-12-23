@@ -8258,26 +8258,37 @@ it.effect.each([
     waitMs: 10_000,
     found: true,
   },
-])("launch receipt lookup $name", ({ admission, lookupMs, waitMs, found = false, stuck = false }) =>
+  {
+    name: "still reports a taken thread ID",
+    admission: false,
+    lookupMs: 200,
+    waitMs: 200,
+    found: true,
+    taken: true,
+  },
+])("launch receipt lookup $name", (scenario) =>
   Effect.gen(function* () {
+    const { admission, lookupMs, waitMs, found = false, stuck = false, taken = false } = scenario;
     const commandId = CommandId.make("launch-receipt-lookup");
     const projectId = ProjectId.make("project:launch-receipt-lookup");
     const threadId = ThreadId.make("thread:launch-receipt-lookup");
     const messageId = MessageId.make("message:launch-receipt-lookup");
     const messageCommandId = CommandId.make(`${commandId}:initial-message`);
     const launchFailure = new ThreadLaunchService.ThreadLaunchError({
-      operation: "read-receipt",
+      operation: taken ? "create-thread" : "read-receipt",
       commandId,
       projectId,
-      // The reader pool wraps its tagged failure in a SqlError.
-      cause: new SqlError({
-        reason: classifySqliteError(
-          admission
-            ? new SqliteReaderAdmissionError({ reason: "queue-timeout" })
-            : new Error("queue-timeout"),
-          { message: "Read failed", operation: "acquire" },
-        ),
-      }),
+      cause: taken
+        ? new Orchestrator.OrchestratorThreadAlreadyExistsError({ commandId, threadId })
+        : // The reader pool wraps its tagged failure in a SqlError.
+          new SqlError({
+            reason: classifySqliteError(
+              admission
+                ? new SqliteReaderAdmissionError({ reason: "queue-timeout" })
+                : new Error("queue-timeout"),
+              { message: "Read failed", operation: "acquire" },
+            ),
+          }),
     });
     const accepted = {
       kind: "launch",
@@ -8286,8 +8297,14 @@ it.effect.each([
       creation: { status: "accepted", threadId },
       initialMessage: { status: "accepted", commandId: messageCommandId, messageId },
     } as const;
+    const undelivered = (status: "rejected" | "unknown") => ({
+      ...accepted,
+      creation: { status },
+      initialMessage: { status, commandId: messageCommandId, messageId },
+    });
+    const receipt = taken ? undelivered("rejected") : accepted;
     const lookupStarted = yield* Deferred.make<void>();
-    const lookup = Effect.sleep(lookupMs).pipe(Effect.as(accepted));
+    const lookup = Effect.sleep(lookupMs).pipe(Effect.as(receipt));
     let launches = 0;
     const services = Layer.mergeAll(
       layerUnusedConfigRpcServices,
@@ -8361,15 +8378,8 @@ it.effect.each([
       return assert.fail(`Unexpected ${error._tag}`);
     assert.equal(error.message, "Failed to launch thread");
     assert.strictEqual(error.cause, launchFailure);
-    assert.deepEqual(
-      error.deliveryEvidence,
-      found
-        ? accepted
-        : {
-            ...accepted,
-            creation: { status: "unknown" },
-            initialMessage: { status: "unknown", commandId: messageCommandId, messageId },
-          },
-    );
+    assert.deepEqual(error.deliveryEvidence, found ? receipt : undelivered("unknown"));
+    assert.equal(error.threadIdTaken, taken ? true : undefined);
+    assert.equal("threadIdTaken" in error, taken);
   }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
 );
