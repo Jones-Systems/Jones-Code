@@ -371,6 +371,24 @@ describe("device hub proxy", () => {
     expect(requests).toEqual([]);
   });
 
+  it.each(["GET", "POST", "PUT"])(
+    "keeps the simulator clipboard route closed to %s on both routes",
+    async (method) => {
+      const { handler, requests } = fixture([
+        AuthOrchestrationReadScope,
+        AuthOrchestrationOperateScope,
+      ]);
+      const path = "/vendor/serve-sim/api/pasteboard";
+      const response = await handler(
+        new Request(`http://t3.test/api/device-hub${path}?device=phone`, { method }),
+      );
+      expect(response.status).toBe(404);
+      expect(requests).toEqual([]);
+      expect(deviceHubRoutePolicy(DEVICE_HUB_POLICY, path, method, false)).toBe(404);
+      expect(directDeviceRouteMatches(path, "?device=phone", "phone", "ios")).toBe(false);
+    },
+  );
+
   it.each(["serve-sim"])(
     "captures %s screenshots through hosts with their own stream routing",
     async (vendor) => {

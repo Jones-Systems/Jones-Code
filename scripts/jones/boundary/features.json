@@ -5302,6 +5302,15 @@
         "apps/web/src/jones/device/DeviceStreamView.reconnect.browser.test.tsx"
       ],
       "scope": "Recovers the AVCC video at once from a client decoder overload, with a bounded rate and without reporting a lost connection, and drops drag positions a newer one replaced. The shared stream client keeps small hooks into both modules; its network backoff, transports and input formats are unchanged. An opt-in overlay, switched in the device Tools panel, shows local stream counters."
+    },
+    {
+      "id": "simulator-paste",
+      "tests": [
+        "packages/client-runtime/src/jones/device/simulatorPaste.test.ts",
+        "apps/web/src/jones/device/DeviceStreamView.paste.browser.test.tsx",
+        "apps/server/src/device/DeviceHubProxy.test.ts"
+      ],
+      "scope": "Pastes into an iOS simulator with serve-sim's ordered paste message on the existing input socket, and tells the viewer when it fails. The shared stream client keeps small hooks for sending, answering and disconnecting; the shared view hands its paste event to the Jones helper. No HTTP route, wire schema or permission changes; a Jones case in the upstream proxy test pins the hub's clipboard route as closed."
     }
   ]
 }

@@ -8,6 +8,7 @@ import { cn } from "~/lib/utils";
 import { Button } from "~/components/ui/button";
 import { renewDeviceHubAccess } from "~/state/device";
 import { StreamDiagnosticsOverlay } from "~/jones/device/StreamDiagnostics";
+import { pasteIntoDevice } from "~/jones/device/pasteIntoDevice";
 import { useDeviceStreamRoute } from "~/jones/device/useDeviceStreamRoute";
 import { resolveDeviceShape } from "@t3tools/client-runtime/device/shape-profile";
 import { deviceKeyboard, deviceModel } from "./deviceModels";
@@ -388,7 +389,7 @@ export function DeviceStreamView(props: {
         onPaste={(event) => {
           if (event.target !== event.currentTarget) return;
           event.preventDefault();
-          client?.sendText(event.clipboardData.getData("text/plain"));
+          void pasteIntoDevice(client, event.clipboardData.getData("text/plain"));
         }}
         onKeyUp={(event) => {
           if (event.target !== event.currentTarget) return;

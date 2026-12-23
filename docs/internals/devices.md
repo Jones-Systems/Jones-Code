@@ -153,6 +153,14 @@ Network failures keep the one-second retry. Drag moves are sent at most once per
 frame and wait while the input socket is backed up; begin, end and the last position
 before an end are always sent in order.
 
+Pasting into an iOS simulator sends serve-sim's paste message on the input socket. The hub
+writes the simulator's clipboard and presses Cmd+V inside its ordered input queue, so typing
+around a paste keeps its order, and the paste needs the socket's operate scope and device
+binding on both routes. The hub's `/api/pasteboard` HTTP route stays off both allowlists: its
+`POST` reads the clipboard. The client bounds the message below the direct gateway's 1 MiB
+limit, never repeats a paste on a new socket, and shows a message when the hub refuses it or
+does not answer.
+
 **Show stream diagnostics** in the Tools panel overlays frame rates, frame gaps, drops and
 reconnects, counted in memory by this browser only. Reasons are fixed names rather than error
 text, which can carry a credentialed URL. WebRTC and MJPEG values the browser does not report
