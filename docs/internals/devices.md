@@ -161,6 +161,13 @@ binding on both routes. The hub's `/api/pasteboard` HTTP route stays off both al
 limit, never repeats a paste on a new socket, and shows a message when the hub refuses it or
 does not answer.
 
+**Video size** changes serve-sim's `maxDimension` for one simulator, so every viewer sees it; the
+hub forgets it when it restarts that capture. The hub's `stream-settings` route also sets frame
+rate, quality and bitrate, so the proxy and the direct gateway each rebuild the body from two
+accepted sizes, and only for `PATCH` with operate scope. Direct admission sees no body, which is
+why the gateway checks it too. Reading the setting needs only read scope. Touches are normalized
+to the picture, so the encoded size does not move them.
+
 **Show stream diagnostics** in the Tools panel overlays frame rates, frame gaps, drops and
 reconnects, counted in memory by this browser only. Reasons are fixed names rather than error
 text, which can carry a credentialed URL. WebRTC and MJPEG values the browser does not report

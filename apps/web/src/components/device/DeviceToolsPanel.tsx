@@ -89,6 +89,7 @@ export function DeviceToolsPanel(props: {
   readonly access: DeviceHubAccess | null;
   readonly axOverlay: boolean;
   readonly onAxOverlayChange: (enabled: boolean) => void;
+  readonly videoSize: React.ReactNode;
   readonly onClose: () => void;
   readonly className?: string;
 }) {
@@ -301,6 +302,7 @@ export function DeviceToolsPanel(props: {
             disabled={false}
             onChange={async (enabled) => setStreamDiagnostics(enabled)}
           />
+          {props.videoSize}
         </Section>
 
         <Section title={gt`Accessibility`}>

@@ -8139,6 +8139,21 @@
         "vp test run packages/client-runtime/src/jones/device/simulatorPaste.test.ts apps/server/src/device/DeviceHubProxy.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run --root apps/web --config vite.config.ts --project browser src/jones/device/DeviceStreamView.paste.browser.test.tsx --maxWorkers=1 --no-file-parallelism"
       ]
+    },
+    {
+      "id": "jones-simulator-video-size",
+      "tests": [
+        "apps/server/src/device/DeviceHubProxy.test.ts",
+        "apps/server/src/http.test.ts",
+        "apps/server/src/jones/device/DeviceDirectGrants.test.ts",
+        "apps/server/src/jones/device/directDeviceGateway.test.ts",
+        "apps/web/src/jones/device/SimulatorVideoSize.browser.test.tsx",
+        "apps/web/src/jones/device/DeviceStreamView.touch.browser.test.tsx"
+      ],
+      "commands": [
+        "vp test run apps/server/src/device/DeviceHubProxy.test.ts apps/server/src/http.test.ts apps/server/src/jones/device/DeviceDirectGrants.test.ts apps/server/src/jones/device/directDeviceGateway.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run --root apps/web --config vite.config.ts --project browser src/jones/device/SimulatorVideoSize.browser.test.tsx src/jones/device/DeviceStreamView.touch.browser.test.tsx --maxWorkers=1 --no-file-parallelism"
+      ]
     }
   ]
 }

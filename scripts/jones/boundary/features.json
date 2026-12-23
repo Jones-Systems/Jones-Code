@@ -5302,6 +5302,18 @@
         "apps/server/src/device/DeviceHubProxy.test.ts"
       ],
       "scope": "Pastes into an iOS simulator with serve-sim's ordered paste message on the existing input socket, and tells the viewer when it fails. The shared stream client keeps small hooks for sending, answering and disconnecting; the shared view hands its paste event to the Jones helper. No HTTP route, wire schema or permission changes; a Jones case in the upstream proxy test pins the hub's clipboard route as closed."
+    },
+    {
+      "id": "simulator-video-size",
+      "tests": [
+        "apps/server/src/device/DeviceHubProxy.test.ts",
+        "apps/server/src/http.test.ts",
+        "apps/server/src/jones/device/DeviceDirectGrants.test.ts",
+        "apps/server/src/jones/device/directDeviceGateway.test.ts",
+        "apps/web/src/jones/device/SimulatorVideoSize.browser.test.tsx",
+        "apps/web/src/jones/device/DeviceStreamView.touch.browser.test.tsx"
+      ],
+      "scope": "Adds a Full or Smaller video size for an iOS simulator to the device Tools panel. The server proxy, direct media policy and standalone gateway accept only PATCH with maxDimension 0 or 1280 and operate scope, and let read scope see the current value. The upstream proxy, its test, the CORS test, the workspace and the Tools panel keep small hooks."
     }
   ]
 }

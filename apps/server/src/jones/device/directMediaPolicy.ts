@@ -4,7 +4,7 @@ export const DEVICE_HUB_POLICY = {
     "^\\/vendor\\/serve-sim\\/api$",
     "^\\/vendor\\/serve-sim\\/api\\/screenshot$",
     "^\\/vendor\\/serve-sim\\/api\\/event-log(\\/events)?$",
-    "^\\/vendor\\/serve-sim\\/helper\\/[^/]+\\/(stream\\.mjpeg|stream\\.avcc|config|health|ax|foreground)$",
+    "^\\/vendor\\/serve-sim\\/helper\\/[^/]+\\/(stream\\.mjpeg|stream\\.avcc|config|health|ax|foreground|stream-settings)$",
     "^\\/vendor\\/serve-sim\\/helper\\/[^/]+\\/panel\\/(1|3)\\/stream\\.avcc$",
     "^\\/vendor\\/serve-sim\\/appstate$",
     "^\\/vendor\\/serve-emu\\/api\\/(devices|screenshot|stream-mode|stream-settings|accessibility|fold)$",
@@ -14,6 +14,7 @@ export const DEVICE_HUB_POLICY = {
   /** Read paths are GET-only; only these accept other methods (screenshot captures, stream tuning). */
   mutable: [
     "^\\/vendor\\/serve-sim\\/api\\/screenshot$",
+    "^\\/vendor\\/serve-sim\\/helper\\/[^/]+\\/stream-settings$",
     "^\\/vendor\\/serve-emu\\/api\\/(screenshot|stream-mode|stream-settings)$",
     "^\\/vendor\\/serve-emu\\/api\\/fold$",
   ],
@@ -61,13 +62,15 @@ export function deviceHubRoutePolicy(
   )
     return 404;
   const readOnly = method === "GET" || method === "HEAD";
+  const streamSize = /\/helper\/[^/]+\/stream-settings$/.test(path);
   if (
     (!upgrade && !readOnly && !policy.mutable.some((pattern) => new RegExp(pattern).test(path))) ||
-    (upgrade && method !== "GET")
+    (upgrade && method !== "GET") ||
+    (streamSize && !readOnly && method !== "PATCH")
   )
     return 405;
   return (upgrade && path !== "/api/devices/ws") ||
-    (!readOnly && /\/api\/(stream-(mode|settings)|fold)$/.test(path))
+    (!readOnly && (streamSize || /\/api\/(stream-(mode|settings)|fold)$/.test(path)))
     ? "operate"
     : "read";
 }
@@ -87,7 +90,7 @@ export function directDeviceRouteMatches(
   if (targets.length > 1 || (targets.length === 1 && targets[0] !== deviceId)) return false;
   if (platform === "ios") {
     const helper =
-      /^\/vendor\/serve-sim\/helper\/([^/]+)\/(?:stream\.(?:avcc|mjpeg)|config|health|ax|foreground|panel\/(?:1|3)\/stream\.avcc)$/.exec(
+      /^\/vendor\/serve-sim\/helper\/([^/]+)\/(?:stream\.(?:avcc|mjpeg)|config|health|ax|foreground|stream-settings|panel\/(?:1|3)\/stream\.avcc)$/.exec(
         path,
       );
     if (helper) {

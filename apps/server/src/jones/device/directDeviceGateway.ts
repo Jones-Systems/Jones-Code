@@ -1,3 +1,4 @@
+import { isStreamSizePath, streamSizeBody } from "./streamSizePolicy.ts";
 import {
   DEVICE_HUB_POLICY,
   deviceHubRoutePolicy,
@@ -25,6 +26,8 @@ const routePolicy = ${deviceHubRoutePolicy.toString()};
 const forwardHeaders = ${deviceHubForwardHeaders.toString()};
 const stripQuery = ${stripDeviceHubQuery.toString()};
 const validOrigin = ${validDirectClientOrigin.toString()};
+const isStreamSizePath = ${isStreamSizePath.toString()};
+const streamSizeBody = ${streamSizeBody.toString()};
 ` +
   String.raw`
 const http = require('node:http');
@@ -162,8 +165,21 @@ const server = http.createServer(async (req, res) => {
     res.setHeader('content-type', 'application/json');
     return res.end(JSON.stringify({ owner: config.owner, generation: config.generation }));
   }
+  const headers = hubHeaders(req);
+  let streamSize = null;
+  if (input.method === 'PATCH' && isStreamSizePath(input.path)) {
+    let text = '';
+    try {
+      for await (const chunk of req) if (text.length <= 64) text += chunk.toString('latin1');
+    } catch { return res.destroy(); }
+    if (shuttingDown || res.destroyed) return;
+    streamSize = streamSizeBody(text);
+    if (streamSize === null) { res.writeHead(400, { connection: 'close' }); return res.end(); }
+    headers['content-type'] = 'application/json';
+    headers['content-length'] = String(streamSize.length);
+  }
   const upstream = http.request(hubOrigin + input.path + stripQuery(input.search), {
-    method: input.method, headers: hubHeaders(req),
+    method: input.method, headers,
   });
   let body;
   const cleanup = monitor(input, verdict, () => { upstream.destroy(); body?.destroy(); res.destroy(); });
@@ -184,7 +200,8 @@ const server = http.createServer(async (req, res) => {
     response.pipe(res);
   });
   upstream.once('error', () => { cleanup(); if (res.destroyed) return; if (!res.headersSent) res.writeHead(502); res.end(); });
-  req.pipe(upstream);
+  if (streamSize === null) req.pipe(upstream);
+  else upstream.end(streamSize);
 });
 server.on('connection', socket => { sockets.add(socket); socket.once('close', () => sockets.delete(socket)); });
 server.on('upgrade', async (req, socket, head) => {
