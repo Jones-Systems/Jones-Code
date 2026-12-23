@@ -24,7 +24,7 @@ export const personalStatusFilterLabels: Record<ActivePersonalStatusFilter, stri
   pinned: "Pinned",
 };
 
-const personalStatusFilterColors: Record<ActivePersonalStatusFilter, string> = {
+export const personalStatusFilterColors: Record<ActivePersonalStatusFilter, string> = {
   working: "text-info-foreground",
   "hide-working": "text-info-foreground",
   input: "text-waiting",

@@ -238,7 +238,12 @@ export function createSidebarProfilesController(options: {
   /** Shows a change at once, saves it, then drops the local copy whether or not it was saved. */
   const save = async (change: Change): Promise<SidebarProfilesResult<void>> => {
     const shared = [...(change.profiles ?? []), ...(change.workstreams ?? [])].length > 0;
-    const threads = Map.groupBy(change.threads ?? [], ({ thread }) => thread.environmentId);
+    const threads = new Map<EnvironmentId, ThreadMembership[]>();
+    for (const { thread, row } of change.threads ?? []) {
+      const rows = threads.get(thread.environmentId);
+      if (rows) rows.push(row);
+      else threads.set(thread.environmentId, [row]);
+    }
     for (const environmentId of threads.keys()) {
       const reason = blocked(entries.get(environmentId));
       if (reason) return { ok: false, reason };
@@ -262,7 +267,7 @@ export function createSidebarProfilesController(options: {
         try {
           const reply = await send(entry, {
             profiles: change.profiles ?? [],
-            memberships: [...(change.workstreams ?? []), ...own.map(({ row }) => row)],
+            memberships: [...(change.workstreams ?? []), ...own],
           });
           return own.length > 0 && reply.missingThreadIds.length > 0 ? "thread_not_found" : null;
         } catch {
