@@ -15460,11 +15460,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
       const approvalTurnItem = context.item;
       // Adapters forward answer keys verbatim, so a key that names no question is lost silently.
-      if (
-        runtimeRequest.responseCapability.type === "live" &&
-        approvalTurnItem?.type === "user_input_request" &&
-        answers !== undefined
-      ) {
+      // A message reply carries only the declared questions, so it would lose that answer too.
+      if (approvalTurnItem?.type === "user_input_request" && answers !== undefined) {
         const questionIds = new Set(approvalTurnItem.questions.map((question) => question.id));
         const unknownKey = Object.keys(answers).find((key) => !questionIds.has(key));
         if (unknownKey !== undefined) {
@@ -15513,19 +15510,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             commandId: command.commandId,
             commandType: command.type,
             cause: "The provider for this project is disabled.",
-          });
-        }
-        const questionIds = new Set(approvalTurnItem.questions.map((question) => question.id));
-        if (
-          !Object.entries(answers ?? {}).every(
-            ([questionId, answer]) =>
-              questionIds.has(questionId) || isMessageQuestionAnswer(answer),
-          )
-        ) {
-          return yield* new OrchestratorDispatchError({
-            commandId: command.commandId,
-            commandType: command.type,
-            cause: "Answer each question before sending.",
           });
         }
         for (const question of approvalTurnItem.questions) {
