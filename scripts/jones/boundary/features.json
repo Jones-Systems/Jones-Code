@@ -5284,6 +5284,11 @@
       "id": "remove-host-pressure-warnings",
       "tests": ["apps/web/src/jones/navigation/hostPressureSuppression.browser.test.tsx"],
       "scope": "Unmount upstream host-pressure warning notices ('low on memory', 'almost out of disk space', 'overloaded') and per-thread culprit warning icons across web/desktop, mobile, and mobile-nitro, since Jones Code uses its own host status markers. Accepted shared edits remove mount points in SidebarThreadRow.tsx, ThreadUndoNotice.tsx, thread-list-v2-items.tsx, HomeScreen.tsx, ThreadListRow.tsx, and ThreadScreen.tsx while retaining upstream warning components, tests, wire contracts, and server telemetry (still used by providerAutoUpdater, environment MCP tools, and the opt-in ThreadDetailsMachineLoad section) for clean upstream syncs. knip.jsonc ignores the retained unmounted upstream UI modules and helpers."
+    },
+    {
+      "id": "device-stream-responsiveness",
+      "tests": ["packages/client-runtime/src/jones/device/streamResponsiveness.test.ts"],
+      "scope": "Recovers the AVCC video at once from a client decoder overload, with a bounded rate and without reporting a lost connection, and drops drag positions a newer one replaced. The shared stream client keeps small hooks into both modules; its network backoff, transports and input formats are unchanged."
     }
   ]
 }
