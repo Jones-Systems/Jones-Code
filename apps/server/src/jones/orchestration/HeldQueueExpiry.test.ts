@@ -649,14 +649,22 @@ describe("held message classification", () => {
     has_sender_thread: 0,
     has_scheduled_task: 0,
     has_idle_compaction: 0,
+    has_checkout_recovery: 0,
     ...overrides,
   });
 
-  it("treats only client-typed user messages, or unknown messages, as human", () => {
+  it("treats only a person's own words, or unknown messages, as human", () => {
+    const answer = { message_id: "async-answer:request", creation_source: "server" };
     assert.isTrue(isHumanTypedHeldMessage(row()));
     assert.isTrue(isHumanTypedHeldMessage(row({ creation_source: "mobile" })));
     assert.isTrue(isHumanTypedHeldMessage(row({ message_id: null })));
+    assert.isTrue(isHumanTypedHeldMessage(row(answer)));
+    assert.isTrue(
+      isHumanTypedHeldMessage(row({ creation_source: "server", has_checkout_recovery: 1 })),
+    );
     for (const automatic of [
+      row({ ...answer, created_by: "agent" }),
+      row({ ...answer, has_sender_thread: 1 }),
       row({ message_id: "message:restart-continuation:run" }),
       row({ has_notification: 1 }),
       row({ has_delegated_completion: 1 }),
