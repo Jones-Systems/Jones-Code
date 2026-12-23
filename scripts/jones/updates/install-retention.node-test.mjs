@@ -997,8 +997,12 @@ with path.open('r+b', buffering=0) as writer:
     def edit(stream, metadata):
         result = original(stream, metadata)
         if metadata['inode'] == str(info.st_ino) and not path.exists():
+            hashed, deadline = os.fstat(writer.fileno()).st_ctime_ns, time.monotonic() + 5
             writer.write(b'[]')
             os.utime(writer.fileno(), ns=(info.st_atime_ns, info.st_mtime_ns))
+            # Linux before 6.13 stamps ctime once per tick; wait until this edit is visible.
+            while os.fstat(writer.fileno()).st_ctime_ns == hashed and time.monotonic() < deadline:
+                os.utime(writer.fileno(), ns=(info.st_atime_ns, info.st_mtime_ns))
         return result
     database_stream_digest = edit
     result = retire(p)
