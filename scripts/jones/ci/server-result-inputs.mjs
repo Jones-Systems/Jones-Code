@@ -1002,8 +1002,8 @@ export function createServerInputs(options) {
         );
     }
 
-    // These workers use their own URL as the origin for locked packages and load the
-    // repository's bin.ts entrypoint in source mode. Cover both launch filenames.
+    // These workers use their own URL to resolve locked packages or entrypoints.
+    // Track the source, bundled and single-executable paths the reviewed calls select.
     const vettedWorkers = {
       "src/speech/native.ts": [
         "05eb0638705d233e157473603f33b977132abd4ef03975e4c3eaaa70cbb93e5a",
@@ -1028,10 +1028,14 @@ export function createServerInputs(options) {
         ["makeWindowsFolderOpener"],
         ["../bin.ts", "./bin.mjs"],
       ],
-      "src/orchestration-v2/Adapters/ClaudeAdapterV2.ts": [
-        "0166e9c0506bfd32daea0667fd2da14e8b26aa5a89342a65b925fc7f24017e22",
+      "src/jones/provider/claudeHistoryWorkerLaunch.ts": [
+        "db4f13eb2c40c0f3ca5de5a64023d9407900eb859c48881b4add3ee0e8d856a5",
         ["make"],
-        ["../../claude-history-worker.ts", "./claude-history-worker.mjs"],
+        [
+          "../../claude-history-worker.ts",
+          "./claude-history-worker.mjs",
+          "../../cli/claudeHistory.ts",
+        ],
       ],
       "src/provider/ProviderInstanceRegistryHydration.ts": [
         "5af374baaf0203a72d31015d63ef1021a0328477d009e323c5490b5f1faf5a7d",
