@@ -718,6 +718,7 @@
     "apps/server/src/config.ts": "accepted-shared",
     "apps/server/src/device/AgentDeviceShim.ts": "accepted-shared",
     "apps/server/src/device/DeviceHost.ts": "accepted-shared",
+    "apps/server/src/device/DeviceHubOperations.ts": "hook",
     "apps/server/src/device/DeviceHubProxy.stream.test.ts": "jones-tests-in-upstream",
     "apps/server/src/device/DeviceHubProxy.test.ts": "jones-tests-in-upstream",
     "apps/server/src/device/DeviceHubProxy.ts": "hook",
@@ -845,7 +846,10 @@
     "apps/server/src/jones/device/directDeviceGateway.ts": "jones-owned",
     "apps/server/src/jones/device/directLifecycle.ts": "jones-owned",
     "apps/server/src/jones/device/directMediaPolicy.ts": "jones-owned",
+    "apps/server/src/jones/device/sshHubAuthentication.test.ts": "jones-owned",
     "apps/server/src/jones/device/sshXcodeReadiness.test.ts": "jones-owned",
+    "apps/server/src/jones/device/unlistedSimulators.test.ts": "jones-owned",
+    "apps/server/src/jones/device/unlistedSimulators.ts": "jones-owned",
     "apps/server/src/jones/device/xcodeReadiness.test.ts": "jones-owned",
     "apps/server/src/jones/device/xcodeReadiness.ts": "jones-owned",
     "apps/server/src/jones/documentSections/AuthorizedRepository.ts": "jones-owned",
@@ -2945,6 +2949,8 @@
     "packages/source-control-gitlab/src/server/GitLabPullRequestCli.ts": "accepted-shared",
     "packages/source-control-gitlab/vite.config.ts": "hook",
     "packages/source-control-testing/vite.config.ts": "hook",
+    "packages/ssh/src/command.test.ts": "jones-tests-in-upstream",
+    "packages/ssh/src/command.ts": "accepted-shared",
     "packages/ssh/src/jones/hostRuntime.test.ts": "jones-owned",
     "packages/ssh/src/jones/hostRuntime.ts": "jones-owned",
     "packages/ssh/src/launcherTestHarness.ts": "jones-tests-in-upstream",
@@ -4560,6 +4566,10 @@
     {
       "from": "apps/server/src/cloud/bootService.ts",
       "to": "apps/server/src/jones/cloud/launcherPointer.ts"
+    },
+    {
+      "from": "apps/server/src/device/DeviceHubOperations.ts",
+      "to": "apps/server/src/jones/device/unlistedSimulators.ts"
     },
     {
       "from": "apps/server/src/device/LocalDeviceHost.ts",

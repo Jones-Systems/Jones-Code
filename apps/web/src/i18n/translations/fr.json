@@ -3004,7 +3004,6 @@
     " de cet appareil."
   ],
   "385b362d0b1d06ed": ["Ce navigateur ne peut pas décoder le flux ", ["codec"], " du panneau Duo."],
-  "657347e47cac502f": "Le décodeur vidéo a pris du retard. Reconnexion…",
   "3701c1824a7a9640": "Le flux de l’appareil est bloqué. Reconnexion…",
   "8c5e9c0debffcc50": "Échec de la connexion du flux de l’appareil. Reconnexion…",
   "b0dca0cc483e966f": "Le flux de l’appareil n’a pas encore trouvé de candidat réseau. Nouvelle tentative…",

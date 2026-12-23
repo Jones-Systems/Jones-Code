@@ -7399,7 +7399,6 @@
     ["codec"],
     " del panel del Duo."
   ],
-  "657347e47cac502f": "El decodificador de vídeo se retrasó. Reconectando…",
   "3701c1824a7a9640": "La transmisión del dispositivo se atascó. Reconectando…",
   "8c5e9c0debffcc50": "Falló la conexión de la transmisión del dispositivo. Reconectando…",
   "b0dca0cc483e966f": "La transmisión del dispositivo aún no encontró candidatos de red. Reintentando…",

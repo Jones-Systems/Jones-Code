@@ -13,6 +13,8 @@ import { type DeviceHubAccess, withDeviceHubQuery } from "./hubAccess.ts";
 import type { DevicePlatform } from "@t3tools/contracts";
 import { mFallback, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
+import { createDecoderRecovery, DECODER_OVERLOAD } from "../jones/device/decodeOverload.ts";
+import { createTouchMoves } from "../jones/device/touchMoves.ts";
 
 export type DeviceStreamStatus = "connecting" | "streaming" | "error";
 
@@ -461,8 +463,13 @@ export function createDeviceStreamClient(
   let rotationCursor: DeviceScreenSize["orientation"] | null = null;
   let pendingOrientation: { requestId: number } | null = null;
   let iceGatheringDeadlineMs = ICE_GATHERING_TIMEOUT_MS;
+  const decoderRecovery = createDecoderRecovery();
   let peer: { connection: RTCPeerConnection; sessionId: string; video: HTMLVideoElement } | null =
     null;
+  const touchMoves = createTouchMoves<Uint8Array<ArrayBuffer> | string>({
+    send: (payload) => write(payload),
+    backlogged: () => (socket?.bufferedAmount ?? 0) > 0,
+  });
   const duoControl = createDuoControl({
     send(request) {
       if (
@@ -514,7 +521,8 @@ export function createDeviceStreamClient(
     events.onStatus("error", detail);
   };
 
-  const connecting = (detail?: string) => {
+  /** Bounds the wait for the next painted frame. */
+  const awaitFrame = () => {
     if (stopped) return;
     firstFrame = false;
     if (frameTimer === null) {
@@ -526,6 +534,10 @@ export function createDeviceStreamClient(
         mjpegIfWebRtcStalls ? IOS_WEBRTC_TRIAL_TIMEOUT_MS : FIRST_FRAME_TIMEOUT_MS,
       );
     }
+  };
+
+  const connecting = (detail?: string) => {
+    awaitFrame();
     setStatus("connecting", detail);
   };
 
@@ -686,7 +698,7 @@ export function createDeviceStreamClient(
       }
       // Native IDRs are spaced by frame count, so an idle simulator may take
       // minutes to produce one. A new AVCC subscription forces a fresh IDR.
-      controller?.abort();
+      controller?.abort(DECODER_OVERLOAD);
       closeDecoder();
       return;
     }
@@ -710,14 +722,18 @@ export function createDeviceStreamClient(
     }
   };
 
-  const scheduleRetry = (channel: "video" | "input", run: () => void) => {
+  const scheduleRetry = (
+    channel: "video" | "input",
+    run: () => void,
+    delayMs: number = RETRY_DELAY_MS,
+  ) => {
     if (stopped || retryTimers.has(channel)) return;
     retryTimers.set(
       channel,
       setTimeout(() => {
         retryTimers.delete(channel);
         run();
-      }, RETRY_DELAY_MS),
+      }, delayMs),
     );
   };
 
@@ -727,7 +743,8 @@ export function createDeviceStreamClient(
     events.onInputConnected(false);
   };
 
-  const readIosVideo = async () => {
+  /** `keepFrame` leaves the painted frame up: serve-sim's seed JPEG can be older than it. */
+  const readIosVideo = async (keepFrame = false) => {
     const lifecycle = generation;
     const feedGeneration = ++videoGeneration;
     const demuxer = new AvccDemuxer();
@@ -799,6 +816,7 @@ export function createDeviceStreamClient(
           if (videoController.signal.aborted) break;
           switch (chunk.type) {
             case "seed":
+              if (keepFrame) break;
               void createImageBitmap(new Blob([chunk.payload as BlobPart], { type: "image/jpeg" }))
                 .then((bitmap) => {
                   try {
@@ -856,15 +874,22 @@ export function createDeviceStreamClient(
       }
     } catch (cause) {
       if (!isCurrent()) return;
-      retryDetail ??= videoController.signal.aborted
-        ? resolve(msg("Video decoder fell behind. Reconnecting…"))
-        : (cause as Error).message;
+      retryDetail ??= (cause as Error).message;
     }
     if (isCurrent()) {
       if (leaseEnd !== undefined) return fail(leaseEnded(leaseEnd, resolve));
       controller = null;
+      const overloaded = videoController.signal.reason === DECODER_OVERLOAD;
       videoController.abort();
       closeDecoder();
+      if (overloaded) {
+        // Only this decoder fell behind. Reporting a disconnect would blank the panel's status
+        // and make a direct route give up its tunnel.
+        const keep = keepFrame || firstFrame;
+        awaitFrame();
+        scheduleRetry("video", () => void readIosVideo(keep), decoderRecovery.nextDelayMs());
+        return;
+      }
       connecting(retryDetail);
       scheduleRetry("video", () => void readIosVideo());
     }
@@ -1256,6 +1281,7 @@ export function createDeviceStreamClient(
     ws.onclose = (event) => {
       if (socket !== ws) return;
       socket = null;
+      touchMoves.discard();
       iosInputAdmitted = false;
       duoControl.clear();
       rotationCursor = null;
@@ -1336,6 +1362,7 @@ export function createDeviceStreamClient(
     ws.onclose = (event) => {
       if (socket !== ws) return;
       socket = null;
+      touchMoves.discard();
       closeDecoder();
       if (stopped) return;
       if (
@@ -1416,13 +1443,14 @@ export function createDeviceStreamClient(
     controller?.abort();
     controller = null;
     closePeer();
+    touchMoves.discard();
     const discarded = socket;
     socket = null;
     discarded?.close();
     closeDecoder();
   };
 
-  const send = (payload: Uint8Array<ArrayBuffer> | string) => {
+  const write = (payload: Uint8Array<ArrayBuffer> | string) => {
     if (
       !stopped &&
       (!avcc || (iosInputAdmitted && !iosInputUnavailable)) &&
@@ -1430,6 +1458,16 @@ export function createDeviceStreamClient(
     )
       socket.send(payload);
   };
+
+  const send = (payload: Uint8Array<ArrayBuffer> | string) => {
+    touchMoves.flush();
+    write(payload);
+  };
+
+  const sendTouchPayload = (
+    phase: "begin" | "move" | "end",
+    payload: Uint8Array<ArrayBuffer> | string,
+  ) => (phase === "move" ? touchMoves.move(payload) : send(payload));
 
   const rawPoint = (x: number, y: number) => {
     // serve-sim streams the raw framebuffer; rotated devices need input
@@ -1453,7 +1491,8 @@ export function createDeviceStreamClient(
     setMjpegImage,
     controlDuo: duoControl.enqueue,
     sendRawTouch: (phase, x, y) => {
-      if (platform === "ios") send(taggedJson(IOS_MSG_TOUCH, { type: phase, x, y }));
+      if (platform === "ios")
+        sendTouchPayload(phase, taggedJson(IOS_MSG_TOUCH, { type: phase, x, y }));
     },
     setDuoPanels(panels) {
       if (platform !== "ios" || target.videoOnly || stopped || panelSinks === panels) return;
@@ -1482,11 +1521,11 @@ export function createDeviceStreamClient(
     },
     sendTouch: (phase, x, y) => {
       if (avcc) {
-        send(taggedJson(IOS_MSG_TOUCH, { type: phase, ...rawPoint(x, y) }));
+        sendTouchPayload(phase, taggedJson(IOS_MSG_TOUCH, { type: phase, ...rawPoint(x, y) }));
         return;
       }
       const action = phase === "begin" ? "down" : phase === "move" ? "move" : "up";
-      send(JSON.stringify({ type: "touch", action, x, y }));
+      sendTouchPayload(phase, JSON.stringify({ type: "touch", action, x, y }));
     },
     sendKey: (event, phase) => {
       if (avcc) {

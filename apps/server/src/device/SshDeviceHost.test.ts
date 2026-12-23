@@ -370,7 +370,9 @@ it.effect("lists Android devices without probing the host again once it reports 
                 )
               : "";
           const mode = /const mode = "([^"]+)"/.exec(script)?.[1] ?? "";
-          modes.push(mode);
+          if (!command.args.some((arg) => String(arg).includes("simctl list devices"))) {
+            modes.push(mode);
+          }
           output =
             mode === ""
               ? "Pixel_8\n"
@@ -546,6 +548,7 @@ it.effect(
               nodePath: "/node",
               platforms: [{ platform: "ios", available: true }],
               hubPort: 1234,
+              hubToken: "hub-token",
               helpers: { serveSimAxSettings: null, serveSimCli: null },
               ...(mode === "agent-start"
                 ? { daemonPort: 1235, token: "fixture", entryPath: "/agent.mjs" }
@@ -812,6 +815,7 @@ it.effect(
               nodePath: "/node",
               platforms: [{ platform: "ios", available: true }],
               hubPort: 1234,
+              hubToken: "hub-token",
               helpers: { serveSimAxSettings: null, serveSimCli: null },
               ...(bootGeneration
                 ? {

@@ -328,7 +328,7 @@ const inspectPlatforms = () => {
     if (!/^[a-zA-Z0-9-]{1,128}$/.test(direct.generation)) throw Error('Invalid direct generation.');
     const admissionPort = await port();
     const entryPath = path.join(state, 'direct-gateway-' + direct.generation + '.cjs');
-    const config = { hostId: direct.hostId, owner, generation: direct.generation, hubPort: hub.port, hubEntry, admissionPort };
+    const config = { hostId: direct.hostId, owner, generation: direct.generation, hubPort: hub.port, hubToken: hub.token, hubEntry, admissionPort };
     fs.writeFileSync(entryPath, 'const config = ' + JSON.stringify(config) + ';\n' + gatewaySource, { mode: 0o600 });
     let log;
     let captured;
@@ -378,7 +378,7 @@ const inspectPlatforms = () => {
   const vendor = path.resolve(path.dirname(hubEntry), '../../vendor/serve-sim/dist');
   const optional = file => fs.existsSync(file) ? file : null;
   await pruneTools(path.join(root, 'tools'), [['expo-device-hub', hubVersion], ...(mode === 'agent-start' ? [['agent-device', agentVersion]] : [])], true).catch(() => {});
-  console.log(JSON.stringify({ nodePath: process.execPath, platforms, tools: versions(), hubPort: hub.port, ...agentResult, ...directResult,
+  console.log(JSON.stringify({ nodePath: process.execPath, platforms, tools: versions(), hubPort: hub.port, hubToken: hub.token, ...agentResult, ...directResult,
     helpers: { serveSimAxSettings: optional(path.join(vendor, 'simax/serve-sim-ax-settings')), serveSimCli: optional(path.join(vendor, 'serve-sim.js')) } }));
   } finally { releaseHost(); }
 })().catch(error => { console.error(error.message); process.exitCode = 1; });
