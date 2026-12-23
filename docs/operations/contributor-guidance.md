@@ -626,7 +626,8 @@ producer's report digest. Each shard with hits reruns one fresh as an audit.
 The transfer-budget and service-control tests always run fresh. Shards using
 the cache path do not contribute timings.
 
-Main pushes always run the full fresh command and never download test results.
+Main pushes run the full fresh command and never download test results, unless
+[main tree replay](#replaying-a-qualified-tree-on-main) selects those suites out.
 Canonical main runs the existing eight shards through the hosted parallel lanes
 pull requests use (four pure, three isolated and two stateful workers), so it no
 longer supplies serial shard weights: Server Timings records parallel evidence
