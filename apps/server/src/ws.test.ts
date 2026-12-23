@@ -18,6 +18,7 @@ import {
   CheckpointId,
   CheckpointRef,
   CheckpointScopeId,
+  CommandId,
   NodeId,
   ORCHESTRATION_PROTOCOL_VERSION,
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
@@ -75,6 +76,7 @@ import {
   KEYBINDINGS_DEFAULTS_DIGEST,
   mergeWithDefaultKeybindings,
 } from "@t3tools/shared/keybindings";
+import { SqliteReaderAdmissionError } from "@t3tools/shared/jones/sqliteReaders/admissionFailure";
 import { SOCKET_FRAME_PARTS_QUERY_PARAM } from "@t3tools/shared/socketFrameParts";
 import * as Deferred from "effect/Deferred";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
@@ -100,6 +102,7 @@ import * as Ws from "./ws.ts";
 import { Rpc, RpcGroup, RpcMessage, RpcSerialization, RpcServer } from "effect/rpc";
 import * as RpcTest from "effect/rpc/RpcTest";
 import * as SqlClient from "effect/sql/SqlClient";
+import { SqlError, classifySqliteError } from "effect/sql/SqlError";
 import {
   applyShellStreamEvents,
   mergeShellSnapshotProjects,
@@ -8224,5 +8227,159 @@ it.effect("vcs.refreshStatus omits the full status payload when omitResult is tr
       { cwd: "/repo", localOnly: false },
       { cwd: "/repo", localOnly: true },
     ]);
+  }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
+
+const launchThreadRpcs = WsRpcGroup.omit(
+  ...[...WsRpcGroup.requests.keys()].filter(
+    (
+      tag,
+    ): tag is Exclude<
+      keyof typeof RpcAuthorization.RPC_REQUIRED_SCOPES,
+      typeof ORCHESTRATION_V2_WS_METHODS.launchThread
+    > => tag !== ORCHESTRATION_V2_WS_METHODS.launchThread,
+  ),
+);
+
+it.effect.each([
+  { name: "finds a fast receipt", admission: true, lookupMs: 200, waitMs: 200, found: true },
+  { name: "gives up on a stalled read", admission: true, lookupMs: 10_000, waitMs: 1000 },
+  {
+    name: "does not wait for a stuck reader to stop",
+    admission: true,
+    lookupMs: 10_000,
+    waitMs: 1000,
+    stuck: true,
+  },
+  {
+    name: "waits in full after any other failure",
+    admission: false,
+    lookupMs: 10_000,
+    waitMs: 10_000,
+    found: true,
+  },
+  {
+    name: "still reports a taken thread ID",
+    admission: false,
+    lookupMs: 200,
+    waitMs: 200,
+    found: true,
+    taken: true,
+  },
+])("launch receipt lookup $name", (scenario) =>
+  Effect.gen(function* () {
+    const { admission, lookupMs, waitMs, found = false, stuck = false, taken = false } = scenario;
+    const commandId = CommandId.make("launch-receipt-lookup");
+    const projectId = ProjectId.make("project:launch-receipt-lookup");
+    const threadId = ThreadId.make("thread:launch-receipt-lookup");
+    const messageId = MessageId.make("message:launch-receipt-lookup");
+    const messageCommandId = CommandId.make(`${commandId}:initial-message`);
+    const launchFailure = new ThreadLaunchService.ThreadLaunchError({
+      operation: taken ? "create-thread" : "read-receipt",
+      commandId,
+      projectId,
+      cause: taken
+        ? new Orchestrator.OrchestratorThreadAlreadyExistsError({ commandId, threadId })
+        : // The reader pool wraps its tagged failure in a SqlError.
+          new SqlError({
+            reason: classifySqliteError(
+              admission
+                ? new SqliteReaderAdmissionError({ reason: "queue-timeout" })
+                : new Error("queue-timeout"),
+              { message: "Read failed", operation: "acquire" },
+            ),
+          }),
+    });
+    const accepted = {
+      kind: "launch",
+      commandId,
+      projectId,
+      creation: { status: "accepted", threadId },
+      initialMessage: { status: "accepted", commandId: messageCommandId, messageId },
+    } as const;
+    const undelivered = (status: "rejected" | "unknown") => ({
+      ...accepted,
+      creation: { status },
+      initialMessage: { status, commandId: messageCommandId, messageId },
+    });
+    const receipt = taken ? undelivered("rejected") : accepted;
+    const lookupStarted = yield* Deferred.make<void>();
+    const lookup = Effect.sleep(lookupMs).pipe(Effect.as(receipt));
+    let launches = 0;
+    const services = Layer.mergeAll(
+      layerUnusedConfigRpcServices,
+      Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+      Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+      Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+      Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
+      Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+      Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+      Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({
+        enqueueCommand: (effect) => effect,
+      }),
+      Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+        resolveClientWorkspaceStrategy: () => Effect.succeed({ type: "root" }),
+        checkWorktreeBase: () => Effect.void,
+        launch: () =>
+          Effect.suspend(() => {
+            launches += 1;
+            return Effect.fail(launchFailure);
+          }),
+        getDeliveryEvidence: () =>
+          Deferred.succeed(lookupStarted, undefined).pipe(
+            Effect.andThen(stuck ? Effect.uninterruptible(lookup) : lookup),
+          ),
+      }),
+    );
+    const scopes = [AuthOrchestrationOperateScope];
+    const client = yield* RpcTest.makeClient(launchThreadRpcs).pipe(
+      Effect.provide(
+        layerWsRpc(
+          {
+            sessionId: AuthSessionId.make("launch-receipt-lookup"),
+            subject: "launch-receipt-lookup",
+            method: "browser-session-cookie",
+            scopes,
+          },
+          {},
+          yield* ServerBrowser.ServerBrowser,
+          () => Effect.void,
+          { secretReferences: true },
+        ).pipe(Layer.provide(services), Layer.merge(RpcAuthorization.layer(scopes))),
+      ),
+    );
+    const failing = yield* client[ORCHESTRATION_V2_WS_METHODS.launchThread]({
+      commandId,
+      projectId,
+      threadId,
+      title: "Launch receipt lookup",
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      workspaceStrategy: { type: "root" },
+      initialMessage: { messageId, text: "Start", attachments: [] },
+    }).pipe(
+      Effect.flip,
+      Effect.zipWith(DateTime.now, (error, failedAt) => ({ error, failedAt })),
+      Effect.forkScoped,
+    );
+    yield* Deferred.await(lookupStarted);
+    const startedAt = yield* DateTime.now;
+    yield* TestClock.adjust(waitMs);
+    yield* TestClock.adjust(20_000);
+    const { error, failedAt } = yield* Fiber.join(failing);
+
+    assert.equal(DateTime.toEpochMillis(failedAt) - DateTime.toEpochMillis(startedAt), waitMs);
+    assert.equal(launches, 1);
+    if (error._tag !== "OrchestrationV2ThreadLaunchError")
+      return assert.fail(`Unexpected ${error._tag}`);
+    assert.equal(error.message, "Failed to launch thread");
+    assert.strictEqual(error.cause, launchFailure);
+    assert.deepEqual(error.deliveryEvidence, found ? receipt : undelivered("unknown"));
+    assert.equal(error.threadIdTaken, taken ? true : undefined);
+    assert.equal("threadIdTaken" in error, taken);
   }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
 );
