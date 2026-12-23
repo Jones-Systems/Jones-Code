@@ -38,6 +38,8 @@ let state: string;
 let hubEntry: string;
 let agentEntry: string;
 const children: NodeChildProcess.ChildProcess[] = [];
+/** Detached helpers the script started. A test may overwrite the record that names one. */
+const helperPids = new Set<number>();
 
 const readRecord = async (name: string) =>
   JSON.parse(await NodeFSP.readFile(NodePath.join(state, name), "utf8"));
@@ -57,6 +59,12 @@ const spawnForeign = async (entry: string, port = 0) => {
   const line = await new Promise((resolve) => child.stdout.once("data", resolve));
   return { child, pid: child.pid!, port: Number(/port=(\d+)/.exec(String(line))![1]) };
 };
+const trackHelpers = async () => {
+  for (const name of ["hub.json", "daemon.json"]) {
+    const pid = (await readRecord(name).catch(() => null))?.pid;
+    if (pid && !children.some((child) => child.pid === pid)) helperPids.add(pid);
+  }
+};
 const invoke = async (mode: "start" | "agent-start" | "stop") => {
   const file = NodePath.join(home, `${mode}.cjs`);
   await NodeFSP.writeFile(file, remoteDeviceScript(OWNER, mode));
@@ -66,7 +74,7 @@ const invoke = async (mode: "start" | "agent-start" | "stop") => {
       PATH: `${NodePath.join(home, "bin")}:/usr/bin:/bin`,
       ANDROID_HOME: NodePath.join(home, "sdk"),
     },
-  });
+  }).finally(trackHelpers);
   return stdout ? JSON.parse(stdout) : null;
 };
 const exited = (child: NodeChildProcess.ChildProcess) =>
@@ -110,15 +118,12 @@ beforeEach(async () => {
 
 afterEach(async () => {
   for (const child of children.splice(0)) child.kill("SIGKILL");
-  // Only the helpers this test's own scripts started and recorded.
-  for (const name of ["hub.json", "daemon.json"]) {
-    const pid = (await readRecord(name).catch(() => null))?.pid;
-    if (pid) {
-      try {
-        process.kill(pid, "SIGKILL");
-      } catch {}
-    }
+  for (const pid of helperPids) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {}
   }
+  helperPids.clear();
   await NodeFSP.rm(home, { recursive: true, force: true });
 });
 
