@@ -3709,6 +3709,11 @@
       "scope": "Use native XCTest pixels for Simlock iOS simulator screenshots. The device toolkit gives the CLI density flags and reports the PNG's pixel dimensions. The shared host adapter and MCP toolkit own capture and response formatting. The existing integration fixtures cover platform-specific arguments and invalid dimensions."
     },
     {
+      "id": "serve-sim-isolation",
+      "tests": ["apps/server/src/jones/device/serveSimIsolation.test.ts"],
+      "scope": "Give each server's device hub a private serve-sim state folder and turn off serve-sim's clipboard-reader injection, so hubs of two servers on one Mac cannot stop each other or remove each other's simulator-wide settings. LocalDeviceHost.ts and sshDeviceScript.ts add the settings where they already spawn the hub. No change to hub reuse, hub records or hubs already running."
+    },
+    {
       "id": "ssh-recorded-process-identity",
       "tests": ["apps/server/src/jones/device/recordedProcess.test.ts"],
       "scope": "Prove that the PID in an SSH host's hub, agent daemon or direct gateway record is still the helper that wrote it before reusing or signalling it, using its command line and start time. sshDeviceScript.ts calls the generated checks where it already read those records. No change to local device hosts, record formats or agent-device's own retirement."

@@ -66,6 +66,22 @@ panel offers only input there.
 Leases are renewed while tracked and released at the host's age limit; one a
 crashed server left behind ends on its own one TTL later, so there is no ledger.
 
+## Each server's hub has its own serve-sim folder
+
+Two servers can run hubs on one Mac, such as a local app and another server's SSH device host.
+serve-sim keeps its device records in one shared temp folder by default, and a hub that lists
+devices stops every hub recorded there for a simulator that has shut down. Both hosts therefore
+start the hub with [two settings that go together](../../apps/server/src/jones/device/serveSimIsolation.ts):
+
+- `SERVE_SIM_STATE_DIR` gives each hub a private folder.
+- `clipboard: "unmanaged"` turns off the clipboard reader serve-sim injects into every app.
+  Its simulator-wide settings name that folder, so hubs with separate folders would remove each
+  other's injection. T3 does not use the reader, and pasting into a simulator does not need it.
+
+A hub that is already running keeps its old folder until it is replaced for another reason. On a
+foldable iPhone, hubs no longer share the saved hinge pose, so a second server's panel can show a
+missing or outdated pose name or orientation.
+
 ## The hub is never exposed
 
 serve-sim has a shell-exec route whose token is readable from its own
