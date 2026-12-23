@@ -6,6 +6,7 @@ import {
   readMissingInterruptRequests,
 } from "../jones/orchestration/historyPaging.ts";
 import { makeMemoryLayer } from "../jones/orchestration/MemoryProjectionStore.ts";
+import { queuedOwnerMessageSql } from "../jones/orchestration/QueuedOwnerMessage.ts";
 import {
   makeDiscardedSteerBatchStore,
   processLossCancellation,
@@ -12119,6 +12120,7 @@ export const layer = Layer.effect(
                 WHERE active.thread_id = t.thread_id
                   AND active.status IN ('preparing', 'starting', 'running', 'waiting')
               )
+              AND NOT ${queuedOwnerMessageSql(sql)}
               AND NOT EXISTS (
                 SELECT 1 FROM orchestration_v2_projection_runtime_requests request
                 WHERE request.thread_id = t.thread_id AND request.status = 'pending'
