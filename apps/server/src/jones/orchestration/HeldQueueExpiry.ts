@@ -7,6 +7,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as Scheduler from "../../scheduling/Scheduler.ts";
 import { bootWorkerStarted } from "../composition/BootWorkers.ts";
+import { waitsForCheckoutHold } from "./QueueHold.ts";
 import {
   HeldQueueExpiryCancel,
   heldQueueExpiryCommandId,
@@ -43,7 +44,8 @@ export interface HeldQueueExpiryResult {
 /**
  * Cancels held automatic messages older than `expiryMs` through `queued-run.cancel`, as a
  * person's cancel does. Each cancel commits only while the run keeps the expired hold the sweep
- * read, so a resume or newer hold in between keeps the run.
+ * read, so a resume or newer hold in between keeps the run. Work waiting for a missing checkout
+ * never expires: the owner was asked about it and nothing else would report the loss.
  */
 export const sweepHeldQueue = Effect.fn("HeldQueueExpiry.sweep")(function* (options: {
   readonly expiryMs: number;
@@ -51,8 +53,9 @@ export const sweepHeldQueue = Effect.fn("HeldQueueExpiry.sweep")(function* (opti
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const sql = yield* SqlClient.SqlClient;
   const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-  const expired = (yield* readHeldQueuedRuns(sql)).filter((run) =>
-    isExpiredAutomaticHold(run, nowMs, options.expiryMs),
+  const expired = (yield* readHeldQueuedRuns(sql)).filter(
+    (run) =>
+      !waitsForCheckoutHold(run.hold) && isExpiredAutomaticHold(run, nowMs, options.expiryMs),
   );
   const cancelled: Array<HeldQueueExpiryResult["cancelled"][number]> = [];
   let kept = 0;
