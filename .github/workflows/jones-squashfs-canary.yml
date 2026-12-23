@@ -1,0 +1,419 @@
+name: Jones SquashFS canary
+
+# Path-filtered pull request canary for the SquashFS + OverlayFS node_modules
+# mount path. Builds the SquashFS image from the PR merge tree in runner temp
+# space without saving or publishing any cache, mounts it via the exact same
+# squashfs-node-modules.mjs mount interface used by jones-setup-vp, verifies
+# live kernel OverlayFS state, runs
+# apps/server/src/jones/workspaceRetirement/Qualification.test.ts (the test
+# that caught the st_dev overlay regression in #1818 -> #1821), and verifies
+# clean unmount/teardown.
+
+on:
+  pull_request:
+    paths:
+      - scripts/jones/ci/squashfs-node-modules.mjs
+      - scripts/jones/ci/squashfs-node-modules.node-test.mjs
+      - .github/actions/jones-setup-vp/**
+      - .github/workflows/jones-node-modules-image.yml
+      - .github/workflows/jones-squashfs-canary.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jones-squashfs-canary-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  canary:
+    name: Mounted SquashFS canary
+    if: >-
+      github.repository == 'Jones-Systems/Jones-Code' && github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.repo.id == github.event.repository.id &&
+      github.event.pull_request.head.repo.fork == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # The same version jones-setup-vp and package.json declare; a test keeps them equal.
+      JONES_NM_NODE_VERSION: "26.15.1"
+    steps:
+      - name: Checkout anonymously
+        shell: bash
+        env:
+          GITHUB_REPOSITORY: Jones-Systems/Jones-Code
+          JONES_CHECKOUT_SHA: ${{ github.sha }}
+          JONES_CHECKOUT_DEPTH: "1"
+          JONES_CHECKOUT_CONE: "false"
+          JONES_CHECKOUT_SPARSE: |
+            /*
+            !/.repos/
+        run: |
+          set -euo pipefail
+          # Bootstrap is copied into checkout steps because repository source is not available yet.
+          # anonymous-checkout.node-test.mjs binds every copy to this exact script.
+          test "$GITHUB_REPOSITORY" = Jones-Systems/Jones-Code
+          [[ "$JONES_CHECKOUT_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 2
+          case "$JONES_CHECKOUT_DEPTH" in 0|1|2) ;; *) exit 2 ;; esac
+          case "$JONES_CHECKOUT_CONE" in true|false) ;; *) exit 2 ;; esac
+          test ! -L "$GITHUB_WORKSPACE"
+          test "$(pwd -P)" = "$GITHUB_WORKSPACE"
+          shopt -s nullglob dotglob
+          checkout_entries=("$GITHUB_WORKSPACE"/*)
+          test "${#checkout_entries[@]}" -eq 0
+          unset GIT_CONFIG_PARAMETERS GIT_CONFIG GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_COUNT=0
+          export GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never GIT_ASKPASS=/bin/false SSH_ASKPASS=/bin/false
+          git init .
+          git remote add origin https://github.com/Jones-Systems/Jones-Code.git
+          if test "$JONES_CHECKOUT_CONE" = true; then
+            git sparse-checkout init --cone
+            printf '%s\n' "$JONES_CHECKOUT_SPARSE" | git sparse-checkout set --cone --stdin
+          else
+            git sparse-checkout init --no-cone
+            printf '%s\n' "$JONES_CHECKOUT_SPARSE" | git sparse-checkout set --no-cone --stdin
+          fi
+          if test "$JONES_CHECKOUT_DEPTH" = 0; then
+            git -c protocol.version=2 -c credential.helper= -c core.askPass=/bin/false fetch --tags origin '+refs/heads/*:refs/remotes/origin/*' "$JONES_CHECKOUT_SHA"
+          else
+            git -c protocol.version=2 -c credential.helper= -c core.askPass=/bin/false fetch --no-tags --depth="$JONES_CHECKOUT_DEPTH" origin "$JONES_CHECKOUT_SHA"
+          fi
+          git checkout --detach "$JONES_CHECKOUT_SHA"
+          test "$(git rev-parse HEAD)" = "$JONES_CHECKOUT_SHA"
+
+      # Runs on the runner's stock Node.js before Vite+ setup, matching jones-setup-vp.
+      - name: Resolve image key
+        id: key
+        run: node scripts/jones/ci/squashfs-node-modules.mjs key
+
+      - name: Require enabled image key
+        env:
+          JONES_NM_ENABLED: ${{ steps.key.outputs.enabled }}
+          JONES_NM_KEY: ${{ steps.key.outputs.key }}
+        run: |
+          set -euo pipefail
+          test "$JONES_NM_ENABLED" = "true"
+          test -n "$JONES_NM_KEY"
+
+      # sqfstar ships in Ubuntu's squashfs-tools package. Install through the
+      # repository's apt route only if absent from the hosted runner image.
+      - name: Install squashfs-tools
+        run: command -v sqfstar >/dev/null || node scripts/jones/ci/apt-setup.mjs --no-install-recommends squashfs-tools
+
+      # Exercises jones-setup-vp's PR restore-only pnpm fallback with SquashFS disabled
+      # so workspace node_modules are installed from this PR tree without saving any cache.
+      - name: Install workspace dependencies via jones-setup-vp
+        uses: ./.github/actions/jones-setup-vp
+        env:
+          JONES_CI_SQUASHFS_NM: off
+        with:
+          node-version: "26.15.1"
+
+      # Builds into $RUNNER_TEMP/jones-node-modules-image only; never saves or publishes a cache.
+      - name: Build SquashFS image in runner temp
+        env:
+          JONES_NM_KEY: ${{ steps.key.outputs.key }}
+        run: node scripts/jones/ci/squashfs-node-modules.mjs build
+
+      # Remove the installed workspace node_modules so the production mount command
+      # (allowPopulated=false) mounts into a clean checkout, identical to a real CI job.
+      - name: Remove workspace node_modules before mounting
+        run: |
+          node --input-type=module - <<'NODE'
+          import * as NodeAssert from "node:assert/strict";
+          import * as NodeFS from "node:fs";
+          import * as NodePath from "node:path";
+
+          const workspace = process.env.GITHUB_WORKSPACE;
+          const runnerTemp = process.env.RUNNER_TEMP;
+          const manifestPath = NodePath.join(
+            runnerTemp,
+            "jones-node-modules-image",
+            "node_modules.manifest.json",
+          );
+          const manifest = JSON.parse(NodeFS.readFileSync(manifestPath, "utf8"));
+          NodeAssert.ok(
+            Array.isArray(manifest.dirs) && manifest.dirs.length > 0,
+            "Built manifest lists no node_modules directories",
+          );
+
+          const unescapeMount = (value) =>
+            value.replace(/\\(\d{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8)));
+          const activePoints = new Set(
+            NodeFS.readFileSync("/proc/self/mountinfo", "utf8")
+              .split("\n")
+              .filter(Boolean)
+              .map((line) => unescapeMount(line.split(" ")[4] ?? "")),
+          );
+
+          for (const dir of manifest.dirs) {
+            NodeAssert.ok(
+              typeof dir?.path === "string" &&
+                !NodePath.isAbsolute(dir.path) &&
+                !dir.path.split("/").includes("..") &&
+                NodePath.posix.basename(dir.path) === "node_modules",
+              `Unexpected manifest directory path: ${JSON.stringify(dir?.path)}`,
+            );
+            const target = NodePath.join(workspace, dir.path);
+            NodeAssert.equal(
+              activePoints.has(target),
+              false,
+              `Unexpected active mount before canary mount: ${target}`,
+            );
+            NodeFS.rmSync(target, { recursive: true, force: true });
+            NodeAssert.equal(
+              NodeFS.existsSync(target),
+              false,
+              `Failed to remove ${dir.path} before mounting`,
+            );
+          }
+          console.log(`Cleared ${manifest.dirs.length} workspace node_modules directories.`);
+          NODE
+
+      # Mount via the exact same command and environment interface as jones-setup-vp/action.yml.
+      - name: Mount node_modules image
+        id: mount
+        env:
+          JONES_NM_NODE_VERSION: "26.15.1"
+          JONES_NM_KEY: ${{ steps.key.outputs.key }}
+          JONES_NM_CACHE_HIT: "true"
+        run: node scripts/jones/ci/squashfs-node-modules.mjs mount
+
+      - name: Verify mounted OverlayFS state
+        env:
+          JONES_NM_MOUNTED: ${{ steps.mount.outputs.mounted }}
+        run: |
+          node --input-type=module - <<'NODE'
+          import * as NodeAssert from "node:assert/strict";
+          import * as NodeFS from "node:fs";
+          import * as NodePath from "node:path";
+
+          NodeAssert.equal(
+            process.env.JONES_NM_MOUNTED,
+            "true",
+            "squashfs-node-modules.mjs mount did not report mounted=true",
+          );
+
+          const workspace = process.env.GITHUB_WORKSPACE;
+          const runnerTemp = process.env.RUNNER_TEMP;
+          const imageDir = NodePath.join(runnerTemp, "jones-node-modules-image");
+          const stateDir = NodePath.join(runnerTemp, "jones-node-modules");
+          const lowerDir = NodePath.join(stateDir, "lower");
+
+          const manifest = JSON.parse(
+            NodeFS.readFileSync(NodePath.join(imageDir, "node_modules.manifest.json"), "utf8"),
+          );
+          const mountsState = JSON.parse(
+            NodeFS.readFileSync(NodePath.join(stateDir, "mounts.json"), "utf8"),
+          );
+          const expectedTargets = [
+            lowerDir,
+            ...manifest.dirs.map((dir) => NodePath.join(workspace, dir.path)),
+          ];
+          NodeAssert.deepEqual(
+            mountsState.mounts,
+            expectedTargets,
+            "mounts.json does not match the SquashFS lower mount and manifest overlays",
+          );
+
+          const unescapeMount = (value) =>
+            value.replace(/\\(\d{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8)));
+          const mountInfo = new Map();
+          for (const line of NodeFS.readFileSync("/proc/self/mountinfo", "utf8").split("\n")) {
+            if (!line) continue;
+            const sep = line.indexOf(" - ");
+            if (sep === -1) continue;
+            const left = line.slice(0, sep).split(" ");
+            const right = line.slice(sep + 3).split(" ");
+            const point = unescapeMount(left[4]);
+            const mountOptions = new Set(left[5].split(","));
+            const fsType = right[0];
+            const superOptions = new Map(
+              right
+                .slice(2)
+                .join(" ")
+                .split(",")
+                .map((part) => {
+                  const eq = part.indexOf("=");
+                  return eq === -1
+                    ? [part, ""]
+                    : [part.slice(0, eq), unescapeMount(part.slice(eq + 1))];
+                }),
+            );
+            mountInfo.set(point, { fsType, mountOptions, superOptions });
+          }
+
+          const lowerMount = mountInfo.get(lowerDir);
+          NodeAssert.ok(lowerMount, `Missing SquashFS mount at ${lowerDir}`);
+          NodeAssert.equal(lowerMount.fsType, "squashfs", `Expected squashfs at ${lowerDir}`);
+          NodeAssert.ok(lowerMount.mountOptions.has("ro"), "SquashFS mount must be read-only");
+          NodeAssert.ok(lowerMount.mountOptions.has("nosuid"), "SquashFS mount must set nosuid");
+          NodeAssert.ok(lowerMount.mountOptions.has("nodev"), "SquashFS mount must set nodev");
+
+          const upperPrefix = `${NodePath.join(stateDir, "upper")}/`;
+          const workPrefix = `${NodePath.join(stateDir, "work")}/`;
+          for (const dir of manifest.dirs) {
+            const target = NodePath.join(workspace, dir.path);
+            const info = mountInfo.get(target);
+            NodeAssert.ok(info, `Missing OverlayFS mount at ${target}`);
+            NodeAssert.equal(info.fsType, "overlay", `Expected overlay at ${target}`);
+            NodeAssert.ok(info.mountOptions.has("nosuid"), `Overlay ${dir.path} must set nosuid`);
+            NodeAssert.ok(info.mountOptions.has("nodev"), `Overlay ${dir.path} must set nodev`);
+            NodeAssert.equal(
+              info.superOptions.get("lowerdir"),
+              NodePath.join(lowerDir, dir.path),
+              `Overlay ${dir.path} lowerdir mismatch`,
+            );
+            NodeAssert.ok(
+              (info.superOptions.get("upperdir") ?? "").startsWith(upperPrefix),
+              `Overlay ${dir.path} upperdir must stay under ${upperPrefix}`,
+            );
+            NodeAssert.ok(
+              (info.superOptions.get("workdir") ?? "").startsWith(workPrefix),
+              `Overlay ${dir.path} workdir must stay under ${workPrefix}`,
+            );
+          }
+
+          const workspaceDev = NodeFS.statSync(workspace, { bigint: true }).dev;
+          const rootNodeModules = NodePath.join(workspace, "node_modules");
+          const nodeModulesDev = NodeFS.statSync(rootNodeModules, { bigint: true }).dev;
+          NodeAssert.notEqual(
+            nodeModulesDev,
+            workspaceDev,
+            "node_modules st_dev must differ from workspace st_dev under OverlayFS",
+          );
+          NodeAssert.ok(
+            NodeFS.existsSync(NodePath.join(rootNodeModules, ".modules.yaml")),
+            "node_modules/.modules.yaml must be readable through the overlay",
+          );
+
+          // Confirm overlay copy-up writes into upperdir without altering the read-only lower.
+          const rootOverlay = mountInfo.get(rootNodeModules);
+          const rootUpperDir = rootOverlay.superOptions.get("upperdir");
+          const probeName = ".jones-squashfs-canary-probe";
+          const probePath = NodePath.join(rootNodeModules, probeName);
+          const upperProbePath = NodePath.join(rootUpperDir, probeName);
+          const lowerProbePath = NodePath.join(lowerDir, "node_modules", probeName);
+          try {
+            NodeFS.writeFileSync(probePath, "overlay-write-ok\n");
+            NodeAssert.equal(NodeFS.readFileSync(probePath, "utf8"), "overlay-write-ok\n");
+            NodeAssert.equal(NodeFS.readFileSync(upperProbePath, "utf8"), "overlay-write-ok\n");
+            NodeAssert.equal(NodeFS.existsSync(lowerProbePath), false);
+          } finally {
+            NodeFS.rmSync(probePath, { force: true });
+          }
+          NodeAssert.equal(NodeFS.existsSync(probePath), false);
+
+          console.log(
+            `Verified 1 squashfs mount + ${manifest.dirs.length} overlay mounts (workspace st_dev=${workspaceDev}, node_modules st_dev=${nodeModulesDev}).`,
+          );
+          NODE
+
+      # Runs the exact server test that caught the #1818 -> #1821 st_dev overlay regression.
+      - name: Run Qualification.test.ts on mounted OverlayFS
+        run: |
+          set -euo pipefail
+          vp test run apps/server/src/jones/workspaceRetirement/Qualification.test.ts \
+            --maxWorkers=1 \
+            --no-file-parallelism \
+            --reporter=default \
+            --reporter=json \
+            --outputFile.json="$RUNNER_TEMP/canary-qualification.json"
+          node --input-type=module - "$RUNNER_TEMP/canary-qualification.json" <<'NODE'
+          import * as NodeAssert from "node:assert/strict";
+          import * as NodeFS from "node:fs";
+
+          const report = JSON.parse(NodeFS.readFileSync(process.argv[2], "utf8"));
+          NodeAssert.equal(report.success, true, "Qualification.test.ts did not report success");
+          NodeAssert.ok(
+            report.numPassedTests > 0,
+            `Expected passed tests > 0, got ${report.numPassedTests}`,
+          );
+          NodeAssert.equal(
+            report.numFailedTests,
+            0,
+            `Expected failed tests === 0, got ${report.numFailedTests}`,
+          );
+          console.log(
+            `Qualification.test.ts passed ${report.numPassedTests} tests on mounted OverlayFS.`,
+          );
+          NODE
+
+      - name: Teardown and verify clean unmount
+        if: always() && steps.mount.outputs.mounted == 'true'
+        run: |
+          node --input-type=module - <<'NODE'
+          import * as NodeAssert from "node:assert/strict";
+          import * as NodeChildProcess from "node:child_process";
+          import * as NodeFS from "node:fs";
+          import * as NodePath from "node:path";
+
+          const workspace = process.env.GITHUB_WORKSPACE;
+          const runnerTemp = process.env.RUNNER_TEMP;
+          const imageDir = NodePath.join(runnerTemp, "jones-node-modules-image");
+          const stateDir = NodePath.join(runnerTemp, "jones-node-modules");
+          const mountsPath = NodePath.join(stateDir, "mounts.json");
+
+          const state = JSON.parse(NodeFS.readFileSync(mountsPath, "utf8"));
+          NodeAssert.ok(
+            Array.isArray(state.mounts) && state.mounts.length >= 2,
+            `Expected recorded SquashFS + overlay mounts in ${mountsPath}`,
+          );
+
+          const runTeardown = () => {
+            const result = NodeChildProcess.spawnSync(
+              process.execPath,
+              ["scripts/jones/ci/squashfs-node-modules.mjs", "teardown"],
+              { encoding: "utf8", env: process.env },
+            );
+            if (result.stdout) process.stdout.write(result.stdout);
+            if (result.stderr) process.stderr.write(result.stderr);
+            NodeAssert.equal(result.status, 0, "squashfs-node-modules.mjs teardown failed");
+            NodeAssert.doesNotMatch(
+              result.stdout,
+              /Could not unmount:/,
+              "teardown reported an unmount failure",
+            );
+          };
+
+          runTeardown();
+
+          const unescapeMount = (value) =>
+            value.replace(/\\(\d{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8)));
+          const activePoints = new Set(
+            NodeFS.readFileSync("/proc/self/mountinfo", "utf8")
+              .split("\n")
+              .filter(Boolean)
+              .map((line) => unescapeMount(line.split(" ")[4] ?? "")),
+          );
+          for (const target of state.mounts) {
+            NodeAssert.equal(
+              activePoints.has(target),
+              false,
+              `Mount point still active after teardown: ${target}`,
+            );
+          }
+          for (const point of activePoints) {
+            NodeAssert.equal(
+              point === stateDir || point.startsWith(`${stateDir}/`),
+              false,
+              `Unexpected remaining mount under stateDir: ${point}`,
+            );
+            NodeAssert.equal(
+              point === workspace || point.startsWith(`${workspace}/`),
+              false,
+              `Unexpected remaining mount under workspace: ${point}`,
+            );
+          }
+          NodeAssert.equal(
+            NodeFS.existsSync(stateDir),
+            false,
+            `Overlay state directory still exists after teardown: ${stateDir}`,
+          );
+
+          // Confirm teardown is idempotent once unmounted and cleaned up.
+          runTeardown();
+          NodeFS.rmSync(imageDir, { recursive: true, force: true });
+          console.log(`Cleanly unmounted ${state.mounts.length} mounts and removed ${stateDir}.`);
+          NODE

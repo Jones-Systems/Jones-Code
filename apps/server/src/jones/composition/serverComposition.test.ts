@@ -21,6 +21,12 @@ describe("server composition retains its Jones hooks", () => {
     assert.equal(source.split(anchor).length - 1, 1);
   });
 
+  // An upstream sync once swapped this route for another preview route, so desktops dialled a
+  // static catch-all and could never tell where an environment runs.
+  it("mounts the upstream preview tunnel route", () => {
+    assert.equal(source.split("    PreviewTunnel.routeLayer,\n").length - 1, 1);
+  });
+
   it("asserts server process placement before layerMakeServer reads any configuration", () => {
     const start = source.indexOf("const layerMakeServer = Layer.unwrap(");
     assert.isAbove(start, -1);

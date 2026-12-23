@@ -106,6 +106,7 @@ import {
   type ExecuteGitWithStream,
 } from "../jones/git/managedWorktreeDestination.ts";
 import { worktreeProjectFolder } from "../jones/git/worktreeFolders.ts";
+import { decodeWorktreePorcelain } from "../jones/git/worktreePorcelain.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 
 const CHECKPOINT_REFS_PREFIX_SLASH = `${CHECKPOINT_REFS_PREFIX}/`;
@@ -492,37 +493,6 @@ function paginateBranches(input: {
     nextCursor,
     totalCount,
   };
-}
-
-function parseWorktreeBranchPaths(stdout: string): ReadonlyMap<string, string> {
-  const worktreePaths = new Map<string, string>();
-  let currentPath: string | null = null;
-  let currentBranch: string | null = null;
-  let currentPrunable = false;
-
-  const flush = () => {
-    if (currentPath !== null && currentBranch !== null && !currentPrunable) {
-      worktreePaths.set(currentBranch, currentPath);
-    }
-    currentPath = null;
-    currentBranch = null;
-    currentPrunable = false;
-  };
-
-  for (const field of stdout.split("\0")) {
-    if (field === "") {
-      flush();
-    } else if (field.startsWith("worktree ")) {
-      currentPath = field.slice("worktree ".length);
-    } else if (field.startsWith("branch refs/heads/")) {
-      currentBranch = field.slice("branch refs/heads/".length);
-    } else if (field === "prunable" || field.startsWith("prunable ")) {
-      currentPrunable = true;
-    }
-  }
-  flush();
-
-  return worktreePaths;
 }
 
 function splitNullSeparatedPaths(input: string, truncated: boolean): string[] {
@@ -1986,8 +1956,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       Effect.map((result) => result.stdout),
     );
 
-  // Pre-2.36 Git rejects worktree list -z; normalize its line fallback to NUL records.
-  const executeWorktreeList = Effect.fn("executeWorktreeList")(function* (
+  // Pre-2.36 Git rejects worktree list -z.
+  const executeWorktreeListOutput = Effect.fn("executeWorktreeList")(function* (
     operation: string,
     cwd: string,
     gitArgs: readonly string[],
@@ -1998,31 +1968,47 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ...options,
       allowNonZeroExit: true,
     });
-    if (result.exitCode === 0) return result;
+    if (result.exitCode === 0) return { ...result, format: "nul" as const };
     const lineResult = yield* executeGit(operation, cwd, args, options);
-    return { ...lineResult, stdout: lineResult.stdout.replaceAll("\n", "\0") };
+    return { ...lineResult, format: "line" as const };
   });
+
+  // Managed registration and rollback still consume the legacy NUL-normalized output.
+  const executeWorktreeList = (operation: string, cwd: string, gitArgs: readonly string[]) =>
+    executeWorktreeListOutput(operation, cwd, gitArgs).pipe(
+      Effect.map(({ format, ...result }) =>
+        format === "nul" ? result : { ...result, stdout: result.stdout.replaceAll("\n", "\0") },
+      ),
+    );
 
   const readWorktreeBranchPaths = Effect.fn("GitVcsDriver.readWorktreeBranchPaths")(function* (
     gitCommonDir: string,
   ) {
     const cwd = path.basename(gitCommonDir) === ".git" ? path.dirname(gitCommonDir) : gitCommonDir;
-    const result = yield* executeWorktreeList(
+    const result = yield* executeWorktreeListOutput(
       "GitVcsDriver.readWorktreeBranchPaths",
       cwd,
       ["--git-dir", gitCommonDir],
       { allowNonZeroExit: true, maxOutputBytes: 16 * 1024 * 1024 },
     );
-    if (result.exitCode !== 0) return null;
+    if (result.exitCode !== 0 || result.stdoutTruncated) return null;
+    const records = decodeWorktreePorcelain(result.stdout, result.format);
+    if (records === null) return null;
 
-    const entries = [...parseWorktreeBranchPaths(result.stdout)].map(
-      ([branchName, worktreePath]) =>
-        [branchName, path.normalize(path.resolve(worktreePath))] as const,
-    );
+    const branchPrefix = "refs/heads/";
+    const entries = new Map<string, string>();
+    for (const record of records) {
+      if (record.prunable === null && record.branch?.startsWith(branchPrefix)) {
+        entries.set(
+          record.branch.slice(branchPrefix.length),
+          path.normalize(path.resolve(record.path)),
+        );
+      }
+    }
     // Without core.worktree, Git reports a separate git dir as the main checkout.
     const normalizedGitCommonDir = path.normalize(path.resolve(gitCommonDir));
     const existing = yield* Effect.filter(
-      entries,
+      [...entries],
       ([, worktreePath]) =>
         worktreePath === normalizedGitCommonDir
           ? Effect.succeed(false)
@@ -10849,28 +10835,22 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
   const listWorktreePaths: GitVcsDriver.GitVcsDriver["Service"]["listWorktreePaths"] = Effect.fn(
     "GitVcsDriver.listWorktreePaths",
-  )(function* (cwd) {
-    const { stdout, stdoutTruncated } = yield* executeWorktreeList(
+  )(function* (cwd, options) {
+    const { stdout, stdoutTruncated, format } = yield* executeWorktreeListOutput(
       "GitVcsDriver.listWorktreePaths",
       cwd,
       [],
       { maxOutputBytes: REF_SNAPSHOT_MAX_OUTPUT_BYTES, appendTruncationMarker: true },
     );
     if (stdoutTruncated) return [];
-    const candidates = stdout.split("\0\0").flatMap((record, index) => {
-      const [header, ...fields] = record.split("\0");
-      if (
-        !header?.startsWith("worktree ") ||
-        fields.some(
-          (field) => field === "bare" || field === "prunable" || field.startsWith("prunable "),
-        )
-      ) {
-        return [];
-      }
-      const worktree = header.slice("worktree ".length);
-      return path.isAbsolute(worktree)
-        ? [{ worktree: path.normalize(worktree), main: index === 0 }]
-        : [];
+    const records = decodeWorktreePorcelain(stdout, format);
+    if (records === null) return [];
+    const candidates = records.flatMap((record, index) => {
+      if (record.bare || record.prunable !== null || !path.isAbsolute(record.path)) return [];
+      const worktree = path.normalize(record.path);
+      // A launch needs one linked checkout. Avoid probing every sibling on each validation.
+      if (options && (index === 0 || worktree !== options.linkedPath)) return [];
+      return [{ worktree, main: index === 0 }];
     });
     if (candidates.length === 0) return [];
     const commonDir = yield* readGitCommonDir(cwd);
@@ -10883,6 +10863,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           // Locked registrations can outlive their checkouts, and Git can list a separate metadata
           // directory as the main worktree. Probe the current directory before granting access.
           const physical = yield* fileSystem.realPath(worktree);
+          if (options && physical !== options.linkedPath) return false;
           const prefix = "false\ntrue\n";
           const readPaths = (...args: string[]) =>
             executeGit(

@@ -146,10 +146,6 @@ import { InlineButton } from "../ui/button";
 import { Kbd } from "../ui/kbd";
 import { Menu, MenuItem, MenuItemDetail, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import {
-  SidebarThreadHostPressureIcon,
-  SidebarThreadHostPressureLine,
-} from "./SidebarThreadHostPressure";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import {
   resolveSidebarRowLines,
@@ -405,7 +401,6 @@ function SidebarThreadTooltip({
             <MiddleTruncate value={formatWorktreePathForDisplay(worktreePath)} className="flex" />
           </div>
         ) : null}
-        <SidebarThreadHostPressureLine environmentId={thread.environmentId} threadId={thread.id} />
         {branchMismatch ? (
           <div className="flex min-w-0 items-start gap-2 text-warning">
             <CircleAlertIcon aria-hidden className="mt-0.5 size-3 shrink-0 stroke-current" />
@@ -1076,8 +1071,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     deviceDisplayLabel(props.environmentLabel ?? "Unknown environment", props.environmentMachine);
   const iconOverridden = device?.serverConfig?.settings.environmentIcon != null;
   const devicePresentation = useSidebarDevicePresentation({
+    environmentId: thread.environmentId,
     label: device?.label ?? props.environmentLabel,
-    kind: props.environmentMachine,
     visibleLabel: deviceLabel,
     iconOverridden,
   });
@@ -1514,10 +1509,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       </SharedTooltipTrigger>
     ) : null;
 
-  const hostPressureIcon = (
-    <SidebarThreadHostPressureIcon environmentId={thread.environmentId} threadId={thread.id} />
-  );
-
   // The status takes the time's place, wherever the layout puts the time.
   const statusNode = pendingSync ? (
     <PendingSyncLabel />
@@ -1601,16 +1592,18 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         {runningSubagents}
       </SharedTooltipTrigger>
     ) : null;
+  const environmentIcon = devicePresentation.iconHidden ? null : (
+    <EnvironmentMachineIcon
+      aria-hidden
+      data-jones-device-icon
+      label={device?.label ?? props.environmentLabel}
+      override={iconOverridden}
+      symbolFill={devicePresentation.symbolFill}
+      kind={props.environmentMachine}
+      className="size-3.5 shrink-0 text-icon-muted"
+    />
+  );
   const renderCustomLayout = (layout: SidebarRowLayout) => {
-    const environmentIcon = (
-      <EnvironmentMachineIcon
-        aria-hidden
-        label={device?.label ?? props.environmentLabel}
-        override={iconOverridden}
-        kind={props.environmentMachine}
-        className="size-3.5 shrink-0 text-icon-muted"
-      />
-    );
     // Components are created here rather than in itemNode, where the compiler cannot cache them:
     // a fresh element would re-render each one whenever the row does.
     const projectFavicon = props.project ? (
@@ -1682,9 +1675,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             </span>
           ) : null;
         case "environment": {
+          const showCompactIcon = token.form === "compact" && !devicePresentation.explicitDisplay;
           if (!showDevice && !routedPill) return null;
-          if (token.form === "compact" && !routedPill) return compactEnvironment;
-          const showLabel = showDevice && token.form !== "compact" && !devicePresentation.hidden;
+          if (showCompactIcon && !routedPill) return compactEnvironment;
+          const showLabel = showDevice && !showCompactIcon && !devicePresentation.nameHidden;
           const laneClassName = routedPill
             ? showLabel
               ? "min-w-0 flex-1"
@@ -1697,16 +1691,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 laneClassName,
               )}
             >
-              {showDevice && (token.form === "compact" ? compactEnvironment : environmentIcon)}
-              {showDevice &&
-              token.form !== "compact" &&
-              (!routedPill || !devicePresentation.hidden) ? (
+              {showDevice && (showCompactIcon ? compactEnvironment : environmentIcon)}
+              {showDevice && !showCompactIcon && (!routedPill || !devicePresentation.nameHidden) ? (
                 <span
                   data-jones-device-label
                   className="min-w-0 truncate"
                   dir={textDirection(deviceLabel)}
                 >
-                  {devicePresentation.hidden ? null : deviceLabel}
+                  {devicePresentation.nameHidden ? null : deviceLabel}
                 </span>
               ) : null}
               {routedPill}
@@ -1932,19 +1924,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       <span className="flex min-w-0 flex-1 items-center gap-1.5">
         {showDevice ? (
           <>
-            <EnvironmentMachineIcon
-              aria-hidden
-              label={device?.label ?? props.environmentLabel}
-              override={iconOverridden}
-              kind={props.environmentMachine}
-              className="size-3.5 shrink-0 text-icon-muted"
-            />
-            {!routedPill || !devicePresentation.hidden ? (
+            {environmentIcon}
+            {!routedPill || !devicePresentation.nameHidden ? (
               <span
                 data-jones-device-label
                 className={cn("min-w-0 truncate", !routedPill && "flex-1")}
               >
-                {devicePresentation.hidden ? null : deviceLabel}
+                {devicePresentation.nameHidden ? null : deviceLabel}
               </span>
             ) : null}
           </>
@@ -2111,7 +2097,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             ) : null}
             {pinIndicator}
             {pinButton}
-            {hostPressureIcon}
             {multiline ? null : terminalStatusIcon}
             {multiline ? null : issueBadge}
             {isRegeneratingTitle ? (
@@ -2401,7 +2386,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 {custom.topBeforePin}
                 {pinIndicator}
                 {pinButton}
-                {hostPressureIcon}
                 {custom.topAfterPin}
               </div>
             )}

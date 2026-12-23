@@ -1,4 +1,3 @@
-// oxlint-disable effecttsgo/global-date, effecttsgo/global-timers -- Native Promise queue deadlines share Playwright callback time and retain active work until settlement.
 import { PreviewAutomationControlReason } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -17,43 +16,6 @@ export class BrowserControlInterrupted extends Schema.TaggedError<BrowserControl
   },
 ) {}
 
-// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
-export class BrowserActionNotStarted extends Error {
-  constructor() {
-    super("The preview request deadline elapsed before its action started.");
-  }
-}
-
-export const assertBrowserActionDeadline = (deadlineMs?: number) => {
-  if (deadlineMs !== undefined && Date.now() >= deadlineMs) throw new BrowserActionNotStarted();
-};
-
-export class BrowserRequestDeadline {
-  readonly deadlineMs: number;
-  private started = false;
-  private timer: ReturnType<typeof setTimeout> | undefined;
-  constructor(timeoutMs: number) {
-    this.deadlineMs = Date.now() + timeoutMs;
-  }
-  start = () => {
-    assertBrowserActionDeadline(this.deadlineMs);
-    this.started = true;
-    if (this.timer !== undefined) clearTimeout(this.timer);
-  };
-  response<A>(work: Promise<A>): Promise<A> {
-    const waiting = new Promise<never>((_, reject) => {
-      this.timer = setTimeout(
-        () => {
-          if (!this.started) reject(new BrowserActionNotStarted());
-        },
-        Math.max(0, this.deadlineMs - Date.now()),
-      );
-    });
-    return Promise.race([work, waiting]).finally(() => {
-      if (this.timer !== undefined) clearTimeout(this.timer);
-    });
-  }
-}
 const settle = (work: Promise<unknown>) =>
   work.then(
     () => undefined,
@@ -127,30 +89,20 @@ export class SessionControl {
   }
 
   private async action<A>(allowed: () => boolean, run: () => Promise<A>, deadlineMs?: number) {
-    // The receive budget and queue deadline share Date.now(); do not compare to performance.now().
-    assertBrowserActionDeadline(deadlineMs);
     this.assertOpen();
     if (!allowed())
       throw new BrowserControlInterrupted({ message: "You do not control this browser tab." });
     const epoch = this.epoch;
-    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
-    const queued = this.enqueue(async () => {
-      if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
-      assertBrowserActionDeadline(deadlineMs);
+    return this.enqueue(async () => {
       this.assertOpen();
       if (epoch !== this.epoch || !allowed()) throw new BrowserControlInterrupted();
+      if (deadlineMs !== undefined && performance.now() >= deadlineMs) {
+        throw new DOMException(
+          "This browser request expired before it could start.",
+          "TimeoutError",
+        );
+      }
       return run();
-    });
-    if (deadlineMs === undefined) return queued;
-    const waiting = new Promise<never>((_, reject) => {
-      deadlineTimer = setTimeout(
-        () => reject(new BrowserActionNotStarted()),
-        Math.max(0, deadlineMs - Date.now()),
-      );
-    });
-    // Expiring a waiter does not release the running action's queue permit.
-    return Promise.race([queued, waiting]).finally(() => {
-      if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
     });
   }
 
@@ -158,10 +110,6 @@ export class SessionControl {
     return this.agentId === null || this.agentId === agentId;
   }
 
-  /**
-   * An agent action. It may act on its own tab or on one a human opened, but
-   * never while a human controls the tab; taking control interrupts it.
-   */
   agent<A>(agentId: string, run: () => Promise<A>, deadlineMs?: number) {
     if (!this.agentMayAct(agentId))
       return Promise.reject(

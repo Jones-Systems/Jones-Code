@@ -198,7 +198,10 @@ import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
 import * as McpSignIn from "./mcpApps/McpSignIn.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
-import { makeAccountRoutingRpcHandlers } from "./jones/accountRouting/rpcHandlers.ts";
+import {
+  accountRoutingSocketLayer,
+  makeAccountRoutingRpcHandlers,
+} from "./jones/accountRouting/rpcHandlers.ts";
 import { resolveLaunchAutoAccount } from "./jones/accountRouting/launchIngress.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
@@ -301,7 +304,6 @@ import * as ServerBrowser from "./preview/ServerBrowser.ts";
 import * as DeviceService from "./device/DeviceService.ts";
 import { remoteSshDeviceHosts } from "./device/localSshDeviceHost.ts";
 import * as PreviewManager from "./preview/Manager.ts";
-import { resolveOpenBinding } from "./jones/previewCompanion/openBinding.ts";
 import { issueAssetUrl } from "./assets/AssetAccess.ts";
 import {
   attachmentRelativePath,
@@ -2318,7 +2320,6 @@ export const layerWsRpc = (
           Effect.flatMap((resolved) => prepareTerminalLaunch(resolved)),
         );
       const previewManager = yield* PreviewManager.PreviewManager;
-      const previewOpenBinding = yield* resolveOpenBinding();
       const portDiscovery = yield* PortScanner.PortDiscovery;
       const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
       const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
@@ -4749,12 +4750,7 @@ export const layerWsRpc = (
               (unsubscribe) => Effect.sync(unsubscribe),
             ),
           ),
-        [WS_METHODS.previewOpen]: (input) =>
-          previewManager.open(
-            previewOpenBinding === undefined
-              ? input
-              : { ...input, beforePublish: previewOpenBinding },
-          ),
+        [WS_METHODS.previewOpen]: (input) => previewManager.open(input),
         [WS_METHODS.previewResize]: (input) => previewManager.resize(input),
         [WS_METHODS.previewAdjust]: (input) => previewManager.adjust(input),
         [WS_METHODS.previewClose]: (input) => previewManager.close(input),
@@ -5160,6 +5156,7 @@ export const layer = Layer.unwrap(
     const workstreamFleet = yield* WorkstreamFleetWorker;
     const sql = yield* SqlClient.SqlClient;
     const historyMirror = yield* historyMirrorSocketLayer;
+    const accountRouting = yield* accountRoutingSocketLayer;
     // Server-lifetime instances: every socket shares one shell cache and queue compatibility owner.
     const shellMaterialization = yield* ShellMaterialization.ShellMaterialization;
     const queueCompatibility = yield* QueueCompatibility.QueueCompatibility;
@@ -5310,6 +5307,7 @@ export const layer = Layer.unwrap(
                 Layer.succeed(PeerClientPairing.PeerClientPairing, peerClientPairing),
                 Layer.succeed(ThreadHandoff.ThreadHandoff, threadHandoff),
                 historyMirror,
+                accountRouting,
               ]),
               Layer.provide(
                 SourceControlDiscovery.layer.pipe(

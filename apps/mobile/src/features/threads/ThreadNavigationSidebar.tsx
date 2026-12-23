@@ -41,6 +41,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { useBarInset } from "../../components/ui/useBarInset";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
+import { useBoundDispatcherThreadKeys } from "../../jones/mobileOrchestrator/dispatcherSync";
 import { useProjects } from "../../state/entities";
 import {
   searchThreadShellsAtom,
@@ -67,7 +68,6 @@ import {
   useThreadListV2SnoozePresets,
 } from "./useThreadListV2";
 import { useSidebarRowThreadKey } from "./useSidebarRowThreadKey";
-import { useThreadJumpShortcuts } from "../keyboard/threadKeyboardShortcuts";
 import { requestThreadMessageJump } from "./threadMessageJump";
 import { useThreadListSearchMatches } from "./useThreadListSearchMatches";
 import { useHomeListOptions } from "../home/home-list-options";
@@ -384,6 +384,14 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     useThreadListV2SnoozePresets(snoozePresetsByEnvironmentId, now);
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
+  const boundDispatcherThreadKeys = useBoundDispatcherThreadKeys(workspaceEnvironments);
+  const listThreads =
+    props.searchQuery.trim().length > 0 || boundDispatcherThreadKeys.size === 0
+      ? launchingThreads
+      : launchingThreads.filter(
+          (thread) =>
+            !boundDispatcherThreadKeys.has(scopedThreadKey(thread.environmentId, thread.id)),
+        );
   const {
     layout: threadListV2Layout,
     items: nativeThreadListV2Items,
@@ -391,7 +399,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     olderSettledShelf,
     olderSettledFailed,
   } = useThreadListV2({
-    threads: launchingThreads,
+    threads: listThreads,
     pendingTasks,
     environmentId: options.selectedEnvironmentId,
     projectRefs: selectedProjectScope === null ? null : selectedProjectScope.projectRefs,
@@ -507,8 +515,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   };
   // Destructure callback props; capturing all props would invalidate these row-closing handlers on unrelated changes.
   const { onSelectThread, onOpenThreadPullRequests, onNewThreadInProject, searchQuery } = props;
-  // A row listed for a message match opens the thread at that message, by
-  // tap or by shortcut.
+  // Tapping a row listed for a message match opens the thread at that message.
   const handleSelectThread = (thread: EnvironmentThreadShell) => {
     const key = threadSearchMatchKey({ environmentId: thread.environmentId, threadId: thread.id });
     const messageId = contentOnlyThreadKeys.has(key)
@@ -564,7 +571,6 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     threadSwipes,
     listedThreadGroups,
   };
-  useThreadJumpShortcuts(threadListV2Items, handleSelectThread, props.onOpenPendingTask);
   const sidebarItemsAreEqual = (previous: SidebarListItem, item: SidebarListItem): boolean => {
     if (previous.type === "v2-shelf-spacer" && item.type === "v2-shelf-spacer") {
       return true;

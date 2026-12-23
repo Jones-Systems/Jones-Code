@@ -49,6 +49,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   "threadChecklist.reorderItems": AuthOrchestrationOperateScope,
   "threadChecklist.setTitle": AuthOrchestrationOperateScope,
   "threadChecklist.clear": AuthOrchestrationOperateScope,
+  "threadChecklist.create": AuthOrchestrationOperateScope,
   "guardHold.list": AuthOrchestrationReadScope,
   "guardHold.resolve": AuthOrchestrationOperateScope,
   "workstreamsPersonal.request": AuthOrchestrationOperateScope,

@@ -1,4 +1,5 @@
 import type {
+  AccountRoutingDropReason,
   ProviderDriverKind,
   RuntimeMode,
   ServerProvider,
@@ -16,13 +17,18 @@ export interface AccountObservation {
   readonly allowance: (model: string, now: number) => AccountAllowance | undefined;
 }
 
+export type PaidUsageEvidence = Required<
+  Pick<AccountObservation, "accountIdentity" | "billingSafety">
+>;
+
 export interface FamilyAdapter extends FamilyRoutingTraits {
   readonly driverKind: ProviderDriverKind;
   readonly observe: (
     cwd: string,
     runtimeMode: RuntimeMode,
     snapshot: ServerProvider,
-  ) => Effect.Effect<AccountObservation | undefined>;
+    recordPaid: (evidence: PaidUsageEvidence) => void,
+  ) => Effect.Effect<AccountObservation | AccountRoutingDropReason | undefined>;
 }
 
 const familyAdapterToken = Symbol("jones.accountRouting.familyAdapterToken");

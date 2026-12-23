@@ -667,6 +667,7 @@ const openCodexHarness = Effect.fn("CodexAdapterV2.test.openCodexHarness")(funct
   options: {
     readonly scenario?: string;
     readonly client?: FakeCodexClientOptions;
+    readonly startupBudgetMs?: number;
     readonly compatibility?: CodexAdapterV2.CodexAdapterV2Options["compatibility"];
     readonly onUsageLimits?: CodexAdapterV2.CodexAdapterV2Options["onUsageLimits"];
     readonly models?: CodexAdapterV2.CodexAdapterV2Options["models"];
@@ -694,6 +695,7 @@ const openCodexHarness = Effect.fn("CodexAdapterV2.test.openCodexHarness")(funct
     settings: DEFAULT_CODEX_SETTINGS,
     environment: {},
     clientFactory: { open: () => Effect.succeed(fake.client) },
+    ...(options.startupBudgetMs === undefined ? {} : { startupBudgetMs: options.startupBudgetMs }),
     ...(options.compatibility === undefined ? {} : { compatibility: options.compatibility }),
     ...(options.onUsageLimits === undefined ? {} : { onUsageLimits: options.onUsageLimits }),
     ...(options.models === undefined ? {} : { models: options.models }),
@@ -904,6 +906,8 @@ describe("CodexAdapterV2 session lifecycle & initialize", () => {
         let configReadCount = 0;
         const { thread } = yield* openCodexHarness({
           scenario: `turn-start-unanswered-${hungMethod}`,
+          // Exercise the independent 120s config watchdog beyond the normal 60s caller budget.
+          ...(hungMethod === "config/read" ? { startupBudgetMs: 130_000 } : {}),
           client: {
             onRequest: (method, _params, _ctrl, fallback) => {
               if (method === "config/read") {
@@ -2997,6 +3001,63 @@ describe("CodexAdapterV2 retries, failure classification, reasoning & media", ()
           yield* turn.interrupt({ providerTurnId });
         }
         assert.equal((yield* turn.awaitTerminal()).status, "interrupted");
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  // Jones: the retry item rides onto the continuation turn, but only the sleep owns its deadline.
+  it.effect(
+    "fails a capacity continuation turn that Codex acknowledges and then never speaks on",
+    () =>
+      Effect.gen(function* () {
+        let attempts = 0;
+        const retriedStarted = yield* Deferred.make<void>();
+        const { harness, thread } = yield* openCodexHarness({
+          scenario: "capacity-continuation-silent",
+          client: {
+            onTurnStart: ({ threadId, turnId, controller }) =>
+              Effect.gen(function* () {
+                if (attempts++ === 0) {
+                  yield* controller.emitError({
+                    threadId,
+                    turnId,
+                    willRetry: false,
+                    ...capacityError,
+                  });
+                  yield* controller.completeTurn({
+                    threadId,
+                    turnId,
+                    status: "failed",
+                    error: capacityError,
+                  });
+                  return;
+                }
+                yield* Deferred.succeed(retriedStarted, undefined);
+              }),
+          },
+        });
+        const turn = yield* thread.startTurn("Continue.");
+        yield* harness.awaitEventOf(
+          "turn_item.updated",
+          (event) => event.turnItem.type === "error" && event.turnItem.status === "running",
+        );
+        // The sleeping backoff keeps its own deadline: the silence watch stands down during it.
+        yield* TestClock.adjust("1 second");
+        assert.isEmpty(harness.terminals());
+        yield* TestClock.adjust("1 second");
+        yield* Deferred.await(retriedStarted);
+        for (let minute = 0; minute < 60 && harness.terminals().length === 0; minute++)
+          yield* TestClock.adjust("1 minute");
+        assert.lengthOf(harness.terminals(), 1, "the continuation turn must not stay running");
+        const terminal = yield* turn.awaitTerminal();
+        assert.equal(terminal.status, "failed");
+        assert.equal(terminal.failure?.code, "codex_turn_silent");
+        const retryItems = harness.turnItems().filter((item) => item.type === "error");
+        assert.lengthOf(new Set(retryItems.map((item) => item.id)), 1);
+        assert.notEqual(
+          retryItems.at(-1)?.status,
+          "running",
+          "the retry item settles with the turn",
+        );
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 

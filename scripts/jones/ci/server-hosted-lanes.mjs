@@ -2,13 +2,19 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { parseSync } from "vite-plus";
 
+// Pull requests and canonical main pushes share one lane layout, so the evidence a main shard
+// publishes comes from the same execution a pull request shard audits. Any other event, ref or
+// repository stays on the ordinary serial shard.
 export function hostedServer(env) {
   return (
     env.RUNNER_ENVIRONMENT === "github-hosted" &&
     env.RUNNER_OS === "Linux" &&
     env.ImageOS === "ubuntu24" &&
     env.GITHUB_JOB === "test_server" &&
-    env.GITHUB_EVENT_NAME === "pull_request"
+    (env.GITHUB_EVENT_NAME === "pull_request" ||
+      (env.GITHUB_EVENT_NAME === "push" &&
+        env.GITHUB_REF === "refs/heads/main" &&
+        env.GITHUB_REPOSITORY === "Jones-Systems/Jones-Code"))
   );
 }
 
@@ -20,6 +26,8 @@ const statefulPath =
   /(?:sqlite|database|migration|git|worktree|playwright|chromium|persistence|orchestration|socket|integration|testkit|fixture|serverTestStartup)/i;
 const sideEffects =
   /\b(?:process|globalThis|global|window|document|Bun|Deno|require|eval|Function|fetch|WebSocket|XMLHttpRequest|vi|vitest\s*\.|setTimeout|setInterval|setImmediate|Worker|SharedArrayBuffer|Atomics)\b|\.(?:prototype|defineProperty|setPrototypeOf|listen|connect|spawn|execFile|mock|spyOn)\b/;
+// Decoding the voice binding initializes Effect's worker-global current-fiber slot.
+const requiresIsolation = new Set(["src/voiceReview/config.test.ts"]);
 
 // Hosted 3-worker isolated lane (isolate: true). Qualifies only when path, AST,
 // package allowlist, testkit/fixture and 1-hop checks pass; contention-sensitive,
@@ -58,7 +66,13 @@ function classifier(root) {
     if (pureMemo.has(file)) return pureMemo.get(file);
     pureMemo.set(file, false);
     const path = NodePath.relative(root, file);
-    if (!path.startsWith("src/") || !path.endsWith(".ts") || statefulPath.test(path)) return false;
+    if (
+      !path.startsWith("src/") ||
+      !path.endsWith(".ts") ||
+      statefulPath.test(path) ||
+      requiresIsolation.has(path)
+    )
+      return false;
     try {
       if (NodeFS.realpathSync(file) !== file) return false;
       const source = NodeFS.readFileSync(file, "utf8");

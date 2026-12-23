@@ -5,13 +5,14 @@ import type {
   FleetEnrollment,
   FleetHostStatus,
 } from "@t3tools/contracts/jones/fleet-updates";
-import { EnvironmentRegistry } from "@t3tools/client-runtime/connection";
+import { EnvironmentRegistry, EnvironmentSupervisor } from "@t3tools/client-runtime/connection";
 import {
   requestFleetHost,
   type FleetHostRequest,
 } from "@t3tools/client-runtime/jones/fleet-updates";
 import { createRuntimeCommand, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { Atom } from "effect/reactivity";
 import { connectionAtomRuntime } from "../../connection/runtime";
@@ -52,12 +53,23 @@ const fleetHostCommand = createRuntimeCommand(connectionAtomRuntime, {
   },
   execute: Effect.fn(function* (input: FleetHostCommandInput) {
     const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+    const prepared = yield* registry
+      .run(
+        input.environmentId,
+        Effect.flatMap(EnvironmentSupervisor.EnvironmentSupervisor, (supervisor) =>
+          SubscriptionRef.get(supervisor.prepared),
+        ),
+      )
+      .pipe(
+        Effect.map(Option.getOrNull),
+        Effect.orElseSucceed(() => null),
+      );
     const entry = (yield* SubscriptionRef.get(registry.entries)).get(input.environmentId);
     if (entry === undefined)
       return yield* new EnvironmentRegistry.EnvironmentNotRegisteredError({
         environmentId: input.environmentId,
       });
-    return yield* requestFleetHost(entry, input.request);
+    return yield* requestFleetHost(entry, input.request, { prepared });
   }),
 });
 

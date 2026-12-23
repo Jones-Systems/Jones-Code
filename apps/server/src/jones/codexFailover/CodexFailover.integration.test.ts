@@ -5,7 +5,10 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
   CodexSettings,
+  EnvironmentId,
+  EventId,
   CommandId,
+  RuntimeRequestId,
   MessageId,
   type ModelSelection,
   type OrchestrationV2ThreadProjection,
@@ -19,13 +22,37 @@ import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEve
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as CodexSchema from "effect-codex-app-server/schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 
+import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import * as ClientLaunch from "../mcp/clientLaunch/ClientLaunchService.ts";
+import { makeClientLaunchHarness } from "../mcp/clientLaunch/ClientLaunch.testkit.ts";
+import { clientLaunchIds } from "../mcp/clientLaunch/ClientLaunchIdentity.ts";
+import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
+import type { Caller } from "../../mcp/threadAccess.ts";
+import * as Git from "../../vcs/GitVcsDriver.ts";
+import * as NativeOperation from "../workspaceLifecycle/NativeOperation.ts";
+import { NativeCheckoutOwner } from "../workspaceLifecycle/NativeCheckoutOwner.ts";
+import { LifecycleError, type InventoryEntry } from "../workspaceLifecycle/Protocol.ts";
+import * as Registry from "../workspaceLifecycle/RegistryCli.ts";
+import * as Store from "../workspaceLifecycle/TransitionStore.ts";
+import * as Lifecycle from "../workspaceLifecycle/WorkspaceLifecycle.ts";
+import * as Projects from "../../orchestration-v2/ProjectStore.ts";
+import * as Instances from "../../provider/ProviderInstanceRegistry.ts";
+import * as Folders from "../../project/ManagedProjectFolders.ts";
+import {
+  accountIdentityDigest,
+  withAccountLaunchBinding,
+} from "../accountRouting/accountBinding.ts";
+import { registerFamilyAdapter } from "../accountRouting/accountObservation.ts";
+import { reactiveAccountLimit } from "../accountRouting/reactiveAccountLimits.ts";
 import * as ServerConfig from "../../config.ts";
 import * as Codex from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as Worker from "../../orchestration-v2/EffectWorker.ts";
@@ -170,8 +197,34 @@ const awaitMilestone = Effect.fn("CodexFailoverTest.awaitMilestone")(function* (
   return yield* orchestrator.getThreadProjection(threadId);
 });
 
-const scenario = (mode: "chain" | "all-unavailable") =>
+const autoModes = [
+  "auto-limit",
+  "auto-overload",
+  "auto-mismatch",
+  "auto-post",
+  "auto-stop",
+  "auto-both",
+  "auto-ensure",
+  "auto-native",
+  "auto-exit",
+  "auto-pin",
+  "auto-lost",
+  "auto-pending",
+  "auto-ensure-mismatch",
+  "auto-stale",
+  "auto-followup",
+  "auto-early-limit",
+  "auto-config-exit",
+  "auto-prepared",
+  "auto-split",
+  "auto-pending-after",
+  "auto-unbound-after",
+  "auto-managed",
+  "auto-keyed",
+] as const;
+const scenario = (mode: "chain" | "all-unavailable" | (typeof autoModes)[number]) =>
   Effect.gen(function* () {
+    const auto = mode.startsWith("auto-");
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const config = yield* Effect.acquireRelease(
@@ -187,6 +240,10 @@ const scenario = (mode: "chain" | "all-unavailable") =>
     const homePath = path.join(config.baseDir, "codex-home");
     const cwd = path.join(config.baseDir, "workspace");
     for (const directory of [stateDir, homePath, cwd]) yield* fs.makeDirectory(directory);
+    const managed = mode === "auto-managed";
+    const postCommit = mode === "auto-pending-after" || mode === "auto-unbound-after";
+    const projectRoot = managed ? path.join(config.baseDir, "main") : cwd;
+    if (managed) yield* fs.makeDirectory(projectRoot);
     const realNode = yield* fs.realPath(process.execPath);
     const delimiter = (yield* HostProcess.Platform) === "win32" ? ";" : ":";
     const environment = {
@@ -197,7 +254,7 @@ const scenario = (mode: "chain" | "all-unavailable") =>
       decodeSettings({
         binaryPath: peerPath,
         homePath,
-        launchArgs: `--state-dir ${JSON.stringify(stateDir)} --account ${account} --mode ${mode}${mode === "chain" && account === "A" ? " --hold" : ""}`,
+        launchArgs: `--state-dir ${JSON.stringify(stateDir)} --account ${account} --mode ${mode}${auto && mode !== "auto-native" ? " --outcome success" : ""}${mode === "chain" && account === "A" ? " --hold" : ""}`,
       }).pipe(Effect.map((config) => ({ account, config }))),
     );
     const clientFactory = yield* Codex.CodexAppServerClientFactory.pipe(
@@ -263,6 +320,121 @@ const scenario = (mode: "chain" | "all-unavailable") =>
       Layer.provide(NodeCrypto.layer),
       Layer.provide(PortScanner.layerTest),
     );
+    let duringProbe = Effect.void;
+    let probes = 0;
+    const providers =
+      mode !== "auto-native"
+        ? catalogs
+        : catalogs.map((row, i) => ({
+            ...row,
+            auth: { ...row.auth, workspaceId: i < 2 ? "auto-native-A" : "auto-native-C" },
+          }));
+    const instances = providers.slice(0, 3).map((catalog, index): ProviderInstance => {
+      // B is a second login for A. Its healthy probe ranks ahead of C.
+      const snapshot = {
+        ...catalog,
+        models: catalog.models.map((model) => ({ ...model, isCustom: false })),
+      };
+      const adapter = {} as ProviderInstance["orchestrationAdapter"];
+      registerFamilyAdapter(adapter, {
+        driverKind: Codex.CODEX_DRIVER_KIND,
+        observe: () =>
+          Effect.gen(function* () {
+            probes++;
+            if (index === 2) yield* duringProbe;
+            const now = DateTime.toEpochMillis(yield* DateTime.now);
+            return {
+              accountIdentity: `${mode}-${index === 2 ? "C" : "A"}`,
+              models: snapshot.models,
+              allowance: () => ({
+                status: "eligible" as const,
+                weekly: [
+                  {
+                    usedPercent: index === 2 ? 30 : 1,
+                    resetsAt: now + 86400000,
+                    durationMs: 604800000,
+                  },
+                ],
+              }),
+            };
+          }),
+      });
+      return {
+        instanceId: catalog.instanceId,
+        driverKind: catalog.driver,
+        enabled: true,
+        orchestrationAdapter: adapter,
+        displayName: undefined,
+        continuationIdentity: { driverKind: catalog.driver, continuationKey: catalog.instanceId },
+        textGeneration: {} as ProviderInstance["textGeneration"],
+        snapshot: {
+          getSnapshot: Effect.succeed(snapshot),
+          refresh: Effect.succeed(snapshot),
+          streamChanges: Stream.empty,
+          applyUsageLimits: () => Effect.void,
+          resolveMaintenance: () => Effect.die("Unexpected maintenance"),
+        },
+      };
+    });
+    const owner = yield* NativeCheckoutOwner.pipe(Effect.provide(NativeOperation.layer));
+    const startClaims: number[] = [];
+    const validateOwner = (transition: Lifecycle.NativeTransition) =>
+      owner.validate(transition, { id: "synthetic", generation: "one" });
+    let view: InventoryEntry = {
+      worktree: cwd,
+      generation: null,
+      binding: null,
+      assessment: null,
+      disposition: "unknown",
+      assessment_status: "absent",
+      stored_readiness: null,
+      physical_readiness: "unknown",
+      binding_evidence: "caller_asserted",
+      authority_effect: "none",
+    };
+    let generation = 0;
+    const lifecycle = Lifecycle.layer.pipe(
+      Layer.provide(Store.layer),
+      Layer.provide(database),
+      Layer.provide(
+        Layer.succeed(Lifecycle.NativeLifecycleSource, {
+          capture: (transition) =>
+            validateOwner(transition).pipe(
+              Effect.as({
+                ownership: "synthetic",
+                binding: {
+                  thread_id: transition.threadId,
+                  environment_id: "test",
+                  incarnation_id: "one",
+                  repository: projectRoot,
+                  worktree: cwd,
+                  git_common_dir: path.join(projectRoot, ".git"),
+                  git_dir: path.join(projectRoot, ".git/worktrees/test"),
+                  branch: "refs/heads/test",
+                  head: "a".repeat(40),
+                  source_id: "test",
+                },
+              }),
+            ),
+          revalidate: validateOwner,
+          validateOwnership: validateOwner,
+        }),
+      ),
+      Layer.provide(
+        Layer.succeed(Registry.LifecycleRegistry, {
+          show: () => Effect.sync(() => view),
+          resume: (binding, expected) =>
+            Effect.gen(function* () {
+              if (expected !== view.generation)
+                return yield* new LifecycleError({ reason: "conflict" });
+              const next = `cas-${++generation}`;
+              view = { ...view, binding, generation: next, assessment_status: "stale" };
+              return next;
+            }),
+        }),
+      ),
+    );
+    let afterCommit: Effect.Effect<void> | undefined;
     const runtime = Harness.layerWithRegistryAndServices(
       { name: `codex-failover-${mode}`, runtimePolicyOverride: { cwd } },
       registry,
@@ -270,11 +442,55 @@ const scenario = (mode: "chain" | "all-unavailable") =>
         serverConfigLayer: Layer.succeed(ServerConfig.ServerConfig, { ...config, cwd }),
         databaseLayer: database,
         runEffectWorker: true,
-        runContinuationWorker: true,
+        useProductionThreadManagement: mode === "auto-keyed",
+        beforeEffectExecution: (effect) =>
+          Effect.sync(() => {
+            if (effect.request.type === "provider-turn.start")
+              startClaims.push(effect.attemptCount);
+          }),
+        wrapEventSink: (sink) => ({
+          ...sink,
+          readAutoAccountBinding: (id, instance) =>
+            Effect.gen(function* () {
+              if (instance === instanceId("C") && afterCommit !== undefined) {
+                const race = afterCommit;
+                afterCommit = undefined;
+                assert.equal(
+                  yield* sink.readAutoAccountBinding!(id, instance),
+                  accountIdentityDigest("codex", `${mode}-C`),
+                );
+                yield* race;
+              }
+              return yield* sink.readAutoAccountBinding!(id, instance);
+            }),
+        }),
+        runContinuationWorker: !auto,
       },
     ).pipe(
-      Layer.provide(
-        Layer.mock(Catalog.ProviderRegistry)({ getProviders: Effect.succeed(catalogs) }),
+      Layer.provideMerge(
+        Layer.mergeAll(
+          managed
+            ? Layer.mergeAll(
+                Layer.mock(Git.GitVcsDriver)({
+                  listWorktreePaths: () => Effect.succeed([projectRoot, cwd]),
+                }),
+                lifecycle,
+              )
+            : Layer.empty,
+          Layer.mock(Catalog.ProviderRegistry)({ getProviders: Effect.succeed(providers) }),
+          Layer.mock(Folders.ManagedProjectFolders)({
+            namedProjectsRoot: cwd,
+            isScratchProject: () => Effect.succeed(false),
+          }),
+          Layer.succeed(Instances.ProviderInstanceRegistry, {
+            listUnavailable: Effect.succeed([]),
+            streamChanges: Stream.empty,
+            subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
+            listInstances: Effect.succeed(instances),
+            getInstance: (id) => Effect.succeed(instances.find((row) => row.instanceId === id)),
+            getCatalogSource: (id) => instances.find((row) => row.instanceId === id),
+          }),
+        ),
       ),
     );
     const attribution = yield* ProcessAttribution.ProcessAttribution;
@@ -300,21 +516,93 @@ const scenario = (mode: "chain" | "all-unavailable") =>
         Object.keys((yield* settings.getSettings).providerInstances).sort(),
         accounts.map(instanceId),
       );
-      const threadId = ThreadId.make(`synthetic-failover-${mode}`);
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make("synthetic:create"),
-        threadId,
-        projectId: ProjectId.make("synthetic-project"),
-        title: "Synthetic Codex automatic failover",
-        modelSelection: initialSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: cwd,
-        createdBy: "user",
-        creationSource: "web",
-      });
+      const namespace = "synthetic-codex";
+      const threadId =
+        mode === "auto-keyed"
+          ? clientLaunchIds(namespace, mode).threadId
+          : ThreadId.make(`synthetic-failover-${mode}`);
+      const projectId = ProjectId.make("synthetic-project");
+      const commandId = CommandId.make("synthetic:create");
+      const digest = (account: string) => accountIdentityDigest("codex", `${mode}-${account}`);
+      if (auto) {
+        const projects = yield* Projects.make;
+        const at = "2026-10-26T00:00:00.000Z";
+        yield* projects.apply({
+          aggregateKind: "project",
+          aggregateId: projectId,
+          occurredAt: at,
+          commandId: null,
+          causationEventId: null,
+          correlationId: null,
+          metadata: {},
+          sequence: 1,
+          eventId: EventId.make("project-created"),
+          type: "project.created",
+          payload: {
+            projectId,
+            title: "Synthetic",
+            workspaceRoot: projectRoot,
+            defaultModelSelection: null,
+            scripts: [],
+            createdAt: at,
+            updatedAt: at,
+          },
+        });
+        const requestSink = yield* Sink.EventSinkV2;
+        const bindingSql = yield* SqlClient.SqlClient;
+        if (mode === "auto-pending" || mode === "auto-pending-after") {
+          const pending = Effect.gen(function* () {
+            const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+            const now = yield* DateTime.now;
+            yield* requestSink.write({
+              events: [
+                {
+                  id: EventId.make("event:pending-input"),
+                  type: "runtime-request.updated",
+                  threadId,
+                  runId: run.id,
+                  occurredAt: now,
+                  payload: {
+                    id: RuntimeRequestId.make("request:pending-input"),
+                    nodeId: run.rootNodeId!,
+                    providerTurnId: null,
+                    nativeRequestRef: null,
+                    kind: "user_input",
+                    status: "pending",
+                    responseCapability: { type: "message" },
+                    createdAt: now,
+                    resolvedAt: null,
+                  },
+                },
+              ],
+            });
+          }).pipe(Effect.orDie);
+          if (postCommit) afterCommit = pending;
+          else duringProbe = pending;
+        }
+        if (mode === "auto-unbound-after")
+          afterCommit =
+            bindingSql`DELETE FROM jones_auto_account_bindings WHERE thread_id = ${threadId}`.pipe(
+              Effect.asVoid,
+              Effect.orDie,
+            );
+        if (mode === "auto-stale")
+          duringProbe =
+            bindingSql`UPDATE jones_auto_account_bindings SET account_digest = ${digest("changed")} WHERE thread_id = ${threadId}`.pipe(
+              Effect.asVoid,
+              Effect.orDie,
+            );
+        if (mode === "auto-stop")
+          duringProbe = Effect.gen(function* () {
+            const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+            yield* orchestrator.dispatch({
+              type: "run.interrupt",
+              threadId,
+              runId: run.id,
+              commandId: CommandId.make("stop"),
+            });
+          }).pipe(Effect.orDie);
+      }
       const dispatch = (marker: string, modelSelection?: ModelSelection, queued = false) =>
         orchestrator.dispatch({
           type: "message.dispatch",
@@ -328,6 +616,308 @@ const scenario = (mode: "chain" | "all-unavailable") =>
           creationSource: "web",
           dispatchMode: { type: queued ? "queue_after_active" : "start_immediately" },
         });
+      const prepared = mode === "auto-prepared" || mode === "auto-split";
+      const initialMessage = {
+        messageId: MessageId.make("SYNTHETIC_ORIGINAL"),
+        text: "SYNTHETIC_ORIGINAL",
+        attachments: [],
+      };
+      const create = orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("synthetic:create"),
+        threadId,
+        projectId: ProjectId.make("synthetic-project"),
+        title: "Synthetic Codex automatic failover",
+        modelSelection: initialSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: managed ? "test" : null,
+        worktreePath: auto && !managed ? null : cwd,
+        ...(auto && mode !== "auto-split"
+          ? {
+              initialMessage: {
+                ...initialMessage,
+                ...(prepared ? { workspaceStrategy: { type: "root" as const } } : {}),
+              },
+            }
+          : {}),
+        createdBy: "user",
+        creationSource: "web",
+      });
+      if (auto) {
+        if (mode === "auto-keyed") {
+          const sql = yield* SqlClient.SqlClient;
+          const projects = yield* Projects.make;
+          const services =
+            yield* Effect.context<
+              Layer.Success<ReturnType<typeof Harness.layerWithRegistry<never>>>
+            >();
+          const launchHarness = makeClientLaunchHarness({
+            execution: {
+              database: Layer.succeed(SqlClient.SqlClient, sql),
+              orchestrator: Layer.succeedContext(services),
+            },
+            providers,
+            projectRecord: {
+              id: projectId,
+              title: "Synthetic",
+              workspaceRoot: cwd,
+              repositoryIdentity: null,
+              faviconPath: null,
+              defaultModelSelection: initialSelection,
+              defaultThreadEnvMode: null,
+              scripts: [],
+              createdAt: "2026-10-26T00:00:00.000Z",
+              updatedAt: "2026-10-26T00:00:00.000Z",
+              deletedAt: null,
+            },
+          });
+          const modes = {
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            linkOrigin: undefined,
+          } as const;
+          const request = {
+            clientRequestId: mode,
+            projectId,
+            title: "Keyed failover",
+            message: initialMessage.text,
+            accountRouting: { mode: "auto" },
+            modelSelection: initialSelection,
+            runtimeMode: modes.runtimeMode,
+          } as const;
+          // Force the replacement to finish before even the first response reads its receipt.
+          const delivered = awaitMilestone(
+            threadId,
+            (p) => p.runs.length === 1 && isIdle(p) && p.runs[0]?.status !== "preparing",
+          ).pipe(
+            Effect.tap((p) =>
+              Effect.sync(() => {
+                assert.equal(p.runs[0]?.status, "completed");
+                assert.equal(p.runs[0]?.providerInstanceId, instanceId("C"));
+              }),
+            ),
+            Effect.provideService(SqlClient.SqlClient, sql),
+            Effect.provide(services),
+            Effect.orDie,
+          );
+          yield* Effect.gen(function* () {
+            const caller: Caller = {
+              scope: {
+                environmentId: EnvironmentId.make("synthetic"),
+                requestNamespace: namespace,
+                issuedAt: 0,
+                capabilities: new Set(["orchestration"]),
+                thread: undefined,
+                client: { sessionId: "synthetic", label: "test", access: "full-access" },
+              },
+              threads: yield* Threads.ThreadManagementService,
+              caller: undefined,
+              limits: modes,
+            };
+            const launch = ClientLaunch.launch(request, caller, modes, {
+              start: Effect.succeed(modes),
+              continueWithin: (_target, operation) => operation.pipe(Effect.tap(() => delivered)),
+            });
+            const first = yield* launch;
+            assert.equal(first.threadId, threadId);
+            assert.isFalse(first.replayed);
+            assert.deepEqual(first.modelSelection, initialSelection);
+            const lookup = yield* ClientLaunch.lookupForCaller(caller, mode);
+            assert.deepInclude(lookup, {
+              state: "launched",
+              runId: first.runId,
+              runStatus: "completed",
+              initialMessage: "accepted",
+            });
+            assert.deepEqual(yield* launch, { ...first, replayed: true });
+          }).pipe(
+            Effect.provideService(Projects.ProjectStoreV2, projects),
+            Effect.provideService(Settings.ServerSettingsService, settings),
+            Effect.provide(launchHarness.layer),
+          );
+        } else if (mode === "auto-pin") yield* create;
+        else
+          yield* withAccountLaunchBinding(
+            create,
+            commandId,
+            {
+              instanceId: instanceId("A"),
+              digest: digest("A"),
+            },
+            prepared ? { projectRoot: cwd, worktreePath: null } : undefined,
+          );
+        if (prepared) {
+          if (mode === "auto-split")
+            yield* orchestrator.dispatch({
+              type: "message.dispatch",
+              threadId,
+              commandId: CommandId.make("synthetic:create:initial-message"),
+              ...initialMessage,
+              modelSelection: initialSelection,
+              createdBy: "agent",
+              creationSource: "web",
+              dispatchMode: { type: "defer_start", workspaceStrategy: { type: "root" } },
+            });
+          const before = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(before.runs[0]!.status, "preparing");
+          yield* orchestrator.dispatch({
+            type: "prepared-run.release",
+            threadId,
+            runId: before.runs[0]!.id,
+            commandId: CommandId.make("synthetic:create:release"),
+          });
+        }
+        if (mode === "auto-followup") {
+          const first = yield* awaitMilestone(threadId, (p) => p.runs.length === 1 && isIdle(p));
+          assert.equal(first.runs[0]!.status, "completed");
+          yield* dispatch("SYNTHETIC_FOLLOWUP");
+        }
+        const result = yield* awaitMilestone(
+          threadId,
+          (projection) =>
+            projection.runs.length ===
+              (mode === "auto-native" || mode === "auto-followup" ? 2 : 1) && isIdle(projection),
+        );
+        const success = [
+          "auto-limit",
+          "auto-overload",
+          "auto-ensure",
+          "auto-exit",
+          "auto-early-limit",
+          "auto-config-exit",
+          "auto-prepared",
+          "auto-split",
+          "auto-managed",
+          "auto-keyed",
+        ].includes(mode);
+        const switched = success || mode === "auto-both" || postCommit;
+        const target = switched ? "C" : "A";
+        const starts = (yield* Effect.forEach(
+          (yield* fs.readDirectory(stateDir)).filter((name) => /^trace-.*\.ndjson$/.test(name)),
+          (name) =>
+            fs
+              .readFileString(path.join(stateDir, name))
+              .pipe(
+                Effect.flatMap((text) =>
+                  Effect.forEach(text.trim().split("\n").filter(Boolean), (line) =>
+                    decodeTrace(line),
+                  ),
+                ),
+              ),
+        ))
+          .flat()
+          .filter((row) => row.method === "turn/start");
+        const observed = DateTime.toEpochMillis(yield* DateTime.now);
+        if (mode === "auto-followup") {
+          assert.equal(probes, 0);
+          assert.equal(result.attempts.length, 2);
+          assert.equal(result.runs[1]!.status, "failed");
+          assert.equal(result.thread.providerInstanceId, instanceId("A"));
+          assert.deepEqual(
+            starts.map((row) => row.inputMarker),
+            ["SYNTHETIC_ORIGINAL"],
+          );
+          assert.isDefined(reactiveAccountLimit(Codex.CODEX_DRIVER_KIND, digest("A"), observed));
+          return;
+        }
+        if (mode === "auto-native") {
+          assert.deepEqual(starts.map((row) => [row.instance, row.inputMarker]).sort(), [
+            ["A", "SYNTHETIC_ORIGINAL"],
+            ["C", "SYNTHETIC_CONTINUATION"],
+          ]);
+          assert.isDefined(reactiveAccountLimit(Codex.CODEX_DRIVER_KIND, digest("A"), observed));
+          return;
+        }
+        assert.deepEqual(
+          starts.map((row) => row.instance),
+          success ? ["C"] : mode === "auto-post" || mode === "auto-lost" ? ["A"] : [],
+        );
+        if (postCommit) {
+          assert.isUndefined(afterCommit);
+          assert.deepEqual(startClaims, [1, 2]);
+          assert.equal(result.runs[0]!.status, "failed");
+          assert.isFalse(result.turnItems.find((item) => item.type === "error")?.failure.retryable);
+          assert.isEmpty(result.providerTurns);
+        }
+        if (managed) {
+          assert.deepEqual(startClaims, [1]);
+          const sql = yield* SqlClient.SqlClient;
+          const transitions = yield* sql<{
+            transition_id: string;
+            confirmed_generation: string;
+          }>`SELECT transition_id, confirmed_generation FROM jones_workspace_lifecycle_transitions
+             WHERE worktree = ${cwd} AND state = 'confirmed' ORDER BY rowid`;
+          const original = transitions[0]!.transition_id.replace(/:start$/u, "");
+          assert.match(original, /^effect:/u);
+          const replacement = `${original}:attempt:${result.runs[0]!.activeAttemptId}`;
+          assert.deepEqual(
+            transitions.map((row) => [row.transition_id, row.confirmed_generation]),
+            [
+              [`${original}:start`, "cas-1"],
+              [`${original}:resume`, "cas-2"],
+              [`${replacement}:start`, "cas-3"],
+              [`${replacement}:resume`, "cas-4"],
+            ],
+          );
+        }
+        assert.equal(
+          probes,
+          mode === "auto-keyed"
+            ? 6
+            : switched || ["auto-stop", "auto-pending", "auto-stale"].includes(mode)
+              ? 3
+              : 0,
+        );
+        assert.deepEqual(result.thread.modelSelection, {
+          ...initialSelection,
+          instanceId: instanceId(target),
+        });
+        assert.deepEqual(result.runs[0]!.modelSelection, result.thread.modelSelection);
+        assert.equal(result.attempts.length, switched ? 2 : 1);
+        const sink = yield* Sink.EventSinkV2;
+        assert.equal(
+          yield* sink.readAutoAccountBinding!(threadId, instanceId(target)),
+          mode === "auto-pin" || mode === "auto-unbound-after"
+            ? undefined
+            : digest(mode === "auto-stale" ? "changed" : target),
+        );
+        if (switched)
+          assert.isUndefined(yield* sink.readAutoAccountBinding!(threadId, instanceId("A")));
+        if (success) {
+          assert.equal(result.runs[0]!.status, "completed");
+          const nativeId = result.providerThreads.find(
+            (t) => t.id === result.thread.activeProviderThreadId,
+          )?.nativeThreadRef?.nativeId;
+          const history = yield* fs
+            .readFileString(path.join(stateDir, `thread-${nativeId}.json`))
+            .pipe(Effect.flatMap(decodeHistory));
+          assert.equal(history.cwd, cwd);
+          assert.lengthOf(history.turns, 1);
+          assert.deepInclude(starts[0], {
+            model: initialSelection.model,
+            effort: "high",
+            serviceTier: "priority",
+            inputMarker: "SYNTHETIC_ORIGINAL",
+          });
+          assert.deepEqual(
+            result.attempts.find((row) => row.id === result.runs[0]!.activeAttemptId)?.startedModes,
+            { runtimeMode: "full-access", interactionMode: "default" },
+          );
+        }
+        const limited = reactiveAccountLimit(Codex.CODEX_DRIVER_KIND, digest("A"), observed);
+        if (mode === "auto-limit" || mode === "auto-early-limit")
+          assert.isAbove(limited?.resetsAt ?? 0, observed);
+
+        if (mode === "auto-overload" || mode === "auto-mismatch") assert.isUndefined(limited);
+        if (["auto-ensure-mismatch", "auto-mismatch", "auto-both", "auto-pin"].includes(mode)) {
+          const refusal = result.turnItems.find((row) => row.type === "error");
+          assert.include(refusal?.failure.message ?? "", "prompt was not sent");
+        }
+        assert.notInclude(JSON.stringify(result), "synthetic-private");
+        return;
+      }
+      yield* create;
       const awaitHeldA = Effect.fn("CodexFailoverTest.awaitHeldA")(function* (turnCount: number) {
         const held = yield* awaitMilestone(
           threadId,
@@ -559,6 +1149,9 @@ const scenario = (mode: "chain" | "all-unavailable") =>
   );
 
 describe("Codex automatic account failover through the real server and subprocess adapter", () => {
+  it.live.each(autoModes)("preserves delivery and binding through %s", (mode) =>
+    scenario(mode).pipe(Effect.provide(NodeCrypto.layer)),
+  );
   it.live(
     "cascades A → B → C across distinct provider threads and starts an inherited queued follower on C",
     () => scenario("chain").pipe(Effect.provide(NodeCrypto.layer)),

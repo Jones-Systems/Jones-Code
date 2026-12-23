@@ -1,4 +1,5 @@
 export * from "./baseSchemas.ts";
+export * from "./jones/checkoutOwed.ts";
 export * from "./jones/taskContinuation.ts";
 export * from "./jones/delegatedTaskNativeSession.ts";
 export * from "./jones/delegatedTaskLiveness.ts";
@@ -80,8 +81,6 @@ export * from "./browserProfile.ts";
 export * from "./device.ts";
 export * from "./preview.ts";
 export * from "./previewAutomation.ts";
-export * from "./jones/previewRecordingOperation.ts";
-export * from "./jones/previewCompanion.ts";
 export * from "./previewCapture.ts";
 export * from "./usage.ts";
 export * from "./tokenAccounting.ts";
@@ -109,6 +108,7 @@ export {
 export * from "./hostStatus.ts";
 
 export * from "./jones/organizationMetadata.ts";
+export * from "./jones/routingIndex.ts";
 
 export * from "./jones/workQueueMetadata.ts";
 
@@ -163,6 +163,7 @@ export * from "./jones/destructiveGuardHold.ts";
 export * from "./jones/attentionInbox.ts";
 export * from "./jones/attentionInboxRpc.ts";
 export * from "./jones/threadChecklist.ts";
+export * from "./jones/threadChecklistOrdering.ts";
 export * from "./jones/threadChecklistRpc.ts";
 
 export * from "./jones/threadWait.ts";

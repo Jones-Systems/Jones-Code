@@ -743,7 +743,7 @@ NodeTest.test(
       NodePath.join(repository, ".github/workflows/ci.yml"),
       "utf8",
     );
-    NodeAssert.match(ci, /node --test --test-concurrency=1 scripts\/jones\/ci\/\*\.node-test\.\*/);
+    NodeAssert.match(ci, /node --test scripts\/jones\/ci\/\*\.node-test\.\*/);
   },
 );
 

@@ -115,6 +115,7 @@ const Initialization = Schema.Struct({
 const Failure = Schema.Struct({
   code: OrchestratorMcpFailure.fields.code,
   message: Schema.String,
+  details: OrchestratorMcpFailure.fields.details,
   remoteAdmission: OrchestratorMcpFailure.fields.remoteAdmission,
   deliveryDisposition: OrchestratorMcpFailure.fields.deliveryDisposition,
 });

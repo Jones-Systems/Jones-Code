@@ -81,6 +81,7 @@ export const DispatcherSlotState = Schema.Struct({
       threadCreatedAt: IsoDateTime,
       projectId: ProjectId,
       updatedAt: IsoDateTime,
+      threadTitle: Schema.optionalKey(Schema.String),
     }),
   ),
   previousThreadId: Schema.NullOr(ThreadId),
@@ -134,4 +135,20 @@ export class DispatcherSlotError extends Schema.TaggedError<DispatcherSlotError>
         return "Dispatcher state is unavailable. Retry with the same request ID.";
     }
   }
+}
+
+export const mobileDispatcherRequestPrefix =
+  "Handle the following owner request as the Jones Code Orchestrator. \nJones mobile routing request v1: ";
+
+export function readMobileDispatcherEnvelope(text: string) {
+  if (!text.startsWith(mobileDispatcherRequestPrefix)) return null;
+  const end = text.indexOf("\n", mobileDispatcherRequestPrefix.length);
+  if (end <= mobileDispatcherRequestPrefix.length) return null;
+  const separator = text.indexOf("\n\n", end);
+  if (separator <= end) return null;
+  return {
+    id: text.slice(mobileDispatcherRequestPrefix.length, end),
+    preamble: text.slice(end + 1, separator),
+    body: text.slice(separator + 2),
+  };
 }

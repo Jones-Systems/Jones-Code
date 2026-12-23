@@ -220,7 +220,7 @@ function AccessSettings() {
             if (next !== null) setSelectedEnvironmentId(next);
           }}
         >
-          <SelectTrigger size="sm" className="w-auto max-w-72" aria-label={gt`Environment`}>
+          <SelectTrigger size="sm" className="w-auto min-w-0 max-w-72" aria-label={gt`Environment`}>
             <SelectValue>
               {(value: EnvironmentId) => {
                 const environment = candidates.find(
@@ -1888,7 +1888,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
           ) : null
         }
         headerAction={
-          <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1">
             {savedServerUpdateTargets.length > 0 ? (
               <ServerUpdatesAction targets={savedServerUpdateTargets} variant="ghost-muted" />
             ) : null}

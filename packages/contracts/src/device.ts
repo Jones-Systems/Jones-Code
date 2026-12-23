@@ -684,6 +684,45 @@ export const DeviceToolTargetInput = Schema.Struct({
 });
 export type DeviceToolTargetInput = typeof DeviceToolTargetInput.Type;
 
+export const DeviceToolOpenAppInput = Schema.Struct({
+  ...DeviceToolTargetInput.fields,
+  appId: Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,254}$/u)).annotate({
+    description: "Installed iOS bundle identifier or Android package name.",
+  }),
+  relaunch: Schema.optional(Schema.Boolean),
+});
+
+const DeviceToolRef = Schema.String.check(Schema.isPattern(/^@e\d{1,12}(?:-s\d{1,16})?$/u));
+
+export const DeviceToolPressInput = Schema.Struct({
+  ...DeviceToolTargetInput.fields,
+  ref: DeviceToolRef,
+});
+
+export const DeviceToolFillInput = Schema.Struct({
+  ...DeviceToolPressInput.fields,
+  text: Schema.String.check(Schema.isMaxLength(4096), Schema.isPattern(/^[^\0]*$/u)).annotate({
+    description: "Exact replacement text. The empty string clears the field.",
+  }),
+});
+
+export const DeviceToolScrollInput = Schema.Struct({
+  ...DeviceToolTargetInput.fields,
+  direction: Schema.Literals(["up", "down", "left", "right"]),
+});
+
+export const DeviceToolInteractionResult = Schema.Struct({
+  hostId: DeviceHostId,
+  deviceId: DeviceId,
+});
+
+export const DeviceToolSnapshotResult = Schema.Struct({
+  ...DeviceToolInteractionResult.fields,
+  text: Schema.String.check(Schema.isMaxLength(65_536)),
+  refs: Schema.Array(DeviceToolRef).check(Schema.isMaxLength(2_048)),
+  truncated: Schema.Boolean,
+});
+
 export const DeviceToolScreenshotResult = Schema.Struct({
   device: DeviceSummary,
   screenshot: Schema.Struct({

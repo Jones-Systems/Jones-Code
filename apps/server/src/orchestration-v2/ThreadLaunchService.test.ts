@@ -10,6 +10,7 @@ import {
   ProviderInstanceId,
   ThreadId,
 } from "@t3tools/contracts";
+import type * as PtyAdapter from "@t3tools/shared/PtyAdapter";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -72,7 +73,11 @@ const codexAdapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
 
 interface LaunchFixtureOptions {
   readonly workspaceRoot: string;
-  readonly runSetup?: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]["runForThread"];
+  readonly ptyAdapter?: PtyAdapter.PtyAdapter["Service"];
+  readonly runSetup?: (
+    input: ProjectSetupScriptRunner.ProjectSetupScriptRunnerInput,
+    runner: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"],
+  ) => ReturnType<ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]["runForThread"]>;
   readonly taskFolders?: Layer.Layer<TaskFolders.TaskFolders>;
   readonly generateBranchName?: TextGeneration.TextGeneration["Service"]["generateBranchName"];
   readonly serverSettings?: Parameters<typeof ServerSettings.layerTest>[0];
@@ -126,7 +131,11 @@ const makeLaunchFixture = (options: LaunchFixtureOptions) => {
     Effect.flatMap(ServerConfig.ServerConfig, (config) =>
       TerminalManager.makeWithOptions({
         logsDir: config.terminalLogsDir,
-        ptyAdapter: { spawn: () => Effect.die("unused pty") },
+        ptyAdapter: options.ptyAdapter ?? { spawn: () => Effect.die("unused pty") },
+        shellResolver: () => "/bin/zsh",
+        processTable: Effect.succeed([]),
+        foregroundProcessGroup: (pid) => Effect.succeed(pid),
+        canonicalInput: () => Effect.succeed(false),
       }),
     ),
   ).pipe(Layer.provide(ProcessRunner.layer), Layer.provide(layerConfig), Layer.provide(layerNode));
@@ -181,12 +190,6 @@ const makeLaunchFixture = (options: LaunchFixtureOptions) => {
       listShells: () => Effect.die("unused"),
       topologyRevision: Effect.succeed(0),
     }),
-    Layer.succeed(ProjectSetupScriptRunner.ProjectSetupScriptRunner, {
-      runForThread: (input) => {
-        setupCalls.push(input);
-        return options.runSetup?.(input) ?? Effect.succeed({ status: "no-script" as const });
-      },
-    }),
     Layer.succeed(TextGeneration.TextGeneration, {
       generateTranscriptionPostProcessing: () => Effect.die("unused"),
       generateCommitMessage: () => Effect.die("unused"),
@@ -213,12 +216,31 @@ const makeLaunchFixture = (options: LaunchFixtureOptions) => {
       createNamedProject: () => Effect.die("unused"),
     }),
   );
+  const layerSetup = Layer.effect(
+    ProjectSetupScriptRunner.ProjectSetupScriptRunner,
+    Effect.map(ProjectSetupScriptRunner.make, (runner) =>
+      ProjectSetupScriptRunner.ProjectSetupScriptRunner.of({
+        runForThread: (input) => {
+          setupCalls.push(input);
+          return (
+            options.runSetup?.(input, runner) ?? Effect.succeed({ status: "no-script" as const })
+          );
+        },
+      }),
+    ),
+  ).pipe(
+    Layer.provide(
+      Layer.mergeAll(layerExternal, layerProjections).pipe(Layer.provideMerge(layerNode)),
+    ),
+  );
   // Jones: the plain layer installs ordinary checkout custody; upstream fixtures use the raw one.
   const layerLaunch = ThreadLaunch.layerRawForTests.pipe(
     Layer.provide(
       Layer.mergeAll(
         layerOrchestrator,
+        layerDb,
         layerExternal,
+        layerSetup,
         layerThreadManagement,
         layerReceipts,
         layerProjections,
@@ -736,6 +758,281 @@ it.live(
             yield* outbox.listByCommandId(CommandId.make(`${input.commandId}:release`)),
           );
           assert.notInclude(yield* git.listLocalBranchNames(repo), "generated-branch");
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+    ),
+);
+
+it.live.each(["branch", "membership", "during setup", "unchanged"] as const)(
+  "checks the physical Git checkout on retry and release (%s)",
+  (change) =>
+    withGitRepo("launch-retry-", ({ repo, tmp, git }) =>
+      Effect.gen(function* () {
+        const branch = "feature/recorded";
+        const changeBranch = (cwd: string) =>
+          git.execute({ operation: "launch-test", cwd, args: ["switch", "-c", "replacement"] });
+        let attempts = 0;
+        const fixture = makeLaunchFixture({
+          workspaceRoot: repo,
+          runSetup: (input) => {
+            if (++attempts === 1)
+              return Effect.fail(
+                new ProjectSetupScriptRunner.ProjectSetupScriptOperationError({
+                  operation: "openTerminal",
+                  threadId: input.threadId,
+                  worktreePath: input.worktreePath,
+                  cause: "Synthetic first setup failure",
+                }),
+              );
+            return (
+              change === "during setup" ? changeBranch(input.worktreePath) : Effect.void
+            ).pipe(Effect.orDie, Effect.as({ status: "no-script" as const }));
+          },
+        });
+        yield* Effect.gen(function* () {
+          const launches = yield* ThreadLaunch.ThreadLaunchService;
+          const threads = yield* ThreadManagement.ThreadManagementService;
+          const outbox = yield* EffectOutbox.EffectOutboxV2;
+          const { threadId } = yield* launches.launch(
+            launchInput({
+              command: "launch",
+              message: "Prepare the checkout",
+              workspace: { type: "worktree", baseRef: "main", branch },
+            }),
+          );
+          const failed = yield* preparationSettled(threadId);
+          assert.equal(failed.runs[0]?.status, "failed");
+          assert.lengthOf(fixture.setupCalls, 1);
+          const cwd = failed.thread.worktreePath!;
+          assert.equal(failed.thread.branch, branch);
+          if (change === "branch") yield* changeBranch(cwd);
+          if (change === "membership") {
+            // The replacement has the same branch but does not belong to this project.
+            yield* git.execute({
+              operation: "launch-test",
+              cwd: repo,
+              args: ["worktree", "move", cwd, `${tmp}/moved`],
+            });
+            yield* git.execute({
+              operation: "launch-test",
+              cwd: repo,
+              args: ["init", "-b", branch, cwd],
+            });
+          }
+          const workflow = yield* GitWorkflow.GitWorkflowService;
+          assert.equal(
+            yield* workflow.currentBranch(cwd),
+            change === "branch" ? "replacement" : branch,
+          );
+          const shell = yield* threads.getThreadShell(threadId);
+          assert.equal(shell?.worktreePath, cwd);
+          assert.equal(shell?.branch, branch);
+          const afterSequence = yield* threads.getThreadEventSequence(threadId);
+          yield* launches.retryPreparation({
+            threadId,
+            runId: failed.runs[0]!.id,
+            commandId: CommandId.make("retry"),
+          });
+          yield* threads.streamStoredEventsFrom({ threadId, afterSequence }).pipe(
+            Stream.filter(
+              ({ event }) => event.type === "run.updated" && event.payload.status !== "preparing",
+            ),
+            Stream.runHead,
+          );
+          assert.lengthOf(
+            fixture.setupCalls,
+            change === "branch" || change === "membership" ? 1 : 2,
+          );
+          if (change === "during setup")
+            assert.equal(yield* workflow.currentBranch(cwd), "replacement");
+          assert.equal(
+            (yield* threads.getThreadProjection(threadId)).runs[0]?.status,
+            change === "unchanged" ? "starting" : "failed",
+          );
+          const starts = (yield* outbox.listByThreadId(threadId)).filter(
+            (effect) => effect.request.type === "provider-turn.start",
+          );
+          assert.deepEqual(
+            starts.map((effect) => effect.commandId),
+            change === "unchanged" ? ["retry:release"] : [],
+          );
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+    ),
+);
+
+it.effect.each(["branch", "membership", "generation", "unchanged"] as const)(
+  "rechecks setup authority when the shell becomes ready (%s)",
+  (change) =>
+    withGitRepo("launch-write-", ({ repo, tmp, git }) =>
+      Effect.gen(function* () {
+        const opened =
+          yield* Deferred.make<ProjectSetupScriptRunner.ProjectSetupScriptRunnerResultStarted>();
+        const writes: string[] = [];
+        const dataListeners = new Set<(data: string) => void>();
+        const exitListeners = new Set<(event: PtyAdapter.PtyExitEvent) => void>();
+        const output = (data: string) => {
+          for (const listener of dataListeners) listener(data);
+        };
+        let failFirst = change !== "generation";
+        const fixture = makeLaunchFixture({
+          workspaceRoot: repo,
+          ptyAdapter: {
+            spawn: () =>
+              Effect.succeed({
+                pid: 9000,
+                onData: (listener) => {
+                  dataListeners.add(listener);
+                  return () => dataListeners.delete(listener);
+                },
+                onExit: (listener) => {
+                  exitListeners.add(listener);
+                  return () => exitListeners.delete(listener);
+                },
+                write: (data) => writes.push(data.toString()),
+                resize: () => {},
+                kill: () => {
+                  for (const listener of exitListeners) listener({ exitCode: 0, signal: null });
+                },
+              }),
+          },
+          runSetup: (input, runner) => {
+            if (failFirst) {
+              failFirst = false;
+              return Effect.fail(
+                new ProjectSetupScriptRunner.ProjectSetupScriptOperationError({
+                  operation: "openTerminal",
+                  threadId: input.threadId,
+                  worktreePath: input.worktreePath,
+                  cause: "Synthetic first setup failure",
+                }),
+              );
+            }
+            return runner
+              .runForThread({
+                ...input,
+                project: {
+                  id: projectId,
+                  workspaceRoot: repo,
+                  scripts: [
+                    {
+                      id: "setup",
+                      name: "Setup",
+                      command: "echo test-setup",
+                      icon: "configure",
+                      runOnWorktreeCreate: true,
+                      async: change === "unchanged",
+                    },
+                  ],
+                },
+              })
+              .pipe(
+                Effect.tap((result) =>
+                  result.status === "started"
+                    ? Deferred.succeed(opened, result)
+                    : Effect.die("setup did not start"),
+                ),
+              );
+          },
+        });
+        yield* Effect.gen(function* () {
+          const launches = yield* ThreadLaunch.ThreadLaunchService;
+          const threads = yield* ThreadManagement.ThreadManagementService;
+          const outbox = yield* EffectOutbox.EffectOutboxV2;
+          const branch = "feature/prepared";
+          const { threadId } = yield* launches.launch(
+            launchInput({
+              command: "launch",
+              message: "Prepare",
+              workspace: { type: "worktree", baseRef: "main", branch },
+            }),
+          );
+          if (change !== "generation") {
+            const failed = yield* preparationSettled(threadId);
+            assert.equal(failed.runs[0]?.status, "failed");
+            yield* launches.retryPreparation({
+              threadId,
+              runId: failed.runs[0]!.id,
+              commandId: CommandId.make("retry"),
+            });
+          }
+          const setup = yield* Deferred.await(opened);
+          const { cwd } = setup;
+          const run = (yield* threads.getThreadProjection(threadId)).runs[0]!;
+          assert.equal(run.status, "preparing");
+          assert.isEmpty(writes);
+          if (change === "branch") {
+            yield* git.execute({
+              operation: "launch-test",
+              cwd,
+              args: ["switch", "-c", "replacement"],
+            });
+            assert.equal(
+              yield* (yield* GitWorkflow.GitWorkflowService).currentBranch(cwd),
+              "replacement",
+            );
+          } else if (change === "membership") {
+            yield* git.execute({
+              operation: "launch-test",
+              cwd: repo,
+              args: ["worktree", "move", cwd, `${tmp}/moved`],
+            });
+            yield* git.execute({
+              operation: "launch-test",
+              cwd: repo,
+              args: ["init", "-b", branch, cwd],
+            });
+            assert.equal(yield* (yield* GitWorkflow.GitWorkflowService).currentBranch(cwd), branch);
+          } else if (change === "generation") {
+            yield* threads.dispatch({
+              type: "prepared-run.fail",
+              commandId: CommandId.make("external-failure"),
+              threadId,
+              runId: run.id,
+              failure: {
+                class: "validation_error",
+                message: "Superseded",
+                code: null,
+                retryable: false,
+              },
+            });
+            yield* threads.dispatch({
+              type: "prepared-run.retry",
+              commandId: CommandId.make("next-generation"),
+              threadId,
+              runId: run.id,
+            });
+          }
+          const before = yield* threads.getThreadProjection(threadId);
+          assert.equal(before.thread.worktreePath, cwd);
+          assert.equal(before.thread.branch, branch);
+          assert.equal(before.runs[0]?.status, "preparing");
+          const afterSequence = yield* threads.getThreadEventSequence(threadId);
+          output("% \x1b[?2004h");
+          const written = yield* setup.commandWritten!;
+          assert.lengthOf(writes, change === "unchanged" ? 1 : 0);
+          assert.equal(written, change === "unchanged");
+          if (change === "unchanged") {
+            assert.include(writes[0]!, "echo test-setup");
+            const sentinel = writes[0]!.match(/__T3_SETUP_DONE___[a-f0-9]+:/)![0];
+            output(`\r\n${sentinel}0\r\n% \x1b[?2004h`);
+          }
+          yield* setup.completion!;
+          if (change !== "generation")
+            yield* threads.streamStoredEventsFrom({ threadId, afterSequence }).pipe(
+              Stream.filter(
+                ({ event }) => event.type === "run.updated" && event.payload.status !== "preparing",
+              ),
+              Stream.runHead,
+            );
+          assert.equal(
+            (yield* threads.getThreadProjection(threadId)).runs[0]?.status,
+            change === "generation" ? "preparing" : change === "unchanged" ? "starting" : "failed",
+          );
+          const starts = (yield* outbox.listByThreadId(threadId)).filter(
+            (effect) => effect.request.type === "provider-turn.start",
+          );
+          assert.lengthOf(starts, change === "unchanged" ? 1 : 0);
         }).pipe(Effect.provide(fixture.layer));
       }),
     ),

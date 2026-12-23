@@ -34,8 +34,8 @@ import {
 import type { NativeJonesDispatch } from "./executionJournal";
 import {
   deviceHasRecoveryDuty,
+  evaluateDeviceJoinability,
   planHasLaptopRecoveryDuty,
-  selectability,
   supportsInstallPlanMutations,
 } from "@t3tools/client-runtime/jones/install-plan";
 import {
@@ -85,10 +85,8 @@ export function targetForDesktop(
       };
 }
 export function selectionFor(device: InstallStatusDevice): JonesInstallPlanSelection | undefined {
-  const route = selectability(device.observation, device.fleetStatus);
-  return route.selectable &&
-    device.canOperate &&
-    device.observation.state?.environmentId === device.environmentId
+  const route = evaluateDeviceJoinability(device);
+  return route.selectable
     ? {
         environmentId: device.environmentId,
         label: device.label,
@@ -96,6 +94,13 @@ export function selectionFor(device: InstallStatusDevice): JonesInstallPlanSelec
         ...(route.enrollmentId === undefined ? {} : { enrollmentId: route.enrollmentId }),
       }
     : undefined;
+}
+
+export function joinEvaluationFor(
+  device: InstallStatusDevice | undefined,
+  options?: Parameters<typeof evaluateDeviceJoinability>[1],
+) {
+  return evaluateDeviceJoinability(device, options);
 }
 
 export function desktopCanPreviewInstallPlan(desktop: DesktopUpdateState | null) {
@@ -560,11 +565,13 @@ export async function handOffJonesTargets(
       }
       const selection = selectionFor(device);
       if (selection === undefined) {
-        const route = selectability(device.observation, device.fleetStatus);
+        const route = evaluateDeviceJoinability(device);
         results.push({
           ...entry,
           handedOff: false,
-          message: `Update from Connections after Laptop is verified: ${!device.canOperate ? "no permission" : route.selectable ? "unavailable" : route.reason}`,
+          message: m(
+            msg`Update from Connections after Laptop is verified: ${{ reason: route.selectable ? m(msg("Unavailable")) : route.reason }}`,
+          ),
         });
       } else if (match?.requireFollower && selection.route !== "follower-operations") {
         results.push({

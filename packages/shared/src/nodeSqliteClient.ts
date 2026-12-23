@@ -29,7 +29,10 @@ import type { Borrower, Connection } from "effect/sql/SqlConnection";
 import { ConnectionError, SqlError, classifySqliteError } from "effect/sql/SqlError";
 import * as Statement from "effect/sql/Statement";
 
-import { retireReaderWorker } from "./jones/sqliteReaders/lifecycle.ts";
+import {
+  beginReaderWorkerRetirement,
+  retireReaderWorker,
+} from "./jones/sqliteReaders/lifecycle.ts";
 import { ReadPriority } from "./jones/sqliteReadPriority.ts";
 import type { SqliteReaderPoolOptions } from "./jones/sqliteReaderContracts.ts";
 import {
@@ -48,6 +51,8 @@ export interface SqliteClientConfig {
   readonly readerWorker?: boolean | undefined;
   readonly readerPool?: SqliteReaderPoolOptions | undefined;
   readonly readerStartupTimeout?: Duration.Input | undefined;
+  /** How long a pooled reader's termination may take before its slot is quarantined. Default 10 s. */
+  readonly readerRetirementTimeout?: Duration.Input | undefined;
   /**
    * Fail marked reads when an enabled reader is unavailable instead of running
    * them on the synchronous writer. Ignored when readerWorker is disabled or
@@ -554,6 +559,13 @@ const READER_STARTUP_TIMEOUT = Duration.seconds(10);
 const READER_RETRY_DELAY = Duration.seconds(1);
 const READER_RETRY_MAX_DELAY = Duration.minutes(1);
 
+/** Cancel a read and release its worker if it is parked waiting to acknowledge a batch. */
+const wakeCanceledRead = (received: Int32Array) => {
+  Atomics.store(received, 1, 1);
+  Atomics.store(received, 0, 1);
+  Atomics.notify(received, 0);
+};
+
 // Bind transactions to one worker; fail after its exit instead of resuming outside the transaction on a replacement.
 const makeWorkerConnection = Effect.fnUntraced(function* (options: {
   readonly filename: string;
@@ -639,6 +651,7 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
       if (current?.worker === worker) current = undefined;
       if (options.role === "reader") void retire(worker);
       for (const [id, request] of pending) {
+        if (options.role === "reader") wakeCanceledRead(request.received);
         request.resume(
           request.endsTransaction
             ? { id, rows: [] }
@@ -1034,7 +1047,8 @@ const makeJonesReader = Effect.fnUntraced(function* (
   options: SqliteClientConfig,
   slotId = 0,
   management?: Semaphore.Semaphore,
-  onUnprovedRetirement: () => void = () => {},
+  onUnprovedRetirement: (worker: NodeWorkerThreads.Worker) => void = () => {},
+  onProvedRetirement: (worker: NodeWorkerThreads.Worker) => void = () => {},
   onUnavailable: () => void = () => {},
 ) {
   let current:
@@ -1058,6 +1072,49 @@ const makeJonesReader = Effect.fnUntraced(function* (
   let nextRequestId = 0;
   let generation = 0;
   let retirementProved = true;
+  // Workers whose bounded termination failed; each stays owned until its termination completes.
+  const unprovedWorkers = new Set<NodeWorkerThreads.Worker>();
+  const recoveryListeners = new Set<() => void>();
+  const retirementTimeoutMs = Duration.toMillis(
+    Duration.fromInputUnsafe(options.readerRetirementTimeout ?? Duration.seconds(10)),
+  );
+  /** Resolves with bounded proof; late completion still returns a quarantined slot to service. */
+  const retireWorker = (worker: NodeWorkerThreads.Worker): Promise<boolean> => {
+    const retirement = beginReaderWorkerRetirement(worker, retirementTimeoutMs);
+    let settledAsUnproved = false;
+    let completedAsProved = false;
+    void retirement.completion.then((proved) => {
+      // A rejected termination is not an exit: the slot stays quarantined for this scope.
+      if (!proved) return;
+      completedAsProved = true;
+      const wasUnproved = unprovedWorkers.delete(worker);
+      if (wasUnproved) onProvedRetirement(worker);
+      if (!wasUnproved && !settledAsUnproved) return;
+      retirementProved = unprovedWorkers.size === 0;
+      // Permanent failures of an unpooled reader keep their own policy.
+      if (closed || !retirementProved || options.readerPool === undefined) return;
+      unavailable = false;
+      retryAt = clock.monotonicTimeNanosUnsafe() + BigInt(retryDelayMs) * 1000000n;
+      retryDelayMs = Math.min(retryDelayMs * 2, 30000);
+      for (const listener of recoveryListeners) {
+        try {
+          listener();
+        } catch {}
+      }
+    });
+    return retirement.bounded.then((proved) => {
+      if (proved || completedAsProved) {
+        retirementProved = unprovedWorkers.size === 0;
+        return true;
+      }
+      settledAsUnproved = true;
+      unprovedWorkers.add(worker);
+      retirementProved = false;
+      unavailable = true;
+      onUnprovedRetirement(worker);
+      return false;
+    });
+  };
 
   const start = () => {
     const startupSentAt = Number(clock.monotonicTimeNanosUnsafe()) / 1e6;
@@ -1102,6 +1159,8 @@ const makeJonesReader = Effect.fnUntraced(function* (
       ready = false;
       announce({ type: "unavailable", message });
       for (const [id, request] of pending) {
+        // Replies are ignored from here on; release a worker parked on batch acknowledgment.
+        wakeCanceledRead(request.received);
         request.resume(
           request.endsTransaction
             ? { id, rows: [] }
@@ -1297,14 +1356,9 @@ const makeJonesReader = Effect.fnUntraced(function* (
       const reader = current;
       current = undefined;
       reader?.stop("Database reader scope closed");
-      if (reader !== undefined) {
-        retirementProved = await retireReaderWorker(reader.worker);
-      }
+      if (reader !== undefined) await retireWorker(reader.worker);
       await retiring;
-      if (!retirementProved) {
-        onUnprovedRetirement();
-        throw new Error("SQLite reader termination remains unproved");
-      }
+      if (unprovedWorkers.size > 0) throw new Error("SQLite reader termination remains unproved");
     }),
   );
 
@@ -1320,14 +1374,8 @@ const makeJonesReader = Effect.fnUntraced(function* (
         retirementProved = false;
         // Retire before terminating: a queued ready/reply cannot revive this connection.
         reader.stop(reason);
-        const cleanup = retireReaderWorker(reader.worker).then((proved) => {
-          retirementProved = proved;
-          // Failed or timed-out cleanup consumes the slot for the rest of this scope.
-          if (!proved) {
-            unavailable = true;
-            onUnprovedRetirement();
-          }
-        });
+        // Failed or timed-out cleanup quarantines the slot until termination completes.
+        const cleanup = retireWorker(reader.worker).then(() => {});
         retiring = cleanup;
         void cleanup.then(() => {
           if (retiring === cleanup) retiring = undefined;
@@ -1430,6 +1478,14 @@ const makeJonesReader = Effect.fnUntraced(function* (
       yield* awaitRetirement;
       return retirementProved;
     }),
+    onRecovered: (listener: () => void) => {
+      recoveryListeners.add(listener);
+      return () => {
+        recoveryListeners.delete(listener);
+      };
+    },
+    isRetirementProved: () =>
+      retiring === undefined && unprovedWorkers.size === 0 && retirementProved,
   };
 });
 
@@ -2259,7 +2315,11 @@ const make = Effect.fn("makeWithDatabase")(function* (
   const isFileDatabase = options.filename !== ":memory:" && options.filename !== "";
 
   const readerAdmission = makeCheckpointReaderAdmission();
-  let readerRetirementUncertain = false;
+  // Pooled workers leave this set when late termination proves their exit; legacy readers stay sticky.
+  const unprovedReaderWorkers = new Set<NodeWorkerThreads.Worker>();
+  let legacyReaderRetirementUncertain = false;
+  const isReaderRetirementUncertain = () =>
+    legacyReaderRetirementUncertain || unprovedReaderWorkers.size > 0;
   const makeConnection = Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const db = yield* Effect.try({
@@ -2277,7 +2337,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
       scope,
       Effect.try({
         try: () => {
-          if (readerRetirementUncertain)
+          if (isReaderRetirementUncertain())
             throw new Error("SQLite writer retained because reader termination is unproved");
           db.close();
         },
@@ -2500,7 +2560,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
           writerInTransaction = transaction === true;
           checkpointAfterWrite?.();
         },
-        canClose: () => !readerRetirementUncertain,
+        canClose: () => !isReaderRetirementUncertain(),
       })
     : undefined;
   const rollback = writerWorker ? LEASE_ROLLBACK : "ROLLBACK";
@@ -2577,13 +2637,22 @@ const make = Effect.fn("makeWithDatabase")(function* (
     readersEnabled && options.readerPool !== undefined
       ? // oxlint-disable-next-line effecttsgo/nested-effect-gen-yield -- The reader pool is built only when enabled; the conditional keeps a single const binding.
         yield* Effect.gen(function* () {
-          const management = yield* Semaphore.make(1);
           const slots = [];
           for (let slotId = 0; slotId < options.readerPool!.size; slotId++) {
+            // One semaphore per slot: a slot stuck in retirement must not delay another's startup.
+            const management = yield* Semaphore.make(1);
             slots.push(
-              yield* makeJonesReader(options, slotId, management, () => {
-                readerRetirementUncertain = true;
-              }),
+              yield* makeJonesReader(
+                options,
+                slotId,
+                management,
+                (worker) => {
+                  unprovedReaderWorkers.add(worker);
+                },
+                (worker) => {
+                  unprovedReaderWorkers.delete(worker);
+                },
+              ),
             );
           }
           return yield* makeReaderPool(options.readerPool!, slots, readerAdmission);
@@ -2599,13 +2668,21 @@ const make = Effect.fn("makeWithDatabase")(function* (
             Effect.all([
               configuredReader
                 ? Effect.map(
-                    makeJonesReader(options, 0, undefined, () => {
-                      readerRetirementUncertain = true;
-                    }),
+                    makeJonesReader(
+                      options,
+                      0,
+                      undefined,
+                      (worker) => {
+                        unprovedReaderWorkers.add(worker);
+                      },
+                      (worker) => {
+                        unprovedReaderWorkers.delete(worker);
+                      },
+                    ),
                     (slot) => slot.acquire,
                   )
                 : makeReader(options.filename, readerPool, () => {
-                    readerRetirementUncertain = true;
+                    legacyReaderRetirementUncertain = true;
                   }),
               Semaphore.make(1),
             ]),

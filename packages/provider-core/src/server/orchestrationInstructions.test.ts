@@ -3,6 +3,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
+  T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
   t3AcpPromptWithInstructions,
   t3OrchestrationPrompt,
@@ -10,9 +11,30 @@ import {
 } from "./orchestrationInstructions.ts";
 
 describe("T3 device instructions", () => {
+  it("loads the full typed device workflow through Claude ToolSearch", () => {
+    const tools = [
+      "device_list",
+      "device_open",
+      "device_open_app",
+      "device_snapshot",
+      "device_press",
+      "device_fill",
+      "device_scroll",
+      "device_screenshot",
+      "device_close",
+    ];
+    assert.include(
+      T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
+      `ToolSearch \`select:${tools.map((tool) => `mcp__t3-code__${tool}`).join(",")}\``,
+    );
+    for (const tool of tools.slice(2, 8)) {
+      assert.include(T3_CODE_DEVICE_TOOL_INSTRUCTIONS, `\`${tool}\``);
+    }
+  });
+
   it.each([
     ["device", "## T3 Code devices"],
-    ["browser", "## Jones Code collaborative browser"],
+    ["browser", "## T3 Code browser"],
   ] as const)(
     "reach OpenCode and Cursor only when the session holds %s access",
     (tool, heading) => {
@@ -97,7 +119,7 @@ describe("T3 device instructions", () => {
         state: next,
         previousState: state,
       });
-      assert.equal(text.includes("## Jones Code collaborative browser"), hasBrowserTools);
+      assert.equal(text.includes("## T3 Code browser"), hasBrowserTools);
       assert.equal(
         t3AcpPromptWithInstructions({ prompt: "Again.", state: next, previousState: next }),
         "Again.",
@@ -108,7 +130,7 @@ describe("T3 device instructions", () => {
           state,
           previousState: { ...state, hasBrowserTools: true },
         }),
-        "## Jones Code collaborative browser",
+        "## T3 Code browser",
       );
     }
     assert.include(withDevices, T3_CODE_DEVICE_TOOL_INSTRUCTIONS);

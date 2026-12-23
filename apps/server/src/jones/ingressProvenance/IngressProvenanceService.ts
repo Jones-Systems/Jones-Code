@@ -21,6 +21,7 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
+import { readSlot } from "../dispatcher/slotStore.ts";
 import { type IngressPrincipal, effectiveIngressProvenance } from "./principal.ts";
 import * as Store from "./store.ts";
 
@@ -86,6 +87,8 @@ export class IngressProvenanceService extends Context.Service<
     readonly readMessageOrigin: (
       messageId: MessageId,
     ) => Effect.Effect<MessageOrigin | undefined, IngressProvenanceError>;
+    /** The thread bound as this environment's primary Dispatcher, or `null` when unbound. */
+    readonly readBoundDispatcherThreadId: Effect.Effect<ThreadId | null, IngressProvenanceError>;
     /** Public message origin labels recorded for a thread, keyed by message ID. */
     readonly listMessageOrigins: (
       threadId: ThreadId,
@@ -317,10 +320,17 @@ const make = Effect.gen(function* () {
     Effect.mapError(storageError),
   );
 
+  const readBoundDispatcherThreadId = readSlot().pipe(
+    Effect.map((slot) => slot.binding?.threadId ?? null),
+    withSql,
+    Effect.mapError(storageError),
+  );
+
   return IngressProvenanceService.of({
     recordQueueIngress,
     recordMessageIngress,
     readMessageOrigin,
+    readBoundDispatcherThreadId,
     listMessageOrigins,
     subscribeMessageOrigins,
     lineageForRun,

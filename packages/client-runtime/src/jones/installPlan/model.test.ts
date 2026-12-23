@@ -16,6 +16,7 @@ import {
   deviceSettled,
   deviceStagedReceipt,
   deviceState,
+  evaluateDeviceJoinability,
   isPlanComplete,
   laptopSettled,
   matchPlanEnrollment,
@@ -100,6 +101,135 @@ const state: JonesUpdateState = {
   installedSource: { repository: "Jones-Systems/Jones-Code", sha: installed, tree },
   currentVersion: "old",
 };
+
+describe("install plan join eligibility", () => {
+  const observation = { state, freshness: "fresh" as const };
+  const device = { environmentId: env, canOperate: true, observation, fleetStatus: null };
+
+  it("distinguishes unsupported, loading and stale status before checking permissions", () => {
+    const withoutAccess = { ...device, canOperate: false };
+    expect(
+      evaluateDeviceJoinability({
+        ...withoutAccess,
+        observation: { state: null, freshness: "unsupported", message: "Unsupported fixture" },
+      }),
+    ).toEqual({
+      selectable: false,
+      code: "updates_unsupported",
+      category: "capability",
+      reason: "Unsupported fixture",
+    });
+    expect(
+      evaluateDeviceJoinability({
+        ...withoutAccess,
+        observation: { state: null, freshness: "loading" },
+      }),
+    ).toMatchObject({ code: "status_loading", category: "info" });
+    expect(selectability({ ...observation, freshness: "stale" })).toMatchObject({
+      code: "status_stale",
+      category: "info",
+    });
+    expect(selectability({ state: null, freshness: "fresh" })).toMatchObject({
+      code: "status_stale",
+      category: "info",
+    });
+  });
+
+  it("identifies which capability or identity evidence is missing", () => {
+    const { installedSource: _source, ...withoutSource } = state;
+    const { environmentId: _id, ...withoutId } = state;
+    expect(
+      selectability({
+        ...observation,
+        state: { ...state, capability: { ...state.capability, install: false } },
+      }),
+    ).toMatchObject({ code: "missing_operations_capability", category: "capability" });
+    expect(selectability({ ...observation, state: withoutSource })).toMatchObject({
+      code: "missing_installed_source",
+      category: "capability",
+    });
+    expect(selectability({ ...observation, state: withoutId })).toMatchObject({
+      code: "missing_environment_id",
+      category: "capability",
+    });
+    expect(
+      selectability(observation, {
+        operationProtocol: 1,
+        environmentId: laptop,
+        enrollment: null,
+        update: state,
+        operation: null,
+      }),
+    ).toMatchObject({ code: "identity_changed", category: "capability" });
+    expect(evaluateDeviceJoinability({ ...device, environmentId: laptop })).toMatchObject({
+      code: "identity_changed",
+      category: "capability",
+    });
+  });
+
+  it("distinguishes pending and failed enrollment reads from a known manual host", () => {
+    expect(selectability(observation)).toMatchObject({
+      code: "enrollment_pending",
+      category: "info",
+    });
+    expect(
+      evaluateDeviceJoinability({
+        environmentId: env,
+        canOperate: true,
+        observation,
+        fleetStatusState: "failed",
+      }),
+    ).toMatchObject({ code: "enrollment_read_failed", category: "info" });
+    expect(
+      selectability(
+        { ...observation, state: { ...state, policy: { role: "follower", leaderSource: null } } },
+        null,
+      ),
+    ).toMatchObject({ code: "following_enrollment_pending", category: "info" });
+    expect(evaluateDeviceJoinability(device)).toEqual({ selectable: true, route: "operations" });
+  });
+
+  it.each([
+    ["checking", "session_checking", "info"],
+    ["check_failed", "session_check_failed", "info"],
+    ["signed_out", "session_signed_out", "permission"],
+    ["scope_missing", "permission_denied", "permission"],
+    ["granted", "permission_denied", "permission"],
+    [undefined, "permission_denied", "permission"],
+  ] as const)("checks session access %s and requires canOperate", (access, code, category) => {
+    const evaluation = evaluateDeviceJoinability({
+      ...device,
+      canOperate: false,
+      ...(access === undefined ? {} : { sessionAccess: access }),
+    });
+    expect(evaluation).toMatchObject({ selectable: false, code, category });
+    if (code === "permission_denied")
+      expect(evaluation).toMatchObject({ reason: "This session cannot change updates." });
+  });
+
+  it("gives active work and recovery priority over missing device status", () => {
+    expect(
+      evaluateDeviceJoinability(undefined, { locked: true, recoveryHeld: true }),
+    ).toMatchObject({
+      code: "locked_active_work",
+      category: "unresolved_work",
+    });
+    expect(
+      evaluateDeviceJoinability(undefined, {
+        recoveryHeld: true,
+        recoveryMessage: "Review the fixture operation.",
+      }),
+    ).toMatchObject({
+      code: "recovery_history_required",
+      category: "unresolved_work",
+      reason: "Review the fixture operation.",
+    });
+    expect(evaluateDeviceJoinability(undefined)).toMatchObject({
+      code: "no_device_status",
+      category: "info",
+    });
+  });
+});
 
 describe("install plan model", () => {
   it("requires matching ordinary and fleet identities and distinguishes null from a failed read", () => {
@@ -820,7 +950,11 @@ describe("install plan model", () => {
       route: "follower-operations",
     });
     const { planDirectiveProtocol: _protocol, ...legacyStatus } = status;
-    expect(selectability({ state, freshness: "fresh" }, legacyStatus).selectable).toBe(false);
+    expect(selectability({ state, freshness: "fresh" }, legacyStatus)).toMatchObject({
+      selectable: false,
+      code: "missing_directive_support",
+      category: "capability",
+    });
     expect(selectability({ state, freshness: "stale" }, status).selectable).toBe(false);
     expect(validateDirectiveEvidence(input, status)).toBe(true);
     expect(validateDirectiveEvidence(input, { ...status, environmentId: laptop })).toBe(false);

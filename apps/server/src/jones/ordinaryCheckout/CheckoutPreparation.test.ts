@@ -196,6 +196,36 @@ it.effect("binding chain rejects forks and late failures roll back all certifica
 );
 
 it.effect(
+  "checkout command identity includes private preparation guards only on worker commands",
+  () =>
+    Effect.gen(function* () {
+      const command = {
+        type: "prepared-run.release",
+        commandId: "release",
+        threadId: "thread",
+        runId: "run",
+      };
+      const preparedCheckout = { worktreePath: "/work", branch: "work" };
+      const guarded = { ...command, preparedCheckout, retryStartedAt: 1 };
+      const { digest } = yield* decodedCommand(guarded);
+      assert.notEqual(digest, (yield* decodedCommand({ ...guarded, retryStartedAt: 2 })).digest);
+      assert.notEqual(
+        digest,
+        (yield* decodedCommand({
+          ...guarded,
+          preparedCheckout: { ...preparedCheckout, branch: "changed" },
+        })).digest,
+      );
+      for (const invalid of [
+        { ...guarded, type: "prepared-run.retry" },
+        { ...guarded, preparedCheckout: { ...preparedCheckout, unexpected: true } },
+        { ...guarded, unexpected: true },
+      ])
+        assert.isTrue(Exit.isFailure(yield* decodedCommand(invalid).pipe(Effect.exit)));
+    }),
+);
+
+it.effect(
   "plan equality masks only assigned turn-item ordinal, retaining batch membership and availability",
   () =>
     Effect.gen(function* () {

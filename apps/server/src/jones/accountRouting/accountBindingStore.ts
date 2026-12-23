@@ -106,6 +106,26 @@ export const makeAccountBindingStore = (sql: SqlClient.SqlClient, tables: JonesT
         VALUES (${creation.threadId}, ${json})`;
     }
   });
+  // The caller holds the same transaction as the replacement run/attempt events.
+  const replace = Effect.fn("AccountBindingStore.replace")(function* (
+    threadId: ThreadId,
+    previous: AccountBinding,
+    next: AccountBinding,
+  ) {
+    const changed = yield* sql`UPDATE jones_auto_account_bindings
+      SET provider_instance_id = ${next.instanceId}, account_digest = ${next.digest}
+      WHERE thread_id = ${threadId} AND provider_instance_id = ${previous.instanceId}
+        AND account_digest = ${previous.digest} RETURNING thread_id`;
+    if (changed.length !== 1)
+      return yield* new AccountBindingMismatch({
+        message: "Auto account binding changed before replacement.",
+      });
+    if (next.provenance !== undefined && (yield* provenanceTable)) {
+      const json = yield* encodeProvenance(next.provenance);
+      yield* sql`INSERT INTO jones_account_routing_provenance (thread_id, provenance_json)
+        VALUES (${threadId}, ${json}) ON CONFLICT(thread_id) DO UPDATE SET provenance_json = excluded.provenance_json`;
+    }
+  });
   const recordPreparationWorkspace = Effect.fn("AccountBindingStore.recordPreparationWorkspace")(
     function* (threadId: ThreadId, runId: RunId, workspace: AutoLaunchWorkspace) {
       const updated = yield* sql<{
@@ -186,6 +206,7 @@ export const makeAccountBindingStore = (sql: SqlClient.SqlClient, tables: JonesT
     readLaunch,
     readKeyedLaunch,
     recordLaunch,
+    replace,
     recordPreparationWorkspace,
     readPreparationWorkspace,
   };

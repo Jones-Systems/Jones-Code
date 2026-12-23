@@ -3,10 +3,12 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
+  CommandId,
   EnvironmentId,
   EventId,
   MessageId,
   NodeId,
+  OrchestratorMcpTarget,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -23,6 +25,7 @@ import {
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ServerCommand,
   type OrchestratorMcpDelegateTaskInput,
+  type ProviderOptionDescriptor,
   type RuntimeMode,
   type ServerProvider,
 } from "@t3tools/contracts";
@@ -31,6 +34,8 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
+import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 import { emptyProjection } from "../../../orchestration-v2/ProjectionStore.ts";
@@ -47,6 +52,12 @@ import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import type { McpInvocationScope } from "../../../mcp/McpInvocationContext.ts";
 import * as OrchestratorMcpService from "../../../mcp/OrchestratorMcpService.ts";
+import {
+  selectionWithBooleanOptionValues,
+  withBooleanOptionValues,
+} from "../../mcp/booleanOptionValues.ts";
+
+const decodeTarget = Schema.decodeEffect(OrchestratorMcpTarget);
 
 const layerOrchestratorService = OrchestratorMcpService.layer.pipe(
   Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
@@ -136,6 +147,7 @@ describe("Jones MCP provider compatibility", () => {
       thread: {
         id: parentThreadId,
         projectId,
+        deletedAt: null,
         title: "MCP parent",
         createdBy: "user",
         creationSource: "web",
@@ -146,6 +158,7 @@ describe("Jones MCP provider compatibility", () => {
       runs: [
         {
           id: parentRunId,
+          threadId: parentThreadId,
           ordinal: 1,
           status: "running",
           rootNodeId: parentNodeId,
@@ -314,6 +327,147 @@ describe("Jones MCP provider compatibility", () => {
       }),
   );
 
+  describe("boolean model options an agent's tool call sends as text", () => {
+    const claudeInstanceId = ProviderInstanceId.make("claudeAgent");
+    const claude: ServerProvider = {
+      ...providerSnapshot({
+        instanceId: claudeInstanceId,
+        driver: ProviderDriverKind.make("claudeAgent"),
+      }),
+      models: [
+        {
+          slug: "claude-opus-5-5",
+          name: "Claude Opus 5.5",
+          isCustom: false,
+          capabilities: {
+            optionDescriptors: [
+              { id: "fastMode", label: "Fast", type: "boolean" },
+              { id: "ultracode", label: "Ultracode", type: "boolean" },
+            ],
+          },
+        },
+      ],
+    };
+    const claudeTask = {
+      id: taskId,
+      threadId: parentThreadId,
+      runId: parentRunId,
+      parentNodeId,
+      origin: "app_owned",
+      createdBy: "agent",
+      driver: ProviderDriverKind.make("claudeAgent"),
+      providerInstanceId: claudeInstanceId,
+      providerThreadId: null,
+      childThreadId,
+      nativeTaskRef: null,
+      prompt: "Summarize the diff.",
+      title: null,
+      model: "claude-opus-5-5",
+      status: "running",
+      result: null,
+      startedAt: null,
+      completedAt: null,
+    };
+    /** delegate_task as the MCP tool decodes it, with `options` as the caller sent the map. */
+    const delegate = (options: Record<string, string | boolean>) =>
+      Effect.gen(function* () {
+        const dispatched = yield* Ref.make<ReadonlyArray<OrchestrationV2ServerCommand>>([]);
+        const dependencies = Layer.mergeAll(
+          Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getCommandReceipt: () => Effect.succeedNone,
+            assertProviderInstanceEnabled: () => Effect.void,
+            getThreadRecords: (threadId) =>
+              Ref.get(dispatched).pipe(
+                Effect.map((commands) =>
+                  threadId === parentThreadId
+                    ? parentProjection(commands.length > 0 ? [claudeTask] : [])
+                    : childProjection,
+                ),
+              ),
+            dispatch: (command) =>
+              Ref.update(dispatched, (commands) => [...commands, command]).pipe(
+                Effect.as({
+                  sequence: 1,
+                  storedEvents: [
+                    {
+                      sequence: 1,
+                      commandId: null,
+                      event: { type: "subagent.updated", payload: claudeTask },
+                    },
+                  ],
+                } as never),
+              ),
+          }),
+          ServerSettings.layerTest(),
+          providerRegistryLayer([
+            providerSnapshot({
+              instanceId: codexInstanceId,
+              driver: ProviderDriverKind.make("codex"),
+              model: "gpt-5.4",
+            }),
+            claude,
+          ]),
+          adapterRegistryLayer([codexInstanceId, claudeInstanceId]),
+          layerProjectService,
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+        );
+        return yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const target = yield* decodeTarget({
+            providerInstanceId: claudeInstanceId,
+            model: "claude-opus-5-5",
+            options,
+          });
+          const result = yield* service
+            .delegateTask(scope, {
+              task: "Summarize the diff.",
+              target,
+              mode: "async",
+              clientRequestId: "delegate-boolean-options",
+            })
+            .pipe(Effect.result);
+          return { result, commands: yield* Ref.get(dispatched) };
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+      });
+
+    it.effect.each([
+      { label: "JSON booleans", sent: { fastMode: false, ultracode: true } },
+      { label: "true and false text", sent: { fastMode: "false", ultracode: "true" } },
+    ])("delegates with real booleans for $label", ({ sent }) =>
+      Effect.gen(function* () {
+        const { result, commands } = yield* delegate(sent);
+        assert.equal(result._tag, "Success");
+        assert.equal(commands.length, 1);
+        const command = commands[0];
+        assert.equal(command?.type, "delegated_task.request");
+        if (command?.type === "delegated_task.request")
+          assert.deepEqual(command.modelSelection, {
+            instanceId: claudeInstanceId,
+            model: "claude-opus-5-5",
+            options: [
+              { id: "fastMode", value: false },
+              { id: "ultracode", value: true },
+            ],
+          });
+      }),
+    );
+
+    it.effect("refuses other text before dispatching a task", () =>
+      Effect.gen(function* () {
+        const { result, commands } = yield* delegate({ fastMode: "maybe" });
+        assert.equal(result._tag, "Failure");
+        if (result._tag === "Failure") {
+          assert.equal(result.failure.code, "invalid_request");
+          assert.include(result.failure.message, "Option fastMode expects a boolean value.");
+        }
+        assert.deepEqual(commands, []);
+      }),
+    );
+  });
+
   it.effect("resolves a driverKind target to a capable Antigravity instance", () =>
     Effect.gen(function* () {
       const dispatched = yield* Ref.make<ReadonlyArray<unknown>>([]);
@@ -415,9 +569,37 @@ describe("Jones MCP provider compatibility", () => {
     "broader opt-in",
     "provider step-down",
     "accepted legacy retry",
+    "mismatched receipt node",
   ] as const)("delegated supervision: %s", (scenario) =>
     Effect.gen(function* () {
-      const accepted = scenario === "accepted legacy retry";
+      const accepted =
+        scenario === "accepted legacy retry" || scenario === "mismatched receipt node";
+      const clientRequestId = "supervision-retry-key";
+      const key = {
+        commandId: CommandId.make(
+          `command:mcp:${encodeURIComponent(scope.requestNamespace)}:delegate-task:${clientRequestId}`,
+        ),
+      };
+      const expectedTaskId = derive.delegatedTaskNode(key);
+      const expectedChildId = derive.delegatedTaskThread(key);
+      const child = {
+        ...childProjection,
+        thread: {
+          ...childProjection.thread,
+          id: expectedChildId,
+          projectId,
+          deletedAt: null,
+          modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4" },
+          runtimeMode: "approval-required" as const,
+          interactionMode: "default" as const,
+          lineage: {
+            ...childProjection.thread.lineage,
+            parentThreadId,
+            relationshipToParent: "subagent" as const,
+          },
+          forkedFrom: { type: "node" as const, nodeId: expectedTaskId },
+        },
+      };
       const parentMode: RuntimeMode =
         scenario === "broader opt-in" ? "approval-required" : "full-access";
       let ready = scenario !== "corrected opt-in";
@@ -425,7 +607,7 @@ describe("Jones MCP provider compatibility", () => {
       let delegated = accepted;
       const commands: Array<OrchestrationV2ServerCommand> = [];
       const task = {
-        id: taskId,
+        id: expectedTaskId,
         threadId: parentThreadId,
         runId: parentRunId,
         parentNodeId,
@@ -434,7 +616,7 @@ describe("Jones MCP provider compatibility", () => {
         driver: ProviderDriverKind.make("codex"),
         providerInstanceId: codexInstanceId,
         providerThreadId: null,
-        childThreadId,
+        childThreadId: expectedChildId,
         nativeTaskRef: null,
         prompt: "Inspect the diff.",
         title: null,
@@ -483,38 +665,39 @@ describe("Jones MCP provider compatibility", () => {
               : Effect.succeedNone,
           getThreadShell: () =>
             Effect.succeed({
-              ...childProjection.thread,
+              id: expectedChildId,
               projectId,
               deletedAt: null,
             } as OrchestrationV2ThreadShell),
-          getProjectThreadRecords: () => Effect.succeed(childProjection),
+          getProjectThreadRecords: () => Effect.succeed(child),
           getThreadRecords: (threadId) =>
-            Effect.succeed(threadId === parentThreadId ? parent() : childProjection),
+            Effect.succeed(threadId === parentThreadId ? parent() : child),
           dispatch: (command) =>
             Effect.sync(() => {
               commands.push(command);
               delegated = true;
               return {
                 sequence: 1,
+                replayed: accepted,
                 storedEvents: [
                   {
                     sequence: 1,
                     commandId: command.commandId,
-                    event: { type: "subagent.updated", threadId: parentThreadId, payload: task },
+                    event: {
+                      type: "subagent.updated",
+                      threadId: parentThreadId,
+                      nodeId: scenario === "mismatched receipt node" ? parentNodeId : task.id,
+                      runId: parentRunId,
+                      payload: task,
+                    },
                   },
                   {
                     sequence: 1,
                     commandId: command.commandId,
                     event: {
                       type: "thread.created",
-                      threadId: childThreadId,
-                      payload: {
-                        ...childProjection.thread,
-                        projectId,
-                        modelSelection: { instanceId: task.providerInstanceId, model: task.model },
-                        lineage: { parentThreadId, relationshipToParent: "subagent" },
-                        forkedFrom: { type: "node", nodeId: task.id },
-                      },
+                      threadId: expectedChildId,
+                      payload: child.thread,
                     },
                   },
                 ],
@@ -540,7 +723,7 @@ describe("Jones MCP provider compatibility", () => {
         const request: OrchestratorMcpDelegateTaskInput = {
           task: "Inspect the diff.",
           mode: "async",
-          clientRequestId: "supervision-retry-key",
+          clientRequestId,
           ...(scenario === "provider step-down"
             ? {}
             : {
@@ -565,14 +748,18 @@ describe("Jones MCP provider compatibility", () => {
             ...(scenario === "corrected opt-in" ? { supervisionRequestedByUser: true } : {}),
           })
           .pipe(Effect.result);
-        if (scenario === "broader opt-in") {
+        if (scenario === "mismatched receipt node") {
+          assert.equal(result._tag, "Failure");
+          if (result._tag === "Failure") assert.equal(result.failure.code, "orchestration_error");
+          assert.equal(commands.length, 1);
+        } else if (scenario === "broader opt-in") {
           assert.equal(result._tag, "Failure");
           if (result._tag === "Failure")
             assert.equal(result.failure.code, "runtime_mode_escalation_denied");
           assert.equal(commands.length, 0);
         } else {
           assert.equal(result._tag, "Success");
-          if (result._tag === "Success") assert.equal(result.success.taskId, taskId);
+          if (result._tag === "Success") assert.equal(result.success.taskId, expectedTaskId);
           assert.equal(commands.length, 1);
           const command = commands[0];
           assert.equal(command?.type, "delegated_task.request");
@@ -853,3 +1040,164 @@ it.effect(
       }
     }),
 );
+
+describe("Jones boolean model option values", () => {
+  const descriptors: ReadonlyArray<ProviderOptionDescriptor> = [
+    { id: "fastMode", label: "Fast", type: "boolean" },
+    { id: "ultracode", label: "Ultracode", type: "boolean" },
+    {
+      id: "effort",
+      label: "Effort",
+      type: "select",
+      options: [
+        { id: "high", label: "High" },
+        { id: "xhigh", label: "Extra high" },
+      ],
+    },
+    // A select whose choices happen to read as booleans keeps its text.
+    {
+      id: "verbose",
+      label: "Verbose",
+      type: "select",
+      options: [
+        { id: "true", label: "On" },
+        { id: "false", label: "Off" },
+      ],
+    },
+  ];
+
+  const instanceId = ProviderInstanceId.make("claudeAgent");
+  const model = "claude-opus-5-5";
+  const provider: ServerProvider = {
+    instanceId,
+    driver: ProviderDriverKind.make("claudeAgent"),
+    enabled: true,
+    installed: true,
+    version: "test",
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-12-15T00:00:00.000Z",
+    models: [
+      {
+        slug: model,
+        name: "Claude Opus",
+        isCustom: false,
+        capabilities: { optionDescriptors: descriptors },
+      },
+    ],
+    slashCommands: [],
+    skills: [],
+  };
+
+  describe("withBooleanOptionValues", () => {
+    it("reads exactly true and false text as booleans for boolean options", () => {
+      assert.deepEqual(
+        withBooleanOptionValues(descriptors, [
+          { id: "fastMode", value: "false" },
+          { id: "ultracode", value: "true" },
+          { id: "effort", value: "high" },
+        ]),
+        [
+          { id: "fastMode", value: false },
+          { id: "ultracode", value: true },
+          { id: "effort", value: "high" },
+        ],
+      );
+    });
+
+    it("returns selections it has nothing to read as they came", () => {
+      const booleans = [
+        { id: "fastMode", value: true },
+        { id: "ultracode", value: false },
+      ];
+      assert.strictEqual(withBooleanOptionValues(descriptors, booleans), booleans);
+      for (const value of ["maybe", "yes", "1", "True", "FALSE"]) {
+        const selections = [{ id: "fastMode", value }];
+        assert.strictEqual(withBooleanOptionValues(descriptors, selections), selections, value);
+      }
+      const selectText = [{ id: "verbose", value: "true" }];
+      assert.strictEqual(withBooleanOptionValues(descriptors, selectText), selectText);
+      const undeclared = [{ id: "fastMode", value: "true" }];
+      assert.strictEqual(withBooleanOptionValues(undefined, undeclared), undeclared);
+      assert.strictEqual(withBooleanOptionValues([], undeclared), undeclared);
+      assert.strictEqual(withBooleanOptionValues(descriptors, undefined), undefined);
+      assert.strictEqual(withBooleanOptionValues(descriptors, null), null);
+    });
+
+    it("reads a whole selection by its provider's declared options", () => {
+      const selection = { instanceId, model, options: [{ id: "fastMode", value: "true" }] };
+      assert.deepEqual(selectionWithBooleanOptionValues(provider, selection), {
+        instanceId,
+        model,
+        options: [{ id: "fastMode", value: true }],
+      });
+      assert.strictEqual(selectionWithBooleanOptionValues(undefined, selection), selection);
+      const unchanged = { instanceId, model, options: [{ id: "fastMode", value: false }] };
+      assert.strictEqual(selectionWithBooleanOptionValues(provider, unchanged), unchanged);
+    });
+  });
+
+  describe("validateModelOptions with boolean options", () => {
+    const validate = (options: ReadonlyArray<{ id: string; value: string | boolean }>) =>
+      OrchestratorMcpService.validateModelOptions(provider, model, options);
+
+    it.effect("accepts JSON booleans as they came", () =>
+      Effect.gen(function* () {
+        for (const [fastMode, ultracode] of [
+          [true, false],
+          [false, true],
+        ] as const) {
+          assert.deepEqual(
+            yield* validate([
+              { id: "fastMode", value: fastMode },
+              { id: "ultracode", value: ultracode },
+            ]),
+            [
+              { id: "fastMode", value: fastMode },
+              { id: "ultracode", value: ultracode },
+            ],
+          );
+        }
+      }),
+    );
+
+    it.effect("normalizes true and false text to booleans instead of refusing it", () =>
+      Effect.gen(function* () {
+        assert.deepEqual(
+          yield* validate([
+            { id: "fastMode", value: "false" },
+            { id: "ultracode", value: "true" },
+          ]),
+          [
+            { id: "fastMode", value: false },
+            { id: "ultracode", value: true },
+          ],
+        );
+        // The legacy ultracode effort still maps when the toggle arrives as text.
+        assert.deepEqual(
+          yield* validate([
+            { id: "effort", value: "ultracode" },
+            { id: "ultracode", value: "false" },
+          ]),
+          [
+            { id: "effort", value: "xhigh" },
+            { id: "ultracode", value: false },
+          ],
+        );
+      }),
+    );
+
+    it.effect("still refuses any other text for a boolean option", () =>
+      Effect.gen(function* () {
+        for (const value of ["maybe", "yes", "1", "True"]) {
+          const error = yield* validate([{ id: "fastMode", value }]).pipe(Effect.flip);
+          assert.equal(error.code, "invalid_request", value);
+          assert.equal(
+            error.message,
+            `Model ${model} on provider ${instanceId} rejected options: Option fastMode expects a boolean value.`,
+          );
+        }
+      }),
+    );
+  });
+});

@@ -13,7 +13,10 @@ import {
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { useLayoutEffect } from "react";
 import { expect, it, vi } from "vite-plus/test";
+import { userEvent } from "vite-plus/test/browser";
 import { act, render } from "../../../test/render";
+import { startAnswerDraftBridge } from "../attentionNotifications/answerDraftBridge";
+import { getAnswerDraftStore } from "../attentionNotifications/attentionStores";
 import { makeThreadProjectionFixture } from "../../test-fixtures";
 import { ComposerPendingUserInputPanel } from "../../components/chat/ComposerPendingUserInputPanel";
 import {
@@ -336,4 +339,65 @@ it("keeps the ordinary draft separate from written answer edits, choices and und
   );
   await act(() => requests.onChangeActivePendingUserInputCustomAnswer("action", "answer only"));
   expect(useComposerDraftStore.getState().getComposerDraft(target)?.prompt).toBe("ordinary reply");
+});
+
+/** Puts text on the real clipboard, then pastes it into the open question's answer box. */
+async function pasteAnswer(text: string) {
+  const source = document.createElement("textarea");
+  document.body.append(source);
+  source.value = text;
+  source.select();
+  await userEvent.copy();
+  source.remove();
+  await userEvent.click(answerBox());
+  await userEvent.paste();
+}
+const answerBox = () =>
+  document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Your answer"]')!;
+
+it("keeps long pasted answers and the open question when the notification list drops the draft", async () => {
+  using _fixture = setup();
+  const shared = getAnswerDraftStore();
+  const stopBridge = startAnswerDraftBridge(shared);
+  // The dock retires shared drafts its list does not name. That list has one request per thread,
+  // so a question that is open and pending can be missing from it.
+  const retireUnlisted = () => act(() => shared.prune(new Set()));
+  const paragraph = `I'd keep "high" for now, and here's why:\n\n1. It's what we've measured.\n`;
+  const first = paragraph.repeat(40).trim();
+  const second = paragraph.repeat(10).trim();
+  expect(first.length).toBeGreaterThan(2_500);
+  try {
+    await using _screen = await render(
+      <Questions questions={[question("effort"), question("antigravity")]} />,
+    );
+    await pasteAnswer(first);
+    await expect.poll(() => answerBox().value).toBe(first);
+    await retireUnlisted();
+
+    await click("Continue");
+    expect(requests.activePendingQuestionIndex).toBe(1);
+    expect(requests.activePendingDraftAnswers.effort?.customAnswer).toBe(first);
+    await retireUnlisted();
+
+    await pasteAnswer(second);
+    expect(requests.activePendingQuestionIndex).toBe(1);
+    await expect.poll(() => answerBox().value).toBe(second);
+    await retireUnlisted();
+
+    await click("Back");
+    expect(answerBox().value).toBe(first);
+    await retireUnlisted();
+    await click("Continue");
+    expect(answerBox().value).toBe(second);
+    await click("Send");
+    expect(respond).toHaveBeenCalledTimes(1);
+    expect(respond).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: expect.objectContaining({ answers: { effort: first, antigravity: second } }),
+      }),
+    );
+  } finally {
+    stopBridge();
+    shared.prune(new Set());
+  }
 });

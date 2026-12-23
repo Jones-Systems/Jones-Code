@@ -19,8 +19,8 @@ function formatStartedAt(startedAt: string, timestampFormat: TimestampFormat): s
 }
 
 /**
- * One footer icon while any request waits on its machine, beside the host pressure warning,
- * so it never shifts the thread list above. It goes away once every slow request answers.
+ * One footer icon while any request waits on its machine, so it never shifts the thread list
+ * above. It goes away once every slow request answers.
  */
 export const SidebarSlowRequestWarning = memo(function SidebarSlowRequestWarning() {
   const gt = useGT();
@@ -32,8 +32,8 @@ export const SidebarSlowRequestWarning = memo(function SidebarSlowRequestWarning
     Math.min(...slowRequests.map((request) => request.thresholdMs)) / 1000,
   );
   return (
-    // Sits right after the update pill or the host pressure icon; otherwise it starts the group.
-    <SidebarMenuItem className="ms-auto shrink-0 [[data-slot=sidebar-menu-item]:has(>[data-host-pressure])+&]:ms-0 [[data-sidebar-update]+&]:ms-0 @max-[14.5rem]:[[data-sidebar-update]+&]:-ms-0.5">
+    // Sits right after the update pill; otherwise it starts the group.
+    <SidebarMenuItem className="ms-auto shrink-0 [[data-sidebar-update]+&]:ms-0 @max-[14.5rem]:[[data-sidebar-update]+&]:-ms-0.5">
       <Popover>
         <SharedTooltipTrigger
           render={

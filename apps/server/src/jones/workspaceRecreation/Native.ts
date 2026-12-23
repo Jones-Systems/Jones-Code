@@ -443,18 +443,25 @@ async function createdReadback(
   acknowledgedContinuation = false,
 ) {
   const reg = (await registrations(cwd)).find((r) => r.path === result.path);
-  if (!reg || reg.branch !== result.branch) return null;
-  if (reg.head !== result.head) {
+  if (!reg) return null;
+  const continued = async () =>
+    acknowledgedContinuation &&
+    result.physical !== undefined &&
+    (await generationInvalidated(result)) &&
+    oid(reg.head) &&
+    (await commit(cwd, reg.head)) === reg.head;
+  if (reg.head !== result.head && !(await continued())) return null;
+  if (reg.branch !== result.branch) {
+    // A rename or switch must name an existing local branch at the registered HEAD.
     if (
-      !acknowledgedContinuation ||
-      result.physical === undefined ||
-      !(await generationInvalidated(result)) ||
-      !oid(reg.head) ||
-      (await commit(cwd, reg.head)) !== reg.head
+      reg.branch === null ||
+      !reg.branch.startsWith("refs/heads/") ||
+      !(await continued()) ||
+      (await branchCommit(cwd, reg.branch)) !== reg.head
     )
       return null;
-    // Acknowledged completion follows this exact physical incarnation through HEAD rewrites.
   }
+  // Acknowledged completion follows this exact physical incarnation through HEAD and branch changes.
   const physical = await physicalIdentity(result.path);
   if (result.physical !== undefined && canonical(physical) !== canonical(result.physical))
     return null;
@@ -519,6 +526,21 @@ export async function plannedPath(
     if (prior.state !== "held") return prior.result.path;
   }
   return (await exists(source.binding.path)) ? alternatePath : source.binding.path;
+}
+// A receipt whose exact recreation completed and was acknowledged no longer describes the checkout.
+export async function consumedSource(source: RecreationSource): Promise<boolean> {
+  const journal = journalPath(source);
+  if (!(await exists(journal))) return false;
+  const prior = JSON.parse((await readBounded(journal, 65536)).toString());
+  return (
+    prior.state === "created" &&
+    canonical(prior.source) === canonical(source) &&
+    prior.result?.journal === journal &&
+    prior.result.predecessor === source.incarnation &&
+    prior.result.path === source.binding.path &&
+    prior.result.physical !== undefined &&
+    (await generationInvalidated(prior.result))
+  );
 }
 export async function generationInvalidated(result: RecreationResult) {
   const path = result.journal + ".invalidated";

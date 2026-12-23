@@ -24,14 +24,6 @@
       "to": "apps/desktop/src/jones/threadMonitor/mainBridge.ts"
     },
     {
-      "from": "apps/desktop/src/preview/Manager.ts",
-      "to": "apps/desktop/src/jones/threadMonitor/throttle.ts"
-    },
-    {
-      "from": "apps/desktop/src/preview/Manager.test.ts",
-      "to": "apps/desktop/src/jones/threadMonitor/throttle.ts"
-    },
-    {
       "from": "apps/desktop/src/window/DesktopWindow.test.ts",
       "to": "apps/desktop/src/jones/threadMonitor/host.ts"
     },

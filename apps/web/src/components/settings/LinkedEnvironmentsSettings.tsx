@@ -137,6 +137,7 @@ export function LinkedEnvironmentsSettings({
   const otherMachines = useEnvironments().environments.length - 1;
   return (
     <SettingsSection
+      className="wrap-anywhere"
       {...(isSearchTarget ? { id: search.id } : {})}
       title={
         environmentLabel === null ? (
@@ -151,7 +152,7 @@ export function LinkedEnvironmentsSettings({
       }
       headerAction={
         canLink ? (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {otherMachines > 1 ? (
               <LinkSeveralEnvironmentsAction environmentId={environmentId} />
             ) : null}
@@ -217,14 +218,19 @@ function LinkedEnvironmentRow({
               }
               pingClassName={null}
             />
-            <h3 className="text-sm font-medium text-foreground" dir={textDirection(link.label)}>
+            <h3
+              className="min-w-0 wrap-anywhere text-sm font-medium text-foreground"
+              dir={textDirection(link.label)}
+            >
               {link.label}
             </h3>
           </div>
           <p className="text-xs text-muted-foreground">
             {m(accessConfig[link.access].label)} · {status}
           </p>
-          <p className="truncate text-xs text-muted-foreground/80">{link.urls.join(", ")}</p>
+          <p className="wrap-anywhere font-mono text-2xs text-muted-foreground">
+            {link.urls.join(", ")}
+          </p>
         </div>
         {canUnlink ? (
           <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto sm:justify-end">

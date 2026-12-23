@@ -26,6 +26,7 @@ import * as Option from "effect/Option";
 import { FetchHttpClient, HttpRouter, HttpServer } from "effect/http";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { AccountRoutingControlService } from "../accountRouting/AccountRoutingControlService.ts";
 import * as AcpRegistryRuntimeCoordinator from "@t3tools/provider-acp-registry/server/AcpRegistryRuntimeCoordinator";
 import * as AcpRegistrySessions from "../../provider/AcpRegistrySessions.ts";
 import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
@@ -400,12 +401,21 @@ export interface HistoryMirrorWsServer {
  */
 export const serveHistoryMirrorWs = (options: {
   readonly mirror: boolean;
+  readonly routingUpdate?: AccountRoutingControlService["Service"]["update"];
   readonly scopes?: () => ReadonlyArray<AuthEnvironmentScope>;
   readonly peerLinkNames?: ReadonlyArray<PeerLinkName>;
 }) =>
   Effect.gen(function* () {
     const base = yield* Layer.build(layerConfigSources());
-    const routes = options.mirror ? Ws.layer.pipe(Layer.provide(layerHistoryMirror)) : Ws.layer;
+    const routes = options.routingUpdate
+      ? Ws.layer.pipe(
+          Layer.provide(
+            Layer.mock(AccountRoutingControlService)({ update: options.routingUpdate }),
+          ),
+        )
+      : options.mirror
+        ? Ws.layer.pipe(Layer.provide(layerHistoryMirror))
+        : Ws.layer;
     const context = yield* Layer.build(
       HttpRouter.serve(routes, { disableListenLog: true }).pipe(
         Layer.provideMerge(

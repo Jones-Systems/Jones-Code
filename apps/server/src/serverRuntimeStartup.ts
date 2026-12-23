@@ -749,12 +749,16 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
             .pipe(
               Effect.andThen(
                 Option.isSome(dispatcher)
-                  ? forkParked(
-                      serverEnvironment.getEnvironmentId.pipe(
-                        Effect.flatMap((environmentId) =>
-                          dispatcher.value.observeDegradation(
-                            environmentId,
-                            agentAwarenessRelay.publishDispatcherDegradation,
+                  ? forkParked(dispatcher.value.observeRuns).pipe(
+                      Effect.andThen(
+                        forkParked(
+                          serverEnvironment.getEnvironmentId.pipe(
+                            Effect.flatMap((environmentId) =>
+                              dispatcher.value.observeDegradation(
+                                environmentId,
+                                agentAwarenessRelay.publishDispatcherDegradation,
+                              ),
+                            ),
                           ),
                         ),
                       ),
@@ -799,9 +803,9 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
             project.archivedAt == null &&
             resolveProjectSettings(settings, project.id).settings.defaultAutoPull,
         ),
-        ({ id }) =>
+        ({ id, workspaceRoot }) =>
           repoFreshness.value
-            .refresh(id)
+            .refresh(id, { automaticPullRoot: workspaceRoot })
             .pipe(Effect.provideService(GitVcsDriver.BackgroundGitWork, true)),
         { concurrency: 2, discard: true },
       );

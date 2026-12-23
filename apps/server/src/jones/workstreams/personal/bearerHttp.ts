@@ -42,6 +42,7 @@ export const layer = HttpApiBuilder.group(
             workstreams: list.workstreams.map((w) => ({
               id: w.id,
               name: w.name,
+              ...(w.description === undefined ? {} : { description: w.description }),
               lifecycle: w.lifecycle,
               color: w.color,
               orderKey: w.orderKey,

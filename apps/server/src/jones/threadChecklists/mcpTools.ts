@@ -2,43 +2,37 @@ import {
   McpCapabilityUnavailableError,
   OrchestratorMcpFailure,
   summarizeThreadChecklist,
+  THREAD_CHECKLIST_MAX_CHECKLISTS,
   THREAD_CHECKLIST_MAX_ITEMS,
-  ThreadChecklist,
-  type ThreadChecklistError,
-  ThreadChecklistItemDraft,
+  type ThreadChecklist,
+  ThreadChecklistError,
+  ThreadChecklistId,
+  type ThreadChecklistItemDraft,
   ThreadChecklistItemId,
   ThreadChecklistItemStatus,
   ThreadChecklistItemText,
   ThreadChecklistNote,
   ThreadChecklistReorderEntry,
   ThreadChecklistSection,
-  ThreadChecklistSummary,
   ThreadChecklistTitle,
+  ThreadChecklistToolItemDraft,
+  ThreadChecklistToolResult,
   ThreadId,
 } from "@t3tools/contracts";
-import { McpSchema, Tool, Toolkit } from "effect/ai";
+import { Tool, Toolkit } from "effect/ai";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import {
-  hiddenFromOutsideClients,
-  McpInvocationContext,
-  requireMcpCapability,
-  requireThreadScope,
-} from "../../mcp/McpInvocationContext.ts";
+import { McpInvocationContext, requireMcpCapability } from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import { ThreadManagementService } from "../../orchestration-v2/ThreadManagementService.ts";
 import { ThreadChecklistService } from "./ThreadChecklistService.ts";
 
 const ThreadChecklistMcpReadInput = Schema.Struct({
   threadId: Schema.optionalKey(ThreadId),
-});
-
-const ThreadChecklistMcpResult = Schema.Struct({
-  threadId: ThreadId,
-  checklist: Schema.NullOr(ThreadChecklist),
-  summary: ThreadChecklistSummary,
-  cleared: Schema.optionalKey(Schema.Boolean),
+  checklistId: Schema.optionalKey(ThreadChecklistId),
+  showInChat: Schema.optionalKey(Schema.Boolean),
 });
 
 const ThreadChecklistMcpItemUpdate = Schema.Struct({
@@ -52,6 +46,7 @@ const ThreadChecklistMcpItemUpdate = Schema.Struct({
 
 const ThreadChecklistMcpUpdateInput = Schema.Struct({
   threadId: Schema.optionalKey(ThreadId),
+  checklistId: Schema.optionalKey(ThreadChecklistId),
   action: Schema.Literals([
     "set",
     "add_items",
@@ -59,12 +54,16 @@ const ThreadChecklistMcpUpdateInput = Schema.Struct({
     "remove_items",
     "reorder",
     "set_title",
+    "create_checklist",
     "clear",
   ]),
+  showInChat: Schema.optionalKey(Schema.Boolean),
   title: Schema.optionalKey(ThreadChecklistTitle),
   preserveExistingState: Schema.optionalKey(Schema.Boolean),
   items: Schema.optionalKey(
-    Schema.Array(ThreadChecklistItemDraft).check(Schema.isMaxLength(THREAD_CHECKLIST_MAX_ITEMS)),
+    Schema.Array(ThreadChecklistToolItemDraft).check(
+      Schema.isMaxLength(THREAD_CHECKLIST_MAX_ITEMS),
+    ),
   ),
   updates: Schema.optionalKey(
     Schema.Array(ThreadChecklistMcpItemUpdate).check(
@@ -81,9 +80,9 @@ const ThreadChecklistMcpUpdateInput = Schema.Struct({
 
 const readTool = Tool.make("t3_thread_checklist_read", {
   description:
-    "Read the persistent checklist attached to the current thread (or a specified local threadId). Returns the checklist items, sections, statuses (open, done, waiting, blocked), notes, revision, and progress summary, or null when the thread has no checklist yet.",
+    "Read the persistent checklists attached to the current thread (or a specified local threadId; outside clients must pass threadId). A thread can hold several named checklists. Returns the checklist named by checklistId (default: the thread's primary, first checklist) with items, sections, statuses (open, done, waiting, blocked), notes, revision and progress, or null when the thread has none, plus 'checklists', an index of every checklist on the thread. showInChat: true also shows that checklist in the chat as a live, interactive card synced with the side panel.",
   parameters: ThreadChecklistMcpReadInput,
-  success: ThreadChecklistMcpResult,
+  success: ThreadChecklistToolResult,
   failure: Schema.Union([McpCapabilityUnavailableError, OrchestratorMcpFailure]),
   failureMode: "return",
   dependencies: [McpInvocationContext, ThreadChecklistService],
@@ -91,14 +90,13 @@ const readTool = Tool.make("t3_thread_checklist_read", {
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
-  .annotate(Tool.OpenWorld, false)
-  .annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients);
+  .annotate(Tool.OpenWorld, false);
 
 const updateTool = Tool.make("t3_thread_checklist_update", {
   description:
-    "Create or update the persistent checklist attached to the current thread (or a specified local threadId). Use this instead of throwaway HTML checklists for actionable task lists the user checks off over time. Actions: 'set' creates or replaces items (preserveExistingState defaults to true so user checkoffs are kept when IDs or text match); 'add_items' appends items; 'update_items' patches item text/status/checked/section/note by itemId; 'remove_items' removes itemIds; 'reorder' reorders items via order or itemIds; 'set_title' renames the checklist; 'clear' removes the checklist.",
+    "Create or update a persistent checklist attached to the current thread (or a specified local threadId; outside clients must pass threadId). Use this instead of throwaway HTML checklists for actionable task lists the user checks off over time. checklistId selects one of the thread's named checklists (default: the primary, first checklist; 'set', 'add_items' and 'set_title' create a missing one). Actions: 'set' creates or replaces items (preserveExistingState defaults to true; omit status/checked on 'set' items to preserve existing checkoffs and use 'update_items' to change state); 'add_items' appends items; 'update_items' patches item text/status/checked/section/note by itemId; 'remove_items' removes itemIds; 'reorder' reorders items via order or itemIds; 'set_title' renames the checklist; 'create_checklist' starts another named checklist (title required; optional checklistId and items); 'clear' deletes the selected checklist. Done items move to the bottom of their section and return to their earlier place when reopened. showInChat: true shows the resulting checklist in the chat as a live, interactive card synced with the side panel.",
   parameters: ThreadChecklistMcpUpdateInput,
-  success: ThreadChecklistMcpResult,
+  success: ThreadChecklistToolResult,
   failure: Schema.Union([McpCapabilityUnavailableError, OrchestratorMcpFailure]),
   failureMode: "return",
   dependencies: [McpInvocationContext, ThreadManagementService, ThreadChecklistService],
@@ -106,78 +104,236 @@ const updateTool = Tool.make("t3_thread_checklist_update", {
   .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, false)
-  .annotate(Tool.OpenWorld, false)
-  .annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients);
+  .annotate(Tool.OpenWorld, false);
 
 export const ThreadChecklistToolkit = Toolkit.make(readTool, updateTool);
 
-const toMcpFailure = (error: ThreadChecklistError): OrchestratorMcpFailure => {
+export const decodeThreadChecklistReadArguments = Schema.decodeUnknownEffect(
+  Schema.toCodecJson(readTool.parametersSchema),
+  { onExcessProperty: "error" },
+);
+
+export const decodeThreadChecklistUpdateArguments = Schema.decodeUnknownEffect(
+  Schema.toCodecJson(updateTool.parametersSchema),
+  { onExcessProperty: "error" },
+);
+
+const invalidRequest = (message: string) =>
+  new OrchestratorMcpFailure({ code: "invalid_request", message });
+
+const mapChecklistError = Effect.fn("ThreadChecklistTools.mapChecklistError")(function* (
+  service: Context.Service.Shape<typeof ThreadChecklistService>,
+  threadId: ThreadId,
+  checklistId: string | undefined,
+  error: ThreadChecklistError,
+  requestedItemIds?: ReadonlyArray<string>,
+) {
   switch (error.code) {
     case "thread_not_found":
-      return new OrchestratorMcpFailure({ code: "thread_not_found", message: error.message });
-    case "checklist_not_found":
-    case "item_not_found":
+      return new OrchestratorMcpFailure({
+        code: "thread_not_found",
+        message: `Thread '${threadId}' was not found on this environment. Checklists only cover threads hosted on this environment.`,
+      });
+    case "checklist_not_found": {
+      if (checklistId === undefined) {
+        return new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `No checklist exists for thread '${threadId}' yet. Use action='set' or action='add_items' to create one.`,
+        });
+      }
+      const existing = yield* service.list(threadId).pipe(Effect.orElseSucceed(() => []));
+      return new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `Checklist '${checklistId}' was not found on thread '${threadId}'. ${describeChecklistIds(existing)}`,
+      });
+    }
+    case "duplicate_checklist_id":
+      return new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `Thread '${threadId}' already has a checklist '${checklistId}'. Pick another checklistId or omit it.`,
+      });
+    case "max_checklists_exceeded":
+      return new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `Thread checklist limit (${THREAD_CHECKLIST_MAX_CHECKLISTS}) reached. Delete a checklist with action='clear' first.`,
+      });
+    case "item_not_found": {
+      if (requestedItemIds && requestedItemIds.length > 0) {
+        const current = yield* service
+          .get(threadId, checklistId)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (current !== null) {
+          const existingIds = new Set(current.items.map((item) => item.id));
+          const missing = [...new Set(requestedItemIds.filter((id) => !existingIds.has(id)))];
+          const available = current.items.slice(0, 10).map((item) => item.id);
+          const availableSuffix =
+            available.length > 0
+              ? ` Available item IDs: ${available.join(", ")}${current.items.length > available.length ? ", ..." : ""}.`
+              : " The checklist currently has no items.";
+          if (missing.length > 0) {
+            return new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: `Checklist item(s) not found: ${missing.join(", ")}.${availableSuffix}`,
+            });
+          }
+        }
+      }
+      return new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message:
+          "Checklist item was not found. Call t3_thread_checklist_read to inspect current item IDs.",
+      });
+    }
     case "duplicate_item_id":
+      return new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `Duplicate checklist item ID in request or already present in this checklist on thread '${threadId}'.`,
+      });
     case "max_items_exceeded":
+      return new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `Checklist item limit (${THREAD_CHECKLIST_MAX_ITEMS}) exceeded.`,
+      });
     case "invalid_input":
       return new OrchestratorMcpFailure({ code: "invalid_request", message: error.message });
     case "storage_unavailable":
       return new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message });
   }
-};
+});
+
+const describeChecklistIds = (checklists: ReadonlyArray<ThreadChecklist>) =>
+  checklists.length === 0
+    ? "The thread has no checklists."
+    : `Available checklists: ${checklists
+        .map((checklist) => `${checklist.checklistId} ("${checklist.title}")`)
+        .join(", ")}.`;
+
+const buildToolResult = Effect.fn("ThreadChecklistTools.buildToolResult")(function* (
+  service: Context.Service.Shape<typeof ThreadChecklistService>,
+  threadId: ThreadId,
+  checklist: ThreadChecklist | null,
+  options: { readonly showInChat?: boolean | undefined },
+) {
+  const checklists = yield* service.list(threadId).pipe(Effect.orElseSucceed(() => []));
+  return {
+    threadId,
+    checklist,
+    summary: summarizeThreadChecklist(checklist),
+    checklists: checklists.map((entry, index) => ({
+      checklistId: entry.checklistId,
+      title: entry.title,
+      primary: index === 0,
+      revision: entry.revision,
+      summary: summarizeThreadChecklist(entry),
+    })),
+    ...(options.showInChat === true && checklist !== null
+      ? { threadChecklistCard: { threadId, checklistId: checklist.checklistId } }
+      : {}),
+  };
+});
 
 const resolveTargetThreadId = Effect.fn("ThreadChecklistTools.resolveTargetThreadId")(function* (
-  toolName: string,
   explicitThreadId: ThreadId | undefined,
 ) {
   const caller = yield* requireMcpCapability("orchestration");
-  if (explicitThreadId !== undefined) {
-    return explicitThreadId;
+  const threadId = explicitThreadId ?? caller.thread?.threadId;
+  if (threadId === undefined) {
+    return yield* invalidRequest("Pass threadId; this client is not a T3 thread.");
   }
-  const scope = yield* requireThreadScope(caller, toolName);
-  return scope.thread.threadId;
+  return threadId;
 });
 
-const invalidRequest = (message: string) =>
-  new OrchestratorMcpFailure({ code: "invalid_request", message });
+const resolveStatusAndChecked = (
+  status: ThreadChecklistItemStatus | undefined,
+  checked: boolean | undefined,
+): Effect.Effect<ThreadChecklistItemStatus | undefined, OrchestratorMcpFailure> => {
+  if (status !== undefined && checked !== undefined) {
+    return Effect.fail(
+      invalidRequest("Specify either 'status' or 'checked' on a checklist item, not both."),
+    );
+  }
+  if (status !== undefined) {
+    return Effect.succeed(status);
+  }
+  if (checked !== undefined) {
+    return Effect.succeed(checked ? "done" : "open");
+  }
+  return Effect.undefined;
+};
+
+const normalizeDraftItems = (
+  items: ReadonlyArray<ThreadChecklistToolItemDraft>,
+): Effect.Effect<ReadonlyArray<ThreadChecklistItemDraft>, OrchestratorMcpFailure> =>
+  Effect.forEach(items, (draft) =>
+    Effect.map(resolveStatusAndChecked(draft.status, draft.checked), (resolvedStatus) => ({
+      ...(draft.id !== undefined ? { id: draft.id } : {}),
+      text: draft.text,
+      ...(resolvedStatus !== undefined ? { status: resolvedStatus } : {}),
+      ...(draft.section !== undefined ? { section: draft.section } : {}),
+      ...(draft.note !== undefined ? { note: draft.note } : {}),
+    })),
+  );
 
 export const layer = McpToolAccess.toLayer(ThreadChecklistToolkit, {
   t3_thread_checklist_read: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
-      const threadId = yield* resolveTargetThreadId("t3_thread_checklist_read", input.threadId);
+      const threadId = yield* resolveTargetThreadId(input.threadId);
       const service = yield* ThreadChecklistService;
-      const checklist = yield* service.get(threadId).pipe(Effect.mapError(toMcpFailure));
-      return {
-        threadId,
-        checklist,
-        summary: summarizeThreadChecklist(checklist),
-      };
+      const checklist = yield* (
+        input.threadId !== undefined
+          ? service.getForExistingThread(threadId, input.checklistId)
+          : service.get(threadId, input.checklistId)
+      ).pipe(
+        Effect.catch((error) =>
+          mapChecklistError(service, threadId, input.checklistId, error).pipe(
+            Effect.flatMap(Effect.fail),
+          ),
+        ),
+      );
+      if (checklist === null && input.checklistId !== undefined) {
+        return yield* mapChecklistError(
+          service,
+          threadId,
+          input.checklistId,
+          new ThreadChecklistError({ code: "checklist_not_found" }),
+        ).pipe(Effect.flatMap(Effect.fail));
+      }
+      return yield* buildToolResult(service, threadId, checklist, input);
     }),
   ),
-  t3_thread_checklist_update: McpToolAccess.actsAsCaller(
+  t3_thread_checklist_update: McpToolAccess.writesThreads(
+    (input) => (input.threadId === undefined ? [] : [input.threadId]),
     (input) =>
       Effect.gen(function* () {
-        const threadId = yield* resolveTargetThreadId("t3_thread_checklist_update", input.threadId);
+        const threadId = yield* resolveTargetThreadId(input.threadId);
         const service = yield* ThreadChecklistService;
+        const checklistId = input.checklistId;
+        const target = checklistId !== undefined ? { checklistId } : {};
+        const mapError = (requestedItemIds?: ReadonlyArray<string>) =>
+          Effect.catch((error: ThreadChecklistError) =>
+            mapChecklistError(service, threadId, checklistId, error, requestedItemIds).pipe(
+              Effect.flatMap(Effect.fail),
+            ),
+          );
+        const result = (checklist: ThreadChecklist | null) =>
+          buildToolResult(service, threadId, checklist, input);
 
         switch (input.action) {
           case "set": {
             if (input.items === undefined) {
               return yield* invalidRequest("Action 'set' requires an 'items' array.");
             }
+            const normalizedItems = yield* normalizeDraftItems(input.items);
             const checklist = yield* service
               .upsert({
                 threadId,
+                ...target,
                 ...(input.title !== undefined ? { title: input.title } : {}),
-                items: input.items,
+                items: normalizedItems,
                 preserveExistingState: input.preserveExistingState ?? true,
               })
-              .pipe(Effect.mapError(toMcpFailure));
-            return {
-              threadId,
-              checklist,
-              summary: summarizeThreadChecklist(checklist),
-            };
+              .pipe(mapError());
+            return yield* result(checklist);
           }
           case "add_items": {
             if (!input.items || input.items.length === 0) {
@@ -185,18 +341,16 @@ export const layer = McpToolAccess.toLayer(ThreadChecklistToolkit, {
                 "Action 'add_items' requires a non-empty 'items' array.",
               );
             }
+            const normalizedItems = yield* normalizeDraftItems(input.items);
             const checklist = yield* service
               .addItems({
                 threadId,
+                ...target,
                 ...(input.title !== undefined ? { title: input.title } : {}),
-                items: input.items,
+                items: normalizedItems,
               })
-              .pipe(Effect.mapError(toMcpFailure));
-            return {
-              threadId,
-              checklist,
-              summary: summarizeThreadChecklist(checklist),
-            };
+              .pipe(mapError());
+            return yield* result(checklist);
           }
           case "update_items": {
             if (!input.updates || input.updates.length === 0) {
@@ -204,26 +358,19 @@ export const layer = McpToolAccess.toLayer(ThreadChecklistToolkit, {
                 "Action 'update_items' requires a non-empty 'updates' array.",
               );
             }
-            const patches = input.updates.map((patch) => {
-              const status =
-                patch.status ??
-                (patch.checked !== undefined ? (patch.checked ? "done" : "open") : undefined);
-              return {
+            const patches = yield* Effect.forEach(input.updates, (patch) =>
+              Effect.map(resolveStatusAndChecked(patch.status, patch.checked), (status) => ({
                 itemId: patch.itemId,
                 ...(patch.text !== undefined ? { text: patch.text } : {}),
                 ...(status !== undefined ? { status } : {}),
                 ...(patch.section !== undefined ? { section: patch.section } : {}),
                 ...(patch.note !== undefined ? { note: patch.note } : {}),
-              };
-            });
+              })),
+            );
             const checklist = yield* service
-              .updateItems({ threadId, updates: patches })
-              .pipe(Effect.mapError(toMcpFailure));
-            return {
-              threadId,
-              checklist,
-              summary: summarizeThreadChecklist(checklist),
-            };
+              .updateItems({ threadId, ...target, updates: patches })
+              .pipe(mapError(patches.map((patch) => patch.itemId)));
+            return yield* result(checklist);
           }
           case "remove_items": {
             if (!input.itemIds || input.itemIds.length === 0) {
@@ -232,13 +379,9 @@ export const layer = McpToolAccess.toLayer(ThreadChecklistToolkit, {
               );
             }
             const checklist = yield* service
-              .removeItems({ threadId, itemIds: input.itemIds })
-              .pipe(Effect.mapError(toMcpFailure));
-            return {
-              threadId,
-              checklist,
-              summary: summarizeThreadChecklist(checklist),
-            };
+              .removeItems({ threadId, ...target, itemIds: input.itemIds })
+              .pipe(mapError(input.itemIds));
+            return yield* result(checklist);
           }
           case "reorder": {
             const order = input.order ?? input.itemIds?.map((itemId) => ({ itemId })) ?? undefined;
@@ -246,34 +389,52 @@ export const layer = McpToolAccess.toLayer(ThreadChecklistToolkit, {
               return yield* invalidRequest("Action 'reorder' requires 'order' or 'itemIds'.");
             }
             const checklist = yield* service
-              .reorderItems({ threadId, order })
-              .pipe(Effect.mapError(toMcpFailure));
-            return {
-              threadId,
-              checklist,
-              summary: summarizeThreadChecklist(checklist),
-            };
+              .reorderItems({ threadId, ...target, order })
+              .pipe(mapError(order.map((entry) => entry.itemId)));
+            return yield* result(checklist);
           }
           case "set_title": {
             if (input.title === undefined) {
               return yield* invalidRequest("Action 'set_title' requires 'title'.");
             }
             const checklist = yield* service
-              .setTitle({ threadId, title: input.title })
-              .pipe(Effect.mapError(toMcpFailure));
-            return {
-              threadId,
-              checklist,
-              summary: summarizeThreadChecklist(checklist),
-            };
+              .setTitle({ threadId, ...target, title: input.title })
+              .pipe(mapError());
+            return yield* result(checklist);
+          }
+          case "create_checklist": {
+            if (input.title === undefined) {
+              return yield* invalidRequest("Action 'create_checklist' requires 'title'.");
+            }
+            const normalizedItems =
+              input.items === undefined ? undefined : yield* normalizeDraftItems(input.items);
+            const checklist = yield* service
+              .create({
+                threadId,
+                ...target,
+                title: input.title,
+                ...(normalizedItems !== undefined ? { items: normalizedItems } : {}),
+              })
+              .pipe(mapError());
+            return yield* result(checklist);
           }
           case "clear": {
-            const result = yield* service.clear(threadId).pipe(Effect.mapError(toMcpFailure));
+            const cleared = yield* service.clear(threadId, checklistId).pipe(mapError());
+            if (!cleared.cleared && checklistId !== undefined) {
+              return yield* mapChecklistError(
+                service,
+                threadId,
+                checklistId,
+                new ThreadChecklistError({ code: "checklist_not_found" }),
+              ).pipe(Effect.flatMap(Effect.fail));
+            }
+            const remaining = yield* result(null);
             return {
-              threadId,
-              checklist: null,
-              summary: summarizeThreadChecklist(null),
-              cleared: result.cleared,
+              ...remaining,
+              cleared: cleared.cleared,
+              ...(cleared.checklistId !== undefined
+                ? { clearedChecklistId: cleared.checklistId }
+                : {}),
             };
           }
         }

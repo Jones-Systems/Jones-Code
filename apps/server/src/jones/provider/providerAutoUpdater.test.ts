@@ -1,10 +1,12 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
-import { assert, describe, it } from "@effect/vitest";
+import { assert, it } from "@effect/vitest";
 import {
+  CALM_HOST_PRESSURE,
   DEFAULT_SERVER_SETTINGS,
   ProviderDriverKind,
   ProviderInstanceId,
   ServerProviderUpdateError,
+  type HostPressure,
   type ServerProvider,
   type ServerSettings,
 } from "@t3tools/contracts";
@@ -13,11 +15,18 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
+import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
+import * as HostPowerMonitor from "../../background/HostPowerMonitor.ts";
+import * as Sqlite from "../../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { ProviderMaintenanceRunner } from "../../provider/providerMaintenanceRunner.ts";
+import * as HostResources from "../../resourceTelemetry/HostResources.ts";
 import { ServerActivation } from "../../serverActivation.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
+import * as TerminalManager from "../../terminal/Manager.ts";
 import * as Fence from "../updates/UpdateAdmissionFence.ts";
 import * as ProviderAutoUpdater from "./providerAutoUpdater.ts";
 
@@ -52,6 +61,8 @@ const fixture = Effect.fn("ProviderAutoUpdater.testFixture")(function* (input: {
   settings?: Partial<ServerSettings>;
   policyOff?: boolean;
   providers?: readonly ServerProvider[];
+  separateInstallations?: boolean;
+  pressure?: Effect.Effect<HostPressure>;
   run: ProviderMaintenanceRunner["Service"]["updateProvider"];
 }) {
   let settings = { ...DEFAULT_SERVER_SETTINGS, ...input.settings };
@@ -59,6 +70,12 @@ const fixture = Effect.fn("ProviderAutoUpdater.testFixture")(function* (input: {
   const activation = yield* Deferred.make<void>();
   const registryChanges = yield* PubSub.unbounded<readonly ServerProvider[]>();
   const settingsChanges = yield* PubSub.unbounded<ServerSettings>();
+  const settingsLayer = Layer.mock(ServerSettingsService)({
+    getSettings: Effect.sync(() => settings),
+    streamChanges: Stream.fromPubSub(settingsChanges),
+    subscribeChanges: PubSub.subscribe(settingsChanges).pipe(Effect.map(Stream.fromSubscription)),
+  });
+  const power = yield* HostPowerMonitor.make();
   const fence = yield* Fence.make;
   const policy = yield* ManagedPolicy.fromDocument(
     "synthetic",
@@ -74,21 +91,27 @@ const fixture = Effect.fn("ProviderAutoUpdater.testFixture")(function* (input: {
           Layer.succeed(ServerActivation, Deferred.await(activation)),
           Layer.succeed(ManagedPolicy.ManagedPolicy, policy),
           Layer.succeed(Fence.UpdateAdmissionFence, fence),
-          Layer.mock(ServerSettingsService)({
-            getSettings: Effect.sync(() => settings),
-            subscribeChanges: PubSub.subscribe(settingsChanges).pipe(
-              Effect.map(Stream.fromSubscription),
-            ),
+          settingsLayer,
+          BackgroundPolicy.layer.pipe(
+            Layer.provide(settingsLayer),
+            Layer.provide(Layer.succeed(HostPowerMonitor.HostPowerMonitor, power)),
+          ),
+          Layer.mock(HostResources.HostResources)({
+            readPressure: input.pressure ?? Effect.succeed(CALM_HOST_PRESSURE),
           }),
+          Layer.mock(TerminalManager.TerminalManager)({ listMetadata: Effect.succeed([]) }),
           Layer.mock(ProviderRegistry)({
             getProviders: Effect.sync(() => providers),
             streamChanges: Stream.fromPubSub(registryChanges),
-            getProviderMaintenanceCapabilitiesForInstance: () =>
+            getProviderMaintenanceCapabilitiesForInstance: (id) =>
               Effect.succeed({
                 provider: driver,
                 packageName: null,
                 update: null,
-                managedUpdate: { lockKey: "shared-installation", run: () => Effect.void },
+                managedUpdate: {
+                  lockKey: input.separateInstallations ? id : "shared-installation",
+                  run: () => Effect.void,
+                },
               }),
           }),
           Layer.succeed(ProviderMaintenanceRunner, {
@@ -103,6 +126,7 @@ const fixture = Effect.fn("ProviderAutoUpdater.testFixture")(function* (input: {
   );
   return {
     calls,
+    power,
     fence,
     activate: Deferred.succeed(activation, undefined).pipe(Effect.andThen(drain)),
     setProviders: (next: readonly ServerProvider[]) =>
@@ -120,7 +144,127 @@ const fixture = Effect.fn("ProviderAutoUpdater.testFixture")(function* (input: {
   };
 });
 
-describe("background provider updates", () => {
+it.layer(Sqlite.layerMemory)("background provider updates", (it) => {
+  it.effect("serializes separate installations and rechecks settings after each one", () =>
+    Effect.gen(function* () {
+      const complete = yield* Deferred.make<void>();
+      const f = yield* fixture({
+        separateInstallations: true,
+        run: () => Deferred.await(complete).pipe(Effect.as({ providers: [] })),
+      });
+      yield* f.activate;
+      yield* f.setProviders([provider("personal", "2.0.0"), provider("work", "3.0.0")]);
+      assert.deepEqual(f.calls, ["personal"]);
+      yield* f.setSettings({ autoUpdateProviders: false });
+      yield* Deferred.succeed(complete, undefined);
+      yield* drain;
+      assert.deepEqual(f.calls, ["personal"]);
+      yield* f.setSettings({ autoUpdateProviders: true });
+      assert.deepEqual(f.calls, ["personal", "work"]);
+    }),
+  );
+
+  it.effect("coalesces wakeups on battery and under pressure, then retries without a client", () =>
+    Effect.gen(function* () {
+      let samples = 0;
+      const f = yield* fixture({
+        settings: {
+          backgroundActivity: { schemaVersion: 1, profile: "battery-saver", overrides: {} },
+        },
+        pressure: Effect.sync(() => {
+          samples++;
+          return samples === 1
+            ? { ...CALM_HOST_PRESSURE, cpu: "elevated" as const }
+            : CALM_HOST_PRESSURE;
+        }),
+        run: () => Effect.succeed({ providers: [] }),
+      });
+      const onBattery = { ...(yield* f.power.snapshot), onBattery: "true" as const, stale: false };
+      yield* f.power.report(onBattery);
+      yield* f.activate;
+      assert.deepEqual(f.calls, []);
+      assert.equal(samples, 0);
+      yield* f.power.report({ ...onBattery, stale: true });
+      yield* TestClock.adjust("5 minutes");
+      yield* f.setProviders([provider("work", "3.0.0")]);
+      yield* f.setProviders([provider("work", "4.0.0")]);
+      assert.equal(samples, 1);
+      assert.deepEqual(f.calls, []);
+      yield* TestClock.adjust("5 minutes");
+      yield* drain;
+      assert.deepEqual(f.calls, ["work"]);
+      yield* TestClock.adjust("10 minutes");
+      assert.equal(samples, 2);
+    }),
+  );
+
+  it.effect("leaves a release eligible while a run or manual update is active", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_runs
+          (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+        VALUES ('run:active', 'thread:test', 1, 'codex', 'running', ${checkedAt}, '{}')
+      `;
+      const f = yield* fixture({ run: () => Effect.succeed({ providers: [] }) });
+      yield* f.activate;
+      yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'completed' WHERE run_id = 'run:active'`;
+      assert.deepEqual(f.calls, []);
+      yield* Effect.scoped(
+        f.fence.providerUpdateUse.pipe(Effect.andThen(TestClock.adjust("5 minutes"))),
+      );
+      assert.deepEqual(f.calls, []);
+      yield* TestClock.adjust("5 minutes");
+      yield* drain;
+      assert.deepEqual(f.calls, ["personal"]);
+    }),
+  );
+
+  it.effect("does not launch a withdrawn advisory after a slow host sample", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const sample = yield* Deferred.make<HostPressure>();
+      const f = yield* fixture({
+        pressure: Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(sample))),
+        run: () => Effect.succeed({ providers: [] }),
+      });
+      yield* f.activate;
+      assert.deepEqual(f.calls, []);
+      yield* Deferred.await(started);
+      yield* f.setProviders([]);
+      yield* Deferred.succeed(sample, CALM_HOST_PRESSURE);
+      yield* drain;
+      assert.deepEqual(f.calls, []);
+      yield* f.setProviders([provider("personal", "2.0.0")]);
+      assert.deepEqual(f.calls, ["personal"]);
+    }),
+  );
+
+  it.effect("backs off after an admission race without consuming the release", () =>
+    Effect.gen(function* () {
+      let refused = false;
+      const f = yield* fixture({
+        run: () => {
+          if (refused) return Effect.succeed({ providers: [] });
+          refused = true;
+          return Effect.fail(
+            new ServerProviderUpdateError({
+              provider: driver,
+              reason: "synthetic",
+              cause: new Fence.UpdateAdmissionRefused({ phase: "installing" }),
+            }),
+          );
+        },
+      });
+      yield* f.activate;
+      yield* f.setProviders([provider("work", "2.0.0")]);
+      assert.deepEqual(f.calls, ["personal"]);
+      yield* TestClock.adjust("5 minutes");
+      yield* drain;
+      assert.deepEqual(f.calls, ["personal", "work"]);
+    }),
+  );
+
   it.effect.each(["failed", "unchanged", "throw"] as const)(
     "deduplicates sibling work and waits for a newer release after %s",
     (result) =>

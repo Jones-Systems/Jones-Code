@@ -51,7 +51,9 @@ Known shared consumers:
   [the status-filter model](../../apps/web/src/jones/threadStatusFilter/model.ts).
   A proposed plan alone creates no input status; explicit own/child requests and
   native approvals retain precedence. Working includes displayed Waiting rows in
-  its count and selection; double-click Hide working excludes both. Filtering
+  its count and selection; double-click Hide working excludes both. Triple-click
+  opens Recent: one list of unsettled, awake threads by the user's own latest message,
+  without groups, pins or reordering; the next click returns to All. Other filtering
   preserves the roster order, including pin order. Counts and positive status
   selections include only unsettled top-level threads, excluding forks, subagents and
   delegated tasks even when their parent is unavailable. The optional activity window
@@ -150,6 +152,26 @@ and an ordinary no-response message. Inspect the existing mobile thread list and
 pending-work sheet as well as the shared desktop renderer. These journeys require
 feature-revision evidence before being reported as verified.
 
+### Jarvis controls in the running-agents pill
+
+Hover or focus the [running-agents pill](../../apps/web/src/jones/runningAgents/RunningAgentsPill.tsx)
+in the sidebar header to see machine counts and Jarvis status. Move into the
+card to dismiss a delivery alert, then verify a different capture can show a
+new alert. Right-click the pill or press Shift+F10 for desktop Jarvis controls.
+Exercise ready, muted, recording, off, and offline with a synthetic bridge.
+
+A Dispatcher-stage alert, such as an unknown dispatch outcome, shows
+**Open Dispatcher** beside **Dismiss** when Jarvis recorded the Dispatcher
+thread that received the original delivery. It opens that thread in the main
+window through the sidebar's thread navigation and leaves the alert in place;
+it never dismisses, retries or resends the delivery. A dispatched alert with no
+recorded thread, or one on an environment this app does not know, keeps the
+button disabled with an inline reason instead of opening the current
+Dispatcher. Local capture alerts such as a missing wake word offer **Dismiss**
+only. A saved but disconnected environment opens the thread view's own
+unavailable state.
+The Appearance previews share the pill and show its configured icons and styles.
+
 ### Sidebar build label
 
 The environment-filter footer in current and legacy sidebars, and the Settings
@@ -178,8 +200,10 @@ Settings, legacy navigation and packaged native shells were not exercised.
 mounts [ThreadRelationshipsControl](../../apps/web/src/components/chat/ThreadRelationshipsControl.tsx).
 Its [Linked section](../../apps/web/src/jones/linkedThreads/LinkedThreadsSection.tsx)
 starts collapsed and resets closed when the selected thread changes. The header
-shows distinct related threads, a plus sign for incomplete results, the running
-agent count and a Continued shortcut when a successor exists. Expanding it
+shows distinct related threads, a plus sign for incomplete results and a Continued
+shortcut when a successor exists. It counts pending, starting and queued tasks
+as pending, separately from running agents, even before a child thread appears.
+For retries, the latest task owns the child row after reconnect. Expanding it
 exposes Continuations, Parents, Delegated tasks, Side chats, Children, and Siblings & peers.
 The groups retain fork ancestry, context transfers, previous agents and their
 existing task controls. A related thread appears once, with additional

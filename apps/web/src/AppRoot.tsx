@@ -4,7 +4,6 @@ import { ElectronBrowserHost } from "./browser/ElectronBrowserHost";
 import { QuitHoldOverlay } from "./components/QuitHoldOverlay";
 import { FleetController } from "./jones/fleetUpdates/FleetController";
 import { InstallPlanController } from "./jones/installStatus/InstallPlanController";
-import { CompanionController } from "./jones/previewCompanion/CompanionController";
 import { MonitorController } from "./jones/threadMonitor/MonitorController";
 import { I18nProvider } from "./i18n/I18nProvider";
 import { AppAtomRegistryProvider } from "./rpc/atomRegistry";
@@ -17,7 +16,6 @@ export function AppRoot({ router }: { readonly router: AppRouter }) {
       <AppAtomRegistryProvider>
         <RouterProvider router={router} />
         <MonitorController router={router} />
-        <CompanionController />
         <FleetController />
         <InstallPlanController />
         <ElectronBrowserHost />

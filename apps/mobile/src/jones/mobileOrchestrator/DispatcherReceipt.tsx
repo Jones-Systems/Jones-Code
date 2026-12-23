@@ -120,6 +120,7 @@ export function dispatcherFallbackAction(
 
 export function DispatcherReceipt(
   props: DispatcherReceiptProps & {
+    readonly answered?: boolean;
     readonly receipt: Receipt;
     readonly projection: OrchestrationV2ThreadProjection | undefined;
   },
@@ -138,6 +139,7 @@ export function DispatcherReceipt(
     routing,
     routingUnconfirmed: routing.includes(null),
   });
+  if (presentation.tile === "working" && (props.answered || receipt.status === null)) return null;
   if (presentation.tile === "clear" && (!props.showReceipts || !destinations.length)) return null;
   const issue = presentation.tile === "issue" ? presentation.issue : null;
   const title = issue
@@ -159,7 +161,9 @@ export function DispatcherReceipt(
       title={title}
       subtitle={props.thread.title}
       composerVisible={props.composerVisible}
-      notification={presentation.notification}
+      notification={
+        issue ? { ...request, kind: "failure", messageId: receipt.messageId, issue } : null
+      }
       detail={issue ? dispatcherIssueDetail(issue, failure, gt) : undefined}
       text={receipt.text}
       attachmentNames={receipt.attachments}

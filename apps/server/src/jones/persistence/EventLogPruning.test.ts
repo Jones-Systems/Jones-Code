@@ -35,6 +35,13 @@ interface Reader {
 }
 const readers: ReadonlyArray<Reader> = [
   {
+    file: "orchestration/PreparedCheckout.ts",
+    classification: "tolerate",
+    after:
+      "A missing preparation or materialization event cannot authorize setup in the thread's current checkout.",
+    proof: "orchestration-sync-597f909c/ThreadLaunchService.test.ts (Auto checkout retry)",
+  },
+  {
     file: "mcp/clientLaunch/ClientLaunchService.ts",
     classification: "tolerate",
     after:
@@ -274,6 +281,14 @@ const readers: ReadonlyArray<Reader> = [
     after:
       "Receipt without recorded events reports creation and first-message delivery unknown, never accepted.",
     proof: "orchestration/deliveryEvidence.test.ts (launch-unproven-claim)",
+  },
+  {
+    file: "accountRouting/codexPrePromptFailover.ts",
+    classification: "tolerate",
+    after:
+      "The pruner retains thread.created. A missing run.created denies replacement because the original attempt and message cannot be proved. Worker retries recognize committed replacements from the attempt projection.",
+    proof:
+      "codexFailover/CodexFailover.integration.test.ts (worker retry). Missing birth is reasoned from the replacement guard.",
   },
   {
     file: "providerRetirement/providerRecoveryPublication.ts",

@@ -30,14 +30,19 @@ import {
   sentMessageFromToolItem,
 } from "@t3tools/shared/toolOutput";
 import {
+  threadChecklistCardFromToolItem,
+  type ThreadChecklistCardReference,
+} from "./jones/threadChecklist/chatCardEntry";
+import {
   contextCompactionLabel,
   workEntryIndicatesToolFailure,
 } from "@t3tools/client-runtime/work-log/presentation";
 import type { ThreadCheckpointSummary } from "@t3tools/client-runtime/state/thread-checkpoints";
 import type { ThreadHistoryGapSeam } from "@t3tools/client-runtime/state/threads";
-import type {
-  ThreadPendingApproval,
-  ThreadPendingUserInput,
+import {
+  sortPendingUserInputs,
+  type ThreadPendingApproval,
+  type ThreadPendingUserInput,
 } from "@t3tools/client-runtime/state/thread-requests";
 import type { ThreadRunSummary, ThreadRuntimeSummary } from "@t3tools/client-runtime/state/shell";
 import { threadRuntimeHasInterruptibleRun } from "@t3tools/client-runtime/state/thread-execution";
@@ -145,6 +150,13 @@ export type TimelineEntry = (
     }
   | {
       readonly id: string;
+      readonly kind: "thread-checklist";
+      readonly createdAt: string;
+      readonly runId: RunId | null;
+      readonly checklistCard: ThreadChecklistCardReference;
+    }
+  | {
+      readonly id: string;
       readonly kind: "mcp-app";
       readonly createdAt: string;
       readonly runId: RunId | null;
@@ -247,7 +259,8 @@ export function derivePendingApprovals(
 export function derivePendingUserInputs(
   inputs: ReadonlyArray<ThreadPendingUserInput>,
 ): ThreadPendingUserInput[] {
-  return [...inputs].toSorted((left, right) => left.createdAt.localeCompare(right.createdAt));
+  // Jones: blocking requests show first; see sortPendingUserInputs.
+  return sortPendingUserInputs(inputs);
 }
 
 function planItemTime(
@@ -828,6 +841,24 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
         historyOrdinal: item.ordinal,
         runId: item.runId,
         htmlRender,
+        ...attemptMetadata,
+      });
+      continue;
+    }
+
+    // Jones: a checklist tool call with showInChat becomes a live checklist card.
+    const checklistCard =
+      item.type === "dynamic_tool" && item.status === "completed"
+        ? threadChecklistCardFromToolItem(item)
+        : undefined;
+    if (checklistCard !== undefined) {
+      entries.push({
+        id: item.id,
+        kind: "thread-checklist",
+        createdAt,
+        historyOrdinal: item.ordinal,
+        runId: item.runId,
+        checklistCard,
         ...attemptMetadata,
       });
       continue;

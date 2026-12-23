@@ -250,6 +250,11 @@ function startWithMissingWorktree(
     readonly branch: string | null;
     readonly failedRestore?: boolean;
     readonly replay?: boolean;
+    /** Replaces the triggering message's identity and provenance fields. */
+    readonly message?: Record<string, unknown>;
+    readonly relationshipToParent?: "subagent" | "fork";
+    /** Requests the thread already has when the turn starts. */
+    readonly requests?: ReadonlyArray<Record<string, unknown>>;
   },
   createWorktreeFailure?: GitCommandError,
 ) {
@@ -263,7 +268,10 @@ function startWithMissingWorktree(
   const providerSessionId = ProviderSessionId.make(
     "provider_session_provider_turn_start_projection_failure",
   );
-  const messageId = MessageId.make("message_provider_turn_start_projection_failure");
+  const messageId = MessageId.make(
+    (recovery?.message?.id as string | undefined) ??
+      "message_provider_turn_start_projection_failure",
+  );
   const recoveryId = RuntimeRequestId.make("earlier-checkout-recovery");
   const checkpointScopeId = CheckpointScopeId.make(
     "checkpoint_scope_provider_turn_start_projection_failure",
@@ -278,7 +286,11 @@ function startWithMissingWorktree(
       deletedAt: null,
       settledAt: null,
       worktreePath,
-      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+      lineage: {
+        parentThreadId: null,
+        relationshipToParent: recovery?.relationshipToParent ?? null,
+        rootThreadId: threadId,
+      },
     },
     runs: [
       {
@@ -295,6 +307,7 @@ function startWithMissingWorktree(
         providerThreadId,
         userMessageId: messageId,
         ordinal: 2,
+        startedAt: null,
       },
     ],
     nodes: [{ id: rootNodeId, runId, kind: "root_turn", checkpointScopeId }],
@@ -315,6 +328,7 @@ function startWithMissingWorktree(
         text: "Continue",
         attachments: [],
         ...(recovery === undefined ? {} : { createdBy: "user", creationSource: "web" }),
+        ...recovery?.message,
         ...(!branchAnswer
           ? {}
           : {
@@ -330,7 +344,7 @@ function startWithMissingWorktree(
     contextHandoffs: [],
     contextTransfers: [],
     turnItems: [],
-    runtimeRequests: [],
+    runtimeRequests: recovery?.requests ?? [],
   } as unknown as OrchestrationV2ThreadProjection;
   let projectionReadCount = 0;
   const writeIfRunCurrent = vi.fn(
@@ -595,6 +609,257 @@ effectIt.effect.each([
       expect(request?.questions[0]?.question).toMatch(/remote or branch could not be resolved/);
     expect(harness.startRootRun).not.toHaveBeenCalled();
     expect(harness.createWorktree).not.toHaveBeenCalled();
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+const ownerAnswerId = "async-answer:user-response-owner-answer";
+
+// An owner's answer to a deferred question reaches the turn as a server-created message. It must
+// be offered the same recovery as a typed message, with the answer kept for the recovered turn.
+effectIt.effect("offers recovery when the owner's deferred answer starts the turn", () =>
+  Effect.gen(function* () {
+    const f = yield* startRecreationFixture;
+    const harness = startWithMissingWorktree(
+      `${f.root}/managed/project/removed`,
+      {
+        [`${f.root}/managed`]: `${f.root}/managed`,
+        [`${f.root}/managed/project`]: `${f.root}/managed/project`,
+      },
+      {
+        projectRoot: f.repo,
+        baseDir: `${f.root}/state`,
+        worktreesDir: `${f.root}/managed`,
+        fileSystem: f.fs,
+      },
+      {
+        branch: "feature/restore",
+        message: {
+          id: ownerAnswerId,
+          text: "Use the second option",
+          createdBy: "user",
+          creationSource: "server",
+          context: {
+            version: 1,
+            records: [],
+            ownerAnswer: { requestId: "user-response-owner-answer" },
+          },
+        },
+      },
+    );
+    yield* harness.run;
+    const { messages, turnItems, runtimeRequests } = harness.projection();
+    expect(messages[0]?.text).toBe("Use the second option");
+    expect(turnItems.find((item) => item.type === "user_input_request")?.questions[0]?.id).toBe(
+      "checkout-recovery",
+    );
+    expect(runtimeRequests).toMatchObject([
+      {
+        status: "pending",
+        responseCapability: { type: "message", checkoutRecovery: { messageId: ownerAnswerId } },
+      },
+    ]);
+    expect(harness.startRootRun).not.toHaveBeenCalled();
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+effectIt.effect.each([
+  {
+    label: "an answer an agent relayed",
+    message: { id: ownerAnswerId, createdBy: "user", creationSource: "server" },
+  },
+  {
+    label: "a marked answer sent from another thread",
+    message: {
+      id: ownerAnswerId,
+      createdBy: "user",
+      creationSource: "server",
+      senderThreadId: "sender-thread",
+      context: {
+        version: 1,
+        records: [],
+        ownerAnswer: { requestId: "user-response-owner-answer" },
+      },
+    },
+  },
+  {
+    label: "a marker on a message that is not that answer",
+    message: {
+      createdBy: "user",
+      creationSource: "server",
+      context: {
+        version: 1,
+        records: [],
+        ownerAnswer: { requestId: "user-response-owner-answer" },
+      },
+    },
+  },
+])("does not offer checkout recovery for $label", ({ message }) =>
+  Effect.gen(function* () {
+    const f = yield* startRecreationFixture;
+    const harness = startWithMissingWorktree(
+      `${f.root}/managed/project/removed`,
+      {
+        [`${f.root}/managed`]: `${f.root}/managed`,
+        [`${f.root}/managed/project`]: `${f.root}/managed/project`,
+      },
+      {
+        projectRoot: f.repo,
+        baseDir: `${f.root}/state`,
+        worktreesDir: `${f.root}/managed`,
+        fileSystem: f.fs,
+      },
+      { branch: "feature/restore", message },
+    );
+    const error = yield* harness.start;
+    expect(error).toMatchObject({ cause: { reason: "source_unavailable" } });
+    expect(harness.projection().runtimeRequests).toEqual([]);
+    expect(harness.startRootRun).not.toHaveBeenCalled();
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+const automaticWakes = [
+  {
+    label: "a child task's result",
+    message: {
+      createdBy: "agent",
+      creationSource: "server",
+      delegatedCompletion: { parentRunId: "parent-run", generation: 1, taskIds: ["task"] },
+    },
+  },
+  {
+    label: "a pull request watch",
+    message: {
+      createdBy: "agent",
+      creationSource: "server",
+      notification: { source: { kind: "monitor" }, outcome: "updated" },
+    },
+  },
+  {
+    label: "a message from another thread",
+    message: { createdBy: "agent", creationSource: "mcp", senderThreadId: "sender-thread" },
+  },
+] as const;
+const [childResult, pullRequestWatch, peerMessage] = automaticWakes;
+
+const openCheckoutQuestion = (worktreePath: string) => ({
+  id: "checkout-recovery:earlier-run",
+  nodeId: "earlier-question",
+  kind: "user_input",
+  status: "pending",
+  responseCapability: {
+    type: "message",
+    checkoutRecovery: { worktreePath, branch: "feature/restore", messageId: "earlier-message" },
+  },
+});
+
+const wakeWithMissingCheckout = Effect.fnUntraced(function* (
+  recovery: (
+    worktreePath: string,
+  ) => Omit<NonNullable<Parameters<typeof startWithMissingWorktree>[3]>, "branch">,
+) {
+  const f = yield* startRecreationFixture;
+  const worktreePath = `${f.root}/managed/project/removed`;
+  return startWithMissingWorktree(
+    worktreePath,
+    {
+      [`${f.root}/managed`]: `${f.root}/managed`,
+      [`${f.root}/managed/project`]: `${f.root}/managed/project`,
+    },
+    {
+      projectRoot: f.repo,
+      baseDir: `${f.root}/state`,
+      worktreesDir: `${f.root}/managed`,
+      fileSystem: f.fs,
+    },
+    { branch: "feature/restore", ...recovery(worktreePath) },
+  );
+});
+
+// Nobody is at the keyboard for these, so failing one loses it. It waits in the queue instead,
+// and the owner gets the question a typed message would raise.
+effectIt.effect.each(automaticWakes)(
+  "keeps $label queued and asks the owner about its missing checkout",
+  ({ message }) =>
+    Effect.gen(function* () {
+      const harness = yield* wakeWithMissingCheckout(() => ({ message }));
+      yield* harness.run;
+      const { runs, turnItems, runtimeRequests } = harness.projection();
+      expect(runs).toMatchObject([{ status: "queued", queueHeld: true, completedAt: null }]);
+      expect(runtimeRequests).toMatchObject([
+        {
+          status: "pending",
+          responseCapability: {
+            type: "message",
+            checkoutRecovery: { branch: "feature/restore", messageId: runs[0]?.userMessageId },
+          },
+        },
+      ]);
+      const question = turnItems.find((item) => item.type === "user_input_request");
+      expect(question?.questions[0]?.options.map((option) => option.value)).toEqual([
+        "conversation",
+        "branch",
+        "default",
+      ]);
+      expect(turnItems.filter((item) => item.type === "error")).toEqual([]);
+      expect(harness.startRootRun).not.toHaveBeenCalled();
+      expect(harness.createWorktree).not.toHaveBeenCalled();
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+effectIt.effect("a second wake waits for the open checkout question without asking again", () =>
+  Effect.gen(function* () {
+    const harness = yield* wakeWithMissingCheckout((worktreePath) => ({
+      message: childResult.message,
+      requests: [openCheckoutQuestion(worktreePath)],
+    }));
+    yield* harness.run;
+    const { runs, turnItems, runtimeRequests } = harness.projection();
+    expect(runs).toMatchObject([{ status: "queued", queueHeld: true }]);
+    expect(runtimeRequests.map((request) => request.id)).toEqual(["checkout-recovery:earlier-run"]);
+    expect(turnItems).toEqual([]);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+effectIt.effect("a wake whose recovery choice failed waits again under a new question", () =>
+  Effect.gen(function* () {
+    const askedId = "checkout-recovery:run_provider_turn_start_projection_failure";
+    const harness = yield* wakeWithMissingCheckout(() => ({
+      failedRestore: true,
+      message: childResult.message,
+      requests: [{ id: askedId, status: "resolved", responseCapability: { type: "message" } }],
+    }));
+    yield* harness.run;
+    const { runs, turnItems, runtimeRequests } = harness.projection();
+    expect(runs).toMatchObject([{ status: "queued", queueHeld: true }]);
+    expect(runtimeRequests.map(({ id, status }) => [id, status])).toEqual([
+      [askedId, "resolved"],
+      [`${askedId}:2`, "pending"],
+    ]);
+    const question = turnItems.find((item) => item.type === "user_input_request");
+    expect(question?.questions[0]?.question).toMatch(/remote or branch could not be resolved/);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+effectIt.effect.each([
+  {
+    label: "a subagent thread's wake",
+    recovery: { relationshipToParent: "subagent" as const, message: peerMessage.message },
+  },
+  {
+    label: "a scheduled task",
+    recovery: { message: { ...pullRequestWatch.message, scheduledTaskId: "scheduled-task" } },
+  },
+  {
+    label: "buffered provider output",
+    recovery: { message: { ...pullRequestWatch.message, creationSource: "provider" } },
+  },
+])("still fails $label on a missing checkout", ({ recovery }) =>
+  Effect.gen(function* () {
+    const harness = yield* wakeWithMissingCheckout(() => recovery);
+    const error = yield* harness.start;
+    expect(error).toMatchObject({ cause: { reason: "source_unavailable" } });
+    expect(harness.projection().runs[0]?.status).not.toBe("queued");
+    expect(harness.projection().runtimeRequests).toEqual([]);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
@@ -2383,6 +2648,42 @@ effectIt.effect.each(["attached", "unproved-adapter", "explicit-worktree"] as co
         expect(harness.open).not.toHaveBeenCalled();
         expect(harness.startTurn).not.toHaveBeenCalled();
       }
+    }),
+);
+
+effectIt.effect(
+  "conversation start surfaces its failure reason on the final retry instead of a generic start error",
+  () =>
+    Effect.gen(function* () {
+      const startError = new ConversationPolicy.ConversationWorkspaceError({
+        threadId: "thread-1",
+        reason: "storage",
+        cause: new Error("Conversation directory identity changed"),
+      });
+      const harness = makeLocalCommandHarness({
+        text: "Continue",
+        conversations: {
+          lookup: () => Effect.succeed(null),
+          startTurn: () => Effect.fail(startError),
+        },
+      });
+      const retriableFailure = yield* harness.startWithRetry.pipe(Effect.flip);
+      expect(retriableFailure.cause).toEqual(startError);
+      expect(harness.projection().runs.at(-1)?.status).toBe("starting");
+
+      yield* harness.start;
+      expect(harness.projection().runs.at(-1)?.status).toBe("failed");
+      expect(harness.projection().turnItems).toMatchObject([
+        {
+          type: "error",
+          status: "failed",
+          title: "Couldn't open conversation workspace",
+          failure: {
+            message: "Conversation directory identity changed",
+          },
+        },
+      ]);
+      expect(harness.open).not.toHaveBeenCalled();
     }),
 );
 

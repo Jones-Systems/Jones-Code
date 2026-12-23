@@ -150,11 +150,6 @@ import {
 import { QueuedMessageIcon } from "./queued-message-icon";
 import { shouldFadeThreadRow } from "./thread-row-emphasis";
 import { ThreadSearchMatchExcerpt } from "./thread-search-match";
-import {
-  ThreadHostPressureIcon,
-  showThreadHostPressureNote,
-  useThreadHostPressureNote,
-} from "./ThreadHostPressureIcon";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { pullRequestStatus } from "../pull-requests/pullRequestStatus";
@@ -1595,8 +1590,6 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const pendingLabel = gt({ context: "thread waiting to sync with its environment" })`Pending`;
   const timeLabel = pendingSync ? pendingLabel : props.timeLabel;
   const { snoozeWakeLabelText } = props;
-  const liveHostPressure = useThreadHostPressureNote(thread.environmentId, thread.id);
-  const hostPressure = props.preview ? null : liveHostPressure;
   const firstIssue = thread.issues?.[0];
   const issueCount = thread.issues?.length ?? 0;
   const issueBadgeLabel =
@@ -1625,11 +1618,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     },
     m,
   );
-  const rowAccessibilityLabel = [
-    baseAccessibilityLabel,
-    props.routedUnseen ? gt`Routed` : null,
-    hostPressure?.title,
-  ]
+  const rowAccessibilityLabel = [baseAccessibilityLabel, props.routedUnseen ? gt`Routed` : null]
     .filter(Boolean)
     .join(", ");
 
@@ -1662,9 +1651,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       ...(showsWoke && !pendingSync && !props.preview
         ? [{ name: "dismissWoke", label: gt`Dismiss Woke notification` }]
         : []),
-      ...(hostPressure ? [{ name: "hostPressure", label: hostPressure.title }] : []),
     ],
-    [gt, hostPressure, issueBadgeLabel, pendingSync, prBadgeLabel, props.preview, showsWoke],
+    [gt, issueBadgeLabel, pendingSync, prBadgeLabel, props.preview, showsWoke],
   );
 
   const handleDelete = useCallback(() => onDeleteThread(thread), [onDeleteThread, thread]);
@@ -2372,7 +2360,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   };
   const showsError =
     (rawStatus === "failed" || rawStatus === "limited") && Boolean(thread.runtime?.lastError);
-  const hasTopTrailing = Boolean(props.hasQueuedMessages || pinnedRow || hostPressure);
+  const hasTopTrailing = Boolean(props.hasQueuedMessages || pinnedRow);
   const statusNode = pendingSync ? (
     <Text className={cn("text-xs", rowItemContent.tone.time)}>{pendingLabel}</Text>
   ) : showsWoke ? (
@@ -2427,14 +2415,6 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
                     : rowAppearance.mutedIconTintClassName
                 }
                 type="monochrome"
-              />
-            ) : null}
-            {hostPressure ? (
-              <ThreadHostPressureIcon
-                note={hostPressure}
-                tintColorClassName={
-                  selected ? selectedThreadRowColors.iconTintClassName : "accent-warning-foreground"
-                }
               />
             ) : null}
           </>
@@ -2525,18 +2505,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       ...(inFolder && showsWoke && !pendingSync && !props.preview
         ? [{ name: "dismissWoke", label: gt`Dismiss Woke notification` }]
         : []),
-      ...(hostPressure ? [{ name: "hostPressure", label: hostPressure.title }] : []),
     ],
-    [
-      gt,
-      hostPressure,
-      inFolder,
-      issueBadgeLabel,
-      pendingSync,
-      props.preview,
-      showsSlimIssues,
-      showsWoke,
-    ],
+    [gt, inFolder, issueBadgeLabel, pendingSync, props.preview, showsSlimIssues, showsWoke],
   );
 
   const selectionHint = multiSelected ? gt`Deselects this thread.` : gt`Selects this thread.`;
@@ -2595,9 +2565,6 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
                 if (event.nativeEvent.actionName === "openPullRequests") handleOpenPullRequests();
                 if (event.nativeEvent.actionName === "openIssues") handleOpenIssues();
                 if (event.nativeEvent.actionName === "dismissWoke") handleAcknowledgeWoke();
-                if (event.nativeEvent.actionName === "hostPressure" && hostPressure) {
-                  showThreadHostPressureNote(hostPressure);
-                }
               }
         }
         {...rowPress(close)}
@@ -2648,9 +2615,6 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             : (event) => {
                 if (event.nativeEvent.actionName === "openIssues") handleOpenIssues();
                 if (event.nativeEvent.actionName === "dismissWoke") handleAcknowledgeWoke();
-                if (event.nativeEvent.actionName === "hostPressure" && hostPressure) {
-                  showThreadHostPressureNote(hostPressure);
-                }
               }
         }
         className={rowBackgroundClassName}
@@ -2737,14 +2701,6 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
                   : rowAppearance.mutedIconTintClassName
               }
               type="monochrome"
-            />
-          ) : null}
-          {hostPressure ? (
-            <ThreadHostPressureIcon
-              note={hostPressure}
-              tintColorClassName={
-                selected ? selectedThreadRowColors.iconTintClassName : "accent-warning-foreground"
-              }
             />
           ) : null}
           {showsSlimIssues

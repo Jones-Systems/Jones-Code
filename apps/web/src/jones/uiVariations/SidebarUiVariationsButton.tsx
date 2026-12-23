@@ -146,7 +146,7 @@ export const SidebarUiVariationsButton = memo(function SidebarUiVariationsButton
         <PopoverPopup side="top" align="center" width="auto" padding="compact">
           <div
             style={{ width: `${contentWidthPx}px` }}
-            className="flex max-w-[calc(100vw-3.5rem)] flex-col gap-2"
+            className="flex max-w-[calc(100vw-3.5rem)] min-w-0 flex-col gap-2 wrap-anywhere"
           >
             <div className="flex items-center justify-between gap-2 px-1">
               <span className="text-xs font-semibold text-foreground">
@@ -196,7 +196,7 @@ export const SidebarUiVariationsButton = memo(function SidebarUiVariationsButton
                   void select(null);
                 }}
                 className={cn(
-                  "flex w-full items-center justify-between gap-3 rounded-md px-2 py-1.5 text-left text-xs transition-colors",
+                  "flex w-full items-center justify-between gap-3 rounded-md px-2 py-1.5 text-start text-xs transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
                   isDefaultActive
                     ? "bg-accent text-foreground font-medium"
                     : "text-foreground hover:bg-accent/60 cursor-pointer",
@@ -218,7 +218,7 @@ export const SidebarUiVariationsButton = memo(function SidebarUiVariationsButton
                 const isRemoving = removingId === variation.id;
                 const unseenUpdate = isUnseenUpdate(variation);
                 return (
-                  <div key={variation.id} className="group flex items-center gap-1">
+                  <div key={variation.id} className="flex items-center gap-1">
                     <button
                       type="button"
                       disabled={isBusy || (isActive && !unseenUpdate)}
@@ -227,7 +227,7 @@ export const SidebarUiVariationsButton = memo(function SidebarUiVariationsButton
                         void select(variation.id);
                       }}
                       className={cn(
-                        "flex min-w-0 flex-1 items-center justify-between gap-3 rounded-md px-2 py-1.5 text-left text-xs transition-colors",
+                        "flex min-w-0 flex-1 items-center justify-between gap-3 rounded-md px-2 py-1.5 text-start text-xs transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
                         isActive
                           ? "bg-accent text-foreground font-medium"
                           : "text-foreground hover:bg-accent/60 cursor-pointer",
@@ -235,9 +235,9 @@ export const SidebarUiVariationsButton = memo(function SidebarUiVariationsButton
                       )}
                     >
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate">{variation.name}</span>
+                        <span className="block wrap-anywhere font-medium">{variation.name}</span>
                         {variation.description ? (
-                          <span className="block truncate text-2xs font-normal text-muted-foreground">
+                          <span className="mt-0.5 line-clamp-2 text-2xs font-normal text-muted-foreground">
                             {variation.description}
                           </span>
                         ) : null}
@@ -268,7 +268,7 @@ export const SidebarUiVariationsButton = memo(function SidebarUiVariationsButton
                               disabled={isBusy}
                               aria-label={gt`Remove ${{ name: variation.name }}`}
                               onClick={() => void remove(variation.id)}
-                              className="hidden size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive focus:inline-flex group-hover:inline-flex group-focus-within:inline-flex pointer-coarse:inline-flex disabled:pointer-events-none disabled:opacity-50"
+                              className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50"
                             >
                               {isRemoving ? (
                                 <Loader2Icon className="size-3.5 animate-spin" />

@@ -45,6 +45,7 @@ import { claudeHistoryCommand } from "./cli/claudeHistory.ts";
 import { sshHelperCommand } from "./cli/sshHelper.ts";
 import { serviceCommand } from "./cli/service.ts";
 import { settingsCommand } from "./jones/cli/settings.ts";
+import { checklistCommand } from "./jones/threadChecklists/cli.ts";
 import { workstreamCommand } from "./cli/workstream.ts";
 import { servicePreflightCommand } from "./cli/servicePreflight.ts";
 import { themeCommand } from "./cli/theme.ts";
@@ -115,6 +116,7 @@ export const makeCli = ({ cloudEnabled = hasCloudPublicConfig } = {}) =>
       statusCommand,
       serviceCommand,
       workstreamCommand,
+      checklistCommand,
       settingsCommand,
       updateCommand,
       installCommand,

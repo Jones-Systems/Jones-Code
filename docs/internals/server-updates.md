@@ -583,8 +583,9 @@ actual durations and signed errors as results become known. Retention is eight
 runs, up to 512 steps per run and 2 MiB total. Local medians use successful
 samples in the same database size band by owner, preview status and migration
 ID or explicitly comparable class. The large-database priors for upstream 133
-and 134 come from one observed Laptop run. Other uncalibrated estimates carry
-unknown confidence. Jones and preview batches mark provisional successes as
+and 134 come from one observed Laptop run. An uncalibrated step on an existing
+database is unclassified: the CLI reports its forecast, and its run's total, as
+null. The file keeps a numeric placeholder there so older builds can read it. Jones and preview batches mark provisional successes as
 rolled back on transaction failure. Interrupted records can remain planned.
 The history contains no SQL, paths, payloads or raw errors. These advisory
 measurements have no role in readiness, deadline or recovery decisions.

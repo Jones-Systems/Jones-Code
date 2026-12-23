@@ -10,6 +10,7 @@ import {
   runtime,
   scratch,
   server,
+  v2Receipts,
   writeReceipts,
 } from "./server-result-stubs.node-test-support.mjs";
 
@@ -126,8 +127,16 @@ NodeTest.test("only the trusted manifest step receives tokens, before Vitest dis
     NodeAssert.ok(prepare.includes(required), required);
   NodeAssert.equal(body.match(/secrets\.T3_TASK_CACHE_READ_TOKEN/g).length, 1);
   const run = body.slice(tests, body.indexOf("- *test_receipt", tests));
+  // Only the invalidation epoch crosses into this step. It is not a credential, and the lane
+  // runner scrubs every JONES_SERVER_R2_ name before Vitest starts.
+  NodeAssert.equal(run.match(/JONES_SERVER_R2_CACHE_EPOCH:/g).length, 1);
   NodeAssert.doesNotMatch(
-    run,
+    run
+      .replace(/ +# Main's receipts fingerprint the epoch[^\n]*\n/, "")
+      .replace(
+        / +JONES_SERVER_R2_CACHE_EPOCH: \$\{\{ vars\.JONES_SERVER_R2_CACHE_EPOCH \|\| '' \}\}\n/,
+        "",
+      ),
     /T3_TASK_CACHE|GH_TOKEN|GITHUB_TOKEN|JONES_SERVER_R2_|github\.token|secrets\./,
   );
   NodeAssert.match(run, /steps\.server_manifest\.outcome == 'success'/);
@@ -203,7 +212,7 @@ NodeTest.test("the publisher accepts all eight serial commands from the actual w
   NodeAssert.equal(built.entries, 8);
 });
 
-NodeTest.test("main keeps its serial fresh shards and receipts that name the event", () => {
+NodeTest.test("main keeps a serial fallback and receipts that name the event", () => {
   NodeAssert.match(
     jobs.test_server,
     /TEST_COMMAND: vp run --filter t3 test --shard \$\{\{ matrix\.shard \}\}\/\$\{\{ strategy\.job-total \}\}/,
@@ -216,3 +225,98 @@ NodeTest.test("main keeps its serial fresh shards and receipts that name the eve
   NodeAssert.match(evidence, /event: process\.env\.GITHUB_EVENT_NAME/);
   NodeAssert.match(evidence, /ref: process\.env\.GITHUB_REF/);
 });
+
+// The exact shell condition and command the shard runs, taken from the workflow itself.
+function runShard() {
+  const body = jobs.test_server;
+  const start = body.indexOf("run_shard() {");
+  return body.slice(start, body.indexOf("run_shard 2>&1", start)).replace(/\s+/g, " ");
+}
+
+NodeTest.test("canonical main runs the hosted lanes unless the serial switch is set", () => {
+  const shard = runShard();
+  // Pull requests keep their own condition; main joins them only on its canonical ref and repository.
+  for (const required of [
+    '"$RUNNER_ENVIRONMENT" == github-hosted',
+    '"$RUNNER_OS" == Linux',
+    '"${ImageOS:-}" == ubuntu24',
+    '"$JONES_SERVER_FRESH_CONTROL" != true',
+    '"$GITHUB_EVENT_NAME" == pull_request',
+    '"$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main',
+    '"$GITHUB_REPOSITORY" == Jones-Systems/Jones-Code',
+    '"$JONES_SERVER_MAIN_SERIAL" != true',
+  ])
+    NodeAssert.ok(shard.includes(required), required);
+  NodeAssert.match(
+    shard,
+    /echo "TEST_COMMAND=node scripts\/jones\/ci\/server-hosted-run\.mjs --shard \$\{\{ matrix\.shard \}\}\/\$\{\{ strategy\.job-total \}\}" >> "\$GITHUB_ENV"/,
+  );
+  // The serial command stays the final fallback, so any other event or the switch keeps it.
+  NodeAssert.match(
+    shard,
+    /else echo "Running the server shard fresh\." \$\{\{ env\.TEST_COMMAND \}\} fi/,
+  );
+  // The switch is a job-level variable, so it stays outside the credential-free test step.
+  const condition = jobs.test_server.match(/JONES_SERVER_MAIN_SERIAL: (.*)/)[1];
+  for (const required of [
+    "vars.JONES_SERVER_MAIN_PARALLEL == 'off'",
+    "vars.JONES_SERVER_RESULT_CACHE == 'on'",
+    "!(vars.JONES_TASK_CACHE_URL != '' && vars.JONES_SERVER_R2_CACHE != 'off')",
+  ])
+    NodeAssert.ok(condition.includes(required), required);
+});
+
+NodeTest.test(
+  "the publisher accepts all eight hosted parallel commands from the actual workflow",
+  (t) => {
+    const directory = scratch(t);
+    const command = jobs.test_server.match(
+      /TEST_COMMAND=(node scripts\/jones\/ci\/server-hosted-run\.mjs --shard [^"]+)"/,
+    )[1];
+    const expectedShards = Number(jobs.server_r2_publisher.match(/--expected-shards (\d+)/)[1]);
+    const shards = Array.from({ length: 8 }, (_, index) => [
+      [NodePath.join(server(directory), "src", index + ".test.ts"), [["passes", "passed"]]],
+    ]);
+    const overrides = v2Receipts(shards, "parallel", (index) => ({
+      command: command
+        .replace("${{ matrix.shard }}", String(index + 1))
+        .replace("${{ strategy.job-total }}", String(shards.length)),
+    }));
+    const env = runEnvironment(directory);
+    writeReceipts(env.JONES_SERVER_RECEIPTS_DIR, shards, overrides);
+    const built = buildRunManifest({
+      directory: env.JONES_SERVER_RECEIPTS_DIR,
+      env,
+      serverRoot: server(directory),
+      inputsFor: () => publisherInputs,
+      runtime,
+      expectedShards,
+      now: Date.parse("2026-12-17T10:00:00.000Z"),
+    });
+    NodeAssert.equal(built.entries, 8);
+    NodeAssert.equal(built.executionMode, "parallel");
+  },
+);
+
+NodeTest.test(
+  "the cache epoch reaches the manifest fetch, main's fingerprint and the publisher",
+  () => {
+    const mapping = "JONES_SERVER_R2_CACHE_EPOCH: ${{ vars.JONES_SERVER_R2_CACHE_EPOCH || '' }}";
+    const stepOf = (body, name) => {
+      const start = body.indexOf(`- name: ${name}`);
+      NodeAssert.ok(start >= 0, name);
+      const next = body.indexOf("\n      - ", start + 1);
+      return body.slice(start, next < 0 ? undefined : next);
+    };
+    NodeAssert.ok(stepOf(jobs.test_server, "Prepare R2 server manifest").includes(mapping));
+    NodeAssert.ok(stepOf(jobs.test_server, "Run server tests").includes(mapping));
+    NodeAssert.ok(
+      stepOf(jobs.server_r2_publisher, "Publish the server result manifest").includes(mapping),
+    );
+    // Nowhere else: the epoch is not a credential, but no other step has a reason to read it.
+    for (const [name, body] of Object.entries(jobs)) {
+      const expected = { test_server: 2, server_r2_publisher: 1 }[name] ?? 0;
+      NodeAssert.equal(body.split(mapping).length - 1, expected, name);
+    }
+  },
+);

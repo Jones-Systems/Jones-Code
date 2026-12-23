@@ -212,6 +212,8 @@ import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolve
 import * as ServerCompute from "./jones/serverCompute/ServerCompute.ts";
 import { makePoolObservers } from "./jones/serverParallelism/metrics.ts";
 import * as HostStartAdmissionBroker from "./jones/hostAdmission/HostStartAdmissionBroker.ts";
+import { withLaunchAdmissionObservation } from "./jones/launchAdmission/observeAdmission.ts";
+import * as PressureReading from "./jones/launchAdmission/PressureReading.ts";
 import * as SlotPoolRuntime from "./jones/slotPool/runtime.ts";
 import * as WorkspaceEntries from "./workspace/WorkspaceEntries.ts";
 import * as WorkspaceFolders from "./workspace/WorkspaceFolders.ts";
@@ -430,7 +432,10 @@ const layerUsage = UsageService.layer.pipe(
 );
 
 const layerResourceDiagnostics = Layer.mergeAll(
-  HostResources.layer.pipe(Layer.provide(layerNativeTelemetry)),
+  HostResources.layer.pipe(
+    Layer.provide(layerNativeTelemetry),
+    Layer.provide(PressureReading.layer),
+  ),
   layerResourceTelemetry,
   ProcessDiagnostics.layer.pipe(Layer.provide(layerResourceTelemetry)),
   ProcessResourceMonitor.layer.pipe(Layer.provide(layerResourceTelemetry)),
@@ -659,16 +664,10 @@ const layerTerminal = TerminalManager.layer(
   Layer.provide(layerNativeTelemetry),
 );
 
-// One memoized registration serves placement, ServerBrowser and the companion
-// WebSocket route. A route must never construct a separate host registry.
-const layerPreviewCompanionServices = JonesHttp.previewCompanionServicesLayer.pipe(
-  Layer.provide(DesktopBrowserChannel.layer),
-);
 const layerPreview = Layer.empty.pipe(
   Layer.provideMerge(PreviewTunnel.layer),
   Layer.provideMerge(PreviewManager.layer),
   Layer.provideMerge(layerPortScanner),
-  Layer.provideMerge(layerPreviewCompanionServices),
 );
 
 const layerDevice = DeviceService.layer.pipe(
@@ -768,7 +767,8 @@ const layerScheduledTaskWebhookOrigin = Layer.effect(
 
 const layerStartAdmission = RuntimeLayer.layerStartAdmission;
 
-const layerHostStartAdmission = HostStartAdmissionBroker.layer.pipe(
+const layerHostStartAdmission = withLaunchAdmissionObservation(HostStartAdmissionBroker.layer).pipe(
+  Layer.provide(PressureReading.layer),
   Layer.provide(layerServerEnvironment),
   Layer.provide(ProcessRunner.layer),
 );
@@ -1122,7 +1122,6 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(queueCompatibilityHttpApiLayer),
       JonesHttp.provideConversationAndVoiceReview,
       Layer.provide(Layer.merge(PersonalHttp.layer, JonesHttp.hostStatusHttpApiLayer)),
-      Layer.provide(JonesHttp.previewCompanionHttpApiLayer),
       Layer.provide(OrchestrationHttp.layer),
       Layer.provide(PullRequestHttp.layer),
       Layer.provide(ProjectHttp.layer),
@@ -1140,7 +1139,7 @@ const layerMakeRoutes = Layer.mergeAll(
     LinkThreadHttp.layer,
     DeviceHubProxy.layer,
     ServerBrowserStream.routeLayer,
-    JonesHttp.previewCompanionRouteLayer.pipe(Layer.provide(layerPreviewCompanionServices)),
+    PreviewTunnel.routeLayer,
     ServerHttp.layerStaticAndDevRoute,
     Ws.layer,
     speechStreamRouteLayer,
@@ -1211,7 +1210,6 @@ const layerMakeRoutes = Layer.mergeAll(
     // The same activity instance RunExecutionService reports to, by layer memoization.
     Layer.provide(
       ServerBrowser.layer.pipe(
-        Layer.provide(layerPreviewCompanionServices),
         Layer.provide(Layer.merge(DesktopBrowserChannel.layer, PreviewAgentActivity.layer)),
       ),
     ),

@@ -36,6 +36,7 @@ import { SidebarUpdateArchitectureWarning } from "./SidebarUpdatePill";
 import { observeResize } from "~/lib/observeResize";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useGT } from "gt-react";
+import type { JarvisDispatcherTarget } from "@t3tools/contracts";
 
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   isElectron,
@@ -43,14 +44,16 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   statusFilter,
   onCycleStatusFilter,
   onHideWorkingThreads,
-  onFilterPinnedThreads,
+  onShowRecentThreads,
+  onOpenJarvisDispatcher,
 }: {
   isElectron: boolean;
   statusCounts?: ThreadStatusCounts;
   statusFilter?: ThreadStatusFilter;
   onCycleStatusFilter?: () => void;
   onHideWorkingThreads?: () => void;
-  onFilterPinnedThreads?: () => void;
+  onShowRecentThreads?: () => void;
+  onOpenJarvisDispatcher?: (target: JarvisDispatcherTarget) => void;
 }) {
   const stageLabel = useEnvironmentStageLabel();
   const environmentIdentificationMode = useEnvironmentIdentificationMode();
@@ -98,10 +101,10 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
             filter={statusFilter ?? "all"}
             onCycle={onCycleStatusFilter}
             onHideWorking={onHideWorkingThreads}
-            onPinnedOnly={onFilterPinnedThreads}
+            onRecent={onShowRecentThreads}
           />
         ) : null}
-        <SidebarRunningAgentsPill />
+        <SidebarRunningAgentsPill onOpenDispatcher={onOpenJarvisDispatcher} />
         <SidebarWorkModePill />
         {pillLabel ? (
           <div className="flex h-7 shrink-0 items-center">

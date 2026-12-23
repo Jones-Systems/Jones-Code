@@ -31,7 +31,10 @@ import {
   NewThreadWorkstreamPicker,
   ThreadWorkstreamPicker,
 } from "../jones/composer/NewThreadWorkstreamPicker";
-import { assignNewThreadWorkstream } from "../jones/composer/newThreadWorkstream";
+import {
+  applyNewThreadAlwaysShow,
+  assignNewThreadWorkstream,
+} from "../jones/composer/newThreadWorkstream";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
 import {
   draftRuntimeModeLimitsInstance,
@@ -3650,6 +3653,7 @@ export default function ChatView(props: ChatViewProps) {
     setThreadError,
   });
   const newThreadWorkstreamId = draftThread?.newThreadWorkstreamId ?? null;
+  const newThreadAlwaysShow = draftThread?.newThreadAlwaysShow ?? false;
   const { onSend, captureDetachedSend, importedHistoryChoice } = useComposerSend({
     isImportedHistory: importedHistoryContinuationEligible(serverProjection),
     steeringBlockedByQuestion: pendingQuestionBlocksSteering(pendingUserInputs),
@@ -3728,17 +3732,21 @@ export default function ChatView(props: ChatViewProps) {
     anchorNewTurn,
     acknowledgeActiveThreadWoke,
     onNewThreadAccepted:
-      !embedded && isLocalDraftThread && newThreadWorkstreamId !== null
-        ? (thread) =>
-            void assignNewThreadWorkstream(
-              { environmentId: thread.environmentId, id: thread.threadId },
-              newThreadWorkstreamId,
-              () =>
-                void navigate({
-                  to: "/$environmentId/$threadId",
-                  params: buildThreadRouteParams(thread),
-                }),
-            )
+      !embedded && isLocalDraftThread && (newThreadWorkstreamId !== null || newThreadAlwaysShow)
+        ? (thread) => {
+            const personalThread = { environmentId: thread.environmentId, id: thread.threadId };
+            const openThread = () =>
+              void navigate({
+                to: "/$environmentId/$threadId",
+                params: buildThreadRouteParams(thread),
+              });
+            if (newThreadWorkstreamId !== null) {
+              void assignNewThreadWorkstream(personalThread, newThreadWorkstreamId, openThread);
+            }
+            if (newThreadAlwaysShow) {
+              void applyNewThreadAlwaysShow(personalThread, openThread);
+            }
+          }
         : undefined,
     onSideChat: sideChat.available ? sendSideChatStable : undefined,
     sideChatDisabledReason,
@@ -4567,6 +4575,26 @@ export default function ChatView(props: ChatViewProps) {
                                       thread={mainServerThread}
                                       canOperate={canOperateThread}
                                     />
+                                  ) : !isServerThread &&
+                                    draftId &&
+                                    isLocalDraftThread &&
+                                    !draftThread?.promotedTo ? (
+                                    <NewThreadWorkstreamPicker
+                                      environmentId={environmentId}
+                                      value={newThreadWorkstreamId}
+                                      onChange={(id) =>
+                                        useComposerDraftStore
+                                          .getState()
+                                          .setNewThreadWorkstream(draftId, id)
+                                      }
+                                      alwaysShow={newThreadAlwaysShow}
+                                      onAlwaysShowChange={(alwaysShow) =>
+                                        useComposerDraftStore
+                                          .getState()
+                                          .setNewThreadAlwaysShow(draftId, alwaysShow)
+                                      }
+                                      disabled={isSendBusy || isEnvironmentChanging}
+                                    />
                                   ) : null
                                 }
                                 freshAccountRoutingCapability={
@@ -4831,26 +4859,6 @@ export default function ChatView(props: ChatViewProps) {
                                       : undefined
                                   }
                                   availableEnvironments={logicalProjectEnvironments}
-                                  renderWorkspaceTrailing={
-                                    !isServerThread &&
-                                    draftId &&
-                                    isLocalDraftThread &&
-                                    !draftThread?.promotedTo
-                                      ? (hasWorkspaceControls) => (
-                                          <NewThreadWorkstreamPicker
-                                            environmentId={environmentId}
-                                            value={newThreadWorkstreamId}
-                                            onChange={(id) =>
-                                              useComposerDraftStore
-                                                .getState()
-                                                .setNewThreadWorkstream(draftId, id)
-                                            }
-                                            disabled={isSendBusy || isEnvironmentChanging}
-                                            showContextDivider={hasWorkspaceControls}
-                                          />
-                                        )
-                                      : undefined
-                                  }
                                   trailing={
                                     !isServerThread ? (
                                       <ComposerContextPermissions

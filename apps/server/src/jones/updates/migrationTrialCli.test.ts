@@ -179,7 +179,7 @@ it.layer(
               transaction !== target.transactionId
                 ? null
                 : {
-                    predictedMs: 1000,
+                    predictedMs: null,
                     outcome: "planned",
                     actualMs: null,
                     steps: 1,

@@ -1,4 +1,8 @@
-import { parseCliArgs, tokenizeCliArgs } from "@t3tools/shared/cliArgs";
+import { parseCliArgs } from "@t3tools/shared/cliArgs";
+import {
+  resolveClaudeLaunchOptions,
+  type ClaudeLaunchConfig,
+} from "../../jones/provider/claudeLaunchOptions.ts";
 
 type Arity = "boolean" | "required" | "optional" | "variadic";
 
@@ -65,14 +69,24 @@ function hasUnclosedQuote(input: string): boolean {
   return quote !== undefined;
 }
 
-export function classifyClaudeEvaluatorLaunchArgs(launchArgs: string): ClaudeEvaluatorLaunch {
-  if (hasUnclosedQuote(launchArgs)) {
+export function classifyClaudeEvaluatorLaunchArgs(
+  config: ClaudeLaunchConfig,
+): ClaudeEvaluatorLaunch {
+  const launch = resolveClaudeLaunchOptions(config);
+  if (hasUnclosedQuote(launch.launchArgs)) {
     return {
       qualified: false,
       detail: "Claude remote request evaluation cannot use malformed launch arguments.",
     };
   }
-  const tokens = tokenizeCliArgs(launchArgs);
+  // The evaluator strips task options, but a settings file could change the account or endpoint.
+  if (launch.settingsOverride !== undefined && launch.flags.settings === undefined) {
+    return {
+      qualified: false,
+      detail: "Claude remote request evaluation does not support a configured settings file.",
+    };
+  }
+  const { tokens } = launch;
   const args: Array<string> = [];
   let settingSourcesSeen = false;
   for (let index = 0; index < tokens.length; index++) {

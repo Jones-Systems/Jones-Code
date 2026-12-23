@@ -3905,16 +3905,23 @@ it.effect("one run moving sends a watcher an update about that run, not the whol
     yield* boot(
       Effect.gen(function* () {
         const workflows = yield* Workflows.Workflows;
-        // Half the other runs wait at a gate, half wait on a question to a person.
-        const park = (from: number, to: number) =>
-          Effect.forEach(
+        // Half the other runs wait at a gate, half wait on a question to a person. Wait until
+        // every parked run has reached `waiting` so none finish opening concurrently and coalesce
+        // into the watcher update measured for `mover`.
+        const park = Effect.fnUntraced(function* (from: number, to: number) {
+          const started = yield* Effect.forEach(
             Array.from({ length: to - from }, (_, i) => from + i),
             (i) =>
               i % 2 === 0
                 ? workflows.start("gate", { gate: "south" }, { idempotencyKey: `visit/${i}` })
                 : workflows.start("sorter", { tags: [] }, { idempotencyKey: `asked/${i}` }),
+          );
+          yield* Effect.forEach(
+            started,
+            ({ runId }) => workflows.waitFor(runId, status("waiting")),
             { discard: true },
           );
+        });
         // The size of the first update a watcher gets after `mover` ends, let through a gate or
         // by its question being answered.
         const updateWhen = Effect.fnUntraced(function* (mover: string, by: "signal" | "answer") {

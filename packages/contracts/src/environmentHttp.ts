@@ -128,11 +128,6 @@ import {
 } from "./relay.ts";
 
 import { makeJonesHttpGroups } from "./jones/environmentHttpGroups.ts";
-export {
-  EnvironmentConversationLibraryErrorSchema,
-  EnvironmentConversationLibraryErrorCode,
-  type EnvironmentConversationLibraryError,
-} from "./jones/environmentHttpGroups.ts";
 
 const OptionalBearerHeaders = Schema.Struct({
   authorization: Schema.optionalKey(Schema.String),
@@ -989,7 +984,6 @@ const {
   EnvironmentRemoteAdmissionReviewHttpApi,
   EnvironmentRequestManagementHttpApi,
   EnvironmentPersonalWorkstreamsHttpApi,
-  EnvironmentPreviewCompanionHttpApi,
   EnvironmentImportedHistoryHttpApi,
   EnvironmentJonesUpdatesHttpApi,
   EnvironmentFleetUpdatesHttpApi,
@@ -998,7 +992,6 @@ const {
   EnvironmentWorkQueueMetadataHttpApi: WorkQueueMetadataHttpApi,
   EnvironmentSettlementOriginsHttpApi: SettlementOriginsHttpApi,
   EnvironmentSettlementRestoreHttpApi: SettlementRestoreHttpApi,
-  EnvironmentConversationLibraryHttpApi: ConversationLibraryHttpApi,
   EnvironmentWorkstreamAppearanceHttpApi,
 } = makeJonesHttpGroups({
   OptionalBearerHeaders,
@@ -1483,8 +1476,6 @@ export class ProviderQueueHttpApi extends HttpApiGroup.make("providerQueue")
     }).middleware(EnvironmentAuthenticatedAuth),
   ) {}
 
-export class EnvironmentConversationLibraryHttpApi extends ConversationLibraryHttpApi {}
-
 export class EnvironmentWorkQueueMetadataHttpApi extends WorkQueueMetadataHttpApi {}
 export class EnvironmentSettlementOriginsHttpApi extends SettlementOriginsHttpApi {}
 class EnvironmentSettlementRestoreHttpApi extends SettlementRestoreHttpApi {}
@@ -1544,7 +1535,6 @@ export class EnvironmentHttpApi extends HttpApi.make("environment")
   .add(EnvironmentProjectsHttpApi)
   .add(EnvironmentVoiceHttpApi)
   .add(EnvironmentConnectHttpApi)
-  .add(EnvironmentConversationLibraryHttpApi)
   .add(EnvironmentJonesUpdatesHttpApi)
   .add(EnvironmentFleetUpdatesHttpApi)
   .add(EnvironmentRemoteAdmissionHttpApi)
@@ -1552,6 +1542,5 @@ export class EnvironmentHttpApi extends HttpApi.make("environment")
   .add(EnvironmentRequestManagementHttpApi)
   .add(EnvironmentPersonalWorkstreamsHttpApi)
   .add(EnvironmentImportedHistoryHttpApi)
-  .add(EnvironmentPreviewCompanionHttpApi)
   .add(EnvironmentWebhooksHttpApi)
   .add(EnvironmentPeerLinkHttpApi) {}

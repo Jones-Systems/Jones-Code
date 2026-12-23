@@ -912,6 +912,7 @@ describe("composerDraftStore project draft thread mapping", () => {
     });
     store.setDraftThreadContext(draftId, { worktreeRepositories: ["/local/api"] });
     store.setNewThreadWorkstream(draftId, "workstream-alpha");
+    store.setNewThreadAlwaysShow(draftId, true);
 
     store.setLogicalProjectDraftThreadId("new-logical-key", projectRef, draftId);
     expect(store.getDraftSession(draftId)?.worktreeRepositories).toEqual(["/local/api"]);
@@ -928,6 +929,7 @@ describe("composerDraftStore project draft thread mapping", () => {
       envMode: "worktree",
       startFromOrigin: true,
       newThreadWorkstreamId: "workstream-alpha",
+      newThreadAlwaysShow: true,
     });
     expect(store.getDraftSession(draftId)?.worktreeRepositories).toBeUndefined();
   });
@@ -2000,11 +2002,27 @@ describe("composerDraftStore checkout pull request", () => {
     expect(store().getDraftSession(draftId)?.worktreeRepositories).toEqual([]);
     store().setDraftThreadContext(draftId, { worktreeRepositories: ["/work/api"] });
     store().setNewThreadWorkstream(draftId, "workstream-checkout");
+    store().setNewThreadAlwaysShow(draftId, true);
 
     store().setDraftThreadContext(draftId, { projectRef: otherProjectRef });
     expect(store().getDraftSession(draftId)?.checkoutPullRequest).toBeUndefined();
     expect(store().getDraftSession(draftId)?.worktreeRepositories).toBeUndefined();
     expect(store().getDraftSession(draftId)?.newThreadWorkstreamId).toBe("workstream-checkout");
+    expect(store().getDraftSession(draftId)?.newThreadAlwaysShow).toBe(true);
+  });
+
+  it("persists an explicit Always show off choice and ignores changes during promotion", () => {
+    draftOnMain();
+    store().setNewThreadAlwaysShow(draftId, true);
+    store().setNewThreadAlwaysShow(draftId, false);
+    expect(
+      partializeComposerDraftStoreState(store()).draftThreadsByThreadKey[draftId]
+        ?.newThreadAlwaysShow,
+    ).toBe(false);
+
+    markPromotedDraftThreadByRef(scopeThreadRef(TEST_ENVIRONMENT_ID, threadId));
+    store().setNewThreadAlwaysShow(draftId, true);
+    expect(store().getDraftSession(draftId)?.newThreadAlwaysShow).toBe(false);
   });
 
   it("persists the pull request and still restores drafts saved without one", async () => {
@@ -2012,6 +2030,7 @@ describe("composerDraftStore checkout pull request", () => {
     try {
       await useComposerDraftStore.persist.clearStorage();
       const legacyDraftId = DraftId.make("draft-before-checkout-links");
+      const alwaysShowOffDraftId = DraftId.make("draft-with-always-show-off");
       const storage = useComposerDraftStore.persist.getOptions().storage;
       expect(storage).toBeDefined();
       const persistedDraftThread = (id: ThreadId) => ({
@@ -2038,9 +2057,14 @@ describe("composerDraftStore checkout pull request", () => {
               checkoutPullRequest: checkout,
               worktreeRepositories: ["/work/api"],
               newThreadWorkstreamId: "workstream-checkout",
+              newThreadAlwaysShow: true,
               workspaceExplicit: true,
             },
             [legacyDraftId]: persistedDraftThread(ThreadId.make("thread-legacy")),
+            [alwaysShowOffDraftId]: {
+              ...persistedDraftThread(ThreadId.make("thread-with-always-show-off")),
+              newThreadAlwaysShow: false,
+            },
           },
           logicalProjectDraftThreadKeyByLogicalProjectKey: {
             [scopedProjectKey(projectRef)]: draftId,
@@ -2055,6 +2079,7 @@ describe("composerDraftStore checkout pull request", () => {
       expect(store().getDraftSession(draftId)).toMatchObject({
         worktreeRepositories: ["/work/api"],
         newThreadWorkstreamId: "workstream-checkout",
+        newThreadAlwaysShow: true,
         workspaceExplicit: true,
       });
       const legacy = store().getDraftSession(legacyDraftId);
@@ -2064,6 +2089,8 @@ describe("composerDraftStore checkout pull request", () => {
         partializeComposerDraftStoreState(store()).draftThreadsByThreadKey[draftId],
       ).toMatchObject({ checkoutPullRequest: checkout, worktreeRepositories: ["/work/api"] });
       expect(legacy).not.toHaveProperty("worktreeRepositories");
+      expect(legacy).not.toHaveProperty("newThreadAlwaysShow");
+      expect(store().getDraftSession(alwaysShowOffDraftId)?.newThreadAlwaysShow).toBe(false);
     } finally {
       await useComposerDraftStore.persist.clearStorage();
       vi.useRealTimers();

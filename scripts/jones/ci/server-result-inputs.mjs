@@ -9,7 +9,7 @@ import * as NodeURL from "node:url";
 import { parseSync } from "vite-plus";
 import { alwaysFresh, serverEnvironmentDigest } from "./server-result-manifest.mjs";
 
-export const inputSchema = "jones.server-result-inputs/v1";
+export const inputSchema = "jones.server-result-inputs/v2";
 
 const sha256 = (value) => NodeCrypto.createHash("sha256").update(value).digest("hex");
 const posix = (path) => path.split(NodePath.sep).join("/");
@@ -25,7 +25,13 @@ const sourceFor = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], 
 // A source that anchors paths to its own location or the checkout can read files its
 // imports never name; its path-like string literals are resolved as inputs too.
 const pathAnchor =
-  /\bimport\.meta\.(?:dirname|filename|url)\b|\b__dirname\b|\b__filename\b|\bprocess\.cwd\s*\(|\bfileURLToPath\b/;
+  /\bimport\s*\.\s*meta\b|\b__dirname\b|\b__filename\b|\bprocess\.cwd\s*\(|\bfileURLToPath\b|\bGITHUB_WORKSPACE\b/;
+const builtinFilesystem = /^(?:node:)?fs(?:\/promises)?$/;
+const builtinPath = /^(?:node:)?(?:path(?:\/posix)?|url)$/;
+const globPackage = /^(?:glob|globby|fast-glob|tinyglobby)$/;
+const isTestCode = (path) =>
+  /(?:^|\/)(?:testkit|testFixtures|fixtures|testUtils|testing|[^/]+-testing)\//i.test(path) ||
+  /\.(?:test|spec|story|stories|testkit|fixture)\.[^.]+$/.test(path);
 
 const selfPath = NodeURL.fileURLToPath(import.meta.url);
 
@@ -64,6 +70,7 @@ export function serverInputDefaults(root) {
       "scripts/lib/sharded-tests.ts",
       "scripts/jones/ci/server-hosted-lanes.mjs",
       "scripts/jones/ci/server-hosted-parallel.vitest.mjs",
+      "scripts/jones/ci/server-hosted-pure-leaks.setup.mjs",
     ],
     // The global setup, setup files and the environment they receive run in every test.
     globalRoots: [
@@ -121,16 +128,42 @@ function packageName(specifier) {
   return { name, subpath: "." + specifier.slice(name.length) };
 }
 
-// Node tries active conditions in declaration order. A selected but absent file
-// cannot be rescued by a later condition or a declaration-only target.
-function runtimeTarget(value, mode) {
+const unsupportedTarget = Symbol("unsupported runtime export");
+const supportedConditions = new Set(["import", "require", "node", "default", "types"]);
+
+function supportedRuntimeTarget(value) {
+  if (typeof value === "string" || value === null) return true;
+  if (Array.isArray(value)) return value.every(supportedRuntimeTarget);
+  return (
+    value &&
+    typeof value === "object" &&
+    Object.entries(value).every(
+      ([key, target]) => supportedConditions.has(key) && supportedRuntimeTarget(target),
+    )
+  );
+}
+
+// undefined means no active condition matched. Unsupported resolution must propagate through
+// arrays and nested conditions without falling through to a different file.
+function selectRuntimeTarget(value, mode) {
   if (typeof value === "string" || value === null) return value;
-  if (Array.isArray(value)) return runtimeTarget(value[0], mode);
-  for (const [condition, target] of Object.entries(value ?? {})) {
+  if (Array.isArray(value)) {
+    for (const entry of value) {
+      const selected = selectRuntimeTarget(entry, mode);
+      if (selected !== undefined) return selected;
+    }
+    return unsupportedTarget;
+  }
+  for (const [condition, target] of Object.entries(value)) {
     if (condition !== mode && condition !== "node" && condition !== "default") continue;
-    const selected = runtimeTarget(target, mode);
+    const selected = selectRuntimeTarget(target, mode);
     if (selected !== undefined) return selected;
   }
+}
+
+function runtimeTarget(value, mode) {
+  const target = supportedRuntimeTarget(value) ? selectRuntimeTarget(value, mode) : undefined;
+  return typeof target === "string" && target.includes("%") ? undefined : target;
 }
 
 function packageTarget(manifest, subpath, mode) {
@@ -139,8 +172,10 @@ function packageTarget(manifest, subpath, mode) {
     return subpath === "."
       ? ((mode === "import" ? manifest.module : undefined) ?? manifest.main ?? "./index.js")
       : subpath;
-  if (!table || !Object.keys(table).some((key) => key.startsWith(".")))
+  const keys = Object.keys(table ?? {});
+  if (!keys.some((key) => key.startsWith(".")))
     return subpath === "." ? runtimeTarget(table, mode) : undefined;
+  if (keys.some((key) => !key.startsWith("."))) return undefined;
   if (Object.hasOwn(table, subpath)) return runtimeTarget(table[subpath], mode);
   const patterns = Object.keys(table)
     .filter((key) => key.includes("*"))
@@ -149,7 +184,8 @@ function packageTarget(manifest, subpath, mode) {
     const [head, tail] = pattern.split("*");
     if (subpath.startsWith(head) && subpath.endsWith(tail) && subpath.length >= pattern.length) {
       const filled = subpath.slice(head.length, subpath.length - tail.length);
-      return runtimeTarget(table[pattern], mode)?.replaceAll("*", filled);
+      const target = runtimeTarget(table[pattern], mode);
+      return typeof target === "string" ? target.replaceAll("*", filled) : undefined;
     }
   }
 }
@@ -198,22 +234,69 @@ function literal(node) {
     return node.quasis[0].value.cooked;
 }
 
+function moduleMethods(program) {
+  const modules = new Set();
+  const methods = new Map();
+  for (const statement of program.body) {
+    if (
+      statement.type !== "ImportDeclaration" ||
+      !/^(?:node:)?module$/.test(statement.source.value)
+    )
+      continue;
+    for (const specifier of statement.specifiers) {
+      if (specifier.type === "ImportSpecifier")
+        methods.set(specifier.local.name, specifier.imported.name);
+      else modules.add(specifier.local.name);
+    }
+  }
+  return (node) =>
+    node?.type === "Identifier"
+      ? methods.get(node.name)
+      : !node?.computed && modules.has(node?.object?.name)
+        ? node.property?.name
+        : undefined;
+}
+
+function ownModuleUrl(node) {
+  return (
+    node?.type === "MemberExpression" &&
+    node.object?.type === "MetaProperty" &&
+    node.object.meta.name === "import" &&
+    node.object.property.name === "meta" &&
+    (node.computed ? literal(node.property) : node.property.name) === "url"
+  );
+}
+
 function* requireTargets(program, source) {
-  for (const node of syntaxNodes(program)) {
-    if (node.type === "CallExpression") {
-      const callee = node.callee;
-      const direct = callee?.type === "Identifier" && callee.name === "require";
-      const resolve =
-        callee?.type === "MemberExpression" &&
-        !callee.computed &&
-        callee.object?.type === "Identifier" &&
-        callee.object.name === "require" &&
-        callee.property?.name === "resolve";
-      if (direct || resolve) {
-        const [first] = node.arguments;
-        if (literal(first) !== undefined) yield { target: literal(first) };
-        else yield { expression: first ? source.slice(first.start, first.end) : "" };
-      }
+  const api = moduleMethods(program);
+  const nodes = [...syntaxNodes(program)];
+  const isCreateRequire = (node) =>
+    node?.type === "CallExpression" &&
+    api(node.callee) === "createRequire" &&
+    node.arguments.length === 1 &&
+    ownModuleUrl(node.arguments[0]);
+  const requires = new Set(["require"]);
+  for (const node of nodes)
+    if (
+      node.type === "VariableDeclarator" &&
+      node.id.type === "Identifier" &&
+      isCreateRequire(node.init)
+    )
+      requires.add(node.id.name);
+
+  const isRequire = (node) =>
+    (node?.type === "Identifier" && requires.has(node.name)) || isCreateRequire(node);
+  for (const node of nodes) {
+    if (node.type !== "CallExpression") continue;
+    const callee = node.callee;
+    const resolve =
+      callee?.type === "MemberExpression" &&
+      (callee.computed ? literal(callee.property) : callee.property?.name) === "resolve" &&
+      isRequire(callee.object);
+    if (isRequire(callee) || resolve) {
+      const [first] = node.arguments;
+      if (literal(first) !== undefined) yield { target: literal(first) };
+      else yield { expression: first ? source.slice(first.start, first.end) : "" };
     }
   }
 }
@@ -270,6 +353,18 @@ export function createServerInputs(options) {
     }
     canonicalPaths.set(file, result);
     return result;
+  }
+
+  const cwdPaths = new Map();
+  function existsRelativeToCwd(path) {
+    if (!cwdPaths.has(path)) {
+      const exists = [server, root].some((base) => {
+        const candidate = NodePath.resolve(base, path);
+        return inside(candidate) && NodeFS.existsSync(candidate) && canonical(candidate) !== null;
+      });
+      cwdPaths.set(path, exists);
+    }
+    return cwdPaths.get(path);
   }
 
   function candidates(base) {
@@ -342,7 +437,11 @@ export function createServerInputs(options) {
         }
         if (!inside(real)) return null;
         const target = packageTarget(manifest, subpath, mode);
-        if (!target || (manifest.exports !== undefined && !target.startsWith("./"))) return null;
+        if (
+          typeof target !== "string" ||
+          (manifest.exports !== undefined && (!target.startsWith("./") || target.includes("%")))
+        )
+          return null;
         const file = canonical(NodePath.resolve(real, target));
         if (
           !file ||
@@ -362,7 +461,7 @@ export function createServerInputs(options) {
     const imports = entry?.manifest.imports;
     if (!imports || !Object.hasOwn(imports, specifier)) return null;
     const target = runtimeTarget(imports[specifier], mode);
-    if (!target || target.startsWith("#")) return null;
+    if (typeof target !== "string" || target.startsWith("#")) return null;
     const manifest = NodePath.join(entry.dir, "package.json");
     const resolved = resolveSpecifier(target, manifest, mode);
     return resolved ? { files: [manifest, ...(resolved.files ?? [])] } : null;
@@ -370,6 +469,14 @@ export function createServerInputs(options) {
 
   function resolveSpecifier(specifier, from, mode) {
     if (NodeModule.isBuiltin(specifier)) return { external: true };
+    // This branch is guarded by process.versions.bun and can only load Bun's builtin.
+    if (
+      specifier === "bun:sqlite" &&
+      mode === "import" &&
+      from === NodePath.join(server, "src/conversations/open.ts") &&
+      rawFile(from).hash === "13f79cbc08cceb407956d7d5ac6ea8e39f7866b35a0b163d916ef2f4cc3c7552"
+    )
+      return { external: true };
     if (/^\.{1,2}(?:\/|$)/.test(specifier)) {
       const file = resolveFile(NodePath.resolve(NodePath.dirname(from), specifier));
       return file ? { files: [file] } : null;
@@ -402,7 +509,7 @@ export function createServerInputs(options) {
           const info = rawFile(path);
           bytes += info.size;
           if (info.problem) problem = info.problem;
-          entries.push([relative(path), info.hash]);
+          entries.push([relative(path), info.hash, info.mode]);
         } else problem = "unbounded-tree:" + relative(dir);
         if (entries.length > maxTreeFiles || bytes > maxTreeBytes)
           problem = "tree-too-large:" + relative(dir);
@@ -418,109 +525,791 @@ export function createServerInputs(options) {
     return result;
   }
 
-  // A path assembled from separate segments may have no path-like literal at all.
-  // Directory enumeration through an unknown variable (including aliases of fs
-  // functions) is unsafe even when none of the filenames appear in the source.
-  function pathInputs(file, source, program, found, info) {
+  function pathInputs(file, source, program, found, info, importedFiles) {
     const dir = NodePath.dirname(file);
-    const name = (node) => node?.name ?? node?.property?.name ?? literal(node?.property);
-    const pathAliases = new Map();
+    const fileName = relative(file);
+    const testCode = isTestCode(fileName);
+    // These Effect paths select one of two hashed worker entrypoints. The
+    // reviewed `.pipe(Effect.orDie)` only unwraps the conversion error.
+    const workerPipeHash = {
+      "src/vcs/worktreeRemoval.ts":
+        "0a5178657c48c1c3d802063f73992079b17525ea893a4197a23e1dd4f71797ce",
+      "src/provider/ProviderOrchestrationAdapterInfrastructure.ts":
+        "91c30e7205fa6c11cec9576d857809d2f2967c254049e338679ada9e66eb0d3b",
+    }[posix(NodePath.relative(server, file))];
+    const vettedWorkerPipe = info.hash === workerPipeHash;
     const scanApi = /^(?:readdir|opendir|glob|readDirectory)(?:Sync)?$/;
-    const text = (node) => source.slice(node.start, node.end).replace(/\s/g, "");
     const fail = (reason) => {
-      info.problem ??= reason + ":" + relative(file);
+      info.problem ??= reason + ":" + fileName;
     };
-    for (const statement of program.body) {
-      if (
-        statement.type !== "ImportDeclaration" ||
-        !/^(?:node:)?path(?:\/posix)?$/.test(statement.source.value)
-      )
-        continue;
-      for (const specifier of statement.specifiers)
-        if (specifier.imported) pathAliases.set(specifier.local.name, specifier.imported.name);
+    const parents = new Map();
+    const scopes = new Map();
+    const nodes = [];
+    const functionNode = /^(?:FunctionDeclaration|FunctionExpression|ArrowFunctionExpression)$/;
+    const blockScope =
+      /^(?:BlockStatement|CatchClause|ForStatement|ForInStatement|ForOfStatement|SwitchStatement)$/;
+    const visit = (node, parent, outer) => {
+      if (!node?.type) return;
+      const functionScope = functionNode.test(node.type);
+      const scope =
+        functionScope || blockScope.test(node.type)
+          ? { bindings: new Map(), outer, functionScope }
+          : outer;
+      nodes.push(node);
+      parents.set(node, parent);
+      scopes.set(node, scope);
+      for (const child of Object.values(node)) {
+        if (Array.isArray(child)) for (const item of child) visit(item, node, scope);
+        else if (child && typeof child === "object") visit(child, node, scope);
+      }
+    };
+    visit(program, undefined, { bindings: new Map(), outer: undefined, functionScope: true });
+
+    const anchors = new Map();
+    const binding = (node) => {
+      for (let scope = scopes.get(node); scope; scope = scope.outer)
+        if (scope.bindings.has(node.name)) return scope.bindings.get(node.name);
+      return node.name;
+    };
+    const bindPattern = (node, scope) => {
+      if (!node) return;
+      if (node.type === "Identifier") scope.bindings.set(node.name, node);
+      else if (node.type === "RestElement") bindPattern(node.argument, scope);
+      else if (node.type === "AssignmentPattern") bindPattern(node.left, scope);
+      else if (node.type === "ArrayPattern")
+        node.elements.forEach((item) => bindPattern(item, scope));
+      else if (node.type === "ObjectPattern")
+        node.properties.forEach((entry) => bindPattern(entry.value ?? entry.argument, scope));
+    };
+    for (const node of nodes) {
+      const scope = scopes.get(node);
+      if (node.type === "VariableDeclarator") {
+        let owner = scope;
+        if (parents.get(node)?.kind === "var") while (!owner.functionScope) owner = owner.outer;
+        bindPattern(node.id, owner);
+      }
+      if (/^(?:Function|Class)Declaration$/.test(node.type))
+        bindPattern(node.id, scopes.get(parents.get(node)));
+      if (node.type === "FunctionExpression") bindPattern(node.id, scope);
+      if (node.type.startsWith("Import") && node.local) bindPattern(node.local, scope);
+      if (node.type === "CatchClause") bindPattern(node.param, scope);
+      node.params?.forEach((param) => bindPattern(param, scope));
     }
-    for (const node of syntaxNodes(program)) {
-      if (
-        node.type === "ImportSpecifier" &&
-        scanApi.test(node.imported.name) &&
-        node.local.name !== node.imported.name
-      )
-        fail("directory-scan");
-      if (
-        (node.type === "VariableDeclarator" && scanApi.test(name(node.init))) ||
-        (node.type === "Property" && scanApi.test(name(node.key)) && !node.shorthand)
-      )
-        fail("directory-scan");
-      if (node.type !== "CallExpression") continue;
-      const method = pathAliases.get(node.callee.name) ?? name(node.callee);
-      const [first, ...rest] = node.arguments;
-      if (scanApi.test(method)) {
-        // Global setup walks exactly these two persistence trees. Bind both
-        // the walker and its caller so a changed scan needs a new review.
+
+    const variables = nodes.filter((node) =>
+      ["VariableDeclarator", "AssignmentExpression", "AssignmentPattern"].includes(node.type),
+    );
+    const constantStrings = new Map();
+    for (const node of variables) {
+      if (node.id?.type === "Identifier" && parents.get(node)?.kind === "const") {
+        const value = literal(node.init);
+        if (value !== undefined) constantStrings.set(binding(node.id), value);
+      }
+    }
+    const knownString = (node) =>
+      node?.type === "Identifier" ? constantStrings.get(binding(node)) : literal(node);
+    const property = (node) =>
+      node?.computed
+        ? knownString(node.property ?? node.key)
+        : (node?.property?.name ?? node?.key?.name ?? literal(node?.key));
+    const method = (node) => (node?.type === "Identifier" ? node.name : property(node));
+
+    const pathAliases = new Map();
+    const filesystemAliases = new Map();
+    const scanAliases = new Map();
+    const pathNamespaces = new Set();
+    const filesystemNamespaces = new Set();
+    const imports = new Map();
+    const boundScanProperties = new Set();
+    const testConfigNamespaces = new Set();
+    const effectPath = new Set();
+    const effectFileSystem = new Set();
+    const nativeModule = moduleMethods(program);
+    for (const statement of program.body) {
+      if (statement.type !== "ImportDeclaration" || statement.importKind === "type") continue;
+      for (const specifier of statement.specifiers) {
+        if (specifier.importKind === "type") continue;
+        const key = binding(specifier.local);
+        const imported = specifier.imported?.name;
+        const from = statement.source.value;
         if (
-          relative(file) === "apps/server/src/jones/persistence/migrationTemplateStore.ts" &&
-          info.hash === "001adfdcaebacad90eafe78bf82c7151f94766c96fcb1fc13753569c0d9c6291" &&
-          rawFile(
-            NodePath.join(
-              server,
-              "src/jones/serverTestStartup/migrationTemplateStore.globalSetup.ts",
-            ),
-          ).hash === "08a3c4919e9aef1a83f21489d87c256a9c1d239f79b4d0c370c773b3d3c83caa"
-        ) {
-          info.globalScan = true;
-          for (const path of ["src/persistence", "src/jones/persistence"])
-            found.add(NodePath.join(server, path));
-          continue;
+          testCode &&
+          /^\.{1,2}\//.test(from) &&
+          /\/config(?:\.[cm]?[jt]s)?$/.test(from) &&
+          specifier.type === "ImportNamespaceSpecifier" &&
+          resolveFile(NodePath.resolve(dir, from)) === NodePath.join(server, "src/config.ts")
+        )
+          testConfigNamespaces.add(key);
+        const glob = globPackage.test(from);
+        if (importedFiles.has(from)) imports.set(key, importedFiles.get(from));
+        if (builtinPath.test(from)) {
+          if (imported && imported !== "posix" && imported !== "default")
+            pathAliases.set(key, imported);
+          else pathNamespaces.add(key);
         }
-        if (
-          first?.type === "NewExpression" &&
-          name(first.callee) === "URL" &&
-          first.arguments.length === 2 &&
-          text(first.arguments[1]) === "import.meta.url" &&
-          /^\.{1,2}\/[\w./-]*$/.test(literal(first.arguments[0]) ?? "")
-        ) {
-          const target = canonical(NodePath.resolve(dir, literal(first.arguments[0])));
-          if (target) {
-            found.add(target);
-            continue;
+        if (builtinFilesystem.test(from) || glob) {
+          if (imported && imported !== "promises" && imported !== "default")
+            filesystemAliases.set(key, imported);
+          else filesystemNamespaces.add(key);
+        }
+        if (from === "effect/Path" || (from === "effect" && imported === "Path"))
+          effectPath.add(key);
+        if (from === "effect/FileSystem" || (from === "effect" && imported === "FileSystem"))
+          effectFileSystem.add(key);
+        if (scanApi.test(imported) || (glob && specifier.type === "ImportDefaultSpecifier"))
+          scanAliases.set(key, imported ?? "glob");
+      }
+    }
+    const namespace = (node, known) => {
+      if (node?.type === "Identifier") return known.has(binding(node));
+      if (node?.type === "ParenthesizedExpression" || node?.type === "AwaitExpression")
+        return namespace(node.expression ?? node.argument, known);
+      const specifier =
+        node?.type === "ImportExpression"
+          ? literal(node.source)
+          : node?.type === "CallExpression" && node.callee.name === "require"
+            ? literal(node.arguments[0])
+            : undefined;
+      if (specifier !== undefined)
+        return known === pathNamespaces
+          ? builtinPath.test(specifier)
+          : builtinFilesystem.test(specifier) || globPackage.test(specifier);
+      if (node?.type === "YieldExpression" && node.argument?.type === "MemberExpression") {
+        const service = node.argument;
+        const receiver = binding(service.object);
+        return (
+          (known === filesystemNamespaces &&
+            method(service) === "FileSystem" &&
+            effectFileSystem.has(receiver)) ||
+          (known === pathNamespaces && method(service) === "Path" && effectPath.has(receiver))
+        );
+      }
+      if (node?.type === "MemberExpression" && ["posix", "promises"].includes(method(node)))
+        return namespace(node.object, known);
+      return false;
+    };
+    let changed;
+    function bindNamespace(pattern, known, aliases) {
+      if (pattern.type === "Identifier" && !known.has(binding(pattern))) {
+        known.add(binding(pattern));
+        changed = true;
+      }
+      if (pattern.type !== "ObjectPattern") return;
+      for (const entry of pattern.properties) {
+        const name = property(entry);
+        if (entry.computed && name === undefined) fail("directory-scan");
+        if (name === (known === pathNamespaces ? "posix" : "promises")) {
+          bindNamespace(entry.value, known, aliases);
+        } else if (name !== undefined && entry.value?.type === "Identifier") {
+          const key = binding(entry.value);
+          aliases.set(key, name);
+          if (scanApi.test(name)) {
+            scanAliases.set(key, name);
+            boundScanProperties.add(entry);
           }
         }
-        fail("directory-scan");
       }
-      if (!first || (method !== "join" && method !== "resolve")) continue;
-      // A one-argument resolve around join does not add any segments.
+    }
+    do {
+      changed = false;
+      for (const node of variables) {
+        const pattern = node.id ?? node.left;
+        const input = node.init ?? node.right;
+        if (namespace(input, filesystemNamespaces))
+          bindNamespace(pattern, filesystemNamespaces, filesystemAliases);
+        if (namespace(input, pathNamespaces)) bindNamespace(pattern, pathNamespaces, pathAliases);
+      }
+    } while (changed);
+    const verifiedMethod = (node, aliases, namespaces) =>
+      node?.type === "Identifier"
+        ? aliases.get(binding(node))
+        : namespace(node?.object, namespaces)
+          ? method(node)
+          : undefined;
+    const pathOperation = (node) => verifiedMethod(node, pathAliases, pathNamespaces);
+    const fileOperation = (node) => verifiedMethod(node, filesystemAliases, filesystemNamespaces);
+    const realPath = /^(?:realPath|realpath(?:Sync)?)$/;
+    const scanName = (callee) =>
+      (callee.type === "Identifier" && scanAliases.get(binding(callee))) || method(callee);
+    const hasDirectoryScan = nodes.some(
+      (node) => node.type === "CallExpression" && scanApi.test(scanName(node.callee)),
+    );
+
+    const importMeta = (node) =>
+      node?.type === "MetaProperty" && node.meta.name === "import" && node.property.name === "meta";
+    const importMetaResolve = (node) =>
+      importMeta(node?.object) &&
+      /^\s*\.\s*resolve\b/.test(source.slice(node.object.end, node.end));
+    const ownModuleSuffixTest = (node) =>
+      method(node.callee) === "endsWith" &&
+      ownModuleUrl(node.callee.object) &&
+      node.arguments.length === 1 &&
+      literal(node.arguments[0]) === ".ts";
+    const workerPathPipe = (node) =>
+      vettedWorkerPipe &&
+      method(node.callee) === "pipe" &&
+      pathOperation(node.callee.object?.callee) === "fromFileUrl";
+    const workingDirectory = (node) =>
+      node?.type === "CallExpression" &&
+      method(node.callee) === "cwd" &&
+      node.callee.object?.name === "process";
+    const pathMethod =
+      /^(?:join|resolve|dirname|relative|basename|extname|normalize|isAbsolute|parse|fileURLToPath|pathToFileURL|fromFileUrl|toFileUrl)$/;
+    const wrappers =
+      /^(?:AwaitExpression|YieldExpression|ChainExpression|ParenthesizedExpression|TSAsExpression|TSSatisfiesExpression|TSNonNullExpression|TSTypeAssertion)$/;
+
+    function pathChildren(node) {
+      if (wrappers.test(node.type)) return [node.argument ?? node.expression];
+      switch (node.type) {
+        case "TemplateLiteral":
+          return node.expressions;
+        case "BinaryExpression":
+        case "LogicalExpression":
+          return [node.left, node.right];
+        case "ConditionalExpression":
+          return [node.consequent, node.alternate];
+        case "ArrayExpression":
+          return node.elements;
+        case "ObjectExpression":
+          return node.properties;
+        case "Property":
+        case "SpreadElement":
+          return [node.value ?? node.argument];
+        default:
+          return [];
+      }
+    }
+
+    // undefined is a runtime value, null is an unresolved checkout-derived value.
+    function anchor(node, includeRuntimeCwd = true) {
+      if (!node) return undefined;
+      if (importMeta(node)) return null;
+      if (node.type === "Identifier") {
+        if (node.name === "__dirname") return dir;
+        if (node.name === "__filename") return file;
+        return anchors.get(binding(node));
+      }
+      if (wrappers.test(node.type))
+        return anchor(node.argument ?? node.expression, includeRuntimeCwd);
+      if (node.type === "MemberExpression") {
+        const key = property(node);
+        if (importMeta(node.object)) {
+          if (key === "dirname") return dir;
+          if (key === "filename") return file;
+          if (key === "url") return NodeURL.pathToFileURL(file);
+          if (key === "main") return undefined;
+        }
+        if (
+          key === "GITHUB_WORKSPACE" &&
+          node.object?.type === "MemberExpression" &&
+          property(node.object) === "env" &&
+          node.object.object?.name === "process"
+        )
+          return null;
+        const base = anchor(node.object, includeRuntimeCwd);
+        if (base instanceof URL && key === "href") return base;
+        return base === undefined ? undefined : null;
+      }
+      if (node.type === "NewExpression" && method(node.callee) === "URL") {
+        const [first, second] = node.arguments;
+        const base = anchor(second, includeRuntimeCwd);
+        if (base === undefined) return second ? undefined : anchor(first, includeRuntimeCwd);
+        const target = literal(first);
+        return base instanceof URL && target !== undefined
+          ? (URL.parse(target, base) ?? null)
+          : null;
+      }
+      if (node.type === "CallExpression") {
+        const name = pathOperation(node.callee);
+        if (workingDirectory(node)) return includeRuntimeCwd ? server : undefined;
+        if (importMetaResolve(node.callee) || ownModuleSuffixTest(node) || workerPathPipe(node))
+          return undefined;
+        if (realPath.test(fileOperation(node.callee))) {
+          const base = anchor(node.arguments[0], includeRuntimeCwd);
+          return typeof base === "string" ? (canonical(base) ?? null) : base;
+        }
+        if (!pathMethod.test(name))
+          return anchor(node.callee.object, includeRuntimeCwd) === undefined ? undefined : null;
+        const [first, ...rest] = node.arguments;
+        const base = anchor(first, includeRuntimeCwd);
+        if (base === undefined)
+          return rest.some((arg) => anchor(arg, includeRuntimeCwd) !== undefined)
+            ? null
+            : undefined;
+        if (name === "fileURLToPath" || name === "fromFileUrl") {
+          if (!(base instanceof URL) || base.protocol !== "file:") return null;
+          try {
+            return NodeURL.fileURLToPath(base);
+          } catch {
+            return null;
+          }
+        }
+        if (typeof base !== "string") return null;
+        if (name === "pathToFileURL" || name === "toFileUrl") return NodeURL.pathToFileURL(base);
+        if (name === "dirname" || name === "normalize") return NodePath[name](base);
+        if (name === "join" || name === "resolve") {
+          const segments = rest.map(literal);
+          return segments.some((segment) => segment === undefined)
+            ? null
+            : NodePath[name](base, ...segments);
+        }
+        return null;
+      }
+      return pathChildren(node).some((child) => anchor(child, includeRuntimeCwd) !== undefined)
+        ? null
+        : undefined;
+    }
+
+    const relativeBindings = new Set();
+    const relativePath = (path) => typeof path === "string" && !NodePath.isAbsolute(path);
+    function implicitCheckout(node) {
+      if (!node) return false;
+      if (node.type === "Identifier" && relativeBindings.has(binding(node))) return true;
+      if (workingDirectory(node)) return true;
+      if (node.type === "CallExpression") {
+        const name = pathOperation(node.callee);
+        const first = node.arguments[0];
+        if (name === "resolve" || name === "join")
+          return !first || relativePath(knownString(first)) || implicitCheckout(first);
+        return implicitCheckout(node.callee.object);
+      }
+      if (node.type === "MemberExpression") return implicitCheckout(node.object);
+      const path = knownString(node);
+      if (testCode && path && relativePath(path) && existsRelativeToCwd(path)) return true;
+      return pathChildren(node).some(implicitCheckout);
+    }
+
+    function importTargets(node) {
+      if (node?.type === "Identifier") return imports.get(binding(node));
+      if (node?.type === "MemberExpression") return importTargets(node.object);
+      return undefined;
+    }
+
+    // Follow local aliases even if a closure is written before its declarations.
+    // A mutable or destructured checkout path stays tainted with an unknown value.
+    do {
+      changed = false;
+      for (const node of variables) {
+        const id = node.id ?? node.left;
+        if (id.type !== "Identifier") continue;
+        const key = binding(id);
+        const initializer = node.init ?? node.right;
+        const targets = importTargets(initializer);
+        if (targets && !imports.has(key) && parents.get(node)?.kind === "const") {
+          imports.set(key, targets);
+          changed = true;
+        }
+        if (
+          (imports.size || hasDirectoryScan) &&
+          !relativeBindings.has(key) &&
+          implicitCheckout(initializer)
+        ) {
+          relativeBindings.add(key);
+          changed = true;
+        }
+        const value = anchor(
+          initializer,
+          testCode || hasDirectoryScan || workingDirectory(initializer),
+        );
+        if (value === undefined) continue;
+        if (!anchors.has(key)) {
+          anchors.set(key, parents.get(node)?.kind === "const" ? value : null);
+          changed = true;
+        } else if (node.type === "AssignmentExpression" && anchors.get(key) !== null) {
+          anchors.set(key, null);
+          changed = true;
+        }
+      }
+    } while (changed);
+
+    function track(value, { navigation = false, scan = false } = {}) {
+      let path = value;
+      if (value instanceof URL) {
+        try {
+          path = NodeURL.fileURLToPath(value);
+        } catch {
+          fail("outside-path");
+          return;
+        }
+      }
+      if (path === null) return fail("dynamic-path");
+      if (!inside(path)) return fail("outside-path");
+      const prefix = path.endsWith(NodePath.sep) ? path : path + NodePath.sep;
+      if (navigation && (path === dir || dir.startsWith(prefix))) return;
+      const target = canonical(path);
+      if (target) {
+        if (scan && !NodeFS.statSync(target).isDirectory()) return fail("directory-scan");
+        found.add(target);
+      } else if (!NodeFS.existsSync(path) && !scan) info.trees.push([relative(path), "absent"]);
+      else fail(scan ? "directory-scan" : "invalid-path");
+    }
+
+    if (vettedWorkerPipe)
+      for (const path of ["../bin.ts", "./bin.mjs"]) track(NodePath.resolve(dir, path));
+
+    // Global setup uses this exact caller/walker pair to scan the two migration input trees.
+    const migrationSetup = "src/jones/serverTestStartup/migrationTemplateStore.globalSetup.ts";
+    const migrationStore = "src/jones/persistence/migrationTemplateStore.ts";
+    const vettedMigrationScan = () =>
+      rawFile(NodePath.join(server, migrationStore)).hash ===
+        "001adfdcaebacad90eafe78bf82c7151f94766c96fcb1fc13753569c0d9c6291" &&
+      rawFile(NodePath.join(server, migrationSetup)).hash ===
+        "08a3c4919e9aef1a83f21489d87c256a9c1d239f79b4d0c370c773b3d3c83caa";
+    const pathIo =
+      /^(?:access|exists|stat|lstat|real[Pp]ath|readFile|readFileString|writeFile|writeFileString|copyFile|rename|open|createReadStream|createWriteStream|readlink|mkdir|rm|remove|unlink|chmod)(?:Sync)?$/;
+
+    // Resource monitor probes four bounded roots. Its OS/arch-dependent paths stay
+    // covered only for the reviewed implementation, including absent directories.
+    const monitorRoots = [
+      "../../../../native/resource-monitor",
+      "../../../native/resource-monitor",
+      "resource-monitor",
+      "../resource-monitor",
+    ];
+    const vettedMonitor =
+      fileName ===
+        relative(NodePath.join(server, "src/resourceTelemetry/ResourceMonitorBinary.ts")) &&
+      info.hash === "7fd6caf12425af42ff0a868c6f6faa607c2c433284a1ee7621e15dcd3ddc9d71";
+    if (vettedMonitor) for (const path of monitorRoots) track(NodePath.resolve(dir, path));
+
+    // The static-client resolver returns one of the two fixed build locations.
+    const vettedStaticClient =
+      fileName === relative(NodePath.join(server, "src/config.ts")) &&
+      info.hash === "26e62827c97f80b1799e937858acb0250b6591adba928afe3e0bdd4c9faef85b";
+
+    // The replay agent selects one of eight reviewed transcripts by scenario ID.
+    const vettedReplayAgent =
+      fileName === relative(NodePath.join(server, "scripts/dev-replay-agent.ts")) &&
+      info.hash === "e38701b7d88d80dbbed5877e92aa927c4d4d731653faed1410cdde949e6635a5";
+    if (vettedReplayAgent) {
+      // This constant is a prefix for the four named scenarios, never a directory scan.
+      found.delete(canonical(NodePath.join(server, "src/orchestration-v2/testkit/fixtures")));
+      for (const name of ["showcase", "command_output", "bench_heavy", "bench_stream"])
+        track(NodePath.join(dir, "dev-replay", name + "_transcript.ndjson"));
+      for (const name of [
+        "todo_list",
+        "tool_call_read_only_on_request",
+        "acp_elicitation",
+        "multi_turn",
+      ])
+        track(
+          NodePath.join(
+            server,
+            "src/orchestration-v2/testkit/fixtures",
+            name,
+            "registry_transcript.ndjson",
+          ),
+        );
+    }
+
+    // These workers use their own URL as the origin for locked packages and load the
+    // repository's bin.ts entrypoint in source mode. Cover both launch filenames.
+    const vettedWorkers = {
+      "src/speech/native.ts": [
+        "05eb0638705d233e157473603f33b977132abd4ef03975e4c3eaaa70cbb93e5a",
+        ["run", "stringify"],
+      ],
+      "src/speech/localSynthesisWorker.ts": [
+        "6afacc71031a2593a7f3f025d718fb3a5f7e223621d349ce7ba1779360dc6260",
+        ["run", "stringify"],
+      ],
+      "src/provider/DocumentText.ts": [
+        "bbc1a68536c476dc1bc3181a0dd869052817f995af7ed993bde273ff768c9c8e",
+        ["execFile"],
+        ["../bin.ts", "./bin.mjs"],
+      ],
+      "src/peer/PeerNameLookup.ts": [
+        "6a9b3b7d1a1cfff7fb458d0458b9cccafc9a65d81ebaa4639a216095700e7ec0",
+        ["spawn"],
+        ["../bin.ts", "./bin.mjs"],
+      ],
+      "src/process/windowsShellOpen.ts": [
+        "04964624d67d216a363080fe726c20e13abee9980f23bcc305442586c64359c7",
+        ["makeWindowsFolderOpener"],
+        ["../bin.ts", "./bin.mjs"],
+      ],
+      "src/orchestration-v2/Adapters/ClaudeAdapterV2.ts": [
+        "0166e9c0506bfd32daea0667fd2da14e8b26aa5a89342a65b925fc7f24017e22",
+        ["make"],
+        ["../../claude-history-worker.ts", "./claude-history-worker.mjs"],
+      ],
+      "src/provider/ProviderInstanceRegistryHydration.ts": [
+        "5af374baaf0203a72d31015d63ef1021a0328477d009e323c5490b5f1faf5a7d",
+        ["updateProviderInstance"],
+        ["../../scripts/dev-replay-agent.ts"],
+      ],
+    };
+    const worker = vettedWorkers[posix(NodePath.relative(server, file))];
+    const vettedWorker = worker?.[0] === info.hash;
+    if (vettedWorker && worker[2]) for (const path of worker[2]) track(NodePath.resolve(dir, path));
+
+    const sourceText = (node) => source.slice(node.start, node.end);
+    const stringGuard = (node) => {
+      const parent = parents.get(node);
+      if (parent?.type === "UnaryExpression" && parent.operator === "typeof") return true;
+      // A glob pattern may be returned as tool metadata under a string type guard.
+      const object = parent?.type === "Property" && parents.get(parent);
+      const conditional = object?.type === "ObjectExpression" && parents.get(object);
+      const test =
+        conditional?.type === "ConditionalExpression" &&
+        conditional.consequent === object &&
+        conditional.test;
+      return (
+        test?.type === "BinaryExpression" &&
+        test.operator === "===" &&
+        test.left.type === "UnaryExpression" &&
+        test.left.operator === "typeof" &&
+        literal(test.right) === "string" &&
+        sourceText(test.left.argument) === sourceText(node)
+      );
+    };
+
+    for (const node of nodes) {
+      const parent = parents.get(node);
       if (
-        !rest.length &&
-        method === "resolve" &&
-        first.type === "CallExpression" &&
-        name(first.callee) === "join"
+        builtinFilesystem.test(node.source?.value) &&
+        (node.type === "ExportAllDeclaration" ||
+          (node.type === "ExportNamedDeclaration" &&
+            node.specifiers.some((item) => scanApi.test(item.local?.name ?? literal(item.local)))))
+      )
+        fail("directory-scan");
+      if (
+        node.type === "Property" &&
+        parent?.type === "ObjectPattern" &&
+        scanApi.test(property(node)) &&
+        !boundScanProperties.has(node)
+      ) {
+        const source = parents.get(parent)?.init;
+        // Plain data objects also use a `glob` field. Calls still match the scan API.
+        if (
+          property(node) !== "glob" ||
+          !node.shorthand ||
+          namespace(source, filesystemNamespaces) ||
+          method(source) === "promises"
+        )
+          fail("directory-scan");
+      }
+      if (
+        node.type === "MemberExpression" ||
+        (node.type === "Identifier" && scanAliases.has(binding(node)))
+      ) {
+        const scan =
+          scanApi.test(method(node)) ||
+          (node.type === "Identifier" && scanAliases.has(binding(node)));
+        const computedScan =
+          node.computed &&
+          property(node) === undefined &&
+          (namespace(node.object, filesystemNamespaces) || namespace(node.object, pathNamespaces));
+        const directCall = parent?.type === "CallExpression" && parent.callee === node;
+        const bindingDeclaration =
+          parent?.type === "ImportSpecifier" || boundScanProperties.has(parent);
+        if (computedScan || (scan && !directCall && !bindingDeclaration && !stringGuard(node)))
+          fail("directory-scan");
+      }
+      const escapingValue =
+        node.type === "ReturnStatement" || node.type === "ArrowFunctionExpression"
+          ? (node.argument ?? node.body)
+          : node.type === "PropertyDefinition"
+            ? node.value
+            : node.type === "ExportSpecifier"
+              ? node.local
+              : node.type === "ExportDefaultDeclaration"
+                ? node.declaration
+                : node.type === "VariableDeclarator" &&
+                    (node.id.type !== "Identifier" ||
+                      parents.get(parent)?.type === "ExportNamedDeclaration")
+                  ? node.init
+                  : node.type === "AssignmentExpression" && node.left.type !== "Identifier"
+                    ? node.right
+                    : node.type === "ForOfStatement"
+                      ? node.right
+                      : undefined;
+      const vettedEscape =
+        (vettedMonitor && ["ForOfStatement", "ReturnStatement"].includes(node.type)) ||
+        (vettedStaticClient &&
+          node.type === "ReturnStatement" &&
+          ["bundledClient", "monorepoClient"].includes(escapingValue?.name));
+      if (
+        anchor(escapingValue, testCode && escapingValue?.type !== "ObjectExpression") !==
+          undefined &&
+        !vettedEscape
+      )
+        info.problem ??=
+          "anchored-path-escape:" + fileName + ":" + source.slice(0, node.start).split("\n").length;
+      if (node.type !== "CallExpression" && node.type !== "NewExpression") continue;
+      const name = scanName(node.callee);
+      const pathMethodName = pathOperation(node.callee);
+      const fileMethodName = fileOperation(node.callee);
+      const first = node.arguments[0];
+      const value = anchor(first);
+      if (name === "chdir" && node.callee.object?.name === "process")
+        fail("dynamic-working-directory");
+      if (importMetaResolve(node.callee) || ownModuleSuffixTest(node) || workerPathPipe(node))
+        continue;
+      if (nativeModule(node.callee) === "createRequire" && ownModuleUrl(first)) continue;
+      if (
+        nativeModule(node.callee) === "findPackageJSON" &&
+        ownModuleUrl(node.arguments[1]) &&
+        literal(first) !== undefined &&
+        resolvePackage(literal(first), file, "import")?.external
       )
         continue;
-      const anchor = text(first);
-      let base;
-      if (["import.meta.dirname", "__dirname", "import.meta.url"].includes(anchor)) base = dir;
-      else if (/^(?:repo(?:sitory)?_?root)$/i.test(anchor)) base = root;
-      else if (anchor === "process.cwd()") base = server;
-      else if (pathAnchor.test(anchor)) {
-        fail("complex-path");
-        continue;
-      } else continue;
-      const segments = rest.map(literal);
-      if (segments.some((segment) => typeof segment !== "string")) {
-        fail("dynamic-path");
+      if (scanApi.test(name)) {
+        // This fault diagnostic enumerates Git metadata generated by the reviewed
+        // fixture factory inside its own fresh mkdtemp root. No checkout entries
+        // can reach it. The factory, caller inputs, and Git environment are hashed.
+        const privateReplayScan =
+          fileName === "packages/provider-testing/src/replayWorkspace.ts" &&
+          info.hash === "831f397f86e5d1105c449e2f6eb1f8802e10b39d0618d501728049a7da055574" &&
+          fileMethodName === "readDirectory" &&
+          first?.name === "admin";
+        if (
+          (testCode && !privateReplayScan) ||
+          /^glob/.test(name ?? "") ||
+          !first ||
+          first.type === "SpreadElement"
+        ) {
+          fail("directory-scan");
+        } else if (value !== undefined) track(value, { scan: true });
+        else {
+          const path = knownString(first);
+          // Relative literals are implicit cwd lookups, even in production modules.
+          if (path !== undefined && (!NodePath.isAbsolute(path) || inside(path)))
+            track(NodePath.resolve(server, path), { scan: true });
+          else if (implicitCheckout(first)) fail("dynamic-path");
+          else if (path === undefined) info.unpinnedScan = true;
+        }
         continue;
       }
-      const path = NodePath[method](base, ...segments);
-      if (!inside(path)) {
-        fail("outside-path");
+      if (pathMethod.test(pathMethodName) || (node.type === "NewExpression" && name === "URL")) {
+        const composed = anchor(node);
+        if (composed === null && /^(?:join|resolve)$/.test(pathMethodName) && !vettedMonitor)
+          fail("dynamic-path");
+        if (composed !== undefined && composed !== null) track(composed, { navigation: true });
         continue;
       }
-      // A pure climb only establishes a base directory, e.g. SERVER_ROOT.
-      if (path === dir || dir.startsWith(path + NodePath.sep)) continue;
-      const target = canonical(path);
-      if (target) found.add(target);
-      else if (!NodeFS.existsSync(path)) info.trees.push([relative(path), "absent"]);
-      else fail("invalid-path");
+      if (
+        fileName === relative(NodePath.join(server, migrationSetup)) &&
+        name === "digestSources" &&
+        vettedMigrationScan()
+      ) {
+        for (const path of ["src/persistence", "src/jones/persistence"])
+          found.add(NodePath.join(server, path));
+        continue;
+      }
+      // On the Node versions used in CI, isEntrypoint compares import.meta.main.
+      // Bind both files so changes to this entrypoint cannot silently widen the exception.
+      if (
+        name === "isEntrypoint" &&
+        fileName === relative(NodePath.join(server, "src/bin.ts")) &&
+        info.hash === "cde3d1eeb5c06180f65c5fb48b54decbb896133a8b0c88f06cf35044f712051f" &&
+        rawFile(NodePath.join(server, "src/entrypoint.ts")).hash ===
+          "badd0b2da2986b17668675a7473a126984ef03613e24c59172ecde8c1f664a46"
+      )
+        continue;
+
+      const vettedCliCwd =
+        name === "expandHomePath" &&
+        fileName === relative(NodePath.join(server, "src/cli/config.ts")) &&
+        info.hash === "48e3fd09f40263ec924efc99ff9810c8ca484a53a345c3c6623ae77be8cfd5af" &&
+        rawFile(NodePath.join(server, "src/os-jank.ts")).hash ===
+          "93d9e7cfd86bf570e4760b726763232613e9c162e168a38a08300ba1011732de";
+      const vettedCleanupLoader =
+        name === "loadCleanupTagger" &&
+        fileName === relative(NodePath.join(server, "src/speech/cleanup/CleanupTagger.ts")) &&
+        info.hash === "afc34ff5ed72b565b707afdf46f393abef2c45105ab3c2c4f7cc2ac73040900d" &&
+        rawFile(NodePath.join(dir, "runtime.ts")).hash ===
+          "b2e60cd5e21f6ca47a6d7cde289ce09cf581592cdeec9c7c482aeb40a0d8f4d6";
+      // The ACP terminal's default cwd goes to the child process. The executable
+      // resolver scans PATH independently of that option.
+      const vettedTerminalCwd =
+        name === "makeAcpClientTerminals" &&
+        fileName === "packages/provider-acp/src/server/adapter.ts" &&
+        info.hash === "839dd55463975669f3106ae6c828139ab5cbe2b8b11add3de84ddbcfd30d2911" &&
+        rawFile(NodePath.join(dir, "clientTerminals.ts")).hash ===
+          "7c73b6730f7652b27870affcdac9d2882387c1a48319bb8656c684664489dfd9";
+      // The standalone pairing client builds a descriptor with automatic
+      // project discovery disabled. `make` only constructs the config value.
+      const vettedPairCwd =
+        name === "make" &&
+        fileName === relative(NodePath.join(server, "src/cli/pair.ts")) &&
+        info.hash === "26addfc43870bc8ef970ee2ae6b7a9f2407c91eef400c6a3d3dd40432c541bfc" &&
+        rawFile(NodePath.join(server, "src/config.ts")).hash ===
+          "26e62827c97f80b1799e937858acb0250b6591adba928afe3e0bdd4c9faef85b";
+      // The verified test config uses this ambient cwd as a setting and provisions its
+      // own scratch directory. Explicit checkout-derived path arguments still escape.
+      const vettedTestConfig =
+        testCode &&
+        name === "layerTest" &&
+        node.arguments.length === 2 &&
+        namespace(node.callee.object, testConfigNamespaces) &&
+        method(first?.callee) === "cwd" &&
+        first.callee.object?.name === "process" &&
+        anchor(node.arguments[1]) === undefined &&
+        rawFile(NodePath.join(server, "src/config.ts")).hash ===
+          "26e62827c97f80b1799e937858acb0250b6591adba928afe3e0bdd4c9faef85b";
+      if (
+        vettedCliCwd ||
+        vettedCleanupLoader ||
+        vettedTerminalCwd ||
+        vettedPairCwd ||
+        vettedTestConfig ||
+        (vettedMonitor &&
+          [
+            "flatMap",
+            "ResourceMonitorBinaryNotExecutable",
+            "ResourceMonitorBinaryNotFound",
+          ].includes(name))
+      )
+        continue;
+
+      if (pathIo.test(fileMethodName)) {
+        if (vettedReplayAgent && fileMethodName === "readFileSync") continue;
+        const paths = /^(?:copyFile|rename)/.test(fileMethodName)
+          ? node.arguments.slice(0, 2)
+          : [first];
+        for (const path of paths) {
+          const input = anchor(path);
+          if (input !== undefined) track(input, { navigation: realPath.test(fileMethodName) });
+        }
+        // An ambient cwd in a production runtime descriptor is not a module-relative
+        // path. An explicit cwd lookup in I/O, path construction, tests or a local
+        // path binding is still checked above or tracked as an anchor.
+      } else if (
+        (anchor(node.callee.object, testCode || hasDirectoryScan) !== undefined ||
+          node.arguments.some((arg) => anchor(arg, testCode || hasDirectoryScan) !== undefined)) &&
+        !(vettedWorker && worker[1].includes(name))
+      ) {
+        // The callee could enumerate siblings, traverse upward or pass the path on.
+        info.problem ??=
+          "anchored-path-escape:" + fileName + ":" + source.slice(0, node.start).split("\n").length;
+      }
+
+      const imported = importTargets(node.callee);
+      if (!imported) continue;
+      const codexProvider = NodePath.join(server, "src/provider/CodexProvider.ts");
+      // The verified app-server launcher uses `cwd` only as a child-process option.
+      // Check all other inputs and any explicit path supplied to that option.
+      const vettedCodexCwd =
+        !testCode &&
+        name === "withCodexAppServerClient" &&
+        imported.includes(codexProvider) &&
+        rawFile(codexProvider).hash ===
+          "8dcf283aa0789e1e5024c85e5750ce2666ffc958a0581b41e7ef45f800339127";
+      const checkoutArgument = (arg) =>
+        vettedCodexCwd && arg.type === "ObjectExpression"
+          ? arg.properties.some(
+              (entry) =>
+                !(property(entry) === "cwd" && workingDirectory(entry.value)) &&
+                implicitCheckout(entry),
+            )
+          : implicitCheckout(arg);
+      if (node.arguments.some(checkoutArgument)) {
+        info.checkoutCalls ??= new Map();
+        for (const dependency of imported)
+          if (!info.checkoutCalls.has(dependency))
+            info.checkoutCalls.set(dependency, source.slice(0, node.start).split("\n").length);
+      }
     }
   }
 
@@ -557,7 +1346,11 @@ export function createServerInputs(options) {
     if (!raw.has(file)) {
       try {
         const bytes = readFile(file);
-        raw.set(file, { hash: sha256(bytes), size: bytes.length });
+        raw.set(file, {
+          hash: sha256(bytes),
+          size: bytes.length,
+          mode: NodeFS.lstatSync(file).mode & 0o111,
+        });
       } catch (error) {
         raw.set(file, {
           hash: "",
@@ -627,7 +1420,7 @@ export function createServerInputs(options) {
       else if (/^\s*\.\s*(?:glob|globEager|resolve)\b/.test(use))
         info.problem ??= "import-meta-lookup:" + relative(file);
     }
-    if (/\brequire(?:\.resolve)?\s*\(/.test(source)) {
+    if (/\b(?:require|createRequire)\b/.test(source)) {
       for (const { target, expression } of requireTargets(parsed.program, source)) {
         if (target !== undefined) specifiers.push([target, false, "require"]);
         else if (!vettedComputedImport(relative(file), expression))
@@ -635,6 +1428,7 @@ export function createServerInputs(options) {
       }
     }
     const deps = new Set();
+    const importedFiles = new Map();
     for (const [specifier, typeOnly, mode = "import"] of specifiers) {
       const resolved = resolveSpecifier(specifier, file, mode);
       if (!resolved) {
@@ -648,15 +1442,21 @@ export function createServerInputs(options) {
             info.trees.push([relative(target), raw.hash]);
           } else deps.add(target);
         }
+        if (!typeOnly && mode === "import") importedFiles.set(specifier, resolved.files);
       }
     }
+    info.runtimeDeps = [...deps];
     const found = literalInputs(file, source, typeOffsets);
     if (
+      (importedFiles.size &&
+        (isTestCode(relative(file)) || /\b(?:join|resolve|cwd)\b/.test(source))) ||
       /\b(?:readdir|glob|opendir|readDirectory)(?:Sync)?\b/.test(source) ||
-      (/\b(?:join|resolve)\b/.test(source) &&
-        (pathAnchor.test(source) || /repo(?:sitory)?_?root/i.test(source)))
+      pathAnchor.test(source) ||
+      /["'](?:(?:node:)?(?:fs(?:\/promises)?|path(?:\/posix)?|url)|glob|globby|fast-glob|tinyglobby)["']|\bchdir\b/.test(
+        source,
+      )
     )
-      pathInputs(file, source, parsed.program, found, info);
+      pathInputs(file, source, parsed.program, found, info, importedFiles);
     for (const target of found) {
       let stat;
       try {
@@ -678,7 +1478,7 @@ export function createServerInputs(options) {
     return info;
   }
 
-  function closure(roots, globalSetup = false) {
+  function closure(roots) {
     const seen = new Set();
     const via = new Map();
     const stack = [...roots];
@@ -691,8 +1491,8 @@ export function createServerInputs(options) {
       if (seen.has(file)) continue;
       seen.add(file);
       const info = scan(file);
-      if (info.problem || (info.globalScan && !globalSetup)) {
-        problem = info.problem ?? "directory-scan:" + relative(file);
+      if (info.problem) {
+        problem = info.problem;
         problemFile = file;
         break;
       }
@@ -703,6 +1503,21 @@ export function createServerInputs(options) {
           if (!via.has(dep)) via.set(dep, file);
           stack.push(dep);
         }
+    }
+    if (!problem) {
+      // A relative argument matters only when its imported module can reach an
+      // unpinned directory scan. Resolve this after the full graph is known so
+      // cycles and re-exports cannot hide a scan.
+      for (const file of seen) {
+        for (const [dependency, line] of files.get(file).checkoutCalls ?? []) {
+          if (reachesUnpinnedScan(dependency)) {
+            problem = `anchored-path-escape:${relative(file)}:${line}`;
+            problemFile = file;
+            break;
+          }
+        }
+        if (problem) break;
+      }
     }
     entries.sort((a, b) => (a[0] < b[0] ? -1 : 1));
     return {
@@ -718,6 +1533,28 @@ export function createServerInputs(options) {
     };
   }
 
+  const scanReachability = new Map();
+  function reachesUnpinnedScan(start) {
+    if (scanReachability.has(start)) return scanReachability.get(start);
+    const seen = new Set();
+    const pending = [start];
+    let reaches = false;
+    while (pending.length > 0) {
+      const file = pending.pop();
+      if (seen.has(file)) continue;
+      seen.add(file);
+      const info = files.get(file);
+      if (info.unpinnedScan || scanReachability.get(file) === true) {
+        reaches = true;
+        break;
+      }
+      if (scanReachability.get(file) !== false)
+        for (const dep of info.runtimeDeps ?? []) pending.push(dep);
+    }
+    scanReachability.set(start, reaches);
+    return reaches;
+  }
+
   let shared;
   function sharedInputs() {
     if (shared) return shared;
@@ -730,10 +1567,7 @@ export function createServerInputs(options) {
     }
     const roots = options.globalRoots.map((name) => resolveFile(NodePath.join(root, name)));
     if (roots.some((item) => item === undefined)) problem ??= "missing-global-root";
-    const global = closure(
-      roots.filter((item) => item !== undefined),
-      true,
-    );
+    const global = closure(roots.filter((item) => item !== undefined));
     shared = {
       problem: problem ?? global.problem,
       chain: global.problem ? global.chain() : [],

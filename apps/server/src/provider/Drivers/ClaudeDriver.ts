@@ -159,12 +159,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     });
     // The vendor install script puts `claude` where the default binary path finds it.
     const canInstall = ["", "claude"].includes(config.binaryPath.trim());
+    const supportsRemoteRequestEvaluation =
+      classifyClaudeEvaluatorLaunchArgs(effectiveConfig).qualified;
     const stampIdentity = (provider: Parameters<typeof stampInstanceIdentity>[0]) => ({
       ...stampInstanceIdentity({
         ...provider,
-        supportsRemoteRequestEvaluation: classifyClaudeEvaluatorLaunchArgs(
-          effectiveConfig.launchArgs,
-        ).qualified,
+        supportsRemoteRequestEvaluation,
       }),
       setup: { canAuthenticate: true, canInstall },
     });
@@ -202,6 +202,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         accentColor,
         environment,
         enabled,
+        usageAccess,
         config,
       },
       {
@@ -434,7 +435,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       allowUnknownInRules: true,
       shortResetSessionDetour: true,
       observe: Effect.fn("ClaudeDriver.observeAccount")(
-        function* (cwd, runtimeMode) {
+        function* (cwd, runtimeMode, _snapshot, recordPaid) {
+          if (!(yield* usageAccess)) return "identityUnverified" as const;
           if (runtimeMode === "auto" || runtimeMode === "full-access") {
             const modes = yield* resolveClaudeModeAvailability({
               settings: effectiveConfig,
@@ -444,11 +446,14 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
               fileSystem,
               path,
             }).pipe(Effect.orElseSucceed(() => undefined));
-            if (!modes || (runtimeMode === "auto" ? modes.autoDisabled : modes.bypassDisabled))
-              return undefined;
+            if (!modes) return "probeError" as const;
+            if (runtimeMode === "auto" ? modes.autoDisabled : modes.bypassDisabled)
+              return "modeUnsupported" as const;
           }
           return yield* observeClaudeNativeAccount({
+            usageAccess,
             cwd,
+            recordPaid,
             configDir,
             customHome,
             settings: effectiveConfig,

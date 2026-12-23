@@ -24,7 +24,9 @@ function CollapsiblePanel({
   return (
     <CollapsiblePrimitive.Panel
       className={cn(
-        "overflow-hidden",
+        // Clip visually without creating a scroll container so scrollIntoView during the height
+        // transition cannot scroll inside the panel and clamp descendants downward when it finishes.
+        "overflow-clip",
         animate &&
           "h-(--collapsible-panel-height) transition-[height] duration-200 motion-reduce:transition-none data-ending-style:h-0 data-starting-style:h-0 data-open:data-ending-style:[height:var(--collapsible-panel-height)]",
         className,

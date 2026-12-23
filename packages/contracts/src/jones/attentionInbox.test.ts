@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   AttentionInboxEvent,
+  AttentionInboxInput,
   AttentionInboxItem,
   AttentionInboxSnapshot,
   attentionInboxItemKey,
@@ -54,6 +55,14 @@ const items = [
   },
   { ...base, kind: "guard_hold", itemId: "hold-1", hold },
   { ...base, kind: "secret_request", itemId: "t1", turnItemId: "t1", label: "GitHub token" },
+  {
+    ...base,
+    kind: "start_failure",
+    itemId: "run-1",
+    runId: "run-1",
+    delivery: "not_sent",
+    reason: "Codex is not signed in.",
+  },
 ] as const;
 
 describe("AttentionInboxItem", () => {
@@ -74,6 +83,13 @@ describe("AttentionInboxItem", () => {
 });
 
 describe("attention inbox wire", () => {
+  it("accepts a client that names no kinds, and one that names a kind added later", () => {
+    const decode = Schema.decodeUnknownSync(AttentionInboxInput);
+    expect(decode({})).toEqual({});
+    const later = { accepts: ["start_failure", "added_later"] };
+    expect(decode(later)).toEqual(later);
+  });
+
   it("round-trips a snapshot and its deltas", () => {
     const snapshot = {
       environmentId: "env-1",
@@ -81,7 +97,7 @@ describe("attention inbox wire", () => {
       generatedAt: base.createdAt,
       items,
     } as const;
-    expect(decodeAttentionInboxSnapshot(snapshot).items).toHaveLength(4);
+    expect(decodeAttentionInboxSnapshot(snapshot).items).toHaveLength(items.length);
     const events = [
       { type: "snapshot", snapshot },
       { type: "upsert", revision: 4, item: items[0] },

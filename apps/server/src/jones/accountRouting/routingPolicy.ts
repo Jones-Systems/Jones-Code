@@ -11,7 +11,7 @@ import * as Schema from "effect/Schema";
 import {
   chooseAccount,
   currentObservation,
-  isExpiringWeeklyReset,
+  blockingReset,
   isPaidSafetyOff,
   paidSafetyStatus,
   type AccountAllowance,
@@ -20,7 +20,7 @@ import {
   type AccountQuotaWindow,
   type RoutingAllowanceEvidence,
 } from "./policy.ts";
-import { reactiveAccountLimit } from "./reactiveAccountLimits.ts";
+import { matchingLimit, type ReactiveLimit } from "./reactiveAccountLimits.ts";
 
 export { FamilyRoutingPolicy } from "@t3tools/contracts";
 export type { AccountKey, AccountRoutingPhase, AccountRoutingRule } from "@t3tools/contracts";
@@ -47,10 +47,13 @@ export interface PhaseLatchCandidate extends PhaseAccountLatch {
   };
 }
 
-function timestamp(value: string | null | undefined, fallback: number): number {
+export function timestamp(value: string | null | undefined, fallback: number): number {
   if (value == null) return fallback;
   // Require an unambiguous time zone and reject dates that Date.parse would normalize.
-  const date = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.exec(value);
+  const date =
+    /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.exec(
+      value,
+    );
   if (!date) return NaN;
   const midnight = DateTime.make(`${date[1]}T00:00:00Z`);
   if (Option.isNone(midnight) || !DateTime.formatIso(midnight.value).startsWith(`${date[1]}T`))
@@ -202,8 +205,15 @@ type RoutingDecision =
 export interface RoutingPolicyEvaluation {
   readonly decision: RoutingDecision;
   readonly candidates: ReadonlyArray<RoutingCandidate>;
+  readonly billingSafety: ReturnType<typeof billingSnapshot>;
+  readonly billingDrops: ReadonlyMap<
+    ProviderInstanceId,
+    "billingSafetyUnverified" | "paidUsageEnabled"
+  >;
   readonly launchCandidates: ReadonlyArray<RoutingCandidate>;
   readonly preferredAccounts: ReadonlyArray<AccountKey>;
+  /** A stalled rule can spill to baseline while retaining its phase index. */
+  readonly preferenceSource: "baseline" | "rule";
   readonly ruleId: string | null;
   readonly phaseIndex: number | null;
   readonly newLatches: ReadonlyArray<PhaseLatchCandidate>;
@@ -224,20 +234,41 @@ function accountKeys(candidates: ReadonlyArray<RoutingCandidate>): ReadonlyArray
 }
 
 function nextReset(candidates: ReadonlyArray<RoutingCandidate>, now: number): number | null {
-  const resets = candidates
-    .flatMap(({ allowance, evidence }) => [
-      ...(allowance.status === "blocked" && allowance.resetsAt !== null
-        ? [allowance.resetsAt]
-        : []),
+  const resets = candidates.flatMap(({ allowance, evidence }) => {
+    const blockers = [
+      ...(allowance.status === "blocked" ? [allowance.resetsAt] : []),
       ...(evidence?.windows ?? [])
         .filter(({ usedPercent }) => usedPercent >= 100)
         .map(({ resetsAt }) => resetsAt),
-    ])
-    .filter((reset): reset is number => reset !== null && Number.isFinite(reset) && reset > now);
+    ].filter((reset): reset is number => reset !== null && Number.isFinite(reset) && reset > now);
+    return blockers.length ? [Math.max(...blockers)] : [];
+  });
   return resets.length > 0 ? Math.min(...resets) : null;
 }
 
+export interface BillingObservation {
+  readonly instanceId: ProviderInstanceId;
+  readonly accountKey: string;
+  readonly observe: RoutingCandidate["billingSafety"];
+}
+
+export function billingSnapshot(observations: readonly BillingObservation[], now: number) {
+  const aliases = observations.map(({ instanceId, accountKey, observe }) => {
+    const evidence = observe?.(now);
+    return {
+      instanceId,
+      accountKey,
+      status: evidence?.status ?? ("unknown" as const),
+      attestationAllowed: evidence?.status === "unknown" && evidence.attestationAllowed,
+    };
+  });
+  const veto = new Set(aliases.filter((row) => row.status === "on").map((row) => row.accountKey));
+  return aliases.map((row) => ({ ...row, paidOnVeto: veto.has(row.accountKey) }));
+}
+
 export function evaluateRoutingPolicy(input: {
+  readonly limits?: readonly ReactiveLimit[];
+  readonly billingObservations?: readonly BillingObservation[];
   readonly family: ProviderDriverKind;
   readonly policy?: FamilyRoutingPolicy;
   readonly traits?: FamilyRoutingTraits;
@@ -259,51 +290,72 @@ export function evaluateRoutingPolicy(input: {
       billing?.status === "on" ? [candidate.accountIdentityDigest] : [],
     ),
   );
+  const billingSafety = billingSnapshot(input.billingObservations ?? [], now);
+  for (const alias of billingSafety) if (alias.paidOnVeto) paidAccounts.add(alias.accountKey);
+  const billingDrops = new Map<
+    ProviderInstanceId,
+    "billingSafetyUnverified" | "paidUsageEnabled"
+  >();
   const candidates = deduplicateCandidatesByAccount(
     observed.flatMap(({ candidate, billing }) => {
       const key = candidate.accountIdentityDigest;
       if (key && excluded.has(key)) return [];
       if (!traits.requiresPaidSafety) return [candidate];
-      return key !== undefined &&
-        !paidAccounts.has(key) &&
-        billing !== undefined &&
-        isPaidSafetyOff(paidSafetyStatus(billing, hasActiveBillingAttestation(policy, key, now)))
-        ? [candidate]
-        : [];
+      if (paidAccounts.has(key)) {
+        billingDrops.set(candidate.instanceId, "paidUsageEnabled");
+        return [];
+      }
+      if (
+        key === undefined ||
+        billing === undefined ||
+        !isPaidSafetyOff(paidSafetyStatus(billing, hasActiveBillingAttestation(policy, key, now)))
+      ) {
+        billingDrops.set(candidate.instanceId, "billingSafetyUnverified");
+        return [];
+      }
+      return [candidate];
     }),
     input.preferredInstanceId,
   ).map((candidate) => {
-    const key = candidate.accountIdentityDigest;
-    const blocked = key === undefined ? undefined : reactiveAccountLimit(family, key, now);
+    const blocked = matchingLimit(input.limits ?? [], candidate);
     if (blocked === undefined) return candidate;
     const { allowance, evidence } = candidate;
-    const resetsAt =
-      allowance.status === "blocked"
-        ? allowance.resetsAt === null || blocked.resetsAt === null
-          ? null
-          : Math.max(allowance.resetsAt, blocked.resetsAt)
-        : blocked.resetsAt;
-    const combined = { status: "blocked" as const, resetsAt };
+    const restrict = (value: AccountAllowance) =>
+      value.status === "blocked"
+        ? {
+            status: "blocked" as const,
+            resetsAt: blockingReset([value.resetsAt, blocked.resetsAt]),
+          }
+        : blocked;
     return {
       ...candidate,
-      allowance: combined,
-      ...(evidence === undefined ? {} : { evidence: { ...evidence, zeroAllowance: combined } }),
+      allowance: restrict(allowance),
+      ...(evidence === undefined
+        ? {}
+        : {
+            evidence: {
+              ...evidence,
+              expiringWeeklyAllowance: restrict(evidence.expiringWeeklyAllowance ?? allowance),
+              zeroAllowance: restrict(evidence.zeroAllowance ?? allowance),
+            },
+          }),
     };
   });
   const rule = policy && activeRoutingRule(policy, now);
-  const base = { candidates, ruleId: rule?.id ?? null };
+  const base = {
+    candidates,
+    billingSafety,
+    billingDrops,
+    ruleId: rule?.id ?? null,
+    preferenceSource: "rule" as const,
+  };
   const newLatches: Array<PhaseLatchCandidate> = [];
   let completedPhase = false;
 
   const baseline = (phaseIndex: number | null): RoutingPolicyEvaluation => {
     const launchCandidates = candidates.map((candidate) => {
-      const { evidence } = candidate;
-      return evidence?.zeroAllowance &&
-        evidence.windows.some(
-          ({ scope, resetsAt }) => scope === "weekly" && isExpiringWeeklyReset(resetsAt, now),
-        )
-        ? { ...candidate, allowance: evidence.zeroAllowance }
-        : candidate;
+      const allowance = candidate.evidence?.expiringWeeklyAllowance;
+      return allowance ? { ...candidate, allowance } : candidate;
     });
     const selection = chooseAccount(traits, launchCandidates, now);
     return {
@@ -319,6 +371,7 @@ export function evaluateRoutingPolicy(input: {
             }
           : { ...selection, reason: "noAllowance" },
       preferredAccounts: accountKeys(candidates),
+      preferenceSource: "baseline",
       launchCandidates,
       phaseIndex,
       newLatches,
@@ -450,7 +503,7 @@ export function evaluateRoutingPolicy(input: {
     ),
     now,
   );
-  const knownResets = [...latchesByPhase.values()]
+  const knownResets = [...latchesByPhase.values(), newLatches]
     .flat()
     .flatMap(({ resetsAt }) => (resetsAt !== undefined && resetsAt > now ? [resetsAt] : []));
   if (observedReset !== null) knownResets.push(observedReset);

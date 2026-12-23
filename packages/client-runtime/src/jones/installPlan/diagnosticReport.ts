@@ -15,6 +15,12 @@ import type {
 } from "@t3tools/contracts/jones/installPlan";
 import type { JonesOperationReceipt } from "@t3tools/contracts/jones/jonesOperations";
 import * as DateTime from "effect/DateTime";
+import {
+  evaluateDeviceJoinability,
+  type JoinBlockedHistory,
+  type JoinBlockerCategory,
+  type JoinBlockerCode,
+} from "./model.ts";
 import type { InstallPlanDeviceObservation } from "./presentation.ts";
 import type { InstallProgressStepView, InstallProgressView } from "./progress.ts";
 import type { StageTimelineView } from "./stages.ts";
@@ -41,6 +47,10 @@ interface DeviceInput extends RowStatus {
   readonly stages?: StageTimelineView | undefined;
   readonly cleanupInspection?: CleanupInspection | undefined;
   readonly selectedAttempt?: JonesInstallPlanHostOperation | undefined;
+  readonly joinCode?: JoinBlockerCode | undefined;
+  readonly joinCategory?: JoinBlockerCategory | undefined;
+  readonly joinReason?: string | undefined;
+  readonly lastJoinBlock?: JoinBlockedHistory | undefined;
 }
 
 interface ReportInput {
@@ -136,6 +146,37 @@ function status(row: RowStatus) {
     detail: optionalText(row.detail),
     hasRecoveryDuty: row.hasRecoveryDuty ?? false,
     operationId: optionalText(row.operationId),
+  };
+}
+
+function joinStatus(device: DeviceInput) {
+  const { observation, lastJoinBlock } = device;
+  const evaluation = evaluateDeviceJoinability(
+    observation === undefined ? undefined : { ...observation, environmentId: device.environmentId },
+  );
+  const blocker = evaluation.selectable ? undefined : evaluation;
+  return {
+    selectable:
+      device.joinCode === undefined && device.joinReason === undefined && evaluation.selectable,
+    code: optionalText(device.joinCode ?? blocker?.code),
+    category: optionalText(device.joinCategory ?? blocker?.category),
+    reason: optionalText(device.joinReason ?? blocker?.reason),
+    fleetStatusState: text(
+      observation?.fleetStatusState ??
+        (observation?.fleetStatus === undefined ? "pending" : "ready"),
+    ),
+    sessionAccess: optionalText(observation?.sessionAccess),
+    lastBlocked:
+      lastJoinBlock === undefined
+        ? undefined
+        : {
+            code: text(lastJoinBlock.code),
+            category: text(lastJoinBlock.category),
+            reason: text(lastJoinBlock.reason),
+            firstSeenAt: text(lastJoinBlock.firstSeenAt),
+            lastSeenAt: text(lastJoinBlock.lastSeenAt),
+            clearedAt: optionalText(lastJoinBlock.clearedAt),
+          },
   };
 }
 
@@ -314,6 +355,7 @@ export function buildInstallStatusDiagnosticReport(input: ReportInput) {
       receipt: operation(state?.operation),
       fleet:
         projectInstallDiagnostics(JonesDiagnosticFleet, device.observation?.fleetStatus) ?? null,
+      joinStatus: joinStatus(device),
       cleanupInspection: inspection,
       selectedAttempt:
         device.selectedAttempt === undefined
@@ -358,14 +400,28 @@ export function buildInstallStatusDiagnosticReport(input: ReportInput) {
       focusedPeer === undefined
         ? peers
         : [laptopDiagnostic, ...peers.filter((peer) => peer !== focusedPeer)]
-    ).map(({ environmentId, label, phase, verdict, headline, hasRecoveryDuty }) => ({
-      environmentId,
-      label,
-      phase,
-      verdict,
-      headline,
-      hasRecoveryDuty,
-    }));
+    ).map((sibling) => {
+      const { environmentId, label, phase, verdict, headline, detail, hasRecoveryDuty } = sibling;
+      const join = "joinStatus" in sibling ? sibling.joinStatus : undefined;
+      return {
+        environmentId,
+        label,
+        phase,
+        verdict,
+        headline,
+        detail,
+        hasRecoveryDuty,
+        joinStatus:
+          join === undefined
+            ? undefined
+            : {
+                selectable: join.selectable,
+                code: join.code,
+                category: join.category,
+                lastBlocked: join.lastBlocked,
+              },
+      };
+    });
     const operationId =
       focusedPeer?.selectedAttempt?.operationId ??
       device.operationId ??

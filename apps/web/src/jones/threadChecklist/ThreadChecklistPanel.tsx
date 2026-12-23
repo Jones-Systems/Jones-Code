@@ -8,7 +8,6 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import {
-  arrayMove,
   SortableContext,
   sortableKeyboardCoordinates,
   useSortable,
@@ -17,13 +16,14 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import {
   distinctChecklistSections,
-  filterThreadChecklistItems,
   groupThreadChecklistItems,
-  nextToggledChecklistStatus,
+  moveThreadChecklistItem,
+  planThreadChecklistDrop,
+  selectThreadChecklist,
   type ThreadChecklistFilter,
 } from "@t3tools/client-runtime/jones/thread-checklist";
-import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import {
+  summarizeThreadChecklist,
   THREAD_CHECKLIST_MAX_ITEM_TEXT_LENGTH,
   THREAD_CHECKLIST_MAX_NOTE_LENGTH,
   THREAD_CHECKLIST_MAX_SECTION_LENGTH,
@@ -34,35 +34,39 @@ import {
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import {
-  AlertCircleIcon,
   ArrowDownIcon,
   ArrowUpIcon,
-  CheckIcon,
   ChevronDownIcon,
-  ClockIcon,
   GripVerticalIcon,
   ListChecksIcon,
+  ListPlusIcon,
   MoreHorizontalIcon,
   PencilIcon,
   PlusIcon,
+  RefreshCwIcon,
   SlidersHorizontalIcon,
   Trash2Icon,
+  WifiOffIcon,
   XIcon,
 } from "lucide-react";
-import { type FormEvent, type KeyboardEvent, useRef, useState } from "react";
+import { type FormEvent, useRef, useState } from "react";
 
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../components/ui/menu";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../../components/ui/menu";
 import { ScrollArea } from "../../components/ui/scroll-area";
 import { Textarea } from "../../components/ui/textarea";
 import { toastManager } from "../../components/ui/toast";
 import { cn } from "../../lib/utils";
+import { useThreadChecklist, type ThreadChecklistViewState } from "./atoms";
 import {
-  useThreadChecklist,
-  useThreadChecklistActions,
-  type ThreadChecklistViewState,
-} from "./atoms";
+  ChecklistCheckbox,
+  ChecklistStatusBadge,
+  type ThreadChecklistCallbacks,
+  useOptimisticChecklistItems,
+  useThreadChecklistCallbacks,
+} from "./checklistParts";
+import { useSelectedThreadChecklistId, useThreadChecklistSelectionStore } from "./selection";
 
 const STATUS_OPTIONS: ReadonlyArray<ThreadChecklistItemStatus> = [
   "open",
@@ -71,25 +75,56 @@ const STATUS_OPTIONS: ReadonlyArray<ThreadChecklistItemStatus> = [
   "done",
 ];
 
-function StatusBadge({ status }: { readonly status: ThreadChecklistItemStatus }) {
+function StatusPicker(props: {
+  readonly value: ThreadChecklistItemStatus;
+  readonly onChange: (status: ThreadChecklistItemStatus) => void;
+}) {
   const gt = useGT();
-  if (status === "waiting") {
-    return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-warning/15 px-1.5 py-0.5 text-3xs font-medium text-warning">
-        <ClockIcon aria-hidden className="size-2.5" />
-        {gt`Waiting`}
-      </span>
-    );
-  }
-  if (status === "blocked") {
-    return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-destructive/15 px-1.5 py-0.5 text-3xs font-medium text-destructive">
-        <AlertCircleIcon aria-hidden className="size-2.5" />
-        {gt`Blocked`}
-      </span>
-    );
-  }
-  return null;
+  const statusLabels: Record<ThreadChecklistItemStatus, string> = {
+    open: gt`Open`,
+    waiting: gt`Waiting`,
+    blocked: gt`Blocked`,
+    done: gt`Done`,
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {STATUS_OPTIONS.map((status) => (
+        <button
+          key={status}
+          type="button"
+          onClick={() => props.onChange(status)}
+          className={cn(
+            "rounded-md border px-2 py-0.5 text-2xs font-medium transition-colors",
+            props.value === status
+              ? status === "blocked"
+                ? "border-destructive/50 bg-destructive/15 text-destructive"
+                : status === "waiting"
+                  ? "border-warning/50 bg-warning/15 text-warning"
+                  : status === "done"
+                    ? "border-success/50 bg-success/15 text-success-foreground"
+                    : "border-primary/40 bg-primary/10 text-foreground"
+              : "border-border/70 bg-background text-muted-foreground hover:text-foreground",
+          )}
+        >
+          {statusLabels[status]}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+interface ItemEditSnapshot {
+  readonly text: string;
+  readonly status: ThreadChecklistItemStatus;
+  readonly section: string | null;
+  readonly note: string | null;
+}
+
+interface ItemEditPatch {
+  readonly text?: string;
+  readonly status?: ThreadChecklistItemStatus;
+  readonly section?: string | null;
+  readonly note?: string | null;
 }
 
 interface SortableChecklistItemRowProps {
@@ -99,16 +134,10 @@ interface SortableChecklistItemRowProps {
   readonly canMoveUp: boolean;
   readonly canMoveDown: boolean;
   readonly editing: boolean;
-  readonly sections: ReadonlyArray<string>;
   readonly onToggle: () => void;
   readonly onStartEdit: () => void;
   readonly onCancelEdit: () => void;
-  readonly onSaveEdit: (patch: {
-    readonly text: string;
-    readonly status: ThreadChecklistItemStatus;
-    readonly section: string | null;
-    readonly note: string | null;
-  }) => Promise<boolean>;
+  readonly onSaveEdit: (patch: ItemEditPatch) => Promise<boolean>;
   readonly onRemove: () => void;
   readonly onMove: (direction: -1 | 1) => void;
 }
@@ -125,43 +154,81 @@ function SortableChecklistItemRow(props: SortableChecklistItemRowProps) {
   const [editStatus, setEditStatus] = useState<ThreadChecklistItemStatus>(item.status);
   const [editSection, setEditSection] = useState(item.section ?? "");
   const [editNote, setEditNote] = useState(item.note ?? "");
+  const [initialEdit, setInitialEdit] = useState<ItemEditSnapshot | null>(null);
   const [saving, setSaving] = useState(false);
+  const checkboxRef = useRef<HTMLButtonElement>(null);
+
+  const restoreCheckboxFocus = () => {
+    requestAnimationFrame(() => {
+      checkboxRef.current?.focus();
+    });
+  };
 
   const startEditing = () => {
     setEditText(item.text);
     setEditStatus(item.status);
     setEditSection(item.section ?? "");
     setEditNote(item.note ?? "");
+    setInitialEdit({
+      text: item.text,
+      status: item.status,
+      section: item.section,
+      note: item.note,
+    });
     props.onStartEdit();
+  };
+
+  const cancelEditing = () => {
+    props.onCancelEdit();
+    restoreCheckboxFocus();
   };
 
   const handleSave = async (event?: FormEvent) => {
     event?.preventDefault();
     const trimmed = editText.trim();
     if (!trimmed || saving) return;
+
+    const nextSection = editSection.trim() || null;
+    const nextNote = editNote.trim() || null;
+    const baseline = initialEdit ?? {
+      text: item.text,
+      status: item.status,
+      section: item.section,
+      note: item.note,
+    };
+
+    // Send only fields modified since editing began so concurrent agent updates are preserved.
+    const patch: {
+      text?: string;
+      status?: ThreadChecklistItemStatus;
+      section?: string | null;
+      note?: string | null;
+    } = {};
+    if (trimmed !== baseline.text) patch.text = trimmed;
+    if (editStatus !== baseline.status) patch.status = editStatus;
+    if (nextSection !== baseline.section) patch.section = nextSection;
+    if (nextNote !== baseline.note) patch.note = nextNote;
+
+    if (
+      patch.text === undefined &&
+      patch.status === undefined &&
+      patch.section === undefined &&
+      patch.note === undefined
+    ) {
+      cancelEditing();
+      return;
+    }
+
     setSaving(true);
     // Avoid try/finally so React Compiler optimizes this component cleanly.
-    const ok = await props
-      .onSaveEdit({
-        text: trimmed,
-        status: editStatus,
-        section: editSection.trim() || null,
-        note: editNote.trim() || null,
-      })
-      .catch(() => false);
+    const ok = await props.onSaveEdit(patch).catch(() => false);
     setSaving(false);
     if (ok) {
-      props.onCancelEdit();
+      cancelEditing();
     }
   };
 
   const isDone = item.status === "done";
-  const statusLabels: Record<ThreadChecklistItemStatus, string> = {
-    open: gt`Open`,
-    waiting: gt`Waiting`,
-    blocked: gt`Blocked`,
-    done: gt`Done`,
-  };
 
   return (
     <li
@@ -179,44 +246,25 @@ function SortableChecklistItemRow(props: SortableChecklistItemRowProps) {
       )}
     >
       {editing ? (
-        <form onSubmit={(event) => void handleSave(event)} className="flex flex-col gap-2">
+        <form
+          onSubmit={(event) => void handleSave(event)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              cancelEditing();
+            }
+          }}
+          className="flex flex-col gap-2"
+        >
           <Input
             aria-label={gt`Item text`}
             value={editText}
             maxLength={THREAD_CHECKLIST_MAX_ITEM_TEXT_LENGTH}
             onChange={(event) => setEditText(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                event.preventDefault();
-                props.onCancelEdit();
-              }
-            }}
             size="sm"
             autoFocus
           />
-          <div className="flex flex-wrap items-center gap-1.5">
-            {STATUS_OPTIONS.map((status) => (
-              <button
-                key={status}
-                type="button"
-                onClick={() => setEditStatus(status)}
-                className={cn(
-                  "rounded-md border px-2 py-0.5 text-2xs font-medium transition-colors",
-                  editStatus === status
-                    ? status === "blocked"
-                      ? "border-destructive/50 bg-destructive/15 text-destructive"
-                      : status === "waiting"
-                        ? "border-warning/50 bg-warning/15 text-warning"
-                        : status === "done"
-                          ? "border-success/50 bg-success/15 text-success-foreground"
-                          : "border-primary/40 bg-primary/10 text-foreground"
-                    : "border-border/70 bg-background text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {statusLabels[status]}
-              </button>
-            ))}
-          </div>
+          <StatusPicker value={editStatus} onChange={setEditStatus} />
           <div className="grid grid-cols-1 gap-1.5">
             <Input
               aria-label={gt`Section`}
@@ -266,7 +314,7 @@ function SortableChecklistItemRow(props: SortableChecklistItemRowProps) {
                 variant="ghost"
                 size="xs"
                 disabled={saving}
-                onClick={props.onCancelEdit}
+                onClick={cancelEditing}
               >
                 {gt`Cancel`}
               </Button>
@@ -289,27 +337,12 @@ function SortableChecklistItemRow(props: SortableChecklistItemRowProps) {
               <GripVerticalIcon className="size-3.5" />
             </button>
           ) : null}
-          <button
-            type="button"
-            role="checkbox"
-            aria-checked={isDone}
-            aria-label={isDone ? gt`Mark "${item.text}" as open` : gt`Mark "${item.text}" as done`}
+          <ChecklistCheckbox
+            ref={checkboxRef}
+            item={item}
             disabled={!canEdit}
-            onClick={props.onToggle}
-            className={cn(
-              "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-              isDone
-                ? "border-success bg-success text-success-foreground"
-                : item.status === "blocked"
-                  ? "border-destructive/60 bg-destructive/5 hover:border-destructive"
-                  : item.status === "waiting"
-                    ? "border-warning/60 bg-warning/5 hover:border-warning"
-                    : "border-muted-foreground/45 bg-background hover:border-foreground/70",
-              !canEdit && "cursor-default opacity-70",
-            )}
-          >
-            {isDone ? <CheckIcon aria-hidden className="size-3" strokeWidth={2.5} /> : null}
-          </button>
+            onToggle={props.onToggle}
+          />
           <div
             className="min-w-0 flex-1"
             onDoubleClick={() => {
@@ -325,7 +358,7 @@ function SortableChecklistItemRow(props: SortableChecklistItemRowProps) {
               >
                 {item.text}
               </span>
-              <StatusBadge status={item.status} />
+              <ChecklistStatusBadge status={item.status} />
             </div>
             {item.note ? (
               <p
@@ -370,39 +403,50 @@ function SortableChecklistItemRow(props: SortableChecklistItemRowProps) {
   );
 }
 
-export interface ThreadChecklistPanelCallbacks {
-  readonly onAddItem: (input: {
-    readonly text: string;
-    readonly status: ThreadChecklistItemStatus;
-    readonly section?: string;
-    readonly note?: string;
-  }) => Promise<boolean>;
-  readonly onUpdateItem: (input: {
-    readonly itemId: string;
-    readonly text?: string;
-    readonly status?: ThreadChecklistItemStatus;
-    readonly section?: string | null;
-    readonly note?: string | null;
-  }) => Promise<boolean>;
-  readonly onRemoveItem: (itemId: string) => Promise<boolean>;
-  readonly onReorderItems: (
-    order: ReadonlyArray<{ readonly itemId: string; readonly section: string | null }>,
-  ) => Promise<boolean>;
-  readonly onSetTitle: (title: string) => Promise<boolean>;
-  readonly onClear: () => Promise<boolean>;
+export type { ThreadChecklistCallbacks } from "./checklistParts";
+
+const matchesFilter = (
+  status: ThreadChecklistItemStatus,
+  filter: ThreadChecklistFilter,
+): boolean => {
+  switch (filter) {
+    case "all":
+      return true;
+    case "remaining":
+      return status !== "done";
+    case "attention":
+      return status === "waiting" || status === "blocked";
+    case "done":
+      return status === "done";
+  }
+};
+
+/**
+ * Items toggled while a filter that hides them is active stay listed (crossed off or reopened)
+ * until the filter or checklist changes, so a click never makes a row vanish under the pointer.
+ */
+interface LingeringItems {
+  readonly scope: string;
+  readonly ids: ReadonlySet<string>;
 }
 
 export function ThreadChecklistPanelView(props: {
   readonly state: ThreadChecklistViewState;
-  readonly callbacks: ThreadChecklistPanelCallbacks;
+  readonly callbacks: ThreadChecklistCallbacks;
+  /** Checklist to show; null or an unknown ID shows the primary checklist. */
+  readonly selectedChecklistId: string | null;
+  readonly onSelectChecklist: (checklistId: string | null) => void;
 }) {
   const gt = useGT();
   const { state, callbacks } = props;
 
   const [filter, setFilter] = useState<ThreadChecklistFilter>("all");
+  const [lingering, setLingering] = useState<LingeringItems>({ scope: "", ids: new Set() });
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
+  const [creatingChecklist, setCreatingChecklist] = useState(false);
+  const [newChecklistTitle, setNewChecklistTitle] = useState("");
   const [collapsedSections, setCollapsedSections] = useState<ReadonlySet<string>>(() => new Set());
   const [confirmClear, setConfirmClear] = useState(false);
 
@@ -413,16 +457,31 @@ export function ThreadChecklistPanelView(props: {
   const [showAddDetails, setShowAddDetails] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const addInputRef = useRef<HTMLInputElement>(null);
+  const titleInputRef = useRef<HTMLInputElement>(null);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
 
+  const checklist = selectThreadChecklist(state.checklists, props.selectedChecklistId);
+  const targetChecklistId = checklist?.checklistId ?? null;
+  const { rawItems, items, toggle } = useOptimisticChecklistItems(
+    checklist,
+    callbacks.onUpdateItem,
+  );
+
   if (!state.capabilityKnown) {
     return (
-      <div className="flex h-full items-center justify-center p-6 text-xs text-muted-foreground">
-        {gt`Loading checklist…`}
+      <div className="flex h-full items-center justify-center gap-1.5 p-6 text-xs text-muted-foreground">
+        {state.reconnecting ? (
+          <>
+            <WifiOffIcon aria-hidden className="size-3.5" />
+            <span>{gt`Reconnecting…`}</span>
+          </>
+        ) : (
+          <span>{gt`Loading checklist…`}</span>
+        )}
       </div>
     );
   }
@@ -439,33 +498,89 @@ export function ThreadChecklistPanelView(props: {
     );
   }
 
-  const checklist = state.checklist;
-  const items = checklist?.items ?? [];
-  const sections = distinctChecklistSections(items);
-  const filteredItems = filterThreadChecklistItems(items, filter);
-  const groups = groupThreadChecklistItems(filteredItems);
-  const { total, done, waiting, blocked } = state.summary;
+  if (state.noAccess) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
+        <ListChecksIcon className="size-7 text-muted-foreground/50" />
+        <p className="text-sm font-medium text-foreground">{gt`No access`}</p>
+        <p className="max-w-xs text-xs text-muted-foreground">
+          {gt`This connection does not have permission to read this thread's checklist.`}
+        </p>
+      </div>
+    );
+  }
+
+  const summary = checklist === null ? state.summary : summarizeThreadChecklist({ items });
+  const { total, done, waiting, blocked } = summary;
   const attentionCount = waiting + blocked;
   const remainingCount = total - done;
   const progressPct = total === 0 ? 0 : Math.round((done / total) * 100);
   const title = checklist?.title ?? gt`Checklist`;
+  const canCreateChecklist = state.canEdit && state.multipleSupported;
+  const showSwitcher = state.checklists.length > 1;
+
+  // Never trap the user on an empty hidden Waiting/Blocked filter after resolving the last item.
+  const effectiveFilter: ThreadChecklistFilter =
+    filter === "attention" && attentionCount === 0 ? "all" : filter;
+  const lingeringScope = `${effectiveFilter}:${targetChecklistId ?? ""}`;
+  const lingeringIds = lingering.scope === lingeringScope ? lingering.ids : new Set<string>();
+
+  const sections = distinctChecklistSections(items);
+  const filteredItems = items.filter(
+    (item) => matchesFilter(item.status, effectiveFilter) || lingeringIds.has(item.id),
+  );
+  const groups = groupThreadChecklistItems(filteredItems);
+  const visibleSortableIds = groups.flatMap((group) =>
+    collapsedSections.has(group.key) ? [] : group.items.map((item) => item.id),
+  );
+
+  const changeFilter = (next: ThreadChecklistFilter) => {
+    setFilter(next);
+    setLingering({ scope: "", ids: new Set() });
+  };
+
+  const selectChecklist = (checklistId: string | null) => {
+    setEditingItemId(null);
+    setEditingTitle(false);
+    setConfirmClear(false);
+    setLingering({ scope: "", ids: new Set() });
+    props.onSelectChecklist(checklistId);
+  };
 
   const handleAddItem = async (event?: FormEvent) => {
     event?.preventDefault();
     const trimmed = newText.trim();
     if (!trimmed || !state.canEdit || submitting) return;
+    const trimmedSection = newSection.trim();
+    const trimmedNote = newNote.trim();
+
+    let sectionInsertPosition: number | undefined;
+    if (trimmedSection) {
+      for (let index = rawItems.length - 1; index >= 0; index -= 1) {
+        if (rawItems[index]!.section === trimmedSection) {
+          sectionInsertPosition = index + 1;
+          break;
+        }
+      }
+    }
+
     setSubmitting(true);
     // Avoid try/finally so React Compiler optimizes this component cleanly.
     const ok = await callbacks
       .onAddItem({
+        checklistId: targetChecklistId,
         text: trimmed,
         status: newStatus,
-        ...(newSection.trim() ? { section: newSection.trim() } : {}),
-        ...(newNote.trim() ? { note: newNote.trim() } : {}),
+        ...(trimmedSection ? { section: trimmedSection } : {}),
+        ...(trimmedNote ? { note: trimmedNote } : {}),
+        ...(sectionInsertPosition !== undefined ? { position: sectionInsertPosition } : {}),
       })
       .catch(() => false);
     setSubmitting(false);
     if (!ok) return;
+    if (!matchesFilter(newStatus, effectiveFilter)) {
+      changeFilter("all");
+    }
     setNewText("");
     setNewStatus("open");
     setNewNote("");
@@ -474,93 +589,123 @@ export function ThreadChecklistPanelView(props: {
 
   const handleToggleItem = async (item: ThreadChecklistItem) => {
     if (!state.canEdit) return;
-    await callbacks.onUpdateItem({
-      itemId: item.id,
-      status: nextToggledChecklistStatus(item.status),
-    });
+    if (effectiveFilter !== "all") {
+      setLingering({ scope: lingeringScope, ids: new Set([...lingeringIds, item.id]) });
+    }
+    await toggle(item, targetChecklistId);
   };
 
-  const handleSaveItem = async (
-    itemId: string,
-    patch: {
-      readonly text: string;
-      readonly status: ThreadChecklistItemStatus;
-      readonly section: string | null;
-      readonly note: string | null;
-    },
-  ): Promise<boolean> => {
+  const handleSaveItem = async (itemId: string, patch: ItemEditPatch): Promise<boolean> => {
     if (!state.canEdit) return false;
-    return callbacks.onUpdateItem({
-      itemId,
-      text: patch.text,
-      status: patch.status,
-      section: patch.section,
-      note: patch.note,
-    });
+    return callbacks.onUpdateItem({ checklistId: targetChecklistId, itemId, ...patch });
   };
 
-  const handleRemoveItem = async (itemId: string) => {
-    if (!state.canEdit) return;
-    const ok = await callbacks.onRemoveItem(itemId);
-    if (ok && editingItemId === itemId) {
-      setEditingItemId(null);
+  const restoreRemovedItems = async (
+    checklistId: string | null,
+    removed: ReadonlyArray<ThreadChecklistItem>,
+  ) => {
+    const ordered = [...removed].toSorted((a, b) => a.position - b.position);
+    for (const entry of ordered) {
+      const ok = await callbacks
+        .onAddItem({
+          checklistId,
+          id: entry.id,
+          text: entry.text,
+          status: entry.status,
+          ...(entry.section !== null ? { section: entry.section } : {}),
+          ...(entry.note !== null ? { note: entry.note } : {}),
+          position: entry.position,
+        })
+        .catch(() => false);
+      if (!ok) return;
     }
   };
 
-  const commitReorder = async (nextItems: ReadonlyArray<ThreadChecklistItem>) => {
+  const handleRemoveItem = async (item: ThreadChecklistItem) => {
     if (!state.canEdit) return;
-    await callbacks.onReorderItems(
-      nextItems.map((entry) => ({
-        itemId: entry.id,
-        section: entry.section,
-      })),
-    );
+    const checklistId = targetChecklistId;
+    const ok = await callbacks.onRemoveItem({ checklistId, itemId: item.id });
+    if (!ok) return;
+    if (editingItemId === item.id) {
+      setEditingItemId(null);
+    }
+    toastManager.add({
+      type: "info",
+      title: gt`Removed checklist item`,
+      actionProps: {
+        children: gt`Undo`,
+        onClick: () => {
+          void restoreRemovedItems(checklistId, [item]);
+        },
+      },
+    });
   };
 
-  const handleMoveItem = (itemId: string, direction: -1 | 1) => {
-    const index = items.findIndex((entry) => entry.id === itemId);
-    const target = index + direction;
-    if (index === -1 || target < 0 || target >= items.length) return;
-    const targetItem = items[target]!;
-    const moved = arrayMove([...items], index, target).map((entry) =>
-      entry.id === itemId ? { ...entry, section: targetItem.section } : entry,
-    );
-    void commitReorder(moved);
+  const commitReorder = async (nextItems: ReadonlyArray<ThreadChecklistItem> | null) => {
+    if (!state.canEdit || nextItems === null) return;
+    await callbacks.onReorderItems({
+      checklistId: targetChecklistId,
+      order: nextItems.map((entry) => ({ itemId: entry.id, section: entry.section })),
+    });
   };
 
   const handleDragEnd = (event: DragEndEvent) => {
     const { active, over } = event;
-    if (!over || active.id === over.id) return;
-    const oldIndex = items.findIndex((entry) => entry.id === active.id);
-    const newIndex = items.findIndex((entry) => entry.id === over.id);
-    if (oldIndex === -1 || newIndex === -1) return;
-    const destinationSection = items[newIndex]!.section;
-    const reordered = arrayMove([...items], oldIndex, newIndex).map((entry) =>
-      entry.id === active.id ? { ...entry, section: destinationSection } : entry,
-    );
-    void commitReorder(reordered);
+    if (!over) return;
+    void commitReorder(planThreadChecklistDrop(items, String(active.id), String(over.id)));
   };
 
   const handleSaveTitle = async () => {
     const trimmed = titleDraft.trim();
     setEditingTitle(false);
     if (!trimmed || trimmed === checklist?.title || !state.canEdit) return;
-    await callbacks.onSetTitle(trimmed);
+    await callbacks.onSetTitle({ checklistId: targetChecklistId, title: trimmed });
+  };
+
+  const handleCreateChecklist = async (event?: FormEvent) => {
+    event?.preventDefault();
+    const trimmed = newChecklistTitle.trim();
+    if (!trimmed || !canCreateChecklist) return;
+    const createdId = await callbacks.onCreateChecklist({ title: trimmed }).catch(() => null);
+    if (createdId === null) return;
+    setCreatingChecklist(false);
+    setNewChecklistTitle("");
+    selectChecklist(createdId);
+    addInputRef.current?.focus();
   };
 
   const handleClearCompleted = async () => {
     if (!state.canEdit) return;
-    const doneItems = items.filter((item) => item.status === "done");
+    const checklistId = targetChecklistId;
+    const doneItems = rawItems.filter((item) => item.status === "done");
+    const removed: Array<ThreadChecklistItem> = [];
     for (const item of doneItems) {
-      const ok = await callbacks.onRemoveItem(item.id);
-      if (!ok) return;
+      const ok = await callbacks.onRemoveItem({ checklistId, itemId: item.id });
+      if (!ok) break;
+      removed.push(item);
+    }
+    if (removed.length > 0) {
+      toastManager.add({
+        type: "info",
+        title:
+          removed.length === 1
+            ? gt`Removed 1 completed item`
+            : gt`Removed ${{ count: removed.length }} completed items`,
+        actionProps: {
+          children: gt`Undo`,
+          onClick: () => {
+            void restoreRemovedItems(checklistId, removed);
+          },
+        },
+      });
     }
   };
 
   const handleClearChecklist = async () => {
     if (!state.canEdit) return;
     setConfirmClear(false);
-    await callbacks.onClear();
+    const ok = await callbacks.onClear({ checklistId: targetChecklistId });
+    if (ok) selectChecklist(null);
   };
 
   const toggleSectionCollapsed = (key: string) => {
@@ -572,20 +717,8 @@ export function ThreadChecklistPanelView(props: {
     });
   };
 
-  const handleAddInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === "Enter" && !event.shiftKey) {
-      event.preventDefault();
-      void handleAddItem();
-    }
-  };
-
-  const canDrag = state.canEdit && filter === "all" && items.length > 1;
-  const statusLabels: Record<ThreadChecklistItemStatus, string> = {
-    open: gt`Open`,
-    waiting: gt`Waiting`,
-    blocked: gt`Blocked`,
-    done: gt`Done`,
-  };
+  const canDrag = state.canEdit && effectiveFilter === "all" && visibleSortableIds.length > 1;
+  const activeSectionTrimmed = newSection.trim();
 
   return (
     <div
@@ -611,6 +744,7 @@ export function ThreadChecklistPanelView(props: {
             />
             {editingTitle ? (
               <Input
+                ref={titleInputRef}
                 aria-label={gt`Checklist title`}
                 value={titleDraft}
                 maxLength={THREAD_CHECKLIST_MAX_TITLE_LENGTH}
@@ -638,6 +772,7 @@ export function ThreadChecklistPanelView(props: {
                   setEditingTitle(true);
                 }}
                 aria-label={state.canEdit ? gt`Rename checklist` : undefined}
+                data-testid="thread-checklist-title"
                 className={cn(
                   "truncate text-left text-xs font-semibold text-foreground",
                   state.canEdit && "rounded px-1 -mx-1 hover:bg-muted/60",
@@ -652,14 +787,26 @@ export function ThreadChecklistPanelView(props: {
               <span
                 data-testid="thread-checklist-progress"
                 className={cn(
-                  "rounded-full px-2 py-0.5 text-2xs font-medium tabular-nums",
-                  done === total
-                    ? "bg-success/15 text-success-foreground"
-                    : "bg-muted text-muted-foreground",
+                  "text-2xs font-medium tabular-nums",
+                  done === total ? "text-success-foreground" : "text-muted-foreground",
                 )}
               >
                 {done}/{total}
               </span>
+            ) : null}
+            {canCreateChecklist ? (
+              <Button
+                variant="ghost-muted"
+                size="icon-xs"
+                aria-label={gt`New checklist`}
+                data-testid="thread-checklist-new"
+                onClick={() => {
+                  setNewChecklistTitle("");
+                  setCreatingChecklist(true);
+                }}
+              >
+                <ListPlusIcon className="size-3.5" />
+              </Button>
             ) : null}
             {state.canEdit && checklist !== null ? (
               <Menu>
@@ -674,7 +821,7 @@ export function ThreadChecklistPanelView(props: {
                 >
                   <MoreHorizontalIcon className="size-3.5" />
                 </MenuTrigger>
-                <MenuPopup align="end">
+                <MenuPopup align="end" finalFocus={() => titleInputRef.current ?? true}>
                   <MenuItem
                     onClick={() => {
                       setTitleDraft(title);
@@ -683,11 +830,22 @@ export function ThreadChecklistPanelView(props: {
                   >
                     {gt`Rename checklist`}
                   </MenuItem>
+                  {canCreateChecklist ? (
+                    <MenuItem
+                      onClick={() => {
+                        setNewChecklistTitle("");
+                        setCreatingChecklist(true);
+                      }}
+                    >
+                      {gt`New checklist`}
+                    </MenuItem>
+                  ) : null}
                   {done > 0 ? (
                     <MenuItem onClick={() => void handleClearCompleted()}>
                       {gt`Remove completed (${{ done }})`}
                     </MenuItem>
                   ) : null}
+                  <MenuSeparator />
                   <MenuItem variant="destructive" onClick={() => setConfirmClear(true)}>
                     {gt`Delete checklist`}
                   </MenuItem>
@@ -696,6 +854,89 @@ export function ThreadChecklistPanelView(props: {
             ) : null}
           </div>
         </div>
+
+        {/* Checklist switcher */}
+        {showSwitcher ? (
+          <div
+            role="tablist"
+            aria-label={gt`Checklists`}
+            data-testid="thread-checklist-switcher"
+            className="-mx-1 mt-2 flex gap-1 overflow-x-auto px-1 pb-0.5"
+          >
+            {state.checklists.map((entry) => {
+              const entrySummary = summarizeThreadChecklist(entry);
+              const selected = entry.checklistId === targetChecklistId;
+              return (
+                <button
+                  key={entry.checklistId}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  data-checklist-id={entry.checklistId}
+                  onClick={() => selectChecklist(entry.checklistId)}
+                  className={cn(
+                    "flex max-w-44 shrink-0 items-center gap-1.5 rounded-md border px-2 py-0.5 text-2xs font-medium transition-colors",
+                    selected
+                      ? "border-border bg-secondary text-foreground"
+                      : "border-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+                  )}
+                >
+                  <span className="truncate">{entry.title}</span>
+                  {entrySummary.total > 0 ? (
+                    <span className="tabular-nums opacity-70">
+                      {entrySummary.done}/{entrySummary.total}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+
+        {/* New checklist */}
+        {creatingChecklist ? (
+          <form
+            onSubmit={(event) => void handleCreateChecklist(event)}
+            className="mt-2 flex items-center gap-1.5"
+          >
+            <Input
+              aria-label={gt`New checklist name`}
+              placeholder={gt`New checklist name`}
+              data-testid="thread-checklist-new-title"
+              value={newChecklistTitle}
+              maxLength={THREAD_CHECKLIST_MAX_TITLE_LENGTH}
+              onChange={(event) => setNewChecklistTitle(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  setCreatingChecklist(false);
+                }
+              }}
+              size="sm"
+              className="flex-1"
+              autoFocus
+            />
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={() => setCreatingChecklist(false)}
+            >
+              {gt`Cancel`}
+            </Button>
+            <Button type="submit" size="xs" disabled={newChecklistTitle.trim().length === 0}>
+              {gt`Create`}
+            </Button>
+          </form>
+        ) : null}
+
+        {/* Reconnecting banner when keeping last-known items visible */}
+        {state.reconnecting && checklist !== null ? (
+          <div className="mt-2 flex items-center gap-1.5 rounded-md bg-muted/60 px-2 py-1 text-2xs text-muted-foreground">
+            <WifiOffIcon aria-hidden className="size-3 shrink-0" />
+            <span>{gt`Reconnecting… Showing last synced checklist.`}</span>
+          </div>
+        ) : null}
 
         {/* Progress bar */}
         {total > 0 ? (
@@ -713,8 +954,8 @@ export function ThreadChecklistPanelView(props: {
         {/* Inline clear confirmation */}
         {confirmClear ? (
           <div className="mt-2 flex items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-2.5 py-1.5 text-xs">
-            <span className="text-foreground">{gt`Delete this checklist?`}</span>
-            <div className="flex items-center gap-1">
+            <span className="min-w-0 truncate text-foreground">{gt`Delete "${title}"?`}</span>
+            <div className="flex shrink-0 items-center gap-1">
               <Button variant="ghost" size="xs" onClick={() => setConfirmClear(false)}>
                 {gt`Cancel`}
               </Button>
@@ -731,7 +972,7 @@ export function ThreadChecklistPanelView(props: {
             {(
               [
                 { id: "all", label: gt`All`, count: total },
-                { id: "remaining", label: gt`Open`, count: remainingCount },
+                { id: "remaining", label: gt`To do`, count: remainingCount },
                 ...(attentionCount > 0
                   ? [
                       {
@@ -747,10 +988,11 @@ export function ThreadChecklistPanelView(props: {
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setFilter(tab.id)}
+                aria-pressed={effectiveFilter === tab.id}
+                onClick={() => changeFilter(tab.id)}
                 className={cn(
                   "rounded-md px-2 py-0.5 text-2xs font-medium transition-colors",
-                  filter === tab.id
+                  effectiveFilter === tab.id
                     ? "bg-accent text-accent-foreground"
                     : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
                 )}
@@ -765,13 +1007,26 @@ export function ThreadChecklistPanelView(props: {
       {/* Body */}
       <ScrollArea className="min-h-0 flex-1">
         <div className="p-3">
-          {state.loading && checklist === null ? (
+          {state.reconnecting && checklist === null ? (
+            <div className="flex items-center justify-center gap-1.5 py-10 text-xs text-muted-foreground">
+              <WifiOffIcon aria-hidden className="size-3.5" />
+              <span>{gt`Reconnecting…`}</span>
+            </div>
+          ) : state.loading && checklist === null ? (
             <div className="py-10 text-center text-xs text-muted-foreground">
               {gt`Loading checklist…`}
             </div>
           ) : state.failed && checklist === null ? (
-            <div className="py-10 text-center text-xs text-destructive">
-              {gt`Could not load checklist for this thread.`}
+            <div className="flex flex-col items-center justify-center gap-2 py-10 text-center">
+              <p className="text-xs text-destructive">
+                {gt`Could not load checklist for this thread.`}
+              </p>
+              {state.onRetry ? (
+                <Button type="button" variant="outline" size="xs" onClick={state.onRetry}>
+                  <RefreshCwIcon className="size-3" />
+                  {gt`Retry`}
+                </Button>
+              ) : null}
             </div>
           ) : total === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 py-10 text-center">
@@ -780,12 +1035,14 @@ export function ThreadChecklistPanelView(props: {
               </div>
               <p className="text-xs font-medium text-foreground">{gt`No checklist items yet`}</p>
               <p className="max-w-[16rem] text-2xs leading-4 text-muted-foreground">
-                {gt`Add items below or ask an agent to build a checklist. Check state persists across reloads, restarts, and synced clients.`}
+                {gt`Add items below, or ask the agent to make a checklist.`}
               </p>
             </div>
           ) : filteredItems.length === 0 ? (
             <div className="py-10 text-center text-xs text-muted-foreground">
-              {gt`No items match this filter.`}
+              {effectiveFilter === "remaining"
+                ? gt`Everything here is done.`
+                : gt`No items match this filter.`}
             </div>
           ) : (
             <DndContext
@@ -793,10 +1050,7 @@ export function ThreadChecklistPanelView(props: {
               collisionDetection={closestCenter}
               onDragEnd={handleDragEnd}
             >
-              <SortableContext
-                items={filteredItems.map((item) => item.id)}
-                strategy={verticalListSortingStrategy}
-              >
+              <SortableContext items={visibleSortableIds} strategy={verticalListSortingStrategy}>
                 <div className="flex flex-col gap-3">
                   {groups.map((group) => {
                     const collapsed = collapsedSections.has(group.key);
@@ -841,27 +1095,33 @@ export function ThreadChecklistPanelView(props: {
                         ) : null}
                         {!collapsed ? (
                           <ul className="flex flex-col gap-0.5">
-                            {group.items.map((item) => {
-                              const fullIndex = items.findIndex((entry) => entry.id === item.id);
-                              return (
-                                <SortableChecklistItemRow
-                                  key={item.id}
-                                  item={item}
-                                  canEdit={state.canEdit}
-                                  canDrag={canDrag}
-                                  canMoveUp={fullIndex > 0}
-                                  canMoveDown={fullIndex !== -1 && fullIndex < items.length - 1}
-                                  editing={editingItemId === item.id}
-                                  sections={sections}
-                                  onToggle={() => void handleToggleItem(item)}
-                                  onStartEdit={() => setEditingItemId(item.id)}
-                                  onCancelEdit={() => setEditingItemId(null)}
-                                  onSaveEdit={(patch) => handleSaveItem(item.id, patch)}
-                                  onRemove={() => void handleRemoveItem(item.id)}
-                                  onMove={(direction) => handleMoveItem(item.id, direction)}
-                                />
-                              );
-                            })}
+                            {group.items.map((item) => (
+                              <SortableChecklistItemRow
+                                key={item.id}
+                                item={item}
+                                canEdit={state.canEdit}
+                                canDrag={canDrag}
+                                canMoveUp={
+                                  state.canEdit &&
+                                  moveThreadChecklistItem(items, item.id, -1) !== null
+                                }
+                                canMoveDown={
+                                  state.canEdit &&
+                                  moveThreadChecklistItem(items, item.id, 1) !== null
+                                }
+                                editing={editingItemId === item.id}
+                                onToggle={() => void handleToggleItem(item)}
+                                onStartEdit={() => setEditingItemId(item.id)}
+                                onCancelEdit={() => setEditingItemId(null)}
+                                onSaveEdit={(patch) => handleSaveItem(item.id, patch)}
+                                onRemove={() => void handleRemoveItem(item)}
+                                onMove={(direction) =>
+                                  void commitReorder(
+                                    moveThreadChecklistItem(items, item.id, direction),
+                                  )
+                                }
+                              />
+                            ))}
                           </ul>
                         ) : null}
                       </section>
@@ -880,6 +1140,21 @@ export function ThreadChecklistPanelView(props: {
           onSubmit={(event) => void handleAddItem(event)}
           className="shrink-0 border-t border-border/70 bg-muted/20 p-3"
         >
+          {!showAddDetails && activeSectionTrimmed.length > 0 ? (
+            <div className="mb-1.5 flex items-center gap-1">
+              <span className="inline-flex max-w-full items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-2xs text-muted-foreground">
+                <span className="truncate">{gt`in ${activeSectionTrimmed}`}</span>
+                <button
+                  type="button"
+                  aria-label={gt`Clear section`}
+                  onClick={() => setNewSection("")}
+                  className="shrink-0 rounded-full hover:text-foreground"
+                >
+                  <XIcon className="size-2.5" />
+                </button>
+              </span>
+            </div>
+          ) : null}
           <div className="flex items-center gap-1.5">
             <Input
               ref={addInputRef}
@@ -889,14 +1164,13 @@ export function ThreadChecklistPanelView(props: {
               value={newText}
               maxLength={THREAD_CHECKLIST_MAX_ITEM_TEXT_LENGTH}
               onChange={(event) => setNewText(event.target.value)}
-              onKeyDown={handleAddInputKeyDown}
               size="sm"
               className="flex-1"
             />
             <Button
               type="button"
               variant={
-                showAddDetails || newSection || newNote || newStatus !== "open"
+                showAddDetails || activeSectionTrimmed || newNote || newStatus !== "open"
                   ? "secondary"
                   : "ghost-muted"
               }
@@ -920,29 +1194,7 @@ export function ThreadChecklistPanelView(props: {
           {showAddDetails ? (
             <div className="mt-2 flex flex-col gap-1.5 rounded-md border border-border/70 bg-background p-2">
               <div className="flex items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1">
-                  {STATUS_OPTIONS.map((status) => (
-                    <button
-                      key={status}
-                      type="button"
-                      onClick={() => setNewStatus(status)}
-                      className={cn(
-                        "rounded-md border px-2 py-0.5 text-2xs font-medium transition-colors",
-                        newStatus === status
-                          ? status === "blocked"
-                            ? "border-destructive/50 bg-destructive/15 text-destructive"
-                            : status === "waiting"
-                              ? "border-warning/50 bg-warning/15 text-warning"
-                              : status === "done"
-                                ? "border-success/50 bg-success/15 text-success-foreground"
-                                : "border-primary/40 bg-primary/10 text-foreground"
-                          : "border-border/70 bg-background text-muted-foreground hover:text-foreground",
-                      )}
-                    >
-                      {statusLabels[status]}
-                    </button>
-                  ))}
-                </div>
+                <StatusPicker value={newStatus} onChange={setNewStatus} />
                 <button
                   type="button"
                   aria-label={gt`Hide item options`}
@@ -978,97 +1230,17 @@ export function ThreadChecklistPanelView(props: {
 }
 
 export default function ThreadChecklistPanel(props: { readonly threadRef: ScopedThreadRef }) {
-  const gt = useGT();
   const state = useThreadChecklist(props.threadRef, true);
-  const actions = useThreadChecklistActions();
+  const callbacks = useThreadChecklistCallbacks(props.threadRef, state.multipleSupported);
+  const selectedChecklistId = useSelectedThreadChecklistId(props.threadRef);
+  const select = useThreadChecklistSelectionStore((store) => store.select);
 
-  const reportFailure = (title: string) => {
-    toastManager.add({ type: "error", title });
-  };
-
-  const callbacks: ThreadChecklistPanelCallbacks = {
-    onAddItem: async (input) => {
-      const result = await actions.addItem({
-        environmentId: props.threadRef.environmentId,
-        input: {
-          threadId: props.threadRef.threadId,
-          ...input,
-        },
-      });
-      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-        reportFailure(gt`Could not add checklist item`);
-        return false;
-      }
-      return true;
-    },
-    onUpdateItem: async (input) => {
-      const result = await actions.updateItem({
-        environmentId: props.threadRef.environmentId,
-        input: {
-          threadId: props.threadRef.threadId,
-          ...input,
-        },
-      });
-      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-        reportFailure(gt`Could not update checklist item`);
-        return false;
-      }
-      return true;
-    },
-    onRemoveItem: async (itemId) => {
-      const result = await actions.removeItem({
-        environmentId: props.threadRef.environmentId,
-        input: {
-          threadId: props.threadRef.threadId,
-          itemId,
-        },
-      });
-      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-        reportFailure(gt`Could not remove checklist item`);
-        return false;
-      }
-      return true;
-    },
-    onReorderItems: async (order) => {
-      const result = await actions.reorderItems({
-        environmentId: props.threadRef.environmentId,
-        input: {
-          threadId: props.threadRef.threadId,
-          order,
-        },
-      });
-      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-        reportFailure(gt`Could not reorder checklist items`);
-        return false;
-      }
-      return true;
-    },
-    onSetTitle: async (title) => {
-      const result = await actions.setTitle({
-        environmentId: props.threadRef.environmentId,
-        input: {
-          threadId: props.threadRef.threadId,
-          title,
-        },
-      });
-      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-        reportFailure(gt`Could not rename checklist`);
-        return false;
-      }
-      return true;
-    },
-    onClear: async () => {
-      const result = await actions.clear({
-        environmentId: props.threadRef.environmentId,
-        input: { threadId: props.threadRef.threadId },
-      });
-      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-        reportFailure(gt`Could not delete checklist`);
-        return false;
-      }
-      return true;
-    },
-  };
-
-  return <ThreadChecklistPanelView state={state} callbacks={callbacks} />;
+  return (
+    <ThreadChecklistPanelView
+      state={state}
+      callbacks={callbacks}
+      selectedChecklistId={selectedChecklistId}
+      onSelectChecklist={(checklistId) => select(props.threadRef, checklistId)}
+    />
+  );
 }

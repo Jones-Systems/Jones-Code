@@ -8,6 +8,8 @@
     "apps/server/src/jones/mcp/launchModelSelection.ts",
     "apps/web/src/jones/accountRouting/",
     "apps/server/src/jones/cli/accountRouting.ts",
+    "apps/server/src/jones/cli/accountRouting.test.ts",
+    "apps/server/src/jones/cli/ownerRpc.ts",
     "apps/server/src/jones/mcp/accountRoutingControl.ts"
   ],
   "hookPaths": [
@@ -17,6 +19,14 @@
   ],
   "tombstones": [],
   "allowedImports": [
+    {
+      "from": "apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts",
+      "to": "apps/server/src/jones/accountRouting/claudeLaunch.testkit.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
+      "to": "apps/server/src/jones/accountRouting/routingPolicyStore.ts"
+    },
     {
       "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
       "to": "apps/server/src/jones/accountRouting/routingPolicyStore.ts"
@@ -36,10 +46,6 @@
     {
       "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
       "to": "apps/server/src/jones/accountRouting/reactiveAccountLimits.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts",
-      "to": "apps/server/src/jones/accountRouting/policy.ts"
     },
     {
       "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts",
@@ -190,6 +196,10 @@
       "to": "apps/server/src/jones/accountRouting/codexEvidence.ts"
     },
     {
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
+      "to": "packages/provider-core/src/server/jones/startRefusal.ts"
+    },
+    {
       "from": "apps/server/src/orchestration-v2/EventSink.ts",
       "to": "apps/server/src/jones/accountRouting/accountBinding.ts"
     },
@@ -204,6 +214,10 @@
     {
       "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
       "to": "apps/server/src/jones/accountRouting/accountBinding.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
+      "to": "apps/server/src/jones/accountRouting/codexPrePromptFailover.ts"
     },
     {
       "from": "apps/server/src/orchestration-v2/RunExecutionService.ts",

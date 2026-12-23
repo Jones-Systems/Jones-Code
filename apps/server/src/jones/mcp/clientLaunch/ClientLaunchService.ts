@@ -29,7 +29,12 @@ import * as Git from "../../../vcs/GitVcsDriver.ts";
 import type { Caller } from "../../../mcp/threadAccess.ts";
 import { unavailable } from "../../../mcp/threadAccess.ts";
 import { callerLinkOrigin } from "../../../mcp/linkOrigin.ts";
-import { existingAccountRoutingWorkspaceRequired, launchRoutingIntent } from "../accountRouting.ts";
+import {
+  existingAccountRoutingWorkspaceRequired,
+  fromAutoAccountError,
+  launchRoutingIntent,
+} from "../accountRouting.ts";
+import { checkStoredAutoFastMode } from "../../accountRouting/selectAutoAccount.ts";
 import { resolveAutoLaunchModel } from "../launchModelSelection.ts";
 import {
   isPhysicalLaunchWorkspaceCurrent,
@@ -90,15 +95,15 @@ const readAcceptedAutoLaunch = Effect.fn("ClientLaunchService.readAcceptedAutoLa
   const events = yield* sink
     .readByCommandId({ commandId: request.commandId })
     .pipe(Stream.runCollect, Effect.mapError(unavailable));
+  // EventSink checks the immutable keyed admission (including its digest) in
+  // the creation transaction. The live execution binding can already have
+  // changed by the time the launch response reads that receipt.
   const original = recordedLaunchClaim(request, receipt, events);
   if (
     original === undefined ||
+    claim.thread_id !== original.id ||
     original.worktreePath !== admission.worktreePath ||
-    !modelSelectionsEqual(original.modelSelection, admission.modelSelection) ||
-    (yield* (
-      sink.readAutoAccountBinding?.(original.id, original.modelSelection.instanceId) ??
-      Effect.undefined
-    ).pipe(Effect.mapError(unavailable))) !== admission.accountDigest
+    !modelSelectionsEqual(original.modelSelection, admission.modelSelection)
   )
     return yield* unavailable();
   return { original, admission };
@@ -432,9 +437,12 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
       code: "orchestration_error",
       message: "The original Auto launch workspace is unavailable.",
     });
-  const boundWorkspace = Effect.fn("ClientLaunchService.boundWorkspace")(function* (
+  const validateAutoResume = Effect.fn("ClientLaunchService.validateAutoResume")(function* (
     admission: AutoAdmission,
   ) {
+    yield* checkStoredAutoFastMode(admission.modelSelection).pipe(
+      Effect.mapError(fromAutoAccountError),
+    );
     const project = yield* getProject;
     const fs = yield* FileSystem.FileSystem;
     if (
@@ -508,10 +516,19 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
       const accepted =
         explicitAuto || claim.auto_admission !== null ? yield* readOriginal() : undefined;
       const admission = accepted?.admission;
+      // Resuming unfinished work still needs the originally admitted live account.
+      if (admission !== undefined) {
+        const sink = yield* EventSink.EventSinkV2;
+        const digest = yield* (
+          sink.readAutoAccountBinding?.(ids.threadId, admission.modelSelection.instanceId) ??
+          Effect.undefined
+        ).pipe(Effect.mapError(unavailable));
+        if (digest !== admission.accountDigest) return yield* unavailable();
+      }
       const request = {
         ...common,
         workspaceStrategy:
-          admission === undefined ? workspaceStrategy : yield* boundWorkspace(admission),
+          admission === undefined ? workspaceStrategy : yield* validateAutoResume(admission),
         modelSelection: accepted?.original.modelSelection ?? shell.modelSelection,
         runtimeMode: shell.runtimeMode,
         interactionMode: shell.interactionMode,
@@ -658,6 +675,7 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
               });
             if (proposal === undefined) return yield* unavailable();
             claim = {
+              thread_id: ids.threadId,
               request_digest: digest,
               message_requested: input.message === undefined ? 0 : 1,
               auto_admission:
@@ -700,7 +718,9 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
       const interactionMode = admission?.interactionMode ?? modes.interactionMode;
       const request = {
         ...common,
-        ...(admission === undefined ? {} : { workspaceStrategy: yield* boundWorkspace(admission) }),
+        ...(admission === undefined
+          ? {}
+          : { workspaceStrategy: yield* validateAutoResume(admission) }),
         modelSelection,
         runtimeMode,
         interactionMode,

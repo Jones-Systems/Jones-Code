@@ -50,7 +50,15 @@ On desktop and web, **Usage → Limits** shows all connected environments togeth
 
 With multiple accounts for the same provider on your connected environment, open the new-thread model picker and choose **Codex Auto** or **Claude Auto**. The server selects a verified native subscription that supports the requested model and settings, using the available allowance and reset times. API keys and custom endpoints remain available as explicit picks.
 
-The thread shows the provider instance selected for its first run. Follow-up messages use the saved instance. If that instance's login changes, the server holds the turn until it can verify the original account. Codex's existing recovery rules still apply if it hits a limit. Auto needs an existing execution directory, such as the project root or an existing worktree. For a launch that creates a worktree, choose a specific account. If Auto cannot admit an account, the composer shows the reason and keeps the draft available.
+If a subscription runs out of usage or Codex cannot finish a startup check, Codex Auto can try one other verified subscription before sending your first message. It keeps your model, settings and workspace. If delivery is uncertain, Auto stops without resending the message.
+
+The thread shows the provider instance selected for its first run. Follow-up messages use the saved instance. If that instance's login changes, the server holds the turn until it can verify the original account. Codex's existing recovery rules still apply if it hits a limit. An older server may offer Auto only for the project root and existing worktrees. When a launch creates a worktree, Auto selects an account at the project root and checks the prepared checkout before the run starts. If Auto cannot admit an account, the composer shows the reason and keeps the draft available.
+
+Claude Auto requires Fast Mode to be off because Fast Mode spends usage credits even when you have subscription allowance left. To use Fast Mode, select a specific Claude account.
+
+Claude Auto checks that paid extra usage is off. A signed-in account can still fail this check. If a managed launcher explicitly reports that usage is unavailable, Auto requires a current [owner attestation](./providers-claude.md#check-extra-usage-for-automatic-routing) for that subscription. An account reporting paid extra usage is always excluded.
+
+If Claude reports an exhausted window during a turn, **Limits** can show it even when the full usage snapshot is unavailable. Auto remembers the rejection across restarts. Session and general weekly limits apply to all aliases of the account. A model-specific limit applies only to that model family.
 
 ## Connect a CLIProxyAPI hub
 

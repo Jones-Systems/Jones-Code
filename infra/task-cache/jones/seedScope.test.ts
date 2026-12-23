@@ -9,7 +9,13 @@ import {
   SeedError,
   type Query,
 } from "./seedScope.ts";
-import { migratedDatabase, scopeCount } from "./testDatabase.ts";
+import {
+  applyJonesReaderMigration,
+  insertReadyGeneration,
+  migratedDatabase,
+  migrationSources,
+  scopeCount,
+} from "./testDatabase.ts";
 import * as NodeSqlite from "node:sqlite";
 
 const endpoint = "https://jones-task-cache.example.workers.dev/projects/t3code";
@@ -196,4 +202,31 @@ describe("seed statements", () => {
       "pull_requests",
     ]);
   });
+});
+
+it("keeps migration IDs and SQL bytes and preserves a populated legacy index when adding readers", async () => {
+  const { database, query } = migratedDatabase();
+  try {
+    const legacy = migrationSources(false);
+    const jones = migrationSources(true);
+    expect(jones.slice(0, -1)).toEqual(legacy);
+    expect(jones.at(-1)?.name).toBe("0004_scope_reader_tokens.sql");
+    await seedScope({ query, endpoint });
+    insertReadyGeneration(database, {
+      scopeId: "t3code",
+      blobId: "legacy-blob",
+      blobObject: "legacy-object",
+    });
+    const before = database.prepare("SELECT * FROM scopes").all();
+    applyJonesReaderMigration(database);
+    expect(database.prepare("SELECT * FROM scopes").all()).toEqual(before);
+    expect(database.prepare("SELECT blob_object FROM generations").all()).toEqual([
+      { blob_object: "legacy-object" },
+    ]);
+    expect(database.prepare("SELECT count(*) AS n FROM jones_scope_reader_tokens").get()).toEqual({
+      n: 0,
+    });
+  } finally {
+    database.close();
+  }
 });

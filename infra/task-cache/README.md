@@ -49,6 +49,36 @@ The seed script registers the `t3code` scope with endpoint `https://<worker-host
 
 Clients read with the `X-Jones-Task-Cache-Read-Token` header (`VP_REMOTE_CACHE_HEADER_X_JONES_TASK_CACHE_READ_TOKEN`) and a clean endpoint, so the token stays out of the URL and OIDC audience. Artifact uploads and telemetry require GitHub OIDC with the exact clean endpoint as the audience. The scope must have writes enabled and pull requests disabled. The token must come from a `push` to `refs/heads/main` in the pinned repository, with an allowlisted `workflow_ref`.
 
+## Expansion projects
+
+The Jones Worker recognizes six additional projects from [the checked-in catalog](jones/projects.ts). Each uses an exact `https://jones-task-cache.jacejones1313.workers.dev/projects/<slug>` endpoint. An enabled D1 scope must match that endpoint, slug, repository and owner IDs, and branch with pull-request writes disabled. New scopes expose `fetch`, `store`, and `blob`. Each starts with one entry per cache key and a 256 MiB scope quota under the existing deployment-wide budget.
+
+Expansion reads use the existing read-token header with a project-specific secret. D1 stores the SHA-256 digest, expiration and revocation state. Expansion writers use OIDC from a push to the catalog branch with the exact endpoint audience, repository visibility, and one of the catalog workflow refs. The vendored OIDC verifier takes an expected visibility and defaults to public for its existing callers. The `t3code` endpoint, Basic readers, `READER_KEYS`, `T3_TASK_CACHE_READ_TOKEN`, telemetry, native clients and rate-limit keys continue to use their existing configuration.
+
+### Rollout and ledger verification
+
+Use these steps during an authorized rollout against the existing Jones production index:
+
+1. Confirm the bound production D1 index by account, name, and UUID. Read the active Alchemy migration ledger in that database. Current Alchemy uses `__alchemy_migrations` by default and honors a ledger name persisted by previous releases. Inspect the active ledger schema and compare its recorded names and any hashes against the original `0001_cache.sql`, `0002_pull_requests.sql`, and `0003_entries_per_key.sql`. For the Alchemy ledger shape, read `SELECT name, hash FROM __alchemy_migrations ORDER BY id`. Use the recorded filename history if inspecting an older ledger without hashes. Confirm the existing `entries_per_key` column and the `t3code` scope before proceeding.
+2. Run the Jones Alchemy plan on the same stack and stage. Confirm the index keeps its existing UUID, the R2 bucket and Worker keep their bindings, and the only pending index migration is `0004_scope_reader_tokens.sql`. The Jones migration directory links to the original files at the same relative filenames and preserves their bytes. Stop if the ledger or plan cannot establish that `0001` through `0003` are already applied. Migration `0003` drops cache tables. Use the existing Alchemy ledger throughout the upgrade.
+3. Apply the approved change through Alchemy. Read the index ledger back and confirm it has exactly one new migration record for `0004`. Verify the legacy scope and a known `t3code` cache hit with the current credential, then provision expansion scopes individually. The additive table also supports rolling the Worker back while preserving scope reader registrations for a subsequent rollout.
+4. For each expansion, dry-run the seeder against the verified index UUID first. Seed the scope, add a dedicated reader, and verify an authenticated read and an OIDC write from the intended workflow. Check that another project's reader is denied before enabling routine use. The minute cleanup trigger shares one batch across all scopes, with a maximum of 19 D1 calls and 20 individual SQL statements per invocation.
+
+Alchemy and the Cloudflare CLI use different ledger defaults. Check the active ledger before inspecting the planned migration set. [Cloudflare D1 migrations](https://developers.cloudflare.com/d1/reference/migrations/)
+
+### Manage expansion readers
+
+Use the seed script with the verified index database UUID and the existing Cloudflare API credentials. Supply the complete deployed `READER_KEYS` digest registry and the new reader's lowercase SHA-256 digest in `JONES_SCOPE_READER_SHA256` for an add. The script receives only the digest, verifies the database name and UUID, and rejects collisions with the legacy registry or any existing scope reader. Generate each reader secret independently with a cryptographically secure generator and keep the raw value in the caller's secret manager.
+
+```sh
+node infra/task-cache/scripts/seed-jones-scope.mjs --database-id <uuid> --project codex-v3 --dry-run
+node infra/task-cache/scripts/seed-jones-scope.mjs --database-id <uuid> --project codex-v3
+node infra/task-cache/scripts/seed-jones-scope.mjs --database-id <uuid> --project codex-v3 --reader-add ci-v2
+node infra/task-cache/scripts/seed-jones-scope.mjs --database-id <uuid> --project codex-v3 --reader-revoke ci-v1
+```
+
+During rotation, add a new key ID and digest, switch callers and verify the replacement while the previous key remains valid, then revoke the old key. An optional `--expires-at <unix-seconds>` expires a reader at the specified time. Revoked and expired digests stay reserved.
+
 ## Add a contributor or machine
 
 ```sh

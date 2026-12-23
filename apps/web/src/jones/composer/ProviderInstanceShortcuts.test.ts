@@ -382,8 +382,9 @@ describe("model effort shortcuts", () => {
       model("gpt-6-astra"),
       model("openai.gpt-6.2-sol"),
       model("gpt-6.2-astra"),
+      model("gpt-6.3-astra"),
     ]);
-    expect(result?.map((row) => row.model)).toEqual(["openai.gpt-6.2-sol", "gpt-6.2-astra"]);
+    expect(result?.map((row) => row.model)).toEqual(["openai.gpt-6.2-sol", "gpt-6.3-astra"]);
     expect(result?.flatMap((row) => row.cells).every((cell) => cell.disabledReason === null)).toBe(
       true,
     );

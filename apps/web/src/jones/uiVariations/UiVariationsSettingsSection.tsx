@@ -81,9 +81,9 @@ export function UiVariationsSettingsSection() {
           </div>
         }
       >
-        <div className="flex flex-col gap-3 px-4 py-3.5">
+        <div className="flex min-w-0 flex-col gap-3 wrap-anywhere px-3 py-3 sm:px-4">
           {snapshot ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+            <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs leading-relaxed text-muted-foreground">
               <span>
                 <T>Folder:</T>{" "}
                 <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-2xs text-foreground">
@@ -154,14 +154,17 @@ export function UiVariationsSettingsSection() {
               ) : null}
             </div>
           ) : snapshot ? (
-            <ul className="flex flex-col gap-2" aria-label={gt`Available UI variations`}>
+            <ul
+              className="@container/variations flex flex-col gap-2"
+              aria-label={gt`Available UI variations`}
+            >
               <li>
                 <button
                   type="button"
                   disabled={isBusy || isDefaultActive}
                   onClick={() => void select(null)}
                   className={cn(
-                    "flex w-full items-center justify-between gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors",
+                    "flex w-full flex-col items-stretch justify-between gap-2 @sm/variations:flex-row @sm/variations:items-center rounded-lg border px-3 py-2.5 text-start transition-colors focus-visible:outline-2 focus-visible:outline-ring",
                     isDefaultActive
                       ? "border-primary/40 bg-primary/5 text-foreground"
                       : "border-border/70 bg-background hover:bg-accent/50 text-foreground cursor-pointer",
@@ -169,8 +172,8 @@ export function UiVariationsSettingsSection() {
                   )}
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate text-sm font-medium">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="wrap-anywhere text-sm font-medium">
                         <T>Default (Bundled)</T>
                       </span>
                       {isDefaultActive ? (
@@ -179,7 +182,7 @@ export function UiVariationsSettingsSection() {
                         </Badge>
                       ) : null}
                     </div>
-                    <p className="mt-0.5 text-xs text-muted-foreground">
+                    <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
                       <T>Standard Jones Code interface bundled with this build.</T>
                     </p>
                   </div>
@@ -209,7 +212,7 @@ export function UiVariationsSettingsSection() {
                       disabled={isBusy || (isActive && !unseenUpdate)}
                       onClick={() => void select(variation.id)}
                       className={cn(
-                        "flex min-w-0 flex-1 items-center justify-between gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors",
+                        "flex min-w-0 flex-1 flex-col items-stretch justify-between gap-2 @sm/variations:flex-row @sm/variations:items-center rounded-lg border px-3 py-2.5 text-start transition-colors focus-visible:outline-2 focus-visible:outline-ring",
                         isActive
                           ? "border-primary/40 bg-primary/5 text-foreground"
                           : "border-border/70 bg-background hover:bg-accent/50 text-foreground cursor-pointer",
@@ -219,24 +222,26 @@ export function UiVariationsSettingsSection() {
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="truncate text-sm font-medium">{variation.name}</span>
+                          <span className="min-w-0 wrap-anywhere text-sm font-medium">
+                            {variation.name}
+                          </span>
                           {isActive ? (
                             <Badge size="sm" variant="info">
                               <T>Active</T>
                             </Badge>
                           ) : null}
                           {variation.source ? (
-                            <Badge size="sm" variant="secondary">
+                            <span className="min-w-0 rounded-sm bg-secondary px-1.5 py-0.5 text-2xs font-medium text-secondary-foreground">
                               {variation.source}
-                            </Badge>
+                            </span>
                           ) : null}
                         </div>
                         {variation.description ? (
-                          <p className="mt-0.5 text-xs text-muted-foreground">
+                          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
                             {variation.description}
                           </p>
                         ) : null}
-                        <p className="mt-1 truncate font-mono text-2xs text-muted-foreground/80">
+                        <p className="mt-1.5 wrap-anywhere font-mono text-2xs text-muted-foreground">
                           {variation.id}
                           {variation.branch ? ` · ${variation.branch}` : ""}
                         </p>
@@ -270,7 +275,7 @@ export function UiVariationsSettingsSection() {
                           render={
                             <Button
                               type="button"
-                              size="icon-xs"
+                              size="icon-sm"
                               variant="ghost-muted"
                               disabled={isBusy}
                               aria-label={gt`Remove ${{ name: variation.name }}`}

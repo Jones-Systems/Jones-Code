@@ -1,5 +1,9 @@
 import {
   AttentionInboxError,
+  type AttentionInboxEvent,
+  type AttentionInboxInput,
+  type AttentionInboxItemKind,
+  type AttentionInboxSnapshot,
   DestructiveGuardHoldError,
   type DestructiveGuardHoldResolution,
   type GuardHoldListInput,
@@ -15,6 +19,23 @@ import {
   classifyIngressSession,
 } from "../ingressProvenance/principal.ts";
 import { AttentionInbox } from "./AttentionInboxService.ts";
+
+/** Kinds added after the first release, which a client must say it can decode. */
+const NEGOTIATED_KINDS: ReadonlySet<AttentionInboxItemKind> = new Set(["start_failure"]);
+
+const accepting = (input: AttentionInboxInput) => {
+  const shows = (kind: AttentionInboxItemKind) =>
+    !NEGOTIATED_KINDS.has(kind) || input.accepts?.includes(kind) === true;
+  const snapshot = (full: AttentionInboxSnapshot): AttentionInboxSnapshot => ({
+    ...full,
+    items: full.items.filter((item) => shows(item.kind)),
+  });
+  const event = (sent: AttentionInboxEvent): ReadonlyArray<AttentionInboxEvent> => {
+    if (sent.type === "snapshot") return [{ ...sent, snapshot: snapshot(sent.snapshot) }];
+    return shows(sent.type === "upsert" ? sent.item.kind : sent.key.kind) ? [sent] : [];
+  };
+  return { snapshot, event };
+};
 
 /**
  * The session's credential decides who may answer a hold; the RPC scope check has already run.
@@ -34,8 +55,11 @@ export const attentionInboxRpcHandlers = Effect.fn("attentionInboxRpcHandlers")(
     new DestructiveGuardHoldError({ code: "storage_unavailable" }),
   );
   return {
-    "attentionInbox.list": () => inbox?.snapshot ?? inboxUnavailable,
-    "attentionInbox.subscribe": () => inbox?.events ?? Stream.fromEffect(inboxUnavailable),
+    "attentionInbox.list": (input: AttentionInboxInput) =>
+      inbox?.snapshot.pipe(Effect.map(accepting(input).snapshot)) ?? inboxUnavailable,
+    "attentionInbox.subscribe": (input: AttentionInboxInput) =>
+      inbox?.events.pipe(Stream.map(accepting(input).event), Stream.flattenIterable) ??
+      Stream.fromEffect(inboxUnavailable),
     "guardHold.list": (input: GuardHoldListInput) =>
       holds === undefined || environment === undefined
         ? holdUnavailable

@@ -49,20 +49,26 @@ export function NewThreadWorkstreamPicker({
   environmentId,
   value,
   onChange,
+  alwaysShow,
+  onAlwaysShowChange,
   disabled,
-  showContextDivider = false,
 }: {
   environmentId: EnvironmentId;
   value: string | null;
   onChange: (value: string | null) => void;
+  alwaysShow: boolean;
+  onAlwaysShowChange: (alwaysShow: boolean) => void;
   disabled: boolean;
-  showContextDivider?: boolean;
 }) {
   const gt = useGT();
   const { state, controller } = usePersonalWorkstreams();
+  const style = useComposerWorkstreamStyle();
   const environment = state.environments.find((entry) => entry.environmentId === environmentId);
   const canAssign = environment?.confirmed === true && environment.status === "ready";
-  if (!canAssign && value === null) return null;
+  const showAlwaysShow =
+    environmentSupportsPersonalAlwaysShow(state, environmentId) &&
+    typeof controller.setAlwaysShow === "function";
+  if (!canAssign && value === null && !showAlwaysShow) return null;
   return (
     <WorkstreamPickerPill
       state={state}
@@ -71,9 +77,19 @@ export function NewThreadWorkstreamPicker({
       radioValue={value ?? NO_WORKSTREAM}
       onChange={onChange}
       canAssign={canAssign}
-      disabled={disabled}
+      disabled={disabled || (!canAssign && value === null)}
       emptyAriaLabel={gt`Workstream for new thread`}
-      showContextDivider={showContextDivider}
+      showContextDivider={style === "subtle"}
+      inlineStyle={style}
+      trailingControl={
+        showAlwaysShow ? (
+          <AlwaysShowControl
+            alwaysShow={alwaysShow}
+            disabled={disabled || !canAssign}
+            onToggle={() => onAlwaysShowChange(!alwaysShow)}
+          />
+        ) : null
+      }
     />
   );
 }
@@ -118,39 +134,6 @@ export function ThreadWorkstreamPicker({
     if (target) void assignPersonalThread(controller, thread, target.id, target.name);
   };
 
-  const alwaysShowControl = showAlwaysShow ? (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <ComposerControl
-            data-composer-always-show
-            data-composer-context-control
-            aria-label={isAlwaysShow ? gt`Always show thread: on` : gt`Always show thread: off`}
-            aria-pressed={isAlwaysShow}
-            disabled={!canToggleAlwaysShow}
-            className="min-w-6 px-1.5 font-normal text-foreground/55 aria-pressed:bg-black/15 aria-pressed:text-foreground/90 aria-pressed:hover:bg-black/20"
-            onClick={() => {
-              if (!canToggleAlwaysShow) return;
-              void togglePersonalThreadAlwaysShow({
-                controller,
-                thread,
-                alwaysShow: !isAlwaysShow,
-                isSettled: thread.settledOverride === "settled",
-              });
-            }}
-          />
-        }
-      >
-        AS
-      </TooltipTrigger>
-      <TooltipPopup>
-        {isAlwaysShow
-          ? gt`Always show: on. Keeps this thread visible even when the Workstream is collapsed.`
-          : gt`Always show: off. Click to keep this thread visible even when the Workstream is collapsed.`}
-      </TooltipPopup>
-    </Tooltip>
-  ) : null;
-
   return (
     <WorkstreamPickerPill
       state={state}
@@ -166,8 +149,59 @@ export function ThreadWorkstreamPicker({
       emptyAriaLabel={gt`Workstream for thread`}
       showContextDivider={style === "subtle"}
       inlineStyle={style}
-      trailingControl={alwaysShowControl}
+      trailingControl={
+        showAlwaysShow ? (
+          <AlwaysShowControl
+            alwaysShow={isAlwaysShow}
+            disabled={!canToggleAlwaysShow}
+            onToggle={() => {
+              void togglePersonalThreadAlwaysShow({
+                controller,
+                thread,
+                alwaysShow: !isAlwaysShow,
+                isSettled: thread.settledOverride === "settled",
+              });
+            }}
+          />
+        ) : null
+      }
     />
+  );
+}
+
+function AlwaysShowControl({
+  alwaysShow,
+  disabled,
+  onToggle,
+}: {
+  alwaysShow: boolean;
+  disabled: boolean;
+  onToggle: () => void;
+}) {
+  const gt = useGT();
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <ComposerControl
+            data-composer-always-show
+            data-composer-context-control
+            aria-label={alwaysShow ? gt`Always show thread: on` : gt`Always show thread: off`}
+            aria-pressed={alwaysShow}
+            disabled={disabled}
+            className="min-w-6 px-1.5 font-normal text-foreground/55 aria-pressed:bg-black/15 aria-pressed:text-foreground/90 aria-pressed:hover:bg-black/20"
+            onClick={disabled ? undefined : onToggle}
+          />
+        }
+      >
+        AS
+      </TooltipTrigger>
+      <TooltipPopup>
+        {alwaysShow
+          ? gt`Always show: on. Keeps this thread visible even when the Workstream is collapsed.`
+          : gt`Always show: off. Click to keep this thread visible even when the Workstream is collapsed.`}
+      </TooltipPopup>
+    </Tooltip>
   );
 }
 
@@ -199,7 +233,7 @@ function WorkstreamPickerPill({
   disabled: boolean;
   emptyAriaLabel: string;
   showContextDivider: boolean;
-  inlineStyle?: ComposerWorkstreamStyle;
+  inlineStyle: ComposerWorkstreamStyle;
   trailingControl?: ReactNode;
 }) {
   const gt = useGT();
@@ -223,11 +257,10 @@ function WorkstreamPickerPill({
       <MenuTrigger
         render={
           <ComposerControl
-            size={inlineStyle ? "sm" : "xs"}
+            size="sm"
             className={cn(
               "in-data-[workstream-assign-over]:text-foreground in-data-[workstream-assign-over]:bg-transparent!",
-              inlineStyle &&
-                "h-7 gap-1.5 px-2 text-xs font-normal hover:bg-accent hover:text-foreground sm:text-xs [&_[data-composer-label]]:leading-none",
+              "h-7 gap-1.5 px-2 text-xs font-normal hover:bg-accent hover:text-foreground sm:text-xs [&_[data-composer-label]]:leading-none",
               inlineStyle === "pill" && "bg-accent/55 text-foreground/85",
               inlineStyle === "subtle" &&
                 (value === null
@@ -244,10 +277,7 @@ function WorkstreamPickerPill({
         {selectedIconProject ? (
           <ProjectFavicon project={selectedIconProject} className="size-3.5 shrink-0" />
         ) : (
-          <LayersIcon
-            aria-hidden
-            className={inlineStyle ? "size-3.5 shrink-0 text-inherit" : undefined}
-          />
+          <LayersIcon aria-hidden className="size-3.5 shrink-0 text-inherit" />
         )}
         <ComposerContextLabel>{label}</ComposerContextLabel>
       </MenuTrigger>
@@ -290,7 +320,7 @@ function WorkstreamPickerPill({
   );
 
   const assignDropHandlers = workstreamAssignDropHandlers({
-    mode: inlineStyle ? "inline" : "footer",
+    mode: "inline",
     canDrop: (reference) =>
       !disabled &&
       canAssign &&
@@ -300,12 +330,7 @@ function WorkstreamPickerPill({
     assign: (reference) => onChange(reference.id),
   });
   return (
-    <div
-      className={cn(
-        "flex min-w-0 max-w-[38%] flex-initial items-center gap-1",
-        inlineStyle && "me-2",
-      )}
-    >
+    <div className="me-2 flex min-w-0 max-w-[38%] flex-initial items-center gap-1">
       {showContextDivider ? (
         <Separator orientation="vertical" className="mx-0.5 h-3.5!" data-composer-context-control />
       ) : null}

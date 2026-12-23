@@ -202,6 +202,95 @@ describe("Install Status diagnostics", () => {
     );
   });
 
+  it("copies bounded join evidence for blocked and recovered peers, including Laptop's siblings", () => {
+    const blocker = {
+      code: "enrollment_read_failed" as const,
+      category: "info" as const,
+      reason:
+        "Device is online, but couldn't read its update enrollment status. Choose Refresh now.",
+      firstSeenAt: at,
+      lastSeenAt: at,
+    };
+    const cleared = { ...blocker, clearedAt: "2026-12-08T13:01:00.000Z" };
+    const supportedState = {
+      ...state,
+      capability: { ...state.capability, operations: 1 as const },
+    };
+    const failed = {
+      ...miniRow,
+      headline: "Can't verify",
+      detail: blocker.reason,
+      joinCode: blocker.code,
+      joinCategory: blocker.category,
+      joinReason: blocker.reason,
+      lastJoinBlock: blocker,
+      observation: {
+        observation: { state: supportedState, freshness: "fresh" as const },
+        canOperate: true,
+        sessionAccess: "granted" as const,
+        fleetStatusState: "failed" as const,
+      },
+    };
+    const recovered = {
+      environmentId: extra,
+      label: "VPS",
+      headline: "Not in plan",
+      tone: "neutral",
+      lastJoinBlock: { ...cleared, reason: `Raw transport value ${artifactUrl}` },
+      observation: {
+        ...failed.observation,
+        observation: {
+          state: { ...supportedState, environmentId: extra },
+          freshness: "fresh" as const,
+        },
+        fleetStatus: null,
+        fleetStatusState: "ready" as const,
+      },
+    };
+    const overview = buildInstallStatusDiagnosticReport({ ...input, devices: [failed, recovered] });
+    expect(overview).toMatchObject({
+      devices: [
+        {
+          joinStatus: {
+            selectable: false,
+            code: blocker.code,
+            category: blocker.category,
+            reason: blocker.reason,
+            sessionAccess: "granted",
+            fleetStatusState: "failed",
+            lastBlocked: blocker,
+          },
+        },
+        {
+          joinStatus: {
+            selectable: true,
+            fleetStatusState: "ready",
+            lastBlocked: { ...cleared, reason: "[redacted]" },
+          },
+        },
+      ],
+    });
+    const laptopReport = buildInstallStatusDiagnosticReport({
+      ...input,
+      focusedDevice: "laptop",
+      devices: [failed, recovered],
+    });
+    expect(laptopReport).toMatchObject({
+      siblings: [
+        {
+          label: "Mini",
+          detail: blocker.reason,
+          joinStatus: { code: blocker.code, lastBlocked: blocker },
+        },
+        {
+          label: "VPS",
+          joinStatus: { selectable: true, lastBlocked: { clearedAt: cleared.clearedAt } },
+        },
+      ],
+    });
+    expect(formatInstallStatusDiagnosticReport(laptopReport)).not.toContain(artifactUrl);
+  });
+
   it("keeps the selected historical attempt and its cleanup proof apart from the latest stage", () => {
     const report = buildInstallStatusDiagnosticReport({
       ...input,

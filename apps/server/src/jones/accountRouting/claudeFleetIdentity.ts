@@ -15,6 +15,7 @@ const Binding = Schema.fromJsonString(
   Schema.Struct({
     schema: Schema.Literal("host-tooling.auth-fleet-binding/v1"),
     home: Schema.String,
+    role: Schema.optionalKey(Schema.String),
     host_id: Schema.String,
     accounts: Schema.Array(
       Schema.Struct({
@@ -22,6 +23,7 @@ const Binding = Schema.fromJsonString(
         alias: Schema.String,
         config_dir: Schema.optionalKey(Schema.NullOr(Schema.String)),
         metadata_path: Schema.optionalKey(Schema.String),
+        native_cli: Schema.optionalKey(Schema.String),
       }),
     ),
   }),
@@ -63,9 +65,11 @@ export const readClaudeFleetIdentity = Effect.fn("AccountRouting.readClaudeFleet
     readonly configDir: string;
     readonly accountConfigPath: string;
     readonly email: string;
+    readonly usageAccess: Effect.Effect<boolean>;
+    readonly discoverCompanion?: boolean;
   }) {
     const alias = claudeFleetLauncherAlias(input.binaryPath);
-    if (!alias) return false;
+    if (!alias) return undefined;
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const hostEnv = yield* HostProcess.Environment;
@@ -73,16 +77,16 @@ export const readClaudeFleetIdentity = Effect.fn("AccountRouting.readClaudeFleet
     const uid = yield* HostProcess.UserId;
     const hostname = yield* HostProcess.Hostname;
     if (uid === undefined || !path.isAbsolute(home) || (input.environment.HOME ?? home) !== home)
-      return false;
+      return undefined;
     const canonicalHome = yield* fs.realPath(home);
     const tooling = path.join(home, ".local", "share", "host-tooling");
     const launcher = path.join(tooling, "auth-fleet", "bin", `claude-fleet-${alias}`);
-    if (input.binaryPath !== launcher) return false;
+    if (input.binaryPath !== launcher) return undefined;
     const receiver = path.join(tooling, "auth-fleet", "bin", "auth-fleet-node");
     const bindingPath = path.join(tooling, "runtime", "auth-fleet-binding.json");
     for (const file of [launcher, receiver, bindingPath]) {
       if ((yield* fs.realPath(file)) !== path.join(canonicalHome, path.relative(home, file)))
-        return false;
+        return undefined;
       const stat = yield* fs.stat(file);
       if (
         stat.type !== "File" ||
@@ -90,12 +94,13 @@ export const readClaudeFleetIdentity = Effect.fn("AccountRouting.readClaudeFleet
         (stat.mode & 0o777) !== (file === bindingPath ? 0o600 : 0o700) ||
         (file === bindingPath && Number(stat.size) > 128 * 1024)
       )
-        return false;
+        return undefined;
     }
+    if (!input.usageAccess || !(yield* input.usageAccess)) return undefined;
     const binding = yield* fs
       .readFileString(bindingPath)
       .pipe(Effect.flatMap(Schema.decodeEffect(Binding)));
-    if (binding.home !== home || binding.host_id !== hostname) return false;
+    if (binding.home !== home || binding.host_id !== hostname) return undefined;
     const matches = binding.accounts.filter(
       (account) => account.provider === "claude" && account.alias === alias,
     );
@@ -107,7 +112,7 @@ export const readClaudeFleetIdentity = Effect.fn("AccountRouting.readClaudeFleet
       (account.metadata_path ?? path.join(account.config_dir ?? home, ".claude.json")) !==
         input.accountConfigPath
     )
-      return false;
+      return undefined;
 
     const request = yield* encodeInspectRequest({
       schema: "host-tooling.auth-fleet-wire/v1",
@@ -118,6 +123,7 @@ export const readClaudeFleetIdentity = Effect.fn("AccountRouting.readClaudeFleet
       alias,
       credential_mode: "long_lived_token",
     });
+    if (!(yield* input.usageAccess)) return undefined;
     const result = yield* spawnAndCollect(
       receiver,
       ChildProcess.make(receiver, ["--binding", bindingPath], {
@@ -126,12 +132,37 @@ export const readClaudeFleetIdentity = Effect.fn("AccountRouting.readClaudeFleet
       }),
       { maxStdoutBytes: 16 * 1024 },
     ).pipe(Effect.timeout("10 seconds"));
-    if (result.code !== 0) return false;
+    if (result.code !== 0) return undefined;
     const receipt = yield* decodeInspection(result.stdout);
     const emailDigest = NodeCrypto.createHash("sha256")
       .update(input.email.trim().normalize("NFC").toLowerCase())
       .digest("hex");
-    return receipt.identity === emailDigest;
+    if (receipt.identity !== emailDigest) return undefined;
+    const binary = account.native_cli;
+    if (
+      !input.discoverCompanion ||
+      binding.role !== "controller" ||
+      binary === undefined ||
+      !path.isAbsolute(binary)
+    )
+      return {};
+    const nativeBinary = yield* fs.realPath(binary).pipe(Effect.orElseSucceed(() => undefined));
+    if (
+      nativeBinary === undefined ||
+      !nativeBinary.startsWith(canonicalHome + path.sep) ||
+      claudeFleetLauncherAlias(nativeBinary) !== undefined
+    )
+      return {};
+    const native = yield* fs.stat(nativeBinary).pipe(Effect.orElseSucceed(() => undefined));
+    if (
+      native?.type !== "File" ||
+      Option.getOrUndefined(native.uid) !== uid ||
+      (native.mode & 0o022) !== 0 ||
+      (native.mode & 0o100) === 0
+    )
+      return {};
+    // The controller's native directory for this alias is its usage companion.
+    return { companionBinary: nativeBinary };
   },
-  Effect.orElseSucceed(() => false),
+  Effect.orElseSucceed(() => undefined),
 );

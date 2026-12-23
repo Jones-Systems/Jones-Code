@@ -1,0 +1,12 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "ci-node-modules-image",
+  "jonesOwnedPaths": [
+    ".github/actions/jones-setup-vp/action.yml",
+    ".github/workflows/jones-node-modules-image.yml",
+    ".github/workflows/jones-squashfs-canary.yml"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": []
+}

@@ -80,6 +80,57 @@ const withoutRemoteTask = ({
   ...steered
 }: OrchestratorMcpThreadSendResult): OrchestratorMcpThreadSendResult => steered;
 
+const OLD_RECEIPT_INTERVAL_MS = 60 * 60_000;
+const OLD_RECEIPT_AGE_MS = 72 * OLD_RECEIPT_INTERVAL_MS;
+const MAX_OLD_PROBES_PER_SWEEP = 4;
+
+// The existing serial sweep earns one lookup per unresolved row per hour.
+// Keep only fractional credit after an outage, never a backlog of missed probes.
+const makeOldReceiptSchedule = () => {
+  let lastSweep: number | undefined;
+  let credit = 0;
+  let cursor: Pick<Store.FollowUpIntent, "createdAt" | "commandId"> | undefined;
+  return (rows: readonly Store.FollowUpIntent[], now: number, startup: boolean) => {
+    const oldest = rows[0];
+    if (oldest === undefined) {
+      lastSweep = undefined;
+      credit = 0;
+      cursor = undefined;
+      return [];
+    }
+    const since = Date.parse(oldest.createdAt) + OLD_RECEIPT_AGE_MS;
+    const elapsed = Math.max(0, now - Math.max(since, lastSweep ?? since));
+    lastSweep = now;
+    credit += Math.min(elapsed, OLD_RECEIPT_INTERVAL_MS) * rows.length;
+    const count = startup
+      ? 1
+      : Math.min(MAX_OLD_PROBES_PER_SWEEP, Math.floor(credit / OLD_RECEIPT_INTERVAL_MS));
+    credit = startup ? 0 : credit % OLD_RECEIPT_INTERVAL_MS;
+
+    if (count === 0) return [];
+
+    // Walk backwards through the store's (created_at, command_id) order. New
+    // arrivals at the tail cannot keep us from wrapping, even as rows resolve.
+    const previous = cursor;
+    let index =
+      previous === undefined
+        ? Math.floor(((now % OLD_RECEIPT_INTERVAL_MS) * rows.length) / OLD_RECEIPT_INTERVAL_MS)
+        : rows.findLastIndex(
+            (row) =>
+              row.createdAt < previous.createdAt ||
+              (row.createdAt === previous.createdAt && row.commandId < previous.commandId),
+          );
+    const due: Store.FollowUpIntent[] = [];
+    for (let i = 0; i < count; i++) {
+      if (index < 0) index = rows.length - 1;
+      const row = rows[index--]!;
+      due.push(row);
+      cursor = { createdAt: row.createdAt, commandId: row.commandId };
+    }
+    return due;
+  };
+};
+
 export const make = Effect.gen(function* () {
   const store = yield* Store.makeFollowUps;
   const sql = yield* SqlClient.SqlClient;
@@ -681,6 +732,31 @@ export const make = Effect.gen(function* () {
     const intent = yield* store.byTask(taskId);
     if (intent?.status === "pending") yield* recoverOne(intent);
   });
+  const oldReceiptsDue = makeOldReceiptSchedule();
+  const recoveryBatch = Effect.fn("RemoteFollowUp.recoveryBatch")(function* (olderThanMs?: number) {
+    const now = DateTime.toEpochMillis(yield* DateTime.now);
+    const prompt: Store.FollowUpIntent[] = [];
+    const old: Store.FollowUpIntent[] = [];
+    for (const row of yield* store.pending) {
+      const age = now - Date.parse(row.createdAt);
+      if (olderThanMs !== undefined) {
+        if ((!row.launchStarted && row.launched === null) || row.taskId === null) continue;
+        if (age < olderThanMs) continue;
+      }
+      if (row.launchStarted && row.launched === null && age >= OLD_RECEIPT_AGE_MS) {
+        // A held admission may still need immediate withdrawal after Stop.
+        if (
+          row.admission == null ||
+          (yield* taskFor(row).pipe(Effect.orElseSucceed(() => undefined)))?.result == null
+        ) {
+          old.push(row);
+          continue;
+        }
+      }
+      prompt.push(row);
+    }
+    return prompt.concat(oldReceiptsDue(old, now, olderThanMs === undefined));
+  });
   return {
     byTask: store.byTask,
     prepare,
@@ -704,11 +780,8 @@ export const make = Effect.gen(function* () {
     reconcileUncertain: Effect.fn("RemoteFollowUp.reconcileUncertain")(function* (
       olderThanMs: number,
     ) {
-      const now = DateTime.toEpochMillis(yield* DateTime.now);
       const bound: Array<{ readonly parentThreadId: ThreadId; readonly taskId: NodeId }> = [];
-      for (const row of yield* store.pending) {
-        if ((!row.launchStarted && row.launched === null) || row.taskId === null) continue;
-        if (now - Date.parse(row.createdAt) < olderThanMs) continue;
+      for (const row of yield* recoveryBatch(olderThanMs)) {
         const recovered = yield* recoverOne(row).pipe(Effect.orElseSucceed(() => undefined));
         if (recovered?.taskId !== undefined)
           bound.push({
@@ -740,7 +813,7 @@ export const make = Effect.gen(function* () {
       yield* resumeStopped(taskId).pipe(Effect.ignore);
       return true;
     }),
-    start: store.pending.pipe(
+    start: recoveryBatch().pipe(
       Effect.flatMap((rows) =>
         Effect.forEach(
           rows,

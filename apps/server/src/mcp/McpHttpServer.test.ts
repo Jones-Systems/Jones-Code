@@ -2052,6 +2052,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         ),
         Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
         Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-proxy-test-" })),
+        Layer.provide(NodeServices.layer),
         Layer.provide(
           Layer.mock(McpSessionRegistry.McpSessionRegistry)({
             resolve: (token) => Effect.succeed(scopes.get(token)),
@@ -2140,9 +2141,14 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       expect(yield* other.listed).toEqual([
         "delegate_task",
         "device_close",
+        "device_fill",
         "device_list",
         "device_open",
+        "device_open_app",
+        "device_press",
         "device_screenshot",
+        "device_scroll",
+        "device_snapshot",
         "oversized_budget_tool",
         "preview_open",
         "schedule_task",
@@ -2175,7 +2181,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       expect(yield* proxying.listed).toEqual(["delegate_task", "tool_call", "tool_search"]);
 
       expect(
-        (yield* proxying.call("tool_search", { query: "remind me tomorrow" })).result
+        (yield* proxying.call("tool_search", { query: "remind tomorrow" })).result
           ?.structuredContent,
       ).toEqual({
         tools: [
@@ -2242,9 +2248,14 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       expect(yield* other.listed).toEqual([
         "delegate_task",
         "device_close",
+        "device_fill",
         "device_list",
         "device_open",
+        "device_open_app",
+        "device_press",
         "device_screenshot",
+        "device_scroll",
+        "device_snapshot",
         "oversized_budget_tool",
         "preview_open",
         "schedule_task",

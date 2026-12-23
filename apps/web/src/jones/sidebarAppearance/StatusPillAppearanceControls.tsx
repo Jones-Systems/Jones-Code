@@ -101,7 +101,11 @@ export function StatusPillAppearanceControls({
 
   return (
     <div className={compact ? "space-y-3" : "space-y-4"}>
-      <div className={compact ? "space-y-2.5" : "grid gap-x-6 gap-y-4 sm:grid-cols-2"}>
+      <div
+        className={
+          compact ? "space-y-2.5" : "grid gap-x-6 gap-y-4 @min-[28rem]/controls:grid-cols-2"
+        }
+      >
         <div className="min-w-0 space-y-1.5">
           <div className="flex items-center justify-between gap-2">
             <p className={compact ? "text-xs text-muted-foreground" : "text-sm font-medium"}>
@@ -171,7 +175,11 @@ export function StatusPillAppearanceControls({
         </div>
       </div>
 
-      <div className={compact ? "space-y-2.5" : "grid gap-x-6 gap-y-4 sm:grid-cols-2"}>
+      <div
+        className={
+          compact ? "space-y-2.5" : "grid gap-x-6 gap-y-4 @min-[28rem]/controls:grid-cols-2"
+        }
+      >
         {measurementMeta.map(([key, label, shown]) => {
           const spec = THREAD_BOARD_MEASUREMENTS[key];
           const step = getThreadBoardMeasurementStep(key);

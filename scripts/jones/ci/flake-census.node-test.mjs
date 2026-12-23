@@ -311,6 +311,7 @@ function caseArchive({
   sha = shaA,
   command = "vp test",
   status = "passed",
+  schema = "jones.ci-test-receipt/v1",
 } = {}) {
   const testResults = [
     {
@@ -329,7 +330,7 @@ function caseArchive({
   ];
   const report = JSON.stringify({ testResults });
   const receipt = {
-    schema: "jones.ci-test-receipt/v1",
+    schema,
     repository: repo,
     job: "test_server",
     run: String(runId),
@@ -351,6 +352,15 @@ NodeTest.test("bounds ZIP reads and verifies provenance and fresh per-file cache
     signature,
   );
   NodeAssert.equal(parseCaseArtifact(caseArchive(), context).sha, shaA);
+  // The v2 receipt a current run writes verifies the same way; an unknown schema never does.
+  NodeAssert.equal(
+    parseCaseArtifact(caseArchive({ schema: "jones.ci-test-receipt/v2" }), context).sha,
+    shaA,
+  );
+  NodeAssert.equal(
+    parseCaseArtifact(caseArchive({ schema: "jones.ci-test-receipt/v3" }), context).unknown,
+    "unverified-test-receipt",
+  );
   NodeAssert.equal(
     parseCaseArtifact(caseArchive({ runId: 11 }), context).unknown,
     "unverified-test-receipt",

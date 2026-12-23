@@ -1,4 +1,9 @@
-import { clampImageZoom, imageFit, type ImageView } from "~/jones/filePreview/imageView";
+import {
+  clampImageZoom,
+  imageFit,
+  shouldResetImageZoom,
+  type ImageView,
+} from "~/jones/filePreview/imageView";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { observeResize } from "~/lib/observeResize";
@@ -102,9 +107,12 @@ export function ZoomableImage({
     zoomSize.panelSize !== panelSize ||
     zoomSize.layout !== layout
   ) {
-    setZoomSize({ viewerSize, panelSize, layout });
-    setZoom(1);
-    setPercentInput("100");
+    const nextZoomSize = { viewerSize, panelSize, layout };
+    setZoomSize(nextZoomSize);
+    if (shouldResetImageZoom(zoomSize, nextZoomSize)) {
+      setZoom(1);
+      setPercentInput("100");
+    }
   }
   const dragRef = useRef<{
     pointerId: number;

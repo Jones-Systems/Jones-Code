@@ -8,7 +8,6 @@ import { settlementOriginsHttpApiLayer } from "../settlementOrigins/http.ts";
 import * as SettlementRestore from "../settlementRestore/SettlementRestore.ts";
 import { settlementRestoreHttpApiLayer } from "../settlementRestore/http.ts";
 import * as Layer from "effect/Layer";
-import { conversationLibraryHttpApiLayer } from "../../conversations/http.ts";
 import * as HostStatus from "../../hostStatus/HostStatus.ts";
 import { hostStatusHttpApiLayer as hostStatusHandlers } from "../../hostStatus/http.ts";
 import * as VoiceReview from "../../voiceReview/bridge.ts";
@@ -50,7 +49,6 @@ export const provideConversationAndVoiceReview = <A, E, R>(api: Layer.Layer<A, E
     Layer.provide(
       workQueueMetadataHttpApiLayer.pipe(Layer.provide(WorkQueueMetadataService.layer)),
     ),
-    Layer.provide(conversationLibraryHttpApiLayer),
     Layer.provide(
       voiceReviewHttpApiLayer.pipe(
         Layer.provide(
@@ -77,12 +75,6 @@ export const hostStatusHttpApiLayer = hostStatusHandlers.pipe(Layer.provide(Host
 export const tokenAccountingLayer = Layer.suspend(() =>
   TokenAccountingService.layerWithReader(makeRuntimeReader(process.env)),
 );
-
-export {
-  routeLayer as previewCompanionRouteLayer,
-  servicesLayer as previewCompanionServicesLayer,
-} from "../previewCompanion/registration.ts";
-export { previewCompanionHttpApiLayer } from "../previewCompanion/http.ts";
 
 export {
   remoteAdmissionHttpApiLayer,

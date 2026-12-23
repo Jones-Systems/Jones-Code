@@ -296,6 +296,10 @@ describe("receiving V2 synthetic fixtures", () => {
           { id: 195, name: "WorkstreamAlwaysShow" },
           { id: 196, name: "ThreadChecklists" },
           { id: 197, name: "IngressProvenanceThreadIndex" },
+          { id: 198, name: "RemoteDelegationTaskIndex" },
+          { id: 199, name: "ThreadChecklistsMulti" },
+          { id: 200, name: "WorkstreamDescriptions" },
+          { id: 201, name: "ReactiveAccountLimits" },
         ]);
         NodeAssert.equal(result.capture?.integrity.ok, true);
         NodeAssert.equal(result.capture?.foreignKeys.violations, 0);

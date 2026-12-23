@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { OrchestratorDraftSwitchContext } from "./draftSwitchContext";
 import { StackActions, useNavigation } from "@react-navigation/native";
+import { deadlineAfter } from "@t3tools/client-runtime/clock";
 import {
   AuthOrchestrationOperateScope,
   CommandId,
@@ -15,6 +16,7 @@ import {
   getTraitSelectChange,
 } from "@t3tools/client-runtime/model-traits";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { AsyncResult } from "effect/reactivity";
 import { useGT, useMessages } from "gt-react-native";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Keyboard, Platform, Pressable, useWindowDimensions, View } from "react-native";
@@ -36,6 +38,7 @@ import { confirm } from "../../components/ui/Dialog";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { Notice } from "../../components/ui/Notice";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
+import { Toast } from "../../components/ui/Toast";
 import { useRetryEnvironment } from "../../features/connection/useRetryEnvironment";
 import { useSoftKeyboardShowing } from "../../features/keyboard/useSoftKeyboardShowing";
 import {
@@ -47,6 +50,7 @@ import { useVoiceInputController } from "../../features/voice-input/useVoiceInpu
 import { resolveVoiceComposerPresentation } from "../../features/voice-input/voiceInputPresentation";
 import type { ExistingThreadSettingsRouteParams } from "../../features/threads/ThreadSettingsSheet";
 import { useSubmitAfterNativeImages } from "../../features/threads/useSubmitAfterNativeImages";
+import { useDeadlinePassed } from "../../lib/clock";
 import { makeQueuedMessageMetadata } from "../../lib/commandMetadata";
 import { composerAttachmentUploadKey } from "../../lib/composerAttachmentUploadQueue";
 import { composerImageGallery } from "../../lib/composerImageGallery";
@@ -63,6 +67,7 @@ import type { ComposerEditorHandle } from "../../native/T3ComposerEditor.types";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { composerAttachmentUploadsAtom } from "../../state/composer-attachment-uploads";
 import { useProject } from "../../state/entities";
+import { mobilePreferencesAtom } from "../../state/preferences";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import {
   clearThreadComposerError,
@@ -757,7 +762,11 @@ export function OrchestratorComposer(props: {
                         onPress: openClarification,
                       },
                     ]}
-                    onDismiss={() => dismissNotice(noticeKey)}
+                    dismissal={{
+                      noticeKey,
+                      dismissLabel: gt`Dismiss notice`,
+                      onDismiss: () => dismissNotice(noticeKey),
+                    }}
                   />
                 );
               })}
@@ -784,12 +793,16 @@ export function OrchestratorComposer(props: {
                             : undefined
                     }
                     actions={[]}
-                    onDismiss={
+                    dismissal={
                       reply.state === "unavailable"
-                        ? () =>
-                            void dismissClarificationReply(reply).catch(() =>
-                              setFeedback(gt`Could not dismiss this reply.`),
-                            )
+                        ? {
+                            noticeKey: clarificationReplyKey(reply),
+                            dismissLabel: gt`Dismiss notice`,
+                            onDismiss: () =>
+                              void dismissClarificationReply(reply).catch(() =>
+                                setFeedback(gt`Could not dismiss this reply.`),
+                              ),
+                          }
                         : undefined
                     }
                   />
@@ -822,9 +835,13 @@ export function OrchestratorComposer(props: {
                           },
                         },
                       ]}
-                      onDismiss={() => {
-                        dismissOrchestratorFailure(draftKey, orchestratorFailure.messageId);
-                        clearThreadComposerError(draftKey, orchestratorFailure.messageId);
+                      dismissal={{
+                        noticeKey: JSON.stringify([draftKey, orchestratorFailure.messageId]),
+                        dismissLabel: gt`Dismiss failed send`,
+                        onDismiss: () => {
+                          dismissOrchestratorFailure(draftKey, orchestratorFailure.messageId);
+                          clearThreadComposerError(draftKey, orchestratorFailure.messageId);
+                        },
                       }}
                     />
                   ) : null}
@@ -1094,6 +1111,13 @@ export function OrchestratorComposer(props: {
             </OrchestratorDock>
           </ComposerSurface>
         </OrchestratorTabSwipeExclusion>
+        {lastSubmitted ? (
+          <DispatcherSentToast
+            key={lastSubmitted.messageId}
+            submitted={lastSubmitted}
+            hidden={props.hidden}
+          />
+        ) : null}
       </Animated.View>
       <View onLayout={(event) => setOptionsHeight(event.nativeEvent.layout.height)}>
         {optionsOpen && selection && optionsKey && quickOptions.length > 0 ? (
@@ -1174,6 +1198,46 @@ export function OrchestratorComposer(props: {
           }}
         />
       ) : null}
+    </View>
+  );
+}
+
+function DispatcherSentToast({
+  submitted,
+  hidden,
+}: {
+  readonly submitted: ScopedThreadRef & { readonly messageId: MessageId };
+  readonly hidden: boolean;
+}) {
+  const gt = useGT();
+  const preferences = useAtomValue(mobilePreferencesAtom);
+  // Only this session's submission can trigger a toast. Removing a queued draft isn't delivery.
+  const accepted = AsyncResult.isSuccess(preferences)
+    ? preferences.value.mobileDispatcherRecoveries?.findLast((record) => {
+        const origin = record.reroutedFrom ?? record;
+        return (
+          record.messageId === submitted.messageId &&
+          origin.environmentId === submitted.environmentId &&
+          origin.threadId === submitted.threadId
+        );
+      })
+    : undefined;
+  const [until, setUntil] = useState<number | null>(null);
+  const expired = useDeadlinePassed(until);
+  if (accepted && until === null) setUntil(() => deadlineAfter(2_000));
+  if (
+    hidden ||
+    !accepted ||
+    accepted.failure ||
+    accepted.attention ||
+    (accepted.terminalStatus && accepted.terminalStatus !== "completed") ||
+    accepted.dismissed ||
+    expired
+  )
+    return null;
+  return (
+    <View pointerEvents="none" className="absolute inset-x-4 top-2 z-[100]">
+      <Toast message={gt`Sent to Dispatcher`} tone="success" singleLine />
     </View>
   );
 }

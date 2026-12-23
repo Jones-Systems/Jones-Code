@@ -199,6 +199,7 @@ export const actsAsCallerWithReceipt = <P, A, E, R>(
     params: P,
     beforeWrite: Effect.Effect<void, OrchestratorMcpFailure>,
   ) => Effect.Effect<A, E, R>,
+  options?: { readonly allowUnattachedConversation: (params: P) => boolean },
 ) =>
   declare(
     (params: P) =>
@@ -218,7 +219,10 @@ export const actsAsCallerWithReceipt = <P, A, E, R>(
               code: "thread_not_found",
               message: "The calling thread no longer exists.",
             });
-          yield* assertLiveCaller({ ...caller, caller: fresh });
+          const current = { ...caller, caller: fresh };
+          yield* assertLiveCaller(current);
+          if (options && !options.allowUnattachedConversation(params))
+            yield* assertCheckoutAttached(current);
         });
         return yield* handle(params, beforeWrite);
       }),

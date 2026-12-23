@@ -40,20 +40,12 @@ const EXTRA_PAGE_NETWORK_EVENTS: ReadonlySet<string> = new Set([
 ]);
 const EXTRA_PAGE_RUNTIME_EVENTS: ReadonlySet<string> = new Set(["Runtime.consoleAPICalled"]);
 
-export interface CdpCommand {
+interface CdpCommand {
   readonly id: number;
   readonly method: string;
   readonly params?: Record<string, unknown>;
   readonly sessionId?: string;
 }
-
-export type CdpRelayPolicy = (
-  command: CdpCommand,
-  route: "browser" | "page",
-) =>
-  | { readonly type: "allow" }
-  | { readonly type: "deny"; readonly message: string }
-  | { readonly type: "rewrite"; readonly params: Record<string, unknown> };
 
 const isCommand = (value: unknown): value is CdpCommand =>
   typeof value === "object" &&
@@ -61,8 +53,9 @@ const isCommand = (value: unknown): value is CdpCommand =>
   typeof (value as { id?: unknown }).id === "number" &&
   typeof (value as { method?: unknown }).method === "string";
 
-// Bound plain CDP JSON before stringify allocates the full payload. Escaped
-// strings can take six code units per character.
+// CDP values are plain JSON data, so their serialized size can be bounded before
+// JSON.stringify allocates it. A string counts at its length unless it holds a
+// character JSON may escape, which can take six code units.
 const MAX_CDP_PAYLOAD_SIZE = 64 * 1024 * 1024;
 const MAY_ESCAPE = /[^\x20\x21\x23-\x5b\x5d-\ud7ff\ue000-\uffff]/;
 const serializedSize = (text: string) =>
@@ -98,7 +91,6 @@ export function createCdpRelayConnection(
   target: CdpRelayTarget,
   write: (message: string) => void,
   close: () => void,
-  policy?: CdpRelayPolicy,
 ): CdpRelayConnection {
   let closed = false;
   let initialized = false;
@@ -144,7 +136,8 @@ export function createCdpRelayConnection(
       } else write(encoded);
       return !closed;
     }
-    // A reply fails its command; dropping an event would desynchronize Playwright.
+    // An error reply fails only that command. A dropped event would leave
+    // Playwright out of step with the page, so the relay closes instead.
     if (typeof message["id"] === "number") {
       write(
         JSON.stringify({
@@ -357,21 +350,6 @@ export function createCdpRelayConnection(
         return;
       }
       if (!isCommand(command)) return;
-      const routeKind =
-        command.sessionId === undefined || sessions.get(command.sessionId) === "browser"
-          ? "browser"
-          : "page";
-      const decision = policy?.(command, routeKind);
-      if (decision?.type === "deny") {
-        send({
-          id: command.id,
-          error: { code: -32000, message: decision.message },
-          ...(command.sessionId === undefined ? {} : { sessionId: command.sessionId }),
-        });
-        return;
-      }
-      const checked =
-        decision?.type === "rewrite" ? { ...command, params: decision.params } : command;
       const initializesPage =
         !initialized &&
         initialization === undefined &&
@@ -382,10 +360,10 @@ export function createCdpRelayConnection(
           releaseInitialization = resolve;
         });
       const run = () =>
-        routeKind === "browser"
-          ? browserCommand(checked)
+        command.sessionId === undefined || sessions.get(command.sessionId) === "browser"
+          ? browserCommand(command)
           : pageCommand(
-              checked,
+              command,
               initializesPage
                 ? () => {
                     if (!closed) initialEvents = [];

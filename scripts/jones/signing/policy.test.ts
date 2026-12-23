@@ -32,14 +32,13 @@ describe("production signing admission", () => {
     );
     expect(() => productionSigning({ JONES_MACOS_RELEASE_MODE: "typo" })).toThrow("Unknown");
   });
-  it("fails closed on unsigned, companion, wrong team or absent passkey configuration", () => {
+  it("fails closed on unsigned, wrong team or absent passkey configuration", () => {
     expect(() =>
       requireProductionBuild(configured, { platform: "mac", signed: true }),
     ).not.toThrow();
     for (const options of [
       { platform: "mac", signed: false },
       { platform: "linux", signed: true },
-      { platform: "mac", signed: true, variant: "preview-companion" },
     ]) {
       expect(() => requireProductionBuild(configured, options)).toThrow();
     }

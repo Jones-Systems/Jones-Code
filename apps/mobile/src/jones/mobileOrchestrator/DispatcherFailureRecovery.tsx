@@ -131,6 +131,12 @@ export function DispatcherFailureRecovery(
   const outbox = useThreadOutboxMessages();
   if (!AsyncResult.isSuccess(preferences)) return null;
 
+  // The answer owns the request's dismissal, even after the answer itself leaves the list.
+  const dismissedAnswers = new Set(
+    preferences.value.mobileOrchestratorAnswers
+      ?.filter((answer) => answer.kind === "dismissed")
+      .map(answerNoticeKey),
+  );
   const scopes = new Set<string>();
   const answersByScope = new Map<string, AnswerNotice[]>();
   for (const answer of props.answers ?? []) {
@@ -202,6 +208,14 @@ export function DispatcherFailureRecovery(
   const hasReceipts =
     candidates.some(
       (candidate) =>
+        receipt &&
+        !dismissedAnswers.has(
+          dispatcherNoticeKey({
+            environmentId: receipt.thread.environmentId,
+            threadId: receipt.thread.id,
+            requestId: candidate.requestId,
+          }),
+        ) &&
         candidate.status === "completed" &&
         !candidate.waitingForInput &&
         candidate.entries.length > 0 &&
@@ -218,6 +232,7 @@ export function DispatcherFailureRecovery(
           !record.retry &&
           !record.failure &&
           record.terminalStatus === "completed" &&
+          !dismissedAnswers.has(dispatcherNoticeKey(dispatcherRecoveryNoticeRequest(record))) &&
           record.destinations?.length,
       ),
     );
@@ -231,6 +246,7 @@ export function DispatcherFailureRecovery(
         candidates={scopedReceipt ? candidates : []}
         projection={scopedReceipt ? projection : undefined}
         answers={answersByScope.get(scope) ?? []}
+        dismissedAnswers={dismissedAnswers}
         records={records}
         receipt={scopedReceipt}
         projected={projected}
@@ -260,7 +276,7 @@ export function DispatcherFailureRecovery(
   });
   return (
     <>
-      {hasReceipts || showReceipts ? (
+      {hasReceipts ? (
         <Button
           label={showReceipts ? gt`Hide receipts` : gt`Routing receipts`}
           tone="text"
@@ -278,6 +294,7 @@ function DispatcherScopeRequests({
   projection,
   actions,
   answers,
+  dismissedAnswers,
   records,
   receipt,
   projected,
@@ -288,6 +305,7 @@ function DispatcherScopeRequests({
   readonly candidates: readonly NonNullable<ReturnType<typeof recentOrchestratorReceipt>>[];
   readonly projection: OrchestrationV2ThreadProjection | undefined;
   readonly answers: readonly AnswerNotice[];
+  readonly dismissedAnswers: ReadonlySet<string>;
   readonly records: readonly DispatcherRecovery[];
   readonly receipt: DispatcherReceiptProps | undefined;
   readonly projected: ProjectedDispatcherNotice | undefined;
@@ -301,6 +319,14 @@ function DispatcherScopeRequests({
     groups.set(answerNoticeKey(answer), [
       <Fragment key="answer">{renderAnswer?.(answer)}</Fragment>,
     ]);
+  }
+  const answered = new Set(groups.keys());
+  function receiptVisibility(key: string) {
+    const dismissed = dismissedAnswers.has(key);
+    return {
+      answered: answered.has(key) || dismissed,
+      showReceipts: actions.showReceipts && !dismissed,
+    };
   }
 
   function addDispatcher(key: string, node: ReactNode) {
@@ -321,6 +347,7 @@ function DispatcherScopeRequests({
           key={dispatcherRecoveryKey(record)}
           record={record}
           {...actions}
+          {...receiptVisibility(key)}
           receipt={receipt}
           suppressPresentation={outboxIds.has(record.messageId) || projected?.requestKey === key}
         />,
@@ -338,7 +365,7 @@ function DispatcherScopeRequests({
         <DispatcherReceipt
           key="receipt"
           {...receipt}
-          showReceipts={actions.showReceipts}
+          {...receiptVisibility(key)}
           receipt={candidate}
           projection={projection}
         />,
@@ -360,12 +387,14 @@ function DispatcherFailureCard({
   record,
   receipt: fallback,
   suppressPresentation,
+  answered,
   showReceipts,
   ...actions
 }: RecoveryActions & {
   readonly record: DispatcherRecovery;
   readonly receipt: DispatcherReceiptProps | undefined;
   readonly suppressPresentation: boolean;
+  readonly answered: boolean;
   readonly showReceipts: boolean;
 }) {
   const gt = useGT();
@@ -439,7 +468,7 @@ function DispatcherFailureCard({
       : undefined;
   const presentation =
     observedPresentation.tile !== "issue" && retainedAttention
-      ? ({ tile: "issue", issue: retainedAttention, notification: "failure" } as const)
+      ? ({ tile: "issue", issue: retainedAttention } as const)
       : observedPresentation;
   const recoveryTarget = actions.recoveryTargets?.find(
     (target) =>
@@ -776,16 +805,13 @@ function DispatcherFailureCard({
     }
   }
 
-  if (
-    suppressPresentation ||
-    (presentation.tile === "clear" &&
-      !requestedCheck &&
-      !storageError &&
-      !historyError &&
-      !retryError &&
-      (!showReceipts || !destinationCount))
-  )
-    return null;
+  if (suppressPresentation) return null;
+  if (!requestedCheck && !storageError && !historyError && !retryError) {
+    // Acceptance alone doesn't establish that a run is still working.
+    if (presentation.tile === "working" && (answered || (status === null && !canCheck)))
+      return null;
+    if (presentation.tile === "clear" && (!showReceipts || !destinationCount)) return null;
+  }
 
   const issue = presentation.tile === "issue" ? presentation.issue : null;
   const title = issue
@@ -815,7 +841,9 @@ function DispatcherFailureCard({
       title={title}
       subtitle={thread?.title}
       composerVisible={actions.composerVisible}
-      notification={presentation.notification}
+      notification={
+        issue ? { ...request, kind: "failure", messageId: record.messageId, issue } : null
+      }
       detail={failureDetail}
       text={text}
       attachmentNames={record.attachmentNames}

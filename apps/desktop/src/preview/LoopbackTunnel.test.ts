@@ -613,3 +613,58 @@ it.effect.each([{ case: "the environment reports nothing on the probe port", ref
       }
     }),
 );
+
+/**
+ * A server that answers the tunnel handshake without upgrading: a route it lacks (an older server,
+ * or a static catch-all answering 200), a refused ticket, or a gateway in front of it.
+ */
+const listenAnsweringEndpoint = (status: number) =>
+  Effect.acquireRelease(
+    Effect.promise(
+      () =>
+        new Promise<{ server: NodeNet.Server; handshakes: () => number }>((resolve) => {
+          let handshakes = 0;
+          // Answers each request once its headers arrive, as an HTTP server that never upgrades.
+          const server = NodeNet.createServer((socket) => {
+            let received = "";
+            socket.on("data", (chunk) => {
+              received += chunk.toString("latin1");
+              if (!received.includes("\r\n\r\n")) return;
+              handshakes++;
+              socket.end(
+                `HTTP/1.1 ${status} Answer\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`,
+              );
+            });
+          });
+          server.listen(0, "127.0.0.1", () => resolve({ server, handshakes: () => handshakes }));
+        }),
+    ),
+    ({ server }) => closeServer(server),
+  );
+
+it.effect.each([
+  { case: "an older server without the tunnel route answers 404", status: 404 },
+  { case: "a static catch-all answers 200", status: 200 },
+  { case: "the server refuses the ticket", status: 401 },
+])("reports a rejected tunnel route without retrying it: $case", ({ status }) =>
+  Effect.gen(function* () {
+    const endpoint = yield* listenAnsweringEndpoint(status);
+    const tunnel = yield* makeTunnel(
+      `ws://127.0.0.1:${addressPort(endpoint.server)}/api/preview/tunnel`,
+    );
+    const error = yield* tunnel.sharesLoopback(EnvironmentId.make("remote")).pipe(Effect.flip);
+    expect(error).toMatchObject({ _tag: "LoopbackTunnelRouteRejectedError", status });
+    expect(endpoint.handshakes()).toBe(1);
+  }),
+);
+
+it.effect("keeps a gateway error retryable: the environment may be briefly down", () =>
+  Effect.gen(function* () {
+    const endpoint = yield* listenAnsweringEndpoint(502);
+    const tunnel = yield* makeTunnel(
+      `ws://127.0.0.1:${addressPort(endpoint.server)}/api/preview/tunnel`,
+    );
+    const error = yield* tunnel.sharesLoopback(EnvironmentId.make("remote")).pipe(Effect.flip);
+    expect(error._tag).toBe("LoopbackTunnelUnavailableError");
+  }),
+);

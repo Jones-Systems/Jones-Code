@@ -19,7 +19,11 @@ import { InstallStatusPanel } from "./InstallStatusPanel";
 import { INSTALL_STATUS_PATH, InstallStatusPage } from "./InstallStatusPage";
 import { InstallStatusSidebar } from "./InstallStatusSidebar";
 import { startMainAppLocationTracking } from "../../components/sidebar/mainAppLocation";
-import { createInstallStatusStore, type InstallStatusStore } from "./panelUi";
+import {
+  createInstallStatusStore,
+  type InstallStatusDevice,
+  type InstallStatusStore,
+} from "./panelUi";
 import { startInstallPlanController } from "./InstallPlanController";
 import { startInstallStatusPoller } from "./InstallStatusPoller";
 import { bindInstallPlanServices, type InstallPlanServices } from "./services";
@@ -1825,6 +1829,66 @@ function recordingServices(services: InstallPlanServices) {
 }
 
 describe("Install status automatic refresh", () => {
+  it("counts failed enrollment reads without marking the live host unreachable", async () => {
+    await using world = await setup();
+    const { screen, fixture, services } = world;
+    const mini = FIXTURE_HOSTS.find((host) => host.label === "Mini")!.environmentId;
+    const timers = manualTimers();
+    let fleetFailed = true;
+    const poller = startInstallStatusPoller(
+      {
+        ...services,
+        observe: async (id) => {
+          const device = await services.observe(id);
+          if (id !== mini || !fleetFailed) return device;
+          const { fleetStatus: _fleet, ...live } = device;
+          return {
+            ...live,
+            observation: { ...live.observation, heardAt: services.now() },
+            fleetStatusState: "failed",
+          };
+        },
+      },
+      {
+        store: fixture.store,
+        attention: () => true,
+        subscribeAttention: () => () => {},
+        subscribeOnline: () => () => {},
+        poller: { ...timers, random: () => 0.5 },
+      },
+    );
+    try {
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        await act(() => timers.fire());
+        await expect.poll(() => fixture.store.get().pollHealth[mini]?.failures).toBe(attempt);
+      }
+      await expect.poll(() => rowStatus(screen, "Mini")).toBe("Can't verify");
+      expect(rowText(screen, "Mini")).toBe(
+        "Device is online, but couldn't read its update enrollment status. Choose Refresh now.",
+      );
+      expect(screen.container.textContent).not.toContain(
+        "Fresh operations and enrollment capability are required.",
+      );
+      await click(screen, "Mini update details");
+      expect(await technicalDetails(screen, "Technical details for Mini")).toContain(
+        "enrollment_read_failed · Active since",
+      );
+      expect(await copyDiagnostic(screen, "labeled")).toContain('"code": "enrollment_read_failed"');
+      fleetFailed = false;
+      await act(() => timers.fire());
+      await expect.poll(() => fixture.store.get().pollHealth[mini]?.failures).toBe(0);
+      const output = await copyDiagnostic(screen, "labeled");
+      expect(output).toContain('"lastBlocked": {');
+      expect(output).toContain('"code": "enrollment_read_failed"');
+      expect(output).toContain('"clearedAt":');
+      expect(await technicalDetails(screen, "Technical details for Mini")).toContain(
+        "enrollment_read_failed · Cleared at",
+      );
+    } finally {
+      poller.close();
+    }
+  });
+
   it("reads an active device's ledger operation without a click and never mutates", async () => {
     await using world = await setup();
     const { screen, fixture, calls } = world;
@@ -1961,6 +2025,75 @@ describe("Install status automatic refresh", () => {
     } finally {
       poller.close();
     }
+  });
+});
+
+describe("Install status join checks", () => {
+  it.each(["stale", "loading"] as const)(
+    "Refresh now re-reads enrollment after a direct status read on a %s host",
+    async (freshness) => {
+      await using world = await setup();
+      const { screen, fixture, controller, services } = world;
+      controller.close();
+      const fresh = services.devices().find(({ label }) => label === "Mini")!;
+      const { fleetStatus, ...device } = fresh;
+      const initial: InstallStatusDevice = {
+        ...device,
+        observation: { state: freshness === "stale" ? fresh.observation.state : null, freshness },
+        fleetStatusState: "pending",
+      };
+      const observe = vi.fn<InstallPlanServices["observe"]>(async (_id, options) =>
+        options?.observation === undefined ? initial : { ...initial, fleetStatusState: "failed" },
+      );
+      const unbind = bindInstallPlanServices({ ...services, observe }, fixture.store);
+      try {
+        await act(() => fixture.store.update({ devices: [initial] }));
+        await click(screen, "Mini update details");
+        await click(screen, "Refresh now");
+        await expect
+          .poll(() => fixture.store.get().error)
+          .toBe("Refreshed Mini's version, but couldn't read its update enrollment status.");
+        expect(observe).toHaveBeenNthCalledWith(1, initial.environmentId);
+        expect(observe).toHaveBeenNthCalledWith(2, initial.environmentId, {
+          observation: expect.objectContaining({
+            freshness: "fresh",
+            state: fresh.observation.state,
+          }),
+        });
+        expect(fixture.store.get().devices[0]).toMatchObject({
+          directStatus: true,
+          observation: { freshness: "fresh" },
+          fleetStatusState: "failed",
+        });
+        observe.mockResolvedValue({
+          ...fresh,
+          fleetStatus: fleetStatus ?? null,
+          fleetStatusState: "ready",
+        });
+        await click(screen, "Refresh now");
+        await expect.poll(() => fixture.store.get().error).toBe("Refreshed Mini.");
+        expect(fixture.store.get().devices[0]?.fleetStatusState).toBe("ready");
+      } finally {
+        unbind();
+      }
+    },
+  );
+
+  it("shows a pending permission check as Checking access", async () => {
+    await using world = await setup();
+    const { screen, fixture, controller, services } = world;
+    controller.close();
+    const device = services.devices().find(({ label }) => label === "Mini")!;
+    await act(() =>
+      fixture.store.update({
+        devices: [{ ...device, canOperate: false, sessionAccess: "checking" }],
+      }),
+    );
+    await expect.poll(() => rowStatus(screen, "Mini")).toBe("Checking access");
+    expect(rowText(screen, "Mini")).toBe(
+      "Checking your permission to update this device. This refreshes automatically.",
+    );
+    expect(screen.container.textContent).not.toContain("This session cannot change updates.");
   });
 });
 
@@ -2608,6 +2741,134 @@ describe("Install status inline confirmation and auto-install", () => {
     },
   );
 
+  it("explains the migration limit behind an info button on Laptop's details", async () => {
+    await using world = await setup({ laptopOptions: true, migrationLimit: true });
+    const { screen } = world;
+    const limit = screen.getByRole("spinbutton", { name: "Laptop migration limit (seconds)" });
+    const info = screen.getByRole("button", { name: "About the Laptop migration limit" });
+    const explanation = "Allow 1–1800 whole seconds for startup, including migrations.";
+    const popup = () =>
+      document.querySelector("[data-migration-limit-explanation]")?.textContent ?? null;
+    const laptopCard = () =>
+      screen.container.querySelector('[data-device-card="Laptop"][data-device-detail]');
+    await expect.element(button(screen, "Download on Laptop")).toBeVisible();
+    await expect.element(limit).not.toBeInTheDocument();
+    await expect.element(info).not.toBeInTheDocument();
+    await click(screen, "Laptop");
+    await expect.element(limit).toHaveValue(900);
+    await expect.element(info).toBeVisible();
+    expect(document.body.textContent).not.toContain(explanation);
+    expect(limit.element().getAttribute("aria-describedby")).toBeNull();
+
+    await info.hover();
+    await expect.poll(popup).toContain(explanation);
+    await expect.poll(popup).toContain("The limit never increases automatically.");
+    // Moving the pointer well away from the trigger and its popup closes a hover-opened popover.
+    await screen.getByText("Fixture thread 1", { exact: true }).hover();
+    await expect.poll(popup).toBeNull();
+
+    await info.click();
+    await expect.poll(popup).toContain(explanation);
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(popup).toBeNull();
+    expect(laptopCard()).not.toBeNull();
+    await expect.element(limit).toBeVisible();
+
+    (info.element() as HTMLElement).focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(popup).toContain(explanation);
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(popup).toBeNull();
+    expect(laptopCard()).not.toBeNull();
+
+    await limit.fill("0");
+    const alert = screen.getByRole("alert").filter({ hasText: "Enter a whole number" });
+    await expect.element(alert).toHaveTextContent("Enter a whole number from 1 to 1800.");
+    const describedBy = limit.element().getAttribute("aria-describedby");
+    expect(describedBy).not.toBeNull();
+    expect(document.getElementById(describedBy!)?.textContent).toContain(
+      "Enter a whole number from 1 to 1800.",
+    );
+    expect(document.body.textContent).not.toContain(explanation);
+    await click(screen, "All devices");
+    await expect.element(limit).not.toBeInTheDocument();
+    await expect.element(info).not.toBeInTheDocument();
+  });
+
+  it.each(["sidebar", "page"] as const)(
+    "keeps the restart warning out of All and Laptop details (%s)",
+    async (layout) => {
+      await using world = await setup({
+        laptopOptions: true,
+        migrationLimit: true,
+        ui: (store) => <InstallStatusPanel store={store} layout={layout} />,
+      });
+      const { screen } = world;
+      const laptop = screen.getByRole("checkbox", { name: "Auto-install Laptop", exact: true });
+      const visibleLabel = () => laptop.element().closest("label")?.textContent?.trim();
+      const warning = "Installing restarts Jones Code and can interrupt active work.";
+      await expect.element(laptop).toBeVisible();
+      expect(visibleLabel()).toBe("Auto-install");
+      expect(screen.container.textContent).not.toContain(warning);
+      await laptop.click();
+      await expect.element(laptop).toBeChecked();
+      expect(screen.container.textContent).not.toContain(warning);
+      expect(screen.container.textContent).not.toContain("Laptop may make a full backup copy");
+      await click(screen, "Laptop update details");
+      await expect
+        .element(screen.getByRole("spinbutton", { name: "Laptop migration limit (seconds)" }))
+        .toBeVisible();
+      await expect.element(laptop).toBeChecked();
+      expect(visibleLabel()).toBe("Auto-install on Laptop when downloaded");
+      expect(screen.container.textContent).not.toContain(warning);
+      expect(screen.container.textContent).not.toContain("Laptop may make a full backup copy");
+    },
+  );
+
+  it.each(["sidebar", "page"] as const)(
+    "keeps a waiting device's All row short and its details complete (%s)",
+    async (layout) => {
+      await using world = await setup({
+        laptopOptions: true,
+        ui: (store) => <InstallStatusPanel store={store} layout={layout} />,
+      });
+      const { screen, fixture } = world;
+      const miniAuto = screen.getByRole("checkbox", { name: "Auto-install Mini", exact: true });
+      const visibleLabel = () => miniAuto.element().closest("label")?.textContent?.trim();
+      await click(screen, layout === "page" ? "Edit devices" : "Edit");
+      await screen.getByRole("checkbox", { name: "Include Mini", exact: true }).click();
+      await click(screen, "Done");
+      await expect
+        .poll(() => fixture.store.get().previewSelection.map((entry) => entry.label))
+        .toEqual(["Mini"]);
+      await expect.element(miniAuto).toBeVisible();
+      expect(visibleLabel()).toBe("Auto-install");
+      // The checkbox sits outside the row button, so toggling it stays on All.
+      await miniAuto.click();
+      await expect.element(miniAuto).toBeChecked();
+      await expect.poll(() => fixture.store.get().previewSelection[0]?.autoInstall).toBe(true);
+      expect(screen.container.querySelector("[data-device-detail]")).toBeNull();
+
+      await click(screen, "Download on Laptop");
+      await expect.poll(() => fixture.snapshot().current).not.toBeNull();
+      await expect.poll(() => rowStatus(screen, "Mini")).toBe("Waiting on Laptop");
+      const miniRow = () => screen.container.querySelector('[data-device-card="Mini"]');
+      expect(miniRow()?.textContent).not.toContain("Starts after Laptop updates");
+      expect(rowText(screen, "Mini")).toBeUndefined();
+      await expect.element(miniAuto).toBeChecked();
+      expect(visibleLabel()).toBe("Auto-install");
+
+      await click(screen, "Mini update details");
+      await expect
+        .poll(() => screen.container.querySelector('[data-device-card="Mini"][data-device-detail]'))
+        .not.toBeNull();
+      expect(rowStatus(screen, "Mini")).toBe("Waiting on Laptop");
+      expect(rowText(screen, "Mini")).toBe("Starts after Laptop updates");
+      await expect.element(miniAuto).toBeChecked();
+      expect(visibleLabel()).toBe("Auto-install when downloaded");
+    },
+  );
+
   it("opts in per machine, keeps migration independent and downloads the reviewed selection", async () => {
     await using world = await setup({ laptopOptions: true });
     const { screen, fixture, calls } = world;
@@ -2622,7 +2883,7 @@ describe("Install status inline confirmation and auto-install", () => {
     await expect.element(laptop).not.toBeChecked();
     await expect.element(migration).not.toBeInTheDocument();
     expect(badges()).toEqual([]);
-    expect(screen.container.textContent).toContain(
+    expect(screen.container.textContent).not.toContain(
       "restarts Jones Code and can interrupt active work",
     );
     await click(screen, "Edit");

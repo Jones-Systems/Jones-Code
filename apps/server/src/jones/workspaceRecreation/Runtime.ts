@@ -19,6 +19,7 @@ import {
   missingSource,
   readBreadcrumb,
   knownRecreation,
+  consumedSource,
   RecreationHold,
   type RecreationSource,
   type RecreationResult,
@@ -153,6 +154,14 @@ export const prepareTurn = Effect.fn("CheckoutRecreation.prepareTurn")(function*
 }) {
   const present = yield* observe(input.worktree, input.threadId, () => exists(input.worktree));
   let source = yield* retiredSource(input.worktree);
+  const retired = source;
+  // A later loss of that recreated checkout recovers from its own registration; the receipt row stays unchanged.
+  if (
+    !present &&
+    retired !== null &&
+    (yield* observe(input.worktree, input.threadId, () => consumedSource(retired)))
+  )
+    source = null;
   if (present && source === null) {
     const known = yield* observe(input.worktree, input.threadId, () =>
       knownRecreation(input.projectRoot, input.worktree),

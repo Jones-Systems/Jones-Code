@@ -79,9 +79,9 @@
       "types": "./src/jones/fleetUpdates/index.ts",
       "import": "./src/jones/fleetUpdates/index.ts"
     },
-    "./conversationLibrary": {
-      "types": "./src/conversationLibrary.ts",
-      "import": "./src/conversationLibrary.ts"
+    "./jones/routingIndex": {
+      "types": "./src/jones/routingIndex.ts",
+      "import": "./src/jones/routingIndex.ts"
     },
     "./jones/organizationMetadata": {
       "types": "./src/jones/organizationMetadata.ts",

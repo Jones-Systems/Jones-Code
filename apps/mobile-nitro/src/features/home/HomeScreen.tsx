@@ -60,12 +60,7 @@ import {
   resolveSidebarRowLayout,
   withoutSidebarRowItem,
 } from "@t3tools/client-runtime/thread-row-layout";
-import {
-  type EnvironmentId,
-  type EnvironmentMachineKind,
-  type ProjectId,
-  THREAD_JUMP_KEYBINDING_COMMANDS,
-} from "@t3tools/contracts";
+import type { EnvironmentId, EnvironmentMachineKind, ProjectId } from "@t3tools/contracts";
 import { foldSearchQuery, rankMessageMatches } from "@t3tools/shared/paletteSearch";
 import { msg } from "gt-i18n";
 import {
@@ -135,7 +130,6 @@ import {
 } from "../../ui/NavigationBar.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { impactHaptic, isListScrolling, waitForScrollIdle } from "../../ui/uikit.ts";
-import { HostPressurePill } from "./HostPressurePill.tsx";
 import * as Actions from "./threadListActions.ts";
 import { ThreadListSelectionBar } from "./ThreadListSelectionBar.tsx";
 import {
@@ -143,17 +137,12 @@ import {
   openNewChatWithDraft,
   useSelectedSplitDetail,
 } from "../../navigation/rootNavigation.ts";
-import { selectSplitDetail, useIsSplitExpanded, useSplitRole } from "../../navigation/splitView.ts";
+import { useIsSplitExpanded, useSplitRole } from "../../navigation/splitView.ts";
 import {
   type HardwareKeyboardCommand,
   nextEnvironmentId,
-  threadJumpIndex,
   useHardwareKeyboardCommand,
 } from "../keyboard/hardwareKeyboardCommands.ts";
-import {
-  EMPTY_HARDWARE_KEYBOARD_COMMANDS,
-  MOBILE_THREAD_JUMP_ENABLED,
-} from "../../jones/navigation/threadJumpPolicy.ts";
 import { PendingTaskRow } from "./PendingTaskRow.tsx";
 import { useScreenSize } from "../thread/embedWidth.ts";
 import {
@@ -165,11 +154,7 @@ import {
   ShelfHeader,
   ShowMoreRow,
 } from "./ThreadListParts.tsx";
-import {
-  rememberActiveThreadSearch,
-  rememberThreadSearch,
-  setActiveThreadSearch,
-} from "./threadSearchHistory.ts";
+import { rememberThreadSearch, setActiveThreadSearch } from "./threadSearchHistory.ts";
 import {
   ENVIRONMENT_MACHINE_SYMBOLS,
   sameProjects,
@@ -1477,29 +1462,6 @@ function ChatsContent() {
     openAppLink({ kind: "settings", screen: { name: "AddEnvironment" } });
   const emptyState = deriveHomeEmptyState(workspaceState, projects.length, m);
 
-  useHardwareKeyboardCommand(
-    MOBILE_THREAD_JUMP_ENABLED ? THREAD_JUMP_KEYBINDING_COMMANDS : EMPTY_HARDWARE_KEYBOARD_COMMANDS,
-    (command) => {
-      if (deletingSelection) return false;
-      let index = threadJumpIndex(command);
-      if (index < 0) return false;
-      for (const entry of items) {
-        if (entry.type !== "v2-thread") continue;
-        if (index-- === 0) {
-          if (selectionMode) cancelSelection();
-          rememberActiveThreadSearch();
-          openAppLink({
-            kind: "thread",
-            environmentId: entry.item.thread.environmentId,
-            threadId: entry.item.thread.id,
-          });
-          return true;
-        }
-      }
-      return false;
-    },
-  );
-
   useHardwareKeyboardCommand("cycleHost", () => {
     const next = nextEnvironmentId(
       filterEnvironments,
@@ -1678,19 +1640,7 @@ function ChatsContent() {
           onDelete={handleBulkDelete}
           onClearanceChange={setNoticeClearance}
         />
-      ) : (
-        <HostPressurePill
-          onClearanceChange={setNoticeClearance}
-          onOpenThread={(target) =>
-            selectSplitDetail<DetailRoutes, "Thread">(stackNavigation, splitRole, "Thread", {
-              environmentId: target.environmentId,
-              threadId: target.threadId,
-              title: target.title ?? "",
-              subtitle: "",
-            })
-          }
-        />
-      )}
+      ) : null}
     </View>
   );
 }

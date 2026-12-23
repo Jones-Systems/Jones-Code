@@ -1,0 +1,172 @@
+name: Jones node_modules image
+
+# Publishes the SquashFS image of every pnpm node_modules directory that
+# .github/actions/jones-setup-vp restores and mounts. This is the only place an
+# image is written: pull request runs read main's cache and never save one, and
+# concurrent main pushes queue behind each other and find the finished image.
+# Set the repository variable JONES_CI_SQUASHFS_NM to off to stop publishing; jobs
+# then install dependencies the original way.
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - package.json
+      - "**/package.json"
+      - .pnpmfile.cjs
+      - patches/**
+      # pnpm copies these `file:` directory dependencies into node_modules.
+      - apps/mobile/modules/**
+      - scripts/jones/ci/squashfs-node-modules.mjs
+      - .github/actions/jones-setup-vp/action.yml
+      - .github/workflows/jones-node-modules-image.yml
+  # Cache entries unused for seven days are evicted. A daily restore keeps the
+  # image alive, and rebuilds it if it was lost.
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jones-node-modules-image
+  cancel-in-progress: false
+
+env:
+  JONES_CI_SQUASHFS_NM: ${{ vars.JONES_CI_SQUASHFS_NM }}
+
+jobs:
+  image:
+    name: Publish node_modules image
+    if: >-
+      github.repository == 'Jones-Systems/Jones-Code' && github.ref == 'refs/heads/main' &&
+      vars.JONES_CI_SQUASHFS_NM != 'off'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    env:
+      # The same version jones-setup-vp installs; a test keeps them equal.
+      JONES_NM_NODE_VERSION: "26.15.1"
+    steps:
+      - name: Checkout anonymously
+        shell: bash
+        env:
+          GITHUB_REPOSITORY: Jones-Systems/Jones-Code
+          JONES_CHECKOUT_SHA: ${{ github.sha }}
+          JONES_CHECKOUT_DEPTH: "1"
+          JONES_CHECKOUT_CONE: "false"
+          JONES_CHECKOUT_SPARSE: |
+            /*
+            !/.repos/
+        run: |
+          set -euo pipefail
+          # Bootstrap is copied into checkout steps because repository source is not available yet.
+          # anonymous-checkout.node-test.mjs binds every copy to this exact script.
+          test "$GITHUB_REPOSITORY" = Jones-Systems/Jones-Code
+          [[ "$JONES_CHECKOUT_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 2
+          case "$JONES_CHECKOUT_DEPTH" in 0|1|2) ;; *) exit 2 ;; esac
+          case "$JONES_CHECKOUT_CONE" in true|false) ;; *) exit 2 ;; esac
+          test ! -L "$GITHUB_WORKSPACE"
+          test "$(pwd -P)" = "$GITHUB_WORKSPACE"
+          shopt -s nullglob dotglob
+          checkout_entries=("$GITHUB_WORKSPACE"/*)
+          test "${#checkout_entries[@]}" -eq 0
+          unset GIT_CONFIG_PARAMETERS GIT_CONFIG GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_COUNT=0
+          export GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never GIT_ASKPASS=/bin/false SSH_ASKPASS=/bin/false
+          git init .
+          git remote add origin https://github.com/Jones-Systems/Jones-Code.git
+          if test "$JONES_CHECKOUT_CONE" = true; then
+            git sparse-checkout init --cone
+            printf '%s\n' "$JONES_CHECKOUT_SPARSE" | git sparse-checkout set --cone --stdin
+          else
+            git sparse-checkout init --no-cone
+            printf '%s\n' "$JONES_CHECKOUT_SPARSE" | git sparse-checkout set --no-cone --stdin
+          fi
+          if test "$JONES_CHECKOUT_DEPTH" = 0; then
+            git -c protocol.version=2 -c credential.helper= -c core.askPass=/bin/false fetch --tags origin '+refs/heads/*:refs/remotes/origin/*' "$JONES_CHECKOUT_SHA"
+          else
+            git -c protocol.version=2 -c credential.helper= -c core.askPass=/bin/false fetch --no-tags --depth="$JONES_CHECKOUT_DEPTH" origin "$JONES_CHECKOUT_SHA"
+          fi
+          git checkout --detach "$JONES_CHECKOUT_SHA"
+          test "$(git rev-parse HEAD)" = "$JONES_CHECKOUT_SHA"
+
+      - name: Resolve image key
+        id: key
+        run: node scripts/jones/ci/squashfs-node-modules.mjs key
+
+      # A hit means this exact install is already published: nothing to build.
+      - name: Restore published image
+        id: restore
+        if: steps.key.outputs.enabled == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/jones-node-modules-image
+          key: ${{ steps.key.outputs.key }}
+
+      # sqfstar ships in the Ubuntu main package squashfs-tools. Use it when the
+      # runner image has it; otherwise install that package through the repository's
+      # apt route.
+      - name: Install squashfs-tools
+        if: steps.key.outputs.enabled == 'true' && steps.restore.outputs.cache-hit != 'true'
+        run: command -v sqfstar >/dev/null || node scripts/jones/ci/apt-setup.mjs --no-install-recommends squashfs-tools
+
+      # The install the image captures is the one a job without an image performs.
+      - name: Setup Vite+
+        if: steps.key.outputs.enabled == 'true' && steps.restore.outputs.cache-hit != 'true'
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
+        with:
+          node-version: 26.15.1
+          cache: true
+          run-install: true
+
+      - name: Build image
+        if: steps.key.outputs.enabled == 'true' && steps.restore.outputs.cache-hit != 'true'
+        env:
+          JONES_NM_KEY: ${{ steps.key.outputs.key }}
+        run: node scripts/jones/ci/squashfs-node-modules.mjs build
+
+      # Mount the image over this install on this kernel, check every directory and
+      # unmount again. An image that does not mount here is never published.
+      - name: Prove the image mounts
+        if: steps.key.outputs.enabled == 'true' && steps.restore.outputs.cache-hit != 'true'
+        env:
+          JONES_NM_KEY: ${{ steps.key.outputs.key }}
+        run: node scripts/jones/ci/squashfs-node-modules.mjs verify-mount
+
+      - name: Save image
+        if: steps.key.outputs.enabled == 'true' && steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/jones-node-modules-image
+          key: ${{ steps.key.outputs.key }}
+
+  # Old images stay until evicted, which would crowd out the caches pull requests
+  # need. Keep the newest two on main. Pull request copies belong to Jones PR cache
+  # capacity.
+  prune:
+    name: Prune superseded images
+    needs: image
+    if: needs.image.result == 'success' && needs.image.outputs.key != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      JONES_NM_KEY: ${{ needs.image.outputs.key }}
+    steps:
+      - name: Delete images beyond the newest two
+        run: |
+          set -euo pipefail
+          # Read the helper from this exact commit; nothing is checked out or installed.
+          script="$(mktemp "$RUNNER_TEMP/squashfs-node-modules.XXXXXXXX.mjs")"
+          gh api --method GET "repos/$GITHUB_REPOSITORY/contents/scripts/jones/ci/squashfs-node-modules.mjs" \
+            --field "ref=$GITHUB_SHA" --header "Accept: application/vnd.github.raw+json" > "$script"
+          node "$script" prune

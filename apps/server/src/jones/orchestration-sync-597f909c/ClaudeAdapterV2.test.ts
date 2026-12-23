@@ -27,11 +27,17 @@ import type {
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { reactiveAccountLimit } from "../accountRouting/reactiveAccountLimits.ts";
+import { claudeLaunchFixture } from "../accountRouting/claudeLaunch.testkit.ts";
+import { selectAutoAccount } from "../accountRouting/selectAutoAccount.ts";
+import * as ClaudeFleet from "../accountRouting/claudeFleetIdentity.ts";
+import * as ServerSettings from "../../serverSettings.ts";
+import { reactiveAccountLimit, rejection } from "../accountRouting/reactiveAccountLimits.ts";
+import reactiveMigration from "../persistence/Migrations/201_JonesReactiveAccountLimits.ts";
 import { availableRoutingPolicyStore } from "../accountRouting/routingPolicyStore.ts";
 import routingMigration from "../persistence/Migrations/187_JonesAccountRoutingPolicies.ts";
 import {
   ClaudeSettings,
+  CommandId,
   MessageId,
   type ModelSelection,
   NodeId,
@@ -64,6 +70,7 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as PortScanner from "../../preview/PortScanner.ts";
@@ -79,6 +86,12 @@ import {
   PROVIDER_RETRY_BUDGET_MS,
 } from "@t3tools/provider-core/server/failure";
 import * as ClaudeAdapterV2 from "../../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
+import * as EventStore from "../../orchestration-v2/EventStore.ts";
+import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
+import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as Replay from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import {
   confirmProviderControlTerminalIngested,
@@ -95,7 +108,10 @@ import {
   type NativeSessionObservation,
   type NativeSessionRequirement,
 } from "../taskContinuation/requiredNativeSession.ts";
-import { accountIdentityDigest } from "../accountRouting/accountBinding.ts";
+import {
+  accountIdentityDigest,
+  withAccountLaunchBinding,
+} from "../accountRouting/accountBinding.ts";
 import { claudeAutoAccountIdentity } from "../accountRouting/claudeEvidence.ts";
 import * as Clock from "effect/Clock";
 import { ChildProcessSpawner } from "effect/process";
@@ -675,7 +691,9 @@ describe("ClaudeAdapterV2 MCP credential channel", () => {
       return yield* runner.open({
         threadId: ThreadId.make("thread-claude-mcp-channel"),
         providerSessionId: ProviderSessionId.make("provider-session-claude-mcp-channel"),
-        ...(verifyAutoAccount === undefined ? {} : { verifyAutoAccount }),
+        ...(verifyAutoAccount === undefined
+          ? {}
+          : { verifyAutoAccount, autoUsageAccess: Effect.succeed(true) }),
         options: {
           ...ClaudeAdapterV2.makeClaudeQueryOptions({
             modelSelection: CLAUDE_TEST_MODEL_SELECTION,
@@ -985,6 +1003,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     readonly promptSuggestions?: boolean;
     readonly routeModelCatalog?: ClaudeAdapterV2.ClaudeAdapterV2Options["routeModelCatalog"];
     readonly initialAccount?: ClaudeSdk.AccountInfo;
+    readonly usageAccess?: Effect.Effect<boolean>;
     readonly reinitializeAccount?: ClaudeAdapterV2.ClaudeAgentSdkQuerySession["reinitializeAccount"];
     readonly readUsage?: ClaudeAdapterV2.ClaudeAgentSdkQuerySession["readUsage"];
     readonly authReadiness?: ClaudeAdapterV2.ClaudeAdapterV2Options["authReadiness"];
@@ -1051,6 +1070,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         settings: options?.settings ?? DEFAULT_CLAUDE_SETTINGS,
         ...(options?.modelCatalog === undefined ? {} : { modelCatalog: options.modelCatalog }),
         environment: options?.environment ?? {},
+        ...(options?.usageAccess === undefined ? {} : { usageAccess: options.usageAccess }),
         attachmentsDir,
         fileSystem,
         path: yield* Path.Path,
@@ -1110,6 +1130,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
                 return {
                   messages,
                   reinitializeAccount: options?.reinitializeAccount ?? Effect.undefined,
+                  initialAccount: Effect.succeed(options?.initialAccount),
                   readUsage: options?.readUsage ?? Effect.undefined,
                   offer: (message: SDKUserMessage) =>
                     Effect.sync(() => {
@@ -1145,6 +1166,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
               return {
                 messages,
                 reinitializeAccount: options?.reinitializeAccount ?? Effect.undefined,
+                initialAccount: Effect.succeed(options?.initialAccount),
                 readUsage: options?.readUsage ?? Effect.undefined,
                 offer: (message) =>
                   Effect.sync(() => {
@@ -1691,6 +1713,505 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       }),
     );
 
+    it.effect.each(["absent", "denied", "revoked", "granted"] as const)(
+      "respects %s Usage access when learning an explicit Claude rejection",
+      (grant) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const home = yield* fs.makeTempDirectoryScoped();
+          const environment = { HOME: home, CLAUDE_CONFIG_DIR: home };
+          const metadata = path.join(home, ".claude.json");
+          const initialAccount = {
+            email: "rejected@example.invalid",
+            organization: "Synthetic",
+            subscriptionType: "pro",
+            tokenSource: "oauth",
+            apiProvider: "firstParty",
+          } satisfies ClaudeSdk.AccountInfo;
+          const organizationUuid = "rejected-" + grant;
+          yield* fs.writeFileString(
+            metadata,
+            JSON.stringify({
+              oauthAccount: {
+                organizationUuid,
+                organizationName: initialAccount.organization,
+                emailAddress: initialAccount.email,
+              },
+            }),
+          );
+          yield* reactiveMigration;
+          const store = (yield* availableRoutingPolicyStore)!;
+          let allowed = grant === "granted" || grant === "revoked";
+          let rejecting = false;
+          let inspections = 0;
+          const harness = yield* makeWakeHarnessWithOptions({
+            environment,
+            initialAccount,
+            ...(grant === "absent" ? {} : { usageAccess: Effect.sync(() => allowed) }),
+          }).pipe(
+            Effect.provideService(HostProcess.Environment, environment),
+            Effect.provideService(HostProcess.HomeDirectory, home),
+            Effect.provideService(FileSystem.FileSystem, {
+              ...fs,
+              readFileString: (file, encoding) =>
+                fs.readFileString(file, encoding).pipe(
+                  Effect.tap(() =>
+                    Effect.sync(() => {
+                      if (!rejecting || file !== metadata) return;
+                      inspections++;
+                      if (grant === "revoked") allowed = false;
+                    }),
+                  ),
+                ),
+            }),
+          );
+          const turn = yield* turnFor(harness);
+          yield* harness.runtime.startTurn({
+            ...turn,
+            runtimePolicy: { ...turn.runtimePolicy, cwd: home },
+          });
+          const now = yield* Clock.currentTimeMillis;
+          rejecting = true;
+          yield* harness.offerAndWait({
+            type: "rate_limit_event",
+            session_id: WAKE_NATIVE_SESSION,
+            uuid: "00000000-0000-4000-8000-000000000791",
+            rate_limit_info: {
+              status: "rejected",
+              resetsAt: Math.ceil(now / 1000) + 300,
+              rateLimitType: "five_hour",
+            },
+          });
+          yield* harness.offerAndWait(makeResultFrame({ uuid: "explicit-limit", result: "Limit" }));
+          yield* Queue.take(harness.terminalReceipts);
+          const identity = claudeAutoAccountIdentity(
+            organizationUuid,
+            initialAccount.email,
+            initialAccount.organization,
+          )!;
+          const digest = accountIdentityDigest("claudeAgent", identity);
+          assert.equal(inspections, grant === "absent" || grant === "denied" ? 0 : 1);
+          assert.deepEqual(
+            (yield* store.limits.read(ClaudeAdapterV2.CLAUDE_PROVIDER, now)).map(
+              (row) => row.accountKey,
+            ),
+            grant === "granted" ? [digest] : [],
+          );
+        }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+    );
+
+    const boundClaudeHome = Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped();
+      const environment = { HOME: home, CLAUDE_CONFIG_DIR: home };
+      const initialAccount = {
+        email: "bound@example.invalid",
+        organization: "Synthetic",
+        subscriptionType: "pro",
+        tokenSource: "oauth",
+        apiProvider: "firstParty",
+      } satisfies ClaudeSdk.AccountInfo;
+      const identity = claudeAutoAccountIdentity(
+        "bound",
+        initialAccount.email,
+        initialAccount.organization,
+      )!;
+      yield* fs.writeFileString(
+        path.join(home, ".claude.json"),
+        JSON.stringify({
+          oauthAccount: {
+            organizationUuid: "bound",
+            organizationName: initialAccount.organization,
+            emailAddress: initialAccount.email,
+          },
+        }),
+      );
+      return { home, environment, initialAccount, identity, path };
+    });
+
+    it.effect.each([
+      "reactive",
+      "companion",
+      "denied",
+      "revoked",
+      "late rejection",
+      "late revocation",
+      "healthy",
+    ] as const)(
+      "rechecks %s evidence between Claude Auto selection and the first prompt offer",
+      (scenario) =>
+        Effect.gen(function* () {
+          const { home, environment, initialAccount, identity, path } = yield* boundClaudeHome;
+          yield* reactiveMigration;
+          const store = (yield* availableRoutingPolicyStore)!;
+          const model = "claude-fable-5-2";
+          const fixture = claudeLaunchFixture(home, model, undefined, [identity, "sibling"]);
+          const select = (excludedAccountDigest?: string) =>
+            selectAutoAccount({
+              projectId: ProjectId.make("synthetic"),
+              modelSelection: { family: "claudeAgent", model },
+              runtimeMode: "full-access",
+              routingPolicyStore: store,
+              ...(excludedAccountDigest ? { excludedAccountDigest } : {}),
+            }).pipe(
+              Effect.provide(
+                Layer.merge(
+                  fixture.layer,
+                  ServerSettings.layerTest({ providerInstances: fixture.providerInstances }),
+                ),
+              ),
+            );
+          const selected = yield* select();
+          const { digest } = selected.binding;
+          assert.equal(digest, accountIdentityDigest("claudeAgent", identity));
+          assert.equal(
+            (yield* select(digest)).binding.digest,
+            accountIdentityDigest("claudeAgent", "sibling"),
+          );
+
+          const now = yield* Clock.currentTimeMillis;
+          const reset = DateTime.formatIso(DateTime.makeUnsafe(now + 60_000));
+          const companionBinary = path.join(home, "claude-native");
+          const fleet = vi
+            .spyOn(ClaudeFleet, "readClaudeFleetIdentity")
+            .mockReturnValue(Effect.succeed({ companionBinary }));
+          const query = vi.spyOn(ClaudeSdk, "query").mockImplementation(
+            () =>
+              ({
+                initializationResult: async () => ({
+                  account: initialAccount,
+                  commands: [],
+                  models: [],
+                }),
+                getSettings: async () => ({ effective: {}, sources: [] }),
+                usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => ({
+                  rate_limits_available: true,
+                  rate_limits: {
+                    five_hour: { utilization: 10, resets_at: reset },
+                    seven_day: { utilization: 20, resets_at: reset },
+                    model_scoped: [
+                      {
+                        display_name: scenario === "companion" ? "Fable" : "Sonnet",
+                        utilization: 100,
+                        resets_at: reset,
+                      },
+                    ],
+                    extra_usage: { is_enabled: false },
+                  },
+                }),
+              }) as unknown as ReturnType<typeof ClaudeSdk.query>,
+          );
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              query.mockRestore();
+              fleet.mockRestore();
+            }),
+          );
+
+          let allowed = scenario !== "denied";
+          const late = scenario === "late rejection" || scenario === "late revocation";
+          let allowanceRead = false;
+          let offers = 0;
+          const reading = yield* Deferred.make<void>();
+          const resume = yield* Deferred.make<void>();
+          const harness = yield* makeWakeHarnessWithOptions({
+            environment,
+            initialAccount,
+            settings: {
+              ...DEFAULT_CLAUDE_SETTINGS,
+              binaryPath: path.join(home, "claude-fleet-default"),
+            },
+            usageAccess: Effect.sync(() => allowed),
+            reinitializeAccount: Effect.succeed(initialAccount),
+            offer: () => {
+              offers++;
+              return Effect.void;
+            },
+            readUsage: Effect.gen(function* () {
+              if (!late) {
+                yield* Deferred.succeed(reading, undefined);
+                yield* Deferred.await(resume);
+              }
+              allowanceRead = true;
+              return autoClaudeUsage(false);
+            }),
+          }).pipe(
+            Effect.provideService(HostProcess.Environment, environment),
+            Effect.provideService(HostProcess.HomeDirectory, home),
+          );
+          const turn = yield* turnFor(harness);
+          const start = harness.runtime
+            .startTurn({
+              ...turn,
+              modelSelection: selected.modelSelection,
+              runtimePolicy: { ...turn.runtimePolicy, cwd: home, autoAccountDigest: digest },
+              // The first admission check after the native allowance control has succeeded.
+              revalidateStartAdmission: Effect.gen(function* () {
+                if (!late || !allowanceRead) return;
+                yield* Deferred.succeed(reading, undefined);
+                yield* Deferred.await(resume);
+              }),
+            })
+            .pipe(Effect.result);
+          if (scenario === "denied") yield* Deferred.succeed(resume, undefined);
+          const pending = yield* start.pipe(Effect.forkChild({ startImmediately: true }));
+          if (scenario !== "denied") {
+            yield* Deferred.await(reading);
+            assert.isEmpty(harness.offeredMessages);
+            if (scenario === "revoked" || scenario === "late revocation") allowed = false;
+            const family = ClaudeAdapterV2.CLAUDE_PROVIDER;
+            if (scenario === "reactive" || scenario === "late rejection") {
+              yield* store.limits.record(
+                rejection(family, digest, now + 60_000, now, "five_hour")!,
+              );
+            } else if (scenario === "healthy") {
+              yield* store.limits.record(rejection(family, digest, now, now - 1, "five_hour")!);
+              yield* store.limits.record(
+                rejection(family, digest, now + 60_000, now, "seven_day_sonnet")!,
+              );
+              yield* store.limits.record(
+                rejection(
+                  family,
+                  accountIdentityDigest(family, "sibling"),
+                  now + 60_000,
+                  now,
+                  "seven_day",
+                )!,
+              );
+            }
+            yield* Deferred.succeed(resume, undefined);
+          }
+          const result = yield* Fiber.join(pending);
+          if (scenario === "healthy") {
+            assert.equal(result._tag, "Success");
+            assert.lengthOf(harness.offeredMessages, 1);
+            return;
+          }
+          assert.isEmpty(harness.offeredMessages);
+          assert.equal(offers, 0);
+          assert.equal(result._tag, "Failure");
+          if (result._tag !== "Failure") return;
+          const refusal = result.failure;
+          assert.equal(refusal._tag, "ProviderAdapterTurnStartError");
+          if (refusal._tag !== "ProviderAdapterTurnStartError") return;
+          assert.isTrue(refusal.refusedBeforePrompt);
+          assert.propertyVal(refusal.cause, "method", "verifyAutoAllowance");
+          const message = makeProviderFailure({ cause: refusal }).message;
+          assert.include(
+            message,
+            scenario === "denied" || scenario === "revoked" || scenario === "late revocation"
+              ? "Usage access"
+              : "usage limit",
+          );
+          assert.notInclude(message, digest);
+          assert.notInclude(message, initialAccount.email);
+          if (scenario === "denied") {
+            assert.isFalse(yield* Deferred.isDone(reading));
+            assert.equal(query.mock.calls.length, 0);
+          }
+          if (late) {
+            allowed = true;
+            for (const limit of yield* store.limits.read(ClaudeAdapterV2.CLAUDE_PROVIDER, now))
+              yield* store.limits.clear(limit);
+            const retry = yield* turnFor(harness, 2);
+            yield* harness.runtime.startTurn({
+              ...retry,
+              modelSelection: selected.modelSelection,
+              runtimePolicy: { ...retry.runtimePolicy, cwd: home, autoAccountDigest: digest },
+            });
+            assert.equal(offers, 1);
+            assert.lengthOf(harness.offeredMessages, 1);
+            assert.lengthOf(harness.processQueues, 1);
+          }
+        }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+    );
+
+    it.effect(
+      "keeps a warm Claude query usable after a late Auto refusal through orchestration",
+      () =>
+        Effect.gen(function* () {
+          const { home, environment, initialAccount, identity } = yield* boundClaudeHome;
+          const digest = accountIdentityDigest("claudeAgent", identity);
+          const store = (yield* availableRoutingPolicyStore)!;
+          const sql = yield* SqlClient.SqlClient;
+          const checkingOffer = yield* Deferred.make<void>();
+          const resume = yield* Deferred.make<void>();
+          const runningAttempts = new Set<RunAttemptId | null>();
+          let allowanceReads = 0;
+          let pauseOffer = false;
+          const h = yield* makeWakeHarnessWithOptions({
+            environment,
+            initialAccount,
+            usageAccess: Effect.gen(function* () {
+              if (pauseOffer) {
+                yield* Deferred.succeed(checkingOffer, undefined);
+                yield* Deferred.await(resume);
+              }
+              return true;
+            }),
+            reinitializeAccount: Effect.succeed(initialAccount),
+            readUsage: Effect.sync(() => {
+              allowanceReads++;
+              return autoClaudeUsage(false);
+            }),
+          }).pipe(
+            Effect.provideService(HostProcess.Environment, environment),
+            Effect.provideService(HostProcess.HomeDirectory, home),
+          );
+          const registry = ProviderAdapterRegistry.layerSingle({
+            ...h.adapter,
+            openSession: (input) =>
+              h.adapter.openSession(input).pipe(
+                Effect.map((session) => ({
+                  ...session,
+                  events: session.events.pipe(
+                    Stream.tap((event) =>
+                      Effect.sync(() => {
+                        if (
+                          event.type === "provider_turn.updated" &&
+                          event.providerTurn.status === "running"
+                        )
+                          runningAttempts.add(event.providerTurn.runAttemptId);
+                      }),
+                    ),
+                  ),
+                  startTurn: (turn) =>
+                    session.startTurn({
+                      ...turn,
+                      revalidateStartAdmission: Effect.gen(function* () {
+                        yield* turn.revalidateStartAdmission ?? Effect.void;
+                        // Only the final offer check follows admission after the second native read.
+                        pauseOffer = allowanceReads === 2;
+                      }),
+                    }),
+                })),
+              ),
+          });
+          yield* Effect.gen(function* () {
+            const orchestrator = yield* Orchestrator.OrchestratorV2;
+            const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+            const events = yield* EventStore.EventStoreV2;
+            const threadId = ThreadId.make("warm-auto");
+            const commandId = CommandId.make("create-warm-auto");
+            yield* withAccountLaunchBinding(
+              orchestrator.dispatch({
+                type: "thread.create",
+                commandId,
+                threadId,
+                projectId: ProjectId.make("warm-auto"),
+                title: "Warm Auto",
+                modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                branch: null,
+                worktreePath: null,
+                createdBy: "user",
+                creationSource: "web",
+              }),
+              commandId,
+              { instanceId: CLAUDE_TEST_MODEL_SELECTION.instanceId, digest },
+            );
+            const dispatch = (key: string) =>
+              orchestrator
+                .dispatch({
+                  type: "message.dispatch",
+                  commandId: CommandId.make(key),
+                  threadId,
+                  messageId: MessageId.make(key),
+                  text: key,
+                  attachments: [],
+                  dispatchMode: { type: "start_immediately" },
+                  createdBy: "user",
+                  creationSource: "web",
+                })
+                .pipe(Effect.andThen(worker.drain()));
+            const complete = Effect.fnUntraced(function* (key: string, offers: number) {
+              yield* dispatch(key);
+              assert.lengthOf(h.offeredMessages, offers);
+              const committed = yield* orchestrator.acquireDomainEvents;
+              yield* h.offerAndWait(makeResultFrame({ uuid: key, result: "Done" }));
+              yield* committed.pipe(
+                Stream.filter(
+                  (event) =>
+                    event.type === "run.updated" &&
+                    event.threadId === threadId &&
+                    event.payload.status === "completed",
+                ),
+                Stream.take(1),
+                Stream.runDrain,
+              );
+              yield* worker.drain();
+            });
+            yield* complete("first", 1);
+            const afterSequence = yield* events.latestSequence({ threadId });
+            const starting = yield* dispatch("refused").pipe(Effect.forkChild);
+            yield* Deferred.await(checkingOffer);
+            // An SDK usage update during admission must not open a running turn either.
+            yield* h.offerAndWait({
+              type: "conversation_reset",
+              session_id: WAKE_NATIVE_SESSION,
+              uuid: "00000000-0000-4000-8000-000000000201",
+              new_conversation_id: "00000000-0000-4000-8000-000000000202",
+            });
+            const now = yield* Clock.currentTimeMillis;
+            const limit = rejection(
+              ClaudeAdapterV2.CLAUDE_PROVIDER,
+              digest,
+              now + 60_000,
+              now,
+              "five_hour",
+            )!;
+            yield* store.limits.record(limit);
+            yield* Deferred.succeed(resume, undefined);
+            yield* Fiber.join(starting);
+            assert.lengthOf(h.offeredMessages, 1);
+            const refused = yield* orchestrator.getThreadProjection(threadId);
+            assert.deepEqual(
+              refused.runs.map((run) => run.status),
+              ["completed", "failed"],
+            );
+            const failure = refused.turnItems.find((item) => item.type === "error")?.failure;
+            assert.include(failure?.message ?? "", "usage limit");
+            assert.include(failure?.message ?? "", "prompt was not sent");
+            assert.deepEqual(
+              refused.providerTurns.map((turn) => turn.status),
+              ["completed"],
+            );
+            assert.isEmpty(
+              yield* events
+                .read({ threadId, afterSequence, eventType: "provider-turn.updated" })
+                .pipe(Stream.runCollect),
+            );
+
+            yield* store.limits.clear(limit);
+            yield* complete("eligible", 2);
+            const after = yield* orchestrator.getThreadProjection(threadId);
+            assert.deepEqual(
+              after.runs.map((run) => run.status),
+              ["completed", "failed", "completed"],
+            );
+            assert.deepEqual(
+              after.providerTurns.map((turn) => turn.status),
+              ["completed", "completed"],
+            );
+            assert.deepEqual(
+              [...runningAttempts],
+              after.providerTurns.map((turn) => turn.runAttemptId),
+            );
+            assert.lengthOf(h.openedInputs, 1);
+          }).pipe(
+            Effect.provide(
+              Replay.layerWithRegistryAndServices({ name: "warm-claude-auto" }, registry, {
+                runEffectWorker: false,
+                databaseLayer: Layer.succeed(SqlClient.SqlClient, sql),
+              }),
+            ),
+          );
+        }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+    );
+
     it.effect(
       "checks Claude Auto account and paid allowance before initial, warm, and recovery inputs",
       () =>
@@ -1765,6 +2286,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           const harness = yield* makeWakeHarnessWithOptions({
             environment,
             initialAccount,
+            usageAccess: Effect.succeed(true),
             freshQueueOnReopen: true,
             reinitializeAccount: Effect.sync(() => {
               accountChecks++;
@@ -1918,6 +2440,36 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             assert.propertyVal(revoked.cause, "method", "verifyAutoAllowance");
           }
           assert.lengthOf(harness.offeredMessages, 3);
+
+          yield* reactiveMigration;
+          const explicit = yield* turnFor(harness, 11);
+          yield* harness.runtime.startTurn({
+            ...explicit,
+            runtimePolicy: { ...explicit.runtimePolicy, cwd: homePath },
+          });
+          yield* harness.offerAndWait({
+            type: "rate_limit_event",
+            session_id: WAKE_NATIVE_SESSION,
+            uuid: "00000000-0000-4000-8000-000000000790",
+            rate_limit_info: {
+              status: "rejected",
+              resetsAt: resetSeconds,
+              rateLimitType: "seven_day_opus",
+            },
+          });
+          assert.deepEqual(
+            (yield* store.limits.read(ClaudeAdapterV2.CLAUDE_PROVIDER, now)).map((row) => [
+              row.accountKey,
+              row.windowKey,
+              row.resetsAt,
+            ]),
+            [[digest, "seven_day_opus", resetSeconds * 1000]],
+          );
+          yield* harness.offerAndWait(
+            makeResultFrame({ uuid: "explicit-limit-terminal", result: "Limit" }),
+          );
+          yield* Queue.take(harness.terminalReceipts);
+          assert.lengthOf(yield* store.limits.read(ClaudeAdapterV2.CLAUDE_PROVIDER, now), 1);
         }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
     );
 

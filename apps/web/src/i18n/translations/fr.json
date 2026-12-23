@@ -11330,6 +11330,7 @@
   ],
   "9148aa99d92e4736": "Échec de la restauration de l’état du fil.",
   "c1432981b7df3abf": ["Le fournisseur de ", ["model"], " est indisponible."],
+  "20994f4f38cc6e05": ["Échec de l’envoi de la pièce jointe '", ["name"], "' : ", ["reason"]],
   "bce2fc5cb332bb18": ["Échec de l’envoi de la pièce jointe '", ["name"], "'."],
   "bb01141792e41958": "Impossible de charger la réponse citée",
   "cc6576da11011395": "Chargez les tours précédents, puis cliquez sur la citation pour réessayer. Votre citation enregistrée n’a pas changé.",
@@ -21156,7 +21157,7 @@
   "a21b972592cbd8b3": "typographie texte niveaux de gris anticrénelage macos fin",
   "11d55d2e33a6a8b3": "lignes longues blocs de code diffs aperçus de fichiers",
   "c545435b9a68df44": "combiner dépôts correspondants environnements barre latérale",
-  "049bd641389a8b71": "hide show sidebar tabs pull requests issues usage prompts requests conversation library",
+  "c507b07fc524b9f7": "hide show sidebar tabs pull requests issues usage prompts requests",
   "c1ad7ceaf68ebad5": "Ordre des projets",
   "fb00ef44350fa8e0": "Environment order",
   "f1057208d1899124": "reporter préréglages heures plus tard ce soir demain semaine prochaine rappel",
@@ -23214,7 +23215,6 @@
   ],
   "cff6118bfb82a8c5": "Prompts",
   "4cce60b2b85c5fb0": "Requests",
-  "b525ff36312f4ac7": "Conversation Library",
   "e3ab2e2511c53475": "Sending",
   "844110777758e955": "Waiting for confirmation",
   "ba431ef94fb039b2": "Couldn't send",
@@ -24602,5 +24602,27 @@
     "Sur cette machine, mettez T3 Code à jour manuellement vers la version ",
     ["version"],
     "."
-  ]
+  ],
+  "fc5d76f09105e34d": "Show the Workstream control next to Attach as a pill or plain inline button.",
+  "03751ebe949bf003": "Always show thread: on",
+  "d25f2f7526409d19": "Always show thread: off",
+  "94b795f5659f51ad": "Always show: on. Keeps this thread visible even when the Workstream is collapsed.",
+  "f9473dae765debc1": "Always show: off. Click to keep this thread visible even when the Workstream is collapsed.",
+  "c65a9fd7d6faa469": "Thread started, but Always show failed",
+  "3ecf62d4a3fbb6d6": [["description"], " Use Always show on the thread to recover."],
+  "62787dfc0d7753b7": "Always show is unavailable in this environment.",
+  "51193c00b6c7443c": "This environment",
+  "e3ba2b12a7b6d7a7": "Couldn't confirm Always show. Check the thread's current setting.",
+  "8822be9126a985da": "Dernière vérification d’intégration",
+  "42ffac30ebf527b9": [["code"], " · Actif depuis ", ["time"]],
+  "18660cf4b86c562f": [["code"], " · Résolu à ", ["time"]],
+  "9971ae2cae1008af": "Vérification de l’état",
+  "65cc15382cc0ff4a": "Vérification de l’accès",
+  "7cbdaa5e5b82439a": "État obsolète",
+  "312fd14abb741b80": "Vérification impossible",
+  "f6df6fd9b0976840": [
+    "Effectuez la mise à jour depuis Connexions après la vérification de l’ordinateur portable : ",
+    ["reason"]
+  ],
+  "76d72ecebc92e91f": "À propos de la limite de migration de l’ordinateur portable"
 }

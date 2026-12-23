@@ -44,7 +44,7 @@ permissions:
 concurrency:
   # Scheduled/manual builds must not cancel the compatibility push stream.
   group: artifact-desktop-mac-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   build:

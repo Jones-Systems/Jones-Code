@@ -289,6 +289,44 @@ const make = Effect.gen(function* () {
           yield* orchestrator.finalizeDelegatedTask(threadId);
         }
       });
+      // A pass that fails before it admits a follower leaves nothing else to retry its work, so
+      // it repeats here on the followers' backoff until it succeeds, without holding up the
+      // subscriber. Each key has one retry loop; a failure while that loop reads runs it again.
+      const retrying = new Map<string, { owed: boolean }>();
+      const untilReconciled = Effect.fn("DependencyReactor.untilReconciled")(function* <E>(
+        key: string,
+        warning: string,
+        pass: Effect.Effect<void, E>,
+      ) {
+        const fails = (delayMs: number) =>
+          pass.pipe(
+            Effect.as(false),
+            Effect.catchCause((cause) =>
+              Effect.logWarning(warning, { delayMs, cause }).pipe(Effect.as(true)),
+            ),
+          );
+        if (!(yield* fails(retryDelayMs(0)))) return;
+        const active = retrying.get(key);
+        if (active !== undefined) {
+          active.owed = true;
+          return;
+        }
+        const entry = { owed: true };
+        retrying.set(key, entry);
+        yield* Effect.gen(function* () {
+          for (let attempt = 0; entry.owed; attempt++) {
+            yield* Effect.sleep(retryDelayMs(attempt));
+            entry.owed = false;
+            if (yield* fails(retryDelayMs(attempt + 1))) entry.owed = true;
+          }
+          retrying.delete(key);
+        }).pipe(Effect.forkIn(scope));
+      });
+      const reconcileAll = untilReconciled(
+        "all",
+        "Dependency recovery failed; retrying",
+        reconcile(),
+      );
       // Run a subscriber for the life of the startup scope. If it ends or fails, back off and
       // resubscribe, then reconcile everything once so changes made while it was down are seen.
       // The first run uses the baseline acquired above, which fences startup.
@@ -313,26 +351,17 @@ const make = Effect.gen(function* () {
           });
           yield* Effect.sleep(delayMs);
           run = Effect.scoped(
-            resubscribe.pipe(
-              Effect.flatMap((next) =>
-                reconcile().pipe(
-                  Effect.catchCause((cause) =>
-                    Effect.logWarning("Dependency recovery failed", { cause }),
-                  ),
-                  Effect.andThen(next),
-                ),
-              ),
-            ),
+            resubscribe.pipe(Effect.flatMap((next) => reconcileAll.pipe(Effect.andThen(next)))),
           );
         }
       });
       const consumeChanges = (source: typeof subscription) =>
         Stream.fromSubscription(source).pipe(
           Stream.runForEach((change) =>
-            reconcile(change.threadIds).pipe(
-              Effect.catchCause((cause) =>
-                Effect.logWarning("Dependency change reconciliation failed", { cause }),
-              ),
+            untilReconciled(
+              `threads:${change.threadIds.join(",")}`,
+              "Dependency change reconciliation failed; retrying",
+              reconcile(change.threadIds),
             ),
           ),
         );
@@ -346,20 +375,23 @@ const make = Effect.gen(function* () {
               event.type === "thread.unsettled",
           ),
           Stream.runForEach((event) =>
-            Effect.gen(function* () {
-              if (event.type === "provider-turn.updated") {
-                for (const hold of yield* store.wakes.armedBy(event.id)) {
-                  const open = Option.isSome(probe)
-                    ? yield* probe.value.open(event.threadId)
-                    : false;
-                  yield* mutate(store.wakes.finishArming(hold, open));
+            untilReconciled(
+              // Only this event can finish the holds it armed, so it never shares a retry.
+              event.type === "provider-turn.updated"
+                ? `event:${event.id}`
+                : `threads:${event.threadId}`,
+              "Dependency event reconciliation failed; retrying",
+              Effect.gen(function* () {
+                if (event.type === "provider-turn.updated") {
+                  for (const hold of yield* store.wakes.armedBy(event.id)) {
+                    const open = Option.isSome(probe)
+                      ? yield* probe.value.open(event.threadId)
+                      : false;
+                    yield* mutate(store.wakes.finishArming(hold, open));
+                  }
                 }
-              }
-              yield* reconcile([event.threadId]);
-            }).pipe(
-              Effect.catchCause((cause) =>
-                Effect.logWarning("Dependency event reconciliation failed", { cause }),
-              ),
+                yield* reconcile([event.threadId]);
+              }),
             ),
           ),
         );
@@ -380,9 +412,7 @@ const make = Effect.gen(function* () {
             Effect.logWarning("Dependency retention deferred", { cause }),
           ),
         );
-      yield* reconcile().pipe(
-        Effect.catchCause((cause) => Effect.logWarning("Dependency recovery failed", { cause })),
-      );
+      yield* reconcileAll;
       // Retention also runs while the server stays up; the startup pass alone never repeats.
       yield* Effect.sleep(PRUNE_INTERVAL_MS).pipe(
         Effect.andThen(

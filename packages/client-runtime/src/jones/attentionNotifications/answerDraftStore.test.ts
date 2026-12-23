@@ -144,6 +144,26 @@ describe("answer draft store", () => {
       panel.dispose();
     });
 
+    it("keeps this window's answers when another window first opens a question whose entry was pruned", () => {
+      const bus = createBus();
+      const local = { answers: { q1: { customAnswer: "typed here" } }, questionIndex: 1 };
+      const main = createAnswerDraftStore({
+        windowId: "main",
+        createChannel: bus.create,
+        readLocalDraft: () => local,
+      });
+      const other = createAnswerDraftStore({ windowId: "other", createChannel: bus.create });
+      main.claimLease(KEY, "dock");
+      main.prune(new Set());
+      other.claimLease(KEY, "popout");
+      expect(main.get(KEY)).toMatchObject({ ...local, lease: "popout" });
+      // An answer the other window did write still arrives.
+      other.setAnswer(KEY, "q1", { customAnswer: "" });
+      expect(main.get(KEY)?.answers).toEqual({ q1: { customAnswer: "" } });
+      main.dispose();
+      other.dispose();
+    });
+
     it("converges on one winner when two windows edit at once, in either arrival order", () => {
       const a = createAnswerDraftStore({ windowId: "a", createChannel: () => null });
       const b = createAnswerDraftStore({ windowId: "b", createChannel: () => null });

@@ -1,0 +1,13 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "port-forward-locality-probe",
+  "jonesOwnedPaths": ["apps/web/src/jones/portForwards/"],
+  "hookPaths": ["apps/web/src/state/portForwards.ts"],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/web/src/state/portForwards.ts",
+      "to": "apps/web/src/jones/portForwards/forwardLocality.ts"
+    }
+  ]
+}

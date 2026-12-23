@@ -9,6 +9,7 @@ import * as PubSub from "effect/PubSub";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import { liveEventByteLimit } from "../jones/orchestration/liveEventAdmission.ts";
 
 export class LiveStreamBufferError extends Schema.TaggedError<LiveStreamBufferError>()(
   "LiveStreamBufferError",
@@ -16,7 +17,6 @@ export class LiveStreamBufferError extends Schema.TaggedError<LiveStreamBufferEr
 ) {}
 
 export const LIVE_STREAM_MAX_ITEMS = 1_000;
-const LIVE_STREAM_MAX_SERIALIZED_BYTES = 8 * 1024 * 1024;
 
 export interface RetainedLiveItem<A> {
   readonly value: A;
@@ -41,7 +41,7 @@ export const makeLiveStreamBudget = Effect.fn("makeLiveStreamBudget")(function* 
   readonly maxSerializedBytes?: number;
 }) {
   const maxItems = limits?.maxItems ?? LIVE_STREAM_MAX_ITEMS;
-  const maxSerializedBytes = limits?.maxSerializedBytes ?? LIVE_STREAM_MAX_SERIALIZED_BYTES;
+  const byteLimit = (items: number) => liveEventByteLimit(items, limits?.maxSerializedBytes);
   const failed = yield* Deferred.make<never, LiveStreamBufferError>();
   const cleanupComplete = yield* Deferred.make<void>();
   let failure: LiveStreamBufferError | undefined;
@@ -78,7 +78,7 @@ export const makeLiveStreamBudget = Effect.fn("makeLiveStreamBudget")(function* 
       nextItems,
       nextSerializedBytes,
       maxItems,
-      maxSerializedBytes,
+      maxSerializedBytes: byteLimit(nextItems),
     });
     return yield* failure;
   });
@@ -91,7 +91,7 @@ export const makeLiveStreamBudget = Effect.fn("makeLiveStreamBudget")(function* 
       const serializedBytes = serializedSize(payload);
       const nextItems = retained.size + 1;
       const nextSerializedBytes = retainedSerializedBytes + serializedBytes;
-      if (nextItems > maxItems || nextSerializedBytes > maxSerializedBytes) {
+      if (nextItems > maxItems || nextSerializedBytes > byteLimit(nextItems)) {
         return overflow(nextItems, nextSerializedBytes);
       }
       const item = { value, serializedBytes };
@@ -122,7 +122,7 @@ export const makeLiveStreamBudget = Effect.fn("makeLiveStreamBudget")(function* 
           nextSerializedBytes -= item.serializedBytes;
         }
       }
-      if (nextItems > maxItems || nextSerializedBytes > maxSerializedBytes) {
+      if (nextItems > maxItems || nextSerializedBytes > byteLimit(nextItems)) {
         return overflow(nextItems, nextSerializedBytes);
       }
       release(previous);

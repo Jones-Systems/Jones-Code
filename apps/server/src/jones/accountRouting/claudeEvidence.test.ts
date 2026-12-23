@@ -4,6 +4,7 @@ import * as NodeCrypto from "node:crypto";
 
 import * as ClaudeSdk from "@anthropic-ai/claude-agent-sdk";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { accountIdentityDigest } from "./accountBinding.ts";
 import { assert, it } from "@effect/vitest";
 import { ClaudeSettings } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -18,6 +19,7 @@ import { vi } from "vite-plus/test";
 import { BUNDLED_CLAUDE_MODEL_CATALOG } from "../../provider/ClaudeModelCatalog.ts";
 import {
   claudeAutoAccountIdentity,
+  claudeCompanionVeto,
   observeClaudeNativeAccount,
   verifyClaudeAutoIdentity,
 } from "./claudeEvidence.ts";
@@ -63,6 +65,9 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
           extra_usage: { is_enabled: false },
         },
       };
+      let revokeDuringInit = false;
+      let allowed = true;
+      let usageReads = 0;
       const query = vi.spyOn(ClaudeSdk, "query").mockImplementation(({ prompt, options }) => {
         assert.isNotString(prompt);
         assert.equal(options?.persistSession, false);
@@ -74,13 +79,17 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
           path.dirname(options!.pathToClaudeCodeExecutable!),
         );
         return {
-          initializationResult: async () => ({
-            account,
-            commands: [],
-            models: [{ value: model, displayName: "Sonnet", description: "" }],
-          }),
+          initializationResult: async () => {
+            if (revokeDuringInit) allowed = false;
+            return {
+              account,
+              commands: [],
+              models: [{ value: model, displayName: "Sonnet", description: "" }],
+            };
+          },
           getSettings: async () => ({ effective: {}, sources: [] }),
           usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async (input: unknown) => {
+            usageReads++;
             assert.deepEqual(input, { skipBehaviors: true });
             return usage;
           },
@@ -110,7 +119,8 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
           binaryPath,
           homePath: configDir,
         });
-        const evidence = yield* observeClaudeNativeAccount({
+        const probe = observeClaudeNativeAccount({
+          usageAccess: Effect.sync(() => allowed),
           cwd: root,
           configDir,
           customHome: true,
@@ -118,10 +128,11 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
           environment: { HOME: root, PATH: "/usr/bin:/bin" },
           catalog: BUNDLED_CLAUDE_MODEL_CATALOG,
         });
-        assert.isDefined(evidence);
+        const evidence = yield* probe;
+        if (typeof evidence === "string") assert.fail(evidence);
         const now = yield* Clock.currentTimeMillis;
-        assert.deepEqual(evidence!.billingSafety(now), { status: "verified_off" });
-        assert.deepEqual(evidence!.allowance(model, now), {
+        assert.deepEqual(evidence.billingSafety(now), { status: "verified_off" });
+        assert.deepEqual(evidence.allowance(model, now), {
           status: "eligible",
           session: { usedPercent: 23, resetsAt: Date.parse(reset), durationMs: 5 * 3_600_000 },
           weekly: [
@@ -129,13 +140,19 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
           ],
         });
         assert.include(
-          evidence!.models.map(({ slug }) => slug),
+          evidence.models.map(({ slug }) => slug),
           model,
         );
-        identities.push(evidence!.accountIdentity);
+        identities.push(evidence.accountIdentity);
+        if (id === "newly-configured-third") {
+          assert.equal(query.mock.calls.length, 3);
+          revokeDuringInit = true;
+          assert.equal(yield* probe, "identityUnverified");
+        }
       }
       assert.equal(new Set(identities).size, 3);
-      assert.equal(query.mock.calls.length, 3);
+      assert.equal(query.mock.calls.length, 4);
+      assert.equal(usageReads, 3);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
@@ -152,21 +169,34 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       const runtime = path.join(tooling, "runtime");
       const binaryPath = path.join(bin, "claude-fleet-default");
       const receiver = path.join(bin, "auth-fleet-node");
+      const nativeBinary = path.join(home, "claude-native");
       const accountConfigPath = path.join(home, ".claude.json");
       yield* fs.makeDirectory(bin, { recursive: true });
       yield* fs.makeDirectory(runtime);
-      yield* fs.writeFileString(binaryPath, "#!/bin/sh\nexit 90\n");
-      yield* fs.chmod(binaryPath, 0o700);
+      for (const executable of [binaryPath, nativeBinary]) {
+        yield* fs.writeFileString(executable, "#!/bin/sh\nprintf '2.1.500 (Claude Code)\n'\n");
+        yield* fs.chmod(executable, 0o700);
+      }
       const binding = path.join(runtime, "auth-fleet-binding.json");
-      yield* fs.writeFileString(
-        binding,
-        JSON.stringify({
-          schema: "host-tooling.auth-fleet-binding/v1",
-          home,
-          host_id: hostname,
-          accounts: [{ provider: "claude", alias: "default", metadata_path: accountConfigPath }],
-        }),
-      );
+      const writeBinding = (role: string) =>
+        fs.writeFileString(
+          binding,
+          JSON.stringify({
+            schema: "host-tooling.auth-fleet-binding/v1",
+            role,
+            home,
+            host_id: hostname,
+            accounts: [
+              {
+                provider: "claude",
+                alias: "default",
+                metadata_path: accountConfigPath,
+                native_cli: nativeBinary,
+              },
+            ],
+          }),
+        );
+      yield* writeBinding("controller");
       yield* fs.chmod(binding, 0o600);
       yield* fs.writeFileString(accountConfigPath, accountMetadata("fleet-org"));
       const writeReceipt = (identity: string) =>
@@ -190,6 +220,7 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       yield* writeReceipt(NodeCrypto.createHash("sha256").update(account.email).digest("hex"));
       yield* fs.chmod(receiver, 0o700);
       const launch = {
+        usageAccess: Effect.succeed(true),
         binaryPath,
         configDir: path.join(home, ".claude"),
         accountConfigPath,
@@ -217,6 +248,86 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
           account: { ...account, email: "other@example.invalid" },
         }),
       );
+      const model = "claude-sonnet-4-6";
+      let nativeEmail: string = account.email;
+      let paid = false;
+      const reset = DateTime.formatIso(
+        DateTime.makeUnsafe((yield* Clock.currentTimeMillis) + 3_600_000),
+      );
+      const query = vi.spyOn(ClaudeSdk, "query").mockImplementation(({ options }) => {
+        const native = options?.pathToClaudeCodeExecutable === nativeBinary;
+        assert.oneOf(options?.pathToClaudeCodeExecutable, [binaryPath, nativeBinary]);
+        return {
+          initializationResult: async () => ({
+            account: native ? { ...account, email: nativeEmail } : launch.account,
+            commands: [],
+            models: [{ value: model, displayName: "Sonnet", description: "" }],
+          }),
+          getSettings: async () => ({ effective: {}, sources: [] }),
+          usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () =>
+            native
+              ? {
+                  rate_limits_available: true,
+                  rate_limits: {
+                    five_hour: { utilization: 10, resets_at: reset },
+                    seven_day: { utilization: 20, resets_at: reset },
+                    extra_usage: { is_enabled: paid },
+                  },
+                }
+              : { rate_limits_available: false, rate_limits: null },
+        } as unknown as ReturnType<typeof ClaudeSdk.query>;
+      });
+      const resolveSettings = vi.spyOn(ClaudeSdk, "resolveSettings").mockResolvedValue({
+        effective: {},
+        sources: [],
+        provenance: {},
+      });
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          query.mockRestore();
+          resolveSettings.mockRestore();
+        }),
+      );
+      const settings = yield* decodeClaudeSettings({ binaryPath });
+      const observe = Effect.gen(function* () {
+        const observed = yield* observeClaudeNativeAccount({
+          ...launch,
+          cwd: home,
+          customHome: false,
+          settings,
+          catalog: BUNDLED_CLAUDE_MODEL_CATALOG,
+        });
+        if (typeof observed === "string") assert.fail(observed);
+        const now = yield* Clock.currentTimeMillis;
+        return { billing: observed.billingSafety(now), allowance: observed.allowance(model, now) };
+      }).pipe(
+        Effect.provideService(HostProcess.Environment, { HOME: home }),
+        Effect.provideService(HostProcess.Hostname, hostname),
+      );
+      const matched = yield* observe;
+      assert.equal(matched.allowance?.status, "eligible");
+      assert.deepEqual(matched.billing, { status: "unknown", attestationAllowed: true });
+      const veto = claudeCompanionVeto(
+        { ...launch, settings, cwd: home },
+        accountIdentityDigest("claudeAgent", verified!),
+        model,
+        Effect.succeed(true),
+      ).pipe(
+        Effect.provideService(HostProcess.Environment, { HOME: home }),
+        Effect.provideService(HostProcess.Hostname, hostname),
+      );
+      assert.isUndefined(yield* veto);
+      paid = true;
+      assert.equal(yield* veto, "paid_on");
+      assert.deepEqual((yield* observe).billing, { status: "on" });
+      nativeEmail = "different@example.invalid";
+      assert.isUndefined(yield* veto);
+      assert.equal((yield* observe).allowance?.status, "unknown");
+      yield* writeBinding("node");
+      query.mockClear();
+      assert.equal((yield* observe).allowance?.status, "unknown");
+      assert.equal(query.mock.calls.length, 1);
+
       yield* writeReceipt("wrong-identity");
       assert.isUndefined(yield* verify(launch));
       // Full SDK account metadata can establish identity for a profile-scoped launcher.

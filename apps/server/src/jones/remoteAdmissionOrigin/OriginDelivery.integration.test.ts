@@ -56,7 +56,6 @@ const peers = (offline = false) =>
                 },
               },
         ),
-      relevant: () => Effect.succeed([]),
       observeRetry: unavailable,
       ackRetry: unavailable,
     }),

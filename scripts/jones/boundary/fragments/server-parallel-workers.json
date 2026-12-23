@@ -129,10 +129,6 @@
       "to": "scripts/jones/serverParallelism/seaAssets.ts"
     },
     {
-      "from": "scripts/lib/linux-arm64-sea.ts",
-      "to": "scripts/jones/serverParallelism/seaAssets.ts"
-    },
-    {
       "from": "packages/shared/src/nodeSqliteClient.test.ts",
       "to": "packages/shared/src/jones/sqliteReadPriority.ts"
     },

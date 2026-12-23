@@ -61,7 +61,7 @@ const serve = (raw: unknown) =>
   Effect.gen(function* () {
     const binding = yield* decodeBinding(raw);
     if (
-      process.versions.node !== "26.12.1" ||
+      process.versions.node !== "26.15.1" ||
       NodeProcess.platform !== "darwin" ||
       NodeProcess.arch !== "arm64"
     )

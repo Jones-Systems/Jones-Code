@@ -907,6 +907,16 @@ export const ClaudeSettings = makeProviderSettingsSchema(
         },
       }),
     ),
+    launchOptions: Schema.optionalKey(
+      Schema.Struct({
+        chrome: Schema.optionalKey(Schema.Boolean),
+        additionalDirectories: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
+        pluginDirectories: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
+        appendSystemPrompt: Schema.optionalKey(Schema.String),
+        appendSystemPromptFile: Schema.optionalKey(Schema.NonEmptyString),
+        settingsFile: Schema.optionalKey(Schema.NonEmptyString),
+      }),
+    ).pipe(Schema.annotateKey({ providerSettingsForm: { hidden: true } })),
     autoCompactWindow: TrimmedString.check(
       Schema.isPattern(CLAUDE_AUTO_COMPACT_WINDOW_PATTERN),
     ).pipe(

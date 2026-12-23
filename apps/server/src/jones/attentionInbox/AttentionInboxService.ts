@@ -1,4 +1,8 @@
+// oxlint-disable effecttsgo/node-builtin-import -- a synchronous, non-secret digest keeps the bounded item ID a pure function of the request ID.
+import * as NodeCrypto from "node:crypto";
+
 import {
+  ATTENTION_INBOX_ITEM_ID_MAX_LENGTH,
   type AttentionInboxEvent,
   AttentionInboxItem,
   type AttentionInboxItemKey,
@@ -33,6 +37,7 @@ import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
 import { GuardHoldService } from "../destructiveGuardHold/GuardHoldService.ts";
 import { IngressProvenanceService } from "../ingressProvenance/IngressProvenanceService.ts";
 import { backgroundRead } from "../serverParallelism/readClassification.ts";
+import { readStartFailures } from "./startFailures.ts";
 
 export class AttentionInbox extends Context.Service<
   AttentionInbox,
@@ -50,6 +55,48 @@ const SHELL_READ_MIN_AGE_MILLIS = 1_500;
 
 const sameItem = Schema.toEquivalence(AttentionInboxItem);
 const sameItems = Schema.toEquivalence(Schema.Array(AttentionInboxItem));
+const encodeItem = Schema.encodeUnknownExit(AttentionInboxItem);
+/** An item the RPC cannot encode is warned about once per key; this caps the keys remembered. */
+const MAX_WARNED_ITEM_KEYS = 1_024;
+
+const ITEM_ID_DIGEST_PREFIX = "~sha256:";
+const ITEM_ID_DIGEST_LENGTH = ITEM_ID_DIGEST_PREFIX.length + 64;
+
+/**
+ * An `itemId` within the published bound for any source identifier. One that fits is used as
+ * it is; a longer one keeps a readable prefix and ends in the SHA-256 digest of the whole
+ * identifier, so the same request always gets the same `itemId` and two requests do not share one.
+ * The full identifier still travels in `requestId` or `turnItemId`, which a client answers with.
+ */
+export const boundedAttentionInboxItemId = (id: string): string => {
+  if (id.length <= ATTENTION_INBOX_ITEM_ID_MAX_LENGTH) return id;
+  const digest = NodeCrypto.createHash("sha256").update(id, "utf8").digest("hex");
+  const prefix = id.slice(0, ATTENTION_INBOX_ITEM_ID_MAX_LENGTH - ITEM_ID_DIGEST_LENGTH);
+  return `${prefix}${ITEM_ID_DIGEST_PREFIX}${digest}`;
+};
+
+/**
+ * Splits items into those the RPC can encode and those it cannot. One item that breaks the
+ * published contract must cost only that item, never the whole list or subscription.
+ */
+export const partitionEncodableAttentionInboxItems = (
+  items: ReadonlyArray<AttentionInboxItem>,
+): {
+  readonly encodable: ReadonlyArray<AttentionInboxItem>;
+  readonly rejected: ReadonlyArray<{ readonly item: AttentionInboxItem; readonly reason: string }>;
+} => {
+  const encodable: Array<AttentionInboxItem> = [];
+  const rejected: Array<{ readonly item: AttentionInboxItem; readonly reason: string }> = [];
+  for (const item of items) {
+    const exit = encodeItem(item);
+    if (Exit.isSuccess(exit)) encodable.push(item);
+    else {
+      const error = Cause.squash(exit.cause);
+      rejected.push({ item, reason: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return { encodable, rejected };
+};
 
 const excerpt = (text: string, max: number) =>
   text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`;
@@ -162,6 +209,25 @@ const make = Effect.gen(function* () {
     inFlight: undefined,
   });
 
+  const warnedItemKeys = new Set<string>();
+  const warnUnencodable = (item: AttentionInboxItem, reason: string) =>
+    Effect.suspend(() => {
+      const key = attentionInboxItemKey(item);
+      if (warnedItemKeys.has(key)) return Effect.void;
+      if (warnedItemKeys.size >= MAX_WARNED_ITEM_KEYS) warnedItemKeys.clear();
+      warnedItemKeys.add(key);
+      return Effect.logWarning(
+        "Attention inbox left out an item that does not fit the published contract",
+      ).pipe(
+        Effect.annotateLogs({
+          kind: item.kind,
+          threadIdLength: item.threadId.length,
+          itemIdLength: item.itemId.length,
+          reason,
+        }),
+      );
+    });
+
   const voiceTainted = Effect.fn("AttentionInbox.voiceTainted")(function* (
     threadId: ThreadId,
     requestId: RuntimeRequestId,
@@ -183,7 +249,7 @@ const make = Effect.gen(function* () {
       threadTitle: thread.title,
       projectId: thread.projectId,
       createdAt: DateTime.formatIso(request.createdAt),
-      itemId: request.id as string,
+      itemId: boundedAttentionInboxItemId(request.id),
     };
     const context = yield* projections.getRuntimeResponseContext(thread.id, request.id);
     if (context.request !== undefined) {
@@ -232,7 +298,9 @@ const make = Effect.gen(function* () {
     const candidateRows = yield* sql
       .unsafe<{ readonly thread_id: string }>(PENDING_ATTENTION_THREAD_IDS_SQL)
       .pipe(NodeSqliteClient.readOnly);
-    const items: Array<AttentionInboxItem> = [];
+    const items: Array<AttentionInboxItem> = [
+      ...(yield* readStartFailures(sql, environmentId, boundedAttentionInboxItemId)),
+    ];
     for (const row of candidateRows) {
       const thread = yield* projections.getThreadShell(ThreadId.make(row.thread_id));
       if (thread === null || !active(thread) || thread.pendingRuntimeRequest === null) continue;
@@ -307,7 +375,7 @@ const make = Effect.gen(function* () {
       items.push({
         environmentId,
         kind: "guard_hold",
-        itemId: hold.holdId,
+        itemId: boundedAttentionInboxItemId(hold.holdId),
         threadId: thread.id,
         threadTitle: thread.title,
         projectId: thread.projectId,
@@ -315,7 +383,9 @@ const make = Effect.gen(function* () {
         hold,
       });
     }
-    return items.toSorted(compareAttentionInboxItems);
+    const { encodable, rejected } = partitionEncodableAttentionInboxItems(items);
+    for (const { item, reason } of rejected) yield* warnUnencodable(item, reason);
+    return encodable.toSorted(compareAttentionInboxItems);
   }).pipe(Effect.mapError(storageError));
 
   const snapshot: AttentionInbox["Service"]["snapshot"] = Effect.gen(function* () {

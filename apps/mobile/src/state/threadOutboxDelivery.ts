@@ -107,6 +107,7 @@ import {
   recordPendingThreadCreationOutcome,
 } from "./pending-thread-creation";
 import { orchestrationEnvironment } from "./orchestration";
+import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { environmentProjects } from "./projects";
 import { environmentServerConfigsAtom, serverEnvironment } from "./server";
 import { uploadComposerAttachmentShared } from "./composer-attachment-uploads";
@@ -1066,10 +1067,14 @@ export function createThreadOutboxDelivery(
     blockedRecoveries.set(queuedMessage.messageId, { message: queuedMessage, unsubscribe });
   });
 
-  const autoRoutingSupported = (message: QueuedThreadMessage) =>
-    canUseAutomaticAccounts(
-      appAtomRegistry.get(serverEnvironment.configValueAtom(message.environmentId)),
+  const autoRoutingSupported = (message: QueuedThreadMessage) => {
+    const config = appAtomRegistry.get(serverEnvironment.configValueAtom(message.environmentId));
+    return (
+      canUseAutomaticAccounts(config) &&
+      (message.creation?.workspaceMode !== "worktree" ||
+        config?.environment.capabilities.accountAutoRoutingWorktree === true)
     );
+  };
   const holdAutomaticLaunch = (message: QueuedThreadMessage, issued: boolean) =>
     setThreadComposerError(
       scopedThreadKey(message.environmentId, message.threadId),
@@ -1568,14 +1573,6 @@ export function createThreadOutboxDelivery(
     const hasAccess = () =>
       readEnvironmentScope(queuedMessage.environmentId, AuthOrchestrationOperateScope);
     if (!hasAccess()) return;
-    if (queuedMessage.accountRouting !== undefined) {
-      const workspaceError = automaticAccountWorkspaceError({
-        mode: creation.workspaceMode,
-        pullRequestReference: creation.pullRequestReference,
-      });
-      if (workspaceError !== undefined)
-        return yield* restoreQueuedMessage(queuedMessage, workspaceError);
-    }
     const modelSelection = queuedMessage.modelSelection;
     if (modelSelection === undefined) {
       return yield* retryDelivery;
@@ -1587,6 +1584,23 @@ export function createThreadOutboxDelivery(
     if (queuedMessage.accountRouting !== undefined && !canUseAutomaticAccounts(serverConfig)) {
       holdAutomaticLaunch(queuedMessage, false);
       return;
+    }
+    if (queuedMessage.accountRouting !== undefined) {
+      const workspaceError = automaticAccountWorkspaceError({
+        mode: creation.workspaceMode,
+        scratch: isScratchProject(
+          findCreationProject(
+            appAtomRegistry.get(environmentProjects.projectsAtom),
+            queuedMessage,
+          ) ?? { workspaceRoot: projectCwd },
+          serverConfig.scratchWorkspaceRoot,
+        ),
+        supportsWorktreeAuto:
+          serverConfig.environment.capabilities.accountAutoRoutingWorktree === true,
+        pullRequestReference: creation.pullRequestReference,
+      });
+      if (workspaceError !== undefined)
+        return yield* restoreQueuedMessage(queuedMessage, workspaceError);
     }
     const settings = resolveQueuedThreadSettings(
       queuedMessage,
@@ -1623,7 +1637,7 @@ export function createThreadOutboxDelivery(
       serverEnvironment.configValueAtom(queuedMessage.environmentId),
     );
     if (!currentConfig) return yield* retryDelivery;
-    if (queuedMessage.accountRouting !== undefined && !canUseAutomaticAccounts(currentConfig)) {
+    if (queuedMessage.accountRouting !== undefined && !autoRoutingSupported(queuedMessage)) {
       holdAutomaticLaunch(persistedMessage, false);
       return;
     }

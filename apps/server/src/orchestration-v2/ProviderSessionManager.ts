@@ -26,6 +26,7 @@ import * as WorkspaceLifecycle from "../jones/workspaceLifecycle/NativeBoundary.
 import { OpenDutyClaim } from "../jones/workspaceRetirement/DutyLifetimeLink.ts";
 import * as WorkspaceDuty from "../jones/workspaceRetirement/Duty.ts";
 import type * as RuntimeAttachment from "../jones/runtime/CurrentThreadRuntimeAttachment.ts";
+import { makeSessionResidencyObserver } from "../jones/runtime/ProviderSessionResidency.ts";
 import type * as RuntimeObservation from "../jones/provider/observations/ProviderThreadRuntimeObservation.ts";
 import { selectTransferBindings } from "../jones/providerRetirement/transferBindings.ts";
 import { makeProviderRecoveryPublication } from "../jones/providerRetirement/providerRecoveryPublication.ts";
@@ -1407,6 +1408,7 @@ export const layerWithOptions = (
           }),
       );
       const sessions = yield* Ref.make(new Map<string, LiveSessionEntry>());
+      const observeResidency = makeSessionResidencyObserver(Ref.get(sessions));
       const retirements = RetirementLedger.makeRetirementLedger();
       const recoveryRetirements = makeProviderRecoveryRetirements();
       const equivalentBinding = Schema.toEquivalence(ProviderAdapterBinding);
@@ -2938,6 +2940,7 @@ export const layerWithOptions = (
             candidate.requestEventPermit.withPermits(1),
           );
           if (outcome === "changed") return yield* removeLiveEntry(input);
+          if (outcome === "removed") yield* observeResidency("removed");
           return [
             outcome === "removed" ? Option.some(candidate) : Option.none<LiveSessionEntry>(),
             releasedAt,
@@ -3238,6 +3241,7 @@ export const layerWithOptions = (
               if (!shouldContinuePin) {
                 return;
               }
+              yield* observeResidency("idle_deferred");
               yield* Effect.logInfo("orchestration-v2.driver-session.idle-release-deferred", {
                 providerSessionId: input.providerSessionId,
                 pinnedForMs: now - pinnedSinceMs,
@@ -3663,6 +3667,7 @@ export const layerWithOptions = (
             });
             if (marked === undefined) return false;
             yield* cancelIdleFiber(marked.idleFiber);
+            yield* observeResidency("mark_busy");
             return true;
           }),
         );
@@ -3694,6 +3699,7 @@ export const layerWithOptions = (
             });
             yield* scheduleIdleReleaseInternal(providerSessionId, { onlyIfRuntime });
             yield* scheduleThreadUnload(providerSessionId, providerThreadId, onlyIfRuntime);
+            yield* observeResidency("mark_idle");
           }),
         );
 
@@ -4263,15 +4269,19 @@ export const layerWithOptions = (
           ),
         );
 
-      const validateProviderEvent = Effect.fn("ProviderSessionManager.validateProviderEvent")(
-        (runtime: ProviderAdapterV2SessionRuntime, event: ProviderAdapter.ProviderAdapterV2Event) =>
-          Effect.gen(function* () {
-            const current = (yield* Ref.get(sessions)).get(sessionKey(runtime.providerSessionId));
-            if (!drainingRuntimes.has(runtime) && current?.runtime !== runtime) return false;
-            yield* ProviderEventOrigin.revalidateProviderEventOrigin(event, runtime);
-            const latest = (yield* Ref.get(sessions)).get(sessionKey(runtime.providerSessionId));
-            return drainingRuntimes.has(runtime) || latest?.runtime === runtime;
-          }).pipe(Effect.catchCause(() => Effect.succeed(false))),
+      // The pump and each subscriber filter every event. Origin failures already carry a span.
+      const validateProviderEvent = Effect.fnUntraced(
+        function* (
+          runtime: ProviderAdapterV2SessionRuntime,
+          event: ProviderAdapter.ProviderAdapterV2Event,
+        ) {
+          const current = (yield* Ref.get(sessions)).get(sessionKey(runtime.providerSessionId));
+          if (!drainingRuntimes.has(runtime) && current?.runtime !== runtime) return false;
+          yield* ProviderEventOrigin.revalidateProviderEventOrigin(event, runtime);
+          const latest = (yield* Ref.get(sessions)).get(sessionKey(runtime.providerSessionId));
+          return drainingRuntimes.has(runtime) || latest?.runtime === runtime;
+        },
+        Effect.catchCause(() => Effect.succeed(false)),
       );
 
       const makeEventSubscription = Effect.fn("ProviderSessionManager.makeEventSubscription")(
@@ -7559,6 +7569,7 @@ export const layerWithOptions = (
                   yield* releaseWhenRetired(entry, adapter.retired, sessionClosed);
                 }
                 yield* scheduleIdleRelease(input.providerSessionId);
+                yield* observeResidency("opened");
                 return exposedRuntime;
               }).pipe(
                 Effect.onError(() =>

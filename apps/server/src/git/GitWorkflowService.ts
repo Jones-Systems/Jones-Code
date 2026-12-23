@@ -54,7 +54,10 @@ export class GitWorkflowService extends Context.Service<
       input: VcsStatusInput,
       options?: GitManager.GitLocalStatusOptions,
     ) => Effect.Effect<VcsStatusLocalResult, GitManagerServiceError>;
-    readonly currentBranch: (cwd: string) => Effect.Effect<string | null, GitManagerServiceError>;
+    readonly currentBranch: (
+      cwd: string,
+      options?: { readonly linkedTo: string },
+    ) => Effect.Effect<string | null, GitManagerServiceError>;
     readonly upstreamDivergence: (cwd: string) => Effect.Effect<
       {
         readonly refName: string;
@@ -400,8 +403,11 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
         ),
       );
     }),
-    currentBranch: Effect.fn("GitWorkflowService.currentBranch")(function* (cwd) {
-      if (!(yield* detectGitRepositoryForStatus("GitWorkflowService.currentBranch", cwd))) {
+    currentBranch: Effect.fn("GitWorkflowService.currentBranch")(function* (cwd, options) {
+      if (options) {
+        const paths = yield* git.listWorktreePaths(options.linkedTo, { linkedPath: cwd });
+        if (!paths.includes(cwd)) return null;
+      } else if (!(yield* detectGitRepositoryForStatus("GitWorkflowService.currentBranch", cwd))) {
         return null;
       }
       const result = yield* git.execute({

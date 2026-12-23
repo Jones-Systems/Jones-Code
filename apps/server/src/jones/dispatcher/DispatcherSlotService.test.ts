@@ -49,7 +49,7 @@ import * as Sqlite from "../../persistence/Sqlite.ts";
 import { ManagedProjectFolders } from "../../project/ManagedProjectFolders.ts";
 import * as Providers from "../../provider/testUtils/providerRegistryMock.ts";
 import * as Dispatcher from "./DispatcherSlotService.ts";
-import { dispatcherDigest, ROTATION_COMMAND_PREFIX } from "./slotStore.ts";
+import { dispatcherDigest, RotationCommit, ROTATION_COMMAND_PREFIX } from "./slotStore.ts";
 import { isDegradationPending, markDegradationPublished } from "./degradationAlerts.ts";
 import { dispatcherRpcHandlers } from "./ws.ts";
 
@@ -94,7 +94,13 @@ const dependencies = Layer.mergeAll(
     ensureScratchProject: Effect.succeed({ projectId }),
   }),
   Providers.layer([
-    { instanceId, enabled: true, installed: true, models: [] } as unknown as ServerProvider,
+    {
+      instanceId,
+      enabled: true,
+      installed: true,
+      status: "ready",
+      models: [],
+    } as unknown as ServerProvider,
   ]),
   runtime,
   NodeServices.layer,
@@ -390,7 +396,18 @@ it.effect("binds, observes live run and model changes, then rotates with a durab
     assert.deepEqual(yield* Queue.take(updates), rotated);
     assert.deepEqual(yield* projections.getThread(threadId), prior);
     const replacement = yield* projections.getThread(rotated.binding!.threadId);
-    assert.strictEqual(replacement.title, "Dispatcher");
+    const expectedTitle = Dispatcher.nextDispatcherThreadTitle(yield* DateTime.now, prior.title);
+    assert.strictEqual(replacement.title, expectedTitle);
+    assert.strictEqual(rotated.binding?.threadTitle, expectedTitle);
+    assert.match(replacement.title, /^Dispatcher-\d{2}\/\d{2}$/);
+    assert.strictEqual(
+      Dispatcher.nextDispatcherThreadTitle(yield* DateTime.now, expectedTitle),
+      `${expectedTitle} (2)`,
+    );
+    assert.strictEqual(
+      Dispatcher.nextDispatcherThreadTitle(yield* DateTime.now, `${expectedTitle} (2)`),
+      `${expectedTitle} (3)`,
+    );
     assert.deepEqual(replacement.modelSelection, edited);
     assert.deepEqual(yield* dispatcher.rotate(rotate), rotated);
     assert.deepEqual(yield* dispatcher.bind(bind), bound);
@@ -645,5 +662,152 @@ it.effect("pushes checkout loss and restoration, and the bound project's deletio
       status: "needs_reset",
       issueReason: "checkout_unavailable",
     });
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("rotates an old Dispatcher only after completion and queued work clears", () =>
+  Effect.gen(function* () {
+    const dispatcher = yield* Dispatcher.DispatcherSlotService;
+    const orchestrator = yield* OrchestratorV2;
+    const sink = yield* EventSinkV2;
+    const projections = yield* ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    yield* seedProject;
+    const create = {
+      type: "thread.create",
+      commandId: CommandId.make("auto-rotation-original"),
+      threadId,
+      projectId,
+      title: "Original Dispatcher",
+      modelSelection: selection,
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "mobile",
+    } as const;
+    yield* orchestrator.dispatch(create);
+    const original = yield* dispatcher.bind({ clientRequestId: "auto-rotation-bind", threadId });
+    yield* TestClock.adjust("24 hours");
+    yield* dispatcher.autoRotateIfDue;
+    assert.equal((yield* dispatcher.get).revision, original.revision);
+    const now = yield* DateTime.now;
+    const run: OrchestrationV2Run = {
+      id: RunId.make("auto-rotation-completed"),
+      threadId,
+      ordinal: 1,
+      providerInstanceId: instanceId,
+      modelSelection: selection,
+      providerThreadId: null,
+      userMessageId: MessageId.make("auto-rotation-owner-message"),
+      rootNodeId: null,
+      activeAttemptId: null,
+      status: "completed",
+      requestedAt: now,
+      startedAt: now,
+      completedAt: now,
+      checkpointId: null,
+      contextHandoffId: null,
+    };
+    const queued: OrchestrationV2Run = {
+      ...run,
+      id: RunId.make("auto-rotation-queued"),
+      userMessageId: MessageId.make("auto-rotation-queued-message"),
+      ordinal: 2,
+      status: "queued",
+      startedAt: null,
+      completedAt: null,
+    };
+    const record = (type: "run.created" | "run.updated", payload: OrchestrationV2Run) =>
+      ({
+        type,
+        id: EventId.make(`${type}:${payload.id}`),
+        threadId,
+        runId: payload.id,
+        occurredAt: now,
+        payload,
+      }) as const;
+    yield* sink.write({ events: [record("run.created", run), record("run.created", queued)] });
+    yield* dispatcher.autoRotateIfDue;
+    assert.equal((yield* dispatcher.get).revision, original.revision);
+
+    yield* sink.write({
+      events: [record("run.updated", { ...queued, status: "cancelled", completedAt: now })],
+    });
+    // Disabled and unbound schedules may still owe completion to this Dispatcher.
+    yield* sql`
+      INSERT INTO scheduled_tasks (task_id, title, prompt, enabled, schedule_json, project_id,
+        workspace_strategy_json, model_selection_json, runtime_mode, interaction_mode, created_by,
+        creation_source, created_at, updated_at, last_run_status, run_count, pending_outcome_thread_id)
+      VALUES ('fixture-schedule', 'Fixture', 'Fixture', 0, '{}', ${projectId}, '{}', '{}',
+        'approval-required', 'default', 'user', 'server', ${DateTime.formatIso(now)},
+        ${DateTime.formatIso(now)}, 'completed', 1, ${threadId})
+    `;
+    yield* dispatcher.autoRotateIfDue;
+    assert.equal((yield* dispatcher.get).revision, original.revision);
+    yield* sql`UPDATE scheduled_tasks SET pending_outcome_thread_id = NULL WHERE task_id = 'fixture-schedule'`;
+
+    yield* Effect.all([dispatcher.autoRotateIfDue, dispatcher.autoRotateIfDue], {
+      concurrency: "unbounded",
+    });
+    const rotated = yield* dispatcher.get;
+    assert.equal(rotated.revision, original.revision + 1);
+    assert.equal(rotated.previousThreadId, threadId);
+    assert.equal(rotated.binding?.projectId, projectId);
+    assert.deepEqual(
+      (yield* projections.getThread(rotated.binding!.threadId)).modelSelection,
+      selection,
+    );
+    yield* dispatcher.autoRotateIfDue;
+    assert.equal((yield* dispatcher.get).revision, rotated.revision);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("aborts thread creation and slot acceptance when the writer precondition fails", () =>
+  Effect.gen(function* () {
+    yield* seedProject;
+    const orchestrator = yield* OrchestratorV2;
+    const dispatcher = yield* Dispatcher.DispatcherSlotService;
+    const projections = yield* ProjectionStoreV2;
+    const commandId = CommandId.make("rotation-writer-rejected");
+    const before = yield* dispatcher.get;
+    const create = {
+      type: "thread.create",
+      commandId,
+      threadId,
+      projectId,
+      title: "Retried replacement",
+      modelSelection: selection,
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "server",
+    } as const;
+    const policy = {
+      commandId,
+      expectedRevision: before.revision,
+      request: { clientRequestId: "retried-writer-rotation", digest: "fixture" },
+    };
+    const result = yield* orchestrator.dispatch(create).pipe(
+      Effect.provideService(RotationCommit, {
+        ...policy,
+        automaticPrecondition: () => Effect.succeed(false),
+      }),
+      Effect.result,
+    );
+    assert.equal(result._tag, "Failure");
+    assert.isNull(yield* projections.getThreadShell(threadId));
+    assert.deepEqual(yield* dispatcher.get, before);
+
+    yield* orchestrator.dispatch(create).pipe(
+      Effect.provideService(RotationCommit, {
+        ...policy,
+        automaticPrecondition: () => Effect.succeed(true),
+      }),
+    );
+    assert.equal((yield* dispatcher.get).binding?.threadId, threadId);
   }).pipe(Effect.provide(layer)),
 );

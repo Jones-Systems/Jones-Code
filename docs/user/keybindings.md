@@ -74,7 +74,7 @@ Combine with `!`, `&&`, `||`, and parentheses:
 { "key": "mod+j", "command": "terminal.toggle", "when": "terminalOpen && !terminalFocus" }
 ```
 
-> Tip: `mod+1`–`mod+9` default to `isDesktop` so they don't hijack browser tabs. Remove that condition in Settings if you want thread jumps on web.
+Numbered shortcuts select items in supported model, project, and SSH host pickers. Use the sidebar or the previous and next thread shortcuts to navigate threads.
 
 ## Precedence
 

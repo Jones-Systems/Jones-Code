@@ -21,6 +21,46 @@ const weekly = {
 const published = { checkedAt, windows: [session, weekly] };
 
 describe("applyUsageLimitsUpdate", () => {
+  it("keeps current streamed windows across empty unsupported probes until success or access loss", () => {
+    const unsupported = { checkedAt, windows: [], unavailable: { reason: "unsupported" as const } };
+    const stream = applyUsageLimitsUpdate({
+      previous: unsupported,
+      checkedAt,
+      update: { windows: [session, weekly] },
+    })!;
+    expect(stream).toEqual({ ...unsupported, windows: [session, weekly] });
+    const rejected = { ...session, usedPercent: 100 };
+    const updated = applyUsageLimitsUpdate({
+      previous: stream,
+      checkedAt,
+      update: { windows: [rejected] },
+    })!;
+    expect(updated.windows).toEqual([rejected, weekly]);
+    expect(resolveUsageLimitsAfterProbe({ published: updated, probed: unsupported })).toEqual(
+      updated,
+    );
+    expect(
+      resolveUsageLimitsAfterProbe({
+        published: updated,
+        probed: { ...unsupported, checkedAt: session.resetsAt },
+      })?.windows,
+    ).toEqual([weekly]);
+    expect(resolveUsageLimitsAfterProbe({ published: updated, probed: published })).toBe(published);
+    const mixed = applyUsageLimitsUpdate({
+      previous: published,
+      checkedAt,
+      update: { windows: [rejected] },
+    })!;
+    expect(resolveUsageLimitsAfterProbe({ published: mixed, probed: unsupported })).toEqual({
+      ...unsupported,
+      windows: [rejected],
+    });
+    const denied = { ...unsupported, needsUsageAccess: true as const };
+    expect(resolveUsageLimitsAfterProbe({ published: updated, probed: denied })).toBe(denied);
+    expect(
+      applyUsageLimitsUpdate({ previous: denied, checkedAt, update: { windows: [session] } }),
+    ).toBe(denied);
+  });
   it("returns the published object itself when no window moved", () => {
     const next = applyUsageLimitsUpdate({
       previous: published,

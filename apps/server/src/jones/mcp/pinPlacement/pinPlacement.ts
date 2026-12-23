@@ -46,6 +46,39 @@ export type PinPlacementResult = typeof PinPlacementResult.Type;
 const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
 
+interface PinTarget {
+  readonly id: ThreadId;
+  readonly pinnedAt?: unknown;
+  readonly snoozedUntil?: unknown;
+  readonly settledOverride?: unknown;
+}
+
+/**
+ * Dispatches the target's own write: a pin for an unpinned thread, a reorder for
+ * a pinned one. A reorder changes only the key, so a pinned target that is
+ * snoozed or settled is then pinned again, waking it as a plain pin would. The
+ * reorder goes first so a raced unpin is refused rather than undone.
+ */
+const dispatchTargetPin = Effect.fn("jones.mcp.pinPlacement.dispatchTargetPin")(function* (
+  threads: ThreadManagement.ThreadManagementService["Service"],
+  target: PinTarget,
+  orderKey: string,
+) {
+  const pin = { type: "thread.pin" as const, threadId: target.id, orderKey };
+  if (target.pinnedAt == null) {
+    return yield* threads
+      .dispatch({ ...pin, commandId: yield* newCommandId() })
+      .pipe(Effect.mapError(dispatchFailure));
+  }
+  const reordered = yield* threads
+    .dispatch({ ...pin, type: "thread.pin.reorder", commandId: yield* newCommandId() })
+    .pipe(Effect.mapError(dispatchFailure));
+  if (target.snoozedUntil == null && target.settledOverride !== "settled") return reordered;
+  return yield* threads
+    .dispatch({ ...pin, commandId: yield* newCommandId() })
+    .pipe(Effect.mapError(dispatchFailure));
+});
+
 /**
  * The caller's mode limit, which the target already passed, applied to another
  * thread this call reads as an anchor or rewrites. The orchestrator re-checks
@@ -104,7 +137,7 @@ function placeInPinnedOrder(
  */
 const pinWithExactKey = Effect.fn("jones.mcp.pinWithExactKey")(function* (input: {
   readonly threads: ThreadManagement.ThreadManagementService["Service"];
-  readonly target: { readonly id: ThreadId; readonly pinnedAt?: unknown };
+  readonly target: PinTarget;
   readonly pinned: ReadonlyArray<PinnedRow>;
   readonly orderKey: string;
 }) {
@@ -117,14 +150,7 @@ const pinWithExactKey = Effect.fn("jones.mcp.pinWithExactKey")(function* (input:
       `orderKey is already held by pinned thread ${holders.map((row) => row.id).join(", ")}.`,
     );
   }
-  const common = { commandId: yield* newCommandId(), threadId: target.id, orderKey };
-  const result = yield* threads
-    .dispatch(
-      target.pinnedAt != null
-        ? { ...common, type: "thread.pin.reorder" }
-        : { ...common, type: "thread.pin" },
-    )
-    .pipe(Effect.mapError(dispatchFailure));
+  const result = yield* dispatchTargetPin(threads, target, orderKey);
   const shell = yield* threads.getThreadShell(target.id).pipe(Effect.mapError(unavailable));
   return {
     sequence: result.sequence,
@@ -142,7 +168,7 @@ const pinWithExactKey = Effect.fn("jones.mcp.pinWithExactKey")(function* (input:
 export const pinWithPlacement = Effect.fn("jones.mcp.pinWithPlacement")(function* (input: {
   readonly threads: ThreadManagement.ThreadManagementService["Service"];
   readonly action: string;
-  readonly target: { readonly id: ThreadId; readonly pinnedAt?: unknown };
+  readonly target: PinTarget;
   readonly placement: PinPlacement;
 }) {
   const { threads, target, placement } = input;
@@ -228,14 +254,7 @@ export const pinWithPlacement = Effect.fn("jones.mcp.pinWithPlacement")(function
       })
       .pipe(Effect.mapError(dispatchFailure));
   }
-  const common = { commandId: yield* newCommandId(), threadId: target.id, orderKey: targetKey };
-  const result = yield* threads
-    .dispatch(
-      target.pinnedAt != null
-        ? { ...common, type: "thread.pin.reorder" }
-        : { ...common, type: "thread.pin" },
-    )
-    .pipe(Effect.mapError(dispatchFailure));
+  const result = yield* dispatchTargetPin(threads, target, targetKey);
   const readKey = (threadId: ThreadId) =>
     threads.getThreadShell(threadId).pipe(
       Effect.map((shell) => shell?.pinOrderKey ?? null),

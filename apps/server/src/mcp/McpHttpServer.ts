@@ -82,6 +82,9 @@ import {
   DecisionSnapshotToolkitAccess,
 } from "../jones/mcp/decisionSnapshot/handlers.ts";
 import { DecisionSnapshotToolkit } from "../jones/mcp/decisionSnapshot/tools.ts";
+import * as RoutingIndex from "../jones/mcp/routingIndex/RoutingIndexMcpService.ts";
+import { RoutingIndexHandlersLive } from "../jones/mcp/routingIndex/handlers.ts";
+import { RoutingIndexToolkit } from "../jones/mcp/routingIndex/tools.ts";
 import { OrganizationMetadataHandlersLive } from "../jones/mcp/organizationMetadata/handlers.ts";
 import { OrganizationMetadataToolkit } from "../jones/mcp/organizationMetadata/tools.ts";
 import { ProviderUsageLimitsHandlersLive } from "../jones/mcp/providerUsageLimits/handlers.ts";
@@ -107,7 +110,7 @@ import {
 import * as OrganizationMetadata from "../jones/mcp/organizationMetadata/OrganizationMetadataMcpService.ts";
 import packageJson from "../../package.json" with { type: "json" };
 import * as PendingUploadOwners from "../assets/PendingUploadOwners.ts";
-import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
+import { parseBearerToken, type ServerAuthInternalError } from "../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -239,12 +242,20 @@ const unauthorized = (input: {
   );
 };
 
+const authenticationUnavailable = HttpServerResponse.jsonUnsafe(
+  { error: "mcp_authentication_unavailable" },
+  { status: 503, headers: { "cache-control": "no-store", "retry-after": "1" } },
+);
+
 export class McpClientAuthenticator extends Context.Service<
   McpClientAuthenticator,
   {
     readonly authenticate: (
       request: HttpServerRequest.HttpServerRequest,
-    ) => Effect.Effect<McpInvocationContext.McpInvocationScope | undefined>;
+    ) => Effect.Effect<
+      McpInvocationContext.McpInvocationScope | undefined,
+      ServerAuthInternalError
+    >;
   }
 >()("t3/mcp/McpHttpServer/McpClientAuthenticator") {}
 
@@ -466,8 +477,17 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const invocation =
       (yield* registry.resolve(token)) ??
       (Option.isSome(clients) && token.length > 0
-        ? yield* clients.value.authenticate(request)
+        ? yield* clients.value
+            .authenticate(request)
+            .pipe(
+              Effect.catch(() =>
+                Effect.logWarning("MCP client authentication unavailable.").pipe(
+                  Effect.as(authenticationUnavailable),
+                ),
+              ),
+            )
         : undefined);
+    if (HttpServerResponse.isHttpServerResponse(invocation)) return invocation;
     if (!invocation) {
       yield* Effect.logWarning("rejected MCP request with an unusable credential", {
         reason:
@@ -1505,6 +1525,7 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, 
   registration: Effect.Effect<A, E, R>,
 ) {
   const server = yield* McpServer.McpServer;
+  const dispatcher = Option.getOrUndefined(yield* Effect.serviceOption(DispatcherSlotService));
   const tracingServer = McpServer.McpServer.of({
     ...server,
     addTool: Effect.fn("McpServer.addTool", { attributes: routineSpan })(function (options) {
@@ -1522,7 +1543,29 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, 
                 "mcp.tool.name": name,
               },
             },
-            () => options.handle(payload),
+            // Untraced: telemetry already runs inside this tool span.
+            Effect.fnUntraced(function* () {
+              if (!dispatcher || name === "tool_call") return yield* options.handle(payload);
+              const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+              const caller = Option.getOrUndefined(scope)?.thread;
+              if (!caller) return yield* options.handle(payload);
+              const ticket = yield* dispatcher.beginTool(caller, name);
+              if (!ticket) return yield* options.handle(payload);
+              return yield* options
+                .handle(payload)
+                .pipe(
+                  Effect.onExit((exit) =>
+                    dispatcher.finishTool(
+                      ticket,
+                      exit._tag === "Failure"
+                        ? { kind: "unavailable" }
+                        : isInputRequired(exit.value)
+                          ? { kind: "input" }
+                          : { kind: "result", value: exit.value },
+                    ),
+                  ),
+                );
+            }),
           ),
       });
     }),
@@ -1567,6 +1610,14 @@ const decodeThreadReadArguments = Schema.decodeUnknownEffect(
   { onExcessProperty: "error" },
 );
 
+const STRICT_TOOL_ARGUMENT_DECODERS: Readonly<
+  Record<string, (payload: unknown) => Effect.Effect<unknown, Schema.SchemaError>>
+> = {
+  t3_thread_read: decodeThreadReadArguments,
+  t3_thread_checklist_read: ThreadChecklistTools.decodeThreadChecklistReadArguments,
+  t3_thread_checklist_update: ThreadChecklistTools.decodeThreadChecklistUpdateArguments,
+};
+
 /** `McpServer.registerToolkit` advertises the full codec schema; agents get the compact one. */
 const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(function* <
   Tools extends Record<string, Tool.Any>,
@@ -1580,15 +1631,16 @@ const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(f
     ...server,
     addTool: Effect.fn("McpServer.addTool", { attributes: routineSpan })(function (options) {
       const tool = tools[options.tool.name];
+      const strictDecoder = STRICT_TOOL_ARGUMENT_DECODERS[options.tool.name];
       return server.addTool(
         tool === undefined
           ? options
           : {
               ...options,
               handle:
-                options.tool.name === "t3_thread_read"
+                strictDecoder !== undefined
                   ? (payload) =>
-                      decodeThreadReadArguments(payload).pipe(
+                      strictDecoder(payload).pipe(
                         Effect.mapError(
                           (cause) => new McpSchema.InvalidParams({ message: cause.message }),
                         ),
@@ -1598,7 +1650,7 @@ const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(f
               tool: new McpSchema.Tool({
                 ...options.tool,
                 inputSchema:
-                  options.tool.name === "t3_thread_read"
+                  strictDecoder !== undefined
                     ? { ...advertisedJsonSchema(tool), additionalProperties: false }
                     : advertisedJsonSchema(tool),
               }),
@@ -1769,7 +1821,7 @@ const layerIssuesToolkit = toolkitRegistration(IssuesToolkit, IssuesHandlers.lay
 const layerDeviceStandardToolkitRegistration = toolkitRegistration(
   DeviceStandardToolkit,
   DeviceHandlers.layerStandard,
-);
+).pipe(Layer.provide(ProcessRunner.layer));
 
 const layerDeviceScreenshotRegistration = imageToolRegistration(
   registerDeviceScreenshot(),
@@ -1809,6 +1861,11 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
     allowSessionTermination: true,
     registrations,
   }).pipe(Layer.provide(layerMcpAuthMiddleware));
+
+const RoutingIndexRegistrationLive = toolkitRegistration(
+  RoutingIndexToolkit,
+  RoutingIndexHandlersLive,
+).pipe(Layer.provide(RoutingIndex.layer));
 
 export const OrganizationMetadataRegistrationLive = toolkitRegistration(
   OrganizationMetadataToolkit,
@@ -1878,6 +1935,7 @@ export const layerTools = Layer.mergeAll(
     Layer.provide(UserResponseRequest.layer),
   ),
   OrganizationMetadataRegistrationLive,
+  RoutingIndexRegistrationLive,
   ProviderUsageLimitsRegistrationLive,
   layerStorageCleanupReportToolkit,
   toolkitRegistration(CheckoutRetirement.toolkit, CheckoutRetirement.handlers),

@@ -18,7 +18,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { FetchHttpClient, HttpClient, HttpClientError } from "effect/http";
+import { FetchHttpClient, HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
 
 const isEnvironmentHttpCommonError = Schema.is(EnvironmentHttpCommonError);
@@ -183,19 +183,22 @@ const failRemoteRequest = (
   }
   if (HttpClientError.isHttpClientError(cause) && cause.response !== undefined) {
     const response = cause.response;
-    if (response.status < 200 || response.status >= 300) {
-      return Effect.fail(
-        new RemoteEnvironmentAuthUndeclaredStatusError({ requestUrl, status: response.status }),
-      );
-    }
-    return Effect.fail(
-      new RemoteEnvironmentAuthInvalidJsonError({
-        ...translatableMessage(
-          msg`Remote environment endpoint returned an invalid response from ${{ url: requestUrl }}.`,
-        ),
-        cause,
-      }),
-    );
+    const error =
+      response.status < 200 || response.status >= 300
+        ? new RemoteEnvironmentAuthUndeclaredStatusError({ requestUrl, status: response.status })
+        : new RemoteEnvironmentAuthInvalidJsonError({
+            ...translatableMessage(
+              msg`Remote environment endpoint returned an invalid response from ${{ url: requestUrl }}.`,
+            ),
+            cause,
+          });
+    // An error body can be arbitrarily large or never finish. Release the fetch
+    // stream without waiting for its bytes or replacing the original error.
+    const body = Option.getOrUndefined(HttpClientResponse.toWeb(response))?.body;
+    const release = body
+      ? Effect.tryPromise({ try: () => body.cancel(), catch: () => error })
+      : response.arrayBuffer;
+    return Effect.andThen(Effect.ignore(release), Effect.fail(error));
   }
   return Effect.fail(
     new RemoteEnvironmentAuthFetchError({

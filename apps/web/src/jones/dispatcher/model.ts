@@ -1,6 +1,7 @@
+import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { dispatcherSlotFailure } from "@t3tools/client-runtime/jones/dispatcher";
 import { msg, type Msg } from "gt-react";
-import { EnvironmentId, type DispatcherSlotState } from "@t3tools/contracts";
+import { EnvironmentId, type DispatcherSlotState, type ThreadId } from "@t3tools/contracts";
 import {
   dispatcherHostReadiness,
   type DispatcherHostReadiness,
@@ -144,4 +145,41 @@ export function dispatcherReadinessLabel(host: DispatcherHost): string | Msg {
         slot: host.slot,
       })
   ];
+}
+
+/** Collects scoped keys for every thread currently bound to any host's primary Dispatcher slot. */
+export function collectBoundDispatcherThreadKeys(
+  hosts: readonly DispatcherHost[],
+): ReadonlySet<string> {
+  const keys = new Set<string>();
+  for (const host of hosts) {
+    const threadId = host.slot?.binding?.threadId;
+    if (threadId !== undefined) {
+      keys.add(scopedThreadKey(scopeThreadRef(host.environmentId, threadId)));
+    }
+  }
+  return keys;
+}
+
+export function filterOutBoundDispatcherThreads<
+  T extends { readonly environmentId: EnvironmentId; readonly id: ThreadId },
+>(threads: readonly T[], boundKeys: ReadonlySet<string>): readonly T[] {
+  if (boundKeys.size === 0) return threads;
+  return threads.filter(
+    (thread) => !boundKeys.has(scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))),
+  );
+}
+
+export function resolveDispatcherBackingThreadTitle(
+  host: DispatcherHost,
+  threadTitleByKey?: ReadonlyMap<string, string> | undefined,
+): string | null {
+  const fromSlot = host.slot?.binding?.threadTitle?.trim();
+  if (fromSlot) return fromSlot;
+  const threadId = host.slot?.binding?.threadId;
+  if (threadId === undefined) return null;
+  const fromStore = threadTitleByKey
+    ?.get(scopedThreadKey(scopeThreadRef(host.environmentId, threadId)))
+    ?.trim();
+  return fromStore || null;
 }

@@ -1,3 +1,4 @@
+import type { PreparedCheckout } from "../jones/orchestration/PreparedCheckout.ts";
 import {
   type ApplicationProjectEvent,
   CommandId,
@@ -451,11 +452,27 @@ export type LegacyFailureDeleteCommand = Extract<
   }
 > & { readonly legacyNoControl: LegacyNoTerminalControl };
 
+type DelegationObservation =
+  | "delegated_task.completion-delivery.acknowledge"
+  | "delegated_task.wake-policy";
+
 export type RecordedServerCommand =
   | Exclude<
       OrchestrationV2ServerCommand,
-      { readonly type: "prepared-run.progress" | "message.dispatch" | "thread.auto-settle" }
+      {
+        readonly type:
+          | "prepared-run.progress"
+          | "prepared-run.release"
+          | "prepared-run.fail"
+          | "message.dispatch"
+          | "thread.auto-settle"
+          | DelegationObservation;
+      }
     >
+  | (Extract<OrchestrationV2ServerCommand, { readonly type: DelegationObservation }> & {
+      /** Server-only precondition for an accepted delegate_task retry. */
+      readonly replayOwnerRunId?: RunId;
+    })
   | (Extract<OrchestrationV2ServerCommand, { readonly type: "thread.auto-settle" }> & {
       /** Only the settlement service supplies a revalidated decision and its sequence guard. */
       readonly [pullRequestSettlement]?: PullRequestSettlement;
@@ -464,7 +481,13 @@ export type RecordedServerCommand =
       readonly legacyBootstrap?: OrchestrationV2LegacyBootstrapPolicy;
       readonly workspaceRunSetupScript?: boolean;
     })
-  | (Extract<OrchestrationV2ServerCommand, { readonly type: "prepared-run.progress" }> & {
+  | (Extract<
+      OrchestrationV2ServerCommand,
+      { readonly type: "prepared-run.fail" | "prepared-run.release" | "prepared-run.progress" }
+    > & {
+      /** Private worker preconditions. Absence of a retry start means the initial preparation. */
+      readonly retryStartedAt?: number;
+      readonly preparedCheckout?: PreparedCheckout;
       readonly legacyPreparationUpdate?: LegacyPreparationUpdate;
     });
 

@@ -35,7 +35,7 @@ export function resolveModelEffortShortcutRows(input: {
   const families = codex
     ? [
         { slug: "gpt-6.2-sol", label: "Sol", name: "GPT-6.2 Sol" },
-        { slug: "gpt-6.2-astra", label: "Astra", name: "GPT-6.2 Astra" },
+        { slug: "gpt-6.3-astra", label: "Astra", name: "GPT-6.3 Astra" },
       ]
     : [
         { slug: "opus", label: "Opus", name: "Claude Opus" },

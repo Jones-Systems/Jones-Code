@@ -48,7 +48,6 @@ import {
   SettlementRestoreInspectResult,
 } from "./settlementRestore.ts";
 import { makeFleetUpdatesHttpGroup } from "./fleetUpdates/http.ts";
-import { makePreviewCompanionHttpGroup } from "./previewCompanionHttp.ts";
 import { JonesSourceRelation, JonesSourceRelationQuery } from "./jonesSourceRelation.ts";
 import {
   VoiceReviewRecentList,
@@ -78,83 +77,8 @@ import {
 import * as Schema from "effect/Schema";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
 import * as HttpApiGroup from "effect/http-api/HttpApiGroup";
-import * as HttpApiSchema from "effect/http-api/HttpApiSchema";
-import { TrimmedNonEmptyString } from "../baseSchemas.ts";
 import { HostStatusSnapshot } from "../hostStatus.ts";
 import type * as Environment from "../environmentHttp.ts";
-import {
-  CONVERSATION_LIBRARY_PATH,
-  LibraryErrorCodeSchema,
-  LibraryReplySchema,
-  LibraryRequestSchema,
-} from "../conversationLibrary.ts";
-
-const EnvironmentConversationLibraryInvalidError = Schema.Struct({
-  kind: Schema.Literal("error"),
-  code: Schema.Literal("invalid"),
-  message: Schema.String,
-  traceId: TrimmedNonEmptyString,
-}).pipe(HttpApiSchema.status(400));
-
-const EnvironmentConversationLibraryForbiddenError = Schema.Struct({
-  kind: Schema.Literal("error"),
-  code: Schema.Literal("forbidden"),
-  message: Schema.String,
-  traceId: TrimmedNonEmptyString,
-}).pipe(HttpApiSchema.status(403));
-
-const EnvironmentConversationLibraryNotFoundError = Schema.Struct({
-  kind: Schema.Literal("error"),
-  code: Schema.Literal("not-found"),
-  message: Schema.String,
-  traceId: TrimmedNonEmptyString,
-}).pipe(HttpApiSchema.status(404));
-
-const EnvironmentConversationLibraryConflictError = Schema.Struct({
-  kind: Schema.Literal("error"),
-  code: Schema.Literal("conflict"),
-  message: Schema.String,
-  traceId: TrimmedNonEmptyString,
-}).pipe(HttpApiSchema.status(409));
-
-const EnvironmentConversationLibraryTooLargeError = Schema.Struct({
-  kind: Schema.Literal("error"),
-  code: Schema.Literal("too-large"),
-  message: Schema.String,
-  traceId: TrimmedNonEmptyString,
-}).pipe(HttpApiSchema.status(413));
-
-const EnvironmentConversationLibraryStorageError = Schema.Struct({
-  kind: Schema.Literal("error"),
-  code: Schema.Literal("storage"),
-  message: Schema.String,
-  traceId: TrimmedNonEmptyString,
-}).pipe(HttpApiSchema.status(500));
-
-const EnvironmentConversationLibraryUnsupportedError = Schema.Struct({
-  kind: Schema.Literal("error"),
-  code: Schema.Literal("unsupported"),
-  message: Schema.String,
-  traceId: TrimmedNonEmptyString,
-}).pipe(HttpApiSchema.status(501));
-
-const EnvironmentConversationLibraryErrorSchemas = [
-  EnvironmentConversationLibraryInvalidError,
-  EnvironmentConversationLibraryForbiddenError,
-  EnvironmentConversationLibraryNotFoundError,
-  EnvironmentConversationLibraryConflictError,
-  EnvironmentConversationLibraryTooLargeError,
-  EnvironmentConversationLibraryStorageError,
-  EnvironmentConversationLibraryUnsupportedError,
-] as const;
-
-export const EnvironmentConversationLibraryErrorSchema = Schema.Union(
-  EnvironmentConversationLibraryErrorSchemas,
-);
-export type EnvironmentConversationLibraryError =
-  typeof EnvironmentConversationLibraryErrorSchema.Type;
-
-export const EnvironmentConversationLibraryErrorCode = LibraryErrorCodeSchema;
 
 export const makeJonesHttpGroups = ({
   OptionalBearerHeaders,
@@ -174,14 +98,6 @@ export const makeJonesHttpGroups = ({
   readonly EnvironmentHttpConflictError: typeof Environment.EnvironmentHttpConflictError;
   readonly EnvironmentHttpBadRequestError: typeof Environment.EnvironmentHttpBadRequestError;
 }) => {
-  class EnvironmentConversationLibraryHttpApi extends HttpApiGroup.make("conversationLibrary").add(
-    HttpApiEndpoint.post("conversationLibrary", CONVERSATION_LIBRARY_PATH, {
-      headers: OptionalBearerHeaders,
-      payload: LibraryRequestSchema,
-      success: LibraryReplySchema,
-      error: [...EnvironmentConversationLibraryErrorSchemas, EnvironmentScopeRequiredError],
-    }).middleware(EnvironmentAuthenticatedAuth),
-  ) {}
   const VoiceReviewParams = Schema.Struct({
     id: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(256)),
   });
@@ -709,14 +625,6 @@ export const makeJonesHttpGroups = ({
       EnvironmentHttpBadRequestError,
       EnvironmentHttpConflictError,
     }),
-    EnvironmentPreviewCompanionHttpApi: makePreviewCompanionHttpGroup({
-      OptionalBearerHeaders,
-      EnvironmentAuthenticatedAuth,
-      EnvironmentScopeRequiredError,
-      EnvironmentInternalError,
-      EnvironmentHttpBadRequestError,
-      EnvironmentHttpConflictError,
-    }),
     EnvironmentImportedHistoryHttpApi,
     EnvironmentJonesUpdatesHttpApi,
     EnvironmentWorkQueueMetadataHttpApi,
@@ -724,7 +632,6 @@ export const makeJonesHttpGroups = ({
     EnvironmentSettlementRestoreHttpApi,
     EnvironmentVoiceReviewHttpApi,
     EnvironmentHostStatusHttpApi,
-    EnvironmentConversationLibraryHttpApi,
     EnvironmentWorkstreamAppearanceHttpApi,
   };
 };

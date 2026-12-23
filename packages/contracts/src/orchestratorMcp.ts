@@ -1,5 +1,6 @@
 import { AccountRoutingEpoch, AccountRoutingProvenance } from "./jones/accountRouting.ts";
 import { DISPATCHER_SLOT_VERSION, DispatcherDestinationUnreachable } from "./jones/dispatcher.ts";
+import { CheckoutOwedReason } from "./jones/checkoutOwed.ts";
 import { HistoryProvenance, HistorySource } from "./jones/historyMirror.ts";
 import { ForwardedThreadAttachments } from "./jones/threadAttachmentForwarding.ts";
 import {
@@ -609,6 +610,12 @@ export const OrchestratorMcpThreadListItem = Schema.Struct({
   blockedOnThreadWait: Schema.optional(Schema.Boolean),
   /** A question or approval waits on an answer. Absent from linked environments that predate it. */
   waitingForInput: Schema.optional(Schema.Boolean),
+  /**
+   * Jones: the thread still owes its checkout, so cleanup must keep it; reasons say why. Absent from
+   * linked environments that predate it, which callers must treat as unknown, not as free.
+   */
+  checkoutOwed: Schema.optional(Schema.Boolean),
+  checkoutOwedReasons: Schema.optional(Schema.Array(CheckoutOwedReason)),
   parentThreadId: Schema.NullOr(ThreadId),
   relationshipToParent: Schema.NullOr(Schema.Literals(["fork", "subagent"])),
   readOnly: OrchestratorMcpThreadReadOnly,
@@ -1512,6 +1519,17 @@ export class OrchestratorMcpFailure extends Schema.TaggedError<OrchestratorMcpFa
       "target_required",
     ]),
     message: Schema.String,
+    details: Schema.optionalKey(
+      Schema.Struct({
+        accountRouting: Schema.optionalKey(
+          Schema.Struct({
+            code: Schema.NonEmptyString,
+            reason: Schema.optionalKey(Schema.NonEmptyString),
+            nextResetAt: Schema.optionalKey(IsoDateTime),
+          }),
+        ),
+      }),
+    ),
     deliveryDisposition: Schema.optionalKey(DispatcherDestinationUnreachable),
     dependency: Schema.optionalKey(ThreadResultDependencyBinding),
     delegationLookup: Schema.optionalKey(

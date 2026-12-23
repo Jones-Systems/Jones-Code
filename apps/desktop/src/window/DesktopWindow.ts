@@ -57,6 +57,7 @@ import { makeQuitShortcutHandler } from "./QuitHold.ts";
 import { copyContextMenuImage } from "./ContextMenuImage.ts";
 import { attachAttentionPanel } from "../jones/attentionPanel/attach.ts";
 import type { AttentionPanelManager } from "../jones/attentionPanel/manager.ts";
+import { installMainWindowNetworkDiagnostics } from "../jones/networkDiagnostics.ts";
 import { attachFocusDisplay } from "../jones/focusDisplay/attach.ts";
 import type { FocusDisplayHost } from "../jones/focusDisplay/host.ts";
 import { attachThreadMonitor, type ThreadMonitorHost } from "../jones/threadMonitor/host.ts";
@@ -1272,6 +1273,17 @@ export const make = Effect.gen(function* () {
         isDevelopment: environment.isDevelopment,
       },
     );
+    const detachNetworkDiagnostics = installMainWindowNetworkDiagnostics(
+      window.webContents.session,
+      window.webContents.id,
+      (attributes) => {
+        void runPromise(
+          logWindowWarning("main window request failed", attributes).pipe(
+            Effect.withSpan("desktop.window.requestFailed", { attributes }),
+          ),
+        );
+      },
+    );
     loadApplication();
     if (environment.isDevelopment) {
       window.webContents.openDevTools({ mode: "detach" });
@@ -1285,6 +1297,7 @@ export const make = Effect.gen(function* () {
       if (remoteRequestHeaderOwner === window) {
         remoteRequestHeaderOwner = null;
         detachRemoteRequestHeaders();
+        detachNetworkDiagnostics();
       }
       void runPromise(electronWindow.clearMain(Option.some(window)));
     });
