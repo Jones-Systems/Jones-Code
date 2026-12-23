@@ -99,6 +99,72 @@ it("does not announce visible required successes while the bound aggregator is m
   );
 });
 
+it("says a required check is missing instead of claiming every check finished", () => {
+  const gate = { requiredSetKnown: true, requiredChecks: ["Check"] } as const;
+  const message = (requiredState: "missing" | "failure") => {
+    const report = evaluatePullRequestWatch(
+      watch({ headSha: "aaaaaaaaaa", failedChecks: ["lint"], owedChecks: ["lint"] }),
+      observed([check("lint", "failure"), check("test", "success")], { ...gate, requiredState }),
+      [],
+    );
+    return pullRequestWatchMessage({
+      number: 1,
+      url: "https://github.com/o/r/pull/1",
+      baseBranch: "main",
+      headSha: report.next.headSha,
+      report,
+    });
+  };
+  const missing = message("missing");
+  assert.notInclude(missing.text, "Every check has finished");
+  assert.include(missing.text, "CI is not confirmed finished on aaaaaaa: no result for Check");
+  assert.include(missing.notification.summary, "required check missing");
+  assert.include(message("failure").text, "Every check has finished on aaaaaaa");
+});
+
+it("keeps waiting while a workflow runs between its visible jobs", () => {
+  const between = observed([check("classifier", "success")], {
+    workflowState: "pending",
+    requiredSetKnown: true,
+    requiredState: "missing",
+    requiredChecks: ["Check"],
+  });
+  const first = evaluatePullRequestWatch(watch({ checksPending: true }), between, []);
+  assert.deepEqual(first.changes, []);
+  assert.isTrue(first.next.checksPending);
+  const done = evaluatePullRequestWatch(
+    first.next,
+    observed([check("classifier", "success"), check("Check", "success")], {
+      requiredSetKnown: true,
+      requiredState: "success",
+      requiredChecks: ["Check"],
+    }),
+    [],
+  );
+  assert.deepEqual(
+    done.changes.map((change) => change.kind),
+    ["checks-passed"],
+  );
+  assert.isFalse(done.next.checksPending);
+});
+
+it("keeps the start's pending answer until an observed baseline read is whole", () => {
+  const placeholder = { ...check("Workflow approval status", "pending"), placeholder: true };
+  const partial = evaluatePullRequestWatch(
+    watch({ awaitingBaseline: "all", checksPending: true }),
+    observed([check("lint", "success"), placeholder]),
+    [],
+  );
+  assert.deepEqual(partial.changes, []);
+  const red = observed([check("lint", "success"), check("test", "failure")]);
+  const whole = evaluatePullRequestWatch(partial.next, red, []);
+  assert.deepEqual(
+    whole.changes.map((change) => change.kind),
+    ["checks-failed"],
+  );
+  assert.deepEqual(evaluatePullRequestWatch(whole.next, red, []).changes, []);
+});
+
 it("preserves success history across an incomplete observation", () => {
   const green = observed([check("advisory", "success")]);
   const first = evaluatePullRequestWatch(watch(), green, []);

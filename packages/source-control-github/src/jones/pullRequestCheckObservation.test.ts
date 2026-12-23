@@ -461,3 +461,75 @@ it.effect("revalidates every page, so an unchanged pull request costs no primary
     );
   }),
 );
+
+it.effect("keeps the later copy of a job repeated across pages", () =>
+  Effect.gen(function* () {
+    const filler = Array.from({ length: 99 }, (_, i) => i + 1000);
+    const reader = yield* makeCheckObservationReader.pipe(
+      Effect.provide(
+        fixture((path) => {
+          const first = path.endsWith("page=1");
+          if (path.includes("/check-runs"))
+            return {
+              total_count: 101,
+              check_runs: first
+                ? [
+                    check({ id: 7, name: "test", status: "in_progress", conclusion: null }),
+                    ...filler.map((id) => check({ id, name: `job-${id}` })),
+                  ]
+                : [check({ id: 7, name: "test", conclusion: "failure" })],
+            };
+          return defaultAnswer(path);
+        }),
+      ),
+    );
+    const result = yield* reader(input);
+    assert.deepEqual(
+      result.checks.filter((row) => row.name === "test").map((row) => row.status),
+      ["failure"],
+    );
+    assert.isFalse(result.jonesCheckObservation.enumerationComplete);
+  }),
+);
+
+it.effect("folds a GraphQL row into the REST job it names differently, by its Actions job", () =>
+  Effect.gen(function* () {
+    const job = (id: number) => `https://github.com/${input.repository}/actions/runs/1/job/${id}`;
+    const shared = "https://ci.example.test/dashboard";
+    const reader = yield* makeCheckObservationReader.pipe(
+      Effect.provide(
+        fixture((path) =>
+          path.includes("/check-runs")
+            ? {
+                // One more than listed keeps the read partial, so GraphQL rows still count.
+                total_count: 4,
+                check_runs: [
+                  check({ id: 1, name: "test", conclusion: "failure", details_url: job(1) }),
+                  check({ id: 2, name: "test", details_url: job(2), check_suite: { id: 20 } }),
+                  check({ id: 3, name: "external", details_url: shared }),
+                ],
+              }
+            : defaultAnswer(path),
+        ),
+      ),
+    );
+    const failure = { status: "failure" as const, description: null };
+    const result = yield* reader({
+      ...input,
+      checks: [
+        { ...failure, name: "test (CI)", url: `${job(1)}?pr=610` },
+        { ...failure, name: "test (Nightly)", url: job(11) },
+        { ...failure, name: "external two", url: shared },
+      ],
+    });
+    assert.isFalse(result.jonesCheckObservation.enumerationComplete);
+    const failed = result.checks.filter((row) => row.status === "failure");
+    // An unseen job, or another service's shared link, stays its own failure.
+    assert.lengthOf(failed, 3);
+    assert.isDefined(failed[0]?.jonesWatchKey);
+    assert.deepEqual(
+      failed.slice(1).map((row) => row.name),
+      ["test (Nightly)", "external two"],
+    );
+  }),
+);

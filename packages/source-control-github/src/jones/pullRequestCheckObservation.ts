@@ -75,6 +75,7 @@ export interface CheckObservationResult {
   readonly unfinishedWorkflowRuns?: ReadonlyArray<GitHubWorkflowRunApproval>;
 }
 
+/** The newest row per key. A row repeated on a later page was read later, so that copy wins. */
 function latest<T>(
   rows: ReadonlyArray<T>,
   key: (row: T) => string,
@@ -83,13 +84,17 @@ function latest<T>(
   const selected = new Map<string, T>();
   for (const row of rows) {
     const previous = selected.get(key(row));
-    if (previous === undefined || id(row) > id(previous)) selected.set(key(row), row);
+    if (previous === undefined || id(row) >= id(previous)) selected.set(key(row), row);
   }
   return [...selected.values()];
 }
 
 const checkKey = (check: typeof CheckRun.Type) =>
   `check:${check.check_suite.id}:${check.app?.id ?? 0}:${check.name}`;
+
+/** Names one Actions job in both APIs. Another service can share one link between checks. */
+const actionsJob = (url: string | null) =>
+  url?.match(/^https:\/\/[^?#]+\/actions\/runs\/\d+\/job\/\d+/)?.[0];
 
 function checkStatus(status: string, conclusion: string | null): PullRequestCheck["status"] {
   if (status !== "completed") return "pending";
@@ -279,7 +284,12 @@ export const makeCheckObservationReader = Effect.gen(function* () {
       }
       if (!complete) {
         for (const check of input.checks) {
-          if (!checkRows.some((row) => row.name === check.name)) checkRows.push(check);
+          // GraphQL tells namesakes apart by workflow name and REST by path, so match the job too.
+          const job = actionsJob(check.url);
+          const known = checkRows.some(
+            (row) => row.name === check.name || (job !== undefined && actionsJob(row.url) === job),
+          );
+          if (!known) checkRows.push(check);
         }
       }
       const expected = expectedRequiredChecks({ ...input, baseBranch: pinned.base.ref });
