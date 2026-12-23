@@ -8107,6 +8107,13 @@
         "vp test run --root apps/web --config vite.config.ts --project browser src/jones/navigation/hostPressureSuppression.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
         "node scripts/jones/check-boundary.ts --strict"
       ]
+    },
+    {
+      "id": "jones-device-stream-responsiveness",
+      "tests": ["packages/client-runtime/src/jones/device/streamResponsiveness.test.ts"],
+      "commands": [
+        "vp test run packages/client-runtime/src/jones/device/streamResponsiveness.test.ts --maxWorkers=1 --no-file-parallelism"
+      ]
     }
   ]
 }

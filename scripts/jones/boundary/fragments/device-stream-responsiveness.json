@@ -1,0 +1,21 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "device-stream-responsiveness",
+  "jonesOwnedPaths": [
+    "packages/client-runtime/src/jones/device/decodeOverload.ts",
+    "packages/client-runtime/src/jones/device/streamResponsiveness.test.ts",
+    "packages/client-runtime/src/jones/device/touchMoves.ts"
+  ],
+  "hookPaths": ["packages/client-runtime/src/device/stream.ts"],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "packages/client-runtime/src/device/stream.ts",
+      "to": "packages/client-runtime/src/jones/device/decodeOverload.ts"
+    },
+    {
+      "from": "packages/client-runtime/src/device/stream.ts",
+      "to": "packages/client-runtime/src/jones/device/touchMoves.ts"
+    }
+  ]
+}
