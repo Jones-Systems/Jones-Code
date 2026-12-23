@@ -11,6 +11,8 @@ export interface DirectDeviceGatewayConfig {
   readonly owner: string;
   readonly generation: string;
   readonly hubPort: number;
+  /** Sent only to the loopback hub, never to the media client. */
+  readonly hubToken: string;
   readonly hubEntry: string;
   readonly admissionPort: number;
 }
@@ -37,6 +39,8 @@ const pending = new Set();
 const closing = new Set();
 const sockets = new Set();
 let shuttingDown = false;
+// forwardHeaders drops the client's own authorization; the hub accepts only its session token.
+const hubHeaders = req => ({ ...forwardHeaders(policy, req.headers, hubOrigin), authorization: 'Bearer ' + config.hubToken });
 function reject(socket, status, origin) {
   const cors = origin ? 'Access-Control-Allow-Origin: ' + origin + '\r\nVary: Origin\r\n' : '';
   socket.end('HTTP/1.1 ' + status + ' Denied\r\n' + cors + 'Cache-Control: no-store\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
@@ -159,7 +163,7 @@ const server = http.createServer(async (req, res) => {
     return res.end(JSON.stringify({ owner: config.owner, generation: config.generation }));
   }
   const upstream = http.request(hubOrigin + input.path + stripQuery(input.search), {
-    method: input.method, headers: forwardHeaders(policy, req.headers, hubOrigin),
+    method: input.method, headers: hubHeaders(req),
   });
   let body;
   const cleanup = monitor(input, verdict, () => { upstream.destroy(); body?.destroy(); res.destroy(); });
@@ -194,7 +198,7 @@ server.on('upgrade', async (req, socket, head) => {
   if (verdict.kind === 'Unavailable') return reject(socket, 503, input.origin);
   if (verdict.kind === 'Denied') return wss.handleUpgrade(req, socket, head, client => closeClient(client, 1008));
   const upstream = new WebSocket(hubOrigin.replace(/^http/, 'ws') + input.path + stripQuery(input.search), {
-    headers: forwardHeaders(policy, req.headers, hubOrigin), handshakeTimeout: 10000, perMessageDeflate: false, maxPayload: 16 * 1024 * 1024,
+    headers: hubHeaders(req), handshakeTimeout: 10000, perMessageDeflate: false, maxPayload: 16 * 1024 * 1024,
   });
   let client;
   let relaying = true;

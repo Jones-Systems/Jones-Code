@@ -262,6 +262,14 @@ describe("remote helper lifecycle", () => {
             const secondHub = JSON.parse(
               await NodeFSP.readFile(NodePath.join(root, "hosts/two/hub.json"), "utf8"),
             );
+            // Every start reports the hub's own token, apart from the agent daemon's.
+            expect(firstHub.token).toBe(`fixture-${firstHub.pid}`);
+            for (const started of [manual, concurrent, first, reused]) {
+              expect(started.hubToken).toBe(firstHub.token);
+            }
+            expect(manual.token).toBeUndefined();
+            expect(first.token).toBe("test");
+            expect(second.hubToken).toBe(secondHub.token);
             await NodeFSP.writeFile(NodePath.join(root, `hosts/one/unhealthy-${firstHub.pid}`), "");
             let repaired = await invoke("one", "agent-start");
             expect(repaired.hubPort).not.toBe(first.hubPort);
@@ -329,6 +337,13 @@ describe("remote helper lifecycle", () => {
             const directRecord = JSON.parse(
               await NodeFSP.readFile(NodePath.join(root, "hosts/one/direct-gateway.json"), "utf8"),
             );
+            // The gateway authenticates to the hub itself; its token stays in a private file.
+            const gatewayScript = await NodeFSP.readFile(directRecord.entryPath, "utf8");
+            expect(JSON.parse(/^const config = (.+);/.exec(gatewayScript)![1]!).hubToken).toBe(
+              firstDirect.hubToken,
+            );
+            expect((await NodeFSP.stat(directRecord.entryPath)).mode & 0o777).toBe(0o600);
+            expect(directRecord).not.toHaveProperty("hubToken");
             expect(directRecord.owner).toBe("one");
             expect(directRecord.generation).toBe("generation-one");
             expect(firstDirect.directMedia.admissionPort).toBe(directRecord.admissionPort);
