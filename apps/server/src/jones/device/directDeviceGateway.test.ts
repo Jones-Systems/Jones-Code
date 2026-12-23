@@ -60,7 +60,9 @@ const fixture = async () => {
   let enteredAdmission: (() => void) | undefined;
   let cancelledAdmission: (() => void) | undefined;
   let wsConnections = 0;
+  const patches: string[] = [];
   const hub = NodeHttp.createServer((req, res) => {
+    if (req.method === "PATCH") req.on("data", (chunk: Buffer) => patches.push(chunk.toString()));
     requests.push({ url: req.url ?? "", headers: req.headers });
     // Like the real hub started with --require-token.
     if (!hubAccepts(req)) {
@@ -201,6 +203,7 @@ const fixture = async () => {
     hubPort,
     gatewayPort: gateway.port,
     requests,
+    patches,
     admissions,
     intervals,
     timeouts,
@@ -283,6 +286,44 @@ it("authenticates the owner probe and strips Hub credentials and wildcard CORS",
   expect(f.requests[0]?.headers.origin).toBe(`http://127.0.0.1:${f.hubPort}`);
   expect(f.intervals.size).toBe(0);
   expect(f.timeouts.size).toBe(0);
+});
+
+it("forwards only the two video sizes to the hub", async () => {
+  const f = await fixture();
+  const url = `${f.base}/vendor/serve-sim/helper/phone/stream-settings?${f.query}`;
+  const patch = (body: string) =>
+    fetch(url, {
+      method: "PATCH",
+      headers: { origin: "t3code://app", "content-type": "application/json" },
+      body,
+    });
+  const preflight = await fetch(url, {
+    method: "OPTIONS",
+    headers: {
+      origin: "t3code://app",
+      "access-control-request-method": "PATCH",
+      "access-control-request-headers": "content-type",
+    },
+  });
+  expect(preflight.headers.get("access-control-allow-methods")).toBe("PATCH");
+  for (const body of [
+    '{"maxDimension":640}',
+    '{"maxDimension":1280,"h264Bitrate":1}',
+    '{"h264Fps":1}',
+    "{",
+    `{"maxDimension":1280${" ".repeat(100_000)}}`,
+  ])
+    expect((await patch(body)).status).toBe(400);
+  expect(f.requests).toEqual([]);
+  for (const body of ['{ "maxDimension": 1280 }', '{"maxDimension":0}']) {
+    const response = await patch(body);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("result");
+  }
+  expect(f.patches).toEqual(['{"maxDimension":1280}', '{"maxDimension":0}']);
+  expect(f.admissions.at(-1)).toMatchObject({ method: "PATCH" });
+  expect((await fetch(url, { method: "POST", body: "{}" })).status).toBe(405);
+  expect(f.intervals.size).toBe(0);
 });
 
 it("fails closed for rejected origin, grant, route and oversized admission responses", async () => {
