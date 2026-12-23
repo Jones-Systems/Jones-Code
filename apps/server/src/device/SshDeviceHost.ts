@@ -28,7 +28,7 @@ import * as ServerConfig from "../config.ts";
 import { releaseAgentDeviceSession } from "./AgentDeviceTarget.ts";
 import * as DeviceHost from "./DeviceHost.ts";
 import { DeviceDirectGrants } from "../jones/device/DeviceDirectGrants.ts";
-import { registerDirectRetirement, directGatewayHealth } from "../jones/device/directLifecycle.ts";
+import { makeDirectRetirement, directGatewayHealth } from "../jones/device/directLifecycle.ts";
 import { openDirectAdmission } from "../jones/device/DeviceDirectAdmission.ts";
 import { makeDeviceHubOperations } from "./DeviceHubOperations.ts";
 import { quoteRemoteArg, remoteDeviceEnvironment, remoteDeviceScript } from "./sshDeviceScript.ts";
@@ -311,8 +311,7 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
   let wantsAgent = false;
   let ready: SshDeviceHostReady | null = null;
   let connectionScope: Scope.Closeable | null = null;
-  let retirementFailure: DeviceHost.DeviceHostError | null = null;
-  const currentRetirementFailure = (): DeviceHost.DeviceHostError | null => retirementFailure;
+  const directRetirement = makeDirectRetirement(config.id);
   let summary: DeviceHostSummary = {
     id: config.id,
     label: config.label,
@@ -375,19 +374,12 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
     connectionScope = scope;
     const generation = yield* random.uuidV4().pipe(Effect.orDie);
     let active = true;
-    yield* registerDirectRetirement({
+    yield* directRetirement.register({
       scope,
       direct,
       retire: provide(bootstrap(config, owner, "stop-direct", generation)),
       deactivate: () => {
         active = false;
-      },
-      onFailure: (cause) => {
-        retirementFailure = new DeviceHost.DeviceHostError({
-          hostId: config.id,
-          step: "retiring direct gateway",
-          cause,
-        });
       },
     });
     return yield* Effect.gen(function* () {
@@ -688,7 +680,6 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
             .pipe(Effect.result);
           if (result._tag === "Success") return;
           yield* onStatus("failed", result.failure.message);
-          if (retirementFailure) return;
           delay = Math.min(delay * 2, 30000);
         }
       }).pipe(Effect.forkIn(parentScope));
@@ -721,13 +712,12 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
     DeviceHost.DeviceHostError
   > {
     const direct = Boolean(config.directSshTarget && currentEndpoint);
-    const previousRetirementFailure = currentRetirementFailure();
-    if (previousRetirementFailure) return yield* previousRetirementFailure;
+    yield* directRetirement.settle;
     for (let attempt = 0; ; attempt++) {
       const result = yield* attemptConnection(direct).pipe(Effect.result);
       if (result._tag === "Success") return result.success;
       yield* closeConnection;
-      const failedRetirement = currentRetirementFailure();
+      const failedRetirement = directRetirement.owedFailure();
       if (failedRetirement) return yield* failedRetirement;
       // SSH binds after the reservation is released, so a competing bind needs fresh ports.
       // Reservation races can retry only after the captured generation is confirmed retired.

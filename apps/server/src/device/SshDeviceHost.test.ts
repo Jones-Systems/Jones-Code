@@ -680,7 +680,8 @@ it.effect(
       expect(unknown._tag).toBe("Failure");
       const modesBeforeRetry = modes.length;
       expect((yield* host.ensureReady(() => Effect.void).pipe(Effect.result))._tag).toBe("Failure");
-      expect(modes).toHaveLength(modesBeforeRetry + 1); // readiness probe only; no direct bootstrap retry
+      // The owed retirement is retried, but nothing starts until the host confirms it.
+      expect(modes.slice(modesBeforeRetry)).toEqual(["probe", "stop-direct"]);
       expect(forwards).toBe(0);
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
