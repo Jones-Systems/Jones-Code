@@ -14,6 +14,10 @@ import type { DevicePlatform } from "@t3tools/contracts";
 import { mFallback, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 import { createDecoderRecovery, DECODER_OVERLOAD } from "../jones/device/decodeOverload.ts";
+import type {
+  StreamDiagnostics,
+  StreamReconnectReason,
+} from "../jones/device/streamDiagnostics.ts";
 import { createTouchMoves } from "../jones/device/touchMoves.ts";
 
 export type DeviceStreamStatus = "connecting" | "streaming" | "error";
@@ -333,6 +337,8 @@ export interface DeviceStreamClient {
   readonly controlDuo: (command: DuoCommand) => void;
   readonly setDuoPanels: (panels: DuoPanelSinks | null) => void;
   readonly sendRawTouch: (phase: "begin" | "move" | "end", x: number, y: number) => void;
+  /** Starts recording into `diagnostics`, or stops with null. Off unless set. */
+  readonly setDiagnostics: (diagnostics: StreamDiagnostics | null) => void;
 }
 
 const HID_USAGE_BY_CODE: Readonly<Record<string, number>> = {
@@ -464,6 +470,7 @@ export function createDeviceStreamClient(
   let pendingOrientation: { requestId: number } | null = null;
   let iceGatheringDeadlineMs = ICE_GATHERING_TIMEOUT_MS;
   const decoderRecovery = createDecoderRecovery();
+  let diagnostics: StreamDiagnostics | null = null;
   let peer: { connection: RTCPeerConnection; sessionId: string; video: HTMLVideoElement } | null =
     null;
   const touchMoves = createTouchMoves<Uint8Array<ArrayBuffer> | string>({
@@ -595,6 +602,7 @@ export function createDeviceStreamClient(
 
   const fallBackToMjpeg = () => {
     if (stopped || mjpeg) return;
+    diagnostics?.fellBack("to-mjpeg");
     mjpeg = true;
     controller?.abort();
     controller = null;
@@ -614,11 +622,14 @@ export function createDeviceStreamClient(
       fail(resolve(msg("Could not display the device stream. Reconnect to try again.")));
       return;
     }
+    diagnostics?.painted(width, height);
     frameReceived();
   };
 
   const closeDecoder = () => {
     decoderEpoch++;
+    // Closing a decoder discards the frames it had not decoded yet.
+    diagnostics?.dropped(videoDecoder?.decodeQueueSize ?? 0);
     try {
       videoDecoder?.close();
     } catch {}
@@ -626,13 +637,14 @@ export function createDeviceStreamClient(
     awaitingKeyframe = true;
   };
 
-  const recoverDecoder = () => {
+  const recoverDecoder = (reason: "decoder-error" | "decoder-overload" = "decoder-error") => {
     if (serveSimOnly) {
       // A new AVCC request starts a fresh capture with a keyframe; there is no MJPEG.
       closeDecoder();
       controller?.abort();
     } else if (platform === "ios") fallBackToMjpeg();
     else {
+      diagnostics?.reconnected(reason);
       closeDecoder();
       connecting(resolve(msg("Video decoder restarted.")));
       requestKeyframe();
@@ -686,14 +698,19 @@ export function createDeviceStreamClient(
   };
 
   const decode = (isKey: boolean, data: Uint8Array, pts?: number | null) => {
+    diagnostics?.received(data.byteLength, videoDecoder?.decodeQueueSize ?? 0);
     if (!videoDecoder || videoDecoder.state !== "configured") return;
     if (awaitingKeyframe) {
-      if (!isKey) return;
+      if (!isKey) {
+        diagnostics?.dropped(1);
+        return;
+      }
       awaitingKeyframe = false;
     }
     if (videoDecoder.decodeQueueSize > SOFT_DECODE_QUEUE) {
+      diagnostics?.dropped(1);
       if (!avcc) {
-        recoverDecoder();
+        recoverDecoder("decoder-overload");
         return;
       }
       // Native IDRs are spaced by frame count, so an idle simulator may take
@@ -756,6 +773,7 @@ export function createDeviceStreamClient(
       videoGeneration === feedGeneration &&
       controller === videoController;
     let retryDetail: string | undefined;
+    let reconnectReason = "stream-ended" as StreamReconnectReason;
     let leaseEnd: string | undefined;
     try {
       const response = await fetch(httpUrl(videoPath), {
@@ -799,6 +817,7 @@ export function createDeviceStreamClient(
         const timer = setTimeout(() => {
           if (!isCurrent()) return;
           retryDetail = resolve(msg("Device stream stopped receiving video. Reconnecting…"));
+          reconnectReason = "stalled";
           videoController.abort();
         }, FIRST_FRAME_TIMEOUT_MS);
         videoReadTimer = timer;
@@ -874,12 +893,16 @@ export function createDeviceStreamClient(
       }
     } catch (cause) {
       if (!isCurrent()) return;
+      // Only a stall, an overload or a decoder error aborts the current request.
+      if (reconnectReason !== "stalled")
+        reconnectReason = videoController.signal.aborted ? "decoder-error" : "network";
       retryDetail ??= (cause as Error).message;
     }
     if (isCurrent()) {
       if (leaseEnd !== undefined) return fail(leaseEnded(leaseEnd, resolve));
       controller = null;
       const overloaded = videoController.signal.reason === DECODER_OVERLOAD;
+      diagnostics?.reconnected(overloaded ? "decoder-overload" : reconnectReason);
       videoController.abort();
       closeDecoder();
       if (overloaded) {
@@ -1013,6 +1036,7 @@ export function createDeviceStreamClient(
     const retry = (detail: string) => {
       clearWatchdog();
       if (!isCurrent()) return;
+      diagnostics?.reconnected("webrtc");
       closePeer();
       connecting(detail);
       scheduleRetry("video", () => void readWebRtc(settings));
@@ -1162,6 +1186,7 @@ export function createDeviceStreamClient(
     const settings = (await probeWebRtc()) ?? (locked ? { transport: "webrtc" as const } : null);
     if (stopped || generation !== session) return;
     if (!settings) return fail(failure);
+    diagnostics?.fellBack("to-webrtc");
     if (mjpeg) {
       mjpeg = false;
       releaseImage?.();
@@ -1208,7 +1233,10 @@ export function createDeviceStreamClient(
         },
       );
     });
-    for (const panel of panelClients) panel.start();
+    for (const panel of panelClients) {
+      panel.setDiagnostics(diagnostics);
+      panel.start();
+    }
   };
 
   const connectIosInput = async () => {
@@ -1373,6 +1401,7 @@ export function createDeviceStreamClient(
         return handleUnauthorized();
       events.onInputConnected(false, event.reason || `closed ${event.code}`);
       if (!inputOnly) {
+        diagnostics?.reconnected("network");
         configuring = false;
         connecting(event.reason || undefined);
       }
@@ -1485,10 +1514,22 @@ export function createDeviceStreamClient(
     }
   };
 
+  const currentTransport = () => {
+    if (stopped) return null;
+    if (mjpeg) return "mjpeg";
+    if (peer) return "webrtc";
+    return avcc ? "h264-http" : "h264-websocket";
+  };
+
   return {
     start,
     stop,
     setMjpegImage,
+    setDiagnostics(next) {
+      diagnostics = next;
+      if (!target.videoOnly) next?.attach(currentTransport);
+      for (const panel of panelClients) panel.setDiagnostics(next);
+    },
     controlDuo: duoControl.enqueue,
     sendRawTouch: (phase, x, y) => {
       if (platform === "ios")
