@@ -68,6 +68,8 @@ export function registerPreSessionFailureTests<E>(makeHarness: (input: Input) =>
     { driver: "codex", first: "terminal" },
     { driver: "claudeAgent", first: "terminal" },
     { driver: "claudeAgent", first: "recovery" },
+    { driver: "claudeAgent", first: "cancellation" },
+    { driver: "claudeAgent", first: "mode_change" },
   ] as const)(
     "settles unattended missing-source starts with sanitized evidence ($driver, $first first)",
     ({ driver, first }) =>
@@ -202,9 +204,19 @@ export function registerPreSessionFailureTests<E>(makeHarness: (input: Input) =>
         expect(serializeEvents(h.events)).not.toContain("PRIVATE_READ_DETAIL");
         expect(h.open).not.toHaveBeenCalled();
         expect(h.startRootRun).not.toHaveBeenCalled();
-        if (notice.type === "error")
+        if (notice.type === "error") {
           yield* assertTerminalQueueReaction(notice, "codex", null, "recovery", "start");
+          // Another provider's ordinary failure is no reason to hold this one's queue.
+          yield* assertTerminalQueueReaction(notice, "claudeAgent", null, "cancellation", "start");
+          yield* assertTerminalQueueReaction(notice, "claudeAgent", null, "mode_change", "start");
+        }
       }),
+  );
+
+  it.effect.each(["cancellation", "mode_change"] as const)(
+    "a healthy thread starts its next queued turn (%s first)",
+    (first) =>
+      assertTerminalQueueReaction(null, "claudeAgent", "/synthetic/checkout", first, "start"),
   );
 
   it.effect("a transient pre-session read retries into exactly one ordinary start", () =>
