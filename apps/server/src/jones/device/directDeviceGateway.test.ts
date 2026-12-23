@@ -18,8 +18,14 @@ interface FixtureWebSocketServer extends NodeEvents.EventEmitter {
 }
 const { WebSocket, WebSocketServer } = NodeModule.createRequire(nodeSocket)("ws") as {
   WebSocket: new (url: string, options?: { origin: string }) => FixtureWebSocket;
-  WebSocketServer: new (options: { server: NodeHttp.Server }) => FixtureWebSocketServer;
+  WebSocketServer: new (options: {
+    server: NodeHttp.Server;
+    verifyClient: (info: { req: NodeHttp.IncomingMessage }) => boolean;
+  }) => FixtureWebSocketServer;
 };
+const HUB_TOKEN = "fixture-hub-token";
+const hubAccepts = (req: NodeHttp.IncomingMessage) =>
+  req.headers.authorization === `Bearer ${HUB_TOKEN}`;
 const disposers: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const dispose of disposers.splice(0).toReversed()) await dispose();
@@ -56,6 +62,11 @@ const fixture = async () => {
   let wsConnections = 0;
   const hub = NodeHttp.createServer((req, res) => {
     requests.push({ url: req.url ?? "", headers: req.headers });
+    // Like the real hub started with --require-token.
+    if (!hubAccepts(req)) {
+      res.writeHead(401);
+      return res.end();
+    }
     if (req.url?.includes("stream.avcc")) {
       res.writeHead(200, { "content-type": "application/octet-stream" });
       res.write("frame");
@@ -69,7 +80,10 @@ const fixture = async () => {
     });
     res.end("result");
   });
-  const hubWs = new WebSocketServer({ server: hub });
+  const hubWs = new WebSocketServer({
+    server: hub,
+    verifyClient: ({ req }) => hubAccepts(req),
+  });
   const peers = new Set<InstanceType<typeof WebSocket>>();
   hubWs.on("connection", (socket: FixtureWebSocket) => {
     wsConnections++;
@@ -138,6 +152,7 @@ const fixture = async () => {
       owner: "owner",
       generation: "generation",
       hubPort,
+      hubToken: HUB_TOKEN,
       hubEntry: nodeSocket,
       admissionPort,
     }),
@@ -261,7 +276,9 @@ it("authenticates the owner probe and strips Hub credentials and wildcard CORS",
   expect(response.headers.get("access-control-allow-credentials")).toBeNull();
   expect(f.requests[0]?.url).toBe("/vendor/serve-sim/helper/phone/config");
   expect(f.requests[0]?.headers.cookie).toBeUndefined();
-  expect(f.requests[0]?.headers.authorization).toBeUndefined();
+  // The client's own credential is replaced by the hub's, which never travels back.
+  expect(f.requests[0]?.headers.authorization).toBe(`Bearer ${HUB_TOKEN}`);
+  expect(JSON.stringify([...response.headers])).not.toContain(HUB_TOKEN);
   expect(f.requests[0]?.headers.dpop).toBeUndefined();
   expect(f.requests[0]?.headers.origin).toBe(`http://127.0.0.1:${f.hubPort}`);
   expect(f.intervals.size).toBe(0);

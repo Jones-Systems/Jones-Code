@@ -136,6 +136,10 @@ it.effect.each([{ emulatorTooling: false, adbFails: false }])(
     }),
 );
 
+const isSimctlList = (command: string, args: ReadonlyArray<string>) =>
+  command === "sh" && args.some((arg) => arg.includes("simctl list devices"));
+const noSimulators = { code: 0, stdout: '{"devices":{}}', stderr: "" };
+
 const fixture = Effect.fn("fixture")(function* (
   onBoot: Effect.Effect<void> = Effect.void,
   bootError?:
@@ -280,8 +284,9 @@ const fixture = Effect.fn("fixture")(function* (
       );
     }),
   );
-  const run = (command: string, args: ReadonlyArray<string>) =>
-    command === "emulator"
+  const run = (command: string, args: ReadonlyArray<string>) => {
+    if (isSimctlList(command, args)) return Effect.succeed(noSimulators);
+    return command === "emulator"
       ? Effect.succeed({ code: 0, stdout: "Pixel_API_35\n", stderr: "" })
       : command === "adb" && args.join(" ") === "devices"
         ? Effect.sync(
@@ -295,6 +300,7 @@ const fixture = Effect.fn("fixture")(function* (
         : command === "adb" && args.includes("sys.boot_completed")
           ? Effect.succeed({ code: 0, stdout: "1\n", stderr: "" })
           : Ref.get(encoderResult);
+  };
   const hubDevices = makeDeviceHubOperations({
     hostId: LOCAL_DEVICE_HOST_ID,
     origin: "http://device.test",
@@ -997,6 +1003,7 @@ it.effect.each(["shutdown", "close"] as const)(
         undefined,
         undefined,
         {
+          prepare: Effect.void,
           bind: ({ session }) =>
             Effect.gen(function* () {
               if (pauseBind) {
@@ -1231,7 +1238,8 @@ it.effect.each([LOCAL_DEVICE_HOST_ID])(
   (hostId) =>
     Effect.gen(function* () {
       let enumeration = { code: 1, stdout: "private stdout", stderr: "private stderr" };
-      const run = () => Effect.sync(() => enumeration);
+      const run = (command: string, args: ReadonlyArray<string>) =>
+        Effect.sync(() => (isSimctlList(command, args) ? noSimulators : enumeration));
       const hubDevices = [
         { id: "iphone", name: "iPhone", platform: "ios", physical: false },
         { id: "phone", name: "Pixel", platform: "android", physical: true },

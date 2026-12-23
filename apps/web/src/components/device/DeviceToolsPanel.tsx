@@ -18,6 +18,7 @@ import {
 import { Spinner } from "~/components/ui/spinner";
 import { Switch } from "~/components/ui/switch";
 import { Toggle, ToggleGroup } from "~/components/ui/toggle-group";
+import { useStreamDiagnosticsSetting } from "~/jones/device/StreamDiagnostics";
 import { cn } from "~/lib/utils";
 import type { DeviceControls } from "./useDeviceControls";
 import { deviceEventLogAtom } from "./deviceHubAtoms";
@@ -94,6 +95,7 @@ export function DeviceToolsPanel(props: {
   const { device, controls } = props;
   const { detail, pending, error, foregroundApp, disabled, act } = controls;
   const settings = detail?.settings;
+  const [streamDiagnostics, setStreamDiagnostics] = useStreamDiagnosticsSetting();
   const isIos = device.platform === "ios";
   const gt = useGT();
 
@@ -288,6 +290,17 @@ export function DeviceToolsPanel(props: {
               onChange={(value) => act({ type: "setToggle", setting: "networkEnabled", value })}
             />
           )}
+        </Section>
+
+        {/* oxlint-disable-next-line t3code/no-untranslated-copy -- Diagnostic label quoted in reports; stays English. */}
+        <Section title="Stream">
+          <SwitchRow
+            // oxlint-disable-next-line t3code/no-untranslated-copy -- Diagnostic label quoted in reports; stays English.
+            label="Show stream diagnostics"
+            checked={streamDiagnostics}
+            disabled={false}
+            onChange={async (enabled) => setStreamDiagnostics(enabled)}
+          />
         </Section>
 
         <Section title={gt`Accessibility`}>

@@ -203,7 +203,10 @@ import {
   accountRoutingSocketLayer,
   makeAccountRoutingRpcHandlers,
 } from "./jones/accountRouting/rpcHandlers.ts";
-import { resolveLaunchAutoAccount } from "./jones/accountRouting/launchIngress.ts";
+import {
+  boundLaunchEvidenceLookup,
+  resolveLaunchAutoAccount,
+} from "./jones/accountRouting/launchIngress.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
@@ -3530,7 +3533,11 @@ export const layerWsRpc = (
                     OrchestrationV2ThreadLaunchError: (error) =>
                       error.deliveryEvidence !== undefined
                         ? Effect.fail(error)
-                        : threadLaunch.getDeliveryEvidence(input, { autoRequest: request }).pipe(
+                        : boundLaunchEvidenceLookup(
+                            input,
+                            error.cause,
+                            threadLaunch.getDeliveryEvidence(input, { autoRequest: request }),
+                          ).pipe(
                             Effect.flatMap((deliveryEvidence) =>
                               Effect.fail(
                                 new OrchestrationV2ThreadLaunchError({
@@ -3539,6 +3546,7 @@ export const layerWsRpc = (
                                   message: error.message,
                                   deliveryEvidence,
                                   cause: error.cause,
+                                  ...(error.threadIdTaken ? { threadIdTaken: true } : {}),
                                 }),
                               ),
                             ),

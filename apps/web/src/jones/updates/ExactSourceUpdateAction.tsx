@@ -75,6 +75,9 @@ export interface ExactSourceTarget {
   readonly subject?: "this app" | "this laptop" | undefined;
   readonly buttonLabel?: string | undefined;
   readonly compact?: boolean | undefined;
+  /** Keeps reports in a parent that stays mounted when the host withdraws this action. */
+  readonly feedback?: ExactSourceFeedback | undefined;
+  readonly onAttempt?: (() => void) | undefined;
 }
 
 /** An install whose response was lost, bound to the host state it was sent against. */
@@ -366,7 +369,45 @@ export async function performConfirmedInstall({
     : `Nothing was sent or confirmed. ${outcome.message}`;
 }
 
-type Report = { readonly tone: "error" | "info"; readonly text: string };
+interface Report {
+  readonly tone: "error" | "info";
+  readonly text: string;
+  /** The download a failed replacement was meant to retire. */
+  readonly retainedHandle?: string | undefined;
+}
+
+/** The latest attempt's report for one host. */
+export function useExactSourceFeedback(environmentId: EnvironmentId) {
+  const latest = useRef(0);
+  const [entry, setEntry] = useState<(Report & { readonly host: EnvironmentId }) | null>(null);
+  return {
+    report: entry?.host === environmentId ? entry : null,
+    /** Clears the old report. The returned setter is ignored once another attempt begins. */
+    begin: () => {
+      const attempt = ++latest.current;
+      setEntry(null);
+      return (report: Report) => {
+        if (latest.current === attempt) setEntry({ ...report, host: environmentId });
+      };
+    },
+  };
+}
+export type ExactSourceFeedback = ReturnType<typeof useExactSourceFeedback>;
+
+export function ExactSourceStatus({ tone, text }: Pick<Report, "tone" | "text">) {
+  return (
+    <span
+      role="status"
+      className={
+        tone === "error"
+          ? "col-span-full max-w-72 text-end text-destructive text-xs"
+          : "col-span-full max-w-72 text-end text-muted-foreground text-xs"
+      }
+    >
+      {text}
+    </span>
+  );
+}
 
 /**
  * Runs `work`, then `release`, whether `work` resolved or threw, so a rejected confirmation or
@@ -399,6 +440,8 @@ export function ExactSourceUpdateAction({
   subject,
   buttonLabel,
   compact = false,
+  feedback,
+  onAttempt,
   host,
 }: ExactSourceTarget & { readonly host: ExactSourceHost }) {
   const gt = useGT();
@@ -411,7 +454,8 @@ export function ExactSourceUpdateAction({
       void reconcileJonesExecution(environmentId, observedReceipt).catch(() => undefined);
   }, [environmentId, observedFreshness, observedReceipt]);
   const [working, setWorking] = useState<"download" | "install" | "plan" | null>(null);
-  const [report, setReport] = useState<Report | null>(null);
+  const ownFeedback = useExactSourceFeedback(environmentId);
+  const { report, begin } = feedback ?? ownFeedback;
   const inFlight = useRef(false);
   const replacementIds = useRef(new Map<string, string>());
   const decision =
@@ -450,7 +494,8 @@ export function ExactSourceUpdateAction({
           ? "install"
           : "download",
     );
-    setReport(null);
+    onAttempt?.();
+    const setReport = begin();
     await releaseAfter(
       async () => {
         const outcome = await performExactSourceStep({
@@ -471,7 +516,12 @@ export function ExactSourceUpdateAction({
         // Unknown work is also retained outside the notice, independent of target and revision.
         if (outcome.kind === "unknown") setReport({ tone: "info", text: outcome.message });
         else if (outcome.kind === "done") setReport({ tone: "info", text: outcome.message });
-        else if (outcome.kind !== "cancelled") setReport({ tone: "error", text: outcome.message });
+        else if (outcome.kind !== "cancelled")
+          setReport({
+            tone: "error",
+            text: outcome.message,
+            retainedHandle: step.kind === "replace-exact" ? step.replace.stagedHandle : undefined,
+          });
       },
       () => {
         inFlight.current = false;
@@ -493,16 +543,7 @@ export function ExactSourceUpdateAction({
   return (
     <>
       {status && (!compact || report !== null) ? (
-        <span
-          role="status"
-          className={
-            status.tone === "error"
-              ? "col-span-full max-w-72 text-end text-destructive text-xs"
-              : "col-span-full max-w-72 text-end text-muted-foreground text-xs"
-          }
-        >
-          {status.text}
-        </span>
+        <ExactSourceStatus tone={status.tone} text={status.text} />
       ) : null}
       {working !== null || decision.status === "ready" || buttonLabel !== undefined ? (
         <ExactActionButton

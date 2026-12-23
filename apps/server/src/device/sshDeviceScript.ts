@@ -1,4 +1,5 @@
 import { remoteXcodeReadinessSource } from "../jones/device/xcodeReadiness.ts";
+import { remoteRecordedProcessSource } from "../jones/device/recordedProcess.ts";
 import { directDeviceGatewaySource } from "../jones/device/directDeviceGateway.ts";
 import { deviceToolMaintenanceScript } from "./deviceToolMaintenance.ts";
 import { AGENT_DEVICE_VERSION, DEVICE_HUB_VERSION } from "./DeviceToolchain.ts";
@@ -46,6 +47,7 @@ const state = path.join(root, 'hosts', owner);
 const run = (command, args, options = {}) => spawnSync(command, args, { encoding: 'utf8', timeout: 30000, ...options });
 ` +
   remoteXcodeReadinessSource +
+  remoteRecordedProcessSource +
   String.raw`
 const read = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
 const write = (file, value) => { const tmp = file + '.' + process.pid; fs.writeFileSync(tmp, JSON.stringify(value), { mode: 0o600 }); fs.renameSync(tmp, file); };
@@ -78,12 +80,9 @@ const versions = () => {
   };
   return result.hub && result.agent ? result : undefined;
 };
-const stopHub = hub => {
-  if (!hub || hub.owner !== owner) return;
-  const command = run('ps', ['-p', String(hub.pid), '-o', 'command=']).stdout || '';
-  if (command.includes(hub.entryPath) && command.includes(String(hub.port))) {
-    try { process.kill(hub.pid, 'SIGTERM'); } catch {}
-  }
+const stopHub = (hub, file) => {
+  if (!hub || hub.owner !== owner || !isRecordedHub(hub, file)) return;
+  try { process.kill(hub.pid, 'SIGTERM'); } catch {}
 };
 const readGateway = file => {
   let value;
@@ -105,6 +104,7 @@ const stopGateway = async gateway => {
     const captured = first ? JSON.parse(first) : null;
     if (captured?.owner !== gateway.owner || captured?.generation !== gateway.generation) throw Error('Unconfirmed direct gateway script.');
   }
+  const file = path.join(state, 'direct-gateway.json');
   const inspect = () => {
     const result = run('ps', ['-ww', '-p', String(gateway.pid), '-o', 'stat=', '-o', 'command=']);
     if (result.error || (result.status !== 0 && result.status !== 1)) throw Error('Cannot inspect direct gateway PID.');
@@ -117,10 +117,13 @@ const stopGateway = async gateway => {
     if (!source || !command.endsWith(' ' + gateway.entryPath)) {
       // ps can read stat before exit and command after it. Confirm this exact PID is gone
       // before retiring its record; a still-live mismatch never authorizes a signal.
-      const current = run('ps', ['-p', String(gateway.pid), '-o', 'stat=']);
+      const current = run('ps', ['-p', String(gateway.pid), '-o', 'stat=', '-o', 'lstart='], { env: processTimeEnv });
       if (current.error || (current.status !== 0 && current.status !== 1)) throw Error('Cannot inspect direct gateway PID.');
       const currentState = (current.stdout || '').trim();
-      if (!currentState || /^Z\S*$/.test(currentState)) return false;
+      if (!currentState || /^Z\S*(?: .*)?$/.test(currentState)) return false;
+      // A process that started after the record took over the PID, so the gateway is gone.
+      const startTime = /^\S+ +(.*)$/.exec(currentState)?.[1];
+      if (startTime && startedAfterRecord(startTime, file)) return false;
       throw Error('Direct gateway PID identity changed.');
     }
     return true;
@@ -130,7 +133,6 @@ const stopGateway = async gateway => {
     const deadline = Date.now() + 5000;
     while (inspect()) { if (Date.now() >= deadline) throw Error('Direct gateway termination is unconfirmed.'); await sleep(25); }
   }
-  const file = path.join(state, 'direct-gateway.json');
   const current = readGateway(file);
   if (current && (current.owner !== gateway.owner || current.generation !== gateway.generation || current.pid !== gateway.pid || current.entryPath !== gateway.entryPath)) return;
   if (source !== undefined) {
@@ -257,11 +259,12 @@ const inspectPlatforms = () => {
       const gateway = readGateway(gatewayFile);
       if (direct && gateway?.owner === owner && gateway.generation === direct.generation) await stopGateway(gateway);
     }
-    if (mode === 'stop' && hub && hub.owner === owner) {
-      stopHub(hub);
-      fs.rmSync(hubFile, { force: true });
-    }
-    stopAgent();
+    try {
+      if (mode === 'stop' && hub && hub.owner === owner) {
+        stopHub(hub, hubFile);
+        fs.rmSync(hubFile, { force: true });
+      }
+    } finally { stopAgent(); }
     return;
   }
   // A start without agent tools means the server holds no claims, so a daemon still here is
@@ -287,8 +290,8 @@ const inspectPlatforms = () => {
   const emulatorExtraArgs = [cameraArgs.join(' '), process.env.EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS].filter(Boolean).join(' ');
   let hub = read(hubFile);
   // A hub recorded without a token predates --require-token and is replaced.
-  if (!hub || hub.owner !== owner || !hub.token || hub.entryPath !== hubEntry || hub.platform !== hubPlatform || hub.emulatorExtraArgs !== emulatorExtraArgs || !await healthy(hub.port, '/readyz')) {
-    stopHub(hub);
+  if (!hub || hub.owner !== owner || !hub.token || hub.entryPath !== hubEntry || hub.platform !== hubPlatform || hub.emulatorExtraArgs !== emulatorExtraArgs || !isRecordedHub(hub, hubFile) || !await healthy(hub.port, '/readyz')) {
+    stopHub(hub, hubFile);
     for (let attempt = 0; attempt < 5; attempt++) {
       const hubPort = await port();
       // The hub prints the session token it generates, so its log is private and read from here on.
@@ -311,7 +314,7 @@ const inspectPlatforms = () => {
       let listening = false;
       while (child.exitCode === null && child.signalCode === null) {
         if (await healthy(hub.port, '/readyz') && (hub.token = announcedToken())) { write(hubFile, hub); listening = true; break; }
-        if (Date.now() > deadline) { stopHub(hub); throw Error('Device hub did not become ready. See ' + path.join(state, 'hub.log')); }
+        if (Date.now() > deadline) { stopHub(hub, hubFile); throw Error('Device hub did not become ready. See ' + path.join(state, 'hub.log')); }
         await sleep(200);
       }
       if (listening) break;
@@ -328,7 +331,7 @@ const inspectPlatforms = () => {
     if (!/^[a-zA-Z0-9-]{1,128}$/.test(direct.generation)) throw Error('Invalid direct generation.');
     const admissionPort = await port();
     const entryPath = path.join(state, 'direct-gateway-' + direct.generation + '.cjs');
-    const config = { hostId: direct.hostId, owner, generation: direct.generation, hubPort: hub.port, hubEntry, admissionPort };
+    const config = { hostId: direct.hostId, owner, generation: direct.generation, hubPort: hub.port, hubToken: hub.token, hubEntry, admissionPort };
     fs.writeFileSync(entryPath, 'const config = ' + JSON.stringify(config) + ';\n' + gatewaySource, { mode: 0o600 });
     let log;
     let captured;
@@ -358,7 +361,10 @@ const inspectPlatforms = () => {
   const agentEntry = await install('agent-device', agentVersion, 'bin/agent-device.mjs');
   const previousAgent = read(agentFile)?.entryPath;
   let daemon = read(daemonFile);
-  if (daemon && (previousAgent !== agentEntry || !await healthy(daemon.httpPort, '/health'))) {
+  const daemonCommand = daemon ? recordedCommand(daemon.pid, daemonFile) : null;
+  // Nothing is left to stop once the recorded process is gone, whatever answers on its port.
+  if (daemonCommand === null) daemon = null;
+  if (daemon && (previousAgent !== agentEntry || !isAgentDaemon(daemonCommand, agentEntry) || !await healthy(daemon.httpPort, '/health'))) {
     const stopped = run(process.execPath, [previousAgent || agentEntry, 'daemon', 'stop', '--state-dir', state]);
     if (stopped.status !== 0) throw Error('Could not stop the previous agent-device version.');
     fs.rmSync(daemonFile, { force: true });
@@ -378,7 +384,7 @@ const inspectPlatforms = () => {
   const vendor = path.resolve(path.dirname(hubEntry), '../../vendor/serve-sim/dist');
   const optional = file => fs.existsSync(file) ? file : null;
   await pruneTools(path.join(root, 'tools'), [['expo-device-hub', hubVersion], ...(mode === 'agent-start' ? [['agent-device', agentVersion]] : [])], true).catch(() => {});
-  console.log(JSON.stringify({ nodePath: process.execPath, platforms, tools: versions(), hubPort: hub.port, ...agentResult, ...directResult,
+  console.log(JSON.stringify({ nodePath: process.execPath, platforms, tools: versions(), hubPort: hub.port, hubToken: hub.token, ...agentResult, ...directResult,
     helpers: { serveSimAxSettings: optional(path.join(vendor, 'simax/serve-sim-ax-settings')), serveSimCli: optional(path.join(vendor, 'serve-sim.js')) } }));
   } finally { releaseHost(); }
 })().catch(error => { console.error(error.message); process.exitCode = 1; });

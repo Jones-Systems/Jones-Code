@@ -7391,7 +7391,6 @@
     ["codec"],
     "-Stream des Duo-Panels nicht decodieren."
   ],
-  "657347e47cac502f": "Der Videodecoder ist in Verzug geraten. Verbinde neu…",
   "3701c1824a7a9640": "Der Gerätestream stockt. Verbinde neu…",
   "8c5e9c0debffcc50": "Verbindung zum Gerätestream fehlgeschlagen. Verbinde neu…",
   "b0dca0cc483e966f": "Der Gerätestream hat noch keine Netzwerkkandidaten gefunden. Neuer Versuch…",

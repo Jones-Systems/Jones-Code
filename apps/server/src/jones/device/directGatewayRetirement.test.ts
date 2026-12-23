@@ -60,6 +60,7 @@ const retire = async (
       unlinkSync: (path: string) => {
         if (!files.delete(path)) missing(path);
       },
+      statSync: () => ({ mtimeMs: Date.parse("2026-12-23T12:00:00Z") }),
     },
     "node:path": NodePath,
     "node:os": { homedir: () => home },
@@ -149,6 +150,24 @@ describe("captured direct gateway retirement", () => {
     const result = await retire([observed("Sl node /other-owner/gateway.cjs\n"), observed("Sl\n")]);
     expectRefused(result, "Direct gateway PID identity changed.");
     expect(result.files.get(entryPath)).toBe(source);
+    expect(result.signals).toEqual([]);
+  });
+
+  it("retires without a signal once the PID went to a process started after the record", async () => {
+    const result = await retire([
+      observed("Sl node /other-owner/gateway.cjs\n"),
+      observed("Sl Wed Dec 23 13:00:00 2026\n"),
+    ]);
+    expectRetired(result);
+    expect(result.signals).toEqual([]);
+  });
+
+  it("still refuses a foreign PID that was already running when the record was written", async () => {
+    const result = await retire([
+      observed("Sl node /other-owner/gateway.cjs\n"),
+      observed("Sl Wed Dec 23 11:00:00 2026\n"),
+    ]);
+    expectRefused(result, "Direct gateway PID identity changed.");
     expect(result.signals).toEqual([]);
   });
 

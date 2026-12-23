@@ -701,7 +701,7 @@
         "apps/server/src/jones/workspaceRecreation/Native.node-test.mjs",
         "apps/server/src/jones/orchestration-sync-597f909c/ThreadLaunchService.test.ts"
       ],
-      "scope": "C8 claim-held recreation from terminal receipts, exact stale registration removal with reflog refs, typed branch holds, explicit receipt-bound detached requests, new breadcrumbs and source-generation invalidation, and settlement restore deferring checkout work to the next turn. Pre-session failure settlement uses a Jones-owned phase classifier and a narrow start-service hook: exhausted ordinary reads and positively typed source refusals fail only the captured starting attempt, preserve failed-effect receipts, and use fixed provider_error notices. Pending lifecycle transitions are checked before source refusal. The shared start-test harness registers Jones-owned cases. The Orchestrator queue hook and QueueHoldProvenance recognize checkout_source_unavailable before startup across provider instances. Automatic recovery checks the latest run for that checkout failure even before the terminal handler records a hold. Tests cover both orderings, manual starts, successful successors and ordinary provider errors. Native-creation custody, interruptions, claim loss and unknown recreation retain their existing owners. V3 branch-only registry wire schema remains unchanged; detached recreation has native duty exclusion and provenance without claiming branch-only registry registration. Direct owner sends offer a durable workspace choice before opening a provider. Recovery uses the stored branch and a current fetch or an isolated conversation workspace and records the resulting binding with the selected answer. An automatic wake of a top-level thread (child result, notification or peer message) is parked instead: its run returns to the queue under a checkout hold, one question covers every waiting wake, the answer releases the same run, and a Stop, cancel or settle ends the wait. Orchestrator and start-service hooks call the Jones-owned WaitingWake module. The existing start and command harnesses cover the cross-boundary hooks, and the recovery fixture exercises native Git history and remote updates."
+      "scope": "C8 claim-held recreation from terminal receipts, exact stale registration removal with reflog refs, typed branch holds, explicit receipt-bound detached requests, new breadcrumbs and source-generation invalidation, and settlement restore deferring checkout work to the next turn. Pre-session failure settlement uses a Jones-owned phase classifier and a narrow start-service hook: exhausted ordinary reads and positively typed source refusals fail only the captured starting attempt, preserve failed-effect receipts, and use fixed provider_error notices. Pending lifecycle transitions are checked before source refusal. The shared start-test harness registers Jones-owned cases. The Orchestrator queue hook and QueueHoldProvenance recognize checkout_source_unavailable before startup across provider instances. Every automatic queue start checks the latest run for that checkout failure even before the terminal handler records a hold. Tests cover the terminal, recovery, unrelated-cancellation and managed-mode-change orderings, manual starts, successful successors, healthy threads and ordinary provider errors. Native-creation custody, interruptions, claim loss and unknown recreation retain their existing owners. V3 branch-only registry wire schema remains unchanged; detached recreation has native duty exclusion and provenance without claiming branch-only registry registration. Direct owner sends offer a durable workspace choice before opening a provider. Recovery uses the stored branch and a current fetch or an isolated conversation workspace and records the resulting binding with the selected answer. An automatic wake of a top-level thread (child result, notification or peer message) is parked instead: its run returns to the queue under a checkout hold, one question covers every waiting wake, the answer releases the same run, and a Stop, cancel or settle ends the wait. Orchestrator and start-service hooks call the Jones-owned WaitingWake module. The existing start and command harnesses cover the cross-boundary hooks, and the recovery fixture exercises native Git history and remote updates."
     },
     {
       "id": "workspace-retirement-settlement",
@@ -1645,6 +1645,7 @@
         "apps/server/src/jones/device/DeviceDirectGrants.test.ts",
         "apps/server/src/jones/device/DeviceServiceDirectLifecycle.test.ts",
         "apps/server/src/jones/device/directDeviceGateway.test.ts",
+        "apps/server/src/jones/device/sshHubAuthentication.test.ts",
         "apps/web/src/jones/device/DeviceStreamView.reconnect.browser.test.tsx",
         "apps/web/src/components/settings/deviceHostConnectionChecks.test.ts",
         "apps/web/src/jones/device/device.test.tsx",
@@ -1655,7 +1656,8 @@
         "apps/web/src/jones/files/AttachmentFilePreview.browser.test.tsx",
         "apps/web/src/jones/device/deviceStreamSession.test.ts",
         "apps/web/src/components/device/DeviceStreamView.browser.test.tsx",
-        "apps/server/src/jones/device/directGatewayRetirement.test.ts"
+        "apps/server/src/jones/device/directGatewayRetirement.test.ts",
+        "apps/server/src/jones/device/directRetirementRecovery.test.ts"
       ],
       "scope": "Adapted rebuild #80 direct device admission, generation-bound grants, server gateway lifecycle, desktop media tunnel IPC, shared media routing and proxy fallback. Existing device schemas, SSH host lifecycle, stream view and connection checks retain exact shared seams."
     },
@@ -3720,6 +3722,16 @@
       "scope": "Use native XCTest pixels for Simlock iOS simulator screenshots. The device toolkit gives the CLI density flags and reports the PNG's pixel dimensions. The shared host adapter and MCP toolkit own capture and response formatting. The existing integration fixtures cover platform-specific arguments and invalid dimensions."
     },
     {
+      "id": "ssh-recorded-process-identity",
+      "tests": ["apps/server/src/jones/device/recordedProcess.test.ts"],
+      "scope": "Prove that the PID in an SSH host's hub, agent daemon or direct gateway record is still the helper that wrote it before reusing or signalling it, using its command line and start time. sshDeviceScript.ts calls the generated checks where it already read those records. No change to local device hosts, record formats or agent-device's own retirement."
+    },
+    {
+      "id": "unlisted-simulators",
+      "tests": ["apps/server/src/jones/device/unlistedSimulators.test.ts"],
+      "scope": "List available iOS simulators that expo-device-hub omits because they have never been booted, on local and SSH hosts, with a bounded simctl read gated on completed Xcode setup. DeviceHubOperations.list holds the only hook; its private listing state cannot be wrapped without repeating the hub request. No simulator creation, erasure or Xcode installation."
+    },
+    {
       "id": "xcode-device-readiness",
       "tests": [
         "apps/server/src/jones/device/xcodeReadiness.test.ts",
@@ -5294,6 +5306,15 @@
       "id": "remove-host-pressure-warnings",
       "tests": ["apps/web/src/jones/navigation/hostPressureSuppression.browser.test.tsx"],
       "scope": "Unmount upstream host-pressure warning notices ('low on memory', 'almost out of disk space', 'overloaded') and per-thread culprit warning icons across web/desktop, mobile, and mobile-nitro, since Jones Code uses its own host status markers. Accepted shared edits remove mount points in SidebarThreadRow.tsx, ThreadUndoNotice.tsx, thread-list-v2-items.tsx, HomeScreen.tsx, ThreadListRow.tsx, and ThreadScreen.tsx while retaining upstream warning components, tests, wire contracts, and server telemetry (still used by providerAutoUpdater, environment MCP tools, and the opt-in ThreadDetailsMachineLoad section) for clean upstream syncs. knip.jsonc ignores the retained unmounted upstream UI modules and helpers."
+    },
+    {
+      "id": "device-stream-responsiveness",
+      "tests": [
+        "packages/client-runtime/src/jones/device/streamResponsiveness.test.ts",
+        "packages/client-runtime/src/jones/device/streamDiagnostics.test.ts",
+        "apps/web/src/jones/device/DeviceStreamView.reconnect.browser.test.tsx"
+      ],
+      "scope": "Recovers the AVCC video at once from a client decoder overload, with a bounded rate and without reporting a lost connection, and drops drag positions a newer one replaced. The shared stream client keeps small hooks into both modules; its network backoff, transports and input formats are unchanged. An opt-in overlay, switched in the device Tools panel, shows local stream counters."
     }
   ]
 }

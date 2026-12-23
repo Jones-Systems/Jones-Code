@@ -123,6 +123,10 @@
       "types": "./src/device/stream.ts",
       "default": "./src/device/stream.ts"
     },
+    "./jones/device/stream-diagnostics": {
+      "types": "./src/jones/device/streamDiagnostics.ts",
+      "default": "./src/jones/device/streamDiagnostics.ts"
+    },
     "./device/hub-access": {
       "types": "./src/device/hubAccess.ts",
       "default": "./src/device/hubAccess.ts"

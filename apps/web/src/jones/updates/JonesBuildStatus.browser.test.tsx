@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 import { EnvironmentId } from "@t3tools/contracts";
 import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
+import { unresolvedJonesExecution } from "../installStatus/execution";
 import { JonesBuildStatus } from "./JonesBuildStatus";
 import type { ExactSourceHost, ExactSourceTarget } from "./ExactSourceUpdateAction";
 import { page } from "vite-plus/test/browser";
@@ -172,6 +173,108 @@ describe("Jones build status", () => {
       alternativeHost.value = undefined;
       await page.viewport(1280, 800);
     }
+  });
+
+  describe("when the host clears the offer before refusing its replacement", () => {
+    const refusal = "The qualified alternative changed. Check again; the download was retained.";
+    /** Each host needs its own ID: the execution journal outlives a test. */
+    async function startReplacement(host: string) {
+      const hostId = EnvironmentId.make(host);
+      const withoutOffer: JonesUpdateState = {
+        ...available,
+        environmentId: hostId,
+        phase: "staged",
+        stagedHandle: "retained",
+        capability: { ...available.capability, exactSource: true, replaceStaged: true },
+      };
+      const offered = {
+        ...withoutOffer,
+        alternativeCandidate: {
+          checkedAt: "2026-10-29T00:00:00Z",
+          expiresAt: "2099-01-01T00:00:00Z",
+          provenance: { ...available.provenance!, sourceSha: "f".repeat(40), artifactId: 3 },
+        },
+      };
+      const reply = Promise.withResolvers<Awaited<ReturnType<ExactSourceHost["run"]>>>();
+      const run = vi.fn(() => reply.promise);
+      const snapshot = {
+        observation: { state: offered, freshness: "fresh" as const },
+        canOperate: true,
+      };
+      alternativeHost.value = {
+        snapshot,
+        readLatest: () => snapshot,
+        confirm: async () => true,
+        run,
+      };
+      const screen = await renderStatus({ state: offered, environmentId: hostId });
+      await act(async () => buttonNamed(screen.container, "Replace download").click());
+      await expect.poll(() => run.mock.calls.length).toBe(1);
+      const show = (props: Partial<Parameters<typeof JonesBuildStatus>[0]>) =>
+        screen.rerender(
+          statusUi({ state: withoutOffer, environmentId: hostId, ...props }, screen.onRequest),
+        );
+      await show({});
+      expect(buttonNamed(screen.container, "Replace download")).toBeUndefined();
+      const refuse = () =>
+        act(async () => {
+          reply.resolve(
+            AsyncResult.success({ ...withoutOffer, phase: "blocked" as const, message: refusal }),
+          );
+          // The journal releases the host once the answer has been handled.
+          await expect.poll(() => unresolvedJonesExecution(hostId)).toBeUndefined();
+        });
+      return { screen, show, refuse, withoutOffer };
+    }
+
+    it("keeps the refusal beside the retained download until the next check", async () => {
+      const { screen, show, refuse, withoutOffer } = await startReplacement("offer-cleared-check");
+      await using _ = screen;
+      await refuse();
+      await expect.poll(() => screen.container.textContent).toContain(refusal);
+      expect(screen.container.textContent).toContain("Downloaded0368cbb");
+      expect(buttonNamed(screen.container, "Install").disabled).toBe(false);
+
+      // Another host, or another download on this one, never inherits it.
+      const other = EnvironmentId.make("offer-cleared-other");
+      await show({ environmentId: other, state: { ...withoutOffer, environmentId: other } });
+      expect(screen.container.textContent).not.toContain(refusal);
+      await show({ state: { ...withoutOffer, stagedHandle: "later-download" } });
+      expect(screen.container.textContent).not.toContain(refusal);
+      await show({});
+      expect(screen.container.textContent).toContain(refusal);
+
+      await act(async () => buttonNamed(screen.container, "Check").click());
+      expect(screen.onRequest).toHaveBeenCalledWith({ action: "check" });
+      expect(screen.container.textContent).not.toContain(refusal);
+      expect(screen.container.textContent).toContain("Downloaded0368cbb");
+    });
+
+    it("drops a refusal that arrives after a later check", async () => {
+      const { screen, refuse } = await startReplacement("offer-cleared-late");
+      await using _ = screen;
+      await act(async () => buttonNamed(screen.container, "Check").click());
+      await refuse();
+      expect(screen.container.textContent).not.toContain(refusal);
+      expect(screen.container.textContent).toContain("Downloaded0368cbb");
+    });
+
+    it("clears the refusal when Match laptop starts a new attempt", async () => {
+      const { screen, show, refuse } = await startReplacement("offer-cleared-match");
+      await using _ = screen;
+      await refuse();
+      await expect.poll(() => screen.container.textContent).toContain(refusal);
+      await show({
+        renderExtraAction: (onAttempt) => (
+          <button type="button" onClick={onAttempt}>
+            Match laptop
+          </button>
+        ),
+      });
+      expect(screen.container.textContent).toContain(refusal);
+      await act(async () => buttonNamed(screen.container, "Match laptop").click());
+      expect(screen.container.textContent).not.toContain(refusal);
+    });
   });
 
   const failed: JonesUpdateState = {

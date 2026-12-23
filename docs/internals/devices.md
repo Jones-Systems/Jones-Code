@@ -146,6 +146,18 @@ WebCodecs is secure-context only, so the viewer probes `isConfigSupported` and f
 MJPEG on iOS when decoding is unavailable. Android's SEMU socket has no MJPEG;
 there the panel reports that it cannot decode.
 
+When a viewer's own decoder falls behind on AVCC, it reopens the stream for a fresh
+keyframe at once, at most once a second, and keeps the last frame up. It does not
+report this as a disconnect: a direct media route gives up its tunnel on a disconnect.
+Network failures keep the one-second retry. Drag moves are sent at most once per 60 Hz
+frame and wait while the input socket is backed up; begin, end and the last position
+before an end are always sent in order.
+
+**Show stream diagnostics** in the Tools panel overlays frame rates, frame gaps, drops and
+reconnects, counted in memory by this browser only. Reasons are fixed names rather than error
+text, which can carry a credentialed URL. WebRTC and MJPEG values the browser does not report
+show as not available.
+
 serve-sim can also be locked to WebRTC, as on Expo Simulators, and then refuses
 AVCC with a 409 naming the transport. The viewer still asks for AVCC first, so
 hubs that serve it pay nothing, and switches on that 409, or when its MJPEG
