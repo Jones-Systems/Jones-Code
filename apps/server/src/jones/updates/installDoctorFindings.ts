@@ -15,14 +15,33 @@ export interface DoctorFinding {
   readonly store?: string;
   readonly transactionId?: string | null;
   readonly class?: string;
+  readonly path?: string;
+  readonly field?: string;
   readonly reason: string;
   /** `t3 jones install doctor --fix` can settle it. */
   readonly fixable: boolean;
   readonly hint: string;
 }
 
+const holdDetails = {
+  path: Schema.optionalKey(Schema.String),
+  field: Schema.optionalKey(Schema.String),
+  heldSince: Schema.optionalKey(Schema.String),
+  reclaimableBytes: Schema.optionalKey(Schema.Number),
+  issues: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        path: Schema.String,
+        field: Schema.String,
+        reason: Schema.String,
+      }),
+    ),
+  ),
+};
+
 /** The helper's `--inspect-install-retention` output: a proposal, or a hold with its reason. */
 export const InstallRetentionReport = Schema.Struct({
+  ...holdDetails,
   protocol: Schema.Literal(1),
   operation: Schema.Literal("install-retention"),
   status: Schema.optionalKey(Schema.String),
@@ -40,7 +59,10 @@ export type RetentionInspection =
       readonly kept: number;
       readonly candidates: number;
     }
-  | { readonly status: "held"; readonly reason: string }
+  | ({ readonly status: "held"; readonly reason: string } & Pick<
+      InstallRetentionReport,
+      keyof typeof holdDetails
+    >)
   | { readonly status: "could-not-inspect"; readonly reason: string };
 
 const LOCK_BUSY =
@@ -50,7 +72,17 @@ export function retentionInspection(report: InstallRetentionReport): RetentionIn
   if (report.status === "held")
     return report.reason === "busy"
       ? { status: "could-not-inspect", reason: "busy" }
-      : { status: "held", reason: report.reason ?? "unspecified" };
+      : {
+          status: "held",
+          reason: report.reason ?? "unspecified",
+          ...(report.path === undefined ? {} : { path: report.path }),
+          ...(report.field === undefined ? {} : { field: report.field }),
+          ...(report.heldSince === undefined ? {} : { heldSince: report.heldSince }),
+          ...(report.reclaimableBytes === undefined
+            ? {}
+            : { reclaimableBytes: report.reclaimableBytes }),
+          ...(report.issues === undefined ? {} : { issues: report.issues }),
+        };
   if (report.status !== undefined || report.mode === undefined)
     return {
       status: "could-not-inspect",
@@ -87,29 +119,54 @@ const FIX_HINTS: Readonly<Record<string, string>> = {
 const RETENTION_HELD_HINT =
   "Install retention is held, so older recovery material is kept rather than cleaned up. Installing is not blocked; reconcile the reason before approving retention cleanup.";
 
-function retentionFinding(retention: RetentionInspection): DoctorFinding | undefined {
+function retentionFindings(retention: RetentionInspection, now?: number): DoctorFinding[] {
   switch (retention.status) {
     case "proposed":
-      return undefined;
-    case "held":
-      return {
-        severity: "holds-cleanup-only",
+      return [];
+    case "held": {
+      const overdue =
+        now !== undefined &&
+        retention.heldSince !== undefined &&
+        now - Date.parse(retention.heldSince) > 3 * 86400000;
+      const large = (retention.reclaimableBytes ?? 0) > 20_000_000_000;
+      const evidence = [
+        retention.heldSince && `Held since ${retention.heldSince}.`,
+        retention.reclaimableBytes !== undefined &&
+          `Estimated reclaimable bytes: ${retention.reclaimableBytes}.`,
+      ]
+        .filter(Boolean)
+        .join(" ");
+      const issues = retention.issues?.length ? retention.issues : [retention];
+      return issues.map(({ reason, path, field }) => ({
+        severity: overdue || large ? "could-not-inspect" : "holds-cleanup-only",
         source: "retention",
-        reason: retention.reason,
+        ...(reason.startsWith("stale-attempt-selection:")
+          ? { class: "stale-attempt-selection" }
+          : reason.startsWith("marker-identity-mismatch:")
+            ? { class: "marker-identity-mismatch" }
+            : {}),
+        ...(path === undefined ? {} : { path }),
+        ...(field === undefined ? {} : { field }),
+        reason,
         fixable: false,
-        hint: RETENTION_HELD_HINT,
-      };
+        hint: [path && `${path} (${field ?? "unknown field"}).`, evidence, RETENTION_HELD_HINT]
+          .filter(Boolean)
+          .join(" "),
+      }));
+    }
     case "could-not-inspect":
-      return {
-        severity: "could-not-inspect",
-        source: "retention",
-        reason: retention.reason,
-        fixable: false,
-        hint:
-          retention.reason === "busy"
-            ? LOCK_BUSY
-            : "Install retention could not be inspected, so cleanup holds are unknown.",
-      };
+      return [
+        {
+          severity: "could-not-inspect",
+          source: "retention",
+          reason: retention.reason,
+          fixable: false,
+          hint:
+            retention.reason === "busy"
+              ? LOCK_BUSY
+              : "Install retention could not be inspected, so cleanup holds are unknown.",
+        },
+      ];
   }
 }
 
@@ -117,6 +174,7 @@ function retentionFinding(retention: RetentionInspection): DoctorFinding | undef
 export function doctorFindings(
   report: DoctorResult,
   retention: RetentionInspection,
+  now?: number,
 ): ReadonlyArray<DoctorFinding> {
   const findings: DoctorFinding[] = [];
   if (report.status === "refused")
@@ -144,8 +202,7 @@ export function doctorFindings(
       hint: fixHint ?? installDoctorHoldHint(entry.reason),
     });
   }
-  const held = retentionFinding(retention);
-  if (held !== undefined) findings.push(held);
+  findings.push(...retentionFindings(retention, now));
   return findings;
 }
 
