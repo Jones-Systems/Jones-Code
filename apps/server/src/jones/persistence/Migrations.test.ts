@@ -534,6 +534,7 @@ it.effect(
           [199, "ThreadChecklistsMulti"],
           [200, "WorkstreamDescriptions"],
           [201, "ReactiveAccountLimits"],
+          [202, "SidebarProfiles"],
         ],
       );
       assert.deepStrictEqual(
@@ -817,6 +818,7 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [199, "ThreadChecklistsMulti"],
       [200, "WorkstreamDescriptions"],
       [201, "ReactiveAccountLimits"],
+      [202, "SidebarProfiles"],
     ]);
     const proofs = yield* sql<{
       native_command_id: string;

@@ -69,6 +69,7 @@ export type EnvironmentSubscriptionRpcTag =
   | "attentionInbox.subscribe"
   | "messageOrigins.subscribe"
   | "threadChecklist.subscribe"
+  | "sidebarProfiles.subscribe"
   | typeof WS_METHODS.providerAuthSubscribe
   | typeof WS_METHODS.providerInstallSubscribe
   | typeof ORCHESTRATION_V2_WS_METHODS.subscribeShell
