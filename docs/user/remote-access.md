@@ -159,6 +159,11 @@ machine whose link was renewed since it started; stop its thread there instead.
 If the other machine revokes the link, or the link is removed here, the task
 fails with that reason.
 
+If a link expires while a thread here is waiting for an answer from a thread
+there, it keeps waiting and gets the answer after you link again. Forgetting the
+link here, or revoking it there before it expires, ends the wait without an
+answer.
+
 ### Share thread worktrees with a linked machine
 
 On the machine that holds the worktrees, open **Settings → Environments →
