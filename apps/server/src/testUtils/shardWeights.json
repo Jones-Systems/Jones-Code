@@ -598,7 +598,6 @@
   "src/jones/providerSwitchBeforeStart/providerSwitchBeforeStart.guards.test.ts": 5.523,
   "src/jones/providerSwitchBeforeStart/providerSwitchBeforeStart.test.ts": 2.169,
   "src/jones/providers/TextGeneration.test.ts": 1.054,
-  "src/jones/pullRequest/pullRequestScopeLocks.test.ts": 0.173,
   "src/jones/pullRequestCi/GitHubCiStatus.test.ts": 1.042,
   "src/jones/pullRequestCi/PullRequestCiStatus.test.ts": 1.182,
   "src/jones/pullRequestWatch/checkObservation.test.ts": 0.174,
