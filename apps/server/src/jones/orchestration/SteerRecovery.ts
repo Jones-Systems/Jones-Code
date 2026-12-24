@@ -1,14 +1,13 @@
-import {
-  CommandId,
-  type MessageId,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2ProviderTurn,
-  type OrchestrationV2Run,
-  type OrchestrationV2ServerCommand,
-  type OrchestrationV2StoredEvent,
-  type OrchestrationV2TurnItem,
-  type OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
+import { CommandId, type MessageId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2ProviderTurn,
+  OrchestrationV2Run,
+  OrchestrationV2ServerCommand,
+  OrchestrationV2StoredEvent,
+  OrchestrationV2TurnItem,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
 import type { CommandReceiptV2 } from "../../orchestration-v2/CommandReceiptStore.ts";
 import type { OrchestrationEffectV2 } from "../../orchestration-v2/EffectOutbox.ts";
 import * as Context from "effect/Context";

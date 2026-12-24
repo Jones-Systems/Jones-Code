@@ -6,21 +6,14 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 
 import * as Fiber from "effect/Fiber";
 import * as Deferred from "effect/Deferred";
-import { OrchestrationV2ThreadStreamItem } from "@t3tools/contracts";
+import { CommandId, EventId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
+import { GitCommandError } from "@t3tools/contracts/git";
+import { OrchestrationV2ThreadStreamItem } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { subscribeOrchestrationV2Thread } from "../ws.ts";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import {
-  GitCommandError,
-  ChatAttachmentId,
-  CommandId,
-  EventId,
-  MessageId,
-  ProjectId,
-  ProviderInstanceId,
-  ProviderDriverKind,
-  ThreadId,
-} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -34,7 +27,8 @@ import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as PtyAdapter from "@t3tools/shared/PtyAdapter";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProcessRunner from "../processRunner.ts";

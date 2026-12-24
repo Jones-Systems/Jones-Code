@@ -1,14 +1,9 @@
 import { expect, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  EventId,
-  OrchestrationV2ConversationMessageJson,
-  ProjectId,
-  ProviderInstanceId,
-  ThreadId,
-  mobileDispatcherRequestPrefix,
-} from "@t3tools/contracts";
+import { EnvironmentId, EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { mobileDispatcherRequestPrefix } from "@t3tools/contracts/jones/dispatcher";
 import { newPersonalWorkstream } from "@t3tools/contracts/jones/workstreamsPersonal";
+import { OrchestrationV2ConversationMessageJson } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Context from "effect/Context";

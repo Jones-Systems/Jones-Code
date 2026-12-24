@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { T } from "gt-react";
 import type { CSSProperties, ReactNode } from "react";
 import { Badge } from "../../components/ui/badge";

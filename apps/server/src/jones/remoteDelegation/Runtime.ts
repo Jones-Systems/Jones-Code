@@ -1,21 +1,22 @@
 import type { LinkedDelegatedSendResult } from "./SendProof.ts";
 import * as DurableFollowUp from "./FollowUp.ts";
 import {
-  canonicalJsonDigest,
   CommandId,
   type EnvironmentId,
   NodeId,
+  type ProjectId,
+  type RunId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
+import type { OrchestrationV2RemoteTaskChild } from "@t3tools/contracts/orchestrationV2";
+import {
   OrchestratorMcpCapabilitiesInput,
   OrchestratorMcpCapabilitiesResult,
   OrchestratorMcpFailure,
   type OrchestratorMcpTaskCancelResult,
-  type OrchestrationV2RemoteTaskChild,
-  type ProjectId,
-  type ProviderInstanceId,
-  ProviderDriverKind,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
+import { type ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -353,16 +354,20 @@ export const make = Effect.gen(function* () {
             : yield* withFailureEvidence(lifecycle.replay(previous.commandId, input));
         if (resumed !== undefined) return { ...resumed, ...lookupKey };
       }
-      const parent = yield* threads.getThreadRecords(scope.thread.threadId, ["runs"]).pipe(
-        Effect.mapError(
-          () =>
-            // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
-            new OrchestratorMcpFailure({
-              code: "thread_not_found",
-              message: "The calling thread was not found.",
-            }),
-        ),
-      );
+      const parent = yield* threads
+        .getThreadRecords(scope.thread.threadId, ["runs"], {
+          runStatuses: ThreadManagement.ACTIVE_RUN_STATUSES,
+        })
+        .pipe(
+          Effect.mapError(
+            () =>
+              // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
+              new OrchestratorMcpFailure({
+                code: "thread_not_found",
+                message: "The calling thread was not found.",
+              }),
+          ),
+        );
       const parentRun = parent.runs
         .filter(ThreadManagement.isActiveRun)
         .toSorted((left, right) => right.ordinal - left.ordinal)[0];

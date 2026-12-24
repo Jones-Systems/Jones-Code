@@ -1,14 +1,11 @@
 import { assert, it, describe } from "@effect/vitest";
+import { EventId, ThreadId, ProviderThreadId, RunId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderRuntimeEvidenceCapture } from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import {
-  EventId,
-  ThreadId,
-  ProviderThreadId,
   OrchestrationV2AppThread,
   OrchestrationV2ProviderThread,
-  type ProviderRuntimeEvidenceCapture,
-  ProviderDriverKind,
-  RunId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

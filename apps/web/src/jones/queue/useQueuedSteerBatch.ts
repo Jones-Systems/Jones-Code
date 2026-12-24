@@ -4,7 +4,7 @@ import {
   deriveQueuedSteerBatch,
 } from "@t3tools/client-runtime/jones/queue";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
-import { CommandId, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
+import { CommandId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import { randomUUID } from "../../lib/utils";
 import { useState } from "react";
 import { serverEnvironment } from "../../state/server";

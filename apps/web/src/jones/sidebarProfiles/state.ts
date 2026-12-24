@@ -11,7 +11,7 @@ import {
   type SidebarProfile,
 } from "@t3tools/contracts/jones/sidebarProfiles";
 import * as Schema from "effect/Schema";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import {
   composerDraftHasUserContent,
   useComposerDraftStore,

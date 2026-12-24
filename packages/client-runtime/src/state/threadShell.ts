@@ -4,18 +4,17 @@ import {
   isDelegatedTaskShownUnderParent,
   pendingSubagentRequestsByThread,
 } from "@t3tools/shared/jones/threadAttention";
-import type {
-  EnvironmentId,
-  OrchestrationV2ShellSnapshot,
-  OrchestrationV2ThreadFamily,
-  ProjectId,
-  ScopedProjectRef,
-  ScopedThreadRef,
-  ThreadId,
-} from "@t3tools/contracts";
-import { isListedThreadLineage, type OrchestrationV2ThreadShell } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts/environment";
+import {
+  type OrchestrationV2ShellSnapshot,
+  type OrchestrationV2ThreadFamily,
+  isListedThreadLineage,
+  type OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { sameData, sameDataIgnoring } from "./sameData.ts";
 import { getShellArrayReplacementIndex } from "./shellReducer.ts";
 

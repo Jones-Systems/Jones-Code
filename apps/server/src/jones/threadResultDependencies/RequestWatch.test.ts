@@ -1,6 +1,6 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { assert, describe, it } from "@effect/vitest";
-import { EnvironmentId, MessageId, TurnItemId } from "@t3tools/contracts";
+import { EnvironmentId, MessageId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import * as Exit from "effect/Exit";
 import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
@@ -67,6 +67,7 @@ const observationPorts = (continuation?: {
         restartContinuationPending: continuation?.pending ?? (() => Effect.succeed(false)),
         awaitRestartContinuation: () => continuation?.await ?? Effect.void,
         delegatedTaskResultPending: () => continuation?.resultPending?.() ?? Effect.succeed(false),
+        recoveredQuestionPending: () => Effect.succeed(false),
       });
     }),
   );

@@ -1,8 +1,8 @@
-import {
-  CommandId,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2TurnItem,
-} from "@t3tools/contracts";
+import { CommandId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Context from "effect/Context";

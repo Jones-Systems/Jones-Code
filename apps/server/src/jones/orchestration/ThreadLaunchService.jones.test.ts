@@ -10,21 +10,14 @@ import * as WorktreeSetupTracker from "../../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../../project/ProjectCloneTracker.ts";
 import * as TerminalManager from "../../terminal/Manager.ts";
 import { assert, it, vi } from "@effect/vitest";
-import {
-  CommandId,
-  GitCommandError,
-  MessageId,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ServerProvider,
-  type VcsRef,
-  ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { GitCommandError, type VcsRef } from "@t3tools/contracts/git";
 import {
   LaunchDeliveryEvidence,
   initialMessageCommandId,
 } from "@t3tools/contracts/jones/deliveryEvidence";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

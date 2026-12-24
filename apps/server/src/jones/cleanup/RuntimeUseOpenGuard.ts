@@ -9,7 +9,7 @@ import {
   OrchestrationV2ProviderThreadJson,
   type OrchestrationV2ProviderThread,
   OrchestrationV2RuntimeRequestJson,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import type { ProviderAdapterRuntimeRequestResponseInput } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

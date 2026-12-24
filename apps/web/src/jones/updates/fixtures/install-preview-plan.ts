@@ -1,19 +1,22 @@
 import { randomUUID } from "../../../lib/utils";
-import { EnvironmentId, type DesktopUpdateState } from "@t3tools/contracts";
-import type {
-  JonesInstallPlan,
-  JonesInstallPlanGrant,
-  JonesInstallPlanHostOperation,
-  JonesInstallPlanRequest,
-  JonesInstallPlanResult,
-  JonesInstallPlanState,
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
+import type { FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
+import {
+  type JonesInstallPlan,
+  type JonesInstallPlanGrant,
+  type JonesInstallPlanHostOperation,
+  type JonesInstallPlanRequest,
+  type JonesInstallPlanResult,
+  type JonesInstallPlanState,
+  JonesInstallPlan as PlanSchema,
+  JonesInstallPlanState as PlanStateSchema,
 } from "@t3tools/contracts/jones/installPlan";
 import type {
   JonesOperationReceipt,
   JonesOperationStartInput,
 } from "@t3tools/contracts/jones/jonesOperations";
 import type { JonesUpdateProgress, JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
-import type { FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
 import {
   applyEdit,
   deviceHasPriorInstallForLatestDownload,
@@ -27,10 +30,6 @@ import {
   deviceState,
 } from "@t3tools/client-runtime/jones/install-plan";
 import { JonesOperationNotSentError } from "@t3tools/client-runtime/jones/updates";
-import {
-  JonesInstallPlan as PlanSchema,
-  JonesInstallPlanState as PlanStateSchema,
-} from "@t3tools/contracts/jones/installPlan";
 import * as Schema from "effect/Schema";
 import { createInstallStatusStore, type InstallStatusStore } from "../../installStatus/panelUi";
 import type { InstallPlanServices } from "../../installStatus/services";

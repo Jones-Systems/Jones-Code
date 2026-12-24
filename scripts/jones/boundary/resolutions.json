@@ -60,20 +60,20 @@
     },
     {
       "from": "apps/server/src/jones/platformCompatibility/testkit/RpcInitialMemory.fixture.mjs",
-      "sourceSha256": "0ff5efa66da9a68c8bd6aa17f9d38f6c39d002407b3a0770f97481ca37a023dd",
+      "sourceSha256": "d9e036e7ad67377506ef6f84122b99a7c006d86048eed18cb16f7a917d7622a3",
       "expression": "NodeURL.pathToFileURL(require.resolve(\"effect/\" + name))",
       "reason": "Jones-restored subprocess fixture resolves Effect modules from its caller-supplied synthetic workspace; external dependency loader is unsupported.",
       "anchors": [
         {
           "path": "apps/server/package.json",
-          "sha256": "fb102d875f98113c20a3b786fdbc168f0bd547abe6b7a8e876ef757d115b4a71"
+          "sha256": "376c60afbc1bc54d20bf32bb013e61696d712fab8d17bd74e16f0ca92b0767b8"
         }
       ],
       "targets": []
     },
     {
       "from": "apps/server/src/jones/platformCompatibility/testkit/RpcInitialMemory.fixture.mjs",
-      "sourceSha256": "0ff5efa66da9a68c8bd6aa17f9d38f6c39d002407b3a0770f97481ca37a023dd",
+      "sourceSha256": "d9e036e7ad67377506ef6f84122b99a7c006d86048eed18cb16f7a917d7622a3",
       "expression": "NodeURL.pathToFileURL(root + \"/apps/server/src/\" + file + \".ts\")",
       "reason": "Jones-restored subprocess fixture loads a finite local module list from a caller-supplied root. Source-byte binding fixes that list; each listed target still receives boundary checking.",
       "anchors": [],
@@ -86,7 +86,7 @@
     },
     {
       "from": "apps/mobile/src/features/browser/PreviewStreamWebView.tsx",
-      "sourceSha256": "7003dc741162fc3940e1b207d8c953ed96ea295705a8241fa58f68695c16e797",
+      "sourceSha256": "c8b58d4b2e4c4ded7e5a672f8f7c3c7226088794b9740e288aeddd4b618059ad",
       "expression": "\"@t3tools/mobile-preview-stream\"",
       "reason": "Metro supplies this generated browser-script module from the pinned generator; generated output is not read or claimed verified.",
       "anchors": [
@@ -100,7 +100,7 @@
         },
         {
           "path": "apps/mobile/src/features/browser/preview-stream.browser.ts",
-          "sha256": "c673066decc140c200527c15ed76af535b77f973f3be0ea17df67b7071fe0f79"
+          "sha256": "bc4f1987f7603ba5daa752b3fb6f285cf85e499e77d03d23f8db6ef518499e2a"
         }
       ],
       "targets": [
@@ -110,13 +110,13 @@
     },
     {
       "from": "apps/mobile/src/features/files/SourceFileSurface.tsx",
-      "sourceSha256": "9908532344cad9144f7624d5462c2869bc8b50b75c5cff26cbb426ede7ac3bb7",
+      "sourceSha256": "71492074a86fc9cb1f893c7eca5b4b78f3e6dc6e613c9ee41b747d713b816792",
       "expression": "\"@t3tools/mobile-source-text\"",
       "reason": "Metro resolves this checked-in native package through the mobile manifest file dependency and the package main/types/react-native index.ts entry. The boundary resolver supports exports maps only; exact source and manifest hashes bind this entry, which still receives boundary checking.",
       "anchors": [
         {
           "path": "apps/mobile/package.json",
-          "sha256": "1e52352212d0eb5d14369f697f9bc479d74bea7a641bd25a4c2b3c187f4881f7"
+          "sha256": "02e47c4a0a80747c5451538b82f455b7d0cd28cd046c5213f1b9597378026696"
         },
         {
           "path": "apps/mobile/metro.config.js",
@@ -137,7 +137,7 @@
       "anchors": [
         {
           "path": "scripts/build-npm-launcher.ts",
-          "sha256": "22d556eb9fcc06b174db396faf7979276a756ca0cf43a111ea726a44a80df447"
+          "sha256": "9883ce3c5d1faf96af6cf8d388d9ec0466a08a9993e391bff8c594e253b22ef2"
         }
       ],
       "targets": ["scripts/npm-launcher/t3.mjs"]
@@ -150,7 +150,7 @@
       "anchors": [
         {
           "path": "apps/web/package.json",
-          "sha256": "bdc21da4dc126cba5940c8442996d6532d4cb4f214e69fa4dccc5c2f3023f488"
+          "sha256": "b270463fef6e9a947ed26ac460731303a0bb110d31b988287e13a1202e5e7189"
         },
         {
           "path": "scripts/package.json",
@@ -167,28 +167,28 @@
       "anchors": [
         {
           "path": "apps/mobile/package.json",
-          "sha256": "1e52352212d0eb5d14369f697f9bc479d74bea7a641bd25a4c2b3c187f4881f7"
+          "sha256": "02e47c4a0a80747c5451538b82f455b7d0cd28cd046c5213f1b9597378026696"
         },
         {
           "path": "pnpm-workspace.yaml",
-          "sha256": "283887169c521c1084b22e669b973940acf63fc7ba9c28fdc1c4c7c7bf7ea59d"
+          "sha256": "8cdfb00c198aeba3c2dcdf039ddb7f7bf307997524b2ef90a162e2ab7ae6aea6"
         }
       ],
       "targets": []
     },
     {
       "from": "scripts/lib/server-compile-cache.ts",
-      "sourceSha256": "ba14b600a57271d35bcaae5e6fe86b1733ca78c3727fc33dd038f41cd144e82d",
+      "sourceSha256": "bd9439f91ea9fddd196609fb6d8f78697c9dd094b260a51a2f2ffe004963b8fa",
       "expression": "NodeURL.pathToFileURL(NodePath.join(dist, cli)).href",
       "reason": "Upstream packaged-engine cache generator selects the single hashed binCli-*.mjs bundle from the qualified ASAR dist directory. The loader target exists only in generated artifact layout; exact generator, server bundler and CLI source hashes bind this unsupported computed import. Targets are source inputs only; this disposition does not claim generated artifacts or native runtime qualification.",
       "anchors": [
         {
           "path": "apps/server/vite.config.ts",
-          "sha256": "ee20664f527da3faa5b8076fdf95f92a30bbe796bd030f48b70acfc601bf0b31"
+          "sha256": "30d851d59fdce7db0fcec150bc880d8a09642e1cfff84f1a3acd0e8cda7f85c1"
         },
         {
           "path": "apps/server/src/binCli.ts",
-          "sha256": "edc6c8fe77d3f5d01cfc22ca52d1555572a3f6afbb5b2c22289fb1942af75e21"
+          "sha256": "ca2aad86a5eb046c6f950311514deed0eb7597db7742616745e97df571b0f96c"
         },
         {
           "path": "scripts/prepare-server-compile-cache.cjs",
@@ -214,17 +214,17 @@
     },
     {
       "from": "scripts/lib/server-compile-cache.ts",
-      "sourceSha256": "ba14b600a57271d35bcaae5e6fe86b1733ca78c3727fc33dd038f41cd144e82d",
+      "sourceSha256": "bd9439f91ea9fddd196609fb6d8f78697c9dd094b260a51a2f2ffe004963b8fa",
       "expression": "NodeURL.pathToFileURL(NodePath.join(dist, server)).href",
       "reason": "Upstream packaged-engine cache generator selects the single hashed server-*.mjs bundle from the qualified ASAR dist directory after the CLI bundle. The loader target exists only in generated artifact layout; exact generator, server bundler and server source hashes bind this unsupported computed import. Targets are source inputs only; this disposition does not claim generated artifacts or native runtime qualification.",
       "anchors": [
         {
           "path": "apps/server/vite.config.ts",
-          "sha256": "ee20664f527da3faa5b8076fdf95f92a30bbe796bd030f48b70acfc601bf0b31"
+          "sha256": "30d851d59fdce7db0fcec150bc880d8a09642e1cfff84f1a3acd0e8cda7f85c1"
         },
         {
           "path": "apps/server/src/server.ts",
-          "sha256": "08605b219d7c618c5006ba23ba25521c284d6aed7e4c3e8e7cb320a1e4e75982"
+          "sha256": "118ed05e5a1fb609943c23ad83664a3b7909939ac8e29151479509cff40df182"
         },
         {
           "path": "scripts/prepare-server-compile-cache.cjs",
@@ -241,11 +241,11 @@
       "anchors": [
         {
           "path": "apps/server/vite.config.ts",
-          "sha256": "ee20664f527da3faa5b8076fdf95f92a30bbe796bd030f48b70acfc601bf0b31"
+          "sha256": "30d851d59fdce7db0fcec150bc880d8a09642e1cfff84f1a3acd0e8cda7f85c1"
         },
         {
           "path": "apps/server/scripts/cli.ts",
-          "sha256": "ca97ad36276c3464d08855c39a759baffeadbf6268936226ac017a1b6d56d8d2"
+          "sha256": "46f796d78104f79aa7b560a83d3a8a4d3f3f2ceb8c1edea6012d3bf656dc9cc3"
         }
       ],
       "targets": ["apps/server/src/binMain.ts", "apps/server/src/jones/serverCompute/worker.ts"]
@@ -258,7 +258,7 @@
       "anchors": [
         {
           "path": "apps/mobile/package.json",
-          "sha256": "1e52352212d0eb5d14369f697f9bc479d74bea7a641bd25a4c2b3c187f4881f7"
+          "sha256": "02e47c4a0a80747c5451538b82f455b7d0cd28cd046c5213f1b9597378026696"
         },
         {
           "path": "apps/mobile/modules/t3-highlights/package.json",
@@ -283,47 +283,47 @@
         },
         {
           "path": "apps/web/src/i18n/translations/de.json",
-          "sha256": "7d67cffecb1f17c24f5a0ff143dc64286e7ce630d78cb6f596373af6f3cd4c0d"
+          "sha256": "7ab8a092403a3288644c9c68ecb7092cdb9c3f42936c04882b107549916cabc1"
         },
         {
           "path": "apps/web/src/i18n/translations/en.json",
-          "sha256": "1a5b644be0e3f92a768217f61cc4bbe421f81fd82df84ede190c9c7ee18d5eec"
+          "sha256": "c5eb6ef6943787ad1078d66894a2a60b5c679f15a0739c210bac771dc4f13905"
         },
         {
           "path": "apps/web/src/i18n/translations/es.json",
-          "sha256": "85534588b6045220c43624d8b886812119a6dd787a15ba6ffa7f275d28d99d42"
+          "sha256": "a7cef8d9e204d47bc1ed5f9a1b55ab42f2e636f61bae2d7dff74c03607bc459b"
         },
         {
           "path": "apps/web/src/i18n/translations/fr.json",
-          "sha256": "534a607149bdebb2435d6fdc67c94e93fa7b14711a79fdd2198876cbbd0346d6"
+          "sha256": "5b28146544c229718ea2b207a690dd4cc78d1a6dec37aeb4463c0bf56fe05d87"
         },
         {
           "path": "apps/web/src/i18n/translations/ja.json",
-          "sha256": "1955d099c324e79a0c0969dbd35ebc3dfb0fb75748abd357dc39ae19d17ee6d8"
+          "sha256": "b27af1f6e794e7fc354c0c05b1b3ca9614168387a260a4e1a8faf71955f030d5"
         },
         {
           "path": "apps/web/src/i18n/translations/ko.json",
-          "sha256": "3222f8ee1a17e658c4c647b18c9eb3805a9c55b33ae24287574e5202f32b5dfa"
+          "sha256": "e1b8f7f4d51b86a87e3b56c8099a5060398b6a43c9bfcacd2fa1fc07dbf1b2b3"
         },
         {
           "path": "apps/web/src/i18n/translations/pl.json",
-          "sha256": "81d854d39239b03bdf194a277c395917ae604d8fd1cf914c3ef36641bdeab8bc"
+          "sha256": "16d4ff86f0cd9787f4b413069d1ca251f4b7902ace893b9d609a325d492b81c3"
         },
         {
           "path": "apps/web/src/i18n/translations/pt-BR.json",
-          "sha256": "d100db75b77b485affefaec68be8022ac6ae14014638dffe694e29b21c2ebf1d"
+          "sha256": "180c8d96333d534175ec6c930eadb4e07bd71feb8fecc6883ec1148428238ad7"
         },
         {
           "path": "apps/web/src/i18n/translations/ru.json",
-          "sha256": "51a5c42cc78f95240d72ebe4a5f8254d78de4254c91ac4da65562f69ed1aef7b"
+          "sha256": "cf4422df3be16b8be4cb5a09ec965692993017c95c95a81467f328f103a19835"
         },
         {
           "path": "apps/web/src/i18n/translations/sv.json",
-          "sha256": "4d74e5b89ea9e53577f684030fe6f9ad242970b62c0b122cf05cba783342bafa"
+          "sha256": "451b064d6db034cd4888328df8acccf9431ac9692e65fa0e8dcf7c96cf86e287"
         },
         {
           "path": "apps/web/src/i18n/translations/zh.json",
-          "sha256": "04d6cfaf32a077cdb8517220b3c38cb5183835a17bb2c8e172ae74cd4f921e87"
+          "sha256": "99138b0c36b336cb008002e5ab8b07fbe3419bc4023876de59e1429ebaddbe38"
         }
       ],
       "targets": [
@@ -348,7 +348,7 @@
       "anchors": [
         {
           "path": "apps/mobile/package.json",
-          "sha256": "1e52352212d0eb5d14369f697f9bc479d74bea7a641bd25a4c2b3c187f4881f7"
+          "sha256": "02e47c4a0a80747c5451538b82f455b7d0cd28cd046c5213f1b9597378026696"
         }
       ],
       "targets": []
@@ -356,12 +356,12 @@
     {
       "from": "apps/server/src/workflows/WorkflowRuntime.ts",
       "expression": "url",
-      "sourceSha256": "747f3e2d93b98a5d88572fb2c8e771b9514a15b582470c214bb9956600bb9038",
+      "sourceSha256": "210c4b63b282d85031594666cf135170e81692b63d451a650d4b13a6702a56f1",
       "reason": "The workflow definition loader imports local files from the configured workflows directory with a reload query. Runtime workflow definitions are outside the source tree. The boundary check does not evaluate the definition, permission, or loader behavior.",
       "anchors": [
         {
           "path": "apps/server/src/config.ts",
-          "sha256": "55f74ba48eaca225c29a37ff0b4e4def61e30a2f0c8befc2b3a82962b0e3970b"
+          "sha256": "1c003f0999a842f28db2bebef5ac173496d485614d117bff52770ba3a538c631"
         }
       ],
       "targets": []
@@ -377,7 +377,7 @@
     {
       "from": "scripts/scenarios/file-picker-keeps-newer-file.e2e.ts",
       "expression": "registryModule",
-      "sourceSha256": "d5fe371d8fe3995385fd4cba23a6288182113c9b27a5b0a954cf6f832f36052a",
+      "sourceSha256": "d4c427ccf270c3b2660334c5561cd930f70a177837dea6a84c851e0a662615e6",
       "reason": "The browser scenario loads the app module at a fixed development URL. The resolver does not evaluate references within the browser callback.",
       "anchors": [],
       "targets": ["apps/web/src/rpc/atomRegistry.ts"]
@@ -385,7 +385,7 @@
     {
       "from": "scripts/scenarios/file-picker-keeps-newer-file.e2e.ts",
       "expression": "projectsModule",
-      "sourceSha256": "d5fe371d8fe3995385fd4cba23a6288182113c9b27a5b0a954cf6f832f36052a",
+      "sourceSha256": "d4c427ccf270c3b2660334c5561cd930f70a177837dea6a84c851e0a662615e6",
       "reason": "The browser scenario loads the app module at a fixed development URL. The resolver does not evaluate references within the browser callback.",
       "anchors": [],
       "targets": ["apps/web/src/state/projects.ts"]
@@ -393,19 +393,19 @@
     {
       "from": "scripts/scenarios/file-picker-keeps-newer-file.e2e.ts",
       "expression": "reactModule",
-      "sourceSha256": "d5fe371d8fe3995385fd4cba23a6288182113c9b27a5b0a954cf6f832f36052a",
+      "sourceSha256": "d4c427ccf270c3b2660334c5561cd930f70a177837dea6a84c851e0a662615e6",
       "reason": "The browser scenario reuses React from the current Vite development page. The browser resource URL points into generated dependency output outside the source tree.",
       "anchors": [
         {
           "path": "apps/web/package.json",
-          "sha256": "bdc21da4dc126cba5940c8442996d6532d4cb4f214e69fa4dccc5c2f3023f488"
+          "sha256": "b270463fef6e9a947ed26ac460731303a0bb110d31b988287e13a1202e5e7189"
         }
       ],
       "targets": []
     },
     {
       "from": "scripts/scenarios/long-pr-description-keeps-video-preview.e2e.ts",
-      "sourceSha256": "af77c2166797ce76ca1bee7ce5de11953827af544e38af67ea65a2b2716e80f1",
+      "sourceSha256": "a09a810dd093075d3fdc7b87fff483704f3aaf367dca668b256ca419e340b118",
       "expression": "String(\"/src/components/pullRequest/pullRequestDetail.logic.ts\")",
       "reason": "The browser scenario loads the application test input at this fixed Vite development URL. The browser-relative path is indexed by its checked-in source target.",
       "anchors": [],
@@ -435,7 +435,7 @@
       "anchors": [
         {
           "path": "apps/web/package.json",
-          "sha256": "bdc21da4dc126cba5940c8442996d6532d4cb4f214e69fa4dccc5c2f3023f488"
+          "sha256": "b270463fef6e9a947ed26ac460731303a0bb110d31b988287e13a1202e5e7189"
         }
       ],
       "targets": []
@@ -466,7 +466,7 @@
     },
     {
       "from": "apps/mobile-nitro/Modules/T3Platform/src/T3Platform.nitro.ts",
-      "sourceSha256": "6be299eba574b14f33a0c81038cfc0da22951eb854b098b2f9b01459b82c5076",
+      "sourceSha256": "2491886430417ed31e55a71fe38cd603994f7b7749d3aa1fcefa181817ea940a",
       "expression": "\"#nitro/T3Platform\"",
       "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
       "anchors": [],
@@ -514,7 +514,7 @@
     },
     {
       "from": "apps/mobile-nitro/Modules/T3UIKit/src/ComposerEditorView.nitro.ts",
-      "sourceSha256": "6ec3e8d0db05d04536ef0979fb1132c9bf4cd543e6583dccdf0d932e8d403398",
+      "sourceSha256": "a21e1fd2a3933be5534fdd5612b67be24e02b515f8a76df51a9c92d690fe4df8",
       "expression": "\"#nitro/ComposerEditorView\"",
       "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
       "anchors": [],
@@ -658,7 +658,7 @@
     },
     {
       "from": "apps/mobile-nitro/src/features/browser/PreviewStream.tsx",
-      "sourceSha256": "77a31b3369dc92dd0c9c0a7d4e6e65c8729a891a546d34ac4cd41354a73818fc",
+      "sourceSha256": "afea0852e94f11c9e2a34f1b238d0dc3516fde5db34c807388bb6de2854799f9",
       "expression": "\"./previewStream.generated.ts\"",
       "reason": "The mobile-nitro preview-stream script writes this module before start, prepare and bundle; it is gitignored build output, not tracked source, and is not read or claimed verified.",
       "anchors": [],
@@ -698,7 +698,7 @@
     },
     {
       "from": "scripts/scenarios/pr-video-url-inside-inline-code.e2e.ts",
-      "sourceSha256": "32105a2e455dfe52de8f8c1095630e141ba77921cc12f95b3306b16c13717136",
+      "sourceSha256": "bd817c3610c7a49acc5ffa6501a505a7eb42b4ba36ad7b2b7f56c9daa78cf429",
       "expression": "String(\"/src/components/pullRequest/pullRequestDetail.logic.ts\")",
       "reason": "The browser scenario loads the application test input at this fixed Vite development URL. The browser-relative path is indexed by its checked-in source file; the resolver does not evaluate references within the browser callback.",
       "anchors": [],
@@ -720,33 +720,33 @@
       "anchors": [
         {
           "path": "apps/server/package.json",
-          "sha256": "fb102d875f98113c20a3b786fdbc168f0bd547abe6b7a8e876ef757d115b4a71"
+          "sha256": "376c60afbc1bc54d20bf32bb013e61696d712fab8d17bd74e16f0ca92b0767b8"
         }
       ],
       "targets": []
     },
     {
       "from": "apps/web/src/terminal/ghostty/core.test.ts",
-      "sourceSha256": "46f887c7abc4c7e7110f93f7f3e29d8bfbd2aedf5864f2dd1ee42a07c9e399c9",
+      "sourceSha256": "35519e2af1cf1d27f3417ae7bbed84d9cf89348f0a62ece031f69e8c049748cd",
       "expression": "\"@t3tools/terminal-ghostty/vendor/ghostty-vt.wasm?inline\"",
       "reason": "Upstream test inlines the vendored Ghostty WebAssembly through the package's ./vendor/* wildcard export, which this boundary does not resolve.",
       "anchors": [
         {
           "path": "packages/terminal-ghostty/package.json",
-          "sha256": "23d8d07b94372c451c26725badcc639befdc28955d08d057f1a4a8cb962120af"
+          "sha256": "bcf5c2f89d6f314360aea91c9082176941d8f4b7e0f40f8378141384f434d641"
         }
       ],
       "targets": ["packages/terminal-ghostty/src/vendor/ghostty-vt.wasm"]
     },
     {
       "from": "apps/web/src/terminal/ghostty/core.test.ts",
-      "sourceSha256": "46f887c7abc4c7e7110f93f7f3e29d8bfbd2aedf5864f2dd1ee42a07c9e399c9",
+      "sourceSha256": "35519e2af1cf1d27f3417ae7bbed84d9cf89348f0a62ece031f69e8c049748cd",
       "expression": "\"@t3tools/terminal-ghostty/vendor/ghostty-write-pty.wasm?inline\"",
       "reason": "Upstream test inlines the vendored Ghostty WebAssembly through the package's ./vendor/* wildcard export, which this boundary does not resolve.",
       "anchors": [
         {
           "path": "packages/terminal-ghostty/package.json",
-          "sha256": "23d8d07b94372c451c26725badcc639befdc28955d08d057f1a4a8cb962120af"
+          "sha256": "bcf5c2f89d6f314360aea91c9082176941d8f4b7e0f40f8378141384f434d641"
         }
       ],
       "targets": ["packages/terminal-ghostty/src/vendor/ghostty-write-pty.wasm"]
@@ -759,33 +759,33 @@
       "anchors": [
         {
           "path": "packages/terminal-ghostty/package.json",
-          "sha256": "23d8d07b94372c451c26725badcc639befdc28955d08d057f1a4a8cb962120af"
+          "sha256": "bcf5c2f89d6f314360aea91c9082176941d8f4b7e0f40f8378141384f434d641"
         }
       ],
       "targets": ["packages/terminal-ghostty/src/vendor/ghostty-vt.wasm"]
     },
     {
       "from": "apps/web/src/terminal/ghostty/surface.test.ts",
-      "sourceSha256": "2ca191777423fcfd6358a72fb14417f9b8126f5cacca8acd6c9f86d6a567ada1",
+      "sourceSha256": "31da1c338a27c44e2e8e9e983495778b31a9909f1d750d1b95f6397dabb5861f",
       "expression": "\"@t3tools/terminal-ghostty/vendor/ghostty-vt.wasm?inline\"",
       "reason": "Upstream test inlines the vendored Ghostty WebAssembly through the package's ./vendor/* wildcard export, which this boundary does not resolve.",
       "anchors": [
         {
           "path": "packages/terminal-ghostty/package.json",
-          "sha256": "23d8d07b94372c451c26725badcc639befdc28955d08d057f1a4a8cb962120af"
+          "sha256": "bcf5c2f89d6f314360aea91c9082176941d8f4b7e0f40f8378141384f434d641"
         }
       ],
       "targets": ["packages/terminal-ghostty/src/vendor/ghostty-vt.wasm"]
     },
     {
       "from": "apps/web/src/terminal/ghostty/surface.test.ts",
-      "sourceSha256": "2ca191777423fcfd6358a72fb14417f9b8126f5cacca8acd6c9f86d6a567ada1",
+      "sourceSha256": "31da1c338a27c44e2e8e9e983495778b31a9909f1d750d1b95f6397dabb5861f",
       "expression": "\"@t3tools/terminal-ghostty/vendor/ghostty-write-pty.wasm?inline\"",
       "reason": "Upstream test inlines the vendored Ghostty WebAssembly through the package's ./vendor/* wildcard export, which this boundary does not resolve.",
       "anchors": [
         {
           "path": "packages/terminal-ghostty/package.json",
-          "sha256": "23d8d07b94372c451c26725badcc639befdc28955d08d057f1a4a8cb962120af"
+          "sha256": "bcf5c2f89d6f314360aea91c9082176941d8f4b7e0f40f8378141384f434d641"
         }
       ],
       "targets": ["packages/terminal-ghostty/src/vendor/ghostty-write-pty.wasm"]
@@ -806,7 +806,7 @@
       "anchors": [
         {
           "path": "apps/server/package.json",
-          "sha256": "fb102d875f98113c20a3b786fdbc168f0bd547abe6b7a8e876ef757d115b4a71"
+          "sha256": "376c60afbc1bc54d20bf32bb013e61696d712fab8d17bd74e16f0ca92b0767b8"
         }
       ],
       "targets": []
@@ -819,20 +819,20 @@
       "anchors": [
         {
           "path": "apps/server/package.json",
-          "sha256": "fb102d875f98113c20a3b786fdbc168f0bd547abe6b7a8e876ef757d115b4a71"
+          "sha256": "376c60afbc1bc54d20bf32bb013e61696d712fab8d17bd74e16f0ca92b0767b8"
         }
       ],
       "targets": []
     },
     {
       "from": "apps/server/src/speech/synthesis.raw.mjs",
-      "sourceSha256": "279cd5d5fcd4c59d1094e1361365db294b60a57aecc2146bcd89bac5e6b445bc",
+      "sourceSha256": "cf022aec03f7552ccfec2081e3a24cc4bc2b6e7b44b97cd9f2e543ed195d2348",
       "expression": "pathToFileURL(lameEntry).href",
       "reason": "Upstream's read-aloud subprocess loads the installed @breezystack/lamejs ES module entry by file URL resolved from its package.json. File-URL loading is unsupported; the server package manifest binds the dependency, and the target is an installed dependency rather than tracked source.",
       "anchors": [
         {
           "path": "apps/server/package.json",
-          "sha256": "fb102d875f98113c20a3b786fdbc168f0bd547abe6b7a8e876ef757d115b4a71"
+          "sha256": "376c60afbc1bc54d20bf32bb013e61696d712fab8d17bd74e16f0ca92b0767b8"
         }
       ],
       "targets": []

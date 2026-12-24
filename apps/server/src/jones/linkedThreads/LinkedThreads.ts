@@ -1,4 +1,4 @@
-import { MessageId, type ThreadId } from "@t3tools/contracts";
+import { MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   LinkedThreadsError,
   type ThreadEndpointRef,

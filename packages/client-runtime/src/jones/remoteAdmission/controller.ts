@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/global-timers -- Review controller backoff runs in the client, outside an Effect runtime.
 import { mSource, msg } from "gt-i18n";
-import type { RemoteAdmissionDecision, RemoteAdmissionRecord } from "@t3tools/contracts";
+import type { RemoteAdmissionRecord } from "@t3tools/contracts/jones/remoteAdmission";
+import type { RemoteAdmissionDecision } from "@t3tools/contracts/jones/remoteAdmissionHttp";
 import type {
   RemoteAdmissionDispatchResult,
   RemoteAdmissionLaunchDiagnosis,

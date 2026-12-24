@@ -6,9 +6,10 @@ import { ClaimAbsence } from "./ClaimReconciliation.ts";
 import type { JournalEntry, RetirementReceipt } from "./Receipts.ts";
 import { makeRootsWritable } from "./ReadOnlyRemoval.ts";
 import { forgetWorktreeOutputs } from "./OutputFinalization.ts";
-import type { WorkspaceRetirementOutcome } from "@t3tools/contracts";
+import type { WorkspaceRetirementOutcome } from "@t3tools/contracts/jones/workspaceRetirement";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import * as Schema from "effect/Schema";
-import { SqlError, UnknownError } from "effect/sql/SqlError";
+import * as SqlError from "effect/sql/SqlError";
 import { DutyIdentityJson, NativeDutyOwnerJson, RetirementReceiptJson } from "./DurableCodecs.ts";
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFSP from "node:fs/promises";
@@ -39,7 +40,6 @@ import { dutyIdentity, terminalWorkspace, revalidateTerminalWorkspace } from "./
 import { captureNativeOwner, observeNativeOwner, type NativeOwnerIO } from "./NativeDutyOwner.ts";
 import { nativePid } from "./Reservation.ts";
 import { events } from "./EventIntegration.ts";
-import type { OrchestrationV2DomainEvent } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { finalCheckpointSettled, settlementAdmission } from "./SettlementAdmission.ts";
 import { qualify, type QualificationInput } from "./Qualification.ts";
@@ -71,7 +71,7 @@ export async function fixtureSql(
           await after?.(query, values);
           return rows;
         },
-        catch: (cause) => new SqlError({ reason: new UnknownError({ cause }) }),
+        catch: (cause) => new SqlError.SqlError({ reason: new SqlError.UnknownError({ cause }) }),
       }),
     {
       withTransaction: <A, E, R>(body: Effect.Effect<A, E, R>) =>

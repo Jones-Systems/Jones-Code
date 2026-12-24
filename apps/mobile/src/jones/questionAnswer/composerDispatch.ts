@@ -1,4 +1,4 @@
-import type { OrchestrationV2RuntimeRequest } from "@t3tools/contracts";
+import type { OrchestrationV2RuntimeRequest } from "@t3tools/contracts/orchestrationV2";
 import type { ComposerDispatchMode } from "@t3tools/client-runtime/state/composer-dispatch";
 
 type DispatchRequest = Pick<

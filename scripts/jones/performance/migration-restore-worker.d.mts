@@ -1,6 +1,6 @@
-import type { ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type * as Effect from "effect/Effect";
-import type { SqlError } from "effect/sql/SqlError";
+import type * as SqlError from "effect/sql/SqlError";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type { readApplicationBirthRecord } from "../../../apps/server/src/jones/importedHistory/ApplicationBirth.ts";
 
@@ -28,7 +28,7 @@ export function receivingCreationLookupProgram<E>(scope: {
     text: string,
     values?: ReadonlyArray<string | number | null>,
   ) => Effect.Effect<ReadonlyArray<Row>, E, SqlClient.SqlClient>;
-}): Effect.Effect<LookupEvidence, E | SqlError, SqlClient.SqlClient>;
+}): Effect.Effect<LookupEvidence, E | SqlError.SqlError, SqlClient.SqlClient>;
 
 export function probeReceivingCreationLookup(scope: {
   readonly modules: Modules;

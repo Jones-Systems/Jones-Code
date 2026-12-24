@@ -1,34 +1,36 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { assert, it } from "@effect/vitest";
 import {
-  type ChatAttachment,
-  ChatAttachmentId,
   CheckpointScopeId,
   CommandId,
-  ComposerContextId,
   EnvironmentId,
   EventId,
   MessageId,
   NodeId,
-  type OrchestrationMessageContext,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2ProviderThread,
-  type OrchestrationV2Run,
-  type OrchestrationV2RunAttempt,
-  type Project,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   RunAttemptId,
   RunId,
   ScheduledTaskId,
-  type ServerProvider,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { type ChatAttachment, ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
+import {
+  ComposerContextId,
+  type OrchestrationMessageContext,
+} from "@t3tools/contracts/composerContext";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2ProviderThread,
+  OrchestrationV2Run,
+  OrchestrationV2RunAttempt,
+} from "@t3tools/contracts/orchestrationV2";
+import type { Project } from "@t3tools/contracts/project";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -98,6 +100,7 @@ import * as RecoveryStartDenial from "./RecoveryStartDenial.ts";
 import { CurrentRevalidation, StartAdmission } from "./StartAdmission.ts";
 import * as UnattendedStartAdmission from "./UnattendedStartAdmission.ts";
 import { recoveryResendEffect } from "./UnsentStartProof.ts";
+import { layerMcpServerConfig } from "../mcp/mcpServerConfig.testkit.ts";
 
 // Upstream's allocator draws ids from SecureRandom.
 const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
@@ -281,6 +284,7 @@ const delegatePrepared = Effect.fnUntraced(function* (fixture: {
   const dependencies = OrchestratorMcp.layer.pipe(
     Layer.provide(ThreadLaunch.layerProduction),
     Layer.provide(local),
+    Layer.provide(layerMcpServerConfig),
   );
   const context = yield* Layer.build(
     HandlersLayer.layer(OrchestratorHandlers.layer).pipe(Layer.provideMerge(dependencies)),

@@ -1,12 +1,12 @@
 import { assert, describe, it } from "@effect/vitest";
-import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ThreadId, CommandId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Subagent } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   callerKeyNamespace,
   callerKeyScope,
   legacyLaunchKeyNamespaces,
 } from "./callerKeyNamespace.ts";
-import { CommandId, type OrchestrationV2Subagent } from "@t3tools/contracts";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import * as DateTime from "effect/DateTime";
 import { findLegacyDelegateCommandId } from "./delegateTaskKey.ts";

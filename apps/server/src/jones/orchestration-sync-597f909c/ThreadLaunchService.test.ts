@@ -32,25 +32,27 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import {
   CommandId,
   EnvironmentId,
-  GitCommandError,
   MessageId,
   NodeId,
-  ORCHESTRATION_V2_WORKSPACE_PREPARATION_RECONCILIATION_CODE,
   RunId,
   RunAttemptId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderTurnId,
-  OrchestrationV2ThreadProjectionJson,
   ScheduledTaskId,
-  type ServerProvider,
-  TaskFolderError,
-  type TerminalError,
   ThreadId,
   TurnItemId,
-  VcsProcessExitError,
-} from "@t3tools/contracts";
+  EventId,
+} from "@t3tools/contracts/baseSchemas";
+import { GitCommandError } from "@t3tools/contracts/git";
+import {
+  ORCHESTRATION_V2_WORKSPACE_PREPARATION_RECONCILIATION_CODE,
+  OrchestrationV2ThreadProjectionJson,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type { TerminalError } from "@t3tools/contracts/terminal";
+import { VcsProcessExitError } from "@t3tools/contracts/vcs";
+import { TaskFolderError } from "@t3tools/contracts/workspaceFolders";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
@@ -91,7 +93,6 @@ import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as EventStore from "../../orchestration-v2/EventStore.ts";
-import { EventId } from "@t3tools/contracts";
 import { legacyBootstrapCreateCommandId } from "../../orchestration-v2/LegacyBootstrap.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";

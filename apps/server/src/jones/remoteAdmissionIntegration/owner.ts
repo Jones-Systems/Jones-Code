@@ -1,8 +1,5 @@
-import {
-  AuthAccessWriteScope,
-  AuthSettingsWriteScope,
-  type EnvironmentSessionPrincipalShape,
-} from "@t3tools/contracts";
+import { AuthAccessWriteScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentSessionPrincipalShape } from "@t3tools/contracts/environmentHttp";
 import { INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT } from "../../auth/EnvironmentAuth.ts";
 import { classifyIngressSession } from "../ingressProvenance/principal.ts";
 

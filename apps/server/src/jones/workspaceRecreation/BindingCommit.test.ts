@@ -1,5 +1,8 @@
 import { it, expect } from "vite-plus/test";
-import type { OrchestrationV2AppThread, OrchestrationV2DomainEvent } from "@t3tools/contracts";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2DomainEvent,
+} from "@t3tools/contracts/orchestrationV2";
 import { bindRecreatedCheckout } from "./BindingCommit.ts";
 
 it("binding commits preserve concurrent metadata and refuse a replaced binding or deleted thread", () => {

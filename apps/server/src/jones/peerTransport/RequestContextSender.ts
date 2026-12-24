@@ -5,7 +5,7 @@ import {
   LinkedRequestProject,
   LinkedRequestProjectIcon,
   LinkedRequestThread,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/remoteAdmission";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

@@ -1,22 +1,22 @@
+import type {
+  ThreadHandoffToolInput,
+  ThreadHandoffToolResult,
+  LinkedThreadHandoff,
+  LinkedThreadLink,
+  ThreadEndpointRef,
+} from "@t3tools/contracts/jones/linkedThreads";
 import {
   OrchestratorMcpFailure,
   OrchestratorMcpThreadSendInput,
   OrchestratorMcpThreadSendResult,
-} from "@t3tools/contracts";
-import {
-  type ThreadHandoffToolInput,
-  type ThreadHandoffToolResult,
-  type LinkedThreadHandoff,
-  type LinkedThreadLink,
-  type ThreadEndpointRef,
-} from "@t3tools/contracts/jones/linkedThreads";
+} from "@t3tools/contracts/orchestratorMcp";
 import { renderThreadHandoff } from "@t3tools/shared/jones/linkedThreads/handoffText";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import { Tool } from "effect/ai";
+import * as Tool from "effect/ai/Tool";
 import * as Environment from "../../environment/ServerEnvironment.ts";
 import type { ThreadStartGate } from "../../mcp/McpToolAccess.ts";
 import * as Invocation from "../../mcp/McpInvocationContext.ts";

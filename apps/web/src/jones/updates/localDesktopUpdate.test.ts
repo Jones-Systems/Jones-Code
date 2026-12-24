@@ -1,8 +1,8 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { mSource } from "gt-react";
+import type { DesktopUpdateActionResult, DesktopUpdateState } from "@t3tools/contracts/ipc";
 import { FleetDesktopState } from "@t3tools/contracts/jones/fleet-updates";
 import * as Schema from "effect/Schema";
-import type { DesktopUpdateActionResult, DesktopUpdateState } from "@t3tools/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
@@ -181,7 +181,7 @@ describe("Jones local desktop update UI", () => {
       fleetUpdates: vi.fn(
         async (
           request: Parameters<
-            NonNullable<import("@t3tools/contracts").DesktopBridge["fleetUpdates"]>
+            NonNullable<import("@t3tools/contracts/ipc").DesktopBridge["fleetUpdates"]>
           >[0],
         ) => {
           order.push(request.action);
@@ -269,7 +269,7 @@ describe("Jones local desktop update UI", () => {
       fleetUpdates: vi.fn(
         async (
           request: Parameters<
-            NonNullable<import("@t3tools/contracts").DesktopBridge["fleetUpdates"]>
+            NonNullable<import("@t3tools/contracts/ipc").DesktopBridge["fleetUpdates"]>
           >[0],
         ) => {
           if (request.action === "prepare")
@@ -346,7 +346,7 @@ describe("Jones local desktop update UI", () => {
       fleetUpdates: vi.fn(
         async (
           request: Parameters<
-            NonNullable<import("@t3tools/contracts").DesktopBridge["fleetUpdates"]>
+            NonNullable<import("@t3tools/contracts/ipc").DesktopBridge["fleetUpdates"]>
           >[0],
         ) => {
           if (request.action === "prepare") throw new Error("secret /private/campaign");

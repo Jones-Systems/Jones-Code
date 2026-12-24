@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
-import { ThreadId, type WorkspaceRetirementOutcome } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { WorkspaceRetirementOutcome } from "@t3tools/contracts/jones/workspaceRetirement";
 import type * as Projections from "../../orchestration-v2/ProjectionStore.ts";
 import type * as Registry from "../workspaceLifecycle/RegistryCli.ts";
 import {

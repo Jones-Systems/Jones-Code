@@ -1,12 +1,12 @@
 import { expect, it } from "@effect/vitest";
-import { RunId, RuntimeRequestId } from "@t3tools/contracts";
+import { RunId, RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
 import * as Deferred from "effect/Deferred";
 import * as Queue from "effect/Queue";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import { AtomRegistry } from "effect/reactivity";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { EnvironmentRpcUnavailableError } from "../../rpc/client.ts";
 import { makeShellPublicationHarness } from "./shellPublicationHarness.ts";
 

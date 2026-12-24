@@ -1,21 +1,20 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ExecutionEnvironmentCapabilities } from "@t3tools/contracts/environment";
 import {
   ClientSettingsSchema,
-  type ClientSettingsPatch,
-  type EnvironmentId,
-  type ExecutionEnvironmentCapabilities,
   globalIdleCompaction,
   idleCompactionPatch,
   isNullableProjectSettingsOverride,
   readsIdleCompactionModes,
   PROJECT_SCOPED_SERVER_SETTING_KEYS,
-  type ProjectId,
+  ServerSettings,
+  type ClientSettingsPatch,
   type ProjectScopedServerSettingKey,
   type ProjectSettingsOverrides,
-  ServerSettings,
-  type T3ProjectFile,
   type ServerSettingsPatch,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
+import type { T3ProjectFile } from "@t3tools/contracts/t3ProjectFile";
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import { isSettingsConfigPending } from "@t3tools/client-runtime/state/shared-settings";
 import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
@@ -28,7 +27,7 @@ import {
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import * as Equal from "effect/Equal";
 import * as Cause from "effect/Cause";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { type M, mSource, getMessages, msg } from "gt-react";
 
 import { resolveVersionMismatch } from "../../versionSkew";
@@ -220,6 +219,22 @@ export function scopedSettingsTargetMember(
     (member) => member.environmentId === target.environmentId && member.id === target.projectId,
   );
 }
+
+/** `scope` with only the environments or checkouts in `targets`. */
+export const narrowSettingsScope = (
+  scope: ResolvedSettingsScope,
+  targets: readonly ScopedSettingsTarget[],
+): ResolvedSettingsScope => ({
+  ...scope,
+  environmentIds: scope.environmentIds.filter((id) =>
+    targets.some((target) => target.environmentId === id),
+  ),
+  members: scope.members.filter((member) =>
+    targets.some(
+      (target) => target.environmentId === member.environmentId && target.projectId === member.id,
+    ),
+  ),
+});
 
 export function scopedSettingsAreMixed(
   targets: readonly Pick<ScopedSettingsTarget, "settings">[],

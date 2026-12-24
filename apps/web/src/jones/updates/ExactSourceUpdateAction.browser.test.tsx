@@ -3,13 +3,17 @@ import { useSyncExternalStore } from "react";
 import { act, render as renderScreen, type Screen } from "../../../test/render";
 import type { JonesAction } from "@t3tools/client-runtime/jones/updates";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type {
+  JonesInstallPlanRequest,
+  JonesInstallPlanResult,
+} from "@t3tools/contracts/jones/installPlan";
 import type {
   JonesUpdateProvenance,
   JonesUpdateState,
 } from "@t3tools/contracts/jones/jonesUpdates";
 import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import "../../index.css";
@@ -53,10 +57,6 @@ import { webJonesJournal } from "../installStatus/executionJournal";
 import { bindInstallPlanServices } from "../installStatus/services";
 import { createInstallStatusStore, type InstallStatusDevice } from "../installStatus/panelUi";
 import { startPlan } from "@t3tools/client-runtime/jones/install-plan";
-import type {
-  JonesInstallPlanRequest,
-  JonesInstallPlanResult,
-} from "@t3tools/contracts/jones/installPlan";
 
 let environmentId = EnvironmentId.make("exact-source-host");
 let sequence = 0;

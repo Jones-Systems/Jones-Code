@@ -1,4 +1,5 @@
-import { EnvironmentId, type ScopedThreadRef } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { T, useGT, useMessages } from "gt-react";
 import { Link } from "@tanstack/react-router";
 import { ArrowDownIcon, ArrowUpIcon, EllipsisIcon, RadioIcon, RotateCwIcon } from "lucide-react";

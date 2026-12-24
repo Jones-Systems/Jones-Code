@@ -2,7 +2,7 @@ import { act, render as renderScreen, type Screen } from "../../../test/render";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { PromptMasterDetail, type PromptListGroup } from "./PromptList";
 import { displayText, threadHref, toneVariant, type PromptRowView } from "./PromptRow";
 import { PromptThreadStatus } from "./PromptThreadStatus";

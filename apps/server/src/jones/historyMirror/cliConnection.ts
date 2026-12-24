@@ -1,4 +1,4 @@
-import type { AuthEnvironmentScope } from "@t3tools/contracts";
+import type { AuthEnvironmentScope } from "@t3tools/contracts/auth";
 import * as Effect from "effect/Effect";
 import type * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";

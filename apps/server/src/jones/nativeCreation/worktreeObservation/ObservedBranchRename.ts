@@ -1,7 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- physical custody requires lstat device/inode and gitdir-link witnesses.
 import * as NodeFSP from "node:fs/promises";
 
-import { GitCommandError } from "@t3tools/contracts";
+import { GitCommandError } from "@t3tools/contracts/git";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Path from "effect/Path";

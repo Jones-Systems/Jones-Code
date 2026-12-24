@@ -11,18 +11,16 @@ import {
   supportsMultipleThreadChecklists,
   supportsThreadChecklists,
 } from "@t3tools/client-runtime/jones/thread-checklist";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
   summarizeThreadChecklist,
-  type EnvironmentId,
   type ThreadChecklist,
   type ThreadChecklistItem,
   type ThreadChecklistItemStatus,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/threadChecklist";
 import * as Option from "effect/Option";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { T, useGT } from "gt-react-native";
 import { useState } from "react";
 import { Platform, Pressable, TextInput, View } from "react-native";

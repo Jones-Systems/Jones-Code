@@ -1,9 +1,11 @@
-import { ExecutionEnvironmentDescriptor } from "@t3tools/contracts";
+import { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { FetchHttpClient, HttpClient, HttpServer } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpServer from "effect/http/HttpServer";
 
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import { loopbackUrlHostForAddress } from "../../startupAccess.ts";

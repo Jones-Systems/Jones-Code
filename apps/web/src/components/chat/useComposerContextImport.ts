@@ -7,11 +7,10 @@ import { EnvironmentRpcUnavailableError } from "@t3tools/client-runtime/rpc";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import type { ChatComposerProps } from "./ChatComposer";
-import type {
-  ComposerContextClipboardFragment,
-  ComposerContextRecord,
-  EnvironmentId,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { ComposerContextRecord } from "@t3tools/contracts/composerContext";
+import type { ComposerContextClipboardFragment } from "@t3tools/contracts/composerContextClipboard";
 import {
   type ComposerFileAttachment,
   type ComposerImageAttachment,
@@ -75,7 +74,6 @@ import { useStableCallback } from "../../hooks/useStableCallback";
 import { countPreparingComposerImages, invalidatePendingSubmit } from "./preparingComposerImages";
 import type { QueuedAttachmentContextBinding } from "./composerContextUndo";
 import { matchRestorableQueuedAttachment } from "./queuedMessageEdit";
-import type { ChatAttachment } from "@t3tools/contracts";
 import { useMessages, msg } from "gt-react";
 
 const isUnreachable = Schema.is(

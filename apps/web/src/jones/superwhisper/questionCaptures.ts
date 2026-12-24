@@ -1,10 +1,10 @@
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   getSuperwhisperTargetKey,
-  type ScopedThreadRef,
   type SuperwhisperArmState,
   type SuperwhisperArmStatus,
   type SuperwhisperQuestionTarget,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/superwhisper";
 import { create } from "zustand";
 import { useQuestionMarks } from "./questionMarks";
 import type { QuestionMark } from "./splitTranscript";

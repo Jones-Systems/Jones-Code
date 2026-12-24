@@ -1,4 +1,7 @@
-import { EnvironmentAuthenticatedPrincipal, EnvironmentHttpApi } from "@t3tools/contracts";
+import {
+  EnvironmentAuthenticatedPrincipal,
+  EnvironmentHttpApi,
+} from "@t3tools/contracts/environmentHttp";
 import * as Effect from "effect/Effect";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpEffect from "effect/http/HttpEffect";

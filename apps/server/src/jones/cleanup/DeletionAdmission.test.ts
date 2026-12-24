@@ -1,7 +1,8 @@
 import { RetirementReservationOwner } from "../workspaceRetirement/Receipts.ts";
 import * as NodePath from "@effect/platform-node/NodePath";
 import { assert, it } from "@effect/vitest";
-import { CommandId, ProjectId, ThreadId, type WorktreeCleanupRules } from "@t3tools/contracts";
+import { CommandId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { WorktreeCleanupRules } from "@t3tools/contracts/settings";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

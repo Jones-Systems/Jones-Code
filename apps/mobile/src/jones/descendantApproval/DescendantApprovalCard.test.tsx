@@ -7,15 +7,13 @@ import {
   type DescendantApprovalSources,
 } from "@t3tools/client-runtime/jones/descendant-approval";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
-import {
-  EnvironmentId,
-  RuntimeRequestId,
-  ThreadId,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { act, useLayoutEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -219,7 +217,7 @@ describe("DescendantApprovalCard", () => {
     const response = Promise.withResolvers<AtomCommandResult<unknown, unknown>>();
     harness.dispatch.mockReturnValue(response.promise);
     screen.render();
-    expect(screen.container.textContent).toContain("Approval needed");
+    expect(screen.container.textContent).toContain("APPROVAL NEEDED");
     expect(screen.container.textContent).toContain(approval.detail);
     expect(screen.container.textContent).not.toContain("Allow session");
     await act(async () => {
@@ -303,7 +301,7 @@ describe("DescendantApprovalCard", () => {
       expect(screen.container.textContent).not.toContain(
         "The provider process for this request is no longer available",
       );
-      expect(screen.container.textContent).not.toContain("Approval needed");
+      expect(screen.container.textContent).not.toContain("APPROVAL NEEDED");
       if (reason !== "resolved") {
         expect(screen.container.textContent).toContain(approval.detail);
         expect(screen.button("Run once").disabled).toBe(true);

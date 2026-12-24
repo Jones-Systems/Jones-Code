@@ -1,11 +1,11 @@
 import type { EnvironmentThreadState } from "@t3tools/client-runtime/state/threads";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   ChatAttachmentId,
   ChatFileAttachment,
   ChatImageAttachment,
-  OrchestrationMessageContext,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/chatAttachment";
+import { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 

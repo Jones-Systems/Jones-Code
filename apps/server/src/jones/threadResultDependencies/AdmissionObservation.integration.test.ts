@@ -1,11 +1,9 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases written with service mocks before this rule;
    migrate them to Story or real in-memory layers before adding cases. */
 import { assert, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  OrchestratorMcpFailure,
-  OrchestrationV2ProviderThread,
-} from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

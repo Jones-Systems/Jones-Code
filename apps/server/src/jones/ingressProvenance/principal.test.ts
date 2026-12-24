@@ -1,5 +1,5 @@
-import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts";
-import type { IngressProvenance } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import type { IngressProvenance } from "@t3tools/contracts/jones/ingressProvenance";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

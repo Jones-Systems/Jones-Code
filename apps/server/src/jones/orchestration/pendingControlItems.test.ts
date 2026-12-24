@@ -8,12 +8,14 @@ import {
   RuntimeRequestId,
   ThreadId,
   TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import {
   OrchestrationV2ThreadBoundedSnapshot,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2TurnItem,
   type OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import {
   boundedSnapshotProjection,
   omitLocalVisibleTurnItems,

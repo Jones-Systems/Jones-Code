@@ -1,7 +1,7 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import "~/index.css";
 
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
@@ -81,8 +81,9 @@ function renderFocusHeader(options: {
             activeThreadTitle={options.title}
             isServerThread={options.isServerThread}
             activeProject={PROJECT}
-            parentThreadLink={null}
-            onOpenThread={() => {}}
+            originTitle={null}
+            originDescription={null}
+            onOpenOrigin={() => {}}
             rightPanelOpen={false}
             onNewThreadInProject={() => {}}
           />

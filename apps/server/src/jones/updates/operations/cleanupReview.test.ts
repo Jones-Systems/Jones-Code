@@ -4,7 +4,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { JonesOperationStartInput } from "@t3tools/contracts/jones/jonesOperations";
 import { createFleetHostStore } from "../../fleetUpdates/store.ts";
 import { JonesUpdater } from "../JonesUpdater.ts";

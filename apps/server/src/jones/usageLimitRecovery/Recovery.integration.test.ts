@@ -9,8 +9,8 @@ import {
   ProjectId,
   ProviderTurnId,
   ThreadId,
-  type ProviderReplayEntry,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ProviderReplayEntry } from "@t3tools/contracts/orchestrationV2";
 import { readProviderReplayTranscript } from "@t3tools/provider-testing/replayTranscript";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import { latestRootProviderFailureItem } from "@t3tools/shared/orchestrationV2ThreadError";

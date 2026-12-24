@@ -1,7 +1,7 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import "../../index.css";
-import { Atom } from "effect/reactivity";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import * as Atom from "effect/reactivity/Atom";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 

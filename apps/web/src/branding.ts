@@ -1,5 +1,5 @@
 import { parseJonesBuildStartedAt } from "@t3tools/shared/jones/buildTime";
-import type { DesktopAppBranding } from "@t3tools/contracts";
+import type { DesktopAppBranding } from "@t3tools/contracts/ipc";
 import {
   formatAppDisplayName,
   resolveHostedAppChannelLabel,

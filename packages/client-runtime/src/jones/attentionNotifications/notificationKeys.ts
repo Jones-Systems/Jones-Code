@@ -54,6 +54,12 @@ export function createNotificationHandleRegistry<N extends ClosableNotification,
       }
       return closed;
     },
+    /** Forgets a notification that already closed, unless a newer one took its key. */
+    forget(key: string, notification: N): boolean {
+      if (handles.get(key)?.notification !== notification) return false;
+      return handles.delete(key);
+    },
+    has: (key: string): boolean => handles.has(key),
     size: (): number => handles.size,
   };
 }

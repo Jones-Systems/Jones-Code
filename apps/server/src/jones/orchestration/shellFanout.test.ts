@@ -1,12 +1,11 @@
 import { expect } from "vite-plus/test";
 import { describe, assert, it } from "@effect/vitest";
+import type { ApplicationStoredEvent } from "@t3tools/contracts/applicationEvent";
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   OrchestrationV2GetShellSnapshotError,
-  ProjectId,
-  ThreadId,
-  type ApplicationStoredEvent,
   type OrchestrationV2ShellStreamItem,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Context from "effect/Context";
 import { seedForkShell, withNativeWatchdog } from "./shellCost.testFixtures.ts";
 import * as Deferred from "effect/Deferred";
@@ -74,6 +73,7 @@ const composedPair = Effect.fn("shellFanout.composedPair")(function* (input: {
   const applicationEvents = boundedService<
     OrchestrationEventStore.OrchestrationEventStore["Service"]
   >({
+    eventLogId: "test-event-log",
     latestApplicationSequence: Effect.sync(input.version),
     streamProjectedApplicationEvents: ({ project }) =>
       Stream.unwrap(
@@ -338,6 +338,7 @@ for (const clients of [1, 2, 8, 32]) {
         const applicationEvents = boundedService<
           OrchestrationEventStore.OrchestrationEventStore["Service"]
         >({
+          eventLogId: "test-event-log",
           latestApplicationSequence: Effect.sync(() => committedSequence),
           streamProjectedApplicationEvents: ({ project }) => live.pipe(Stream.map(project)),
         });

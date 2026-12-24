@@ -3,7 +3,7 @@ import { JonesDesktopUpdateController } from "./JonesDesktopUpdatesCore.ts";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
-import type { DesktopUpdateState } from "@t3tools/contracts";
+import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
 import type { JonesInstallPlanState } from "@t3tools/contracts/jones/installPlan";
 import { JonesActionsClient, type JonesActionsTransport } from "@t3tools/shared/jones/jonesActions";
 import * as Effect from "effect/Effect";

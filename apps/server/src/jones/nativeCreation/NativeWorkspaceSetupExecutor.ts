@@ -1,5 +1,7 @@
 import * as SetupCustody from "./NativeWorkspaceSetupCustody.ts";
-import { AuthSessionId, NativeCreationGuard, ProjectId, ProjectScript } from "@t3tools/contracts";
+import { AuthSessionId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { NativeCreationGuard } from "@t3tools/contracts/nativeCreation";
+import { ProjectScript } from "@t3tools/contracts/project";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

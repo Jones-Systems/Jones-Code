@@ -4,11 +4,13 @@ import {
   createPersonalWorkstreamsRpcTransport,
   type PersonalConnection,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
-import { PersonalWorkstreamsSnapshot } from "@t3tools/contracts/jones/workstreamsPersonal";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  PersonalWorkstreamsSnapshot,
+  type PersonalWorkstreamAssignment,
+} from "@t3tools/contracts/jones/workstreamsPersonal";
 import * as Schema from "effect/Schema";
-import { Atom } from "effect/reactivity";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import type { PersonalWorkstreamAssignment } from "@t3tools/contracts/jones/workstreamsPersonal";
+import * as Atom from "effect/reactivity/Atom";
 import type { WsRpcProtocolClient } from "@t3tools/client-runtime/rpc";
 import { keepWorkInProfile } from "../jones/sidebarProfiles/workstreamMembership";
 import { writerOrigin } from "../jones/workstreams/writerIdentity";

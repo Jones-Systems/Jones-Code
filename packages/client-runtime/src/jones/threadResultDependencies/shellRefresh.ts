@@ -1,9 +1,9 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   OrchestrationV2ThreadShell,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ShellStreamItem,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Schema from "effect/Schema";
 
 const sameThread = Schema.toEquivalence(OrchestrationV2ThreadShell);

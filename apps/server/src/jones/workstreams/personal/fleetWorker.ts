@@ -1,10 +1,11 @@
-import type { EnvironmentId, OrchestratorMcpFailure } from "@t3tools/contracts";
-import type * as P from "@t3tools/contracts/jones/workstreamsPersonal";
-import type { ManagePersonalWorkstreamFleetInput } from "@t3tools/contracts/jones/workstreamsPersonalRpc";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   canonicalPersonalWorkstream,
   WorkstreamsPersonalError,
 } from "@t3tools/contracts/jones/workstreamsPersonal";
+import type { ManagePersonalWorkstreamFleetInput } from "@t3tools/contracts/jones/workstreamsPersonalRpc";
+import type { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type * as P from "@t3tools/contracts/jones/workstreamsPersonal";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

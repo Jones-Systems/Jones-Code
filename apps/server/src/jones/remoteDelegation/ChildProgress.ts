@@ -1,4 +1,7 @@
-import type { OrchestrationV2Run, OrchestrationV2ThreadProjection } from "@t3tools/contracts";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 
 const isTerminalRunStatus = (status: OrchestrationV2Run["status"]) =>

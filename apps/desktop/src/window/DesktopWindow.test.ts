@@ -1,16 +1,17 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import { DesktopSnapShotId } from "@t3tools/contracts/ipc";
 import {
   DESKTOP_SUPERWHISPER_CHANNELS,
-  DesktopSnapShotId,
   type SuperwhisperEvent,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/superwhisper";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as Electron from "electron";
@@ -303,6 +304,7 @@ function layerTest(input: {
   let desktopSettings = input.desktopSettings ?? DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS;
   const layerDesktopAppSettings = Layer.succeed(DesktopAppSettings.DesktopAppSettings, {
     get: Effect.sync(() => desktopSettings),
+    getPreferences: Effect.sync(() => desktopSettings),
     load: Effect.sync(() => desktopSettings),
     setMainWindowBounds: (bounds, isMaximized) =>
       Effect.gen(function* () {
@@ -335,6 +337,7 @@ function layerTest(input: {
     setSuperwhisperRecordingsDir: () => Effect.die("unexpected Superwhisper root change"),
     applyWslWindowsFallback: Effect.die("unexpected WSL Windows fallback"),
     applyWslWindowsFallbackInMemory: Effect.die("unexpected WSL Windows fallback"),
+    useWindowsForLaunch: Effect.die("unexpected WSL Windows fallback"),
   } satisfies DesktopAppSettings.DesktopAppSettings["Service"]);
 
   const layerElectronWindow = Layer.succeed(ElectronWindow.ElectronWindow, {
@@ -378,6 +381,7 @@ function layerTest(input: {
           register: () => Effect.void,
           recordMetrics: () => Effect.void,
           shutdown: Effect.void,
+          mainRendererGone: Stream.empty,
         }),
         input.platform === undefined
           ? layerDesktopEnvironment

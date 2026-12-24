@@ -85,7 +85,7 @@ export interface CommittedCheckoutOperation {
   readonly prepared: object;
   readonly command: unknown;
   readonly threadId: string;
-  readonly storedEvents: readonly import("@t3tools/contracts").OrchestrationV2StoredEvent[];
+  readonly storedEvents: readonly import("@t3tools/contracts/orchestrationV2").OrchestrationV2StoredEvent[];
   readonly effects: readonly import("../../orchestration-v2/EffectOutbox.ts").PendingOrchestrationEffectV2[];
   readonly receipt: import("../../orchestration-v2/CommandReceiptStore.ts").CommandReceiptV2;
 }

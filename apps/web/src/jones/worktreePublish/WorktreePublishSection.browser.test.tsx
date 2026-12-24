@@ -1,5 +1,5 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import { AuthSessionId, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { AuthSessionId, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   WORKTREE_PUBLISH_VERSION,
   type WorktreePublishOwnerDecideInput,

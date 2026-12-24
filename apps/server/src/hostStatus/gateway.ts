@@ -1,5 +1,5 @@
 import * as DateTime from "effect/DateTime";
-import type { HostStatus, HostStatusId, HostStatusSnapshot } from "@t3tools/contracts";
+import type { HostStatus, HostStatusId, HostStatusSnapshot } from "@t3tools/contracts/hostStatus";
 
 const HOST_IDS = ["vps", "test", "mini", "home"] as const;
 const MAX_AGE_MS = 30_000;

@@ -1,12 +1,7 @@
 import { assert, it } from "@effect/vitest";
-import {
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ProviderSessionId,
-  ProviderThreadId,
-  ThreadId,
-  type ProviderRuntimeBinding,
-} from "@t3tools/contracts";
+import { ProviderSessionId, ProviderThreadId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Scope from "effect/Scope";
@@ -233,37 +228,35 @@ it.effect(
     }),
 );
 
-it.effect("a close without possible proof stops waiters but keeps refusing the thread", () =>
+it.effect("only a teardown that can still finish is worth waiting for", () =>
   Effect.gen(function* () {
     const ledger = makeRetirementLedger();
-    const scope = yield* Scope.make();
-    const close = ledger.retain({
-      source: {},
-      scope,
-      providerSessionId: sessionId,
-      threadIds: new Set([threadId]),
-      kind: "session",
-      sessionWide: true,
-      bindings: [binding],
-    });
-    const transfer = ledger.retain({
-      source: {},
-      scope,
-      providerSessionId: sessionId,
-      threadIds: new Set([threadId]),
-      kind: "transfer",
-      sessionWide: false,
-      bindings: [binding],
-    });
-    assert.deepEqual(ledger.pendingClose(threadId), [close]);
-    assert.deepEqual(ledger.pendingClose(ThreadId.make("sibling")), []);
-    yield* ledger.failScope(scope, new Error("unknown"));
-    assert.instanceOf(
-      yield* Deferred.await(close.completion).pipe(Effect.flip),
-      WriterRetirementError,
+    const retain = (scope: Scope.Closeable, kind: "session" | "opening" | "transfer") =>
+      ledger.retain({
+        source: {},
+        scope,
+        providerSessionId: sessionId,
+        threadIds: new Set([threadId]),
+        kind,
+        sessionWide: true,
+        bindings: [],
+      });
+    const failedScope = yield* Scope.make();
+    const closing = retain(yield* Scope.make(), "session");
+    const opening = retain(yield* Scope.make(), "opening");
+    retain(yield* Scope.make(), "transfer");
+    retain(failedScope, "session");
+    ledger.markUnprovable(failedScope);
+    assert.deepEqual(ledger.pendingClosures(threadId), [closing, opening]);
+    assert.deepEqual(ledger.pendingClosures(ThreadId.make("sibling")), []);
+    yield* ledger.complete(closing);
+    yield* ledger.complete(opening);
+    assert.deepEqual(ledger.pendingClosures(threadId), []);
+    assert.isTrue(
+      ledger.blocks({ providerSessionId: ProviderSessionId.make("different"), threadId }),
+      "an unprovable writer stays fenced",
     );
-    assert.isFalse(yield* Deferred.isDone(transfer.completion), "a transfer has its own observer");
-    assert.isTrue(ledger.blocks({ providerSessionId: sessionId, threadId }));
-    assert.deepEqual(ledger.pendingClose(threadId), [close]);
+    assert.isTrue(ledger.pendingForThread(threadId));
+    assert.isFalse(ledger.pendingForThread(ThreadId.make("sibling")));
   }),
 );

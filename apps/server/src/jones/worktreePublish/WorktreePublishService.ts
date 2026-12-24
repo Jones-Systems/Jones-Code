@@ -1,7 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Canonical realpath matching and SHA-256 request digests.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
-import { AuthSessionId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { AuthSessionId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   WorktreePublishActiveConsumer,
   WorktreePublishDecision,

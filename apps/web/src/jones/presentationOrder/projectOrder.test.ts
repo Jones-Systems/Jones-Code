@@ -1,9 +1,6 @@
-import {
-  EnvironmentId,
-  ProjectId,
-  SourceControlProviderKind,
-  type SidebarProjectGroupingMode,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { SidebarProjectGroupingMode } from "@t3tools/contracts/settings";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import { describe, expect, it } from "vite-plus/test";
 import {

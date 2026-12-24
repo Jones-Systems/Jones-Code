@@ -1,11 +1,13 @@
 import {
-  AccountRoutingControlError,
   AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
   AuthProvidersManageScope,
+} from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import {
+  AccountRoutingControlError,
   type AutoRoutingFamily,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/accountRouting";
 import * as Schema from "effect/Schema";
 import { readEnvironment, type EnvironmentPresentation } from "../../state/environments";
 import { readEnvironmentScope } from "../../state/session";

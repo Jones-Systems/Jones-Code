@@ -1,9 +1,9 @@
 import { describe, expect, it } from "@effect/vitest";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   DISPATCHER_AWARENESS_THREAD_KEY,
   type DispatcherDegradation,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/dispatcher";
 import { RELAY_ACTIVITY_PUBLISH_TYP } from "@t3tools/shared/relayJwt";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";

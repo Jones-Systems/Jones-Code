@@ -4,19 +4,20 @@ import {
   EventId,
   MessageId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   RunId,
   RuntimeRequestId,
   ThreadId,
-  type OrchestrationV2Run,
   NodeId,
   RunAttemptId,
   TurnItemId,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ProviderAdapterShape } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -980,6 +981,7 @@ describe("queue hold reasons", () => {
           Layer.mergeAll(
             Layer.mock(ProjectionStore.ProjectionStoreV2)({
               getRecoveryThreadIds: () => Effect.succeed([threadId]),
+              endDeletedThreadProviderWork: Effect.void,
               getRuntimeRecoveryProjection: () => Effect.succeed(projection),
               getThreadRecords: () => Effect.succeed(projection),
               // Upstream recovery reads queued messages by ID; the fixture has none.

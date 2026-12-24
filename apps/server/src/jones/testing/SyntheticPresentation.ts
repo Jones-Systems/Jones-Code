@@ -1,4 +1,5 @@
-import { OrchestrationV2DomainEvent, ProviderRequestKind } from "@t3tools/contracts";
+import { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
+import { ProviderRequestKind } from "@t3tools/contracts/providerPolicy";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";

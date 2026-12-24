@@ -1,5 +1,6 @@
 import { sortProjectsByGroupOrder } from "@t3tools/client-runtime/state/project-grouping";
-import { AuthAccessWriteScope, type EnvironmentId, type ProjectId } from "@t3tools/contracts";
+import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   WORKTREE_PUBLISH_VERSION,
   type WorktreePublishLinkPolicy,

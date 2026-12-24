@@ -4,7 +4,7 @@ import { LAPTOP_RECEIVER, type RequestsSearch } from "./navigation";
 import { Link } from "@tanstack/react-router";
 import { LaptopIcon, SlidersHorizontalIcon } from "lucide-react";
 import { T } from "gt-react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { WorkspacePageContainer } from "../../components/WorkspacePageContainer";
 import { Button } from "../../components/ui/button";
 import { useEnvironments } from "../../state/environments";

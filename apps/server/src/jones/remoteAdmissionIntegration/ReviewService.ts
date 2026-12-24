@@ -12,9 +12,10 @@ import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import type { SqlError } from "effect/sql/SqlError";
+import type * as SqlError from "effect/sql/SqlError";
 import * as DTO from "@t3tools/contracts/jones/remoteAdmissionReview";
-import { publicRemoteAdmission, type EnvironmentSessionPrincipalShape } from "@t3tools/contracts";
+import type { EnvironmentSessionPrincipalShape } from "@t3tools/contracts/environmentHttp";
+import { publicRemoteAdmission } from "@t3tools/contracts/jones/remoteAdmission";
 import * as RemoteAdmission from "../remoteAdmission/RemoteAdmission.ts";
 import type { Grant } from "../remoteAdmission/ReceiverAccess.ts";
 import { ReceiverAccessUnavailable } from "../remoteAdmission/ReceiverAccess.ts";
@@ -47,10 +48,10 @@ export class ReceiverReviewReaders extends Context.Service<
     readonly receiverEnvironmentId: string;
     readonly liveDestinations: (
       ids: ReadonlyArray<string>,
-    ) => Effect.Effect<ReadonlyArray<string>, SqlError>;
+    ) => Effect.Effect<ReadonlyArray<string>, SqlError.SqlError>;
     readonly validLeaseIds: (
       grants: ReadonlyArray<Grant>,
-    ) => Effect.Effect<ReadonlyArray<string>, SqlError>;
+    ) => Effect.Effect<ReadonlyArray<string>, SqlError.SqlError>;
   }
 >()("t3/jones/remoteAdmissionIntegration/ReviewService/ReceiverReviewReaders") {}
 const unavailable: DTO.RemoteAdmissionReviewUnavailable = {

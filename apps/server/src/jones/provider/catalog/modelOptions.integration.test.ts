@@ -2,17 +2,13 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  MessageId,
-  NodeId,
-  ProviderDriverKind,
-  RunId,
-  ThreadId,
-  type OrchestrationV2Run,
-  type OrchestrationV2ServerCommand,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { EnvironmentId, MessageId, NodeId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2ServerCommand,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { createModelCapabilities } from "@t3tools/shared/model";
 import { OpenCodeSettings } from "@t3tools/provider-opencode/settings";
 import * as OpenCodeRuntime from "@t3tools/provider-opencode/server/OpenCodeRuntime";
@@ -32,6 +28,7 @@ import {
 
 import type { McpInvocationScope } from "../../../mcp/McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "../../../mcp/McpToolAccess.testkit.ts";
+import * as ServerConfig from "../../../config.ts";
 import * as OrchestratorMcpService from "../../../mcp/OrchestratorMcpService.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -246,6 +243,7 @@ describe("OpenCode completed option discovery (Audit 4.5 / R5)", () => {
           Layer.mock(SecretRequests.SecretRequests)({}),
           Layer.mock(RemoteDelegation.RemoteDelegation)({}),
           ServerSettings.layerTest(),
+          ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-model-options-" }),
         );
         yield* Effect.gen(function* () {
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;

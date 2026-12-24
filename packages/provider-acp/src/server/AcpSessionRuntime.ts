@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import -- manages cgroup v2 directories and executable probes synchronously, with randomUUID cgroup names
+// oxlint-disable effecttsgo/node-builtin-import -- manages cgroup v2 directories and executable probes synchronously, with randomUUID cgroup and assistant item names
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -6,7 +6,6 @@ import * as NodePath from "node:path";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
-import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -33,6 +32,8 @@ import {
   trackAgentProcess,
   AgentScope,
   AgentScopeThreadId,
+  createScopeStopper,
+  exitSignalFromCause,
   RAISE_OOM_SCORE_LINE,
 } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -1223,9 +1224,8 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
 ): Effect.fn.Return<
   AcpSessionRuntime["Service"],
   EffectAcpErrors.AcpError,
-  ChildProcessSpawner.ChildProcessSpawner | SecureRandom.SecureRandom | Scope.Scope
+  ChildProcessSpawner.ChildProcessSpawner | Scope.Scope
 > {
-  const random = yield* SecureRandom.SecureRandom;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const hostPlatform = yield* HostProcess.Platform;
   const parentScope = yield* Scope.Scope;
@@ -1247,15 +1247,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
   const modeStateRef = yield* Ref.make<AcpSessionModeState | undefined>(undefined);
   const toolCallsRef = yield* Ref.make(new Map<string, AcpToolCallTrackedState>());
   const shownToolCallIds = new Set<string>();
-  const assistantItemRuntimeId = yield* random.uuidV4().pipe(
-    Effect.mapError(
-      (cause) =>
-        new EffectAcpErrors.AcpTransportError({
-          detail: "Failed to generate an ACP assistant item runtime identifier.",
-          cause,
-        }),
-    ),
-  );
+  const assistantItemRuntimeId = NodeCrypto.randomUUID();
   const assistantSegmentRef = yield* Ref.make<AcpAssistantSegmentState>({ nextSegmentIndex: 0 });
   const configOptionsRef = yield* SubscriptionRef.make(sessionConfigOptionsFromSetup(undefined));
   const initializeStateRef = yield* Ref.make<AcpInitializeState>({ _tag: "NotStarted" });
@@ -1541,9 +1533,8 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       : { ...scopedLaunch, shell: false };
   // Finalizers run in reverse order: reap detached work after terminating the agent.
   const scopeUnit = scopedLaunch?.unit;
-  const stopScope =
-    scopeUnit === undefined ? Effect.void : yield* Effect.cached(agentScope.stop(scopeUnit));
-  yield* Scope.addFinalizer(runtimeScope, stopScope);
+  const stopper = createScopeStopper(agentScope, scopeUnit);
+  yield* Scope.addFinalizer(runtimeScope, stopper.stop());
 
   const stopAgentScope = scopedLaunch?.stop?.pipe(
     Effect.mapError(
@@ -1602,7 +1593,10 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
   if (scopeUnit !== undefined) {
     yield* agentScope.hold(scopeUnit, child.pid);
     yield* child.exitCode.pipe(
-      Effect.matchEffect({ onFailure: () => stopScope, onSuccess: () => stopScope }),
+      Effect.matchEffect({
+        onFailure: (cause) => stopper.stop(exitSignalFromCause(cause) === "SIGKILL"),
+        onSuccess: () => stopper.stop(false),
+      }),
       Effect.forkIn(runtimeScope),
     );
   }
@@ -1708,6 +1702,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     },
   );
   const terminateOwnedProcessGroupImpl = Effect.gen(function* () {
+    stopper.beginTeardown();
     if (options.ownDetachedProcessGroup !== true) return;
     if (options.processGroupPlatform === undefined) {
       return yield* new AcpProcessGroupTerminationError({
@@ -1766,6 +1761,8 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       ),
     );
   }
+  // Registered last of the finalizers that kill the agent, so it runs before them.
+  yield* Scope.addFinalizer(runtimeScope, Effect.sync(stopper.beginTeardown));
   yield* child.stderr.pipe(
     Stream.decodeText(),
     Stream.runForEach((chunk) =>
@@ -1775,6 +1772,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         ),
         Effect.catch((error) =>
           Effect.gen(function* () {
+            stopper.beginTeardown();
             yield* recordTermination(error);
             yield* Deferred.fail(stderrFailure, error);
             yield* child.kill({ forceKillAfter: "1 second" }).pipe(Effect.ignore);
@@ -2662,6 +2660,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
   const retireRuntime = Effect.fn("AcpSessionRuntime.retireRuntime")(function* (
     error: EffectAcpErrors.AcpError,
   ) {
+    stopper.beginTeardown();
     yield* recordTermination(error);
     yield* child.kill({ forceKillAfter: "1 second" }).pipe(Effect.ignore);
   });
@@ -3211,7 +3210,7 @@ export const layer = (
 ): Layer.Layer<
   AcpSessionRuntime,
   EffectAcpErrors.AcpError,
-  ChildProcessSpawner.ChildProcessSpawner | SecureRandom.SecureRandom
+  ChildProcessSpawner.ChildProcessSpawner
 > => Layer.effect(AcpSessionRuntime, make(options));
 
 function sessionConfigOptionsFromSetup(

@@ -1,5 +1,7 @@
-import { TaskContinueInput, TaskContinueResult, OrchestratorMcpFailure } from "@t3tools/contracts";
-import { McpSchema, Tool } from "effect/ai";
+import { TaskContinueInput, TaskContinueResult } from "@t3tools/contracts/jones/taskContinuation";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Access from "../../mcp/McpToolAccess.ts";

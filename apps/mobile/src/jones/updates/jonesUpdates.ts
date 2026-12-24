@@ -19,13 +19,7 @@ import {
   isSettledOperationReceipt,
   validateOperationEvidence,
 } from "@t3tools/client-runtime/jones/install-plan/model";
-import type { EnvironmentId } from "@t3tools/contracts";
-import type { JonesActionJournal } from "@t3tools/client-runtime/jones/updates/action-journal";
-import {
-  sameRetainedJonesReceipt,
-  validateJonesStopReceipt,
-} from "@t3tools/client-runtime/jones/updates/action-journal";
-import { mobileJonesJournal } from "./actionJournal";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   JonesOperationReceipt,
   JonesOperationReadResult,
@@ -34,10 +28,16 @@ import type {
   JonesRecoveryPolicy,
   JonesRecoveryPreflight,
 } from "@t3tools/contracts/jones/jonesOperations";
+import type { JonesActionJournal } from "@t3tools/client-runtime/jones/updates/action-journal";
+import {
+  sameRetainedJonesReceipt,
+  validateJonesStopReceipt,
+} from "@t3tools/client-runtime/jones/updates/action-journal";
+import { mobileJonesJournal } from "./actionJournal";
 import { Alert } from "react-native";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { uuidv4 } from "../../lib/uuid";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 export const jonesUpdates = createJonesUpdateAtoms(connectionAtomRuntime);
 

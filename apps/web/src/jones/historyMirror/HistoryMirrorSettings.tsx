@@ -13,17 +13,14 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  AuthAccessReadScope,
-  AuthOrchestrationReadScope,
-  type EnvironmentId,
-  type PeerLinkSummary,
-} from "@t3tools/contracts";
+import { AuthAccessReadScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   HistoryMirrorGrant,
   HistoryMirrorRoute,
   HistoryMirrorSubscription,
 } from "@t3tools/contracts/jones/historyMirror";
+import type { PeerLinkSummary } from "@t3tools/contracts/peerLink";
 import { useGT, useMessages } from "gt-react";
 import { useId, useRef, useState } from "react";
 
@@ -42,8 +39,10 @@ import { useEnvironment } from "~/state/environments";
 import { useEnvironmentQuery } from "~/state/query";
 import { useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
-import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
-import { formatExpiresInLabel } from "~/timestampFormat";
+import {
+  formatExpiresInLabel,
+  formatRelativeTimeLabel,
+} from "@t3tools/client-runtime/relative-time";
 import { ProjectExclusions, type ExclusionProject } from "../workspaceInspection/ProjectExclusions";
 
 const historyMirror = createHistoryMirrorAtoms(connectionAtomRuntime);

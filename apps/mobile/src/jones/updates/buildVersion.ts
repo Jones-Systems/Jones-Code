@@ -1,4 +1,4 @@
-import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts";
+import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
 import { jonesBuildLabel, type JonesBuildRef } from "@t3tools/shared/jones/buildTime";
 

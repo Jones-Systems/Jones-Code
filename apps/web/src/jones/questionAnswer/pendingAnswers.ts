@@ -1,5 +1,5 @@
-import type { OrchestrationV2UserInputQuestion as UserInputQuestion } from "@t3tools/contracts";
 import { formatUserResponseChoiceWithNote } from "@t3tools/contracts/jones/userResponseRequest";
+import type { OrchestrationV2UserInputQuestion as UserInputQuestion } from "@t3tools/contracts/orchestrationV2";
 import {
   normalizeSelectedOptionValues,
   resolvePendingUserInputAnswer as resolveUpstreamAnswer,

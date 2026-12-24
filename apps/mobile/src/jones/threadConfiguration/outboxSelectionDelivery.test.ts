@@ -7,13 +7,13 @@ import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import {
   CommandId,
-  ComposerContextId,
   EnvironmentId,
   MessageId,
   ProjectId,
-  ProviderInstanceId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ComposerContextId } from "@t3tools/contracts/composerContext";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
 import { upgradeLegacyContextMessage } from "@t3tools/shared/composerContextLegacy";
 import { describe, expect, it } from "@effect/vitest";

@@ -1,12 +1,13 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import {
   AccountRoutingPreview,
   AccountRoutingPreviewInput,
   AccountRoutingReadInput,
   AccountRoutingStatus,
   AccountRoutingAgentUpdateInput,
-} from "@t3tools/contracts";
-import { Tool, Toolkit } from "effect/ai";
+} from "@t3tools/contracts/jones/accountRouting";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";

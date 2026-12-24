@@ -1,8 +1,8 @@
 import type { SidebarProfilesState } from "@t3tools/client-runtime/jones/sidebarProfiles";
 import { personalThreadKey } from "@t3tools/client-runtime/jones/workstreams/personal";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { AtomRegistry } from "effect/reactivity";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { DraftId, DraftSessionState } from "../../composerDraftStore";
 import {

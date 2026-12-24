@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderThreadActivitySource } from "../provider/observations/ProviderThreadRuntimeObservation.ts";
 import { project } from "./ThreadActivityProjection.ts";
 const thread: ProviderThreadActivitySource = {

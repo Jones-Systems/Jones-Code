@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { act, render } from "../../../test/render";
+import { createSearchHighlight } from "../../components/sidebar/SidebarSearchResults";
 import { SidebarThreadHeader } from "../../components/sidebar/SidebarThreadHeader";
 import { SidebarContent, SidebarGroup, SidebarProvider } from "../../components/ui/sidebar";
 import { SidebarAppearanceLauncher } from "./SidebarAppearanceLauncher";
@@ -9,6 +10,8 @@ import { SidebarAppearanceProvider, useSidebarAppearanceHost } from "./useSideba
 import { SIDEBAR_APPEARANCE_STORAGE_KEY } from "./model";
 import { THREAD_BOARD_APPEARANCE_KEY } from "./threadBoardAppearance";
 import "~/index.css";
+
+const searchHighlight = createSearchHighlight();
 
 function renderWithSidebar(ui: ReactNode) {
   return render(<SidebarProvider>{ui}</SidebarProvider>);
@@ -180,8 +183,8 @@ it("reserves the real SidebarContent thread viewport in a short narrow window", 
                   onSearchFocus={() => {}}
                   onSearchKeyDown={() => {}}
                   isSearching={false}
-                  searchResultCount={0}
-                  activeSearchResultIndex={0}
+                  searchResultKeys={[]}
+                  searchHighlight={searchHighlight}
                   onClearSearch={() => {}}
                 />
               </SidebarGroup>

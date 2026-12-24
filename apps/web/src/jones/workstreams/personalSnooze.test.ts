@@ -4,7 +4,7 @@ import {
   personalThreadKey,
   type PersonalWorkstreamsState,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
-import { ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { makeThreadFixture } from "../../test-fixtures";
 import { projectWorkstreamSnoozes } from "./personalSnooze";
 

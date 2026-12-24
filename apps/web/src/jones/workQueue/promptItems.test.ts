@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
-import type { VoiceReviewRecentEntry, WorkQueueMetadata } from "@t3tools/contracts";
+import type { WorkQueueMetadata } from "@t3tools/contracts/jones/workQueueMetadata";
+import type { VoiceReviewRecentEntry } from "@t3tools/contracts/voiceReview";
 import { voiceReviewRecentFixture } from "@t3tools/client-runtime/voice-review/fixtures";
 import {
   buildPromptItems,

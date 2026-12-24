@@ -2,7 +2,7 @@ import {
   DESKTOP_UI_VARIATIONS_CHANNELS as channels,
   UiVariationIdSchema,
   UiVariationsSnapshotSchema,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/uiVariations";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 

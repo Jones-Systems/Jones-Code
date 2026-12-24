@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { ThreadRegistryComposedSnapshot } from "@t3tools/contracts";
+import { ThreadRegistryComposedSnapshot } from "@t3tools/contracts/threadRegistry";
 import * as Schema from "effect/Schema";
 
 const decodeSnapshot = Schema.decodeUnknownSync(ThreadRegistryComposedSnapshot);

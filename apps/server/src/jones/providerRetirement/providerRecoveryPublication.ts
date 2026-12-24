@@ -1,13 +1,11 @@
+import type { EventId, ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  OrchestrationV2ProviderThread,
   RequestedRuntimeIdentity,
   ObservedRuntimeIdentity,
   ProviderRuntimeBinding,
-  type EventId,
-  type ProviderInstanceId,
-  type ProviderSessionId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   ProviderRuntimeBindingError,
   runtimeBinding,

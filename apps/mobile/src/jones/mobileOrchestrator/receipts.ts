@@ -1,15 +1,17 @@
 import { readT3ToolCall } from "@t3tools/client-runtime/t3ToolSummary";
 import {
-  DispatcherDestinationUnreachable,
   EnvironmentId,
   type MessageId,
-  type OrchestrationV2Run,
   type RunId,
   ThreadId,
-  type OrchestrationV2ThreadProjection,
-  type OrchestrationV2TurnItem,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { DispatcherDestinationUnreachable } from "@t3tools/contracts/jones/dispatcher";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import { latestRootProviderFailureItem } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import {

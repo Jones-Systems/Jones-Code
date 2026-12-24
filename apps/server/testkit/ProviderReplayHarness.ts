@@ -17,17 +17,16 @@ import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
 import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
-  ManagedPolicyDocument,
-  ModelSelection,
   OrchestrationV2ProviderThread,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderReplayTranscript,
-  ResponseStreamingMode,
-  ThreadId,
-} from "@t3tools/contracts";
-import { ProviderRuntimeBinding } from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ResponseStreamingMode } from "@t3tools/contracts/settings";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -42,8 +41,8 @@ import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
-import type { MigrationError } from "effect/sql/Migrator";
-import type { SqlError } from "effect/sql/SqlError";
+import type * as Migrator from "effect/sql/Migrator";
+import type * as SqlError from "effect/sql/SqlError";
 
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as CheckpointStore from "../src/checkpointing/CheckpointStore.ts";
@@ -611,7 +610,7 @@ export interface ProviderReplayLayerOptions {
   readonly eventStoreLayer?: Layer.Layer<EventStore.EventStoreV2, never, SqlClient.SqlClient>;
   readonly checkoutIntentLayer?: Layer.Layer<
     CheckoutIntent.CheckoutIntent,
-    MigrationError | PlatformError.PlatformError | SqlError
+    Migrator.MigrationError | PlatformError.PlatformError | SqlError.SqlError
   >;
   readonly serverConfigLayer?: Layer.Layer<ServerConfig.ServerConfig>;
   readonly databaseLayer?: Layer.Layer<SqlClient.SqlClient, ReplayDatabaseError>;
@@ -992,7 +991,6 @@ export function layerWithRegistryAndServices<Error>(
         }),
         layerRunExecutionServiceProvided,
         layerRuntime,
-        layerServerConfig,
         layerServerSettings,
         Layer.mock(ThreadWorktreeRestore)({
           markSetupPending: () => Effect.void,
@@ -1000,7 +998,7 @@ export function layerWithRegistryAndServices<Error>(
           setupDone: () => Effect.void,
           runSetupOnce: (_worktreePath, setup) => setup,
         }),
-      ),
+      ).pipe(Layer.provideMerge(layerServerConfig)),
     ),
   );
   const layerProviderTurnControlServiceProvided = ProviderTurnControlService.layer.pipe(
@@ -1131,6 +1129,7 @@ export function layerWithRegistryAndServices<Error>(
           Layer.provide(
             Layer.mergeAll(
               layerContinuationRequests,
+              layerEffectOutboxProvided,
               layerStartRefusals,
               layerThreadManagementProvided,
               layerIdAllocatorWithRandom,
@@ -1230,6 +1229,7 @@ export function layerWithRegistryAndServices<Error>(
     layerEffectWorkerProvided,
     layerEventSinkProvided,
     layerContinuationWorkerProvided,
+    layerContinuationRequests,
     layerCommandOutputHubProvided,
     ThreadCommandExecutor.layer,
     // Upstream's runtime exposes these to the suites that build on the replay harness.
@@ -1244,6 +1244,7 @@ export function layerWithRegistryAndServices<Error>(
     ),
   ).pipe(
     Layer.provide(ProviderTurnStartServiceTestkit.layerWorkspace),
+    Layer.provide(layerServerConfig),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
 

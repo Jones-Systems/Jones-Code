@@ -1,11 +1,13 @@
 import {
   ChatAttachmentId,
-  ForwardedThreadAttachments,
   getProviderAttachmentLimitError,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+} from "@t3tools/contracts/chatAttachment";
+import { ForwardedThreadAttachments } from "@t3tools/contracts/jones/threadAttachmentForwarding";
+import {
   OrchestratorMcpFailure,
   type OrchestratorMcpThreadSendInput,
-  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";

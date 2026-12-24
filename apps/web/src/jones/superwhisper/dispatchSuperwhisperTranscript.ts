@@ -4,13 +4,12 @@ import { sourceControlClients } from "@t3tools/client-runtime/source-control-cli
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { planThreadPullRequestMutation } from "@t3tools/client-runtime/thread-pull-request-compatibility";
 import type { AnyRouter } from "@tanstack/react-router";
-import {
-  CommandId,
-  MessageId,
-  type DesktopSuperwhisperBridge,
-  type ScopedThreadRef,
-  type SuperwhisperDeliveryPayload,
-} from "@t3tools/contracts";
+import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type {
+  DesktopSuperwhisperBridge,
+  SuperwhisperDeliveryPayload,
+} from "@t3tools/contracts/jones/superwhisper";
 import { msg } from "gt-react";
 import {
   checkoutPullRequestUrlToLink,

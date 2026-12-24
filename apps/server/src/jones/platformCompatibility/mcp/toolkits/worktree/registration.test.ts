@@ -5,7 +5,6 @@ import * as PeerLinkRequests from "../../../../../peer/PeerLinkRequests.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as ConversationPolicy from "../../../../conversationWorkspace/ConversationPolicy.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as CommandReceipts from "../../../../../orchestration-v2/CommandReceiptStore.ts";
 import * as EventSink from "../../../../../orchestration-v2/EventSink.ts";
 import * as SupersededTerminalTrace from "../../../../orchestration/SupersededTerminalTrace.ts";
@@ -15,14 +14,17 @@ import * as ProjectionStore from "../../../../../orchestration-v2/ProjectionStor
 import * as DeviceService from "../../../../../device/DeviceService.ts";
 import * as ServerConfig from "../../../../../config.ts";
 import { expect, it } from "@effect/vitest";
-import { NodeHttpServer } from "@effect/platform-node";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { HttpBody, HttpClient, HttpRouter } from "effect/http";
+import * as HttpBody from "effect/http/HttpBody";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpRouter from "effect/http/HttpRouter";
 
 import * as ServerEnvironment from "../../../../../environment/ServerEnvironment.ts";
 import * as FeedbackStore from "../../../../../feedback/FeedbackStore.ts";
@@ -75,6 +77,7 @@ import * as PreviewAutomationBroker from "../../../../../mcp/PreviewAutomationBr
 import * as PreviewBrowser from "../../../../../preview/PreviewBrowser.ts";
 import * as PeerForwarding from "../../../../../peer/PeerForwarding.ts";
 import * as Workflows from "../../../../../workflows/Workflows.ts";
+import * as Sqlite from "../../../../../persistence/Sqlite.ts";
 
 import * as PersonalWorkstreams from "../../../../workstreams/personal/service.ts";
 import * as AgentWorkstreams from "../../../../workstreams/personal/agentService.ts";
@@ -97,7 +100,7 @@ const layerStubServices = (onAttachment: (attach: TurnAttachment) => void) =>
     Layer.mock(PeerLinks.PeerLinks)({}),
     Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
     McpProviderSessions.layer,
-    NodeSqliteClient.layer({ filename: ":memory:" }),
+    Sqlite.layerMemory,
     Layer.mock(CommandReceipts.CommandReceiptStoreV2)({}),
     Layer.mock(EventSink.EventSinkV2)({ supersededTerminalTrace: SupersededTerminalTrace.make() }),
     Layer.mock(Orchestrator.OrchestratorV2)({ ...unusedCorePorts() }),

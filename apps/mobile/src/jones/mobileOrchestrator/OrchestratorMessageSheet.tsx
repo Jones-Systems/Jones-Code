@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { useGT, useMessages } from "gt-react-native";
 import { use, useState, type ReactNode } from "react";

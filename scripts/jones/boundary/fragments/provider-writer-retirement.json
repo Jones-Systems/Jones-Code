@@ -22,32 +22,17 @@
     "apps/server/src/jones/provider/claudeRetirement/retirement.ts",
     "apps/server/src/jones/provider/claudeRetirement/retirement.test.ts",
     "apps/server/src/jones/provider/claudeRetirement/controlOutcome.integration.test.ts",
-    "apps/server/src/jones/provider/claudeRetirement/lateProof.integration.test.ts",
-    "packages/provider-core/src/server/jones/lateRetirementProof.ts",
-    "packages/provider-core/src/server/jones/lateRetirementProof.test.ts",
-    "apps/server/src/jones/providerRetirement/runtimeIngestion.ts",
     "apps/server/src/jones/providerRetirement/transferBindings.ts",
     "apps/server/src/jones/providerRetirement/transferBindings.test.ts",
     "apps/server/src/jones/providerRetirement/admissionWait.ts",
     "apps/server/src/jones/providerRetirement/admissionWait.test.ts",
     "apps/server/src/jones/providerRetirement/writerAbsence.ts",
-    "apps/server/src/jones/providerRetirement/writerAbsence.test.ts"
+    "apps/server/src/jones/providerRetirement/writerAbsence.test.ts",
+    "apps/server/src/jones/threadConfiguration/DeadWriterSwitch.integration.test.ts"
   ],
   "hookPaths": [],
   "tombstones": [],
   "allowedImports": [
-    {
-      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts",
-      "to": "packages/provider-core/src/server/jones/lateRetirementProof.ts"
-    },
-    {
-      "from": "packages/provider-cursor/src/server/adapter.ts",
-      "to": "packages/provider-core/src/server/jones/lateRetirementProof.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/ProviderSessionManager.ts",
-      "to": "apps/server/src/jones/providerRetirement/runtimeIngestion.ts"
-    },
     {
       "from": "apps/server/src/orchestration-v2/ProviderSessionManager.ts",
       "to": "apps/server/src/jones/providerRetirement/accountTransferRetirement.ts"

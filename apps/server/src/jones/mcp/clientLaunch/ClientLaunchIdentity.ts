@@ -1,15 +1,11 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Pure deterministic identity hashing has no runtime service dependency; golden vectors pin the wire IDs.
 import * as NodeCrypto from "node:crypto";
-import {
-  CommandId,
-  MessageId,
-  ThreadId,
-  type AccountRouting,
-  type ProjectId,
-  type ProviderInteractionMode,
-  type RuntimeMode,
-} from "@t3tools/contracts";
-import type { RoutingLaunchSelection } from "@t3tools/contracts";
+import { CommandId, MessageId, ThreadId, type ProjectId } from "@t3tools/contracts/baseSchemas";
+import type {
+  AccountRouting,
+  RoutingLaunchSelection,
+} from "@t3tools/contracts/jones/accountRouting";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type {
   ThreadLaunchInitialMessage,
   ThreadLaunchWorkspaceStrategy,

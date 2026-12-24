@@ -1,4 +1,4 @@
-import type { ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ThreadReferenceExcerpt } from "@t3tools/contracts/jones/threadReferenceExcerpt";
 import { ThreadReferenceExcerptResult } from "@t3tools/contracts/jones/threadReferenceExcerptRpc";
 import * as Schema from "effect/Schema";

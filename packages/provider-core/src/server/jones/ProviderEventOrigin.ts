@@ -1,12 +1,11 @@
 import type {
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ProviderRuntimeBinding,
   ProviderSessionId,
   ProviderTurnId,
   RunAttemptId,
   RunId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

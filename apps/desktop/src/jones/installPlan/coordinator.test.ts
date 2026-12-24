@@ -4,22 +4,21 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { it as effectIt } from "@effect/vitest";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import { EnvironmentId, type DesktopUpdateState } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
 import type { FleetPlanDirectiveFenceEvidence } from "@t3tools/contracts/jones/fleet-updates";
 import {
   JONES_INSTALL_PLAN_CLI_RESPONSE_BYTES,
   JONES_INSTALL_PLAN_HISTORY_LIMIT,
   JONES_INSTALL_PLAN_COMMAND_LIMIT,
   JonesInstallPlanResult,
-} from "@t3tools/contracts/jones/installPlan";
-import type {
-  JonesInstallPlanCliRequest,
-  JonesInstallPlanLaptopEvidence,
-  JonesInstallPlanSelection,
-  JonesInstallPlanState,
-  JonesInstallPlanRequest,
-  JonesInstallPlanReview,
-  JonesInstallPlanGrant,
+  type JonesInstallPlanCliRequest,
+  type JonesInstallPlanLaptopEvidence,
+  type JonesInstallPlanSelection,
+  type JonesInstallPlanState,
+  type JonesInstallPlanRequest,
+  type JonesInstallPlanReview,
+  type JonesInstallPlanGrant,
 } from "@t3tools/contracts/jones/installPlan";
 import type {
   JonesRecoveryPreflight,

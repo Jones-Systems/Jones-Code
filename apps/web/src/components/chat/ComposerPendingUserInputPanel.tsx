@@ -1,3 +1,5 @@
+import type { RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { supportsUserResponseAnswerNotes } from "@t3tools/contracts/jones/userResponseRequest";
 import { QuestionProgress } from "../../jones/questionAnswer/QuestionProgress";
 import { useQuestionCardNavigation } from "../../jones/questionAnswer/questionNavigation";
@@ -9,7 +11,6 @@ import {
   NO_QUESTION_ATTACHMENT_CAPABILITIES,
   type QuestionAnswerAttachmentCapabilities,
 } from "../../jones/questionAnswer/questionAnswerCard";
-import { type RuntimeRequestId, type ScopedThreadRef } from "@t3tools/contracts";
 import { markdownFieldsDirection, markdownProseDirection, textDirection } from "~/textDirection";
 import {
   memo,

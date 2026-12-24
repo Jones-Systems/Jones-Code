@@ -1,16 +1,17 @@
+import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
-  CommandId,
-  MessageId,
   mobileDispatcherRequestPrefix,
   readMobileDispatcherEnvelope,
-  missingWorkspaceMessage,
   type DispatcherSlotState,
+} from "@t3tools/contracts/jones/dispatcher";
+import {
+  missingWorkspaceMessage,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import {
   latestRootProviderFailureItem,
   latestUnheldRun,
@@ -44,7 +45,10 @@ export function dispatcherSlotFailure(
   return "needs_reset";
 }
 
-export { mobileDispatcherRequestPrefix, readMobileDispatcherEnvelope } from "@t3tools/contracts";
+export {
+  mobileDispatcherRequestPrefix,
+  readMobileDispatcherEnvelope,
+} from "@t3tools/contracts/jones/dispatcher";
 
 const agentMessageHeader = /^\*\*T3M\*\* · From (.+) · Sent: [^\n]+\n\n/u;
 

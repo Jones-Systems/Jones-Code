@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { PersonalWorkstreamsState } from "@t3tools/client-runtime/jones/workstreams/personal";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { PromptItem } from "./promptItems";
 import { promptWorkstreams } from "./promptWorkstreams";
 import { configuredHostedAppUrl } from "../../hostedPairing";

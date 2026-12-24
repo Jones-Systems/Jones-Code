@@ -6,7 +6,7 @@ import type {
   ContinuitySnapshot,
   ContinuityTarget,
   ContinuityWitness,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/goalContinuity";
 import {
   abandonContinuity,
   canonicalJson,

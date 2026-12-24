@@ -1,4 +1,7 @@
-import type { ThreadRegistryComposedThread, ThreadRegistryWorkstreams } from "@t3tools/contracts";
+import type {
+  ThreadRegistryComposedThread,
+  ThreadRegistryWorkstreams,
+} from "@t3tools/contracts/threadRegistry";
 import { destinationAssignment, assignmentSummary } from "./promptPresentation";
 import { workstreamFilterKey } from "./promptSearch";
 import type { PromptItem } from "./promptItems";

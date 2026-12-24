@@ -1,10 +1,7 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
-import {
-  EnvironmentId,
-  INSTALL_STATUS_TOOL,
-  ThreadId,
-  type LinkedRequestContext,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { INSTALL_STATUS_TOOL } from "@t3tools/contracts/jones/jonesUpdateDiagnostics";
+import type { LinkedRequestContext } from "@t3tools/contracts/jones/remoteAdmission";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

@@ -1,6 +1,6 @@
+import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
+import { ThreadRegistryAssociationPayload } from "@t3tools/contracts/threadRegistry";
 import {
-  EnvironmentHttpApi,
-  ThreadRegistryAssociationPayload,
   VoiceReviewError,
   type VoiceReviewAction,
   type VoiceReviewMutationPayload,
@@ -8,7 +8,7 @@ import {
   VoiceReviewEditCancelPayload,
   VoiceReviewSendReviewedPayload,
   VoiceReviewHoldSettingsPayload,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/voiceReview";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

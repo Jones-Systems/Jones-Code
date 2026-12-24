@@ -1,5 +1,5 @@
 import { expect, it } from "vite-plus/test";
-import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import { decodePersistedServerSettings } from "../../ServerSettingsPersistence.ts";
 

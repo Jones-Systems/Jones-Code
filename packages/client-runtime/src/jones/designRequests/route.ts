@@ -2,7 +2,7 @@ import type {
   DesignRequestBinding,
   DesignRequestHeldReason,
 } from "@t3tools/contracts/jones/designRequests";
-import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 
 export interface PersonalDesignAssignment {
   readonly workstreamId: string | null;

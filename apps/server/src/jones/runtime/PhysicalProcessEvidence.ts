@@ -1,5 +1,8 @@
 import type { PhysicalProcessLease } from "@t3tools/provider-core/server/jones/runtimeTypes";
-import type { PhysicalProcessIdentity, PhysicalProcessObservation } from "@t3tools/contracts";
+import type {
+  PhysicalProcessIdentity,
+  PhysicalProcessObservation,
+} from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";

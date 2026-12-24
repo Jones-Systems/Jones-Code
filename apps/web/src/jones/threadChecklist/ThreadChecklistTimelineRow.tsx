@@ -1,5 +1,5 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { use } from "react";
 
 import { TimelineRowCtx, type TimelineRow } from "../../components/chat/timelineRowContext";

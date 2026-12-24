@@ -6,7 +6,7 @@ import * as Scope from "effect/Scope";
 import * as Exit from "effect/Exit";
 import * as Logger from "effect/Logger";
 import * as TestClock from "effect/testing/TestClock";
-import type { Connection } from "effect/sql/SqlConnection";
+import type * as SqlConnection from "effect/sql/SqlConnection";
 import * as Statement from "effect/sql/Statement";
 import { makeCheckpointReaderAdmission, makeReaderPool, type ReaderSlot } from "./admission.ts";
 import type { SqliteReaderPoolOptions } from "../sqliteReaderContracts.ts";
@@ -22,7 +22,7 @@ const options = (size: 2 | 3): SqliteReaderPoolOptions => ({
 });
 // Admission tests use deliberate lifecycle callbacks; connection integration lives in nodeSqliteClient.test.ts.
 const slot = (): ReaderSlot => ({
-  acquire: Effect.succeed({} as Connection),
+  acquire: Effect.succeed({} as SqlConnection.Connection),
   generation: () => 1,
   retire: () => Effect.void,
   settled: Effect.succeed(true),
@@ -483,7 +483,7 @@ it.effect.each(["checkpoint", "slot"] as const)(
         ...slot(),
         acquire: Effect.sync(() => {
           starts++;
-          return {} as Connection;
+          return {} as SqlConnection.Connection;
         }),
       };
       const pool = yield* makeReaderPool(
@@ -531,7 +531,7 @@ it.effect("caller scope closure at election cannot orphan capacity or start its 
       ...slot(),
       acquire: Effect.sync(() => {
         starts++;
-        return {} as Connection;
+        return {} as SqlConnection.Connection;
       }),
     };
     const pool = yield* makeReaderPool(
@@ -579,7 +579,7 @@ it.effect.each([true, false])(
           if (++starts !== 1) return slot().acquire;
           const startup = Deferred.succeed(started, undefined).pipe(
             Effect.andThen(Deferred.await(startupDone)),
-            Effect.as({} as Connection),
+            Effect.as({} as SqlConnection.Connection),
           );
           return (masked ? Effect.uninterruptible(startup) : startup).pipe(
             Effect.ensuring(
@@ -672,7 +672,7 @@ it.effect("a failed acquisition's stale finalizer cannot release a newer lease",
     let drains = 0;
     const shared: ReaderSlot = {
       ...slot(),
-      acquire: Effect.sync(() => (++starts === 1 ? undefined : ({} as Connection))),
+      acquire: Effect.sync(() => (++starts === 1 ? undefined : ({} as SqlConnection.Connection))),
       settled: Effect.sync(() => {
         drains++;
         return true;

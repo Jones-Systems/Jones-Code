@@ -1,13 +1,8 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import {
-  CommandId,
-  MessageId,
-  ProjectId,
-  ThreadId,
-  type OrchestrationV2DomainEvent,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { findProviderControlOutcomeUnknown } from "@t3tools/provider-core/server/jones/providerControlOutcome";
 import { makeProviderReplayGate } from "@t3tools/provider-testing/replayGate";
@@ -305,7 +300,14 @@ it.effect.each(["rejected", "silent"] as const)(
         const admissionRun = createdAdmission.event.payload;
         assert.notEqual(admissionRun.id, run.id);
         assert.ok(admissionRun.activeAttemptId);
-        const failedReceipt = Option.getOrThrow(yield* Fiber.join(failedAdmission));
+        // The start waits a bounded time for the old process to exit before it is refused.
+        const passTime = TestClock.adjust("5 seconds").pipe(
+          Effect.andThen(TestClock.withLive(Effect.sleep("20 millis"))),
+          Effect.forever,
+        );
+        const failedReceipt = Option.getOrThrow(
+          yield* Fiber.join(failedAdmission).pipe(Effect.raceFirst(passTime)),
+        );
         assert.ok(failedReceipt.event.type === "run.updated");
         assert.equal(failedReceipt.event.runId, admissionRun.id);
         assert.equal(failedReceipt.event.payload.id, admissionRun.id);

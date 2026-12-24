@@ -1,4 +1,5 @@
-import type { PhysicalProcessIdentity, ResourceTelemetryProcessOwner } from "@t3tools/contracts";
+import type { PhysicalProcessIdentity } from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import type { ResourceTelemetryProcessOwner } from "@t3tools/contracts/resourceTelemetry";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

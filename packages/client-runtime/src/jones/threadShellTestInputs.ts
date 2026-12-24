@@ -1,5 +1,7 @@
-import type { EnvironmentId, OrchestrationV2ThreadFamily, ThreadId } from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadFamily } from "@t3tools/contracts/orchestrationV2";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import type { EnvironmentShellState } from "../state/shell.ts";
 
 // Upstream's shell list reads each environment's live state and thread family.

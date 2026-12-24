@@ -1,4 +1,4 @@
-import type { NodeId, RunId, ThreadId } from "@t3tools/contracts";
+import type { NodeId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 
 import type { RecordedRun } from "../../orchestration-v2/RecordedTypes.ts";

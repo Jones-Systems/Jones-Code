@@ -1,14 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
-  type ThreadPullRequestLink,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ExecutionNode,
-  type OrchestrationV2PlanArtifact,
-  type OrchestrationV2Run,
-  type OrchestrationV2ProviderThread,
-  type OrchestrationV2ThreadProjection,
-  type OrchestrationV2TurnItem,
   EventId,
   MessageId,
   RunAttemptId,
@@ -18,21 +9,32 @@ import {
   CheckpointScopeId,
   PlanId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   NodeId,
   ProviderThreadId,
   ProviderTurnId,
   RunId,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ExecutionNode,
+  OrchestrationV2PlanArtifact,
+  OrchestrationV2Run,
+  OrchestrationV2ProviderThread,
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import * as DateTime from "effect/DateTime";
 
 import {
   applyOrchestrationV2ProjectionEvent,
   applyOrchestrationV2ThreadTextDelta,
   getProjectionArrayReplacementIndex,
+  restoreCachedProjectionVisibility,
 } from "./orchestrationV2Projection.ts";
 
 const now = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
@@ -578,6 +580,23 @@ describe("applyOrchestrationV2ProjectionEvent", () => {
     });
     expect(visibleIds(apply(requeued, [dispatchedSteer, starting]))).toEqual([steer.id, reply.id]);
     expect(visibleIds(apply(requeued, [starting, dispatchedSteer]))).toEqual([steer.id, reply.id]);
+    const delivered = apply(requeued, [dispatchedSteer, starting])!;
+    expect(restoreCachedProjectionVisibility(delivered)).toBe(delivered);
+    const stale = {
+      ...delivered,
+      visibleTurnItems: [
+        { ...delivered.visibleTurnItems[0]!, item: { ...steer, text: "old draft" } },
+        delivered.visibleTurnItems[1]!,
+      ],
+    };
+    expect(restoreCachedProjectionVisibility(stale)).toEqual(delivered);
+    expect(
+      restoreCachedProjectionVisibility({
+        ...delivered,
+        visibleTurnItems: requeued!.visibleTurnItems,
+      }),
+    ).toEqual(delivered);
+    expect(restoreCachedProjectionVisibility(requeued!)).toBe(requeued);
     const cancelled = event("run.updated", { ...queuedRun, status: "cancelled" });
     expect(visibleIds(apply(requeued, [cancelled]))).toEqual([reply.id]);
 

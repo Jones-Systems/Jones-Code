@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, type PointerEvent as ReactPointerEvent } from "react";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 
 import { SIDEBAR_DRAG_DISTANCE, SidebarPointerSensor } from "../../components/Sidebar.pointer";

@@ -1,10 +1,11 @@
-import { OrchestratorMcpFailure, type RemoteAdmissionRecord } from "@t3tools/contracts";
+import type { RemoteAdmissionRecord } from "@t3tools/contracts/jones/remoteAdmission";
 import type { RemoteAdmissionDispatchResult } from "@t3tools/contracts/jones/remoteAdmissionReview";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
-import type { SqlError } from "effect/sql/SqlError";
+import type * as SqlError from "effect/sql/SqlError";
 import { makeRemoteSendReceiptStore } from "../orchestration/RemoteSendReceiptStore.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { noEffectFailures } from "../threadResultDependencies/AdmissionObservation.ts";
@@ -196,7 +197,7 @@ export const reconcileDispatchOutcome = Effect.fn("RemoteAdmission.reconcileDisp
     sql: SqlClient.SqlClient,
     record: RemoteAdmissionRecord,
     now: string,
-    onChanged: (admissionId: string, now: string) => Effect.Effect<void, SqlError>,
+    onChanged: (admissionId: string, now: string) => Effect.Effect<void, SqlError.SqlError>,
   ) {
     if (record.status !== "dispatched" || record.envelope.operation === "t3_thread_launch")
       return { status: "ineligible" as const };

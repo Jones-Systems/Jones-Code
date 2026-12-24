@@ -1,16 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
-import {
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ServerProvider,
-  type ServerProviderModel,
-} from "@t3tools/contracts";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProviderUsageLimits } from "@t3tools/contracts/providerUsageLimits";
+import type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/server";
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { getAppModelOptionsForInstance } from "../../modelSelection";
 import { resolveProviderInstanceShortcut } from "./ProviderInstanceShortcuts";
 import { resolveComposerShortcutRailsVisibility } from "./composerShortcutRails";
-import type { ServerProviderUsageLimits } from "@t3tools/contracts";
 import { providerShortcutLabelColor } from "./providerShortcutLabelColor";
 import { resolveModelEffortShortcutRows, withShortcutEffort } from "./composerModelEffortShortcuts";
 

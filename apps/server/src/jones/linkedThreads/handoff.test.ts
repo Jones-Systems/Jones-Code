@@ -6,29 +6,29 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as SqlClient from "effect/sql/SqlClient";
-import {
-  EnvironmentId,
-  ThreadId,
-  RunId,
-  OrchestratorMcpFailure,
-  OrchestratorMcpThreadSendInput,
-  CommandId,
-  type ExecutionEnvironmentDescriptor,
-  type RuntimeMode,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId, RunId, CommandId } from "@t3tools/contracts/baseSchemas";
+import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import {
   ThreadHandoffToolResult,
   ThreadLinkToolResult,
   type LinkedThreadLink,
   type ThreadHandoffToolInput,
 } from "@t3tools/contracts/jones/linkedThreads";
+import { REMOTE_ADMISSION_OBSERVATION_VERSION } from "@t3tools/contracts/jones/remoteAdmissionReview";
+import {
+  OrchestratorMcpFailure,
+  OrchestratorMcpThreadSendInput,
+} from "@t3tools/contracts/orchestratorMcp";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import { McpSchema, McpServer, Toolkit } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
+import * as Toolkit from "effect/ai/Toolkit";
 import * as Environment from "../../environment/ServerEnvironment.ts";
 import * as Invocation from "../../mcp/McpInvocationContext.ts";
 import { type ThreadStartGate, toLayer } from "../../mcp/McpToolAccess.ts";
@@ -71,7 +71,6 @@ import { handoffRequestKey, linkedThreadIdentity } from "./identity.ts";
 import * as OriginDelivery from "../remoteAdmissionOrigin/OriginDelivery.ts";
 import * as OriginBindings from "../remoteAdmissionOrigin/OriginPeerBindings.ts";
 import { legacyCapabilities } from "../remoteAdmissionOrigin/capabilities.testkit.ts";
-import { REMOTE_ADMISSION_OBSERVATION_VERSION } from "@t3tools/contracts/jones/remoteAdmissionReview";
 import {
   encodeIntent,
   encodeReturnBinding,
@@ -83,6 +82,7 @@ import {
   ThreadLinkTool,
   threadLinkHandler,
 } from "./tools.ts";
+import { layerMcpServerConfig } from "../mcp/mcpServerConfig.testkit.ts";
 
 const here = EnvironmentId.make("here"),
   origin = ThreadId.make("origin"),
@@ -249,13 +249,13 @@ it.effect.each(["retry", "link first", "unlink first", "handoff first"] as const
                 yield* migration;
                 yield* mirrorRevision;
                 const sql = yield* SqlClient.SqlClient;
-                yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, payload_json TEXT NOT NULL)`;
+                yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, payload_json TEXT NOT NULL, updated_at TEXT)`;
                 const encodeThread = encodeEffectFromJsonStringRecordedAppThreadJson;
                 for (const id of [origin, target]) {
                   const payload = yield* encodeThread(
                     idleThreadProjection(liveThreadShell(id)).thread,
                   );
-                  yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES (${id}, NULL, ${payload})`;
+                  yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES (${id}, NULL, ${payload}, NULL)`;
                 }
               }),
             ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" }))),
@@ -738,6 +738,7 @@ it.effect("preserves production blocked-send refusal locally and through forward
     const mcp = Orchestrator.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
+          layerMcpServerConfig,
           Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
           threads,
           ServerSettings.layerTest(),
@@ -1029,11 +1030,11 @@ it.effect(
         yield* migration;
         yield* mirrorRevision;
         const sql = yield* SqlClient.SqlClient;
-        yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, payload_json TEXT NOT NULL)`;
+        yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, payload_json TEXT NOT NULL, updated_at TEXT)`;
         const payload = yield* encodeEffectFromJsonStringRecordedAppThreadJson(
           idleThreadProjection(liveThreadShell(origin)).thread,
         );
-        yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES (${origin}, NULL, ${payload})`;
+        yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES (${origin}, NULL, ${payload}, NULL)`;
       }),
     ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })));
     const links = Links.layer.pipe(
@@ -1294,6 +1295,7 @@ it.effect("S3: a handoff to an existing thread keeps one send identity across cr
     ),
   );
   const mcp = Orchestrator.layer.pipe(
+    Layer.provide(layerMcpServerConfig),
     Layer.provide(
       Layer.mergeAll(
         Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),

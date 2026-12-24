@@ -4,9 +4,8 @@ import {
   AuthOrchestrationReadScope,
   type AuthEnvironmentScope,
   EnvironmentAuthorizationError,
-  type EnvironmentId,
-  type PeerLinkName,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   HISTORY_MIRROR_LIMITS,
   HistoryMirrorError,
@@ -17,6 +16,7 @@ import {
   SetHistoryMirrorRouteInput,
   SetHistoryMirrorSubscriptionInput,
 } from "@t3tools/contracts/jones/historyMirror";
+import type { PeerLinkName } from "@t3tools/contracts/peerLink";
 import * as Console from "effect/Console";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -24,7 +24,8 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
-import { Command, Flag } from "effect/cli";
+import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
 import * as Predicate from "effect/Predicate";
 import * as RpcClientError from "effect/rpc/RpcClientError";
 

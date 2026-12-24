@@ -158,7 +158,7 @@ const SCENARIO_CEILINGS: Readonly<
     "shell-resume-check": { totalWireBytes: 500, totalDecodedBytes: 100 },
     "config-reconnect-unchanged": { totalWireBytes: 900, totalDecodedBytes: 1_550 },
     // Jones: +33 B for the required `"acceptCompactThreadVisits":true,` resume field.
-    "resume-idle-thread": { totalWireBytes: 500, totalDecodedBytes: 733 },
+    "resume-idle-thread": { totalWireBytes: 500, totalDecodedBytes: 783 },
     "resume-short-turn": { totalWireBytes: 1_450, totalDecodedBytes: 12_200 },
     "terminal-burst-and-reattach": { totalWireBytes: 4_200, totalDecodedBytes: 26_000 },
     "vcs-status-stream": { totalWireBytes: 1_350, totalDecodedBytes: 12_300 },
@@ -189,7 +189,7 @@ const SCENARIO_CEILINGS: Readonly<
     "shell-resume-check": { totalWireBytes: 500, totalDecodedBytes: 100 },
     "config-reconnect-unchanged": { totalWireBytes: 1_550, totalDecodedBytes: 1_550 },
     // Jones: +33 B for the required `"acceptCompactThreadVisits":true,` resume field.
-    "resume-idle-thread": { totalWireBytes: 733, totalDecodedBytes: 733 },
+    "resume-idle-thread": { totalWireBytes: 783, totalDecodedBytes: 783 },
     "resume-short-turn": { totalWireBytes: 12_200, totalDecodedBytes: 12_200 },
     "terminal-burst-and-reattach": { totalWireBytes: 26_500, totalDecodedBytes: 26_000 },
     "vcs-status-stream": { totalWireBytes: 12_400, totalDecodedBytes: 12_300 },

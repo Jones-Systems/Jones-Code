@@ -1,4 +1,5 @@
-import type { OrchestrationV2ThreadProjection, ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import type { EventSinkV2 } from "../../orchestration-v2/EventSink.ts";

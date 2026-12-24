@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
-import { ProviderInstanceId, ProviderSessionId } from "@t3tools/contracts";
+import { ProviderSessionId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 
 import { ProviderSessionOpenError } from "../../orchestration-v2/ProviderSessionManager.ts";
 import { RuntimeUseError } from "../cleanup/RuntimeUseProtocol.ts";

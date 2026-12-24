@@ -4,15 +4,15 @@ import {
   MessageId,
   RuntimeRequestId,
   ThreadId,
-} from "@t3tools/contracts";
-import { monitorDraftKey, monitorThreadKey } from "@t3tools/client-runtime/jones/thread-monitor";
-import { describe, expect, it } from "vite-plus/test";
+} from "@t3tools/contracts/baseSchemas";
 import type {
   ThreadMonitorAction,
   ThreadMonitorActionResult,
   ThreadMonitorPeerIntent,
   ThreadMonitorRow,
 } from "@t3tools/contracts/jones/desktopThreadMonitor";
+import { monitorDraftKey, monitorThreadKey } from "@t3tools/client-runtime/jones/thread-monitor";
+import { describe, expect, it } from "vite-plus/test";
 import { MonitorPeerStore } from "./peerStore";
 import { monitorSnapshot } from "./snapshots";
 import { emptyCounts, MonitorStore, refOf } from "./store";

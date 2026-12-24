@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest";
-import { ServerSelfUpdateError, ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ServerSelfUpdateError } from "@t3tools/contracts/server";
 import * as Effect from "effect/Effect";
 import { withRunningThreadContinuation } from "../../cloud/selfUpdate.ts";
 import { ServiceLauncherClientError } from "../../cloud/serviceLauncherClient.ts";

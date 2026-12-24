@@ -1,37 +1,35 @@
-import { RoutingLaunchSelection } from "@t3tools/contracts";
-import * as SqlClient from "effect/sql/SqlClient";
-import * as CommandReceipts from "../../../orchestration-v2/CommandReceiptStore.ts";
-import * as EventSink from "../../../orchestration-v2/EventSink.ts";
-import { McpAttachmentInput } from "../attachment/input.ts";
+import { NonNegativeInt, TrimmedNonEmptyString, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { RoutingLaunchSelection, AccountRouting } from "@t3tools/contracts/jones/accountRouting";
 import {
-  clampedPositiveInt,
   ClientLaunchKey,
   ClientLaunchLookup,
   ClientLaunchFence,
   ClientLaunchSuccess,
-  OrchestratorMcpClientRequestId,
-  NonNegativeInt,
-  AccountRouting,
-  TrimmedNonEmptyString,
+} from "@t3tools/contracts/jones/clientLaunch";
+import {
   OrchestrationV2DelegatedFrom,
   OrchestrationV2WorkflowOrigin,
   OrchestrationV2ThreadLaunchToolWorkspaceStrategy,
-  RuntimeMode,
-  ProviderInteractionMode,
-  Project,
-  ProjectCreatePayload,
-  ProjectUpdatePayload,
-  ProjectId,
+} from "@t3tools/contracts/orchestrationV2";
+import {
+  clampedPositiveInt,
+  OrchestratorMcpClientRequestId,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   OrchestratorMcpModelSelection,
-  SourceControlCloneRepositoryInput,
-  SourceControlCloneRepositoryResult,
-} from "@t3tools/contracts";
-import {
   OrchestratorMcpThreadImportInput,
   OrchestratorMcpThreadImportResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
+import { Project, ProjectCreatePayload, ProjectUpdatePayload } from "@t3tools/contracts/project";
+import { RuntimeMode, ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
+import {
+  SourceControlCloneRepositoryInput,
+  SourceControlCloneRepositoryResult,
+} from "@t3tools/contracts/sourceControl";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as CommandReceipts from "../../../orchestration-v2/CommandReceiptStore.ts";
+import * as EventSink from "../../../orchestration-v2/EventSink.ts";
+import { McpAttachmentInput } from "../attachment/input.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
 import * as FileSystem from "effect/FileSystem";
@@ -43,7 +41,9 @@ import * as ThreadLaunchService from "../../../orchestration-v2/ThreadLaunchServ
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
-import { McpSchema, Tool, Toolkit } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";

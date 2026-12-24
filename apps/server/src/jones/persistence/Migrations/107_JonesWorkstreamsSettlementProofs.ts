@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { ConstraintError, SqlError } from "effect/sql/SqlError";
+import * as SqlError from "effect/sql/SqlError";
 
 import {
   matchesSettlementProof,
@@ -72,8 +72,8 @@ export default Effect.gen(function* () {
           proofJson = yield* compiledEncodeEffect3(proof).pipe(
             Effect.mapError(
               (cause) =>
-                new SqlError({
-                  reason: new ConstraintError({
+                new SqlError.SqlError({
+                  reason: new SqlError.ConstraintError({
                     cause,
                     operation: "Jones migration 107 proof encoding",
                     message: "Jones migration 107 could not encode verified settlement metadata.",

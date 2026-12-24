@@ -1,15 +1,22 @@
 /* oxlint-disable t3code/no-rpc-permission-bypass -- The preserved controller client is a Jones Actions catalog client, never an environment RPC client. */
 // oxlint-disable effecttsgo/node-builtin-import -- Native updater uses ordinary-UID filesystem and process operations.
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
+import { readJonesBuildStartedAt } from "@t3tools/contracts/jones/fleet-updates";
+import {
+  JonesMigrationSeconds,
+  type JonesInstallPlanLaptopEvidence,
+} from "@t3tools/contracts/jones/installPlan";
 import type { JonesRecoveryPreflightInput } from "@t3tools/contracts/jones/jonesOperations";
+import type {
+  JonesUpdateProvenance,
+  JonesUpdateState,
+} from "@t3tools/contracts/jones/jonesUpdates";
 import {
   NativeRecoveryPreflights,
   RecoveryPreflightRefused,
   type RecoveryReview,
 } from "./recoveryPreflight.ts";
-import {
-  JonesMigrationSeconds,
-  type JonesInstallPlanLaptopEvidence,
-} from "@t3tools/contracts/jones/installPlan";
 import type { JonesNativeWriterAdmission } from "@t3tools/shared/jones/nativeWriterFence";
 import type {
   LaptopInstallBinding,
@@ -33,13 +40,6 @@ import {
   requireJonesStageDirectory,
   type JonesActionsCandidate,
 } from "@t3tools/shared/jones/jonesActions";
-import type { DesktopUpdateState } from "@t3tools/contracts";
-import { readJonesBuildStartedAt } from "@t3tools/contracts/jones/fleet-updates";
-import type {
-  JonesUpdateProvenance,
-  JonesUpdateState,
-} from "@t3tools/contracts/jones/jonesUpdates";
-import { EnvironmentId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 

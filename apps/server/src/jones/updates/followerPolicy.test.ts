@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
-import { ServerSelfUpdateError } from "@t3tools/contracts";
 import type { JonesUpdatePolicy } from "@t3tools/contracts/jones/jonesUpdates";
+import { ServerSelfUpdateError } from "@t3tools/contracts/server";
 import {
   AUTOMATIC_ACTIVATION_SPACING_MS,
   AutomaticActivationWithdrawn,

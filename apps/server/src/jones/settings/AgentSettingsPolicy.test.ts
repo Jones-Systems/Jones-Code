@@ -3,16 +3,16 @@ import {
   ProjectSettingsOverrides,
   ServerSettings,
   ServerSettingsPatch,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import { expect, it } from "vite-plus/test";
 import { agentSettingsPolicy, isProjectSetting } from "./AgentSettingsPolicy.ts";
 
-it("explicitly classifies all 110 server fields and requires a patch schema for every writable field", () => {
+it("explicitly classifies all 111 server fields and requires a patch schema for every writable field", () => {
   expect(Object.keys(agentSettingsPolicy).sort()).toEqual(
     Object.keys(ServerSettings.fields).sort(),
   );
   const entries = Object.entries(agentSettingsPolicy);
-  expect(entries.filter(([, access]) => access === "read_write")).toHaveLength(83);
+  expect(entries.filter(([, access]) => access === "read_write")).toHaveLength(82);
   expect(entries.filter(([, access]) => access === "read_only").map(([key]) => key)).toEqual([
     "defaultProjectScripts",
     "defaultRuntimeMode",
@@ -31,13 +31,14 @@ it("explicitly classifies all 110 server fields and requires a patch schema for 
     "defaultSidebarRowLayout",
     "defaultSidebarRowLayoutSetAt",
     "defaultThemeSetAt",
+    // Deletes saved tool output for good; agent access awaits an owner decision.
+    "deleteOldToolCalls",
     "deviceOnboardingCompleted",
     // MCP server configuration stays with the owner, like the servers themselves.
     "eagerMcpServers",
     "enablePreviewTunnel",
     "githubStarPromptDismissed",
     "guestSharingEnabled",
-    "mcpGatewayEnabled",
     "mcpServers",
     "previousWorktreesDirectories",
     "projectSettingsFolded",
@@ -45,6 +46,9 @@ it("explicitly classifies all 110 server fields and requires a patch schema for 
     "requireConnectDeviceApproval",
     "secretProviders",
     "sourceControlHosts",
+    // The owner's telemetry choice.
+    "telemetryTier",
+    "telemetryTierUpdatedAt",
     "usageLimitSources",
   ]);
   for (const [key, access] of entries) {

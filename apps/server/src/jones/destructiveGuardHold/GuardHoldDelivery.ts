@@ -1,9 +1,6 @@
-import {
-  type ChatAttachment,
-  CommandId,
-  type DestructiveGuardHold,
-  MessageId,
-} from "@t3tools/contracts";
+import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { DestructiveGuardHold } from "@t3tools/contracts/jones/destructiveGuardHold";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

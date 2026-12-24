@@ -1,26 +1,25 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { describe, expect, it } from "@effect/vitest";
+import { AuthAdministrativeScopes, AuthRequestsManageScope } from "@t3tools/contracts/auth";
+import { AuthSessionId, EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthAdministrativeScopes,
-  AuthRequestsManageScope,
-  AuthSessionId,
-  EnvironmentId,
   EnvironmentHttpApi,
-  ProviderInstanceId,
-  ThreadId,
   type EnvironmentSessionPrincipalShape,
-  type RemoteAdmissionStatus,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/environmentHttp";
+import type { RemoteAdmissionStatus } from "@t3tools/contracts/jones/remoteAdmission";
 import {
   OwnerRequestsResult,
   REQUESTS_CLI_SUBJECT,
+  type OwnerRequestEdit,
 } from "@t3tools/contracts/jones/requestManagement";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Sqlite from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { McpSchema, McpServer } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpRouter from "effect/http/HttpRouter";
@@ -44,9 +43,8 @@ import { requestManagementHttpApiLayer } from "./requestManagementHttp.ts";
 import * as RequestsMcp from "./requestManagementMcp.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import type { OwnerRequestEdit } from "@t3tools/contracts/jones/requestManagement";
 import * as NetService from "@t3tools/shared/Net";
-import { Command } from "effect/cli";
+import * as Command from "effect/cli/Command";
 import { makeRequestsCommand } from "./requestManagementCli.ts";
 
 const receiverEnvironmentId = EnvironmentId.make("test-receiver");

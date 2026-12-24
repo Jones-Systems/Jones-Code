@@ -1,9 +1,10 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import { CommandId, type EnvironmentId, MessageId } from "@t3tools/contracts";
+import { CommandId, type EnvironmentId, MessageId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadMonitorPublisherFrame } from "@t3tools/contracts/jones/desktopThreadMonitor";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import { describe, expect, it, vi, beforeEach } from "vite-plus/test";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { makeThreadProjectionFixture } from "../../test-fixtures";
-import type { OrchestrationV2ThreadShell } from "@t3tools/contracts";
 const v2ThreadShell: OrchestrationV2ThreadShell = {
   ...makeThreadProjectionFixture().thread,
   latestRunId: null,
@@ -17,7 +18,6 @@ const v2ThreadShell: OrchestrationV2ThreadShell = {
   visibleItemCount: 0,
 };
 import type { MonitorEnvironmentInput } from "@t3tools/client-runtime/jones/thread-monitor";
-import type { ThreadMonitorPublisherFrame } from "@t3tools/contracts/jones/desktopThreadMonitor";
 import type { AppRouter } from "../../router";
 const ports = vi.hoisted(() => ({
   values: new Map<unknown, unknown>(),

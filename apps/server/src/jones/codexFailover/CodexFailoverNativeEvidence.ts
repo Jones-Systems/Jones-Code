@@ -1,6 +1,6 @@
-import type { ServerNotification__CodexErrorInfo } from "effect-codex-app-server/schema";
+import type { V2CodexErrorInfo } from "effect-codex-app-server/schema";
 
-type ErrorInfo = ServerNotification__CodexErrorInfo | null | undefined;
+type ErrorInfo = V2CodexErrorInfo | null | undefined;
 interface NativeFailure {
   readonly message?: string | undefined;
   readonly codexErrorInfo?: ErrorInfo;

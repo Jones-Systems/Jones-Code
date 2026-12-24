@@ -11,14 +11,16 @@ import { graphemePrefixByCodePoints } from "@t3tools/shared/graphemes";
 
 import {
   type CommandId,
-  type ProviderUserInputAnswers,
   type RuntimeRequestId,
-  ThreadId,
-  type OrchestrationV2ThreadProjection,
   type RunId,
-  OrchestratorMcpFailure,
-  type OrchestrationV2Command,
-} from "@t3tools/contracts";
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2Command,
+} from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
 import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -435,6 +437,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             message: "Only the owner can answer a checkout retirement question in the app.",
           });
         const answers = yield* required(input.answers, "answers");
+        const answeredBy = McpInvocationContext.callerThread(
+          yield* McpInvocationContext.McpInvocationContext,
+        );
         const { threads, projection, caller, item } = yield* readQuestion(
           {
             threadId: input.threadId,
@@ -455,6 +460,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             createdBy: "agent",
             creationSource: "mcp",
             ...(caller === undefined ? {} : { senderThreadId: caller.id }),
+            ...(answeredBy === undefined ? {} : { answeredBy }),
           })
           .pipe(Effect.mapError(dispatchFailure));
         return { sequence: result.sequence };
@@ -611,13 +617,19 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           });
         }
         const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
-        if (input.action === "settle") {
+        const byOwnAgent = caller?.id === projection.thread.id;
+        if (input.action === "settle" || (input.action === "archive" && byOwnAgent)) {
           const scope = yield* McpInvocationContext.McpInvocationContext;
-          const selfSettlementCaller = SelfSettlementCaller.capture(scope, projection.thread.id);
+          // The durable Jones intent only settles.
+          const selfSettlementCaller =
+            input.action === "settle"
+              ? SelfSettlementCaller.capture(scope, projection.thread.id)
+              : undefined;
           return yield* threads
-            .settleThread({
+            .closeThread({
               ...common,
-              byOwnAgent: caller?.id === projection.thread.id,
+              action: input.action,
+              byOwnAgent,
               ...(selfSettlementCaller === undefined ? {} : { selfSettlementCaller }),
             })
             .pipe(Effect.mapError(dispatchFailure));

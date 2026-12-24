@@ -9,7 +9,7 @@ import {
   type PersonalWorkstreamsState,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { DraftId, DraftSessionState } from "../../composerDraftStore";
 
 type Assignments = Pick<PersonalWorkstreamsState, "assignmentsByThreadKey">;

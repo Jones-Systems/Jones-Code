@@ -1,12 +1,10 @@
 import { act, render, type Screen } from "../../../test/render";
 import { RegistryContext, RegistryProvider } from "@effect/atom-react";
-import { AsyncResult, AtomRegistry } from "effect/reactivity";
-import {
-  DEFAULT_SERVER_SETTINGS,
-  type EnvironmentId,
-  type StorageCleanupReport,
-} from "@t3tools/contracts";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { InstallCopiesStatus } from "@t3tools/contracts/jones/installCopies";
+import { DEFAULT_SERVER_SETTINGS, type StorageCleanupReport } from "@t3tools/contracts/settings";
 import { type ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";

@@ -533,3 +533,45 @@ it.effect("folds a GraphQL row into the REST job it names differently, by its Ac
     );
   }),
 );
+
+it.effect("reports a job its environment's reviewers hold, and defers a hold it cannot see", () =>
+  Effect.gen(function* () {
+    const job = (id: number) => `https://github.com/${input.repository}/actions/runs/1/job/${id}`;
+    const readerFor = (checkRuns: ReadonlyArray<unknown>) =>
+      makeCheckObservationReader.pipe(
+        Effect.provide(
+          fixture((path) =>
+            path.includes("/check-runs")
+              ? { total_count: checkRuns.length, check_runs: checkRuns }
+              : path.includes("/actions/runs")
+                ? {
+                    total_count: 1,
+                    workflow_runs: [run({ node_id: "WFR_1", status: "waiting", conclusion: null })],
+                  }
+                : defaultAnswer(path),
+          ),
+        ),
+      );
+    const waiting = { status: "waiting", conclusion: null };
+    const reader = yield* readerFor([
+      check({ id: 1, name: "deploy", details_url: job(1), ...waiting }),
+      check({ id: 2, name: "timer", details_url: job(2), ...waiting }),
+    ]);
+    const held = yield* reader({
+      ...input,
+      checks: [{ name: "deploy", status: "action-required", description: null, url: job(1) }],
+    });
+    assert.deepEqual(
+      held.checks.map((row) => [row.name, row.status]),
+      [
+        ["deploy", "action-required"],
+        ["timer", "pending"],
+      ],
+    );
+    assert.lengthOf(held.unfinishedWorkflowRuns ?? [], 1);
+
+    // With no job listed for the waiting run, the separate workflow run read decides.
+    const unlisted = yield* (yield* readerFor([]))(input);
+    assert.isUndefined(unlisted.unfinishedWorkflowRuns);
+  }),
+);

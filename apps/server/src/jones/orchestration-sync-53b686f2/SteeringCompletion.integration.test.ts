@@ -10,17 +10,18 @@ import {
   EventId,
   NodeId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
   RunId,
   ThreadId,
-  type ModelSelection,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2Run,
   ScheduledTaskId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -1557,7 +1558,7 @@ it.effect.each([
       const terminalQueueCheck = yield* trackTerminalQueueCheck();
       const offers: ProviderContinuationRequests.ProviderContinuationRequest[] = [];
       const recoveryRequests =
-        yield* Queue.unbounded<ProviderContinuationRequests.ProviderContinuationRequest>();
+        yield* Queue.unbounded<ProviderContinuationRequests.TrackedProviderContinuationRequest>();
       const recoveryDrained = yield* Deferred.make<void>();
       let recoveryTaken = false;
       const continuationRequestsLayer = Layer.succeed(
@@ -1761,7 +1762,11 @@ it.effect.each([
             offers.some(matchesWake),
             "Replaying the eventless receipt stranded the stopped wake.",
           );
-          yield* Queue.offer(recoveryRequests, startupOffer);
+          yield* Queue.offer(recoveryRequests, {
+            request: startupOffer,
+            release: () => {},
+            settle: () => {},
+          });
           yield* Deferred.await(recoveryDrained);
           offers.length = 0;
           const replay = yield* orchestrator.dispatch(settle);

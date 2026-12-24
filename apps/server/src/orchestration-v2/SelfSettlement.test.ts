@@ -2,16 +2,18 @@ import { describe, expect, it } from "@effect/vitest";
 import {
   CommandId,
   MessageId,
-  OrchestrationV2ThreadProjection,
-  OrchestrationV2ConversationMessage,
-  OrchestrationV2Command,
-  type OrchestrationV2Run,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import {
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2Command,
+  type OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Schema from "effect/Schema";
 import {
   cancelsSelfSettlement,

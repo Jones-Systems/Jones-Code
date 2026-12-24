@@ -1,10 +1,6 @@
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import type { EnvironmentSessionPrincipalShape } from "@t3tools/contracts/environmentHttp";
 import {
-  acknowledgesVoiceReviewAction,
-  VoiceReviewRecentList,
-  VoiceReviewRecentEntry,
-  VoiceReviewDirectDeliveryReceipt,
-  VoiceReviewQueueDeliveryLinks,
-  VoiceReviewDiagnostics,
   ThreadRegistrySnapshot,
   ThreadRegistryComposedSnapshot,
   ThreadRegistryWorkstreams,
@@ -14,9 +10,14 @@ import {
   ThreadRegistryMutationReceipt,
   type ThreadRegistryThread,
   type ThreadRegistryComposedThread,
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
-  type EnvironmentSessionPrincipalShape,
+} from "@t3tools/contracts/threadRegistry";
+import {
+  acknowledgesVoiceReviewAction,
+  VoiceReviewRecentList,
+  VoiceReviewRecentEntry,
+  VoiceReviewDirectDeliveryReceipt,
+  VoiceReviewQueueDeliveryLinks,
+  VoiceReviewDiagnostics,
   VoiceReviewDraft,
   VoiceReviewDraftList,
   VoiceReviewMutationResult,
@@ -36,7 +37,7 @@ import {
   VoiceReviewError,
   type VoiceReviewAction,
   type VoiceReviewMutationPayload,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/voiceReview";
 import * as Schema from "effect/Schema";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

@@ -13,12 +13,13 @@ import * as Semaphore from "effect/Semaphore";
 import * as Electron from "electron";
 import { msg } from "gt-i18n";
 
+import type { DesktopSnapShotEvent } from "@t3tools/contracts/ipc";
 import {
-  DEFAULT_CLIENT_SETTINGS,
   DESKTOP_SUPERWHISPER_CHANNELS,
-  type DesktopSnapShotEvent,
   type SuperwhisperEvent,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/superwhisper";
+import type { DatabaseMigrationProgress } from "@t3tools/contracts/server";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 
 import * as DesktopAssets from "../app/DesktopAssets.ts";
 import * as DesktopClerk from "../app/DesktopClerk.ts";
@@ -56,6 +57,7 @@ import { m } from "../i18n/messages.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
 import * as WslImagePaste from "./WslImagePaste.ts";
 import { makeAltMenuTap } from "./AltMenuTap.ts";
+import { watchMacKeyHold } from "./MacKeyHold.ts";
 import { makeQuitShortcutHandler } from "./QuitHold.ts";
 import { copyContextMenuImage } from "./ContextMenuImage.ts";
 import { attachAttentionPanel } from "../jones/attentionPanel/attach.ts";
@@ -64,7 +66,6 @@ import { installMainWindowNetworkDiagnostics } from "../jones/networkDiagnostics
 import { attachFocusDisplay } from "../jones/focusDisplay/attach.ts";
 import type { FocusDisplayHost } from "../jones/focusDisplay/host.ts";
 import { attachThreadMonitor, type ThreadMonitorHost } from "../jones/threadMonitor/host.ts";
-import type { DatabaseMigrationProgress } from "@t3tools/contracts";
 import { installMainWindowRemoteRequestHeaderPolicy } from "./RemoteRequestHeaders.ts";
 import { resolveSpellCheckerLanguages } from "./SpellCheckerLanguages.ts";
 import { holdBackgroundThrottlingOff } from "./backgroundThrottling.ts";
@@ -1016,6 +1017,7 @@ export const make = Effect.gen(function* () {
             }),
           ),
         ),
+      watchKeyHold: environment.platform === "darwin" ? watchMacKeyHold : undefined,
       notify: (hint) => {
         if (!window.isDestroyed()) {
           window.webContents.send(QUIT_SHORTCUT_CHANNEL, hint);

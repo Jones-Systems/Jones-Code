@@ -2,12 +2,10 @@
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import {
-  EnvironmentId,
-  OrchestratorMcpFailure,
-  type ThreadResultRequest,
-  type RemoteAdmissionEnvelope,
-} from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { RemoteAdmissionEnvelope } from "@t3tools/contracts/jones/remoteAdmission";
+import type { ThreadResultRequest } from "@t3tools/contracts/jones/threadResultDependency";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";

@@ -8,7 +8,8 @@ import {
 import { act, fakeTimers, render as renderTest, type Screen } from "../../../test/render";
 
 import { describe, expect, it, vi } from "vite-plus/test";
-import { DEFAULT_CLIENT_SETTINGS, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import {
   scopeProjectRef,
   scopeThreadRef,

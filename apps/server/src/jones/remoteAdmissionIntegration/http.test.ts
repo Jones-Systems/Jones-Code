@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
-  AuthSessionId,
   AuthAccessWriteScope,
   AuthSettingsWriteScope,
   type AuthEnvironmentScope,
   AuthAdministrativeScopes,
-  EnvironmentHttpApi,
   type ServerAuthSessionMethod,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as HttpApi from "effect/http-api/HttpApi";

@@ -1,18 +1,17 @@
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import {
   AuthSessionId,
-  AuthOrchestrationOperateScope,
   ThreadId,
   RunId,
   MessageId,
   NodeId,
   RunAttemptId,
   ProviderThreadId,
-  ProviderInstanceId,
-  ProviderDriverKind,
   ProjectId,
   EventId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

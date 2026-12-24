@@ -1,4 +1,7 @@
-import { defaultInstanceIdForDriver, type ProviderInstanceConfig } from "@t3tools/contracts";
+import {
+  defaultInstanceIdForDriver,
+  type ProviderInstanceConfig,
+} from "@t3tools/contracts/providerInstance";
 
 export function reorderProviderInstance(
   instances: Readonly<Record<string, ProviderInstanceConfig>>,

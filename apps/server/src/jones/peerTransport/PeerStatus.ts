@@ -1,4 +1,6 @@
-import type { EnvironmentId, ExecutionEnvironmentDescriptor, PeerLink } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
+import type { PeerLink } from "@t3tools/contracts/peerLink";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";

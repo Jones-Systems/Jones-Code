@@ -21,7 +21,7 @@ import {
   poolSetTargetHandler,
   poolStatusHandler,
 } from "../../../jones/slotPool/tools.ts";
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
 

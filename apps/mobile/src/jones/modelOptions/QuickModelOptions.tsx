@@ -1,4 +1,5 @@
-import type { ModelSelection, ProviderOptionDescriptor } from "@t3tools/contracts";
+import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { getProviderOptionCurrentValue } from "@t3tools/shared/model";
 import { useGT } from "gt-react-native";
 import { Pressable, View } from "react-native";

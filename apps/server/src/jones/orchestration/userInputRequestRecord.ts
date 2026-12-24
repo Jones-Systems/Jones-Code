@@ -1,10 +1,10 @@
+import type { ProviderTurnId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2InternalCommand,
   OrchestrationV2ExecutionNode,
   OrchestrationV2RuntimeRequest,
   OrchestrationV2TurnItem,
-  ProviderTurnId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import type * as DateTime from "effect/DateTime";
 import type { RecordedThreadProjection } from "../../orchestration-v2/RecordedTypes.ts";
 

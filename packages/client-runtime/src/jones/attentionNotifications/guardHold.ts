@@ -6,7 +6,7 @@ import type {
   DestructiveGuardHold,
   DestructiveGuardHoldItem,
   DestructiveGuardHoldResolution,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/destructiveGuardHold";
 import { mSource, msg, type M } from "gt-i18n";
 
 import type {

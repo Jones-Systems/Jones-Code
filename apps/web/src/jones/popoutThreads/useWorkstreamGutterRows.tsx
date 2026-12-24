@@ -7,7 +7,7 @@ import {
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { MouseEvent as ReactMouseEvent } from "react";
 
 import { NonSortableThreadRow } from "../../components/sidebar/SidebarThreadRow";

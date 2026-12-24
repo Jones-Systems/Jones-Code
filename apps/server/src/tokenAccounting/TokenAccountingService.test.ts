@@ -6,7 +6,7 @@ import {
   TOKEN_ACCOUNTING_REPORT_SCHEMA,
   type TokenAccountingMetric,
   type TokenAccountingReport,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/tokenAccounting";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";

@@ -2,16 +2,17 @@
 import { assert, it } from "@effect/vitest";
 import {
   ProviderThreadId,
-  type OrchestrationV2ProviderThread,
-  type ProviderRuntimeBinding,
-  ProviderInstanceId,
   ProviderSessionId,
-  ProviderDriverKind,
   RunId,
   RunAttemptId,
   ThreadId,
-  type OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import type {
+  OrchestrationV2ProviderThread,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
@@ -256,6 +257,8 @@ function makeFixture(
     readonly stoppedBinding?: ProviderRuntimeBinding;
     readonly provider?: OrchestrationV2ProviderThread;
     readonly stopped?: boolean;
+    /** The selected provider process currently takes no new conversations. */
+    readonly refusesNew?: boolean;
   },
   recoverySession?: "idle" | "busy" | "unloaded",
   writerAbsence?: {
@@ -412,6 +415,7 @@ function makeFixture(
                 } as never)
               : Effect.succeedNone,
           hasRetiredWriter: () => Effect.succeed(retirement?.marked ?? false),
+          refusesNewConversations: () => Effect.succeed(retirement?.refusesNew ?? false),
           detach: Effect.fn("PrepareExecutionSessionTest.detach")(function* ({
             providerSessionId,
             threadId,
@@ -699,5 +703,57 @@ it.effect.each(["exact", "wrong-session", "wrong-native", "unknown", "new-genera
         assert.strictEqual(result, provider);
         assert.deepEqual(fixture.writes, []);
       }
+    }),
+);
+
+it.effect.each([true, false])(
+  "a fresh Codex destination needs the skipped-over writer detached: %s",
+  (absent) =>
+    Effect.gen(function* () {
+      // The provider picked in between never started, so the original writer is still current.
+      const fixture = makeFixture(
+        "restart_and_resume",
+        "no-proof",
+        false,
+        { marked: false, wait: Effect.void, provider: pooledDestination("active", 2) },
+        undefined,
+        { absent, sourceLive: false },
+      );
+      const result = yield* Effect.result(fixture.start);
+      assert.isTrue(fixture.absenceProofs[0]?.startsNewConversation);
+      if (absent) {
+        assert.equal(result._tag, "Success");
+        assert.deepEqual(fixture.order, ["persist", "open"]);
+      } else {
+        assert.isTrue(result._tag === "Failure" && isRevalidationError(result.failure));
+        assert.deepEqual(fixture.order, []);
+      }
+    }),
+);
+
+it.effect.each([
+  { name: "a fresh conversation", bound: false, refusesNew: true, moves: true },
+  { name: "a fresh conversation on a healthy process", bound: false, refusesNew: false },
+  { name: "an existing conversation", bound: true, refusesNew: true },
+])(
+  "only a fresh conversation leaves a process that refuses new ones: $name",
+  ({ bound, refusesNew, moves = false }) =>
+    Effect.gen(function* () {
+      const pooled = pooledDestination("active", 2);
+      const provider = bound
+        ? { ...retiredNativeDestination().provider, providerSessionId: pooled.providerSessionId }
+        : pooled;
+      const fixture = makeFixture("reuse", undefined, false, {
+        marked: false,
+        wait: Effect.void,
+        provider,
+        refusesNew,
+      });
+      const result = yield* fixture.start;
+      assert.equal(
+        result.providerSessionId,
+        moves ? "self-configure:retirement-run:retirement-attempt" : pooled.providerSessionId,
+      );
+      assert.deepEqual(fixture.order, moves ? ["persist", "open"] : ["open"]);
     }),
 );

@@ -1,12 +1,15 @@
-import { EnvironmentId, type VoiceReviewDirectDeliveryReceipt } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   ThreadRegistryComposedSnapshot,
   ThreadRegistryWorkstreams,
+} from "@t3tools/contracts/threadRegistry";
+import type {
+  VoiceReviewDirectDeliveryReceipt,
   VoiceReviewDraft,
   VoiceReviewDraftList,
   VoiceReviewRecentEntry,
   VoiceReviewRecentList,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/voiceReview";
 import { personalWorkstreamClosedLifecycle } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { PENDING_READ_INTERVAL_MS } from "@t3tools/client-runtime/jones/prompt-sync";
 import { msg, part, plural, T, useGT, useMessages } from "gt-react";

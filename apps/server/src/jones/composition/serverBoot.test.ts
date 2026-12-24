@@ -14,7 +14,7 @@ import * as ServerConfig from "../../config.ts";
 import type * as WorkerCommand from "../serverCompute/workerCommand.ts";
 import { missingBootWorkers } from "./bootWorkers.testkit.ts";
 
-// Builds the real server.ts root with fakes only at the edges: temporary home and state, a loopback
+// Builds the real serverStartup.ts root with fakes only at the edges: temporary home and state, a loopback
 // listener, a PATH without provider CLIs, loopback-only fetch, and the server-compute child
 // command. That command names the server's entry file, which a test runner lacks; children spawn
 // on first use, so booting only resolves it.
@@ -62,7 +62,7 @@ describe("server composition root", () => {
         yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "jones-boot-home-" })),
       );
       const config = yield* ServerConfig.ServerConfig;
-      const { serverLayer } = yield* Effect.promise(() => import("../../server.ts"));
+      const { serverLayer } = yield* Effect.promise(() => import("../../serverStartup.ts"));
       const missing = yield* missingBootWorkers(serverLayer).pipe(
         Effect.provideService(ServerConfig.ServerConfig, {
           ...config,

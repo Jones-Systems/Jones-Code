@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
 import {
   VERIFIED_LAPTOP_MAX_AGE_MS,

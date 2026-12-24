@@ -1,7 +1,8 @@
 import { describe, expect, it } from "@effect/vitest";
-import { LOCAL_DEVICE_HOST_ID } from "@t3tools/contracts";
+import { LOCAL_DEVICE_HOST_ID } from "@t3tools/contracts/device";
 import * as Effect from "effect/Effect";
-import { HttpClient, HttpClientResponse } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import type { DeviceHostReady } from "../../device/DeviceHost.ts";
 import { makeDeviceHubOperations } from "../../device/DeviceHubOperations.ts";

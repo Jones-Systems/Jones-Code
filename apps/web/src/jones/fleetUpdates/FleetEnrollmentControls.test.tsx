@@ -3,7 +3,7 @@ import { act } from "../testing/nodeRenderer";
 import { cloneElement, type ComponentProps, type ReactElement, type ReactNode } from "react";
 import { create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { FleetDesktopState, FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
 
 const h = vi.hoisted(() => ({

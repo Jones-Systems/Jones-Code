@@ -1,9 +1,7 @@
-import {
-  AttachmentCreateUploadUrlInput,
-  OrchestratorMcpFailure,
-  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
-  type ThreadAttachmentForwardingUpload,
-} from "@t3tools/contracts";
+import { AttachmentCreateUploadUrlInput } from "@t3tools/contracts/assets";
+import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts/chatAttachment";
+import type { ThreadAttachmentForwardingUpload } from "@t3tools/contracts/jones/threadAttachmentForwarding";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";

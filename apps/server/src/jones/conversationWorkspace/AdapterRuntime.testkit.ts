@@ -1,17 +1,16 @@
 import * as Digest from "effect/crypto/Digest";
 import {
-  ClaudeSettings,
-  CodexSettings,
   MessageId,
   NodeId,
   ProjectId,
   ProviderSessionId,
   RunAttemptId,
   RunId,
-  type ModelSelection,
-  type OrchestrationV2ProviderThread,
   type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
+import { ClaudeSettings, CodexSettings } from "@t3tools/contracts/settings";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";

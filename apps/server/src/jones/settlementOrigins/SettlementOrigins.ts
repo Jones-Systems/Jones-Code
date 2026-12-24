@@ -1,12 +1,11 @@
+import type { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   SettlementProjectRemaining,
-  type CommandId,
   type SettlementOrigin,
   type SettlementOriginQuery,
   type SettlementOriginsRequest,
   type SettlementOriginsResult,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/settlementOrigins";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -16,7 +15,7 @@ import * as Layer from "effect/Layer";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import type { SqlError } from "effect/sql/SqlError";
+import type * as SqlError from "effect/sql/SqlError";
 import { forkParked } from "../../serverActivation.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { bootWorkerStarted } from "../composition/BootWorkers.ts";
@@ -115,7 +114,7 @@ const make = Effect.gen(function* () {
     query: SettlementOriginQuery,
   ): Effect.fn.Return<
     { origin: SettlementOrigin; projectRemaining?: readonly string[] },
-    SqlError
+    SqlError.SqlError
   > {
     if (!(yield* threadExists(query.threadId))) return { origin: "unknown" };
     const trustedSinceMs =

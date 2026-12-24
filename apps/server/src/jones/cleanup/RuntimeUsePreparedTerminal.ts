@@ -6,7 +6,7 @@ import { readConsumedSetupRuntimeUse } from "../nativeCreation/NativeWorkspaceSe
 import { NativeCreationStoredIntent } from "../nativeCreation/NativeCreationRepository.ts";
 import { NativeWorkspaceBasis } from "../nativeCreation/NativeCreationWorkspaceTypes.ts";
 import { nativeCreationSha256 as nativeSha } from "../nativeCreation/NativeCreationPreparation.ts";
-import { NativeCreationEffect } from "@t3tools/contracts";
+import { NativeCreationEffect } from "@t3tools/contracts/nativeCreation";
 import { canonical, digest, RuntimeUseError, runtimeUseError } from "./RuntimeUseProtocol.ts";
 
 const decodeIntent = Schema.decodeUnknownEffect(Schema.fromJsonString(NativeCreationStoredIntent), {

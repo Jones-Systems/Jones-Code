@@ -2,26 +2,30 @@
 import { DispatcherSlotService } from "../dispatcher/DispatcherSlotService.ts";
 import { legacyCapabilities } from "../remoteAdmissionOrigin/capabilities.testkit.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
-import { NodeHttpServer } from "@effect/platform-node";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import {
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import {
   DISPATCHER_SLOT_VERSION,
   DispatcherSlotError,
   type DispatcherSlotState,
-  EnvironmentId,
-  managedPolicyDeniedMessage,
-  MessageId,
-  type OrchestrationV2Run,
-  type OrchestrationV2ThreadShell,
-  type SourceControlCloneRepositoryInput,
-  ProjectId,
-  ProviderInstanceId,
-  type RemoteTaskSendProof,
-  RunId,
-  ThreadId,
-  OrchestratorMcpFailure,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/dispatcher";
+import type { RemoteTaskSendProof } from "@t3tools/contracts/jones/remoteTaskObservation";
+import { managedPolicyDeniedMessage } from "@t3tools/contracts/managedPolicy";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { SourceControlCloneRepositoryInput } from "@t3tools/contracts/sourceControl";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -34,7 +38,9 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
-import { McpSchema, McpServer, Tool } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
+import * as Tool from "effect/ai/Tool";
 
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../../config.ts";
@@ -170,6 +176,8 @@ const boxThreadsWith = (
         Effect.as({ items: [], totalItems: 0, hasMore: false, hasEarlier: false }),
       ),
     listProjectThreads: () => linked.pipe(Effect.map((shell) => [shell] as never)),
+    listActiveThreadPage: () =>
+      linked.pipe(Effect.map((shell) => ({ threads: [shell], total: 1 }) as never)),
     getShellSnapshot: () => linked.pipe(Effect.map((shell) => ({ threads: [shell] }) as never)),
     sendToThread: (input) =>
       Effect.gen(function* () {

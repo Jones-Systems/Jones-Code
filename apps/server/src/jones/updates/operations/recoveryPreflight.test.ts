@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
-import { EnvironmentId, type JonesUpdateState } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
 import type { QualifiedBackupInspection } from "../../cloud/qualifiedBackup.ts";
 import { createRecoveryPreflights } from "./recoveryPreflight.ts";
 

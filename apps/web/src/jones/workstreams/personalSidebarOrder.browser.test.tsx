@@ -3,14 +3,14 @@ import * as DateTime from "effect/DateTime";
 import "~/index.css";
 import { useAtomValue } from "@effect/atom-react";
 import { createMemoryHistory } from "@tanstack/react-router";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import type * as Context from "effect/Context";
 import {
   scopeProjectRef,
   scopeThreadRef,
   scopedThreadKey,
 } from "@t3tools/client-runtime/environment";
-import { ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -60,8 +60,9 @@ vi.mock("~/components/ChatView", () => ({
           activeThreadTitle={threadId}
           isServerThread
           activeProject={null}
-          parentThreadLink={null}
-          onOpenThread={() => {}}
+          originTitle={null}
+          originDescription={null}
+          onOpenOrigin={() => {}}
           rightPanelOpen={false}
           onNewThreadInProject={() => {}}
         />

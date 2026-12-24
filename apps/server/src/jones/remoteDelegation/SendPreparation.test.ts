@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { CommandId } from "@t3tools/contracts";
+import { CommandId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import { IncomingLinkedMessage } from "../peerTransport/LinkedMessageOrigin.ts";
 import * as Preparation from "./SendPreparation.ts";

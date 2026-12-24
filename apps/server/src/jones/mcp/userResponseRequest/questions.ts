@@ -1,5 +1,5 @@
-import type { OrchestrationV2UserInputQuestion } from "@t3tools/contracts";
 import type { UserResponseRequestInput } from "@t3tools/contracts/jones/userResponseRequest";
+import type { OrchestrationV2UserInputQuestion } from "@t3tools/contracts/orchestrationV2";
 
 export function normalizeUserResponseQuestions(input: UserResponseRequestInput): {
   question: OrchestrationV2UserInputQuestion;

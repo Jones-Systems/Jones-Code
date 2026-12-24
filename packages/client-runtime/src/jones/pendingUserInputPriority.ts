@@ -1,4 +1,4 @@
-import type { OrchestrationV2RuntimeRequest } from "@t3tools/contracts";
+import type { OrchestrationV2RuntimeRequest } from "@t3tools/contracts/orchestrationV2";
 
 /** The fields of a pending input request that decide which one a client shows first. */
 export interface PendingUserInputPriorityInput {

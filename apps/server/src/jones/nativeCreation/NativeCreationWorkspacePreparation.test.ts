@@ -2,7 +2,7 @@ import { withWorkspaceLease } from "../../workspace/workspaceLease.ts";
 import * as SetupCustody from "./NativeWorkspaceSetupCustody.ts";
 import type * as WorkspaceTypes from "./NativeCreationWorkspaceTypes.ts";
 import { assert, it } from "@effect/vitest";
-import { NativeCreationHistoricalBinding } from "@t3tools/contracts";
+import { NativeCreationHistoricalBinding } from "@t3tools/contracts/nativeCreation";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

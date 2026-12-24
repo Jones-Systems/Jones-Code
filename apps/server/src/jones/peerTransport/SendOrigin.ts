@@ -1,16 +1,17 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  type EnvironmentId,
-  LINKED_SEND_RECEIPT_VERSION,
   LINKED_SEND_REJECTION_NOTICE,
-  LinkedSendPeerReceipt,
   type LinkedSendReceiptInput,
   type LinkedSendReceiptResult,
+} from "@t3tools/contracts/jones/linkedSendReceipt";
+import {
+  LINKED_SEND_RECEIPT_VERSION,
+  LinkedSendPeerReceipt,
   OrchestratorMcpFailure,
   OrchestratorMcpThreadSendReceiptLookupResult,
-  ProviderInteractionMode,
   REMOTE_FOLLOW_UP_RECEIPT_VERSION,
-  RuntimeMode,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
+import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";

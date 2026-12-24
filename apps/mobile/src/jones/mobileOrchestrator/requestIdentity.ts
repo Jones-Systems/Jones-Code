@@ -1,5 +1,6 @@
 import { mobileDispatcherRequestPrefix } from "@t3tools/client-runtime/jones/dispatcher";
-import type { ChatAttachment, OrchestrationV2ThreadProjection } from "@t3tools/contracts";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { mSource, msg, type M } from "gt-react-native";
 
 import type { DispatcherRecovery } from "./dispatcherFailure";

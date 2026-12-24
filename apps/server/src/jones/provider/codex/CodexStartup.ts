@@ -1,4 +1,5 @@
-import { ProviderDriverKind, type ProviderRuntimeBinding } from "@t3tools/contracts";
+import type { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import {
   hasUnknownRuntimeBinding,
   ProviderAdapterProtocolError,

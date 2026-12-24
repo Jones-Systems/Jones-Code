@@ -1,4 +1,4 @@
-import { isArrayNonEmpty } from "effect/Array";
+import * as Arr from "effect/Array";
 // oxlint-disable effecttsgo/node-builtin-import -- The immutable benchmark source identity is hashed synchronously at module initialization before runtime acquisition.
 import * as NodeCrypto from "node:crypto";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Synchronous source binding hashes the exact SQL owner file before the frozen query experiment runs.
@@ -7,13 +7,13 @@ import * as NodeAssert from "node:assert/strict";
 import {
   EventId,
   ProjectId,
-  ProviderInstanceId,
   ThreadId,
   RunId,
   MessageId,
   NodeId,
-  OrchestrationV2ConversationMessageJson,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { OrchestrationV2ConversationMessageJson } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -21,7 +21,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 const requireNonEmptyBatch = <A>(batch: Array<A>): [A, ...Array<A>] => {
-  if (!isArrayNonEmpty(batch)) throw new Error("Historical fixture batch must contain rows");
+  if (!Arr.isArrayNonEmpty(batch)) throw new Error("Historical fixture batch must contain rows");
   return batch;
 };
 

@@ -7,16 +7,21 @@ import { it } from "@effect/vitest";
 import {
   AuthOrchestrationReadScope,
   AuthOrchestrationOperateScope,
+  type AuthEnvironmentScope,
+} from "@t3tools/contracts/auth";
+import { AuthSessionId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import {
   EnvironmentInternalError,
-  AuthSessionId,
   EnvironmentAuthenticatedAuth,
   EnvironmentAuthenticatedPrincipal,
   EnvironmentHttpApi,
-  EnvironmentId,
-  type AuthEnvironmentScope,
-  type JonesUpdateState,
-  type ServerSelfUpdateOutcome,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/environmentHttp";
+import {
+  JonesDiagnosticUpdateState,
+  projectInstallDiagnostics,
+} from "@t3tools/contracts/jones/jonesUpdateDiagnostics";
+import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
+import type { ServerSelfUpdateOutcome } from "@t3tools/contracts/server";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -38,7 +43,6 @@ import { SERVICE_LAUNCHER_PROTOCOL } from "../../cloud/serviceProtocol.ts";
 import * as Startup from "../../serverRuntimeStartup.ts";
 import * as DesktopReceiver from "../../resourceTelemetry/DesktopTelemetryReceiver.ts";
 import { InstallDiagnostics } from "./diagnostics.ts";
-import { JonesDiagnosticUpdateState, projectInstallDiagnostics } from "@t3tools/contracts";
 import { jonesUpdatesHttpApiLayer } from "./http.ts";
 import * as JonesUpdates from "./service.ts";
 import { unsupportedTargetOperations } from "./operations/operations.ts";

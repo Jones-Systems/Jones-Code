@@ -1,8 +1,8 @@
-import { WS_METHODS } from "@t3tools/contracts";
 import {
   SourceReadGrantError,
   type SetSourceReadGrantInput,
 } from "@t3tools/contracts/jones/workspaceInspection";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 

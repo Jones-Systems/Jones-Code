@@ -1,5 +1,5 @@
 import { mobileDispatcherRequestPrefix } from "@t3tools/client-runtime/jones/dispatcher";
-import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { DispatcherRecovery } from "./dispatcherFailure";
