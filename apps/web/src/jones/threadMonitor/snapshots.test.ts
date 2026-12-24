@@ -1,10 +1,21 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  EventId,
+  MessageId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
 import {
   DESKTOP_THREAD_MONITOR_PROTOCOL,
   THREAD_MONITOR_LIMITS,
   threadMonitorFrameByteLength,
   type ThreadMonitorViewChunk,
 } from "@t3tools/contracts/jones/desktopThreadMonitor";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2DomainEvent,
+} from "@t3tools/contracts/orchestrationV2";
+import { applyOrchestrationV2ProjectionEvent } from "@t3tools/client-runtime/state/orchestration-v2-projection";
 import { describe, expect, it } from "vite-plus/test";
 import { testEnvironment, testRow } from "./fixtures.test-support";
 import { monitorSnapshot } from "./snapshots";
@@ -167,4 +178,101 @@ it("preserves a current connection failure ahead of child-attention guidance", (
     childAttention: true,
   });
   expect(detail.unavailableReason).toBe("Waiting for current detail");
+});
+
+it("shows a queued prompt after the answer it waited for, on resume as on a fresh page", () => {
+  const page = makeThreadProjectionFixture();
+  const at = page.thread.createdAt;
+  const threadId = page.thread.id;
+  const message = (id: string, role: "user" | "assistant"): OrchestrationV2ConversationMessage => ({
+    id: MessageId.make(id),
+    threadId,
+    runId: null,
+    nodeId: null,
+    createdBy: role === "user" ? "user" : "agent",
+    creationSource: role === "user" ? "web" : "provider",
+    role,
+    text: id,
+    attachments: [],
+    streaming: false,
+    createdAt: at,
+    updatedAt: at,
+  });
+  const arrive = (entry: OrchestrationV2ConversationMessage, ordinal: number) => {
+    const item = {
+      id: TurnItemId.make(`item-${entry.id}`),
+      threadId,
+      runId: null,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal,
+      status: "completed" as const,
+      title: null,
+      startedAt: at,
+      completedAt: at,
+      updatedAt: at,
+      messageId: entry.id,
+      text: entry.text,
+    };
+    return [
+      {
+        id: EventId.make(`message-${entry.id}`),
+        type: "message.updated",
+        threadId,
+        occurredAt: at,
+        payload: entry,
+      },
+      {
+        id: EventId.make(`item-${entry.id}`),
+        type: "turn-item.updated",
+        threadId,
+        occurredAt: at,
+        payload:
+          entry.role === "assistant"
+            ? { ...item, type: "assistant_message", streaming: false }
+            : {
+                ...item,
+                type: "user_message",
+                createdBy: "user",
+                creationSource: "web",
+                inputIntent: "turn_start",
+                attachments: [],
+              },
+      },
+    ] satisfies ReadonlyArray<OrchestrationV2DomainEvent>;
+  };
+  const prompt = message("prompt", "user");
+  const queued = message("queued", "user");
+  const answer = message("answer", "assistant");
+  const resumed = [...arrive(prompt, 1), ...arrive(queued, 3), ...arrive(answer, 2)].reduce(
+    (projection, event) => applyOrchestrationV2ProjectionEvent(projection, event)!,
+    page,
+  );
+  const entries = (projection: typeof page) =>
+    projectMonitorDetail({
+      selection: {
+        publisherGeneration: testEnvironment.publisherGeneration,
+        environmentId: testEnvironment.environmentId,
+        environmentEpoch: testEnvironment.environmentEpoch,
+        threadId,
+        selectionId: "selection",
+      },
+      revision: 1,
+      projection,
+      unavailableReason: null,
+      planUnavailableReason: null,
+      childAttention: false,
+    }).entries.map(({ id }) => String(id));
+  expect(resumed.messages.map(({ id }) => String(id))).toEqual(["prompt", "queued", "answer"]);
+  expect(entries(resumed)).toEqual(["prompt", "answer", "queued"]);
+  // The server sorts a page's messages by turn item.
+  expect(entries({ ...resumed, messages: [prompt, answer, queued] })).toEqual(entries(resumed));
+
+  // A message whose item has not arrived stays where it did.
+  const pending = { ...resumed, messages: [...resumed.messages, message("steer", "user")] };
+  expect(entries(pending).toSorted()).toEqual(["answer", "prompt", "queued", "steer"]);
+  expect(entries(pending)[0]).toBe("prompt");
 });
