@@ -1936,7 +1936,9 @@ it("pins at the top when the card covers the first pin and the pointer is on the
       const bounds = list.getBoundingClientRect();
       const landing = { clientX: bounds.left + bounds.width / 2, clientY: bounds.top - 2 };
       await act(() => pressAt(document, "pointermove", landing));
-      expect(list.contains(document.elementFromPoint(landing.clientX, landing.clientY))).toBe(false);
+      expect(list.contains(document.elementFromPoint(landing.clientX, landing.clientY))).toBe(
+        false,
+      );
       expect(insertion()?.nextElementSibling).toBe(row("pin"));
       await act(() => pressAt(document, "pointerup", landing));
       await vi.waitFor(() =>
