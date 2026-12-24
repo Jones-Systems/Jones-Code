@@ -53,7 +53,7 @@ const root = {
 } satisfies SuperwhisperRootResolution;
 
 describe("Superwhisper desktop IPC", () => {
-  it.effect("registers and scopes all seven methods, validates input and encodes results", () =>
+  it.effect("registers and scopes all eight methods, validates input and encodes results", () =>
     Effect.gen(function* () {
       const handlers = new Map<string, DesktopIpc.DesktopIpcHandleListener>();
       const seen: unknown[] = [];
@@ -96,6 +96,7 @@ describe("Superwhisper desktop IPC", () => {
             seen.push(input);
             return root;
           }),
+        detectRecording: Effect.succeed({ available: true }),
       });
 
       const appEvent = { sender: { id: 1 }, senderFrame: mainFrame };
@@ -140,6 +141,7 @@ describe("Superwhisper desktop IPC", () => {
           });
           const overrideInput = { recordingsDir: root.recordingsDir };
           assert.deepEqual(yield* invoke(channels.setRootOverride, overrideInput), root);
+          assert.deepEqual(yield* invoke(channels.detectRecording), { available: true });
           assert.deepEqual(seen, [armInput, ackInput, cancelInput, overrideInput]);
 
           const armMethod = methods.find((method) => method.channel === channels.arm);
@@ -201,6 +203,7 @@ describe("Superwhisper desktop IPC", () => {
         await bridge.listPendingDeliveries();
         await bridge.acknowledgeDelivery({ armId: arm.armId, deliveryId: delivery.deliveryId });
         await bridge.setRootOverride({ recordingsDir: null });
+        await bridge.detectRecording?.();
         assert.deepEqual(invocations, [
           [channels.getStatus],
           [channels.arm, { target: arm.target }],
@@ -209,6 +212,7 @@ describe("Superwhisper desktop IPC", () => {
           [channels.listPendingDeliveries],
           [channels.acknowledgeDelivery, { armId: arm.armId, deliveryId: delivery.deliveryId }],
           [channels.setRootOverride, { recordingsDir: null }],
+          [channels.detectRecording],
         ]);
 
         const seen: SuperwhisperEvent[] = [];

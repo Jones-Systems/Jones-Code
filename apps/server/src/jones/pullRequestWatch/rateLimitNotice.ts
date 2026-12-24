@@ -39,6 +39,7 @@ export function makeRateLimitNotices(noticeAfterMs = RATE_LIMIT_NOTICE_AFTER_MS)
         told: current?.told ?? new Set(),
       });
     },
+    isPaused: (groupKey: string): boolean => pauses.has(groupKey),
     resumed(groupKey: string): void {
       pauses.delete(groupKey);
     },
