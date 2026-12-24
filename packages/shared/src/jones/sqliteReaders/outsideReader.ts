@@ -14,6 +14,8 @@ const OUTSIDE_READER_STALL_MS = 1000;
 export interface OwnReaders {
   readonly active: number;
   readonly granted: number;
+  /** Which grant the longest-open lease was; 0 when a reader cannot be proved stopped. */
+  readonly oldest: number | undefined;
 }
 
 interface CheckpointSample {
@@ -44,7 +46,7 @@ export const inertOutsideReaderMonitor: OutsideReaderMonitor = {
 /**
  * It may only admit work that would otherwise wait, never hold any: a growing database is better
  * than a stopped server. Readers admitted since start at newer frames, so the verdict ends when
- * copying moves, or when a reader of ours that may share the outside reader's frame is seen.
+ * copying moves, or when a reader of ours that may share the outside reader's frame stays open.
  */
 export const makeOutsideReaderMonitor = Effect.gen(function* () {
   const clock = yield* Clock.Clock;
@@ -64,6 +66,8 @@ export const makeOutsideReaderMonitor = Effect.gen(function* () {
   let quiet: { readonly since: number; readonly granted: number } | undefined;
   let blocking = false;
   let fullyCopied = false;
+  /** Grants so far when a write first left frames uncopied: only those leases can have taken over. */
+  let takeover: { readonly since: number; readonly granted: ReadonlyArray<number> } | undefined;
 
   const sample = (next: CheckpointSample) => {
     const time = now();
@@ -81,22 +85,28 @@ export const makeOutsideReaderMonitor = Effect.gen(function* () {
       blocking = false;
       stalledSince = time;
       quiet = undefined;
+      takeover = undefined;
     }
     checkpointedFrames = next.checkpointedFrames;
     const wasFullyCopied = fullyCopied;
     fullyCopied = next.logFrames === next.checkpointedFrames;
     if (!next.blocked) return;
 
-    let active = 0;
-    let granted = 0;
-    for (const read of ownReaders) {
-      const own = read();
-      active += own.active;
-      granted += own.granted;
-    }
+    const own = ownReaders.map((read) => read());
     if (blocking) {
       // From a fully copied WAL our reader can take over from the outside one without any copying.
-      if (!wasFullyCopied || fullyCopied || active === 0) return;
+      if (wasFullyCopied && !fullyCopied) {
+        takeover = { since: time, granted: own.map((readers) => readers.granted) };
+      }
+      const candidates = takeover;
+      if (candidates === undefined) return;
+      const open = own.some(
+        ({ oldest }, index) => oldest !== undefined && oldest <= candidates.granted[index]!,
+      );
+      if (open && time - candidates.since < OUTSIDE_READER_STALL_MS) return;
+      takeover = undefined;
+      // Ordinary short reads are always passing through; only one that stays can hold copying back.
+      if (!open) return;
       blocking = false;
       quiet = undefined;
       log(
@@ -107,7 +117,8 @@ export const makeOutsideReaderMonitor = Effect.gen(function* () {
       );
       return;
     }
-    if (!next.attempted || !next.writerIdle || active > 0) {
+    const granted = own.reduce((total, readers) => total + readers.granted, 0);
+    if (!next.attempted || !next.writerIdle || own.some((readers) => readers.active > 0)) {
       quiet = undefined;
       return;
     }
