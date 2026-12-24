@@ -128,8 +128,8 @@
     },
     {
       "glob": "scripts/jones/serverParallelism/*.node-test.mjs",
-      "kind": "advisory",
-      "runner": "scripts/jones/serverParallelism/ci-run.mjs"
+      "kind": "ci",
+      "runner": ".github/workflows/ci.yml"
     },
     {
       "glob": "scripts/jones/signing/*.node-test.mjs",
