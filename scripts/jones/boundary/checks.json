@@ -1906,16 +1906,16 @@
         "apps/server/src/jones/persistence/Migrations.test.ts",
         "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
         "apps/server/src/jones/updates/migrationPlan.test.ts",
-        "apps/web/src/jones/sidebarProfiles/filter.test.ts",
-        "apps/web/src/jones/sidebarProfiles/state.browser.test.ts",
-        "apps/web/src/jones/sidebarProfiles/profiles.app.browser.test.tsx",
+        "apps/web/src/jones/environmentFilters/environmentFilters.test.ts",
+        "apps/web/src/jones/threadStatusFilter/useThreadStatusFilter.browser.test.tsx",
+        "apps/web/src/jones/navigation/threadJumpPolicy.browser.test.tsx",
         "apps/web/src/components/HistorySwipeNavigation.browser.test.tsx",
         "apps/web/src/hooks/useHandleNewThread.test.ts"
       ],
       "commands": [
         "vp test run packages/client-runtime/src/jones/sidebarProfiles/controller.test.ts apps/server/src/jones/sidebarProfiles/service.test.ts apps/server/src/jones/persistence/Migrations.test.ts apps/server/src/jones/persistence/UpstreamIsolation.test.ts apps/server/src/jones/updates/migrationPlan.test.ts",
-        "vp test run --root apps/web --config vite.config.ts --project unit src/jones/sidebarProfiles/filter.test.ts src/hooks/useHandleNewThread.test.ts",
-        "vp test run --root apps/web --config vite.config.ts --project browser src/jones/sidebarProfiles/state.browser.test.ts src/jones/sidebarProfiles/profiles.app.browser.test.tsx src/components/HistorySwipeNavigation.browser.test.tsx --maxWorkers=1 --no-file-parallelism"
+        "vp test run --root apps/web --config vite.config.ts --project unit src/jones/environmentFilters/environmentFilters.test.ts src/hooks/useHandleNewThread.test.ts",
+        "vp test run --root apps/web --config vite.config.ts --project browser src/jones/threadStatusFilter/useThreadStatusFilter.browser.test.tsx src/jones/navigation/threadJumpPolicy.browser.test.tsx src/components/HistorySwipeNavigation.browser.test.tsx --maxWorkers=1 --no-file-parallelism"
       ]
     },
     {
