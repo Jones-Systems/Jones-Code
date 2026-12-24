@@ -3,7 +3,7 @@ import { jonesPairedStateSource } from "./jonesPairedStateSource.ts";
 
 /** Kept outside the app bundle before handoff so quitting Electron cannot stop activation. */
 export const jonesNativeHelperSource = String.raw`#!/usr/bin/env python3
-import argparse, errno, fcntl, hashlib, json, os, pathlib, signal, sqlite3, subprocess, sys, time, uuid, shutil, stat, plistlib, struct
+import argparse, contextlib, errno, fcntl, hashlib, json, os, pathlib, signal, sqlite3, subprocess, sys, time, uuid, shutil, stat, plistlib, struct
 
 PROTOCOL = 1
 STARTUP_GATE_PROTOCOL = 1
@@ -2867,7 +2867,7 @@ def database_move_exclusive(parent, source, destination):
         raise SelectionRefused('target-quarantine-move-' + errno.errorcode.get(code, str(code)))
     os.fsync(parent)
 
-def database_unlink(pair, identity, target, *, plan_sha=None, manual_abort=False):
+def database_unlink(pair, identity, target, *, plan_sha=None, manual_abort=False, permitted=None):
     descriptor = os.open(pair, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         opened = os.fstat(descriptor)
@@ -2896,6 +2896,7 @@ def database_unlink(pair, identity, target, *, plan_sha=None, manual_abort=False
                 if not os.path.samestat(before, current): raise SelectionRefused('target-quarantine-replaced')
                 if database_present(name, descriptor): raise SelectionRefused('target-quarantine-conflict')
                 if os.fstat(fd).st_ctime_ns != before.st_ctime_ns: raise SelectionRefused('target-changed-after-hash')
+                if permitted is not None: permitted()
                 os.unlink(private, dir_fd=descriptor)
         except (OSError, SelectionRefused) as error:
             if database_present(name, descriptor): raise SelectionRefused('target-quarantine-conflict') from error
@@ -2906,7 +2907,12 @@ def database_unlink(pair, identity, target, *, plan_sha=None, manual_abort=False
     finally: os.close(descriptor)
 
 def database_retirement_command(execute, snapshots, plan_sha=None, *, automatic=False, approved_hashes=None, standing=False):
-    # A standing approval (automatic or resumed) can be withdrawn while a copy is read in full.
+    def still_approved():
+        # A standing approval (automatic or resumed) can be withdrawn while a copy is read in full.
+        if not (automatic or standing): return
+        try: mode = retention_mode(active)[0]
+        except (OSError, RuntimeError, ValueError, AttributeError, SelectionRefused): mode = None
+        if mode != 'retire': raise SelectionRefused('retirement-approval-withdrawn')
     result = {'protocol': 1, 'operation': 'database-retirement'}
     affected = False
     try:
@@ -2995,8 +3001,9 @@ def database_retirement_command(execute, snapshots, plan_sha=None, *, automatic=
                     current, _ = database_read(rec, 32 * 1024 * 1024)
                     if current != record: raise SelectionRefused('plan-changed')
                     state = database_reconcile(plan, snap, p, verify_content=False)
-                    if (automatic or standing) and retention_mode(active)[0] != 'retire': raise SelectionRefused('retirement-approval-withdrawn')
-                    if target['name'] in state['remaining']: database_unlink(pair, snap['pairIdentity'], target, plan_sha=p)
+                    if target['name'] in state['remaining']:
+                        still_approved()
+                        database_unlink(pair, snap['pairIdentity'], target, plan_sha=p, permitted=still_approved)
                 state = database_reconcile(plan, snap, p)
                 if state['remaining']: raise SelectionRefused('reconciliation-required')
                 if state['marker'] != 'retired': database_publish(marker, marker_raws['retired'], p, 'retired')
@@ -3409,11 +3416,18 @@ def install_retention_plan(in_progress=None, retiring=None, resuming=None):
     # A receipt outside the closure is removed whole, together with its copy.
     copies = superseded_database_copies(active, {identifier: record for identifier, record in records.items()
                                                  if identifier in manual_keep or identifier in warm_records}, anchor, settled_at, copy_pins, resuming)
-    # Its copy follows the same rule as every other: strictly older than a proved running install.
+    # Its copy follows the same rule as every other: proved, and strictly older than a proved running install.
+    stopped = in_progress[1] if in_progress is not None and 'receipt' in in_progress[1] else None
+    def proved_copy(key):
+        # A stopped removal of this receipt proved its copy before the first file went.
+        if stopped is not None and stopped['candidate']['transactionId'] == key: return True
+        try: return bool(database_copy_bytes(active, 'manual', key))
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError, SelectionRefused): return False
     for identifier in launched_at:
         pair = root / identifier.removeprefix('manual-') / 'previous-pair'
-        if (identifier not in manual_keep and any(database_present(pair / ('state.sqlite' + suffix)) for suffix in DATABASE_SUFFIXES)
-                and not (copies['keptBytes'] and settled_at[identifier] < settled_at[anchor])): manual_keep.add(identifier)
+        if (identifier not in manual_keep and database_present(pair) and any(child.name.startswith('state.sqlite') for child in pair.iterdir())
+                and not (copies['keptBytes'] and settled_at[identifier] < settled_at[anchor] and proved_copy(identifier.removeprefix('manual-')))):
+            manual_keep.add(identifier)
     keep = sorted(identifier.removeprefix('manual-') for identifier in manual_keep)
     if holds:
         total = sum(candidate['bytes'] for candidate in bundle_candidates + copies['setAsideCandidates']) + copies['databaseBytes']
@@ -3554,13 +3568,30 @@ def resume_install_retention():
         resumed.extend(snapshots); total += result['logicalBytes']
     return {'protocol': 1, 'operation': 'install-retention', 'status': 'resumed', 'effects': resumed, 'databaseBytes': total}
 
+def replanned_retention():
+    # The app stays in use while a removal runs, so saved settings or a download can change the plan.
+    # The finished removal stands; the next pass plans afresh instead of following a stale plan.
+    try: return install_retention_plan()
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, SelectionRefused): return None
+
+@contextlib.contextmanager
+def before_removal(marker):
+    # Nothing is gone yet: a refusal withdraws the intent, so there is no effect left to reconcile.
+    try: yield
+    except Exception:
+        marker.unlink(); sync_parent(marker)
+        raise
+
 def apply_install_retention(plan):
     require_retention_exclusion()
     if plan.get('mode') != 'retire': raise RuntimeError('Propose mode cannot remove install material.')
     # Every candidate gets its own fresh closure/identity comparison. Publication
-    # of an intent precedes effects; any failure holds instead of replaying it.
+    # of an intent precedes effects; a failed removal holds instead of replaying it.
     expected = plan
-    removed, bundles, reclaimed = [], [], 0
+    removed, bundles, reclaimed, set_aside_removed, set_aside_bytes = [], [], 0, [], 0
+    def outcome():
+        return {'protocol': 1, 'operation': 'install-retention', 'status': 'removed', 'transactions': removed, 'bundles': bundles,
+                'reclaimedBundleBytes': reclaimed, **({'setAside': set_aside_removed, 'reclaimedSetAsideBytes': set_aside_bytes} if set_aside_removed else {})}
     audit = manifest_path.parent / 'jones-install-retention'
     manual = manifest_path.parent / 'jones-manual-installs'
     # Superseded external bundles go first, while their receipts still bind them.
@@ -3577,22 +3608,24 @@ def apply_install_retention(plan):
             raise RuntimeError('Retention receipt changed before intent publication.')
         intent = {'protocol': 1, 'status': 'intent', 'effect': 'previous-bundle', 'candidate': candidate, 'closureGeneration': current['closureGeneration']}
         durable(marker, intent, True)
-        try:
+        with before_removal(marker):
             if retention_effects(install_retention_plan((marker, intent))) != retention_effects(current):
                 raise RuntimeError('Retention closure changed immediately before bundle removal.')
             path = pathlib.Path(candidate['path'])
             identity = [path.parent.stat().st_dev, candidate['identity']]
             if retention_bundle_inventory(path, identity) != {'bytes': candidate['bytes'], 'entries': candidate['entries']}:
                 raise RuntimeError('Superseded bundle changed immediately before removal.')
+        try:
             sidecar_sha = finish_bundle_removal(directory, candidate, current['closureGeneration'])
             durable(marker, dict(intent, status='removed'))
-            bundles.append(candidate['transactionId'])
-            reclaimed += candidate['bytes']
-            expected = retention_after_bundle(expected, candidate, sidecar_sha)
-            if retention_effects(install_retention_plan()) != retention_effects(expected): raise RuntimeError('Retention closure changed after bundle removal.')
         except Exception:
             durable(marker, dict(intent, status='held'))
             raise
+        bundles.append(candidate['transactionId'])
+        reclaimed += candidate['bytes']
+        expected = retention_after_bundle(expected, candidate, sidecar_sha)
+        fresh = replanned_retention()
+        if fresh is None or retention_effects(fresh) != retention_effects(expected): return outcome()
     for candidate in plan['candidates']:
         current = install_retention_plan()
         if retention_effects(current) != retention_effects(expected) or candidate not in current['candidates']:
@@ -3606,26 +3639,26 @@ def apply_install_retention(plan):
             raise RuntimeError('Retention receipt changed before intent publication.')
         intent = {'protocol': 1, 'status': 'intent', 'candidate': candidate, 'receipt': retained_receipt, 'closureGeneration': current['closureGeneration']}
         durable(marker, intent, True)
-        try:
+        with before_removal(marker):
             if retention_effects(install_retention_plan((marker, intent))) != retention_effects(current):
                 raise RuntimeError('Retention closure changed immediately before removal.')
             _, receipt_raw, _ = bounded_native_json(path / 'receipt.json')
             if retention_inode(path, manual) != candidate['identity'] or hashlib.sha256(receipt_raw).hexdigest() != candidate['receiptSha256']:
                 raise RuntimeError('Retention candidate changed immediately before removal.')
+        try:
             remove_retention_tree(path, [manual.stat().st_dev, candidate['identity']])
             durable(marker, dict(intent, status='removed'))
-            removed.append(candidate['transactionId'])
-            predicted = dict(expected, candidates=[value for value in expected['candidates'] if value != candidate],
-                             snapshot=dict(expected['snapshot'], records=[value for value in expected['snapshot']['records'] if value != candidate]))
-            predicted['closureGeneration'] = retirement_digest(predicted['snapshot'])
-            # Removing one receipt can only change what later passes may act on.
-            fresh = install_retention_plan()
-            if retention_core(fresh) != retention_core(predicted): raise RuntimeError('Retention closure changed after removal.')
-            expected = fresh
         except Exception:
             durable(marker, dict(intent, status='held'))
             raise
-    set_aside_removed, set_aside_bytes = [], 0
+        removed.append(candidate['transactionId'])
+        predicted = dict(expected, candidates=[value for value in expected['candidates'] if value != candidate],
+                         snapshot=dict(expected['snapshot'], records=[value for value in expected['snapshot']['records'] if value != candidate]))
+        predicted['closureGeneration'] = retirement_digest(predicted['snapshot'])
+        # Removing one receipt can only change what later passes may act on.
+        fresh = replanned_retention()
+        if fresh is None or retention_core(fresh) != retention_core(predicted): return outcome()
+        expected = fresh
     for candidate in expected['setAsideCandidates']:
         current = install_retention_plan()
         if retention_core(current) != retention_core(expected) or candidate not in current['setAsideCandidates']:
@@ -3635,8 +3668,9 @@ def apply_install_retention(plan):
         marker = audit / (candidate['transactionId'] + '.set-aside.json')
         intent = {'protocol': 1, 'status': 'intent', 'effect': 'set-aside', 'candidate': candidate, 'closureGeneration': current['closureGeneration']}
         durable(marker, intent, True)
-        try:
+        with before_removal(marker):
             if retention_effects(install_retention_plan((marker, intent))) != retention_effects(current): raise RuntimeError('Retention closure changed immediately before set-aside removal.')
+        try:
             remove_set_aside(database_read(manifest_path)[0], candidate)
             durable(marker, dict(intent, status='removed'))
             set_aside_removed.append(candidate['transactionId'])
@@ -3644,8 +3678,7 @@ def apply_install_retention(plan):
         except Exception:
             durable(marker, dict(intent, status='held'))
             raise
-    return {'protocol': 1, 'operation': 'install-retention', 'status': 'removed', 'transactions': removed, 'bundles': bundles,
-            'reclaimedBundleBytes': reclaimed, **({'setAside': set_aside_removed, 'reclaimedSetAsideBytes': set_aside_bytes} if set_aside_removed else {})}
+    return outcome()
 
 def interrupted_retention():
     # True when every open record is a published removal that its process never finished.
