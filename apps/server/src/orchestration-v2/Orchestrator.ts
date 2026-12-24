@@ -15431,6 +15431,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             },
           })).subagents[0];
     const now = yield* DateTime.now;
+    // Jones: closing a wait that was still unmatched when its parent settled records the result only.
+    const { settledAt } = parentProjection.thread;
+    const closesSettledWait =
+      settledAt !== null &&
+      (task.remoteChild === undefined ||
+        (command.matchedAt !== undefined &&
+          DateTime.isGreaterThanOrEqualTo(command.matchedAt, settledAt)));
     const updatedTask: OrchestrationV2Subagent = {
       ...task,
       ...(remoteChild === undefined ? {} : { remoteChild }),
@@ -15439,6 +15446,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(command.remoteResultRunId === undefined
         ? {}
         : { remoteResultRunId: command.remoteResultRunId }),
+      ...(closesSettledWait
+        ? { completionDelivery: { state: "disposed" as const, observedByRunId: null } }
+        : {}),
       ...(owner !== undefined && task.completionDelivery === undefined
         ? {
             completionDelivery: {
