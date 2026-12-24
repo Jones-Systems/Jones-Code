@@ -210,6 +210,7 @@ import * as WaitingWake from "../jones/workspaceRecreation/WaitingWake.ts";
 import { IncomingLinkedMessage } from "../jones/peerTransport/LinkedMessageOrigin.ts";
 import * as CapturedRuntimeStop from "../jones/runtime/RuntimeStop.ts";
 import * as RuntimeStopStore from "../jones/runtime/RuntimeStopSqlite.ts";
+import * as WorkspaceInterrupt from "../jones/orchestration/WorkspaceInterrupt.ts";
 import * as QueuedAction from "../jones/orchestration/QueuedActionBasis.ts";
 import { TaskContinuationCommit } from "../jones/taskContinuation/commitContext.ts";
 import {
@@ -3221,7 +3222,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const run = projection.runs.find((row) => row.id === message?.runId);
     if (!message?.delegatedCompletion || run === undefined || run.userMessageId === messageId)
       return unconfirmed;
-    if (yield* hasRunStop(message.threadId, run.id))
+    if (yield* hasStopRequest(message.threadId, run.id))
       return { type: "unconfirmed", stopped: true } as const;
     const effects = yield* effectOutbox.listSteersByMessageIds(message.threadId, [messageId]);
     const effect = effects.at(-1);
@@ -8977,6 +8978,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             !liveSessionIds.has(providerThread.providerSessionId)
           )
             continue;
+          // A stopped run already has an interrupt queued, and its record must stay a Stop.
+          if (yield* hasStopRequest(command.threadId, run.id).pipe(mapDispatchError(command)))
+            continue;
           // Record a controlled interruption before detach; the outbox serializes
           // these effects per thread, so interrupt is processed before release.
           yield* dispatchRunInterrupt(
@@ -8985,12 +8989,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               commandId: command.commandId,
               threadId: command.threadId,
               runId: run.id,
-              reason: "Workspace changed.",
+              reason: WorkspaceInterrupt.WORKSPACE_CHANGED_REASON,
               holdQueue: false,
             },
             events,
             effects,
-            { requireLiveSession: true },
+            { requireLiveSession: true, keepsDelegatedResults: true },
           );
         }
       }
@@ -19618,15 +19622,34 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     } as const;
   });
 
+  const hasRuntimeStop = (threadId: ThreadId, runId: RunId) =>
+    runtimeStopFences
+      .hasRunFence(threadId, runId)
+      .pipe(
+        Effect.flatMap((fenced) =>
+          fenced ? Effect.succeed(true) : runtimeStopFences.hasAttributedRunStop(threadId, runId),
+        ),
+      );
+
   const hasRunStop = (threadId: ThreadId, runId: RunId) =>
-    runtimeStopFences.hasRunFence(threadId, runId).pipe(
-      Effect.flatMap((fenced) =>
-        fenced ? Effect.succeed(true) : runtimeStopFences.hasAttributedRunStop(threadId, runId),
-      ),
+    hasRuntimeStop(threadId, runId).pipe(
       Effect.flatMap((stopped) =>
         stopped ? Effect.succeed(true) : projectionStore.hasRunInterruptRequest(threadId, runId),
       ),
     );
+
+  /**
+   * Jones: a Stop, but not a workspace change, which also interrupts the run it ends. Delegated
+   * results are given up only for the former.
+   */
+  const hasStopRequest = Effect.fnUntraced(function* (threadId: ThreadId, runId: RunId) {
+    if (yield* hasRuntimeStop(threadId, runId)) return true;
+    const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
+      turnItemTypes: ["run_interrupt_request"],
+      turnItemRunIds: [runId],
+    });
+    return turnItems.some(WorkspaceInterrupt.isStopRequest);
+  });
 
   /** Late tool calls and restart continuations must not outlive Stop. */
   const stopReachedRun = (
@@ -19634,6 +19657,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     threadId: ThreadId,
     runId: RunId,
   ) => hasRunStop(threadId, runId).pipe(mapDispatchError(command));
+
+  /** Jones: checked under the thread's lock, so a Stop either cancels the follow-up or holds it. */
+  const refuseStoppedHandoffFollowUp = Effect.fnUntraced(function* (
+    command: Extract<OrchestrationV2ServerCommand, { readonly type: "message.dispatch" }>,
+  ) {
+    const followUp = yield* WorkspaceInterrupt.CurrentHandoffFollowUp;
+    if (followUp?.commandId !== command.commandId) return;
+    const { bindCommandIds, callerRunId } = followUp;
+    const stopped =
+      (callerRunId !== null &&
+        (yield* hasStopRequest(command.threadId, callerRunId).pipe(mapDispatchError(command)))) ||
+      (yield* WorkspaceInterrupt.stoppedSinceAttach(sql, command.threadId, bindCommandIds).pipe(
+        mapDispatchError(command),
+      ));
+    if (stopped)
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: new WorkspaceInterrupt.HandoffFollowUpStopped(),
+      });
+  });
 
   const markStoppedRun = Effect.fnUntraced(function* (input: {
     readonly command: Extract<
@@ -20269,6 +20313,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     options?: {
       readonly requireLiveSession?: true;
+      /** The run ends without a Stop, so its delegated tasks still owe the thread their results. */
+      readonly keepsDelegatedResults?: true;
       readonly owned?: true;
       readonly sharedRun?: boolean;
       readonly runsOutsideStop?: ReadonlySet<RunId> | undefined;
@@ -20380,7 +20426,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
     const completionCohortRunId = completionMessage?.delegatedCompletion?.parentRunId ?? run.id;
     const stopRemainingWork = () =>
-      (ownsInterruptEffect
+      (ownsInterruptEffect || options?.keepsDelegatedResults === true
         ? Effect.void
         : command.holdQueue === true || options?.runsOutsideStop !== undefined
           ? holdStoppedThread({
@@ -23222,7 +23268,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       cohort.disposition === "open" &&
       projection.thread.archivedAt === null &&
       projection.thread.deletedAt === null &&
-      !(yield* projectionStore.hasRunInterruptRequest(threadId, runId))
+      !(yield* hasStopRequest(threadId, runId))
         ? delegatedDeliveryStartRetry(
             deliveryRun,
             parentRun.id,
@@ -23313,8 +23359,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const ownership = message.delegatedCompletion;
         return item === undefined || ownership === undefined ? [] : [{ message, item, ownership }];
       });
-      if (unread.length === 0 || (yield* projectionStore.hasRunInterruptRequest(threadId, runId)))
-        return;
+      if (unread.length === 0 || (yield* hasStopRequest(threadId, runId))) return;
       for (const parentRunId of new Set(unread.map(({ ownership }) => ownership.parentRunId))) {
         const projection = yield* projectionStore.getThreadRecords(
           threadId,
@@ -24267,6 +24312,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
           break;
         }
+        yield* refuseStoppedHandoffFollowUp(command);
         const thread = yield* refuseNativeSubagentMessage(command);
         yield* refuseMovedThread(command, thread.handoff);
         const guestSend =
@@ -25600,7 +25646,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // refusal on retry instead of permanently rejecting that handoff.
           if (
             cause._tag === "OrchestratorDispatchError" &&
-            ConversationPolicy.isHandoffBlocked(cause.cause)
+            (ConversationPolicy.isHandoffBlocked(cause.cause) ||
+              WorkspaceInterrupt.isHandoffFollowUpStopped(cause.cause))
           )
             return yield* cause;
           // A new cancel key can contribute its own Stop as soon as the task binds.
@@ -25811,7 +25858,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           messageIds: [command.messageId],
         });
         const sourceRunId = current.messages[0]?.runId;
-        return sourceRunId == null || !(yield* hasRunStop(command.threadId, sourceRunId));
+        return sourceRunId == null || !(yield* hasStopRequest(command.threadId, sourceRunId));
       }
       if (
         (command.type === "notification.delivery.accept" ||
@@ -25844,7 +25891,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (yield* readMailboxSteerRecovery(latest, command.messageId)).type === "unconfirmed"
           );
         }
-        return message.runId === null || !(yield* hasRunStop(command.threadId, message.runId));
+        return message.runId === null || !(yield* hasStopRequest(command.threadId, message.runId));
       }
       return true;
     }).pipe(Effect.mapError(wakeWriteError(plan.events.length, command.commandId)));
