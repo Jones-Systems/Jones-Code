@@ -4251,6 +4251,16 @@
       "scope": "Typed native checkpoint place/get/cancel-pending through the existing fixed Fleet controller client. Original caller identity, bounded process uncertainty and exact native receipt attribution; no new queue, installation or activation."
     },
     {
+      "id": "idle-page-save-limits",
+      "tests": [
+        "packages/client-runtime/src/jones/shellPublication/batchedPublication.test.ts",
+        "packages/client-runtime/src/state/idleThreadPages.test.ts",
+        "apps/mobile/src/jones/threadVisits/tracker.test.ts",
+        "apps/web/src/jones/desktopKeepAlive/selection.test.ts"
+      ],
+      "scope": "Background saves of finished threads run only for pinned, recently opened or waiting threads, and never on a connection known to be cellular or data-limited. The check runs right before each download, a connection that becomes metered interrupts it, and skipped pages retry on the next unmetered connection. Phones skip a connection they cannot name unless the system reports it neither expensive nor constrained. The expo-network patch reports both; older native builds omit them and rely on the connection type. The upstream saver keeps its cap and settled or snoozed rules."
+    },
+    {
       "id": "private-synthetic-presentation",
       "tests": [
         "apps/server/src/jones/testing/SyntheticPresentation.test.ts",
