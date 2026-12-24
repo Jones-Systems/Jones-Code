@@ -1209,7 +1209,7 @@ describe("HostResources pressure on Linux", () => {
       expect(yield* Queue.take(readings)).toMatchObject({
         disk: "severe",
         diskFreeBytes: 8 * GiB,
-        databaseLogBytes: 9 * GiB,
+        databaseLog: { bytes: 9 * GiB, freeBytes: 8 * GiB },
         severeSince: { disk: 0 },
       });
       logBytes = 0;
@@ -1217,7 +1217,7 @@ describe("HostResources pressure on Linux", () => {
       const recovered = yield* Queue.take(readings);
       expect(recovered.disk).toBe("elevated");
       expect(recovered.severeSince).toEqual({});
-      expect(recovered).not.toHaveProperty("databaseLogBytes");
+      expect(recovered).not.toHaveProperty("databaseLog");
     }).pipe(
       Effect.scoped,
       Effect.provide(
@@ -1233,6 +1233,67 @@ describe("HostResources pressure on Linux", () => {
       ),
     );
   });
+
+  const freeDisk = (free: number) => ({
+    bavail: free / 512,
+    blocks: (2 * 1024 ** 4) / 512,
+    bsize: 512,
+  });
+  it.effect.each([
+    {
+      name: "a full worktree disk beside a roomy database disk",
+      database: 1024 * GiB,
+      worktrees: 3 * GiB,
+      log: 300 * MiB,
+      expected: { disk: "severe", diskFreeBytes: 3 * GiB },
+    },
+    {
+      name: "one full disk with a log it can still take back",
+      database: 3 * GiB,
+      worktrees: 3 * GiB,
+      log: 300 * MiB,
+      expected: { disk: "severe", diskFreeBytes: 3 * GiB },
+    },
+    {
+      name: "a log too large for the database disk beside a shorter worktree disk",
+      database: 8 * GiB,
+      worktrees: 3 * GiB,
+      log: 9 * GiB,
+      expected: {
+        disk: "severe",
+        diskFreeBytes: 3 * GiB,
+        databaseLog: { bytes: 9 * GiB, freeBytes: 8 * GiB },
+      },
+    },
+    {
+      name: "a log too large for the database disk beside a roomy worktree disk",
+      database: 40 * GiB,
+      worktrees: 1024 * GiB,
+      log: 48 * GiB,
+      expected: {
+        disk: "severe",
+        diskFreeBytes: 40 * GiB,
+        databaseLog: { bytes: 48 * GiB, freeBytes: 40 * GiB },
+      },
+    },
+  ])("blames the database log only for its own disk: $name", (disks) =>
+    Effect.gen(function* () {
+      const { disk, diskFreeBytes, databaseLog } = yield* (yield* HostResources.HostResources)
+        .readPressure;
+      expect({ disk, diskFreeBytes, ...(databaseLog && { databaseLog }) }).toEqual(disks.expected);
+    }).pipe(
+      Effect.provide(
+        pressured(
+          { "/proc/pressure/cpu": ["some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n"] },
+          makeHostProbes({
+            disk: freeDisk(disks.database),
+            worktreesDisk: freeDisk(disks.worktrees),
+          }),
+          () => disks.log,
+        ),
+      ),
+    ),
+  );
 
   it.effect("falls back from a missing agents io.pressure to the root cgroup, not the host's", () =>
     Effect.gen(function* () {

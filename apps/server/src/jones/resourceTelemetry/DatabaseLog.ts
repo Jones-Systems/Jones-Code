@@ -1,4 +1,3 @@
-import type { HostPressureLevel } from "@t3tools/contracts/resourceTelemetry";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -13,11 +12,14 @@ const RESERVE_BYTES = 256 * MiB;
 
 export interface DatabaseLog {
   readonly bytes: number;
-  readonly freeBytes: number | null;
+  readonly freeBytes: number;
 }
 
-/** The database's write-ahead log and the space beside it; null while the log is small or unread. */
-export const read = (
+/**
+ * The database's write-ahead log and the space beside it, while that disk could not take the log
+ * back, however large the disk is. Null otherwise, even if some disk is short for another reason.
+ */
+export const readThreat = (
   fs: Pick<FileSystem.FileSystem, "stat">,
   paths: { readonly dbPath: string; readonly stateDir: string },
   readFreeBytes: (directory: string) => Effect.Effect<{ readonly free: number } | null>,
@@ -30,15 +32,10 @@ export const read = (
       const bytes = Option.getOrElse(size, () => 0);
       return bytes < LARGE_LOG_BYTES
         ? Effect.succeed(null)
-        : Effect.map(readFreeBytes(paths.stateDir), (disk) => ({
-            bytes,
-            freeBytes: disk?.free ?? null,
-          }));
+        : Effect.map(readFreeBytes(paths.stateDir), (disk) =>
+            disk !== null && disk.free < bytes + RESERVE_BYTES
+              ? { bytes, freeBytes: disk.free }
+              : null,
+          );
     }),
   );
-
-/** Severe while the disk could not take the log back, however large the disk is. */
-export const diskLevel = (level: HostPressureLevel, log: DatabaseLog | null): HostPressureLevel =>
-  log !== null && log.freeBytes !== null && log.freeBytes < log.bytes + RESERVE_BYTES
-    ? "severe"
-    : level;

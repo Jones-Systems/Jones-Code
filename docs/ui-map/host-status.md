@@ -21,8 +21,9 @@ warning. The fixture uses synthetic requests and clears them on exit.
 ## Database log warning
 
 A sidebar footer icon names each connected computer whose database log threatens
-to fill its disk. Its popover gives the log size, the free space and what to do.
-It appears only while that server reports `databaseLogBytes` and disappears when
+to fill its disk. Its popover gives the log size, the free space on the disk that
+holds the database, and what to do. It appears only while that server reports
+`databaseLog`, which other low disk space alone does not cause, and disappears when
 the server stops, so it has no dismiss control. The
 [browser fixture](../../apps/web/src/jones/hostStatus/slowRequestHosts.browser.test.tsx)
 also checks that ordinary low disk space does not show it.

@@ -5332,7 +5332,7 @@
         "apps/server/src/resourceTelemetry/HostResources.test.ts",
         "apps/web/src/jones/hostStatus/slowRequestHosts.browser.test.tsx"
       ],
-      "scope": "The host-pressure sample also reads the size of the database's write-ahead log. While the log is at least 256 MiB and the disk could not take it back, disk pressure is severe and carries the optional databaseLogBytes. Web and desktop then show one sidebar footer icon naming the computer, the log size, the free space and what to do; it clears with the sample. General host-pressure notices stay unmounted. Older clients ignore the field and older servers omit it. Nothing holds or refuses database work."
+      "scope": "The host-pressure sample also reads the size of the database's write-ahead log. While the log is at least 256 MiB and the disk could not take it back, disk pressure is severe and carries the optional databaseLog with that disk's free space. Another short disk, or a log its own disk can take back, never sends it. Web and desktop then show one sidebar footer icon naming the computer, the log size, the free space and what to do; it clears with the sample. General host-pressure notices stay unmounted. Older clients ignore the field and older servers omit it. Nothing holds or refuses database work."
     },
     {
       "id": "slow-span-log",

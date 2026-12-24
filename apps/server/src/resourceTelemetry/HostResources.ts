@@ -1231,9 +1231,11 @@ const make = Effect.fn("makeHostResources")(function* () {
     } satisfies PressureLevels;
     yield* Ref.set(levels, measured);
     // Jones hook: a database log that cannot shrink needs more free space (DatabaseLog.ts).
-    const databaseLog = yield* DatabaseLog.read(fs, config, readDiskSpace);
-    const next = { ...measured, disk: DatabaseLog.diskLevel(measured.disk, databaseLog) };
-    const diskFree = [disk?.free, databaseLog?.freeBytes].filter((free) => free != null);
+    const databaseLog = yield* DatabaseLog.readThreat(fs, config, readDiskSpace);
+    const next = databaseLog === null ? measured : { ...measured, disk: "severe" as const };
+    // The free space must belong to the disk that set the level.
+    const diskFree =
+      databaseLog !== null && measured.disk !== "severe" ? databaseLog.freeBytes : disk?.free;
     const now = yield* Clock.currentTimeMillis;
     const sampledBefore = yield* Ref.getAndSet(lastSampledAt, now);
     const unwatched = sampledBefore === null || now - sampledBefore > EPISODE_GAP_MS;
@@ -1336,10 +1338,15 @@ const make = Effect.fn("makeHostResources")(function* () {
           }
         : {}),
       diskFreeBytes:
-        next.disk === "none" || diskFree.length === 0 ? null : roundCoarsely(Math.min(...diskFree)),
+        next.disk === "none" || diskFree === undefined ? null : roundCoarsely(diskFree),
       severeSince: since,
-      ...(databaseLog !== null && next.disk === "severe"
-        ? { databaseLogBytes: roundCoarsely(databaseLog.bytes) }
+      ...(databaseLog !== null
+        ? {
+            databaseLog: {
+              bytes: roundCoarsely(databaseLog.bytes),
+              freeBytes: roundCoarsely(databaseLog.freeBytes),
+            },
+          }
         : {}),
     };
     return {

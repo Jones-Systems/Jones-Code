@@ -21,13 +21,13 @@ export const SidebarDatabaseLogWarning = memo(function SidebarDatabaseLogWarning
     const presentation = presentations.get(environmentId);
     // A disconnected computer's last sample is stale, not a current warning.
     if (presentation?.connection.phase !== "connected") return [];
-    if (pressure.databaseLogBytes === undefined) return [];
+    if (pressure.databaseLog === undefined) return [];
     return [
       {
         environmentId,
         label: presentation.serverConfig?.environment.label ?? presentation.entry.target.label,
-        log: formatBytes(pressure.databaseLogBytes),
-        free: pressure.diskFreeBytes === null ? null : formatBytes(pressure.diskFreeBytes),
+        log: formatBytes(pressure.databaseLog.bytes),
+        free: formatBytes(pressure.databaseLog.freeBytes),
       },
     ];
   });
@@ -56,9 +56,7 @@ export const SidebarDatabaseLogWarning = memo(function SidebarDatabaseLogWarning
           <ul className="mt-1 text-xs">
             {affected.map(({ environmentId, label, log, free }) => (
               <li key={environmentId} className="wrap-anywhere">
-                {free === null
-                  ? gt`${{ label }}: log ${{ log }}`
-                  : gt`${{ label }}: log ${{ log }}, ${{ free }} free`}
+                {gt`${{ label }}: log ${{ log }}, ${{ free }} free`}
               </li>
             ))}
           </ul>

@@ -94,7 +94,12 @@ const computer = (label: string, phase: "connected" | "offline" = "connected") =
 const pressure = (label: string, overrides: Partial<HostPressure>) =>
   [EnvironmentId.make(label), { ...CALM_HOST_PRESSURE, ...overrides }] as const;
 
-const filling = { disk: "severe", diskFreeBytes: 8 * GiB, databaseLogBytes: 9 * GiB } as const;
+/** Another disk is even shorter; the warning must quote the database's own. */
+const filling = {
+  disk: "severe",
+  diskFreeBytes: 3 * GiB,
+  databaseLog: { bytes: 9 * GiB, freeBytes: 8 * GiB },
+} as const;
 
 const show = (
   computers: ReadonlyArray<ReturnType<typeof computer>>,
