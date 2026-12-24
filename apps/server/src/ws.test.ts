@@ -15,6 +15,7 @@ import { assert, it } from "@effect/vitest";
 import {
   AuthAccessReadScope,
   AuthEnvironmentScope,
+  AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
   AuthSessionId,
@@ -6900,6 +6901,12 @@ it.effect(
     ),
 );
 
+const layerLaunchThreadRpcTest = Layer.mergeAll(
+  Layer.fresh(layerConfigSources),
+  Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
+  Layer.mock(ServerBrowser.ServerBrowser)({}),
+);
+
 const launchThreadRpcs = WsRpcGroup.omit(
   ...[...WsRpcGroup.requests.keys()].filter(
     (
@@ -7051,5 +7058,5 @@ it.effect.each([
     assert.deepEqual(error.deliveryEvidence, found ? receipt : undelivered("unknown"));
     assert.equal(error.threadIdTaken, taken ? true : undefined);
     assert.equal("threadIdTaken" in error, taken);
-  }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+  }).pipe(Effect.provide(layerLaunchThreadRpcTest), Effect.scoped),
 );

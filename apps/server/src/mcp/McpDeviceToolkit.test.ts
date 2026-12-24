@@ -725,12 +725,17 @@ describe("device targeting across hosts", () => {
   );
 
   it.effect.each([
-    { holder: "finished", activeRunId: null, joins: false, refused: false },
-    { holder: "is running", activeRunId: undefined, joins: false, refused: true },
-    { holder: "starts during launcher setup", activeRunId: undefined, joins: true, refused: true },
-  ])(
+    { holder: "finished", holderStatus: "completed", joins: false, refused: false },
+    { holder: "is running", holderStatus: "running", joins: false, refused: true },
+    {
+      holder: "starts during launcher setup",
+      holderStatus: "running",
+      joins: true,
+      refused: true,
+    },
+  ] as const)(
     "lets a thread with the device open use it only when the holder $holder (refused: $refused)",
-    ({ activeRunId, joins, refused }) => {
+    ({ holderStatus, joins, refused }) => {
       const claim = {
         ...session("mac-mini", "MAC-UDID", "ios"),
         threadId: ThreadId.make("holder"),
@@ -767,11 +772,9 @@ describe("device targeting across hosts", () => {
               return Option.some("/state/device/targets/thread-device/agent-device");
             }),
         },
-        (id) =>
-          McpToolAccessTestkit.liveThreadShell(
-            id,
-            id === claim.threadId && activeRunId === null ? { activeRunId } : {},
-          ),
+        Effect.flatMap(ProjectionStore.ProjectionStoreV2, (projections) =>
+          seedThread(projections, claim.threadId, "Holder", holderStatus),
+        ),
       );
     },
   );

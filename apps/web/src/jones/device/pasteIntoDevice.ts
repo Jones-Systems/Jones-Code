@@ -3,7 +3,7 @@ import type { DevicePasteFailure } from "@t3tools/client-runtime/jones/device/si
 import { msg } from "gt-react";
 
 import { toastManager } from "~/components/ui/toast";
-import { m } from "~/i18n/messages";
+import { m } from "~/jones/i18n/messages";
 
 const FAILURES: Record<DevicePasteFailure | "empty", string> = {
   empty: msg("Only text can be pasted into this device."),
