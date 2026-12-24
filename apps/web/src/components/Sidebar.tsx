@@ -21,7 +21,10 @@ import { ensureEnvironmentScope } from "../state/session";
 import { SIDEBAR_DRAG_DISTANCE } from "./Sidebar.pointer";
 import { usePendingSidebarThreads } from "../jones/pendingSends/sidebar";
 import { nextThreadStatusWakeAt } from "../jones/threadStatusFilter/model";
-import { recentThreadRoster } from "../jones/threadStatusFilter/recentThreads";
+import {
+  recentThreadRoster,
+  recentWorkstreamName,
+} from "../jones/threadStatusFilter/recentThreads";
 import { useThreadStatusFilter } from "../jones/threadStatusFilter/useThreadStatusFilter";
 import { filterSidebarEnvironmentThreads } from "../jones/environmentFilters/model";
 import { useSidebarEnvironmentFilter } from "../jones/environmentFilters/useSidebarEnvironmentFilter";
@@ -81,6 +84,7 @@ import {
 import { usePersonalStatusSelection } from "../jones/workstreams/personalStatusFilter";
 import { resolveSendAndAdvanceTarget } from "../jones/workstreams/sendAndAdvance";
 import { placePersonalThread } from "../jones/workstreams/personalThreadPlacement";
+import { registerWorkstreamThreadPlacement } from "../jones/workstreams/workstreamThreadPlacement";
 import { usePersonalWorkstreams } from "../state/workstreamsPersonal";
 import {
   personalThreadAssignmentMenu,
@@ -3263,6 +3267,42 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       });
     },
   );
+  const canMoveWorkstreamThread = useStableCallback((thread: EnvironmentThreadShell) => {
+    const section = sectionByThreadKey.get(threadShellKey(thread));
+    return (section === "active" || section === "pinned") && canOperateThreads([thread]);
+  });
+  const canPositionWorkstreamThread = useStableCallback(
+    (thread: EnvironmentThreadShell, neighbor: EnvironmentThreadShell) => {
+      if (thread.pinnedAt != null || neighbor.pinnedAt != null)
+        return (
+          thread.pinnedAt != null &&
+          neighbor.pinnedAt != null &&
+          canReorderWorkstreamPin(thread) &&
+          canReorderWorkstreamPin(neighbor)
+        );
+      return (
+        !workingShelfEnabled &&
+        activeReorderableThreadKeys.has(threadShellKey(thread)) &&
+        activeReorderableThreadKeys.has(threadShellKey(neighbor))
+      );
+    },
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Lends this sidebar's guarded order writes to the Workstream lists in Focus Mode gutters while it is mounted.
+  useLayoutEffect(
+    () =>
+      registerWorkstreamThreadPlacement({
+        canMove: canMoveWorkstreamThread,
+        canPosition: canPositionWorkstreamThread,
+        place: placeWorkstreamThread,
+        reorderPinned: reorderWorkstreamPin,
+      }),
+    [
+      canMoveWorkstreamThread,
+      canPositionWorkstreamThread,
+      placeWorkstreamThread,
+      reorderWorkstreamPin,
+    ],
+  );
   const operableEnvironments = useEnvironmentsWithScope(
     connectedEnvironmentIds.map((environmentId) => ({ environmentId })),
     AuthOrchestrationOperateScope,
@@ -5094,6 +5134,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               }
                               environmentMachine={
                                 environmentMachineById.get(thread.environmentId) ?? "server"
+                              }
+                              recentWorkstreamName={
+                                recentView && section === "active"
+                                  ? recentWorkstreamName(workstreamController.state, thread)
+                                  : null
                               }
                               project={
                                 projectByKey.get(`${thread.environmentId}:${thread.projectId}`) ??

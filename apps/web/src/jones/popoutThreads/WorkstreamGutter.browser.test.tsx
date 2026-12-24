@@ -45,6 +45,7 @@ import {
   finishWorkstreamReferenceDrag,
   startWorkstreamReferenceDrag,
 } from "../workstreams/workstreamReferenceDrop";
+import { registerWorkstreamThreadPlacement } from "../workstreams/workstreamThreadPlacement";
 import { useThreadPopoutStore, type ThreadPopout } from "../../threadPopoutStore";
 import { usePopoutSlotStore } from "./popoutSlotStore";
 import { threadSlot, workstreamSlot, type PopoutSlots } from "./popoutSlots";
@@ -831,4 +832,103 @@ it("parks a Workstream gutter chat when its picked thread is in a desktop pop-ou
   } finally {
     useThreadPopoutStore.setState({ popouts: [], citations: {}, workingKey: null });
   }
+});
+
+/** Presses a row and moves the pointer to a point, leaving it held there. */
+async function dragRow(id: string, to: { x: number; y: number }) {
+  const source = railRow(id)!.querySelector<HTMLElement>("[data-sidebar-row]")!;
+  const box = source.getBoundingClientRect();
+  const fire = (target: EventTarget, type: string, x: number, y: number) =>
+    act(() => {
+      target.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 1,
+          isPrimary: true,
+          buttons: type === "pointerup" ? 0 : 1,
+          clientX: x,
+          clientY: y,
+        }),
+      );
+    });
+  await fire(source, "pointerdown", box.left + 20, box.top + 10);
+  await fire(document, "pointermove", to.x, to.y);
+  return { release: () => fire(document, "pointerup", to.x, to.y) };
+}
+const centerOf = (element: Element) => {
+  const box = element.getBoundingClientRect();
+  return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+};
+/** Stands in for the sidebar's own writes, after the mounted sidebar has registered them. */
+function stubPlacement() {
+  const place = vi.fn(async () => true);
+  const unregister = registerWorkstreamThreadPlacement({
+    canMove: () => true,
+    canPosition: () => true,
+    place,
+    reorderPinned: vi.fn(async () => true),
+  });
+  return { place, [Symbol.dispose]: unregister };
+}
+
+it("reorders a gutter row by dragging it onto another row's edge", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  await using _gutter = await renderGutter();
+  await expect.poll(() => railRows()).toEqual(["beta", "gamma", "delta"]);
+  using placement = stubPlacement();
+
+  const last = railRow("delta")!;
+  const box = last.getBoundingClientRect();
+  const drag = await dragRow("beta", { x: box.left + box.width / 2, y: box.bottom - 6 });
+  expect(last.dataset.threadTitleInsertion).toBe("after");
+  expect(document.querySelector("[data-personal-thread-drag]")).not.toBeNull();
+  await drag.release();
+
+  expect(placement.place).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ id: "beta" }),
+    WORKSTREAM,
+    expect.objectContaining({ id: "delta" }),
+    true,
+  );
+  expect(last.dataset.threadTitleInsertion).toBeUndefined();
+  expect(document.querySelector("[data-personal-thread-drag]")).toBeNull();
+  // The drag is not a click: the gutter still shows its top thread.
+  expect(selectedThread()).toBeNull();
+});
+
+it("moves a row into the Workstream of the other gutter", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  await using _gutter = await renderGutter({
+    slots: { left: workstreamSlot(WORKSTREAM), right: workstreamSlot(OTHER_WORKSTREAM) },
+  });
+  await expect.poll(() => railRows()).toEqual(["beta", "gamma", "delta"]);
+  await expect.poll(() => rail("right")?.querySelector("[data-personal-thread]")).toBeTruthy();
+  using placement = stubPlacement();
+
+  const row = rail("right")!.querySelector("[data-personal-thread]")!;
+  const box = row.getBoundingClientRect();
+  const drag = await dragRow("gamma", { x: box.left + box.width / 2, y: box.top + 6 });
+  expect(rail("right")!.querySelector("[data-thread-drop-target]")).not.toBeNull();
+  await drag.release();
+
+  expect(placement.place).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ id: "gamma" }),
+    OTHER_WORKSTREAM,
+    expect.objectContaining({ id: "elsewhere" }),
+    false,
+  );
+});
+
+it("picks a row dropped on its own Workstream pane and keeps the Workstream open", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  await using _gutter = await renderGutter();
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("beta");
+
+  const drag = await dragRow("gamma", centerOf(header()!));
+  await drag.release();
+
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("gamma");
+  expect(selectedThread()).toBe("gamma");
+  expect(rail()).not.toBeNull();
 });
