@@ -37,6 +37,10 @@ schemas of 16 tools: `ci_logs`, `ci_rerun`, the six `pull_request_*` tools,
 `t3_workstream_definition_apply` and `t3_workstream_update`. No tool is
 dropped, and every Jones schema field from `main` is kept.
 
+Regenerated on 2026-12-24 EST at `281ad6c26a` on `work/host-start-load-hold`
+(#1953). Only `t3_host_start_admission_set` changed: its `custom` settings gain
+`loadHoldEnabled` and `loadThresholdPercent` for the Linux load hold.
+
 The catalog comes from the registrations of `McpHttpServer.layer`, which the
 test mirrors: `layerTools`, the workstream fleet peer tools, delegated launch
 cancellation, delegated task stop and `layerToolSearch`. A test fails when that
