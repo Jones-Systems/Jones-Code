@@ -147,6 +147,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   ),
   workstreamsPersonal: Schema.optionalKey(Schema.Struct({ version: Schema.Literal(1) })),
   workstreamsPersonalFleet: Schema.optionalKey(Schema.Struct({ version: Schema.Literal(1) })),
+  /** Named sidebar groupings shared by every client of this server. */
+  sidebarProfiles: Schema.optionalKey(Schema.Struct({ version: PositiveInt })),
   /** Bearer HTTP list/assign for personal Workstreams; a later version stays decodable. */
   workstreamsPersonalHttp: Schema.optionalKey(Schema.Struct({ version: PositiveInt })),
   /**

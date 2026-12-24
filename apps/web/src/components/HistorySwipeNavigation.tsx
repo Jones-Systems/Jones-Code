@@ -2,6 +2,7 @@ import { ArrowLeftIcon, ArrowRightIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { cn, isMacPlatform } from "../lib/utils";
+import { sidebarSwipeTarget, type SidebarSwipeTarget } from "../jones/sidebarProfiles/swipe";
 import { canNavigateHistory, navigateHistory, type HistoryDirection } from "../navigationHistory";
 
 const SWIPE_TRIGGER_DISTANCE = 120;
@@ -18,6 +19,8 @@ type SwipeGesture =
   | { kind: "pending"; path: EventTarget[]; y: number; sumX: number; sumY: number }
   | {
       kind: "tracking";
+      // Jones: over the thread sidebar a swipe switches profiles instead of moving through history.
+      sidebar: SidebarSwipeTarget | null;
       direction: HistoryDirection;
       distance: number;
       deltas: number[];
@@ -81,9 +84,11 @@ function lockSwipeAxis(
   }
   if (hasHorizontalScroller(path)) return { kind: "ignored" };
   const direction = sumX < 0 ? "back" : "forward";
-  if (!canNavigateHistory(direction)) return { kind: "ignored" };
+  const sidebar = sidebarSwipeTarget(path);
+  if (!sidebar && !canNavigateHistory(direction)) return { kind: "ignored" };
   return {
     kind: "tracking",
+    sidebar,
     direction,
     distance: Math.abs(sumX),
     deltas: [],
@@ -120,15 +125,18 @@ export function HistorySwipeNavigation() {
   useEffect(() => {
     if (!isMacPlatform(navigator.platform)) return;
     let gesture: SwipeGesture | null = null;
-    const hideIndicator = () =>
+    const hideIndicator = () => {
+      if (gesture?.kind === "tracking") gesture.sidebar?.follow(gesture.direction, null);
       setSwipe((current) => (current === null ? null : { ...current, tracking: false }));
+    };
     // The fingers lifted: navigate if the swipe went far enough, then ignore its momentum.
     const release = () => {
+      hideIndicator();
       if (gesture?.kind === "tracking" && gesture.distance >= SWIPE_TRIGGER_DISTANCE) {
-        navigateHistory(gesture.direction);
+        if (gesture.sidebar) gesture.sidebar.step(gesture.direction);
+        else navigateHistory(gesture.direction);
       }
       gesture = { kind: "ignored" };
-      hideIndicator();
     };
     // Chromium brackets each trackpad scroll, momentum included, with these.
     const unsubscribeScrollBegin = window.desktopBridge?.onTrackpadScrollBegin(() => {
@@ -163,16 +171,19 @@ export function HistorySwipeNavigation() {
         gesture.travelX += Math.abs(event.deltaX);
         gesture.travelY += Math.abs(event.deltaY);
         if (isVerticalScroll(gesture.travelX, gesture.travelY)) {
+          hideIndicator();
           gesture = { kind: "ignored" };
-          return hideIndicator();
+          return;
         }
         gesture.deltas = [...gesture.deltas.slice(1 - MOMENTUM_SAMPLE_SIZE), delta];
         if (isMomentumTail(gesture.deltas)) return release();
         gesture.distance = Math.max(0, gesture.distance + delta);
       }
+      const progress = Math.min(1, gesture.distance / SWIPE_TRIGGER_DISTANCE);
+      if (gesture.sidebar) return gesture.sidebar.follow(gesture.direction, progress);
       setSwipe({
         direction: gesture.direction,
-        progress: Math.min(1, gesture.distance / SWIPE_TRIGGER_DISTANCE),
+        progress,
         y: gesture.y,
         bounds: gesture.bounds,
         tracking: true,

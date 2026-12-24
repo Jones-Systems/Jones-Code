@@ -1,0 +1,92 @@
+import type {
+  PersonalWorkstreamsState,
+  PersonalWorkstreamView,
+} from "@t3tools/client-runtime/jones/workstreams/personal";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { useShallow } from "zustand/react/shallow";
+import { useComposerDraftStore, type DraftId } from "../../composerDraftStore";
+import { useThreadStatusSelection } from "../threadStatusFilter/useThreadStatusFilter";
+import {
+  draftIdsInProfile,
+  draftThreadProfiles,
+  listedThreadProfileId,
+  profileMarks,
+  unheldProfileThreadCount,
+} from "./filter";
+import { useActiveSidebarProfile, useSidebarProfiles } from "./state";
+
+/** Limits the sidebar's roster to the selected profile. With All selected, nothing changes. */
+export function useSidebarProfileFilter(input: {
+  /** Threads the other sidebar filters allow, before any status filter. */
+  readonly roster: readonly EnvironmentThreadShell[];
+  readonly heldThreads: readonly EnvironmentThreadShell[];
+  readonly excludedEnvironmentIds: ReadonlySet<string>;
+  readonly workstreams: PersonalWorkstreamsState;
+  readonly visibleWorkstreams: PersonalWorkstreamsState;
+  readonly snoozedWorkstreams: readonly PersonalWorkstreamView[];
+  readonly now: string;
+}) {
+  const { roster, workstreams, visibleWorkstreams } = input;
+  const profiles = useSidebarProfiles();
+  const profileId = useActiveSidebarProfile()?.id ?? null;
+  const draftProfiles = useComposerDraftStore(
+    useShallow((store) => draftThreadProfiles(profiles, store.draftThreadsByThreadKey)),
+  );
+  const profileOf = (thread: EnvironmentThreadShell) =>
+    listedThreadProfileId(profiles, workstreams, draftProfiles, thread);
+  const hasProfiles = profiles.profiles.length > 0;
+  const markRoster = hasProfiles ? roster : NO_THREADS;
+  const input_ = useThreadStatusSelection(markRoster, "input", "current", input.now);
+  const done = useThreadStatusSelection(markRoster, "done", "current", input.now);
+  // A string, so the footer only renders again when a mark changes and not on every thread event.
+  const marksKey = JSON.stringify(profileMarks(profileOf, input_.threads, done.threads));
+
+  if (profileId === null)
+    return {
+      profileId,
+      marksKey,
+      threads: roster,
+      visibleWorkstreams,
+      snoozedWorkstreams: input.snoozedWorkstreams,
+      hiddenWorkstreamIds: NO_IDS,
+      unheldCount: null,
+    };
+  const inProfile = (workstream: { readonly id: string }) =>
+    profiles.profileIdByWorkstreamId.get(workstream.id) === profileId;
+  return {
+    profileId,
+    marksKey,
+    threads: roster.filter((thread) => profileOf(thread) === profileId),
+    visibleWorkstreams: {
+      ...visibleWorkstreams,
+      workstreams: visibleWorkstreams.workstreams.filter(inProfile),
+    },
+    snoozedWorkstreams: input.snoozedWorkstreams.filter(inProfile),
+    hiddenWorkstreamIds: new Set(
+      workstreams.workstreams.flatMap((workstream) =>
+        inProfile(workstream) ? [] : [workstream.id],
+      ),
+    ),
+    /** Null means the server's own count applies. */
+    unheldCount: unheldProfileThreadCount({
+      profiles,
+      workstreams,
+      profileId,
+      heldThreads: input.heldThreads,
+      excludedEnvironmentIds: input.excludedEnvironmentIds,
+    }),
+  };
+}
+
+const NO_THREADS: readonly EnvironmentThreadShell[] = [];
+const NO_IDS: ReadonlySet<string> = new Set();
+
+export function useDraftIdsInActiveProfile(draftIds: readonly DraftId[]): readonly DraftId[] {
+  const profiles = useSidebarProfiles();
+  const profileId = useActiveSidebarProfile()?.id ?? null;
+  return useComposerDraftStore(
+    useShallow((store) =>
+      draftIdsInProfile(profiles, profileId, store.draftThreadsByThreadKey, draftIds),
+    ),
+  );
+}

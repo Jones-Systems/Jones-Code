@@ -51,6 +51,10 @@
       "types": "./src/jones/repoFreshness.ts",
       "import": "./src/jones/repoFreshness.ts"
     },
+    "./jones/sidebarProfiles": {
+      "types": "./src/jones/sidebarProfiles.ts",
+      "import": "./src/jones/sidebarProfiles.ts"
+    },
     "./jones/workstreamsPersonal": {
       "types": "./src/jones/workstreamsPersonal.ts",
       "import": "./src/jones/workstreamsPersonal.ts"

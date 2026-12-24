@@ -60,6 +60,7 @@ import {
   AlertDialogDescription,
   AlertDialogFooter,
 } from "../ui/alert-dialog";
+import { WorkstreamProfileMenu } from "../../jones/sidebarProfiles/WorkstreamProfileMenu";
 import { ClosedWorkstreams } from "../../jones/workstreams/ClosedWorkstreams";
 import { showPersonalFailure } from "../../jones/workstreams/personalNotifications";
 import * as Schema from "effect/Schema";
@@ -686,6 +687,7 @@ export function WorkstreamGroup<T extends PersonalThreadRef>({
             disabled={!canEdit || pending}
             onSelect={(color) => void run(() => controller.setColor(item.id, color))}
           />
+          <WorkstreamProfileMenu workstream={item} />
           <MenuSub>
             <MenuSubTrigger disabled={!canSnooze}>
               <AlarmClockIcon aria-hidden /> Snooze
@@ -859,6 +861,7 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
   afterHeader?: ReactNode;
   onShowRecent?: (() => void) | undefined;
   dropTargetId?: string | null | undefined;
+  /** Not listed here: snoozed, or outside the selected sidebar profile. */
   snoozedIds?: ReadonlySet<string>;
   onOpenHistoryThread?: ((thread: PersonalThreadRef) => void) | undefined;
   renderMembers: (id: string | null, members: readonly T[], collapsed: boolean) => ReactNode;
@@ -1314,7 +1317,14 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
           : null}
         {insertion?.afterId === null ? insertionLine(true) : null}
       </div>
-      <ClosedWorkstreams controller={controller} state={state} onOpenThread={onOpenHistoryThread} />
+      <ClosedWorkstreams
+        controller={controller}
+        state={{
+          ...state,
+          workstreams: state.workstreams.filter((entry) => !snoozedIds.has(entry.id)),
+        }}
+        onOpenThread={onOpenHistoryThread}
+      />
       {deleteTarget ? (
         <AlertDialog
           open

@@ -28,6 +28,13 @@ import {
 import { useThreadStatusFilter } from "../jones/threadStatusFilter/useThreadStatusFilter";
 import { filterSidebarEnvironmentThreads } from "../jones/environmentFilters/model";
 import { useSidebarEnvironmentFilter } from "../jones/environmentFilters/useSidebarEnvironmentFilter";
+import { SidebarProfileEmptyState } from "../jones/sidebarProfiles/SidebarProfileBar";
+import { useActiveSidebarProfile } from "../jones/sidebarProfiles/state";
+import { threadProfileMenu } from "../jones/sidebarProfiles/threadProfileMenu";
+import {
+  useDraftIdsInActiveProfile,
+  useSidebarProfileFilter,
+} from "../jones/sidebarProfiles/useSidebarProfileFilter";
 import {
   isThreadPopoutMenuId,
   runThreadPopoutMenuAction,
@@ -633,7 +640,6 @@ function useSidebarThreads(input: {
     filterSidebarV2VisibleThreads(environmentThreads, scopedProjectKeys, delegatedUnderParent),
     input.boundDispatcherThreadKeys,
   );
-  const settledResetKey = JSON.stringify([projectScopeKey, input.excludedEnvironmentKey]);
 
   // Minute-quantized clocks would delay second-precise snooze wakes by up to a minute.
   const snoozeWakeClock = useSnoozeWakeClock([
@@ -648,8 +654,24 @@ function useSidebarThreads(input: {
     !input.workstreamsEnabled || workstreamSnooze.snoozed.length === 0
       ? roster
       : roster.filter((thread) => !workstreamSnooze.hidesThread(thread));
-  const sidebarThreads = applyWorkstreamSnoozes(scopedThreads);
   const [statusWakeAt, setStatusWakeAt] = useState(() => new Date().toISOString());
+  const unprofiledThreads = applyWorkstreamSnoozes(scopedThreads);
+  // Jones: the selected profile limits every section below; with All selected it changes nothing.
+  const profileFilter = useSidebarProfileFilter({
+    roster: unprofiledThreads,
+    heldThreads: threads,
+    excludedEnvironmentIds: input.excludedEnvironmentIds,
+    workstreams: input.personalWorkstreams,
+    visibleWorkstreams: workstreamSnooze.visibleState,
+    snoozedWorkstreams: workstreamSnooze.snoozed,
+    now: statusWakeAt,
+  });
+  const sidebarThreads = profileFilter.threads;
+  const settledResetKey = JSON.stringify([
+    projectScopeKey,
+    input.excludedEnvironmentKey,
+    profileFilter.profileId,
+  ]);
   const {
     statusFilter,
     cycleStatusFilter,
@@ -661,7 +683,7 @@ function useSidebarThreads(input: {
   } = useThreadStatusFilter(sidebarThreads, "current", statusWakeAt, routeRowThreadKey);
   const personalVisibleThreads = usePersonalStatusSelection(
     sidebarThreads,
-    workstreamSnooze.visibleState,
+    profileFilter.visibleWorkstreams,
     globallyVisibleThreads,
     statusWakeAt,
     routeRowThreadKey,
@@ -730,13 +752,13 @@ function useSidebarThreads(input: {
     ? recentThreadRoster(partition)
     : input.workstreamsEnabled
       ? personalSidebarRoster(
-          workstreamSnooze.visibleState,
+          profileFilter.visibleWorkstreams,
           partition,
           workstreamSnooze.keepsAwakeMemberUnassigned,
         )
       : partition;
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
-  const olderSettledShelf = useOlderSettledShelf({
+  const allOlderSettled = useOlderSettledShelf({
     scopes: resolveOlderSettledScopes({
       environmentIds: [...serverConfigs.keys()].filter(
         (id) => !input.excludedEnvironmentIds.has(id),
@@ -746,6 +768,9 @@ function useSidebarThreads(input: {
     expanded: settledShelfExpanded,
     visibleCount: settledVisibleCount,
   });
+  // Nothing of the profile is left to load, so stop reading other profiles' pages.
+  const olderSettledShelf =
+    profileFilter.unheldCount === 0 ? { ...allOlderSettled, visibleCount: 0 } : allOlderSettled;
   const shelves = deriveThreadListShelves({
     workingThreads,
     snoozedThreads,
@@ -757,7 +782,10 @@ function useSidebarThreads(input: {
     parkedRouteThreadKey: shelfRouteThreadKey,
     settledLimit: settledVisibleCount,
     isListedSettled: olderSettledShelf.isListed,
-    unloadedSettledCount: olderSettledShelf.unloadedCount(partition.visibleThreads),
+    unloadedSettledCount:
+      profileFilter.unheldCount === null
+        ? olderSettledShelf.unloadedCount(partition.visibleThreads)
+        : Math.min(profileFilter.unheldCount, olderSettledShelf.unloadedCount(unprofiledThreads)),
   });
   const olderSettledFailed = useOlderSettledShelfGrowth(
     olderSettledShelf,
@@ -849,7 +877,10 @@ function useSidebarThreads(input: {
         applyWorkstreamSnoozes(readWorkstreamPlacementThreads()),
         partition.snoozeNow,
       ),
-    snoozedWorkstreams: workstreamSnooze.snoozed,
+    snoozedWorkstreams: profileFilter.snoozedWorkstreams,
+    hiddenWorkstreamIds: profileFilter.hiddenWorkstreamIds,
+    profileMarksKey: profileFilter.marksKey,
+    // Menus offer every Workstream, so work can move out of the selected profile.
     visibleWorkstreamState: workstreamSnooze.visibleState,
     statusFilter,
     cycleStatusFilter,
@@ -1705,6 +1736,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     readWorkstreamPlacementThreads,
     readWorkstreamOrderRoster,
     snoozedWorkstreams,
+    hiddenWorkstreamIds,
+    profileMarksKey,
     visibleWorkstreamState,
     settledVisibleCount,
     settledCount,
@@ -2002,7 +2035,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     draftTerminalLabels,
     excludedEnvironmentIds,
   );
-  const listedDraftIds = isSearchingThreads ? EMPTY_DRAFT_IDS : draftIds;
+  const activeProfile = useActiveSidebarProfile();
+  const profileDraftIds = useDraftIdsInActiveProfile(draftIds);
+  const listedDraftIds = isSearchingThreads ? EMPTY_DRAFT_IDS : profileDraftIds;
   const draftIdByRowKey = new Map<string, DraftId>(listedDraftIds.map((id) => [`draft:${id}`, id]));
   const draftRowKeys = [...draftIdByRowKey.keys()];
   const orderedRowKeys = [...draftRowKeys, ...orderedThreadKeys];
@@ -2939,16 +2974,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     (store) =>
       canShowEmptyState &&
       listedDraftIds.length === 0 &&
-      !Object.entries(store.draftThreadsByThreadKey).some(
-        ([draftKey, session]) =>
-          session.promotedTo == null &&
-          !excludedEnvironmentIds.has(session.environmentId) &&
-          (scopedProjectKeys === null ||
-            scopedProjectKeys.has(`${session.environmentId}:${session.projectId}`)) &&
-          (session.retained === true ||
-            draftTerminalLabel(session, draftTerminalLabels) !== null ||
-            composerDraftHasUserContent(store.draftsByThreadKey[draftKey])),
-      ),
+      // Jones: a draft in another profile is not listed, so it does not fill this one.
+      (activeProfile !== null ||
+        !Object.entries(store.draftThreadsByThreadKey).some(
+          ([draftKey, session]) =>
+            session.promotedTo == null &&
+            !excludedEnvironmentIds.has(session.environmentId) &&
+            (scopedProjectKeys === null ||
+              scopedProjectKeys.has(`${session.environmentId}:${session.projectId}`)) &&
+            (session.retained === true ||
+              draftTerminalLabel(session, draftTerminalLabels) !== null ||
+              composerDraftHasUserContent(store.draftsByThreadKey[draftKey])),
+        )),
   );
   const sidebarListItemsFresh = ((): readonly SidebarListItem[] => {
     const rowsOf = (
@@ -3727,6 +3764,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               ...(workstreamIconImages ? { iconImages: workstreamIconImages } : {}),
             })
           : undefined;
+      const profileMenu = threadProfileMenu(selectedThreads, () =>
+        canOperateThreads(selectedThreads),
+      );
       const settlingThreads = selectedThreads.filter(
         (thread) => thread.settledOverride !== "settled",
       );
@@ -3842,6 +3882,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     },
                   ]
                 : []),
+              ...profileMenu.items,
               ...(titleRegenerationMenuItem
                 ? [
                     {
@@ -3879,6 +3920,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         if (current && checkThreadOperations(current)) assignmentMenu?.onAction(clicked.value);
         return;
       }
+      if (profileMenu.onAction(clicked.value)) return;
       const actionTargets =
         clicked.value === "unpin"
           ? pinnedSelectedThreads
@@ -4133,6 +4175,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               ...(workstreamIconImages ? { iconImages: workstreamIconImages } : {}),
             })
           : undefined;
+        const profileMenu = threadProfileMenu([thread], () =>
+          readEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope),
+        );
         const threadWorkspacePath =
           thread.worktreePath ??
           projectByKey.get(`${thread.environmentId}:${thread.projectId}`)?.workspaceRoot ??
@@ -4170,6 +4215,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           canTriage: threadTriagePermitted(threadRef.environmentId),
           environmentAccessStatus: environmentAccess.status,
           assignmentItems: assignmentMenu?.items,
+          profileItems: profileMenu.items,
           branch: thread.branch ?? null,
           // An archived project is not a filter choice.
           projectFilter:
@@ -4276,6 +4322,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           assignmentMenu?.onAction(clicked.value);
           return;
         }
+        if (profileMenu.onAction(clicked.value)) return;
         if (clicked.value?.startsWith("snooze:")) {
           const preset =
             clicked.value === "snooze:custom"
@@ -4898,6 +4945,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       Show all projects
                     </button>
                   </>
+                ) : activeProfile !== null ? (
+                  <SidebarProfileEmptyState name={activeProfile.name} />
                 ) : (
                   "No threads yet"
                 )}
@@ -5178,6 +5227,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 }
                                 threads={activeThreads}
                                 snoozedWorkstreams={snoozedWorkstreams}
+                                hiddenWorkstreamIds={hiddenWorkstreamIds}
                                 summaryThreads={workstreamSummaryThreads}
                                 rosterThreads={workstreamRosterThreads}
                                 onOpenHistoryThread={(thread) =>
@@ -5540,7 +5590,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             onClose={() => setAssignmentPicker(null)}
           />
         ) : null}
-        <SidebarChromeFooter isElectron={isElectron} />
+        <SidebarChromeFooter isElectron={isElectron} profileMarksKey={profileMarksKey} />
       </SidebarFolderDrop>
     </SidebarAppearanceProvider>
   );

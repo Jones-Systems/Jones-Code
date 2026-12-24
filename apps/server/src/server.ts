@@ -1,5 +1,6 @@
 import * as Dispatcher from "./jones/dispatcher/DispatcherSlotService.ts";
 import * as AttentionRegistration from "./jones/attentionInbox/registration.ts";
+import * as SidebarProfiles from "./jones/sidebarProfiles/service.ts";
 import * as ThreadChecklistRegistration from "./jones/threadChecklists/registration.ts";
 import * as IngressProvenance from "./jones/ingressProvenance/IngressProvenanceService.ts";
 import * as ThreadAttachmentForwarding from "./jones/mcp/ThreadAttachmentForwarding.ts";
@@ -1066,9 +1067,15 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   ),
 );
 
-const layerRuntimeDependencies = PersonalWorkstreams.layer.pipe(
-  Layer.merge(Dispatcher.layer),
-  Layer.merge(Layer.merge(AttentionRegistration.layer, ThreadChecklistRegistration.layer)),
+const layerRuntimeDependencies = SidebarProfiles.layer.pipe(
+  Layer.provideMerge(PersonalWorkstreams.layer),
+  Layer.merge(
+    Layer.mergeAll(
+      Dispatcher.layer,
+      AttentionRegistration.layer,
+      ThreadChecklistRegistration.layer,
+    ),
+  ),
   Layer.provideMerge(AccountRoutingControl.layer),
   Layer.provideMerge(RoutingPolicy.layer),
   Layer.provideMerge(layerRuntimeCoreDependencies),

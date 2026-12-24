@@ -8,6 +8,7 @@ import {
   makeV2MessageIngressPreparer,
   messageOriginsRpcHandlers,
 } from "./jones/ingressProvenance/ws.ts";
+import { sidebarProfilesRpcHandlers } from "./jones/sidebarProfiles/ws.ts";
 import { threadChecklistRpcHandlers } from "./jones/threadChecklists/ws.ts";
 import * as PersonalWorkstreams from "./jones/workstreams/personal/service.ts";
 import { setThreadAlwaysShow } from "./jones/workstreams/personal/alwaysShowEvents.ts";
@@ -2912,6 +2913,7 @@ export const layerWsRpc = (
         ...(yield* attentionInboxRpcHandlers(currentSession)),
         ...(yield* messageOriginsRpcHandlers()),
         ...(yield* threadChecklistRpcHandlers()),
+        ...(yield* sidebarProfilesRpcHandlers()),
         "workstreamsPersonal.subscribe": () => personalWorkstreams.changes,
         "workstreamsPersonal.members": ({ workstreamId }) =>
           personalWorkstreams.members(workstreamId),

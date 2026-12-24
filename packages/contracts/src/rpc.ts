@@ -68,6 +68,7 @@ import {
   UnlinkThreadsRpc,
   AcceptThreadHandoffRpc,
 } from "./jones/linkedThreadsRpc.ts";
+import { PutSidebarProfilesRpc, SubscribeSidebarProfilesRpc } from "./jones/sidebarProfilesRpc.ts";
 import {
   SubscribePersonalWorkstreamsRpc,
   PutPersonalWorkstreamRpc,
@@ -3228,6 +3229,8 @@ export const WsRpcGroup = RpcGroup.make(
   ThreadChecklistSetTitleRpc,
   ThreadChecklistClearRpc,
   ThreadChecklistCreateRpc,
+  SubscribeSidebarProfilesRpc,
+  PutSidebarProfilesRpc,
   SubscribePersonalWorkstreamsRpc,
   PutPersonalWorkstreamRpc,
   ReadPersonalWorkstreamMembersRpc,
