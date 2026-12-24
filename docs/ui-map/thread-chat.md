@@ -278,6 +278,21 @@ a control. It never cancels a capture. Without a recording, Enter keeps its usua
 action, including **Resume thread**. The
 same fixture file covers both, and two threads open side by side.
 
+#### Answer questions with one recording
+
+The same waveform sits beside the paperclip in each
+[question's answer box](../../apps/web/src/jones/questionAnswer/QuestionAnswerFooter.tsx)
+when the desktop reports `questionTargets`. In the
+[question fixture](../../apps/web/src/jones/superwhisper/ComposerSuperwhisper.browser.test.tsx),
+press it on question 1, move to question 2 and press it there. One capture stays
+active, both progress marks turn into waveforms, and the line under the box names
+the covered questions and those still missing. Neither a choice, Enter nor Send
+submits meanwhile. When the recording arrives, each question gets the words spoken
+after its press. The request sends once if every question then has an answer;
+otherwise the card opens the first missing one. Press the active question again
+to take it back out. If the request ended meanwhile, the text is in the thread's
+draft. Splitting a real recording remains unverified.
+
 ### Queued-message batch steering
 
 The active thread composer exposes

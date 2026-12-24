@@ -25128,5 +25128,69 @@
   "c92bbabf1eecd3d7": "T3 Connect join requests",
   "af82430ae1f4707a": "Show a notification when a machine asks to join. Dismissing or rejecting a request silences new notifications for 24 hours.",
   "01a419e11bbdf6df": "Add machine",
-  "db97f5806fa2df30": "Reported name"
+  "db97f5806fa2df30": "Reported name",
+  "73c15f415f738522": [
+    "Question ",
+    ["number"],
+    " of ",
+    ["total"],
+    ", answered, in the current recording"
+  ],
+  "3dda8226af81c220": ["Question ", ["number"], " of ", ["total"], ", in the current recording"],
+  "108289ab8b1a325f": ["Question ", ["number"], " of ", ["total"], ", answered"],
+  "3d6576c742724523": ["Question ", ["number"], " of ", ["total"], ", unanswered"],
+  "135e21cde275a0a0": "Question progress",
+  "97fe947e4172a4b7": "Cancelling Superwhisper capture",
+  "5d4b16777d8d0444": "Cancelling…",
+  "2659b6822bf48f05": "Adding the recording…",
+  "af7223debbcb2392": "Waiting for your recording…",
+  "de8ff40d58300b94": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Answers question ", ["questions"], "."],
+        "other": ["Answers questions ", ["questions"], "."]
+      }
+    ]
+  ],
+  "4df3addcfb501173": ["Can't send yet. Still to answer: ", ["missing"], "."],
+  "0eb6d103f74cc851": "Sends when the recording arrives.",
+  "58f6859506e66583": "Answer with Superwhisper",
+  "d5106e43bc19690f": "Adding the Superwhisper recording",
+  "ef193a8995aea897": "Superwhisper is answering this question. Click to take it back out.",
+  "f68b9b0820aad278": "Superwhisper is answering this question. Click to cancel.",
+  "64dd139de1ad9f2c": "The recording covers this question",
+  "cb23575890021440": "The recording has ended",
+  "9d717392f4b02dc7": "The recording covers this question. Click to answer more of it from here.",
+  "107365c6e40ab1ca": "Answer this one from here",
+  "56550857a6424f45": "Superwhisper recording kept in draft",
+  "d4a193aef3dbfb3e": "A question it was for doesn't take a written answer.",
+  "42e2757496c04edb": "The question is no longer waiting for an answer.",
+  "b3a065766396e977": "The question couldn't be loaded.",
+  "c5b19e335cce1ca1": [
+    "Added to ",
+    [
+      "count",
+      "plural",
+      { "one": ["question ", ["questions"]], "other": ["questions ", ["questions"]] }
+    ],
+    ". ",
+    [
+      "left",
+      "plural",
+      { "one": [["left"], " question left."], "other": [["left"], " questions left."] }
+    ]
+  ],
+  "f05b18dbe0d29166": [
+    "Added to ",
+    [
+      "count",
+      "plural",
+      { "one": ["question ", ["questions"]], "other": ["questions ", ["questions"]] }
+    ],
+    ". Review and send."
+  ],
+  "9a34dd738b77cebd": "Couldn't send your answers. They're still filled in.",
+  "28af17939bd1ea03": "The recording couldn't be split, so each question has all of it."
 }

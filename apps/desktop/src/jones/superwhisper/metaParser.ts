@@ -131,6 +131,8 @@ interface RecordingMetadata {
   readonly duration: number | null;
   readonly datetime: string | null;
   readonly processingTime: number | null;
+  /** Untrusted word timing, checked by `recordingTimeline`. */
+  readonly segments: unknown;
 }
 
 interface RecordingFiles {
@@ -220,6 +222,7 @@ export async function readRecordingFiles(folderPath: string): Promise<RecordingR
       duration,
       datetime: trimmedString(data.datetime),
       processingTime,
+      segments: data.segments,
     },
   };
 }

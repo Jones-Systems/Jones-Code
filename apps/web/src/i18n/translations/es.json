@@ -25434,5 +25434,69 @@
   "c92bbabf1eecd3d7": "Solicitudes de acceso a T3 Connect",
   "af82430ae1f4707a": "Recibe una notificación cuando una máquina solicite unirse. Si descartas la notificación o rechazas la solicitud, se silenciarán las notificaciones durante 24 horas.",
   "01a419e11bbdf6df": "Añadir máquina",
-  "db97f5806fa2df30": "Nombre declarado"
+  "db97f5806fa2df30": "Nombre declarado",
+  "73c15f415f738522": [
+    "Pregunta ",
+    ["number"],
+    " de ",
+    ["total"],
+    ", respondida, en la grabación actual"
+  ],
+  "3dda8226af81c220": ["Pregunta ", ["number"], " de ", ["total"], ", en la grabación actual"],
+  "108289ab8b1a325f": ["Pregunta ", ["number"], " de ", ["total"], ", respondida"],
+  "3d6576c742724523": ["Pregunta ", ["number"], " de ", ["total"], ", sin responder"],
+  "135e21cde275a0a0": "Progreso de las preguntas",
+  "97fe947e4172a4b7": "Cancelando la captura de Superwhisper",
+  "5d4b16777d8d0444": "Cancelando…",
+  "2659b6822bf48f05": "Añadiendo la grabación…",
+  "af7223debbcb2392": "Esperando tu grabación…",
+  "de8ff40d58300b94": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Responde a la pregunta ", ["questions"], "."],
+        "other": ["Responde a las preguntas ", ["questions"], "."]
+      }
+    ]
+  ],
+  "4df3addcfb501173": ["Aún no se puede enviar. Falta responder: ", ["missing"], "."],
+  "0eb6d103f74cc851": "Se envía cuando llegue la grabación.",
+  "58f6859506e66583": "Responder con Superwhisper",
+  "d5106e43bc19690f": "Añadiendo la grabación de Superwhisper",
+  "ef193a8995aea897": "Superwhisper está respondiendo esta pregunta. Haz clic para quitarla.",
+  "f68b9b0820aad278": "Superwhisper está respondiendo esta pregunta. Haz clic para cancelar.",
+  "64dd139de1ad9f2c": "La grabación incluye esta pregunta",
+  "cb23575890021440": "La grabación ha terminado",
+  "9d717392f4b02dc7": "La grabación incluye esta pregunta. Haz clic para seguir respondiéndola desde aquí.",
+  "107365c6e40ab1ca": "Responder esta desde aquí",
+  "56550857a6424f45": "La grabación de Superwhisper se guardó en el borrador",
+  "d4a193aef3dbfb3e": "Una de sus preguntas no admite respuesta escrita.",
+  "42e2757496c04edb": "La pregunta ya no espera respuesta.",
+  "b3a065766396e977": "No se pudo cargar la pregunta.",
+  "c5b19e335cce1ca1": [
+    "Añadido a ",
+    [
+      "count",
+      "plural",
+      { "one": ["la pregunta ", ["questions"]], "other": ["las preguntas ", ["questions"]] }
+    ],
+    ". ",
+    [
+      "left",
+      "plural",
+      { "one": ["Falta ", ["left"], " pregunta."], "other": ["Faltan ", ["left"], " preguntas."] }
+    ]
+  ],
+  "f05b18dbe0d29166": [
+    "Añadido a ",
+    [
+      "count",
+      "plural",
+      { "one": ["la pregunta ", ["questions"]], "other": ["las preguntas ", ["questions"]] }
+    ],
+    ". Revisa y envía."
+  ],
+  "9a34dd738b77cebd": "No se pudieron enviar tus respuestas. Siguen completadas.",
+  "28af17939bd1ea03": "No se pudo dividir la grabación, así que cada pregunta la tiene completa."
 }

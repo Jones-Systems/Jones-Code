@@ -35,16 +35,28 @@ export function deriveQuestionAnswerFooterState(input: {
   prompt: Pick<PendingUserInput, "responseCapability" | "dismissible">;
   disabled: boolean;
   isResponding: boolean;
+  /** A recording still owes this request text, so the card cannot send yet. */
+  captureActive?: boolean;
+  /** That recording answers the open question, so the user can move on before its text arrives. */
+  captureCovers?: boolean;
 }) {
-  const { progress, prompt, disabled, isResponding } = input;
+  const {
+    progress,
+    prompt,
+    disabled,
+    isResponding,
+    captureActive = false,
+    captureCovers = false,
+  } = input;
   const unavailable = prompt.responseCapability === "not_resumable";
   const fieldDisabled = disabled || isResponding || unavailable;
   const notes = prompt.responseCapability === "message" && !progress.activeQuestion?.multiSelect;
   const hasChoice = progress.selectedOptionValues.length > 0;
   const blockedReason =
-    progress.isLastQuestion && !progress.isComplete
+    progress.isLastQuestion && !progress.isComplete && !captureActive
       ? `Answer question ${progress.firstUnansweredIndex + 1} to send · ${progress.answeredQuestionCount} of ${progress.answeredByIndex.length} answered`
       : null;
+  const canContinue = progress.canAdvance || (captureCovers && !progress.isLastQuestion);
   return {
     notes,
     hasChoice,
@@ -58,7 +70,10 @@ export function deriveQuestionAnswerFooterState(input: {
       : "Write your response",
     primaryLabel: isResponding ? "Sending…" : progress.isLastQuestion ? "Send" : "Continue",
     primaryDisabled:
-      fieldDisabled || !progress.canAdvance || (progress.isLastQuestion && !progress.isComplete),
+      fieldDisabled ||
+      !canContinue ||
+      (progress.isLastQuestion && (!progress.isComplete || captureActive)),
+    canContinue,
     showBack: progress.questionIndex > 0,
     literal: progress.activeQuestion?.initialAnswer !== undefined,
     notice: unavailable

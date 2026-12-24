@@ -25443,5 +25443,69 @@
   "c92bbabf1eecd3d7": "Solicitações de entrada no T3 Connect",
   "af82430ae1f4707a": "Mostrar uma notificação quando uma máquina solicitar acesso. Dispensar a notificação ou rejeitar a solicitação silencia novas notificações por 24 horas.",
   "01a419e11bbdf6df": "Adicionar máquina",
-  "db97f5806fa2df30": "Nome informado"
+  "db97f5806fa2df30": "Nome informado",
+  "73c15f415f738522": [
+    "Pergunta ",
+    ["number"],
+    " de ",
+    ["total"],
+    ", respondida, na gravação atual"
+  ],
+  "3dda8226af81c220": ["Pergunta ", ["number"], " de ", ["total"], ", na gravação atual"],
+  "108289ab8b1a325f": ["Pergunta ", ["number"], " de ", ["total"], ", respondida"],
+  "3d6576c742724523": ["Pergunta ", ["number"], " de ", ["total"], ", não respondida"],
+  "135e21cde275a0a0": "Progresso das perguntas",
+  "97fe947e4172a4b7": "Cancelando a captura do Superwhisper",
+  "5d4b16777d8d0444": "Cancelando…",
+  "2659b6822bf48f05": "Adicionando a gravação…",
+  "af7223debbcb2392": "Aguardando sua gravação…",
+  "de8ff40d58300b94": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Responde à pergunta ", ["questions"], "."],
+        "other": ["Responde às perguntas ", ["questions"], "."]
+      }
+    ]
+  ],
+  "4df3addcfb501173": ["Ainda não é possível enviar. Falta responder: ", ["missing"], "."],
+  "0eb6d103f74cc851": "Será enviado quando a gravação chegar.",
+  "58f6859506e66583": "Responder com o Superwhisper",
+  "d5106e43bc19690f": "Adicionando a gravação do Superwhisper",
+  "ef193a8995aea897": "O Superwhisper está respondendo a esta pergunta. Clique para retirá-la.",
+  "f68b9b0820aad278": "O Superwhisper está respondendo a esta pergunta. Clique para cancelar.",
+  "64dd139de1ad9f2c": "A gravação inclui esta pergunta",
+  "cb23575890021440": "A gravação terminou",
+  "9d717392f4b02dc7": "A gravação inclui esta pergunta. Clique para continuar respondendo a partir daqui.",
+  "107365c6e40ab1ca": "Responder esta a partir daqui",
+  "56550857a6424f45": "Gravação do Superwhisper mantida no rascunho",
+  "d4a193aef3dbfb3e": "Uma das perguntas da gravação não aceita resposta por escrito.",
+  "42e2757496c04edb": "A pergunta não está mais aguardando resposta.",
+  "b3a065766396e977": "Não foi possível carregar a pergunta.",
+  "c5b19e335cce1ca1": [
+    "Adicionado ",
+    [
+      "count",
+      "plural",
+      { "one": ["à pergunta ", ["questions"]], "other": ["às perguntas ", ["questions"]] }
+    ],
+    ". ",
+    [
+      "left",
+      "plural",
+      { "one": ["Falta ", ["left"], " pergunta."], "other": ["Faltam ", ["left"], " perguntas."] }
+    ]
+  ],
+  "f05b18dbe0d29166": [
+    "Adicionado ",
+    [
+      "count",
+      "plural",
+      { "one": ["à pergunta ", ["questions"]], "other": ["às perguntas ", ["questions"]] }
+    ],
+    ". Revise e envie."
+  ],
+  "9a34dd738b77cebd": "Não foi possível enviar suas respostas. Elas continuam preenchidas.",
+  "28af17939bd1ea03": "Não foi possível dividir a gravação, então cada pergunta tem o texto completo."
 }
