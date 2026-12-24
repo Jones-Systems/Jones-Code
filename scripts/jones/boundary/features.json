@@ -2205,7 +2205,7 @@
         "packages/shared/src/jones/jonesActions.test.ts",
         "packages/contracts/src/jones/environmentHttpGroups.test.ts",
         "apps/server/src/jones/updates/http.test.ts",
-        "packages/contracts/src/jones/environmentIdentity.test.ts",
+        "packages/contracts/src/environment.test.ts",
         "packages/contracts/src/jones/ipcUpdateReports.test.ts",
         "apps/server/src/jones/updates/migrationPlan.test.ts",
         "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
@@ -2419,7 +2419,6 @@
         "packages/contracts/src/threadCorpusProtocol.test.ts",
         "apps/server/src/orchestration-v2/http.test.ts",
         "packages/client-runtime/src/jones/threadShellCompatibility.test.ts",
-        "packages/contracts/src/jones/environmentIdentity.test.ts",
         "packages/contracts/src/jones/threadMessageMetadata.test.ts",
         "apps/server/src/jones/platformCompatibility/mcp/ThreadMetadataMcpService.test.ts"
       ],
