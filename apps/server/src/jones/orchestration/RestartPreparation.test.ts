@@ -20,6 +20,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as EventStore from "../../orchestration-v2/EventStore.ts";
@@ -789,5 +790,156 @@ it.effect.each([false, true])(
       assert.equal(result._tag, wrongReceipt ? "Failure" : "Success");
       assert.deepEqual(calls, wrongReceipt ? ["detach"] : ["detach", "start"]);
       if (!wrongReceipt) yield* f.preparation.assertThreadOpen(f.target.threadId);
+    }).pipe(Effect.provide(testLayer)),
+);
+
+/** Fails the detach before any retirement is captured, so the hold is set with no observer. */
+const holdWithoutRetirement = (
+  f: Effect.Success<ReturnType<typeof fixture>>,
+  proofs: Partial<
+    Pick<
+      Parameters<RestartPreparation.RestartPreparation["Service"]["run"]>[0],
+      "captureRetirement" | "proveWriterAbsent"
+    >
+  > = {},
+  beforeHold: Effect.Effect<unknown> = Effect.void,
+) =>
+  Effect.gen(function* () {
+    const result = yield* f.preparation
+      .run({
+        effect: f.effect,
+        interrupt: f.completeOld,
+        detach: beforeHold.pipe(
+          Effect.andThen(
+            Effect.fail(
+              new RestartPreparation.RestartPreparationError({
+                threadId: f.target.threadId,
+                stage: "detach",
+                cause: "synthetic detach deadline",
+              }),
+            ),
+          ),
+        ),
+        ...proofs,
+        start: Effect.die("the failed successor must not start"),
+      })
+      .pipe(Effect.result);
+    assert.equal(result._tag, "Failure");
+  });
+
+const assertHeld = (f: Effect.Success<ReturnType<typeof fixture>>) =>
+  f.preparation.assertThreadOpen(f.target.threadId).pipe(
+    Effect.flip,
+    Effect.tap((error) => Effect.sync(() => assert.equal(error._tag, "RestartThreadHeld"))),
+  );
+
+const recordStop = (
+  f: Effect.Success<ReturnType<typeof fixture>>,
+  command: string,
+  result: "stopped" | "unknown",
+  binding = f.binding,
+) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const identity = JSON.stringify({
+      request: { threadId: binding.threadId, target: { binding } },
+    });
+    yield* sql`INSERT INTO jones_runtime_stop_intents(command_id,thread_id,identity_json) VALUES (${command},${binding.threadId},${identity})`;
+    yield* sql`INSERT INTO jones_runtime_stop_observations(command_id,phase,result) VALUES (${command},'completed',${result})`;
+  }).pipe(Effect.orDie);
+
+it.effect("an owner Stop that finished before the hold was set reopens the thread", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture();
+    // Stop reports its teardown once, while there is no hold to clear.
+    const stop = recordStop(f, "stop:exact", "stopped").pipe(
+      Effect.andThen(f.preparation.resolveAfterTeardown(f.binding)),
+      Effect.provideService(SqlClient.SqlClient, yield* SqlClient.SqlClient),
+    );
+    yield* holdWithoutRetirement(f, {}, stop);
+    yield* f.preparation.assertThreadOpen(f.target.threadId);
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("a Stop of another runtime, or one with an unknown result, keeps the hold", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture();
+    yield* holdWithoutRetirement(f);
+    yield* recordStop(f, "stop:unknown", "unknown");
+    yield* recordStop(f, "stop:successor", "stopped", {
+      ...f.binding,
+      runtimeGeneration: "generation:successor",
+    });
+    yield* assertHeld(f);
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("the hold clears once the old session's writer is proved gone, never by waiting", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture();
+    const generations: Array<string | undefined> = [];
+    let absent = false;
+    yield* holdWithoutRetirement(f, {
+      captureRetirement: () => Effect.succeed(null),
+      proveWriterAbsent: (generation) =>
+        Effect.sync(() => {
+          generations.push(generation);
+          return absent;
+        }),
+    });
+    yield* assertHeld(f);
+    yield* TestClock.adjust("6 hours");
+    yield* assertHeld(f);
+    absent = true;
+    yield* f.preparation.assertThreadOpen(f.target.threadId);
+    assert.deepEqual(new Set(generations), new Set([f.binding.runtimeGeneration]));
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect.each(["ready", "pending", "wrong capture", "wrong receipt"] as const)(
+  "a retirement captured only after the hold clears it on its exact receipt (%s)",
+  (mode) =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      const other = { ...f.binding, runtimeGeneration: "generation:successor" };
+      const closed = yield* Deferred.make<RuntimeRetirementReceipt>();
+      let observations = 0;
+      let captured = false;
+      yield* holdWithoutRetirement(f, {
+        captureRetirement: () =>
+          Effect.sync(() =>
+            captured
+              ? {
+                  binding: mode === "wrong capture" ? other : f.binding,
+                  awaitRetired: Effect.suspend(() => {
+                    observations += 1;
+                    return Deferred.await(closed);
+                  }),
+                }
+              : null,
+          ),
+      });
+      yield* assertHeld(f);
+      captured = true;
+      const receipt: RuntimeRetirementReceipt = {
+        binding: mode === "wrong receipt" ? other : f.binding,
+        evidence: "producer_exited",
+      };
+      if (mode === "pending") {
+        const first = yield* assertHeld(f).pipe(Effect.forkScoped);
+        yield* TestClock.adjust("1 second");
+        yield* Fiber.join(first);
+        yield* TestClock.adjust("6 hours");
+        yield* assertHeld(f);
+        yield* Deferred.succeed(closed, receipt);
+        yield* TestClock.adjust("1 second");
+      } else yield* Deferred.succeed(closed, receipt);
+      if (mode === "ready" || mode === "pending")
+        yield* f.preparation.assertThreadOpen(f.target.threadId);
+      else {
+        yield* assertHeld(f);
+        yield* assertHeld(f);
+      }
+      assert.equal(observations, mode === "wrong capture" ? 0 : 1);
     }).pipe(Effect.provide(testLayer)),
 );

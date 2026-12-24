@@ -1052,6 +1052,12 @@ export const layerExecutor: Layer.Layer<
                 effect: { ...effect, request },
                 captureRetirement: (binding) =>
                   providerSessions.captureThreadRetirement?.(binding) ?? Effect.succeed(null),
+                proveWriterAbsent: (runtimeGeneration) =>
+                  providerSessions.proveThreadWriterAbsent?.({
+                    threadId: effect.threadId,
+                    providerSessionId: request.providerSessionId,
+                    runtimeGeneration,
+                  }) ?? Effect.succeed(false),
                 captureStop: (providerThread) =>
                   providerSessions
                     .get(request.providerSessionId)

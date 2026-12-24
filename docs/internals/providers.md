@@ -125,6 +125,11 @@ background work that close was holding. The next run waits for that
 closure within the same 110 seconds, whichever provider it selects. An exit
 that is never proven keeps the fence.
 
+A failed restart holds its thread. When no retirement was captured at that
+moment, each later start looks again: a recorded Stop of that exact runtime, the
+session manager's proof that its writer is gone, or a receipt captured since.
+Elapsed time or proof for another runtime keeps the hold.
+
 A switch that opens a new conversation from the transcript shares no native
 history with the previous writer, so it needs proof only that the thread is
 detached from that writer. If the destination's shared Codex process refuses

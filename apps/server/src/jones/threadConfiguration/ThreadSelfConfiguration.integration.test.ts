@@ -2049,7 +2049,7 @@ it.live.each(["interrupt", "plan"] as const)(
 );
 
 it.live(
-  "A8 failed owner interrupt records a failed successor and prevents a second execution",
+  "A8 failed owner interrupt prevents a second execution until the old session has closed",
   () =>
     scenario("owner-interrupt-failure", true, ({ threadId, state, sql }) =>
       Effect.gen(function* () {
@@ -2114,6 +2114,31 @@ it.live(
               item.failure.message.includes("unresolved restart interrupt"),
           ),
         );
+
+        // An ordinary close reports no teardown to the hold; the next start must look for its proof.
+        const sessions = yield* Sessions.ProviderSessionManagerV2;
+        yield* sessions.close((yield* Ref.get(state)).started[0]!.sessionId);
+        assert.equal((yield* Ref.get(state)).closedSessionCount, 1);
+        const third = yield* (yield* Sink.EventSinkV2).stream({ threadId }).pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "run.updated" &&
+              event.payload.ordinal === 3 &&
+              event.payload.completedAt !== null,
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped,
+        );
+        yield* orchestrator
+          .dispatch({
+            ...messageCommand(threadId, "owner:sent-after-close"),
+            dispatchMode: { type: "start_immediately" },
+          })
+          .pipe(withOwnerSelectionIngress);
+        yield* Fiber.join(third);
+        yield* worker.drain();
+        assert.lengthOf((yield* Ref.get(state)).started, 2);
       }),
     ),
 );

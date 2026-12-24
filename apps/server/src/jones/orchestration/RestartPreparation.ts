@@ -39,6 +39,8 @@ import { findSteerFailure } from "./LateSteer.ts";
 type RestartStartError = ProviderTurnStartError | ProviderTurnStartRunStateMissingError;
 
 export const RESTART_TERMINAL_TIMEOUT_MS = 30_000;
+/** How long one start waits for a receipt captured after its hold. Expiry keeps the hold. */
+const LATE_RECEIPT_WAIT = "1 second";
 
 export class RestartPreparationError extends Schema.TaggedError<RestartPreparationError>()(
   "RestartPreparationError",
@@ -182,6 +184,10 @@ export class RestartPreparation extends Context.Service<
       readonly captureRetirement?: (
         binding: ProviderRuntimeBinding,
       ) => Effect.Effect<CapturedRuntimeRetirement | null, ProviderSessionManagerV2Error>;
+      /** True only when the session manager proves the old session's writer for this thread ended. */
+      readonly proveWriterAbsent?: (
+        runtimeGeneration: string | undefined,
+      ) => Effect.Effect<boolean>;
     }) => Effect.Effect<
       void,
       | RestartPreparationError
@@ -209,16 +215,65 @@ const make = Effect.gen(function* () {
   const sink = yield* EventSink.EventSinkV2;
   const events = yield* EventStore.EventStoreV2;
   const scope = yield* Effect.scope;
-  const holds = new Map<
-    string,
-    {
-      target: OldTarget;
-      binding: ProviderRuntimeBinding | undefined;
-      capture: CapturedRuntimeStop | null;
-      retirement: CapturedRuntimeRetirement | null;
-      stage: "interrupt" | "detach";
+  type Hold = {
+    readonly target: OldTarget;
+    readonly binding: ProviderRuntimeBinding | undefined;
+    readonly capture: CapturedRuntimeStop | null;
+    readonly retirement: CapturedRuntimeRetirement | null;
+    readonly stage: "interrupt" | "detach";
+    readonly readRetirement: Effect.Effect<CapturedRuntimeRetirement | null>;
+    readonly writerAbsent: Effect.Effect<boolean>;
+    lateRetirementObserved?: true;
+  };
+  const holds = new Map<string, Hold>();
+  // Outlives the caller. Only an exact receipt clears the hold, whenever it arrives.
+  const observeRetirement = Effect.fn("RestartPreparation.observeRetirement")(function* (
+    id: string,
+    hold: Hold,
+    retirement: CapturedRuntimeRetirement,
+  ) {
+    return yield* Effect.gen(function* () {
+      const observation = yield* retirement.awaitRetired.pipe(Effect.forkChild);
+      const result = yield* Fiber.await(observation);
+      return Exit.isFailure(result) ? yield* Effect.fail(result.cause) : result.value;
+    }).pipe(
+      // oxlint-disable-next-line t3code/no-unbounded-retry -- legacy Jones retry is bounded by its caller's lifetime
+      Effect.retry({ schedule: Schedule.spaced("1 second") }),
+      Effect.tap((receipt) =>
+        Effect.sync(() => {
+          if (
+            holds.get(id) === hold &&
+            hold.binding !== undefined &&
+            sameBinding(hold.binding, receipt.binding)
+          )
+            holds.delete(id);
+        }),
+      ),
+      Effect.ignoreCause,
+      Effect.forkIn(scope, { uninterruptible: false }),
+    );
+  });
+  // A hold set without a captured retirement has no observer, and resolveAfterTeardown reports
+  // only a Stop that finishes later. So each start reads the exact proofs recorded since.
+  const clearIfRuntimeEnded = Effect.fn("RestartPreparation.clearIfRuntimeEnded")(function* (
+    id: string,
+    hold: Hold,
+  ) {
+    if (hold.retirement !== null) return;
+    const stopped =
+      hold.binding !== undefined &&
+      (yield* sink.hasStoppedRuntime(hold.binding).pipe(Effect.orElseSucceed(() => false)));
+    if (stopped || (yield* hold.writerAbsent)) {
+      if (holds.get(id) === hold) holds.delete(id);
+      return;
     }
-  >();
+    if (hold.lateRetirementObserved) return;
+    const retirement = yield* hold.readRetirement;
+    if (retirement === null || hold.lateRetirementObserved) return;
+    hold.lateRetirementObserved = true;
+    const observer = yield* observeRetirement(id, hold, retirement);
+    yield* Fiber.await(observer).pipe(Effect.timeoutOption(LATE_RECEIPT_WAIT));
+  });
   const assertThreadOpen = Effect.fn("RestartPreparation.assertThreadOpen")(function* (
     threadId: ThreadId,
   ) {
@@ -239,6 +294,8 @@ const make = Effect.gen(function* () {
           continue;
         }
       }
+      yield* clearIfRuntimeEnded(id, hold);
+      if (holds.get(id) !== hold) continue;
       return yield* new RestartThreadHeld({ threadId, stage: hold.stage });
     }
   });
@@ -275,6 +332,7 @@ const make = Effect.gen(function* () {
       start,
       captureStop,
       captureRetirement,
+      proveWriterAbsent,
     }: Parameters<RestartPreparation["Service"]["run"]>[0]) {
       const { request, threadId } = effect;
       const committed = yield* events
@@ -568,32 +626,20 @@ const make = Effect.gen(function* () {
               retirement = yield* readRetirement.pipe(
                 Effect.catchCause(() => Effect.succeed(null)),
               );
-            const hold = { target: { threadId, ...request }, binding, capture, retirement, stage };
+            const hold: Hold = {
+              target: { threadId, ...request },
+              binding,
+              capture,
+              retirement,
+              stage,
+              readRetirement,
+              writerAbsent:
+                proveWriterAbsent?.(binding?.runtimeGeneration) ?? Effect.succeed(false),
+            };
             holds.set(effect.id, hold);
-            if (stage === "detach" && retirement !== null) {
-              // Keep the original observer after detach returns; missing manager state is never retirement proof.
-              const originalRetirement = retirement;
-              yield* Effect.gen(function* () {
-                const observation = yield* originalRetirement.awaitRetired.pipe(Effect.forkChild);
-                const result = yield* Fiber.await(observation);
-                return Exit.isFailure(result) ? yield* Effect.fail(result.cause) : result.value;
-              }).pipe(
-                // oxlint-disable-next-line t3code/no-unbounded-retry -- legacy Jones retry is bounded by its caller's lifetime
-                Effect.retry({ schedule: Schedule.spaced("1 second") }),
-                Effect.tap((receipt) =>
-                  Effect.sync(() => {
-                    if (
-                      holds.get(effect.id) === hold &&
-                      binding !== undefined &&
-                      sameBinding(binding, receipt.binding)
-                    )
-                      holds.delete(effect.id);
-                  }),
-                ),
-                Effect.ignoreCause,
-                Effect.forkIn(scope, { uninterruptible: false }),
-              );
-            }
+            // Keep the original observer after detach returns; missing manager state is never retirement proof.
+            if (stage === "detach" && retirement !== null)
+              yield* observeRetirement(effect.id, hold, retirement);
           }
           const reportedStage = findRestartPreparationFailure(result.cause)?.stage ?? stage;
           const terminalReason = sink.supersededTerminalTrace?.read({ threadId, ...request });
