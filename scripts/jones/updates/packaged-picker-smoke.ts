@@ -933,7 +933,7 @@ async function consume(producerFile: string, output: string) {
           ),
         ).CFBundleVersion;
         proof(
-          electronVersion === "44.10.1",
+          electronVersion === "44.12.2",
           "UNAVAILABLE: Electron source/search-order version mismatch.",
         );
         const scans = {
