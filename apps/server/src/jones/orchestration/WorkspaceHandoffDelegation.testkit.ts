@@ -1,7 +1,6 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- Fakes only the handoff's Git, project, setup and legacy-import edges; its service, the orchestrator and the database are real. */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
 import {
   CommandId,
   EnvironmentId,
@@ -46,13 +45,10 @@ import * as VcsStatus from "../../vcs/VcsStatusBroadcaster.ts";
 import * as Conversation from "../conversationWorkspace/ConversationPolicy.ts";
 import { layerNoTaskFolders } from "./ProviderTurnStart.testkit.ts";
 
-// Attaching a worktree ends the calling run. The tasks that run delegated keep working, so
-// their results must still reach the thread. Only an owner's Stop gives them up.
-
 const driver = ProviderDriverKind.make("claudeAgent");
 const selection = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "synthetic" };
 const projectId = ProjectId.make("project:handoff-delegation");
-const parentId = ThreadId.make("thread:handoff-delegation");
+export const parentId = ThreadId.make("thread:handoff-delegation");
 const requestId = "handoff-delegation";
 const handoffInput = {
   branch: "work/handoff-delegation",
@@ -228,7 +224,7 @@ const makeProvider = () => {
   };
 };
 
-const isEnded = (status: string) =>
+export const isEnded = (status: string) =>
   ["completed", "interrupted", "failed", "cancelled"].includes(status);
 
 const makeFixture = Effect.fn("WorkspaceHandoffDelegation.makeFixture")(function* (
@@ -498,14 +494,14 @@ const makeFixture = Effect.fn("WorkspaceHandoffDelegation.makeFixture")(function
   };
 });
 
-const followUpRun = (projection: OrchestrationV2ThreadProjection) => {
+export const followUpRun = (projection: OrchestrationV2ThreadProjection) => {
   const message = projection.messages.find(({ text }) => text === handoffInput.continuationPrompt);
   return message === undefined
     ? undefined
     : projection.runs.find((run) => run.userMessageId === message.id);
 };
 
-const wakeRuns = (projection: OrchestrationV2ThreadProjection) => {
+export const wakeRuns = (projection: OrchestrationV2ThreadProjection) => {
   const wakes = new Set(
     projection.messages.flatMap(({ id, delegatedCompletion }) =>
       delegatedCompletion === undefined ? [] : [id],
@@ -516,44 +512,13 @@ const wakeRuns = (projection: OrchestrationV2ThreadProjection) => {
   );
 };
 
-const delivery = (projection: OrchestrationV2ThreadProjection, taskId: NodeId) =>
+export const delivery = (projection: OrchestrationV2ThreadProjection, taskId: NodeId) =>
   projection.subagents.find(({ id }) => id === taskId)?.completionDelivery?.state;
 
-type Fixture = Effect.Success<ReturnType<typeof makeFixture>>;
+export type Fixture = Effect.Success<ReturnType<typeof makeFixture>>;
 
-/** Runs the one wake the tasks are owed and checks nothing else follows it. */
-const expectOneWake = Effect.fn("WorkspaceHandoffDelegation.expectOneWake")(function* (
-  fixture: Fixture,
-  taskId: NodeId,
-  earlierWakes: ReadonlyArray<RunId> = [],
-) {
-  assert.notEqual(
-    delivery(yield* fixture.waitFor("the thread", () => true), taskId),
-    "disposed",
-    "the attach discarded the result",
-  );
-  const nextWake = (p: OrchestrationV2ThreadProjection) =>
-    wakeRuns(p).find(({ id }) => !earlierWakes.includes(id));
-  const woken = yield* fixture.waitFor("the wake's turn", (p) => {
-    const run = nextWake(p);
-    return run !== undefined && fixture.runWithTurn(run.id)(p);
-  });
-  const wake = nextWake(woken)!;
-  yield* fixture.provider.complete(parentId);
-  const settled = yield* fixture.waitFor(
-    "the wake to settle its result",
-    (p) =>
-      p.runs.find(({ id }) => id === wake.id)?.status === "completed" &&
-      delivery(p, taskId) === "delivered",
-  );
-  assert.deepEqual(
-    wakeRuns(settled).map(({ id }) => id),
-    [...earlierWakes, wake.id],
-  );
-  assert.isTrue(settled.runs.every(({ status }) => isEnded(status)));
-});
-
-const scenario = <E>(test: (fixture: Fixture) => Effect.Effect<void, E>) =>
+/** Runs a test against a coordinator thread whose first turn is live and can delegate or attach. */
+export const scenario = <E>(test: (fixture: Fixture) => Effect.Effect<void, E>) =>
   Effect.suspend(() => {
     const provider = makeProvider();
     return makeFixture(provider).pipe(
@@ -568,139 +533,3 @@ const scenario = <E>(test: (fixture: Fixture) => Effect.Effect<void, E>) =>
       Effect.scoped,
     );
   });
-
-it.live.each(["always", "settled_only"] as const)(
-  "a local child that finishes after the attach wakes its parent once: %s",
-  (completionWake) =>
-    scenario((f) =>
-      Effect.gen(function* () {
-        const child = yield* f.delegate("late", completionWake);
-        yield* f.attach();
-        yield* f.finishFollowUp;
-        yield* child.finish;
-        yield* expectOneWake(f, child.taskId);
-      }),
-    ),
-);
-
-it.live("a remote child that finishes after the attach wakes its parent once", () =>
-  scenario((f) =>
-    Effect.gen(function* () {
-      const child = yield* f.delegateRemotely();
-      yield* f.attach();
-      yield* f.finishFollowUp;
-      yield* child.finish;
-      yield* expectOneWake(f, child.taskId);
-    }),
-  ),
-);
-
-it.live("a result the caller had not read before the attach still wakes the parent once", () =>
-  scenario((f) =>
-    Effect.gen(function* () {
-      const child = yield* f.delegate("early");
-      yield* child.finish;
-      yield* f.waitFor("the result to be queued on the caller", (p) =>
-        p.turnItems.some(({ type, status }) => type === "notification" && status === "pending"),
-      );
-      yield* f.attach();
-      yield* f.finishFollowUp;
-      yield* expectOneWake(f, child.taskId);
-    }),
-  ),
-);
-
-it.live("a wake that attaches a worktree keeps the results its siblings still owe", () =>
-  scenario((f) =>
-    Effect.gen(function* () {
-      const first = yield* f.delegate("first");
-      const second = yield* f.delegate("second");
-      yield* f.provider.complete(parentId);
-      yield* f.waitFor("the caller to end", (p) => isEnded(p.runs[0]!.status));
-      yield* first.finish;
-      const woken = yield* f.waitFor("the first wake's turn", (p) => {
-        const run = wakeRuns(p)[0];
-        return run !== undefined && f.runWithTurn(run.id)(p);
-      });
-      yield* f.attach(Effect.void, wakeRuns(woken)[0]!.id);
-      yield* f.finishFollowUp;
-      yield* second.finish;
-      yield* expectOneWake(f, second.taskId, [wakeRuns(woken)[0]!.id]);
-    }),
-  ),
-);
-
-/** The stopped thread stays quiet when a child that outran its own Stop reports. */
-const expectDiscarded = Effect.fn("WorkspaceHandoffDelegation.expectDiscarded")(function* (
-  fixture: Fixture,
-  child: Effect.Success<ReturnType<Fixture["delegate"]>>,
-  runCount: number,
-) {
-  yield* fixture.waitFor("every run to end", (p) => p.runs.every(({ status }) => isEnded(status)));
-  yield* child.finish;
-  const stopped = yield* fixture.waitFor("the child's result", (p) =>
-    isEnded(p.subagents[0]!.status),
-  );
-  assert.equal(delivery(stopped, child.taskId), "disposed");
-  assert.equal(stopped.runs[0]!.delegatedCompletion?.disposition, "stopped");
-  assert.lengthOf(stopped.runs, runCount);
-  return stopped;
-});
-
-it.live("an owner's Stop still discards the results", () =>
-  scenario((f) =>
-    Effect.gen(function* () {
-      const child = yield* f.delegate("stopped");
-      yield* f.stop;
-      yield* expectDiscarded(f, child, 1);
-    }),
-  ),
-);
-
-it.live("an owner's Stop after the attach discards the results", () =>
-  scenario((f) =>
-    Effect.gen(function* () {
-      const child = yield* f.delegate("stopped-later");
-      yield* f.attach();
-      yield* f.followUpRunning;
-      yield* f.stop;
-      yield* expectDiscarded(f, child, 2);
-    }),
-  ),
-);
-
-it.live.each(["caller still ending", "caller ended"] as const)(
-  "an owner's Stop between the attach and its follow-up cancels the follow-up: %s",
-  (moment) =>
-    scenario((f) =>
-      Effect.gen(function* () {
-        const child = yield* f.delegate("abandoned");
-        const callerEnded = f.waitFor("the caller to end", (p) => isEnded(p.runs[0]!.status));
-        const result = yield* f.attach(
-          moment === "caller ended"
-            ? callerEnded.pipe(Effect.orDie, Effect.andThen(f.stop))
-            : f.stop,
-        );
-        assert.equal(result.continuation.status, "skipped");
-        assert.isUndefined(followUpRun(yield* expectDiscarded(f, child, 1)));
-      }),
-    ),
-);
-
-it.live("an owner's Stop just before the attach cancels the follow-up and the results", () =>
-  scenario((f) =>
-    Effect.gen(function* () {
-      const child = yield* f.delegate("stopped-first");
-      yield* f.stop;
-      const result = yield* f.attach();
-      assert.equal(result.continuation.status, "skipped");
-      const stopped = yield* expectDiscarded(f, child, 1);
-      assert.isUndefined(followUpRun(stopped));
-      assert.isFalse(
-        stopped.turnItems.some(
-          (item) => item.type === "run_interrupt_request" && item.message === "Workspace changed.",
-        ),
-      );
-    }),
-  ),
-);

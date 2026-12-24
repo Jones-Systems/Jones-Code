@@ -16,15 +16,18 @@ import {
   CommandId,
   EnvironmentId,
   MessageId,
+  NodeId,
   ProjectId,
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
+  RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2ProviderThread,
   OrchestrationV2ThreadProjection,
+  OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Adapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -55,7 +58,10 @@ import * as Projects from "../../project/ProjectService.ts";
 import * as GitWorkflow from "../../git/GitWorkflowService.ts";
 import * as Setup from "../../project/ProjectSetupScriptRunner.ts";
 import * as VcsStatus from "../../vcs/VcsStatusBroadcaster.ts";
+import { restartStopRequested } from "../../orchestration-v2/RestartContinuation.ts";
 import * as Conversation from "../conversationWorkspace/ConversationPolicy.ts";
+import * as Delegation from "./WorkspaceHandoffDelegation.testkit.ts";
+import { WORKSPACE_CHANGED_REASON } from "./WorkspaceInterrupt.ts";
 
 vi.mock("@t3tools/provider-core/server/failure", { spy: true });
 vi.mock("effect/Layer", { spy: true });
@@ -768,4 +774,226 @@ it.live.each([
       noTerminal ? Effect.provide(test, TestClock.layer()) : test,
     );
   }).pipe(Effect.scoped),
+);
+
+// Attaching a worktree ends the calling run. The tasks that run delegated keep working, so
+// their results must still reach the thread. Only an owner's Stop gives them up.
+
+/** Runs the one wake the tasks are owed and checks nothing else follows it. */
+const expectOneWake = Effect.fn("ActiveWorkspaceHandoff.expectOneWake")(function* (
+  fixture: Delegation.Fixture,
+  taskId: NodeId,
+  earlierWakes: ReadonlyArray<RunId> = [],
+) {
+  assert.notEqual(
+    Delegation.delivery(yield* fixture.waitFor("the thread", () => true), taskId),
+    "disposed",
+    "the attach discarded the result",
+  );
+  const nextWake = (p: OrchestrationV2ThreadProjection) =>
+    Delegation.wakeRuns(p).find(({ id }) => !earlierWakes.includes(id));
+  const woken = yield* fixture.waitFor("the wake's turn", (p) => {
+    const run = nextWake(p);
+    return run !== undefined && fixture.runWithTurn(run.id)(p);
+  });
+  const wake = nextWake(woken)!;
+  yield* fixture.provider.complete(Delegation.parentId);
+  const settled = yield* fixture.waitFor(
+    "the wake to settle its result",
+    (p) =>
+      p.runs.find(({ id }) => id === wake.id)?.status === "completed" &&
+      Delegation.delivery(p, taskId) === "delivered",
+  );
+  assert.deepEqual(
+    Delegation.wakeRuns(settled).map(({ id }) => id),
+    [...earlierWakes, wake.id],
+  );
+  assert.isTrue(settled.runs.every(({ status }) => Delegation.isEnded(status)));
+});
+
+it.live.each(["always", "settled_only"] as const)(
+  "a local child that finishes after the attach wakes its parent once: %s",
+  (completionWake) =>
+    Delegation.scenario((f) =>
+      Effect.gen(function* () {
+        const child = yield* f.delegate("late", completionWake);
+        yield* f.attach();
+        yield* f.finishFollowUp;
+        yield* child.finish;
+        yield* expectOneWake(f, child.taskId);
+      }),
+    ),
+);
+
+it.live("a remote child that finishes after the attach wakes its parent once", () =>
+  Delegation.scenario((f) =>
+    Effect.gen(function* () {
+      const child = yield* f.delegateRemotely();
+      yield* f.attach();
+      yield* f.finishFollowUp;
+      yield* child.finish;
+      yield* expectOneWake(f, child.taskId);
+    }),
+  ),
+);
+
+it.live("a result the caller had not read before the attach still wakes the parent once", () =>
+  Delegation.scenario((f) =>
+    Effect.gen(function* () {
+      const child = yield* f.delegate("early");
+      yield* child.finish;
+      yield* f.waitFor("the result to be queued on the caller", (p) =>
+        p.turnItems.some(({ type, status }) => type === "notification" && status === "pending"),
+      );
+      yield* f.attach();
+      yield* f.finishFollowUp;
+      yield* expectOneWake(f, child.taskId);
+    }),
+  ),
+);
+
+it.live("a wake that attaches a worktree keeps the results its siblings still owe", () =>
+  Delegation.scenario((f) =>
+    Effect.gen(function* () {
+      const first = yield* f.delegate("first");
+      const second = yield* f.delegate("second");
+      yield* f.provider.complete(Delegation.parentId);
+      yield* f.waitFor("the caller to end", (p) => Delegation.isEnded(p.runs[0]!.status));
+      yield* first.finish;
+      const woken = yield* f.waitFor("the first wake's turn", (p) => {
+        const run = Delegation.wakeRuns(p)[0];
+        return run !== undefined && f.runWithTurn(run.id)(p);
+      });
+      yield* f.attach(Effect.void, Delegation.wakeRuns(woken)[0]!.id);
+      yield* f.finishFollowUp;
+      yield* second.finish;
+      yield* expectOneWake(f, second.taskId, [Delegation.wakeRuns(woken)[0]!.id]);
+    }),
+  ),
+);
+
+/** The stopped thread stays quiet when a child that outran its own Stop reports. */
+const expectDiscarded = Effect.fn("ActiveWorkspaceHandoff.expectDiscarded")(function* (
+  fixture: Delegation.Fixture,
+  child: Effect.Success<ReturnType<Delegation.Fixture["delegate"]>>,
+  runCount: number,
+) {
+  yield* fixture.waitFor("every run to end", (p) =>
+    p.runs.every(({ status }) => Delegation.isEnded(status)),
+  );
+  yield* child.finish;
+  const stopped = yield* fixture.waitFor("the child's result", (p) =>
+    Delegation.isEnded(p.subagents[0]!.status),
+  );
+  assert.equal(Delegation.delivery(stopped, child.taskId), "disposed");
+  assert.equal(stopped.runs[0]!.delegatedCompletion?.disposition, "stopped");
+  assert.lengthOf(stopped.runs, runCount);
+  return stopped;
+});
+
+it.live("an owner's Stop still discards the results", () =>
+  Delegation.scenario((f) =>
+    Effect.gen(function* () {
+      const child = yield* f.delegate("stopped");
+      yield* f.stop;
+      yield* expectDiscarded(f, child, 1);
+    }),
+  ),
+);
+
+it.live("an owner's Stop after the attach discards the results", () =>
+  Delegation.scenario((f) =>
+    Effect.gen(function* () {
+      const child = yield* f.delegate("stopped-later");
+      yield* f.attach();
+      yield* f.followUpRunning;
+      yield* f.stop;
+      yield* expectDiscarded(f, child, 2);
+    }),
+  ),
+);
+
+it.live.each(["caller still ending", "caller ended"] as const)(
+  "an owner's Stop between the attach and its follow-up cancels the follow-up: %s",
+  (moment) =>
+    Delegation.scenario((f) =>
+      Effect.gen(function* () {
+        const child = yield* f.delegate("abandoned");
+        const callerEnded = f.waitFor("the caller to end", (p) =>
+          Delegation.isEnded(p.runs[0]!.status),
+        );
+        const result = yield* f.attach(
+          moment === "caller ended"
+            ? callerEnded.pipe(Effect.orDie, Effect.andThen(f.stop))
+            : f.stop,
+        );
+        assert.equal(result.continuation.status, "skipped");
+        assert.isUndefined(Delegation.followUpRun(yield* expectDiscarded(f, child, 1)));
+      }),
+    ),
+);
+
+it.live("an owner's Stop just before the attach cancels the follow-up and the results", () =>
+  Delegation.scenario((f) =>
+    Effect.gen(function* () {
+      const child = yield* f.delegate("stopped-first");
+      yield* f.stop;
+      const result = yield* f.attach();
+      assert.equal(result.continuation.status, "skipped");
+      const stopped = yield* expectDiscarded(f, child, 1);
+      assert.isUndefined(Delegation.followUpRun(stopped));
+      assert.isFalse(
+        stopped.turnItems.some(
+          (item) => item.type === "run_interrupt_request" && item.message === "Workspace changed.",
+        ),
+      );
+    }),
+  ),
+);
+
+/** A server restart cut a child's run short; its parent's run holds the given interrupt. */
+const parentStopped = (request: Partial<OrchestrationV2TurnItem>) => {
+  const parentId = ThreadId.make("thread:parent");
+  const taskId = NodeId.make("task:child");
+  const parentRunId = RunId.make("run:parent");
+  return restartStopRequested(
+    <K extends Projection.ProjectionRecordField>(threadId: ThreadId) =>
+      Effect.succeed({
+        turnItems:
+          threadId === parentId
+            ? [
+                {
+                  type: "run_interrupt_request",
+                  status: "completed",
+                  runId: parentRunId,
+                  ...request,
+                },
+              ]
+            : [],
+        subagents: [{ id: taskId, runId: parentRunId, result: null, status: "running" }],
+      } as unknown as Projection.ProjectionRecords<K>),
+    {
+      id: ThreadId.make("thread:child"),
+      lineage: {
+        rootThreadId: parentId,
+        parentThreadId: parentId,
+        relationshipToParent: "subagent",
+      },
+      forkedFrom: { type: "node", nodeId: taskId },
+    },
+    { id: RunId.make("run:child") },
+  );
+};
+
+it.effect("a child still resumes after a restart when its parent only attached a worktree", () =>
+  Effect.gen(function* () {
+    assert.isFalse(yield* parentStopped({ message: WORKSPACE_CHANGED_REASON }));
+    assert.isTrue(yield* parentStopped({ message: "Stopped by user." }));
+    assert.isTrue(
+      yield* parentStopped({
+        message: WORKSPACE_CHANGED_REASON,
+        stoppedBy: { threadId: ThreadId.make("thread:other"), title: "Other" },
+      } as Partial<OrchestrationV2TurnItem>),
+    );
+  }),
 );
