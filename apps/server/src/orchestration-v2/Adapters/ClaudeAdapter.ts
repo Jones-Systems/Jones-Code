@@ -7176,6 +7176,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
   };
   type SourceQueryRegistration = {
     readonly binding: NonNullable<ReturnType<typeof ProviderAdapter.runtimeBinding>>;
+    readonly activeTurnId: Effect.Effect<OrchestrationV2ProviderTurn["id"] | undefined>;
+    readonly verifyOwner: (
+      source: OrchestrationV2ProviderThread,
+    ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
+    /** Ownership, and no turn running. */
     readonly verify: (
       source: OrchestrationV2ProviderThread,
     ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
@@ -17927,7 +17932,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             const registration: SourceQueryRegistration = {
               binding,
               retired: false,
-              verify: Effect.fn("ClaudeAdapter.verify")(function* (source) {
+              activeTurnId: Ref.get(activeTurn).pipe(Effect.map((turn) => turn?.providerTurnId)),
+              verifyOwner: Effect.fn("ClaudeAdapter.verifyOwner")(function* (source) {
                 if (queryBindingUnknown)
                   return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                     driver: CLAUDE_PROVIDER,
@@ -17958,11 +17964,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                       "The source query ownership or generation changed; native fork must not run.",
                   });
                 }
-                const sourceTurn = yield* Ref.get(activeTurn);
-                if (sourceTurn !== null)
+              }),
+              verify: Effect.fn("ClaudeAdapter.verify")(function* (source) {
+                yield* registration.verifyOwner(source);
+                const activeTurnId = yield* registration.activeTurnId;
+                if (activeTurnId !== undefined)
                   return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                     driver: CLAUDE_PROVIDER,
-                    detail: `Cannot fork an active source Claude turn ${sourceTurn.providerTurnId}.`,
+                    detail: `Cannot fork an active source Claude turn ${activeTurnId}.`,
                   });
               }),
               retire: Effect.fn("ClaudeAdapter.retire")(function* (source) {
@@ -20977,14 +20986,37 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                     "The native fork source does not belong to this Claude provider instance.",
                 });
               const registration = sourceQueries.get(source.id);
-              if (registration !== undefined) yield* registration.retire(source);
+              const sourceTurnId =
+                registration === undefined ? undefined : yield* registration.activeTurnId;
+              // A running source keeps its query. Its transcript only grows, so a copy that
+              // ends at a finished reply is safe to take beside it.
+              if (registration !== undefined)
+                yield* sourceTurnId === undefined
+                  ? registration.retire(source)
+                  : registration.verifyOwner(source);
               else if (source.runtimeIdentity?.runtimeGeneration !== undefined)
                 return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                   driver: CLAUDE_PROVIDER,
                   detail:
                     "The claimed live source generation has no owned retirement barrier; native fork must not run.",
                 });
-              const recordedCursor = yield* resolveClaudeForkUpToMessageId(forkInput);
+              const forkCursor = resolveClaudeForkUpToMessageId(forkInput);
+              const boundaryCompleted = forkInput.sourceProviderTurns?.some(
+                (turn) => turn.id === forkInput.providerTurnId && turn.status === "completed",
+              );
+              const recordedCursor =
+                sourceTurnId === undefined
+                  ? yield* forkCursor
+                  : boundaryCompleted
+                    ? yield* forkCursor.pipe(Effect.orElseSucceed(() => undefined))
+                    : undefined;
+              // Nothing was copied, so the caller can start from portable history instead.
+              if (sourceTurnId !== undefined && recordedCursor === undefined)
+                return yield* new ClaudeAgentSdkQueryRunnerError({
+                  method: "forkSession",
+                  cause: `Cannot fork an active source Claude turn ${sourceTurnId} without a finished reply to end the copy at.`,
+                  unappliedSourceNativeId: sourceNativeThreadId,
+                });
               const upToMessageId =
                 recordedCursor === undefined
                   ? undefined
@@ -20994,7 +21026,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               // Let the SDK find the session by ID within this Claude home.
               const forkOptions: ForkSessionOptions =
                 upToMessageId === undefined ? {} : { upToMessageId };
-              if (registration !== undefined) yield* registration.verify(source);
+              if (registration !== undefined)
+                yield* sourceTurnId === undefined
+                  ? registration.verify(source)
+                  : registration.verifyOwner(source);
               else if (sourceQueries.has(source.id))
                 return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                   driver: CLAUDE_PROVIDER,
