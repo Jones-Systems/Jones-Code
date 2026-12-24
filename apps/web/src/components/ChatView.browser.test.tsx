@@ -662,6 +662,10 @@ it("an interrupted image-only first send of a new thread says it may not have be
   // With no text there is nothing to copy.
   expect(page.getByText("Copy message", { exact: true }).query()).toBeNull();
   expect(delivery.requests).toHaveLength(1);
+  // The toast slides over the Retry button, so a click that arrives after it has settled waits
+  // for the toast to leave. Close it first, as a user has to.
+  await userEvent.click(page.getByRole("button", { name: "Dismiss notification" }));
+  await expect.element(page.getByText("Message may not have been sent")).not.toBeInTheDocument();
   await page.getByRole("button", { name: "Retry sending this message" }).click();
   await vi.waitFor(() => expect(delivery.requests).toHaveLength(2));
   const retry = delivery.requests[1]!;
