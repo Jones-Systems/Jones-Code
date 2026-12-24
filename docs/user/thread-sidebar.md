@@ -142,7 +142,8 @@ section in All.
 
 Triple-click the pill for **Recent**: one list of your unsettled, awake threads, ordered by
 your latest message. Each card names the thread's Workstream after its device. Hover a card
-to read a name that is cut short.
+to read a name that is cut short. Drag a card to the composer, a chat or a Focus Mode gutter as
+in the other views; the list keeps its own order.
 
 In **Settings → Jones Code → Thread activity window**, turn on a recent-activity
 window and choose an amount in minutes, hours, days or weeks. For example, use

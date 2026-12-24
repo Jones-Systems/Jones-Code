@@ -13802,6 +13802,174 @@ it.effect.each(["saved binding", "changed predecessor"] as const)(
     }),
 );
 
+it.effect.each([
+  { changed: "delegated child", before: "child-producer", after: null },
+  { changed: "delegated child", before: "child-producer", after: "next-child-producer" },
+  { changed: "delegated child", before: null, after: "child-producer" },
+  { changed: "launching thread", before: "parent-producer", after: null },
+  { changed: "launching thread", before: "parent-producer", after: "other-producer" },
+  { changed: "launching thread", before: null, after: "other-producer" },
+] as const)(
+  "launch admission compares only the launching thread's predecessors: $changed $before -> $after",
+  ({ changed, before, after }) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const lifecycleRef = yield* Ref.make<ProviderAdapter.ProviderRuntimeLifecycle | undefined>(
+        undefined,
+      );
+      yield* Effect.gen(function* () {
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const ids = yield* IdAllocator.IdAllocatorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const parentId = ThreadId.make("launch-parent");
+        const childId = ThreadId.make("launch-delegated-child");
+        const parentRunId = ids.derive.run({ threadId: parentId, ordinal: 1 });
+        const requested = ProviderAdapter.requestedRuntimeIdentity(modelSelection, CODEX_DRIVER);
+        const observed = ProviderAdapter.unobservedRuntimeIdentity();
+        // Each thread has its own provider session on the same provider instance.
+        const makeRow = Effect.fnUntraced(function* (threadId: ThreadId) {
+          return makeProviderThread({
+            idAllocator: ids,
+            threadId,
+            providerSessionId: yield* ids.allocate.providerSession({
+              threadId,
+              providerInstanceId: modelSelection.instanceId,
+            }),
+            nativeThreadId: `native-${threadId}`,
+            now,
+          });
+        });
+        const parent = yield* makeRow(parentId);
+        const child = yield* makeRow(childId);
+        const writeGeneration = Effect.fnUntraced(function* (
+          row: OrchestrationV2ProviderThread,
+          threadId: ThreadId,
+          runtimeGeneration: string | null,
+          clears: string | null = null,
+        ) {
+          yield* sink.write({
+            // Session teardown clears a stored generation through this boundary.
+            ...(clears === null ? {} : { runtimeIdentityBoundary: { expectedGeneration: clears } }),
+            events: [
+              {
+                id: yield* ids.allocate.event({ threadId }),
+                type: "provider-thread.updated",
+                threadId,
+                occurredAt: now,
+                payload: {
+                  ...row,
+                  runtimeIdentity: {
+                    ...(runtimeGeneration === null ? {} : { runtimeGeneration }),
+                    requested,
+                    observed,
+                  },
+                },
+              },
+            ],
+          });
+        });
+        yield* sink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator: ids, threadId: parentId, now }),
+            yield* makeThreadCreatedEvent({ idAllocator: ids, threadId: childId, now }),
+          ],
+        });
+        const changesChild = changed === "delegated child";
+        yield* writeGeneration(parent, parentId, changesChild ? null : before);
+        yield* writeGeneration(child, childId, changesChild ? before : null);
+        yield* sink.write({
+          events: [
+            {
+              id: yield* ids.allocate.event({ threadId: parentId }),
+              type: "subagent.updated",
+              threadId: parentId,
+              occurredAt: now,
+              payload: {
+                id: ids.derive.nodeFromProviderItem({
+                  driver: CODEX_DRIVER,
+                  nativeItemId: "delegated-task",
+                }),
+                threadId: parentId,
+                runId: parentRunId,
+                parentNodeId: ids.derive.rootNode({ runId: parentRunId }),
+                origin: "app_owned",
+                createdBy: "agent",
+                driver: CODEX_DRIVER,
+                providerInstanceId: modelSelection.instanceId,
+                providerThreadId: child.id,
+                childThreadId: childId,
+                nativeTaskRef: null,
+                prompt: "Reply READY",
+                title: "Delegated child",
+                model: null,
+                status: "completed",
+                result: "READY",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+              },
+            },
+          ],
+        });
+        // The parent's projection reaches the child's provider thread.
+        assert.sameMembers(
+          (yield* store.getThreadRecords(parentId, ["providerThreads"])).providerThreads.map(
+            (row) => row.id,
+          ),
+          [parent.id, child.id],
+        );
+        yield* manager.open({
+          ...makeTestAdmission().input,
+          threadId: parentId,
+          providerSessionId: parent.providerSessionId!,
+          modelSelection,
+          runtimePolicy,
+        });
+        const lifecycle = yield* Ref.get(lifecycleRef);
+        assert.isDefined(lifecycle);
+        const runtimeGeneration = yield* lifecycle!.reserve(parentId);
+        yield* writeGeneration(
+          changesChild ? child : parent,
+          changesChild ? childId : parentId,
+          after,
+          after === null ? before : null,
+        );
+        const admission = lifecycle!.admit({ runtimeGeneration, threadId: parentId });
+        if (!changesChild) {
+          const error = yield* admission.pipe(Effect.flip);
+          assert.equal(error._tag, "ProviderRuntimeBindingError");
+          assert.equal(
+            error.message,
+            "Provider runtime binding failed [previous_generation_mismatch].",
+          );
+          return;
+        }
+        yield* admission;
+        const bound = yield* lifecycle!.bind({
+          providerThread: parent,
+          runtimeGeneration,
+          requested,
+          observed,
+        });
+        assert.equal(bound.runtimeIdentity?.runtimeGeneration, runtimeGeneration);
+        assert.equal(
+          (yield* store.getThreadProjection(childId)).providerThreads[0]?.runtimeIdentity
+            ?.runtimeGeneration ?? null,
+          after,
+        );
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            beforeOpen: (input) => Ref.set(lifecycleRef, input.runtimeLifecycle),
+          }),
+        ),
+      );
+    }),
+);
+
 it.effect.each([false, true])(
   "original publication retries do not replay native work or target a replacement: %s",
   (replaceRuntime) =>

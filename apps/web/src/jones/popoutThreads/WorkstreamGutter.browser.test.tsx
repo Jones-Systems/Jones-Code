@@ -11,6 +11,7 @@ import { ThreadId } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { createMemoryHistory } from "@tanstack/react-router";
 import type * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import { Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -26,6 +27,7 @@ import { environmentShell } from "../../state/shell";
 import { waitForAtomValue } from "../../state/waitForAtomValue";
 import { usePersonalWorkstreams } from "../../state/workstreamsPersonal";
 import {
+  dispatchedCommands,
   ENVIRONMENT_ID,
   type FakeDriver,
   type FakeThread,
@@ -45,6 +47,7 @@ import {
   finishWorkstreamReferenceDrag,
   startWorkstreamReferenceDrag,
 } from "../workstreams/workstreamReferenceDrop";
+import { THREAD_STATUS_FILTER_SESSION_KEY } from "../threadStatusFilter/useThreadStatusFilter";
 import { registerWorkstreamThreadPlacement } from "../workstreams/workstreamThreadPlacement";
 import { useThreadPopoutStore, type ThreadPopout } from "../../threadPopoutStore";
 import { usePopoutSlotStore } from "./popoutSlotStore";
@@ -133,6 +136,8 @@ interface Options {
   readonly focusPercent?: number;
   readonly focusLayout?: FocusModeLayoutPreference;
   readonly lifecycle?: "active" | "completed";
+  /** The Working shelf orders unpinned threads itself, so they only reorder with it off. */
+  readonly workingShelf?: boolean;
 }
 
 /** What a test leaves behind outside its tree: the stores, storage and viewport it set up. */
@@ -229,6 +234,7 @@ async function renderGutter(options: Options = {}) {
   usePopoutSlotStore.setState({ left: slots.left, right: slots.right });
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
+    ...(options.workingShelf === false ? { sidebarWorkingShelfEnabled: false } : {}),
     onboardingCompletedAt: at,
   });
   await page.viewport(options.viewport ?? 1920, 1080);
@@ -895,6 +901,42 @@ it("reorders a gutter row by dragging it onto another row's edge", async () => {
   expect(document.querySelector("[data-personal-thread-drag]")).toBeNull();
   // The drag is not a click: the gutter still shows its top thread.
   expect(selectedThread()).toBeNull();
+});
+
+it("saves a gutter reorder while the sidebar shows Recent", async () => {
+  sessionStorage.setItem(THREAD_STATUS_FILTER_SESSION_KEY, JSON.stringify("recent"));
+  using _filter = {
+    [Symbol.dispose]: () => sessionStorage.removeItem(THREAD_STATUS_FILTER_SESSION_KEY),
+  };
+  const pinnedAt = DateTime.makeUnsafe(at);
+  const pins = [
+    make("pin-one", { pinnedAt, pinOrderKey: "g" }),
+    make("pin-two", { pinnedAt, pinOrderKey: "t" }),
+  ];
+  using _environment = installFakeEnvironment([main, ...pins, ...members, elsewhere], {
+    activeThreadReorder: true,
+    guardedActiveThreadReorder: true,
+    pinnedThreadReorder: true,
+  });
+  await using _gutter = await renderGutter({
+    assigned: [...pins, ...members].map((thread) => thread.id),
+    workingShelf: false,
+  });
+  await expect.poll(() => railRows()).toEqual(["pin-one", "pin-two", "beta", "gamma", "delta"]);
+  const dropBelow = async (id: string, neighbor: string) => {
+    const target = railRow(neighbor)!;
+    const box = target.getBoundingClientRect();
+    const drag = await dragRow(id, { x: box.left + box.width / 2, y: box.bottom - 6 });
+    expect(target.dataset.threadTitleInsertion).toBe("after");
+    await drag.release();
+  };
+  const writes = (type: "thread.active.reorder" | "thread.pin.reorder") =>
+    dispatchedCommands().flatMap((command) => (command.type === type ? [command.threadId] : []));
+
+  await dropBelow("beta", "delta");
+  await expect.poll(() => writes("thread.active.reorder")).toEqual(["beta"]);
+  await dropBelow("pin-one", "pin-two");
+  await expect.poll(() => writes("thread.pin.reorder")).toEqual(["pin-one"]);
 });
 
 it("moves a row into the Workstream of the other gutter", async () => {

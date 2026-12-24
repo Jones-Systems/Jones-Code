@@ -10,6 +10,7 @@ const PRELOAD_SUPERWHISPER_CHANNELS = {
   listPendingDeliveries: "desktop:superwhisper:list-pending-deliveries",
   acknowledgeDelivery: "desktop:superwhisper:acknowledge-delivery",
   setRootOverride: "desktop:superwhisper:set-root-override",
+  detectRecording: "desktop:superwhisper:detect-recording",
   event: "desktop:superwhisper:event",
 } as const;
 
@@ -100,6 +101,7 @@ export function createSuperwhisperBridge(
     acknowledgeDelivery: (input) =>
       ipc.invoke(PRELOAD_SUPERWHISPER_CHANNELS.acknowledgeDelivery, input),
     setRootOverride: (input) => ipc.invoke(PRELOAD_SUPERWHISPER_CHANNELS.setRootOverride, input),
+    detectRecording: () => ipc.invoke(PRELOAD_SUPERWHISPER_CHANNELS.detectRecording),
     onEvent: (listener) => {
       const handler = (_event: Electron.IpcRendererEvent, value: unknown) => {
         if (isSuperwhisperEvent(value)) listener(value);

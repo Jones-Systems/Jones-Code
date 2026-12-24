@@ -1708,6 +1708,118 @@ describe("DesktopSuperwhisperService", () => {
       ),
   );
 
+  const detects = (service: Effect.Success<ReturnType<typeof fixture>>["service"]) =>
+    Effect.map(service.detectRecording, ({ available }) => available);
+
+  it.effect("detects a recording from its empty folder until an abandoned one goes stale", () =>
+    withFs(
+      Effect.gen(function* () {
+        const { service, dir, watches, jumpWall } = yield* fixture();
+        assert.isFalse(yield* detects(service));
+        yield* Effect.promise(() => NodeFSP.mkdir(NodePath.join(dir, "started")));
+        assert.isTrue(yield* detects(service));
+        jumpWall(60_000);
+        assert.isFalse(yield* detects(service));
+        assert.deepEqual(watches, []);
+        assert.deepEqual(yield* service.listActiveArms, []);
+      }),
+    ),
+  );
+
+  it.effect("detects a long recording whether or not its WAV keeps changing", () =>
+    withFs(
+      Effect.gen(function* () {
+        const { service, dir, writeFolder, jumpWall } = yield* fixture();
+        yield* writeFolder("long");
+        jumpWall(540_000);
+        assert.isTrue(yield* detects(service));
+        const started = yield* Effect.promise(() => folderTime(NodePath.join(dir, "long")));
+        const written = (started + 540_000) / 1_000;
+        yield* Effect.promise(() =>
+          NodeFSP.utimes(NodePath.join(dir, "long", "output.wav"), written, written),
+        );
+        jumpWall(540_000);
+        assert.isTrue(yield* detects(service));
+        jumpWall(120_000);
+        assert.isFalse(yield* detects(service));
+      }),
+    ),
+  );
+
+  it.effect("detects transcription but not a finished recording", () =>
+    withFs(
+      Effect.gen(function* () {
+        const { service, writeFolder, replaceMeta, jumpWall } = yield* fixture();
+        yield* writeFolder("dictated", { rawResult: "", modeName: "Default" });
+        assert.isTrue(yield* detects(service));
+        yield* replaceMeta("dictated", {
+          rawResult: "awaiting formatting",
+          modeName: "Default",
+          languageModelName: "Synthetic model",
+        });
+        assert.isTrue(yield* detects(service));
+        // The recording has stopped, so formatting that never arrives does not hold Enter for long.
+        jumpWall(180_000);
+        assert.isFalse(yield* detects(service));
+        jumpWall(-180_000);
+        yield* replaceMeta("dictated", { rawResult: "done", modeName: "Voice" });
+        assert.isFalse(yield* detects(service));
+      }),
+    ),
+  );
+
+  it.effect("ignores an unfinished folder once a newer recording exists", () =>
+    withFs(
+      Effect.gen(function* () {
+        const { service, dir, writeFolder, jumpWall } = yield* fixture();
+        yield* writeFolder("abandoned");
+        jumpWall(180_000);
+        assert.isTrue(yield* detects(service));
+        // Repeat until the filesystem clock orders the two folders.
+        const birth = (id: string) => Effect.promise(() => folderTime(NodePath.join(dir, id)));
+        const abandoned = yield* birth("abandoned");
+        for (let index = 0; ; index += 1) {
+          yield* writeFolder(`newer-${index}`, { rawResult: "done", modeName: "Voice" });
+          if ((yield* birth(`newer-${index}`)) > abandoned) break;
+        }
+        assert.isFalse(yield* detects(service));
+      }),
+    ),
+  );
+
+  it.effect("leaves out recordings another capture is waiting for, holds or consumed", () =>
+    withFs(
+      Effect.gen(function* () {
+        const { service, dir, writeFolder } = yield* fixture();
+        yield* Effect.promise(() => NodeFSP.mkdir(NodePath.join(dir, "next")));
+        assert.isTrue(yield* detects(service));
+        const waiting = yield* service.arm({ target: draft("waiting") });
+        assert.equal(waiting.state, "armed");
+        assert.isFalse(yield* detects(service));
+        yield* service.cancel({ armId: waiting.armId });
+        assert.isTrue(yield* detects(service));
+
+        yield* Effect.promise(() => NodeFSP.rmdir(NodePath.join(dir, "next")));
+        yield* writeFolder("held");
+        assert.isTrue(yield* detects(service));
+        const bound = yield* service.arm({ target: draft("bound") });
+        assert.equal(bound.boundFolderId, "held");
+        assert.isFalse(yield* detects(service));
+        yield* service.cancel({ armId: bound.armId });
+        assert.isFalse(yield* detects(service));
+      }),
+    ),
+  );
+
+  it.effect("reports no recording without a recordings folder", () =>
+    withFs(
+      Effect.gen(function* () {
+        const { service } = yield* fixture({ platform: "linux" });
+        assert.isFalse(yield* detects(service));
+      }),
+    ),
+  );
+
   it.effect("closes the watcher on scope finalization even with an armed target", () =>
     withFs(
       Effect.gen(function* () {

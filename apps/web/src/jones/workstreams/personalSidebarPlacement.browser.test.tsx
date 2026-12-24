@@ -43,6 +43,7 @@ import {
   readThreadShells,
 } from "~/state/entities";
 import { usePersonalWorkstreams } from "~/state/workstreamsPersonal";
+import { useThreadSelectionStore } from "~/threadSelectionStore";
 import { useUiStateStore } from "~/uiStateStore";
 import {
   dispatchedCommands,
@@ -57,6 +58,7 @@ import {
 import { act, render } from "../../../test/render";
 import { DEFAULT_SIDEBAR_ENVIRONMENT_FILTERS } from "../environmentFilters/model";
 import { sidebarEnvironmentFiltersAtom } from "../environmentFilters/state";
+import { THREAD_STATUS_FILTER_SESSION_KEY } from "../threadStatusFilter/useThreadStatusFilter";
 import { showPersonalPositionWaiting } from "./personalNotifications";
 import { personalGroupCollapsedKey } from "./personalSidebarOrder";
 import { personalThreadExpandedKey, personalThreadLimitKey } from "./personalThreadWindow";
@@ -1369,7 +1371,77 @@ it("preserves composer drops and local pin sorting while Workstreams is unavaila
   );
 });
 
-function PinnedChatTitle() {
+it("drags threads out of Recent and never lets a drop inside it change the order", async () => {
+  sessionStorage.setItem(THREAD_STATUS_FILTER_SESSION_KEY, JSON.stringify("recent"));
+  using _state = {
+    [Symbol.dispose]() {
+      sessionStorage.removeItem(THREAD_STATUS_FILTER_SESSION_KEY);
+      useThreadSelectionStore.getState().clearSelection();
+    },
+  };
+  await withSidebar(
+    {
+      threads: [
+        makeThread("a1", { activeOrderKey: "g" }),
+        makeThread("a2", { pinnedAt: DateTime.makeUnsafe(at), pinOrderKey: "m" }),
+        makeThread("a3", { activeOrderKey: "t" }),
+      ],
+      assignments: { a1: "alpha" },
+    },
+    async ({ assign }) => {
+      await vi.waitFor(() => expect(row("a3", true)).toBeVisible());
+      expect(document.querySelector("[data-native-workstream]")).toBeNull();
+      const order = () =>
+        [...document.querySelectorAll<HTMLElement>("[data-thread-item]")].map(
+          (entry) => entry.dataset.threadItem,
+        );
+      const before = order();
+      const mention = vi.fn();
+      const refs = (...ids: string[]) =>
+        ids.map((id) => scopeThreadRef(ENVIRONMENT_ID, ThreadId.make(id)));
+      await using screen = await render(
+        <>
+          <ComposerDropTarget onDrop={mention} />
+          <PinnedChatTitle top={200} />
+        </>,
+        { router: false },
+      );
+      const target = screen.container.querySelector<HTMLElement>("[data-thread-context-drop]")!;
+
+      const ids = ["a1", "a2", "a3"];
+      for (const from of ids) {
+        for (const to of ids.filter((id) => id !== from)) {
+          const { landing } = await previewDropAt(row(from, true), row(to, true), true);
+          expect(dragLive()).toBe(true);
+          expect(document.querySelector("[data-thread-context-drag-preview]")).toBeNull();
+          await act(() => pressAt(document, "pointerup", landing));
+        }
+      }
+      // A chat title takes no place in the list either.
+      const title = await previewDropAt(screen.container.querySelector("button")!, row("a3", true));
+      expect(document.querySelector("[data-thread-title-insertion]")).toBeNull();
+      await act(() => pressAt(document, "pointerup", title.landing));
+      expect(mention).not.toHaveBeenCalled();
+
+      await dropAt(row("a2", true), target);
+      expect(mention).toHaveBeenLastCalledWith(refs("a2"), expect.any(Function));
+      await act(() => {
+        for (const ref of refs("a1", "a3"))
+          useThreadSelectionStore.getState().toggleThread(scopedThreadKey(ref));
+      });
+      await dropAt(row("a3", true), target);
+      expect(mention).toHaveBeenLastCalledWith(refs("a1", "a3"), expect.any(Function));
+      expect(mention).toHaveBeenCalledTimes(2);
+
+      expect(order()).toEqual(before);
+      expect(assign).not.toHaveBeenCalled();
+      expect([...activeWrites(), ...pinWrites(), ...pins(), ...unpins()]).toEqual([]);
+      expect(dispatchedCommands().filter(({ type }) => type === "thread.settle")).toEqual([]);
+    },
+  );
+});
+
+function PinnedChatTitle({ top = 100 }: { top?: number }) {
   const onPointerDown = useThreadTitleDrag(
     scopeThreadRef(ENVIRONMENT_ID, ThreadId.make("a2")),
     "Pinned chat",
@@ -1378,7 +1450,7 @@ function PinnedChatTitle() {
     <button
       type="button"
       onPointerDown={onPointerDown}
-      style={{ position: "fixed", left: 600, top: 100 }}
+      style={{ position: "fixed", left: 600, top }}
     >
       Pinned chat
     </button>

@@ -53,7 +53,8 @@ Known shared consumers:
   native approvals retain precedence. Working includes displayed Waiting rows in
   its count and selection; double-click Hide working excludes both. Triple-click
   opens Recent: one list of unsettled, awake threads by the user's own latest message,
-  without groups, pins or reordering; the next click returns to All. Recent cards name
+  without groups, pins or reordering; the next click returns to All. Its cards still drag
+  out to a composer, chat or Focus Mode gutter. Recent cards name
   their open Workstream after the device through
   [RecentWorkstreamLabel](../../apps/web/src/jones/workstreams/RecentWorkstreamLabel.tsx). Other filtering
   preserves the roster order, including pin order. Counts and positive status
@@ -270,6 +271,12 @@ Retry and allow the fixture to deliver once. **Sending…** blocks a second acti
 An empty retained draft should remain in the sidebar after cancellation.
 The fixture resets its own draft and bridge. Packaged macOS capture and real
 recordings remain unverified.
+
+While Superwhisper is recording or transcribing, plain Enter does the same as the
+idle button when the composer is empty, or when focus is on the page rather than
+a control. It never cancels a capture. Without a recording, Enter keeps its usual
+action, including **Resume thread**. The
+same fixture file covers both, and two threads open side by side.
 
 #### Answer questions with one recording
 
