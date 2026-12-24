@@ -79,7 +79,7 @@ export function WorkstreamGutterSidebar(props: {
   const { controller, state } = usePersonalWorkstreams();
   const renderRow = useWorkstreamGutterRows({ activeThreadRef, onSelect });
   const workstream = roster.workstream;
-  const threadDrop = useWorkstreamGutterDrop({
+  const { attach: attachThreadDrop, joining } = useWorkstreamGutterDrop({
     workstreamId: workstream?.id ?? null,
     members: roster.members,
     state,
@@ -107,7 +107,7 @@ export function WorkstreamGutterSidebar(props: {
     <SidebarAppearanceProvider host={appearance}>
       <div
         {...appearance.scopeProps}
-        ref={threadDrop.attach}
+        ref={attachThreadDrop}
         data-thread-title-sidebar=""
         data-jones-popout-workstream-sidebar=""
         data-jones-thread-board=""
@@ -131,7 +131,7 @@ export function WorkstreamGutterSidebar(props: {
             sharedFilter={null}
             gutter={{ statusFilter: filter, onStatusFilterChange: setFilter }}
             dragging={false}
-            dropTarget={threadDrop.joining}
+            dropTarget={joining}
             confirmingDelete={false}
             onDeleteRequested={noop}
             onDragStart={(event) => {

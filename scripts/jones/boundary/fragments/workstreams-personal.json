@@ -122,6 +122,7 @@
     "apps/web/src/jones/workstreams/sidebarDragAutoScroll.ts",
     "apps/web/src/jones/workstreams/sidebarDragAutoScroll.browser.test.ts",
     "apps/web/src/jones/workstreams/threadMenuBridge.ts",
+    "apps/web/src/jones/workstreams/workstreamThreadPlacement.ts",
     "apps/web/src/jones/workstreams/personalAlwaysShowAction.ts",
     "apps/web/src/jones/workstreams/useWorkstreamCommandPaletteGroups.tsx"
   ],
