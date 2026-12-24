@@ -8533,6 +8533,7 @@ describe("CodexAdapter post-settle continuation", () => {
     "stop",
     "stop-continued",
     "stop-starting",
+    "stop-queued",
     "stop-before-refusal",
     "started-first",
     "completed-first",
@@ -8654,7 +8655,23 @@ describe("CodexAdapter post-settle continuation", () => {
                       },
                     },
                   }
-                : withReplayRequestId(entry, 3 + attempt),
+                : outcome === "stop-queued"
+                  ? {
+                      type: "emit_inbound",
+                      frame: {
+                        id: 3 + attempt,
+                        result: {
+                          turn: {
+                            ...makeCodexReplayTurn({
+                              id: nativeTurnId(attempt),
+                              status: "inProgress",
+                            }),
+                            startedAt: null,
+                          },
+                        },
+                      },
+                    }
+                  : withReplayRequestId(entry, 3 + attempt),
             );
             if (outcome === "new-run") {
               entries.push(
@@ -8672,7 +8689,9 @@ describe("CodexAdapter post-settle continuation", () => {
             entries.push(
               outcome === "stop-starting" && entry.type === "emit_inbound"
                 ? { ...entry, afterMs: 1_000 }
-                : entry,
+                : outcome === "stop-queued" && entry.type === "emit_inbound"
+                  ? { ...entry, afterMs: 60_000 }
+                  : entry,
             );
           }
         }
@@ -8681,8 +8700,21 @@ describe("CodexAdapter post-settle continuation", () => {
           outcome === "recover" ||
           outcome === "completion-only" ||
           outcome === "started-first" ||
-          outcome === "stop-starting"
+          outcome === "stop-starting" ||
+          outcome === "stop-queued"
         ) {
+          if (outcome === "stop-starting" || outcome === "stop-queued")
+            entries.push(
+              {
+                type: "expect_outbound",
+                frame: {
+                  id: 5,
+                  method: "turn/interrupt",
+                  params: { threadId: nativeThreadId, turnId: nativeTurnId(attempt) },
+                },
+              },
+              { type: "emit_inbound", frame: { id: 5, result: {} } },
+            );
           entries.push({
             type: "emit_inbound",
             frame: {
@@ -8691,7 +8723,10 @@ describe("CodexAdapter post-settle continuation", () => {
                 threadId: nativeThreadId,
                 turn: makeCodexReplayTurn({
                   id: nativeTurnId(attempt),
-                  status: outcome === "stop-starting" ? "interrupted" : "completed",
+                  status:
+                    outcome === "stop-starting" || outcome === "stop-queued"
+                      ? "interrupted"
+                      : "completed",
                 }),
               },
             },
@@ -8812,6 +8847,32 @@ describe("CodexAdapter post-settle continuation", () => {
           yield* TestClock.adjust("1 second");
           yield* Fiber.join(stopping);
         }
+        if (outcome === "stop-queued") {
+          yield* harness.until(() =>
+            harness.events.some(
+              (event) =>
+                event.type === "provider_turn.updated" &&
+                event.providerTurn.nativeTurnRef?.nativeId === nativeTurnId(1),
+            ),
+          );
+          // The Stop names the turn that failed, so the queued retry is only in its lineage.
+          const stopping = yield* harness.runtime
+            .interruptTurn({
+              providerThread: harness.providerThread,
+              providerTurnId,
+              preserveGoal: true,
+            })
+            .pipe(Effect.result, Effect.forkScoped);
+          yield* TestClock.adjust("20 seconds");
+          const stopped = yield* Fiber.join(stopping);
+          assert.equal(
+            stopped._tag === "Failure" && stopped.failure._tag,
+            "ProviderAdapterInterruptTimeoutError",
+          );
+          assert.equal(interrupts, 0);
+          assert.isEmpty(harness.terminalEvents());
+          yield* TestClock.adjust("60 seconds");
+        }
         if (steering !== undefined) yield* Fiber.join(steering);
         if (outcome === "stop-continued") {
           yield* harness.until(() =>
@@ -8856,13 +8917,22 @@ describe("CodexAdapter post-settle continuation", () => {
           : outcome === "stop" ||
               outcome === "stop-continued" ||
               outcome === "stop-starting" ||
+              outcome === "stop-queued" ||
               outcome === "stop-before-refusal"
             ? "interrupted"
             : "failed",
       );
       assert.lengthOf(starts, 1 + retries);
-      if (outcome === "stop-starting" || outcome === "stop-before-refusal")
-        assert.equal(interrupts, 0, "Stop cannot interrupt a pending, unbound native turn");
+      if (
+        outcome === "stop-starting" ||
+        outcome === "stop-queued" ||
+        outcome === "stop-before-refusal"
+      )
+        assert.equal(
+          interrupts,
+          outcome === "stop-before-refusal" ? 0 : 1,
+          "Stop interrupts the pending retry only once Codex names its turn",
+        );
       assert.lengthOf(harness.terminalEvents(), 1);
       assert.lengthOf(
         harness.events.filter(
@@ -21773,150 +21843,237 @@ describe("CodexAdapter post-settle continuation (Jones retained)", () => {
     ),
   );
 
-  it.effect.each(["ordinary Stop", "retained Stop"] as const)(
-    "bounds the caller when a queued native turn has not started (%s)",
-    (kind) =>
-      Effect.gen(function* () {
-        const retained = kind === "retained Stop";
-        const nativeThreadId = "early-stop-thread";
-        const nativeTurnId = "early-stop-turn";
-        const prompt = "Run a command.";
-        const preamble = codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt });
-        const transcript = makeCodexReplayTranscript({
-          scenario: "early-stop-never-starts",
-          entries: [
-            ...preamble.slice(0, -2),
-            {
-              type: "emit_inbound",
-              label: "turn/start/queued",
-              frame: {
-                id: 3,
-                result: {
-                  turn: {
-                    ...makeCodexReplayTurn({ id: nativeTurnId, status: "inProgress" }),
-                    startedAt: null,
-                  },
+  it.effect.each([
+    "ordinary Stop",
+    "retained Stop",
+    "cancelled Stop",
+    "Stop for another attempt",
+    "newer turn",
+  ] as const)("bounds the caller when a queued native turn has not started (%s)", (kind) =>
+    Effect.gen(function* () {
+      const retained = kind === "retained Stop";
+      const newerTurn = kind === "newer turn";
+      const interruptsLateStart = !newerTurn && kind !== "Stop for another attempt";
+      const nativeThreadId = "early-stop-thread";
+      const nativeTurnId = "early-stop-turn";
+      const prompt = "Run a command.";
+      const preamble = codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt });
+      const transcript = makeCodexReplayTranscript({
+        scenario: "early-stop-never-starts",
+        entries: [
+          ...preamble.slice(0, -2),
+          {
+            type: "emit_inbound",
+            label: "turn/start/queued",
+            frame: {
+              id: 3,
+              result: {
+                turn: {
+                  ...makeCodexReplayTurn({ id: nativeTurnId, status: "inProgress" }),
+                  startedAt: null,
                 },
               },
             },
-            ...(retained
-              ? [
-                  {
-                    type: "emit_inbound" as const,
-                    label: "late native start",
-                    afterMs: 20_000,
-                    frame: {
-                      method: "turn/started",
-                      params: {
-                        threadId: nativeThreadId,
-                        turn: makeCodexReplayTurn({ id: nativeTurnId, status: "inProgress" }),
+          },
+          ...(newerTurn
+            ? [
+                {
+                  type: "emit_inbound" as const,
+                  label: "queued turn ended before native start",
+                  afterMs: 20_000,
+                  frame: {
+                    method: "turn/completed",
+                    params: {
+                      threadId: nativeThreadId,
+                      turn: {
+                        ...makeCodexReplayTurn({ id: nativeTurnId, status: "interrupted" }),
+                        startedAt: null,
                       },
                     },
                   },
-                  {
-                    type: "expect_outbound" as const,
-                    label: "turn/interrupt",
-                    frame: {
-                      id: 4,
-                      method: "turn/interrupt",
-                      params: { threadId: nativeThreadId, turnId: nativeTurnId },
+                },
+                ...codexReplayPreamble({
+                  nativeThreadId,
+                  nativeTurnId: "newer-turn",
+                  prompt: "Newer request",
+                })
+                  .slice(-3)
+                  .map((entry) =>
+                    (entry.type === "expect_outbound" || entry.type === "emit_inbound") &&
+                    Predicate.isObject(entry.frame) &&
+                    "id" in entry.frame
+                      ? { ...entry, frame: { ...entry.frame, id: 4 } }
+                      : entry,
+                  ),
+                {
+                  type: "emit_inbound" as const,
+                  label: "newer turn completed",
+                  afterMs: 20_000,
+                  frame: {
+                    method: "turn/completed",
+                    params: {
+                      threadId: nativeThreadId,
+                      turn: makeCodexReplayTurn({ id: "newer-turn", status: "completed" }),
                     },
                   },
-                  {
-                    type: "emit_inbound" as const,
-                    label: "interrupt reply",
-                    frame: { id: 4, result: {} },
+                },
+              ]
+            : [
+                {
+                  type: "emit_inbound" as const,
+                  label: "late native start",
+                  afterMs: 20_000,
+                  frame: {
+                    method: "turn/started",
+                    params: {
+                      threadId: nativeThreadId,
+                      turn: makeCodexReplayTurn({ id: nativeTurnId, status: "inProgress" }),
+                    },
                   },
-                  {
-                    type: "emit_inbound" as const,
-                    label: "interrupted native turn",
-                    frame: {
-                      method: "turn/completed",
-                      params: {
-                        threadId: nativeThreadId,
-                        turn: makeCodexReplayTurn({ id: nativeTurnId, status: "interrupted" }),
+                },
+                ...(interruptsLateStart
+                  ? [
+                      {
+                        type: "expect_outbound" as const,
+                        label: "turn/interrupt",
+                        frame: {
+                          id: 4,
+                          method: "turn/interrupt",
+                          params: { threadId: nativeThreadId, turnId: nativeTurnId },
+                        },
                       },
+                      {
+                        type: "emit_inbound" as const,
+                        label: "interrupt reply",
+                        frame: { id: 4, result: {} },
+                      },
+                    ]
+                  : []),
+                {
+                  type: "emit_inbound" as const,
+                  label: "native turn ended",
+                  frame: {
+                    method: "turn/completed",
+                    params: {
+                      threadId: nativeThreadId,
+                      turn: makeCodexReplayTurn({
+                        id: nativeTurnId,
+                        status: interruptsLateStart ? "interrupted" : "completed",
+                      }),
                     },
                   },
-                ]
-              : []),
-          ],
-        });
-        let interruptsSent = 0;
-        const harness = yield* makeCodexReplayHarness(
-          transcript,
-          () => Effect.void,
-          (method) =>
-            Effect.sync(() => {
-              if (method === "turn/interrupt") interruptsSent++;
-            }),
+                },
+              ]),
+        ],
+      });
+      let interruptsSent = 0;
+      const harness = yield* makeCodexReplayHarness(
+        transcript,
+        () => Effect.void,
+        (method) =>
+          Effect.sync(() => {
+            if (method === "turn/interrupt") interruptsSent++;
+          }),
+      );
+      const start = harness.runtime.startTurn(
+        makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("early-stop-attempt"),
+          text: prompt,
+        }),
+      );
+      // The queued observer missed the earlier commit. The retained call is the fallback.
+      yield* retained
+        ? start.pipe(
+            Effect.provideService(CodexQueuedStartStop, () => ({
+              wasStopped: Effect.succeed(false),
+              awaitStop: Effect.succeed(false),
+            })),
+          )
+        : start;
+      const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
+        driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
+        nativeTurnId,
+      });
+      const interrupt = yield* harness.runtime
+        .interruptTurn({
+          providerThread: harness.providerThread,
+          providerTurnId,
+          retainStopAfterCallerTimeout: retained,
+          ...(kind === "Stop for another attempt"
+            ? { committedQueuedStopAttemptId: RunAttemptId.make("another-attempt") }
+            : {}),
+        })
+        .pipe(Effect.result, Effect.forkScoped);
+      if (kind === "cancelled Stop") {
+        yield* TestClock.adjust("1 second");
+        yield* Fiber.interrupt(interrupt);
+        yield* TestClock.adjust("9 seconds");
+      } else {
+        yield* TestClock.adjust("10 seconds");
+        const stopped = yield* Fiber.join(interrupt);
+        assert.equal(
+          stopped._tag === "Failure" && stopped.failure._tag,
+          kind === "Stop for another attempt"
+            ? "ProviderAdapterInterruptError"
+            : "ProviderAdapterInterruptTimeoutError",
         );
-        const start = harness.runtime.startTurn(
-          makeCodexTestTurnInput({
+      }
+      assert.lengthOf(
+        harness.terminalEvents(),
+        0,
+        "Stop cannot invent a native terminal without start or interrupt acknowledgement",
+      );
+      const rootUpdates = harness.events.filter(
+        (
+          event,
+        ): event is Extract<
+          ProviderAdapter.ProviderAdapterEvent,
+          { type: "provider_turn.updated" }
+        > => event.type === "provider_turn.updated" && event.threadId === harness.threadId,
+      );
+      assert.equal(rootUpdates.at(-1)?.providerTurn.status, "running");
+      assert.equal(interruptsSent, 0, "An unstarted native turn must not receive turn/interrupt");
+      yield* TestClock.adjust("10 seconds");
+      yield* harness.firstTerminal;
+      if (newerTurn) {
+        yield* harness.runtime.startTurn({
+          ...makeCodexTestTurnInput({
             threadId: harness.threadId,
             providerThread: harness.providerThread,
             now: yield* DateTime.now,
-            attemptId: RunAttemptId.make("early-stop-attempt"),
-            text: prompt,
+            attemptId: RunAttemptId.make("newer-attempt"),
+            text: "Newer request",
           }),
-        );
-        // The queued observer missed the earlier commit. The retained call is the fallback.
-        yield* retained
-          ? start.pipe(
-              Effect.provideService(CodexQueuedStartStop, () => ({
-                wasStopped: Effect.succeed(false),
-                awaitStop: Effect.succeed(false),
-              })),
-            )
-          : start;
-        const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-          driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
-          nativeTurnId,
+          providerTurnOrdinal: 2,
         });
-        const interrupt = yield* harness.runtime
-          .interruptTurn({
-            providerThread: harness.providerThread,
-            providerTurnId,
-            retainStopAfterCallerTimeout: retained,
-          })
-          .pipe(Effect.exit, Effect.forkScoped);
-        yield* TestClock.adjust("10 seconds");
-        assert.equal((yield* Fiber.join(interrupt))._tag, "Failure");
-        assert.lengthOf(
-          harness.terminalEvents(),
-          0,
-          "Stop cannot invent a native terminal without start or interrupt acknowledgement",
-        );
-        const rootUpdates = harness.events.filter(
-          (
-            event,
-          ): event is Extract<
-            ProviderAdapter.ProviderAdapterEvent,
-            { type: "provider_turn.updated" }
-          > => event.type === "provider_turn.updated" && event.threadId === harness.threadId,
-        );
-        assert.equal(rootUpdates.at(-1)?.providerTurn.status, "running");
-        assert.equal(interruptsSent, 0, "An unstarted native turn must not receive turn/interrupt");
-        if (retained) {
-          yield* TestClock.adjust("10 seconds");
-          assert.equal(interruptsSent, 1, "The retained Stop must reach the late native start");
-          yield* harness.firstTerminal;
-          assert.deepEqual(
-            harness.terminalEvents().map(({ status }) => status),
-            ["interrupted"],
-          );
-        }
-        assert.isFalse(yield* harness.hasPendingBackgroundWork);
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            layerIdAllocatorWithRandom,
-            McpProviderSessions.layer,
-            layerNodeServicesWithCrypto,
-          ),
+        yield* TestClock.adjust("20 seconds");
+        yield* harness.awaitTerminal(2);
+      }
+      assert.equal(
+        interruptsSent,
+        interruptsLateStart ? 1 : 0,
+        "Only the late start this Stop named is interrupted",
+      );
+      assert.deepEqual(
+        harness.terminalEvents().map(({ status }) => status),
+        newerTurn
+          ? ["interrupted", "completed"]
+          : [interruptsLateStart ? "interrupted" : "completed"],
+      );
+      assert.isFalse(yield* harness.hasPendingBackgroundWork);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          layerIdAllocatorWithRandom,
+          McpProviderSessions.layer,
+          layerNodeServicesWithCrypto,
         ),
       ),
+    ),
   );
 
   it.effect.each(["deadline", "caller-cancel", "wrong-turn"] as const)(
