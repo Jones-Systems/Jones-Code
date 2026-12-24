@@ -17,6 +17,13 @@ t3 trace summary --since 30m --limit 40
 # Set T3CODE_TRACE_FILE=/path/to/server.trace.ndjson for dev or copied traces
 ```
 
+The main trace can rotate within minutes on a busy server. Two smaller logs beside it last longer and use the same record format:
+
+- `failed-spans.ndjson`: every span that ended in failure, 20 MB in total with its four backups. Look here first for a thread that did not start. **Settings → Diagnostics** includes these failures.
+- `slow-spans.ndjson`: every span of one second or longer, 8 MiB in total with its three backups.
+
+`t3 trace summary` reads only the file it is given. For older failures, set `T3CODE_TRACE_FILE` to the `failed-spans.ndjson` path.
+
 Logs emitted inside an active span (`Effect.log*`) attach as span events unless `T3CODE_OTLP_LOGS_URL` is configured (which exports all log records directly to avoid duplicates).
 
 Event-loop stalls (>2 s) write `server.eventLoop.stall` spans and append to `event-loop-stalls.ndjson` beside the trace file. SQLite spans carry `db.connection` (`writer`/`reader`) and `db.lock_wait_ms` (queue wait off the event loop—subtract it before blaming query speed). Metrics live only in-process unless OTLP export is enabled.

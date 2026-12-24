@@ -5327,7 +5327,7 @@
     {
       "id": "slow-span-log",
       "tests": ["apps/server/src/jones/resourceTelemetry/ProcessAttribution.test.ts"],
-      "scope": "The server trace sink also writes spans lasting at least one second, and spans that end in failure, to a separate rotating slow-spans.ndjson (2 MiB, 3 files) beside the server trace, so slow starts and stalls stay attributable after the main trace rotates. The main trace's format, size and rotation are unchanged."
+      "scope": "The server trace sink also writes spans lasting at least one second to a rotating slow-spans.ndjson (2 MiB, 3 backups) and spans that end in failure to a rotating failed-spans.ndjson (4 MB, 4 backups), both beside the server trace, so slow starts, stalls and failed starts stay attributable after the main trace rotates. The server's trace diagnostics also read the failed-span log and count a failure once when both files hold it. The main trace's format, size and rotation are unchanged."
     },
     {
       "id": "boolean-option-values",
