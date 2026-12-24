@@ -5413,7 +5413,6 @@
       "id": "browser-engine",
       "tests": [
         "apps/server/src/jones/browserEngine/EngineContexts.test.ts",
-        "apps/server/src/jones/browserEngine/installedChrome.test.ts",
         "apps/web/src/jones/browserEngine/BrowserEngineSettings.browser.test.tsx",
         "apps/server/src/preview/Manager.test.ts",
         "apps/server/src/policy/ManagedPolicy.test.ts",

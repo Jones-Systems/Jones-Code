@@ -6,7 +6,6 @@
     "apps/server/src/jones/browserEngine/EngineContexts.test.ts",
     "apps/server/src/jones/browserEngine/EngineContexts.ts",
     "apps/server/src/jones/browserEngine/firstPaint.ts",
-    "apps/server/src/jones/browserEngine/installedChrome.test.ts",
     "apps/server/src/jones/browserEngine/installedChrome.ts",
     "apps/web/src/jones/browserEngine/BrowserEngineSettings.browser.test.tsx",
     "apps/web/src/jones/browserEngine/BrowserEngineSettings.tsx",
