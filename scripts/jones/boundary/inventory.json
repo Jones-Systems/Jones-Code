@@ -2964,8 +2964,6 @@
     "scripts/jones/analysis/foreignBindings.test.ts": "jones-owned",
     "scripts/jones/analysis/foreignBindings.ts": "jones-owned",
     "scripts/jones/analysis/foreignDeclarations.ts": "jones-owned",
-    "scripts/jones/boundary/checks.json": "policy",
-    "scripts/jones/boundary/features.json": "policy",
     "scripts/jones/boundary/fragments/action-worker-efficiency.json": "jones-owned",
     "scripts/jones/boundary/fragments/agent-app-identity.json": "policy",
     "scripts/jones/boundary/fragments/agent-message-header.json": "jones-owned",

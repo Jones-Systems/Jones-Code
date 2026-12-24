@@ -428,10 +428,11 @@ runner follow the [test runner inventory](./test-runners.md). CI also runs the f
 and the jobs listed in the summary.
 
 For provider lifecycle, thread admission, or selection hooks, also run the affected Jones
-integration commands from [the maintained check recipes](../../scripts/jones/boundary/checks.json)
-(`jones-provider-core-reliability`, plus the affected provider retirement and selection groups)
-at the implementation checkpoint and before publication. Keep the changed-file checks for quick
-iteration; `check:changed` does not automatically consume those integration recipes. Await the
+integration tests at the implementation checkpoint and before publication. They sit beside the
+code they cover, mainly under `apps/server/src/jones/provider/`,
+`apps/server/src/jones/orchestration/`, the `apps/server/src/jones/orchestration-sync-*/`
+folders and `apps/server/src/jones/settlementRestore/`. Keep the changed-file checks for quick
+iteration; `check:changed` runs only the test files beside the changed files. Await the
 specific run or effect's completion in asynchronous tests; a worker drain alone does not join
 work already claimed by another daemon lane.
 

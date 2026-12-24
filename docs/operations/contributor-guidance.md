@@ -47,10 +47,8 @@ code merely to fit this table.
   when the integration harness requires it, and record that exception. Keep
   meaningful application integration coverage for both sides.
 - **Boundary accounting.** Update the affected feature fragment under
-  `scripts/jones/boundary/fragments/`, and the applicable
-  [inventory](../../scripts/jones/boundary/inventory.json),
-  [feature coverage](../../scripts/jones/boundary/features.json) and
-  [check mapping](../../scripts/jones/boundary/checks.json).
+  `scripts/jones/boundary/fragments/` and, when it applies, the
+  [inventory](../../scripts/jones/boundary/inventory.json).
   Record hooks, accepted shared edits, imports from upstream into Jones,
   test exceptions and removed paths. Run the following from the repository root
   on a supported Node version:
