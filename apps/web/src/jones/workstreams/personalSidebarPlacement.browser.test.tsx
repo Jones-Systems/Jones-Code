@@ -1836,12 +1836,15 @@ it.each(["header", "blank list", "pinned header"] as const)(
         const dropTarget = target === "blank list" ? list : destination.querySelector("button")!;
         const fraction = target === "blank list" ? 0.9 : 0.5;
         await beginDrag(row("moving"));
+        if (target === "blank list") {
+          // Read before the move: the insertion gap then fills this space.
+          const { left, top, width, height } = list.getBoundingClientRect();
+          expect(document.elementFromPoint(left + width / 2, top + height * fraction)).toBe(list);
+        }
         let landing!: PointerEvent;
         await act(() => {
           landing = press(document, "pointermove", dropTarget, fraction);
         });
-        if (target === "blank list")
-          expect(document.elementFromPoint(landing.clientX, landing.clientY)).toBe(list);
         if (target === "blank list") expect(insertion()?.previousElementSibling).toBe(row("pin"));
         else expect(insertion()).toBeNull();
         await act(() => pressAt(document, "pointerup", landing));
