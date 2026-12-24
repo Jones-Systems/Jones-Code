@@ -2808,7 +2808,6 @@
         "apps/server/src/jones/orchestration-sync-53b686f2/ThreadStop.test.ts",
         "apps/server/src/jones/persistence/Migrations/163_JonesRemoteSendReceipts.test.ts",
         "apps/server/src/jones/remoteDelegation/SendPreparation.test.ts",
-        "apps/server/src/jones/remoteDelegation/RelinkFollow.test.ts",
         "packages/contracts/src/jones/remoteFollowUpReceipt.test.ts",
         "apps/server/src/jones/orchestration-sync-597f909c/ThreadLaunchService.test.ts"
       ],
