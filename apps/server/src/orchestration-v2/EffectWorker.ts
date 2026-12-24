@@ -1,5 +1,6 @@
 import { TASK_OWNED_STOP_RECEIPT } from "../jones/remoteDelegation/StopScope.ts";
 import { interactiveRead } from "../jones/serverParallelism/readClassification.ts";
+import { keepRunning } from "../jones/liveness/keepRunning.ts";
 import { withRuntimeUseClaim } from "../jones/cleanup/RuntimeUseClaim.ts";
 import { isAccountTransferDetach } from "../jones/providerRetirement/accountTransferRetirement.ts";
 import {
@@ -2139,13 +2140,11 @@ export const runDaemonWithOptions = (options: OrchestrationEffectDaemonOptions =
         : DEFAULT_EFFECT_WORKER_LIVENESS_POLL_INTERVAL_MS;
       const legacyCleanup = yield* Effect.serviceOption(LegacyCleanup.TerminalCleanupWorker);
       if (Option.isSome(legacyCleanup)) {
-        yield* Effect.gen(function* () {
-          let previousUnresolved = -1;
+        let previousUnresolved = -1;
+        const cleanUp = Effect.gen(function* () {
           while (true) {
             const result = yield* legacyCleanup.value.drain().pipe(Effect.exit);
             if (Exit.isFailure(result)) {
-              if (Cause.hasInterruptsOnly(result.cause))
-                return yield* Effect.failCause(result.cause);
               yield* Effect.logWarning("Private legacy cleanup remains unresolved", result.cause);
             } else if (result.value.unresolved !== previousUnresolved) {
               previousUnresolved = result.value.unresolved;
@@ -2161,7 +2160,8 @@ export const runDaemonWithOptions = (options: OrchestrationEffectDaemonOptions =
               Effect.sleep(Duration.millis(livenessPollIntervalMs)),
             );
           }
-        }).pipe(Effect.forkIn(scope));
+        });
+        yield* keepRunning("legacy-terminal-cleanup", cleanUp);
       }
 
       // Each lane owns its own worker pool, hard fiber semaphore, and wakeup queue

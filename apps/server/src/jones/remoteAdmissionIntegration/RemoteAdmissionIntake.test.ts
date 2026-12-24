@@ -57,6 +57,7 @@ import migrateIntegration from "../persistence/Migrations/118_JonesRemoteAdmissi
 import migrateResults from "../persistence/Migrations/133_JonesThreadResultDependencies.ts";
 import migrateQuestionAnswers from "../persistence/Migrations/178_JonesRemoteAdmissionQuestionAnswers.ts";
 import * as Admission from "../remoteAdmission/RemoteAdmission.ts";
+import { interruptedSql } from "../liveness/interruptedSql.testkit.ts";
 import * as Intake from "./RemoteAdmissionIntake.ts";
 import { isRemoteAdmissionOwner } from "./owner.ts";
 import { screensRemoteOperation } from "./operations.ts";
@@ -2008,4 +2009,50 @@ it.effect.each(["linked", "independent", "unproven reserved identity"] as const)
       ).toEqual([{ result_sequence: sequence }]);
       expect(replayed).toBe(0);
     }).pipe(Effect.provide(CommandReceipts.layer.pipe(Layer.provideMerge(memory)))),
+);
+
+it.effect.each([
+  ["the approved scan", "WHERE status IN ('passed','approved') ORDER BY created_at"],
+  ["startup recovery", "WHERE status = 'dispatching'"],
+] as const)(
+  "dispatches approved requests after %s inherits an interrupt, until shutdown",
+  ([, query]) =>
+    Effect.gen(function* () {
+      const scans = { interrupts: 0, statements: 0 };
+      const interrupted = Layer.effect(
+        SqlClient.SqlClient,
+        Effect.map(SqlClient.SqlClient, (sql) => {
+          const faulty = interruptedSql(sql, (statement) => statement.includes(query));
+          faulty.state.interrupts = 1;
+          const counted = interruptedSql(faulty.client, (statement) =>
+            statement.includes("WHERE status IN ('passed','approved') ORDER BY created_at"),
+          );
+          Object.defineProperty(scans, "interrupts", { get: () => faulty.state.interrupts });
+          Object.defineProperty(scans, "statements", { get: () => counted.state.statements });
+          return counted.client;
+        }),
+      ).pipe(Layer.provideMerge(memory));
+      yield* Effect.gen(function* () {
+        const intake = yield* Intake.RemoteAdmissionIntake;
+        const admissions = yield* Admission.RemoteAdmission;
+        yield* enable(intake);
+        let calls = 0;
+        intake.register("t3_thread_launch", () => Effect.sync(() => ++calls), target);
+        yield* intake.invoke("t3_thread_launch", input, invocation).pipe(Effect.ignore);
+        const held = (yield* intake.snapshot()).pending[0]!;
+        yield* admissions.resolve({
+          ...held,
+          decision: "approve",
+          principal: { kind: "human-owner", subject: "owner" },
+        });
+        yield* intake.resumeApproved();
+        yield* TestClock.adjust("2 seconds");
+        expect(scans.interrupts).toBe(0);
+        expect((yield* awaitDispatched(held.id)).status).toBe("dispatched");
+        expect(calls).toBe(1);
+      }).pipe(Effect.provide(fixture(() => Effect.succeed(hold), interrupted)));
+      const stopped = scans.statements;
+      yield* TestClock.adjust("1 minute");
+      expect(scans.statements).toBe(stopped);
+    }),
 );

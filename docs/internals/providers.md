@@ -120,7 +120,8 @@ can rejoin the observer without repeating the retirement request.
 A session whose event stream died must not hold its thread. Its finalizer still
 stops the native processes; after a proven exit it waits only briefly for
 final events the lost consumer will never confirm. An exit proven after the
-finalizer gave up still completes the retirement. The next run waits for that
+finalizer gave up still completes the retirement, and with it any sign-out or
+background work that close was holding. The next run waits for that
 closure within the same 110 seconds, whichever provider it selects. An exit
 that is never proven keeps the fence.
 
@@ -133,8 +134,8 @@ gets its own process.
 ## Setup must not happen as a health-check side effect
 
 Opening a provider session can start MCP servers, run hooks, or launch a login browser.
-[Grok probes](../../packages/provider-grok/src/server/status.ts) avoid authentication and
-session creation for this reason. Antigravity likewise reserves authenticated catalog sessions for
+[Kiro's check](../../packages/provider-kiro/src/server/status.ts) does not list models while signed
+out for this reason. Antigravity likewise reserves authenticated catalog sessions for
 explicit setup or model refresh; background checks use initialization only.
 
 [Antigravity sign-in](../../apps/server/src/provider/AntigravityAuth.ts) belongs to the initiating

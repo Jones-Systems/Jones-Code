@@ -287,6 +287,8 @@ const verifyClaudeAccount = Effect.fn("AccountRouting.verifyClaudeAccount")(func
   return fleet === undefined ? undefined : { identity, companionBinary: fleet.companionBinary };
 });
 
+export { verifyClaudeAccount };
+
 export const verifyClaudeAutoIdentity = (input: Parameters<typeof verifyClaudeAccount>[0]) =>
   verifyClaudeAccount(input).pipe(Effect.map((account) => account?.identity));
 
@@ -362,7 +364,8 @@ export function claudeAutoModels(
   });
 }
 
-const probeCompanion = Effect.fn("AccountRouting.probeCompanion")(function* (
+/** Reads the companion. "unverified" means it answered, but not as this account's subscription. */
+export const readClaudeCompanion = Effect.fn("AccountRouting.probeCompanion")(function* (
   input: {
     readonly accountConfigPath: string;
     readonly configDir: string;
@@ -382,16 +385,21 @@ const probeCompanion = Effect.fn("AccountRouting.probeCompanion")(function* (
     true,
     usageAccess,
   ).pipe(Effect.orElseSucceed(() => undefined));
+  if (!probe) return;
   if (
-    probe &&
     hasClaudeSubscription(probe) &&
     probe.settingsForRouting?.every((settings) => !hasAlternateSettings(settings)) &&
     (yield* verifyClaudeAutoIdentity({ ...input, usageAccess, binaryPath, account: probe })) ===
       identity
   )
     return probe;
-  return;
+  return "unverified" as const;
 });
+
+const probeCompanion = (...input: Parameters<typeof readClaudeCompanion>) =>
+  readClaudeCompanion(...input).pipe(
+    Effect.map((companion) => (companion === "unverified" ? undefined : companion)),
+  );
 
 // Re-discover the controlled launcher and re-bind the companion immediately
 // before prompt offer. Missing or negative evidence never authorizes a wrapper.

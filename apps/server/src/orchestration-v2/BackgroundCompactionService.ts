@@ -19,6 +19,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
+import { keepRunning } from "../jones/liveness/keepRunning.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
@@ -531,7 +532,25 @@ export const make = Effect.gen(function* () {
         { onlyIfMissing: true },
       );
     });
-    yield* forkParked(Stream.runForEach(events, onEvent));
+    yield* keepRunning(
+      "background-compaction.events",
+      // Events missed while the stream was down may have invalidated any copy held so far.
+      drop(() => true, "event stream restarted").pipe(
+        Effect.andThen(
+          Stream.runForEach(events, (event) =>
+            onEvent(event).pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("background compaction event failed", {
+                  threadId: event.threadId,
+                  cause,
+                }),
+              ),
+            ),
+          ),
+        ),
+      ),
+      forkParked,
+    );
     yield* forkParked(
       settings.streamChanges.pipe(
         Stream.map((current) => current.backgroundCompactionEnabled),

@@ -6,6 +6,7 @@ import { ClaudeSettings, DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/sett
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
 import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
+import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageLimits";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -31,7 +32,7 @@ import {
   claudeUsageResponseToLimits,
   makeClaudeScopedLimitNames,
 } from "../../provider/claudeUsageLimits.ts";
-import { checkClaudeUsageLimits } from "./claudeUsageProbe.ts";
+import { checkClaudeUsageLimits, type ClaudeCompanionUsage } from "./claudeUsageProbe.ts";
 import { makeClaudeFullCapabilitiesProbe } from "./claudeUsageProbe.full.ts";
 
 const layerTest = Layer.mergeAll(
@@ -503,6 +504,83 @@ describe("Claude full provider refresh", () => {
       const probes = yield* Ref.get(test.probes);
       yield* test.probe();
       assert.strictEqual(yield* Ref.get(test.probes), probes + 1);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("keeps a companion's bars through a failed read, but not for another account", () =>
+    Effect.gen(function* () {
+      const test = yield* makeScenario();
+      const first = yield* test.refresh;
+      assert.isDefined(first);
+      const { usageLimits: _limits, ...rest } = first;
+      const initial: ServerProvider = { ...rest, auth: { status: "authenticated" } };
+      const { usage, ...signIn } = fixture("a");
+      const setupToken: ClaudeCapabilitiesProbe = {
+        ...signIn,
+        email: undefined,
+        subscriptionType: undefined,
+        tokenSource: "CLAUDE_CODE_OAUTH_TOKEN",
+        usage: { rate_limits_available: false, rate_limits: null },
+      };
+      const good: ClaudeCompanionUsage = {
+        usageScope: "a",
+        usage: usage!,
+        usageCheckedAt: measuredAt,
+      };
+      const companion = yield* Ref.make<ClaudeCompanionUsage>(good);
+      const lane = {
+        ...test.identity,
+        readCompanionUsage: () => Ref.get(companion),
+        probeCapabilities: Effect.succeed(setupToken),
+        recordLimitNames: () => Effect.void,
+      };
+      const full = yield* makeClaudeFullCapabilitiesProbe({
+        ...lane,
+        cacheKey: "companion",
+        prepareModelRoutes: () => Effect.succeed(Effect.void),
+      });
+      const provider = yield* makeProvider({
+        initial,
+        checkProvider: full.check(false, (probe) =>
+          probe.capabilities.pipe(
+            Effect.orDie,
+            Effect.map((capabilities) => ({
+              ...initial,
+              usageLimits: capabilities?.usage
+                ? claudeUsageResponseToLimits({
+                    response: capabilities.usage,
+                    checkedAt: measuredAt,
+                  }).limits
+                : makeUnavailableUsageLimits({ checkedAt: measuredAt, reason: "probeFailed" }),
+            })),
+          ),
+        ),
+        checkUsageLimits: checkClaudeUsageLimits({
+          ...lane,
+          enabled: true,
+          readCurrentSnapshot: Effect.succeed(initial),
+          discardAccountCaches: full.discardAccountCaches,
+        }),
+      });
+      const barsAfter = Effect.fnUntraced(function* (
+        run: Effect.Effect<unknown>,
+        reading: ClaudeCompanionUsage,
+      ) {
+        yield* Ref.set(companion, reading);
+        yield* run;
+        return (yield* provider.getSnapshot).usageLimits?.windows.length;
+      });
+      for (const run of [provider.refreshUsage!().pipe(Effect.orDie), provider.refresh]) {
+        assert.strictEqual(yield* barsAfter(run, good), 2);
+        assert.strictEqual(
+          yield* barsAfter(run, { usageScope: "a", unavailable: { reason: "probeFailed" } }),
+          2,
+        );
+        assert.strictEqual(
+          yield* barsAfter(run, { usageScope: null, unavailable: { reason: "unsupported" } }),
+          0,
+        );
+      }
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 });

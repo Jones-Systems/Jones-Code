@@ -17,7 +17,8 @@ Deleting a profile keeps its Workstreams and threads, which then appear only in 
 - Right-click a Workstream and choose **Move to profile**. Its threads follow it.
 - Right-click a thread that has no Workstream and choose **Move to profile**. You can select several
   threads first.
-- A new Workstream joins the selected profile.
+- A new Workstream joins the selected profile. To put it in another profile, or in none, use the profile
+  picker in the **New Workstream** form.
 - A new thread starts in the selected profile. Change it beside the Workstream picker before you send.
   If you switch profiles while the new thread is still empty, it follows you.
 

@@ -3950,6 +3950,11 @@ const make = Effect.gen(function* () {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
         yield* beforeWrite;
+        yield* DelegatedTaskWorkspace.assertUnattachedDelegation({
+          parentThreadId: scope.thread.threadId,
+          strategy: input.workspaceStrategy,
+          git: gitDriver,
+        });
         if (input.accountRouting !== undefined) return yield* localAccountRoutingRequired();
         // The task's child runs as an ordinary thread there; this thread keeps the task.
         const delegationLookup = yield* remoteDelegation.delegate(scope, {
@@ -4088,6 +4093,12 @@ const make = Effect.gen(function* () {
           });
           const autoProject =
             routing === undefined ? undefined : yield* requireProject(childProject.projectId);
+          yield* DelegatedTaskWorkspace.assertUnattachedDelegation({
+            parentThreadId: scope.thread.threadId,
+            strategy: input.workspaceStrategy,
+            project: requireProject(childProject.projectId),
+            git: gitDriver,
+          });
           let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined =
             yield* DelegatedTaskWorkspace.resolveExplicitDelegatedTaskWorkspace({
               request: input,
