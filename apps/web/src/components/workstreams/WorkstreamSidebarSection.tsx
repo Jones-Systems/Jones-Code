@@ -1025,9 +1025,11 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
       '[data-slot="scroll-area-viewport"]',
     );
     if (!viewport) return;
-    const scroll = createSidebarDragAutoScroll(viewport, (point) => updateScrolledInsertion(point), {
-      nativeDrag: true,
-    });
+    const scroll = createSidebarDragAutoScroll(
+      viewport,
+      (point) => updateScrolledInsertion(point),
+      { nativeDrag: true },
+    );
     const listeners = new AbortController();
     const { signal } = listeners;
     const { ownerDocument } = viewport;

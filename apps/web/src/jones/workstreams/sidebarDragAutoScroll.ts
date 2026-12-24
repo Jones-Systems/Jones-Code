@@ -1,8 +1,10 @@
 type Point = { x: number; y: number };
 
+/** Paired with the rule in sidebarAppearance.workstreams.css. */
+const layoutAttribute = "data-jones-drag-scrolling";
 /** Speeds in CSS pixels per second. */
-const EDGE_SPEED = 1200;
-const MAX_SPEED = 4000;
+const EDGE_SPEED = 2000;
+const MAX_SPEED = 5000;
 /** Time constant for easing toward a new speed, so sparse drag events do not step the motion. */
 const EASE_MS = 70;
 /** Long frames still cover their distance, up to a stall that would read as a jump. */
@@ -30,6 +32,25 @@ export function createSidebarDragAutoScroll(
   let speed = 0;
   let position = 0;
 
+  /**
+   * Offscreen cards hold an estimated height until they come near, so a wrapped title pushes the
+   * list down mid-scroll. Lay every card out once, when scrolling first starts, and keep the rows
+   * under the pointer where they are.
+   */
+  const layOutCards = () => {
+    if (!viewport || viewport.hasAttribute(layoutAttribute)) return;
+    const { top } = viewport.getBoundingClientRect();
+    let anchor: { card: Element; top: number } | null = null;
+    for (const card of viewport.querySelectorAll("[data-jones-sidebar-card]")) {
+      const bounds = card.getBoundingClientRect();
+      if (bounds.height > 0 && bounds.bottom > top) {
+        anchor = { card, top: bounds.top };
+        break;
+      }
+    }
+    viewport.setAttribute(layoutAttribute, "");
+    if (anchor) viewport.scrollTop += anchor.card.getBoundingClientRect().top - anchor.top;
+  };
   const targetSpeed = () => {
     if (!viewport || !point) return 0;
     const bounds = viewport.getBoundingClientRect();
@@ -64,6 +85,7 @@ export function createSidebarDragAutoScroll(
       stop();
       return;
     }
+    layOutCards();
     const before = viewport.scrollTop;
     // Keep the fraction the browser rounds away, but follow any scroll that was not ours.
     if (previousTime === null || (!nativeDrag && Math.abs(before - position) > 1)) {
@@ -87,6 +109,10 @@ export function createSidebarDragAutoScroll(
       if (targetSpeed() === 0) stop();
       else if (frame === null) frame = view.requestAnimationFrame(tick);
     },
-    dispose: stop,
+    dispose() {
+      stop();
+      // Cards remember the height they were laid out at, so this does not move the list.
+      viewport?.removeAttribute(layoutAttribute);
+    },
   };
 }

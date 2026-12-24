@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import { fakeTimers } from "../../../test/render";
+import "../sidebarAppearance/sidebarAppearance.workstreams.css";
 import { createSidebarDragAutoScroll } from "./sidebarDragAutoScroll";
 
 function fixture(options?: { nativeDrag?: boolean }) {
@@ -58,7 +59,7 @@ describe("sidebar drag edge scrolling", () => {
   });
 
   it.each([
-    { name: "above", near: 135, edge: 100, past: 30, far: 0, sign: -1 },
+    { name: "above", near: 135, edge: 100, past: 60, far: 0, sign: -1 },
     { name: "below", near: 365, edge: 400, past: 440, far: 600, sign: 1 },
   ])("keeps gaining speed as the pointer goes farther $name the list", (at) => {
     using _timers = fakeTimers();
@@ -75,7 +76,7 @@ describe("sidebar drag edge scrolling", () => {
     expect(distances[2]).toBeGreaterThan(distances[1]! * 1.2);
     expect(distances[3]).toBeGreaterThan(distances[2]! * 1.2);
     // The old limit was 600 pixels a second, or 300 here.
-    expect(distances[3]).toBeGreaterThan(1200);
+    expect(distances[3]).toBeGreaterThan(1500);
   });
 
   it("moves in even steps while the browser also scrolls a native drag", () => {
@@ -92,6 +93,44 @@ describe("sidebar drag edge scrolling", () => {
     });
     expect(Math.min(...steps)).toBeGreaterThan(0);
     expect(Math.max(...steps) - Math.min(...steps)).toBeLessThanOrEqual(2);
+  });
+
+  it("does not jump when cards above the view are taller than their estimate", async () => {
+    using f = fixture();
+    const style = document.createElement("style");
+    style.textContent = `@layer utilities {
+      [data-jones-sidebar-card] { content-visibility: auto; contain-intrinsic-size: auto 78px; }
+    }`;
+    const cards = Array.from({ length: 300 }, () => {
+      const card = document.createElement("div");
+      card.dataset.jonesSidebarCard = "";
+      const content = document.createElement("div");
+      content.style.height = "98px";
+      card.append(content);
+      return card;
+    });
+    f.viewport.replaceChildren(style, ...cards);
+    f.viewport.scrollTop = 15_000;
+    // Offscreen cards take their estimated height once the browser has rendered a frame.
+    for (let frame = 0; frame < 3; frame++) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    }
+    const estimated = f.viewport.scrollHeight;
+    const top = f.viewport.getBoundingClientRect().top;
+    const visible = cards.find((card) => card.getBoundingClientRect().top >= top)!;
+
+    using _timers = fakeTimers();
+    f.scroll.move({ x: 120, y: 105 });
+    const moves = Array.from({ length: 10 }, () => {
+      const before = visible.getBoundingClientRect().top;
+      vi.advanceTimersToNextFrame();
+      return visible.getBoundingClientRect().top - before;
+    });
+    expect(f.viewport.scrollHeight).toBeGreaterThan(estimated + 1000);
+    expect(Math.min(...moves)).toBeGreaterThan(0);
+    expect(Math.max(...moves)).toBeLessThan(40);
+    f.scroll.dispose();
+    expect(f.viewport.hasAttribute("data-jones-drag-scrolling")).toBe(false);
   });
 
   it("follows a wheel scroll made during a pointer drag", () => {
