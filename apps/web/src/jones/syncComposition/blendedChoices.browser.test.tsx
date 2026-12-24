@@ -111,17 +111,26 @@ it("starts the Cite actions at the line's left edge after a drag that ends far t
   };
   const toolbar = page.getByRole("toolbar", { name: "Selection actions" });
 
+  const selected = new Promise((resolve) =>
+    document.addEventListener("selectionchange", resolve, { once: true }),
+  );
   window.getSelection()?.selectAllChildren(source);
-  // Let the resize and the native selectionchange pass, so only the drag places the actions.
-  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  // The native selectionchange passes first, so only the drag places the actions.
+  await selected;
   const { left, top } = source.getBoundingClientRect();
   const release = { bubbles: true, button: 0, clientX: left + 220, clientY: top + 8 };
-  source.dispatchEvent(new PointerEvent("pointerdown", { ...release, isPrimary: true }));
-  await expect.element(toolbar).not.toBeInTheDocument();
-  source.dispatchEvent(new PointerEvent("pointerup", { ...release, isPrimary: true }));
-  source.dispatchEvent(new MouseEvent("mouseup", { ...release, detail: 1 }));
+  // A late resize from the viewport change dismisses the actions, so the drag is repeatable.
+  await vi.waitFor(
+    async () => {
+      source.dispatchEvent(new PointerEvent("pointerdown", { ...release, isPrimary: true }));
+      await expect.element(toolbar).not.toBeInTheDocument();
+      source.dispatchEvent(new PointerEvent("pointerup", { ...release, isPrimary: true }));
+      source.dispatchEvent(new MouseEvent("mouseup", { ...release, detail: 1 }));
+      await expect.element(toolbar, { timeout: 1000 }).toBeVisible();
+    },
+    { timeout: 8000 },
+  );
 
-  await expect.element(toolbar).toBeVisible();
   const placed = toolbar.element().getBoundingClientRect();
   expect(placed.left).toBeCloseTo(left, 0);
   expect(placed.bottom).toBeLessThanOrEqual(top);
