@@ -2,10 +2,12 @@ import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as CommandReceipts from "./CommandReceiptStore.ts";
 import { readPendingRecoveryStartSettlements } from "../jones/provider/RecoveryStartParentStop.ts";
 import {
+  admitsPlannedUserResend,
   commitRecoveryResends,
   makeRecoveryUnsentStartProof,
   makeUnsentStartProof,
   recoveryResendEffect,
+  resendCommandId,
 } from "../jones/provider/UnsentStartProof.ts";
 import {
   type CheckedPreparedCheckout,
@@ -563,26 +565,42 @@ export const make = Effect.gen(function* () {
           if (owner !== null) durableRecoverySuccessors.add(run.id);
         }
       }
-      const retryableRuns = yield* Effect.filter(
-        startCandidates.filter(
-          (run) =>
-            retryableMessageIds.has(run.userMessageId) && !durableRecoverySuccessors.has(run.id),
-        ),
-        (run) => certifiedUnsent(projection, run),
-      );
+      const resendsOf = (run: OrchestrationV2ThreadProjection["runs"][number]) =>
+        outbox.listByCommandId(resendCommandId(run)).pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProviderRuntimeRecoveryError({
+                operation: "reconcile",
+                threadId: projection.thread.id,
+                cause,
+              }),
+          ),
+        );
       const resentRuns: Array<OrchestrationV2ThreadProjection["runs"][number]> = [];
       const resends: Array<EffectOutbox.PendingOrchestrationEffectV2> = [];
       for (const run of startCandidates) {
         const message = queuedMessages.find((candidate) => candidate.id === run.userMessageId);
         const durable = durableRecoverySuccessors.has(run.id);
+        const userPrompt = !durable && retryableMessageIds.has(run.userMessageId);
         if (
           (durable && trigger !== "startup") ||
           (!continueAfterRestart && !durable) ||
           message === undefined ||
-          (!durable && retryableMessageIds.has(message.id)) ||
+          (userPrompt &&
+            (pendingRequests.length > 0 ||
+              !admitsPlannedUserResend({
+                run,
+                runs: projection.runs,
+                trigger,
+                now,
+                resends: yield* resendsOf(run),
+              }))) ||
           message.notification !== undefined ||
           message.delegatedCompletion !== undefined ||
-          (!durable && message.scheduledTaskId === undefined && message.creationSource !== "mcp") ||
+          (!durable &&
+            !userPrompt &&
+            message.scheduledTaskId === undefined &&
+            message.creationSource !== "mcp") ||
           restartContinuationBlocked(projection, run, now, false) ||
           !(yield* durable
             ? certifiedUnsent(projection, run)
@@ -611,6 +629,28 @@ export const make = Effect.gen(function* () {
           payload: run,
         });
       }
+      const retryableRuns = yield* Effect.filter(
+        startCandidates.filter(
+          (run) =>
+            retryableMessageIds.has(run.userMessageId) &&
+            !durableRecoverySuccessors.has(run.id) &&
+            !resentRuns.includes(run),
+        ),
+        (run) =>
+          Effect.gen(function* () {
+            if (yield* certifiedUnsent(projection, run)) return true;
+            // A resend prepared at shutdown adds a start row, which ends the original certificate.
+            // The recovery certificate covers that chain, so the message stays held as it was.
+            const message = queuedMessages.find((candidate) => candidate.id === run.userMessageId);
+            return (
+              Option.isSome(existingAdmission) &&
+              message !== undefined &&
+              run.workspacePreparation === undefined &&
+              (yield* resendsOf(run)).length > 0 &&
+              (yield* certifiedUnsent(projection, run, message, checkedCheckouts?.get(run.id)))
+            );
+          }),
+      );
       const keptRuns = [...retryableRuns, ...resentRuns];
       for (const run of keptRuns) {
         for (const attempt of projection.attempts.filter(

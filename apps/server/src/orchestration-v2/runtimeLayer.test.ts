@@ -11627,9 +11627,9 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       yield* recovery.reconcile("shutdown");
       yield* TestClock.adjust("1 second");
       yield* recovery.recover;
-      // Jones: OWNER DECISION pending — a first message cut by a planned restart. Jones keeps or
-      // resends a user message only with proof the provider never received it; without that
-      // proof recovery cancels the run and sends nothing. Upstream resends it up to three times.
+      // Jones: a planned restart sends a first message again only with proof the provider never
+      // received it. This thread has no project row, so its start recorded no checkout to prove
+      // against, and recovery cancels the run for the user to send again.
       assert.include(yield* thread.runFor("first"), { status: "cancelled" });
       assert.isTrue(
         Option.isNone(yield* outbox.claimNext({ workerId: "restart-worker", lane: "turns" })),
@@ -11703,7 +11703,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         yield* recovery.reconcile("shutdown");
         yield* TestClock.adjust("1 second");
         yield* recovery.recover;
-        // Jones: OWNER DECISION pending — without proof of an unsent start nothing is resent.
+        // Jones: without proof of an unsent start nothing is resent.
         assert.isTrue(
           Option.isNone(yield* outbox.claimNext({ workerId: "worker", lane: "turns" })),
         );
@@ -11721,8 +11721,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         });
       }
       yield* recovery.recover;
-      // Jones: OWNER DECISION pending — Jones holds an unsent user message only with proof the
-      // provider never received it. This layer has no such proof, so recovery cancels the run.
+      // Jones: recovery keeps an unsent user message only with proof the provider never received
+      // it. This layer has no such proof, so recovery cancels the run.
       assert.include(yield* thread.runFor("prompt"), { status: "cancelled" });
       const resends = yield* outbox.listByCommandId(
         CommandId.make(`command:restart-resend:${run.id}`),
@@ -11732,6 +11732,48 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         [],
       );
     }),
+  );
+
+  // Jones: a planned restart with a project row, so the start records the checkout it can prove.
+  // Runs after the cases above because it moves the shared test clock past other threads' retries.
+  it.effect.each(["planned", "stale-quit"] as const)(
+    "a proven unsent first message is sent again only after a recent planned restart: %s",
+    (scenario) =>
+      Effect.gen(function* () {
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const sql = yield* SqlClient.SqlClient;
+        const threadId = ThreadId.make(`restart-proven-${scenario}`);
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+        const now = DateTime.formatIso(yield* DateTime.now);
+        yield* sql`INSERT INTO projection_projects
+          (project_id, title, workspace_root, scripts_json, created_at, updated_at)
+          VALUES (${`${threadId}:project`}, 'Proven', ${root}, '[]', ${now}, ${now})`;
+        const thread = yield* queueTestThread(threadId);
+        yield* (yield* Orchestrator.OrchestratorV2).dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make(`${threadId}:checkout`),
+          threadId,
+          worktreePath: null,
+        });
+        yield* thread.send("first", "user", true);
+        const first = yield* thread.runFor("first");
+        yield* recovery.prepareForShutdown;
+        yield* recovery.reconcile("shutdown");
+        yield* TestClock.adjust(scenario === "planned" ? "1 second" : "6 minutes");
+        yield* recovery.recover;
+        const claim = outbox.claimNext({ workerId: "restart-worker", lane: "turns" });
+        if (scenario === "stale-quit") {
+          assert.include(yield* thread.runFor("first"), { status: "cancelled" });
+          assert.isTrue(Option.isNone(yield* claim));
+          return;
+        }
+        assert.deepEqual(yield* thread.runFor("first"), first);
+        const start = Option.getOrThrow(yield* claim);
+        assert.deepEqual(start.request, { type: "provider-turn.start", runId: first.id });
+        assert.isTrue(Option.isNone(yield* claim));
+      }).pipe(Effect.provide(Layer.merge(Layer.fresh(layerTest), NodeServices.layer))),
   );
 });
 
