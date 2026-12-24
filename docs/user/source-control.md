@@ -193,6 +193,9 @@ first asks whether anything changed and reads the pull request only when it did,
 watching inside GitHub's rate limit. Comments from your own account do not wake it. Watching ends
 when the pull request merges or closes, after 10 wakes in a row that bring only comments, after 8
 failed reads in a row, or when you press Stop on the thread. A rate limit only pauses watching.
+The server also checks every 5 minutes that watching still works. It restarts a stalled watcher and
+rereads a pull request whose finished checks went unnoticed. If that keeps failing, it wakes each
+waiting thread once to say the watcher is not working, and stops watching for it.
 While watched checks are pending, a native goal can yield its turn and let the
 watcher deliver the next CI update. The watcher still runs if the provider
 session ends. In that case a Codex goal paused for the wait may need an

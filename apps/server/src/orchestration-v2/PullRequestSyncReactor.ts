@@ -558,10 +558,10 @@ export const make = Effect.gen(function* () {
     return sinceLastMs >= SLOW_SYNC_INTERVAL_MS;
   };
 
-  const logSkipped =
-    (message: string, fields: Record<string, unknown>) =>
-    <E>(cause: Cause.Cause<E>): Effect.Effect<void, E> =>
-      Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.logWarning(message, fields);
+  // Handlers do not run in a fiber that is itself being stopped, so an interrupt seen here came
+  // from shared work and must not end the loop.
+  const logSkipped = (message: string, fields: Record<string, unknown>) => () =>
+    Effect.logWarning(message, fields);
 
   const sweep = Effect.fn("PullRequestSyncReactor.sweep")(function* (scope: "all" | "requested") {
     const threads = yield* projections
@@ -773,11 +773,12 @@ export const make = Effect.gen(function* () {
         (entry) =>
           syncEntry(entry, fields, fetchedStack, summary).pipe(
             persistence.withPermits(1),
-            Effect.catchCause((cause) => {
-              if (!Cause.hasInterruptsOnly(cause)) retryStacks.add(key);
-              return logSkipped("pull request sync skipped", { threadId: entry.thread.id, key })(
-                cause,
-              );
+            Effect.catchCause(() => {
+              retryStacks.add(key);
+              return Effect.logWarning("pull request sync skipped", {
+                threadId: entry.thread.id,
+                key,
+              });
             }),
           ),
         { discard: true },
@@ -788,7 +789,6 @@ export const make = Effect.gen(function* () {
     const readGroup = (key: string, entries: ReadonlyArray<LinkEntry>, pauseKey: string) =>
       syncGroup(key, entries).pipe(
         Effect.catchCause((cause) => {
-          if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
           const retryAt = rateLimitRetryAt(cause);
           if (retryAt !== undefined) {
             pausedUntil.set(pauseKey, Math.max(retryAt, pausedUntil.get(pauseKey) ?? 0));
@@ -984,11 +984,9 @@ export const make = Effect.gen(function* () {
     const inThreadOrder = <E>(threadId: ThreadId, reaction: Effect.Effect<void, E>) =>
       threadReactions.run(
         threadId,
-        // The reactions log their own failures, so this sees only defects and shutdown.
+        // The reactions log their own failures, so this sees only defects.
         Effect.catchCause(reaction, (cause) =>
-          Cause.hasInterruptsOnly(cause)
-            ? Effect.interrupt
-            : Effect.logWarning("pull request sync reaction failed", { threadId, cause }),
+          Effect.logWarning("pull request sync reaction failed", { threadId, cause }),
         ),
       );
     const stateChanges = Stream.merge(

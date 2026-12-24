@@ -341,6 +341,33 @@ describe("ReactorRegistry supervision", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect("replaces a hung loop on request without waiting for it, and only while it runs", () =>
+    Effect.gen(function* () {
+      const starts = yield* Ref.make(0);
+      // Neither its replacement nor the closing scope can wait for a run like this one.
+      const loop = Ref.updateAndGet(starts, (n) => n + 1).pipe(
+        Effect.flatMap((n) => (n === 1 ? Effect.uninterruptible(Effect.never) : Effect.never)),
+      );
+      const registry = yield* makeRegistry;
+      const id = ReactorId.make("hung");
+      assert.isFalse(yield* registry.restart(id, "not registered"));
+      yield* registry.fork(spec("hung"), loop);
+      yield* settle;
+      assert.isTrue(yield* registry.restart(id, "no sweep completed"));
+      yield* settle;
+      assert.strictEqual(yield* Ref.get(starts), 2, "restarts without a backoff");
+      assert.deepInclude(yield* healthOf(registry, "hung"), {
+        state: "running",
+        restartCount: 1,
+        lastError: "no sweep completed",
+      });
+
+      yield* registry.fork(spec("process", { restart: "process" }), Effect.never);
+      yield* settle;
+      assert.isFalse(yield* registry.restart(ReactorId.make("process"), "not supervised"));
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("records no failure or restart when the reactor's scope closes", () =>
     Effect.gen(function* () {
       const registry = yield* makeRegistry;
