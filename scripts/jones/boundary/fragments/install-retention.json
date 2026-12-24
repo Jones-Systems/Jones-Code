@@ -5,6 +5,10 @@
     "apps/desktop/src/jones/updates/installRetention.test.ts",
     "apps/desktop/src/jones/updates/installRetentionGc.test.ts",
     "apps/desktop/src/jones/updates/installRetentionGc.ts",
+    "apps/server/src/jones/updates/installCopies.test.ts",
+    "apps/server/src/jones/updates/installCopies.ts",
+    "apps/web/src/jones/settings/OldDatabaseCopies.tsx",
+    "apps/web/src/jones/settings/oldDatabaseCopiesText.ts",
     "apps/server/src/jones/cloud/runtimeStagingRetention.ts"
   ],
   "hookPaths": [],
@@ -13,6 +17,26 @@
     {
       "from": "apps/server/src/serviceLauncher.ts",
       "to": "apps/server/src/jones/cloud/runtimeStagingRetention.ts"
+    },
+    {
+      "from": "apps/web/src/components/settings/StorageSettings.tsx",
+      "to": "apps/web/src/jones/settings/OldDatabaseCopies.tsx"
+    },
+    {
+      "from": "apps/web/src/components/settings/StorageSettings.browser.test.tsx",
+      "to": "packages/contracts/src/jones/installCopies.ts"
+    },
+    {
+      "from": "apps/web/src/components/settings/StorageSettings.browser.test.tsx",
+      "to": "apps/web/src/jones/settings/OldDatabaseCopies.tsx"
+    },
+    {
+      "from": "apps/web/src/components/settings/StorageSettings.browser.test.tsx",
+      "to": "apps/web/src/jones/settings/oldDatabaseCopiesText.ts"
+    },
+    {
+      "from": "packages/contracts/src/rpc.ts",
+      "to": "packages/contracts/src/jones/installCopies.ts"
     }
   ]
 }

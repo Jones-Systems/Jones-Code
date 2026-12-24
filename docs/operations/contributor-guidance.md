@@ -184,8 +184,14 @@ owned backend, snapshot the database, and trial-start before committing.
   Install retention keeps only the database copy that undoes the running
   version, for automatic updates and manual installs alike. It proposes older
   copies and removes them only while **Install retention** is set to Retire. A
-  copy with a missing, damaged or unresolved record stays. Backup folders that
-  no install record names are outside this cleanup.
+  copy with a missing, damaged or unresolved record stays. A record that names
+  a vanished install stops blocking only once it is finished and older than the
+  running install. Cleanup runs in the background about a minute after the app
+  starts; **Settings → Maintenance** shows what the last check found. A cleanup that
+  was cut short finishes at the next start, under the same setting. The failed
+  version's database that a rolled-back update sets aside may go after a later
+  install. Backup folders that no install record names, and databases set aside
+  before rollbacks recorded them, are outside this cleanup.
 - Restart recovery must not guess. Restore the snapshot over live state only
   when the launcher recorded that the trial child was the last writer. When
   another writer, such as the desktop app, changed that state, hold with an

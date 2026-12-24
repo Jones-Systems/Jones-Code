@@ -2032,6 +2032,14 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverSetHostStartAdmissionMode,
       concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
+    installCopies: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:install-copies",
+      tag: WS_METHODS.serverGetInstallCopies,
+      staleTimeMs: 10_000,
+      // The desktop app checks about a minute after it starts, often with this page open.
+      refreshIntervalMs: 30_000,
+      idleTtlMs: 0,
+    }),
     updateStateAtom,
     settingsValueAtom,
     hiddenThreadTagsAtom,

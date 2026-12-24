@@ -16,6 +16,7 @@ import {
   useSidebarAppearanceHost,
 } from "../sidebarAppearance/useSidebarAppearanceHost";
 import { useThreadTitleDrag } from "../threadTitleDrag/threadTitleDrag";
+import { PersonalStatusPill } from "../workstreams/PersonalStatusPill";
 import { useStartWorkstreamThread } from "../workstreams/useStartWorkstreamThread";
 import {
   finishWorkstreamReferenceDrag,
@@ -24,6 +25,7 @@ import {
 import type { PopoutSlotName } from "./popoutSlots";
 import { useWorkstreamGutterDrop } from "./useWorkstreamGutterDrop";
 import { useWorkstreamGutterFilter } from "./workstreamGutterFilter";
+import { WorkstreamGutterPicker } from "./WorkstreamGutterPicker";
 import type { WorkstreamGutterRoster } from "./workstreamGutterModel";
 import { useWorkstreamGutterRows } from "./useWorkstreamGutterRows";
 
@@ -60,9 +62,9 @@ function GutterThreadItem({
 }
 
 /**
- * The main sidebar's own card for one Workstream, over the sidebar's background so it reads as the
- * sidebar and not as a pane. It keeps its own status filter, and picking a thread here never moves
- * the main chat. Its rows drag, and it takes dropped threads.
+ * The Workstream-only sidebar of a gutter: the main sidebar's own card for one Workstream. The
+ * picker and status pill sit above the card so its narrow header stays on one row. Rows drag and
+ * dropped threads land here; picking a thread or Workstream never moves the main chat.
  */
 export function WorkstreamGutterSidebar(props: {
   readonly slot: PopoutSlotName;
@@ -113,6 +115,22 @@ export function WorkstreamGutterSidebar(props: {
         className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-y-auto px-2 py-1 text-sidebar-foreground"
         onDragEnd={finishWorkstreamReferenceDrag}
       >
+        <div
+          data-jones-gutter-toolbar=""
+          className="flex shrink-0 items-center justify-between gap-2 pe-2 pt-1"
+        >
+          <WorkstreamGutterPicker
+            slot={slot}
+            workstream={workstream}
+            state={state}
+            nameIconProjects={nameIconProjects}
+          />
+          <PersonalStatusPill
+            summary={roster.summary}
+            statusFilter={filter}
+            onStatusFilterChange={setFilter}
+          />
+        </div>
         <div data-workstream-group-slot={workstream.id} className="relative py-1">
           <WorkstreamGroup
             item={workstream}

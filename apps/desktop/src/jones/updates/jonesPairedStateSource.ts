@@ -208,7 +208,7 @@ def release_recovery_reserve(reserves, purpose=None):
         if purpose is not None and reserve.get('purpose') != purpose: continue
         path = pathlib.Path(reserve['path'])
         info = path.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or str(info.st_dev) != reserve['device'] or str(info.st_ino) != reserve['inode'] or info.st_size != reserve['bytes']:
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_dev != path.parent.stat().st_dev or str(info.st_ino) != reserve['inode'] or info.st_size != reserve['bytes']:
             raise RuntimeError('Native reserve ownership changed; capacity release held.')
         path.unlink()
         sync_parent(path)
