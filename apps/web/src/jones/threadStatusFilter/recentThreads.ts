@@ -1,4 +1,8 @@
 import { sortThreads } from "@t3tools/client-runtime/state/thread-sort";
+import {
+  visiblePersonalWorkstreamId,
+  type PersonalWorkstreamsState,
+} from "@t3tools/client-runtime/jones/workstreams/personal";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 
 /**
@@ -18,4 +22,17 @@ export function recentThreadRoster(partition: {
     ),
     workingThreads: [],
   };
+}
+
+/**
+ * The open Workstream a Recent row names. Read from the saved state, so an awake thread still names
+ * a snoozed Workstream it belongs to.
+ */
+export function recentWorkstreamName(
+  state: PersonalWorkstreamsState,
+  thread: Pick<EnvironmentThreadShell, "environmentId" | "id">,
+): string | null {
+  const id = visiblePersonalWorkstreamId(state, thread);
+  if (id === null) return null;
+  return state.workstreams.find((workstream) => workstream.id === id)?.name.trim() || null;
 }

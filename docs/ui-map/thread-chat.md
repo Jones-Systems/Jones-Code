@@ -53,7 +53,9 @@ Known shared consumers:
   native approvals retain precedence. Working includes displayed Waiting rows in
   its count and selection; double-click Hide working excludes both. Triple-click
   opens Recent: one list of unsettled, awake threads by the user's own latest message,
-  without groups, pins or reordering; the next click returns to All. Other filtering
+  without groups, pins or reordering; the next click returns to All. Recent cards name
+  their open Workstream after the device through
+  [RecentWorkstreamLabel](../../apps/web/src/jones/workstreams/RecentWorkstreamLabel.tsx). Other filtering
   preserves the roster order, including pin order. Counts and positive status
   selections include only unsettled top-level threads, excluding forks, subagents and
   delegated tasks even when their parent is unavailable. The optional activity window
