@@ -5435,6 +5435,11 @@
         "apps/web/src/jones/device/DeviceStreamView.touch.browser.test.tsx"
       ],
       "scope": "Adds a Full or Smaller video size for an iOS simulator to the device Tools panel. The server proxy, direct media policy and standalone gateway accept only PATCH with maxDimension 0 or 1280 and operate scope, and let read scope see the current value. The upstream proxy, its test, the CORS test, the workspace and the Tools panel keep small hooks."
+    },
+    {
+      "id": "antigravity-mcp-discovery-parity",
+      "tests": ["apps/server/src/provider/antigravityAuthSupport.test.ts"],
+      "scope": "Settings MCP discovery reads the Antigravity user file each T3-managed profile links or copies (~/.gemini/config/mcp_config.json, under USERPROFILE on Windows). Servers named only in the older ~/.gemini/antigravity/mcp_config.json, which no T3 profile loads, stay listed with that file as their source so they can still be added; the loaded file wins for a shared name. Discovery stays read-only. The accepted-shared edit to AgentMcpServers.ts reuses the driver's user-home rule."
     }
   ]
 }
