@@ -45,7 +45,7 @@ const adapter = {
 
 type Source = PullRequestWatchReactor.PullRequestWatchSource["Service"];
 
-const REPOSITORY = "pingdotgg/t3code";
+const REPOSITORY = "acme/widgets";
 const projectId = ProjectId.make("watch-supervision-project");
 const urlOf = (number: number) => `https://github.com/${REPOSITORY}/pull/${number}`;
 

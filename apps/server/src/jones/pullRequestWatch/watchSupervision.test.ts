@@ -303,9 +303,9 @@ const pendingWatch: ThreadPullRequestWatch = {
 const awaitedWatch = (
   overrides: Partial<Pick<AwaitedWatch, "watch">> & { readonly finishedAt?: number } = {},
 ): AwaitedWatch => ({
-  key: "thread-a github.com/pingdotgg/t3code#1 start",
-  groupKey: "project github.com/pingdotgg/t3code#1",
-  pullRequest: "github.com/pingdotgg/t3code#1",
+  key: "thread-a github.com/acme/widgets#1 start",
+  groupKey: "project github.com/acme/widgets#1",
+  pullRequest: "github.com/acme/widgets#1",
   threadId: ThreadId.make("thread-a"),
   watch: overrides.watch ?? pendingWatch,
   snapshot:
