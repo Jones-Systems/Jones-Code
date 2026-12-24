@@ -49,6 +49,7 @@ import {
   HOST_START_ADMISSION_RPC_METHODS,
   SetHostStartAdmissionModeRpc,
 } from "./jones/hostStartAdmissionRpc.ts";
+import { GetInstallCopiesRpc, INSTALL_COPIES_RPC_METHODS } from "./jones/installCopies.ts";
 import {
   GetSourceReadGrantsRpc,
   SetSourceReadGrantRpc,
@@ -755,6 +756,7 @@ export const WS_METHODS = {
   serverGetDatabaseStorage: "server.getDatabaseStorage",
   serverReclaimDatabaseSpace: "server.reclaimDatabaseSpace",
   ...HOST_START_ADMISSION_RPC_METHODS,
+  ...INSTALL_COPIES_RPC_METHODS,
   ...WORKSPACE_INSPECTION_RPC_METHODS,
   peerLinksList: "peerLinks.list",
   peerLinksNames: "peerLinks.names",
@@ -3183,6 +3185,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsSubscribeResourceTelemetryRpc,
   GetHostStartAdmissionRpc,
   SetHostStartAdmissionModeRpc,
+  GetInstallCopiesRpc,
   WsOrchestrationV2DispatchCommandRpc,
   WsStopCurrentThreadRuntimeRpc,
   WsPreviewProviderConversationReselectionRpc,

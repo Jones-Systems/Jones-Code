@@ -38,6 +38,11 @@ def durable(path, value, exclusive=False):
     finally:
         if scratch.exists(): scratch.unlink()
 
+def durable_scratch(path):
+    # A stopped writer can leave this scratch beside the record; only the record is evidence.
+    stem, _, suffix = path.name.rpartition('.')
+    return stem.endswith('.json') and len(suffix) == 32 and all(c in '0123456789abcdef' for c in suffix)
+
 def digest(path):
     result = hashlib.sha256()
     with open(path, 'rb') as stream:
@@ -1271,7 +1276,8 @@ def reconcile_running(request_path, request_sha256):
             terminal, binding = ('rolled-back', previous) if matches_old else ('resumed', target)
             if resolved is not None and resolved != binding: raise SelectionRefused('unknown-transaction')
             resolved = binding
-            pending.append((journal_path, dict(journal or {}, intent=intent, phase=terminal,
+            left = set_aside(journal_path.parent, previous) if matches_old else {}
+            pending.append((journal_path, dict(journal or {}, intent=intent, phase=terminal, **left,
                 message='Interrupted update resolved from the running app; ' + ('previous version remains active.' if matches_old else 'target version is active.'))))
         next_active = resolved or observed
         if manifest_path.read_bytes() != manifest_raw: raise SelectionRefused('running-changed')
@@ -1660,7 +1666,8 @@ def retirement_context(active, transaction_id):
         parent = path.parent.stat()
         entries = retirement_inventory(path, parent.st_dev)
         first = entries[0]
-        if reserve is not None and any(first[key] != reserve[key] for key in ('device', 'inode', 'bytes')):
+        # The inventory above already proved today's store device; a recorded one may predate a renumbering.
+        if reserve is not None and any(first[key] != reserve[key] for key in ('inode', 'bytes')):
             raise SelectionRefused('unknown-reserve-owner')
         targets.append({'path': str(path), 'kind': first['kind'], 'device': first['device'], 'inode': first['inode'],
                         'bytes': sum(entry['bytes'] for entry in entries), 'parentDevice': str(parent.st_dev), 'parentInode': str(parent.st_ino), 'entries': entries})
@@ -1671,14 +1678,23 @@ def retirement_context(active, transaction_id):
 def retirement_digest(plan):
     return hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
+def retirement_on_device(target, device):
+    # macOS can renumber a volume between boots. One approved target never spans two devices.
+    if any(value != target['device'] for value in [target['parentDevice']] + [entry['device'] for entry in target['entries']]):
+        raise SelectionRefused('plan-changed')
+    return dict(target, device=device, parentDevice=device, entries=[dict(entry, device=device) for entry in target['entries']])
+
 def reconcile_retirement(original, current):
     if any(original.get(key) != current[key] for key in ('protocol', 'transactionId', 'activeBinding', 'journalSha256', 'closureGeneration')):
         raise SelectionRefused('plan-changed')
     approved = {target['path']: target for target in original['targets']}
     if len(approved) != len(original['targets']): raise SelectionRefused('plan-changed')
+    devices = {}
     for target in current['targets']:
         before = approved.get(target['path'])
-        if before is None or any(target[key] != before[key] for key in ('kind', 'device', 'inode', 'parentDevice', 'parentInode')):
+        if before is None or devices.setdefault(before['device'], target['device']) != target['device']: raise SelectionRefused('plan-changed')
+        before = retirement_on_device(before, target['device'])
+        if any(target[key] != before[key] for key in ('kind', 'device', 'inode', 'parentDevice', 'parentInode')):
             raise SelectionRefused('plan-changed')
         entries = {entry['path']: entry for entry in before['entries']}
         if any(entries.get(entry['path']) != entry for entry in target['entries']): raise SelectionRefused('plan-changed')
@@ -1856,6 +1872,18 @@ def selection_command(operation, active, handle, selection_path, expected_digest
 
 PRE_EFFECT_PHASES = ('intent', 'preparing', 'quiescent')
 
+def set_aside(tx, expected):
+    # Names the database files a rolled-back update leaves in its transaction, so an approved
+    # cleanup can later recognise exactly them. A failure here must never affect the rollback.
+    try:
+        for name, base in (('advanced-state', pathlib.Path(expected['databasePath']).name), ('previous-pair', 'state.sqlite')):
+            directory = tx / name
+            if not database_present(directory): continue
+            files = [database_file(directory / (base + suffix)) for suffix in DATABASE_SUFFIXES if database_present(directory / (base + suffix))]
+            if files: return {'setAside': {'directory': name, 'files': [{key: item[key] for key in SET_ASIDE_FILE} for item in files]}}
+    except (OSError, RuntimeError, SelectionRefused): pass
+    return {}
+
 def pre_effect_unchanged(expected, tx, journal, captured_digest=None):
     if journal.get('phase') not in PRE_EFFECT_PHASES or not same_binding(read(manifest_path), expected): return False
     pair = tx / 'previous-pair'
@@ -1946,7 +1974,7 @@ def settle_interrupted_activation(transaction_id):
                   'settledBy': 'startup', 'evidence': {'phase': journal['phase'], 'manifestUnchanged': True, 'pairAbsent': True, 'bundleUnswapped': True}}
     try:
         durable(journal_path, dict(journal, phase='rolled-back', legacySettlement=settlement,
-                                  message='Interrupted update did not start; nothing changed.'), exclusive=journal_raw is None)
+                                  message='Interrupted update did not start; nothing changed.', **set_aside(tx, active)), exclusive=journal_raw is None)
         return {'protocol': PROTOCOL, 'status': 'settled'}
     except Exception:
         return {'protocol': PROTOCOL, 'status': 'uncertain'}
@@ -2253,7 +2281,7 @@ def activate(intent_file, *, migration_seconds=TRIAL_READINESS_SECONDS):
                     if isinstance(failure, (KernelProcessError, QuiescenceError)):
                         evidence['diagnostics'] = {key: value for key, value in failure.diagnostic.items() if isinstance(value, (str, int))}
                     elif type(getattr(failure, 'errno', None)) is int: evidence['diagnostics']['errno'] = failure.errno
-                    record('rolled-back', preEffect=evidence, message='Update did not start; nothing changed. Transaction ' + transaction_id + '.')
+                    record('rolled-back', preEffect=evidence, message='Update did not start; nothing changed. Transaction ' + transaction_id + '.', **set_aside(tx, expected))
                 except Exception:
                     record('blocked', message='Pre-effect recovery could not be durably proved; state retained.')
                     return
@@ -2288,7 +2316,7 @@ def activate(intent_file, *, migration_seconds=TRIAL_READINESS_SECONDS):
             release_recovery_reserve(recovery_reserves)
             recovery_capacity_before_restore(expected, tx / 'previous-pair')
             restore_pair(expected, tx / 'previous-pair', tx / 'advanced-state', staged)
-            record('rolled-back', message='Update rolled back: ' + str(failure))
+            record('rolled-back', message='Update rolled back: ' + str(failure), **set_aside(tx, expected))
         except Exception as recovery_failure:
             diagnostics = {'recoveryDiagnostics': {key: value for key, value in recovery_failure.diagnostic.items() if isinstance(value, (str, int))}} if isinstance(recovery_failure, KernelProcessError) else {}
             record('blocked', message='Paired recovery could not be proved; retained state requires reconciliation: ' + str(recovery_failure), **diagnostics)
@@ -2316,10 +2344,10 @@ def retention_references(value, records, stores, payloads=(), missing=None):
     if isinstance(value, dict):
         for key, child in value.items():
             if key in ('generation', 'transactionId') and isinstance(child, str):
-                if child.startswith('manual-') and child not in records:
-                    raise RuntimeError('Missing manual recovery generation; preserved.')
-                if key == 'transactionId' and len(child) == 64 and child not in records and 'manual-' + child not in records:
-                    if missing is None: raise RuntimeError('Missing warm recovery generation; preserved.')
+                store = 'manual' if child.startswith('manual-') and child not in records else None
+                if key == 'transactionId' and len(child) == 64 and child not in records and 'manual-' + child not in records: store = 'warm'
+                if store is not None:
+                    if missing is None: raise RuntimeError('Missing ' + store + ' recovery generation; preserved.')
                     missing(child)
                 for identifier in (child, 'manual-' + child):
                     if identifier in records: result.add(identifier)
@@ -2346,7 +2374,7 @@ def retention_inode(path, root):
     if device != root.stat().st_dev: raise RuntimeError('Retention directory is outside its store volume: ' + str(path))
     return inode
 
-def warm_retention_inventory(retiring=None, holds=None):
+def warm_retention_inventory(retiring=None, holds=None, resuming=()):
     root = manifest_path.parent / 'jones-updates' / 'transactions'
     records, snapshot = {}, []
     if not database_present(root): return root, records, snapshot
@@ -2367,11 +2395,12 @@ def warm_retention_inventory(retiring=None, holds=None):
             raise RuntimeError('Incomplete or unknown warm recovery records; retention held.')
         values, bindings = {}, []
         paths = [directory / name for name in sorted(names) if name.endswith('.json')]
+        unpaired = 'previous-pair' in names and not database_present(directory / 'previous-pair' / 'pair.json')
         for name, marker in (('previous-pair', 'pair.json'), ('advanced-state', 'retained.json')):
             if name in names:
                 inode = retention_identity(directory / name)[1] if name == 'previous-pair' else retention_inode(directory / name, root)
                 bindings.append([name, inode])
-                paths.append(directory / name / marker)
+                if name != 'previous-pair' or not unpaired: paths.append(directory / name / marker)
         for path in paths:
             value, raw, info = bounded_native_json(path, 32 * 1024 * 1024 if identifier == retiring and path.name == 'retirement-intent.json' else 1024 * 1024)
             # The selected warm retirement owns these two effect records. Its
@@ -2400,18 +2429,22 @@ def warm_retention_inventory(retiring=None, holds=None):
             raise RuntimeError('Incomplete warm recovery pair; retention held.')
         if journal['phase'] == 'resumed' and 'pairedState' not in journal:
             raise RuntimeError('Completed warm recovery pair is missing; retention held.')
+        # Only an update that failed before its swap can leave a pair without the record that completes it.
+        if unpaired and not any(key in journal for key in ('preEffect', 'legacySettlement')):
+            raise RuntimeError('Incomplete warm recovery pair; retention held.')
         if 'advanced-state-authority-guard.json' in values and 'advanced-state/retained.json' not in values:
             raise RuntimeError('Incomplete advanced warm recovery; retention held.')
         for name, marker, database in (('previous-pair', 'pair.json', 'state.sqlite'),
                                       ('advanced-state', 'retained.json', pathlib.Path(expected['databasePath']).name)):
             if name not in names: continue
-            if name == 'previous-pair':
+            resumed = name == 'previous-pair' and 'warm:' + identifier in resuming
+            if name == 'previous-pair' and not unpaired and not resumed:
                 pair_path = directory / name / marker
                 _, pair_raw, _ = bounded_native_json(pair_path)
                 if retention_marker(directory / name, 'warm', identifier, pair_raw, holds) == 'retired':
                     bindings.append([name + '/' + DATABASE_RETIREMENT_MARKER, digest(directory / name / DATABASE_RETIREMENT_MARKER)])
             allowed_payload = {database + suffix for suffix in ('', '-wal', '-shm')} | set(SETTINGS) | {'profile', marker} | ({DATABASE_RETIREMENT_MARKER} if name == 'previous-pair' else set())
-            if any(child.name not in allowed_payload for child in (directory / name).iterdir()):
+            if any(child.name not in allowed_payload and not (resumed and database_effect_name(child.name)) for child in (directory / name).iterdir()):
                 raise RuntimeError('Unknown warm recovery payload; retention held.')
         for name in ('recovery-reserve.bin', 'recovery-journal-reserve.bin'):
             if name not in names: continue
@@ -2423,10 +2456,15 @@ def warm_retention_inventory(retiring=None, holds=None):
         snapshot.append({'transactionId': identifier, 'identity': identity, 'records': bindings})
     return root, records, snapshot
 
+SET_ASIDE_FILE = ('name', 'inode', 'bytes', 'mtimeNs')
 DATABASE_RETIREMENT_MARKER = 'database-retirement.json'
 DATABASE_RETIREMENT_STORE = 'jones-database-retirement'
 DATABASE_SUFFIXES = ('', '-wal', '-shm')
 DATABASE_QUARANTINE_PREFIXES = tuple('.state.sqlite' + suffix + '.retiring-' for suffix in DATABASE_SUFFIXES)
+
+def database_effect_name(name):
+    # What a stopped database retirement can leave in its pair; database_reconcile checks each one.
+    return name == DATABASE_RETIREMENT_MARKER or name.startswith(('.' + DATABASE_RETIREMENT_MARKER + '.',) + DATABASE_QUARANTINE_PREFIXES)
 
 def database_hex(value):
     return isinstance(value, str) and len(value) == 64 and all(c in '0123456789abcdef' for c in value)
@@ -2562,9 +2600,21 @@ class RetentionHold(RuntimeError):
         super().__init__(reason)
         self.details = {'path': str(path), 'field': field}
 
-def database_retirement_pending():
+def database_abandoned(directory, records, key, name):
+    # A cleanup stopped while writing its first record: without that record it touched no copy.
+    if key in records or name != database_scratch(directory / (key + '.json'), key, 'intent').name: return False
+    with open(directory / name, 'rb') as stream: raw = stream.read(32 * 1024 * 1024 + 1)
+    try: value = json.loads(raw)
+    except ValueError:
+        start = b'{"operation":"database-retirement","plan":{'
+        return raw[:len(start)] == start[:len(raw)]
+    plan = value.get('plan') if isinstance(value, dict) else None
+    return isinstance(plan, dict) and retirement_digest(plan) == key and raw == database_record(plan, key, 'intent')
+
+def database_retirement_pending(resuming=None):
     try:
         directory, records, scratches = database_records()
+        scratches = [item for item in scratches if item[0] != resuming and not database_abandoned(directory, records, *item)]
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, SelectionRefused) as error:
         reason = error.reason if isinstance(error, SelectionRefused) else type(error).__name__
         raise RetentionHold('database-retirement-inventory:' + reason, manifest_path.parent / DATABASE_RETIREMENT_STORE, 'records')
@@ -2572,8 +2622,10 @@ def database_retirement_pending():
         key, name = scratches[0]
         raise RetentionHold('database-retirement-pending:' + key, directory / name, 'publication')
     for key, record in records.items():
-        if record['status'] != 'retired':
+        if key != resuming and record['status'] != 'retired':
             raise RetentionHold('database-retirement-pending:' + key, directory / (key + '.json'), 'status')
+    if resuming is None: return frozenset()
+    return frozenset(snap['store'] + ':' + snap['transactionId'] for snap in records[resuming]['plan']['snapshots'])
 
 def database_present(path, parent=None):
     try: os.lstat(path, dir_fd=parent)
@@ -2612,9 +2664,13 @@ def database_marker_state(pair, store, identifier, pair_raw):
         names = ['state.sqlite' + suffix for suffix, exists in advertised.items() if exists is True and suffix in DATABASE_SUFFIXES]
         targets = value.get('targets')
         if not isinstance(targets, list) or sorted(t['name'] for t in targets) != sorted(names): mismatch(field)
-        for name in names:
-            field = 'targets.' + name
-            if database_present(pair / name): mismatch('targets.present')
+        for target in targets:
+            field = 'targets.' + target['name']
+            # Markers written before content digests carry every other field.
+            if (target.keys() - {'sha256'} != current.keys() or not database_hex(target.get('sha256', '0' * 64))
+                    or any(not isinstance(target[key], str) or not target[key].isdecimal() for key in ('device', 'inode'))
+                    or any(type(target[key]) is not int or target[key] < 0 for key in ('bytes', 'mode', 'mtimeNs'))): mismatch(field)
+            if database_present(pair / target['name']): mismatch('targets.present')
         return 'retired'
     except RetentionHold: raise
     except OSError as error: mismatch(field + '.lookup.' + errno.errorcode.get(error.errno, str(error.errno)))
@@ -2629,7 +2685,7 @@ def retention_marker(pair, store, identifier, raw, holds):
         holds.append(error)
         return 'held'
 
-def database_admission(active, exempt=None):
+def database_admission(active, exempt=None, automatic=False):
     require_retention_exclusion()
     database_binding(active)
     maintenance = manifest_path.parent / 'jones-maintenance'
@@ -2664,9 +2720,11 @@ def database_admission(active, exempt=None):
         entries = list(audit.iterdir())
         if len(entries) > 1000: raise SelectionRefused('unknown-state')
         for path in entries:
+            if durable_scratch(path): continue
             value, _ = database_read(path)
             if value.get('protocol') != 1 or value.get('status') != 'removed': raise SelectionRefused('reconciliation-required')
     directory, records, scratches = database_records()
+    if automatic: scratches = [item for item in scratches if not database_abandoned(directory, records, *item)]
     if any(p != exempt and v['status'] == 'intent' for p, v in records.items()) or any(p != exempt for p, _ in scratches): raise SelectionRefused('database-retirement-pending')
     return directory, records, scratches
 
@@ -2864,6 +2922,9 @@ def database_retirement_command(execute, snapshots, plan_sha=None, *, automatic=
                     raise SelectionRefused('Snapshot ' + snapshot + ' is no longer eligible for automatic retirement.')
         active, _ = database_read(manifest_path)
         directory, records, scratches = database_records()
+        # An automatic cleanup plans afresh instead of repeating a record that was never published.
+        abandoned = [name for key, name in scratches if automatic and database_abandoned(directory, records, key, name)]
+        scratches = [item for item in scratches if item[1] not in abandoned]
         matches = [(p, r) for p, r in records.items() if [(s['store'], s['transactionId']) for s in r['plan']['snapshots']] == selection]
         if len(matches) > 1: raise SelectionRefused('unknown-retirement')
         if matches:
@@ -2881,7 +2942,7 @@ def database_retirement_command(execute, snapshots, plan_sha=None, *, automatic=
                 pending = {key for key, _ in scratches}
                 if len(pending) != 1: raise SelectionRefused('database-retirement-pending')
                 p = next(iter(pending))
-        database_admission(active, exempt=p)
+        database_admission(active, exempt=p, automatic=automatic)
         if plan is None:
             # The plan hash authenticates the ordered digests passed back by the automatic driver.
             plan = database_fresh_plan(active, selection, approved_hashes if execute else None)
@@ -2910,6 +2971,9 @@ def database_retirement_command(execute, snapshots, plan_sha=None, *, automatic=
             directory.mkdir(mode=0o700)
         sync_parent(directory)
         retention_identity(directory)
+        for name in abandoned:
+            (directory / name).unlink()
+            sync_parent(directory / name)
         database_artifacts(rec, p, raws, recover=True)
         if record is None:
             affected = True
@@ -2947,7 +3011,8 @@ def database_retirement_command(execute, snapshots, plan_sha=None, *, automatic=
 # superseded_database_copies, for manual and automatic installs alike.
 MANUAL_BUNDLE_RETIREMENT = 'previous-bundle-retirement.json'
 # Plan fields that describe later work; a whole-receipt removal never acts on them.
-RETENTION_DERIVED = ('bundleCandidates', 'preservedBundles', 'databaseCandidates', 'databaseBytes', 'preservedDatabases')
+RETENTION_DERIVED = ('bundleCandidates', 'preservedBundles', 'databaseCandidates', 'databaseBytes', 'preservedDatabases',
+                     'keptBytes', 'setAsideCandidates', 'uncovered')
 
 def retention_bundle_inventory(path, identity):
     # Read-only proof that remove_retention_tree(links=True) can remove every entry.
@@ -3000,6 +3065,18 @@ def finished_install(record):
     value, phase = (record['receipt'], 'launched') if 'receipt' in record else (record['journal.json'], 'resumed')
     return value.get('phase') == phase and value.get('recoveryReserveCleanup') != 'held'
 
+ATTEMPT_RECORD = {'protocol', 'transactionId', 'stagedHandle', 'selectionPath', 'selectionSha256', 'expected'}
+
+def spent_attempt(active, path, value):
+    # The exact released attempt record under its own name, for another installed version,
+    # whose staged selection is gone: nothing can act on it again.
+    if set(value) != ATTEMPT_RECORD or type(value['protocol']) is not int or value['protocol'] != PROTOCOL or not isinstance(value['expected'], dict): return False
+    if not all(database_hex(value[key]) for key in ('transactionId', 'stagedHandle', 'selectionSha256')) or not isinstance(value['selectionPath'], str): return False
+    selection, current = pathlib.Path(value['selectionPath']), install_binding(active)
+    return (selection.parent == manifest_path.parent / 'jones-updates' / 'staging' and not database_present(selection)
+            and path.name == hashlib.sha256((value['selectionPath'] + '\n' + value['selectionSha256']).encode()).hexdigest() + '.json'
+            and install_binding(value['expected'])[:4] == current[:4] and install_binding(value['expected']) != current)
+
 def replaced_binding(record):
     value = record['receipt'].get('originalManifest', 'null') if 'receipt' in record else record['intent.json']['expected']
     return install_binding(json.loads(value) if isinstance(value, str) else value)
@@ -3014,10 +3091,48 @@ def database_copy_bytes(active, store, identifier):
     database_live_exclusion(active, pair, targets)
     return sum(target['bytes'] for target in targets)
 
-def superseded_database_copies(active, records, anchor, settled_at, pins):
+def set_aside_files(active, directory, journal):
+    # The files a rolled-back update recorded that are still exactly there; None when anything differs.
+    mark = journal.get('setAside')
+    if journal.get('phase') != 'rolled-back' or not isinstance(mark, dict) or mark.get('directory') not in ('advanced-state', 'previous-pair'): return None
+    payload = directory / mark['directory']
+    base = 'state.sqlite' if mark['directory'] == 'previous-pair' else pathlib.Path(active['databasePath']).name
+    try:
+        retention_inode(payload, directory)
+        recorded = {item['name']: item for item in mark['files']}
+        if not recorded or set(recorded) - {base + suffix for suffix in DATABASE_SUFFIXES}: return None
+        present = [database_file(payload / name) for name in sorted(recorded) if database_present(payload / name)]
+        if any({key: item[key] for key in SET_ASIDE_FILE} != recorded[item['name']] for item in present): return None
+        database_live_exclusion(active, payload, present)
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, SelectionRefused): return None
+    return present
+
+def uncovered_copies(records, offered):
+    # Sizes only: state set aside by rolled-back updates that this cleanup leaves alone.
+    copies, total = 0, 0
+    folders = [manifest_path.parent / 'jones-updates' / 'transactions' / identifier / 'advanced-state'
+               for identifier in records if not identifier.startswith('manual-') and identifier not in offered]
+    pending, seen = [(manifest_path.parent / 'jones-update-recoveries', 0)] + [(path, 8) for path in folders], 0
+    while pending:
+        directory, depth = pending.pop()
+        try: names = list(os.scandir(directory))
+        except OSError: continue
+        for entry in names:
+            seen += 1
+            if seen > 20000: return {'copies': copies, 'bytes': total}
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    if depth < 8: pending.append((pathlib.Path(entry.path), depth + 1))
+                elif entry.is_file(follow_symlinks=False) and entry.name.endswith(tuple('.sqlite' + suffix for suffix in DATABASE_SUFFIXES)):
+                    copies += entry.name.endswith('.sqlite')
+                    total += entry.stat(follow_symlinks=False).st_size
+            except OSError: continue
+    return {'copies': copies, 'bytes': total}
+
+def superseded_database_copies(active, records, anchor, settled_at, pins, resuming=()):
     # Keep only the newest: once the running install's own copy is proved on disk, every
     # strictly older finished install's copy is offered. Anything unproved or pinned stays.
-    result = {'databaseCandidates': [], 'databaseBytes': 0, 'preservedDatabases': []}
+    result = {'databaseCandidates': [], 'databaseBytes': 0, 'preservedDatabases': [], 'keptBytes': 0, 'setAsideCandidates': []}
     def inspect(identifier):
         store, key = 'manual' if identifier.startswith('manual-') else 'warm', identifier.removeprefix('manual-')
         try: return store + ':' + key, database_copy_bytes(active, store, key)
@@ -3027,10 +3142,21 @@ def superseded_database_copies(active, records, anchor, settled_at, pins):
     if size is None:
         result['preservedDatabases'].append({'snapshot': name, 'reason': 'running-version-copy-unproved'})
         return result
+    result['keptBytes'] = size
     for identifier in sorted(records, key=lambda name: (settled_at[name], name)):
-        if identifier == anchor or not finished_install(records[identifier]) or settled_at[identifier] >= settled_at[anchor]: continue
+        if identifier == anchor or settled_at[identifier] >= settled_at[anchor]: continue
+        if not finished_install(records[identifier]):
+            # A failed version's state goes only after a later install finished, and only files its rollback named.
+            directory = database_directory('warm', identifier) if not identifier.startswith('manual-') else None
+            files = set_aside_files(active, directory, records[identifier]['journal.json']) if directory and identifier not in pins else None
+            if files: result['setAsideCandidates'].append({'transactionId': identifier, 'identity': retention_identity(directory)[1],
+                                                           'files': [item['name'] for item in files], 'bytes': sum(item['bytes'] for item in files)})
+            continue
         name, size = inspect(identifier)
         pair = database_directory(*name.split(':')) / 'previous-pair'
+        if name in resuming and identifier not in pins:
+            result['databaseCandidates'].append(name)
+            continue
         # A retired copy, or one a rollback already moved back, leaves nothing to offer.
         if not any(database_present(pair / ('state.sqlite' + suffix)) for suffix in DATABASE_SUFFIXES): continue
         reason = 'pinned' if identifier in pins else 'unproved' if size is None else None
@@ -3040,14 +3166,7 @@ def superseded_database_copies(active, records, anchor, settled_at, pins):
             result['databaseBytes'] += size
     return result
 
-def install_retention_plan(in_progress=None, retiring=None):
-    require_retention_exclusion()
-    database_retirement_pending()
-    active, manifest_raw, manifest_info = bounded_native_json(manifest_path)
-    if active.get('protocol') != PROTOCOL or active.get('owner') != 'desktop' or pathlib.Path(active['home']) / 'runtime' / 'jones-active-install.json' != manifest_path:
-        raise RuntimeError('Unknown manual retention binding; preserved.')
-    if database_present(manifest_path.parent / 'jones-maintenance'):
-        raise RuntimeError('Cold maintenance recovery is outside manual retention; preserved.')
+def retention_mode(active):
     settings_path = pathlib.Path(active['home']) / 'userdata' / 'settings.json'
     mode, settings_sha = 'propose', None
     if database_present(settings_path):
@@ -3055,6 +3174,18 @@ def install_retention_plan(in_progress=None, retiring=None):
         mode = settings.get('storageCleanup', {}).get('installRetention', 'propose')
         settings_sha = hashlib.sha256(raw).hexdigest()
     if mode not in ('propose', 'retire'): raise RuntimeError('Unknown install retention setting; preserved.')
+    return mode, settings_sha
+
+def install_retention_plan(in_progress=None, retiring=None, resuming=None):
+    require_retention_exclusion()
+    # The plan of an interrupted database retirement owns the state of its own copies.
+    resuming = database_retirement_pending(resuming)
+    active, manifest_raw, manifest_info = bounded_native_json(manifest_path)
+    if active.get('protocol') != PROTOCOL or active.get('owner') != 'desktop' or pathlib.Path(active['home']) / 'runtime' / 'jones-active-install.json' != manifest_path:
+        raise RuntimeError('Unknown manual retention binding; preserved.')
+    if database_present(manifest_path.parent / 'jones-maintenance'):
+        raise RuntimeError('Cold maintenance recovery is outside manual retention; preserved.')
+    mode, settings_sha = retention_mode(active)
     root = manifest_path.parent / 'jones-manual-installs'
     records, snapshots, roots, failed = {}, [], set(), []
     pairless, launched_at, holds = set(), {}, []
@@ -3073,6 +3204,9 @@ def install_retention_plan(in_progress=None, retiring=None):
             try:
                 receipt, raw, receipt_info = bounded_native_json(receipt_path)
             except FileNotFoundError:
+                # A stopped removal of this exact directory kept the receipt in its own intent.
+                stopped = in_progress[1]['candidate'] if in_progress is not None and 'receipt' in in_progress[1] else {}
+                if (stopped.get('transactionId'), stopped.get('identity')) == (identifier, identity): continue
                 # No receipt means effects and dependencies cannot be determined.
                 raise RuntimeError('Unfinished manual receipt; retention held.')
             if receipt.get('protocol') != 1 or receipt.get('operation') != 'manual-install' or receipt.get('transactionId') != identifier:
@@ -3084,7 +3218,7 @@ def install_retention_plan(in_progress=None, retiring=None):
                 pair, pair_raw, pair_info = bounded_native_json(pair_path)
                 pair_digest = hashlib.sha256(pair_raw).hexdigest()
                 pair_identity = [pair_inode, pair_info.st_ino]
-                marker_state = retention_marker(pair_path.parent, 'manual', identifier, pair_raw, holds)
+                marker_state = None if 'manual:' + identifier in resuming else retention_marker(pair_path.parent, 'manual', identifier, pair_raw, holds)
                 if marker_state == 'retired': database_marker_sha = digest(pair_path.parent / DATABASE_RETIREMENT_MARKER)
                 if marker_state == 'held': roots.add('manual-' + identifier)
                 if pair.get('stateScope') != 'database-settings' or pair.get('expected') != json.loads(receipt.get('originalManifest', 'null')):
@@ -3110,7 +3244,7 @@ def install_retention_plan(in_progress=None, retiring=None):
     else: root_identity = None
     # Both the app and state preimages are reached through the entire receipt,
     # not merely the directory whose name happens to contain "previous".
-    transactions, warm_records, warm_snapshot = warm_retention_inventory(retiring, holds)
+    transactions, warm_records, warm_snapshot = warm_retention_inventory(retiring, holds, resuming)
     records.update(warm_records)
     # Resumed activation can still hold recovery material for reconciliation.
     # Root the transaction so both retention consumers preserve its dependencies.
@@ -3130,13 +3264,16 @@ def install_retention_plan(in_progress=None, retiring=None):
         copy_pins.update(retention_references(records[identifier], records, stores, payloads))
     replaced = {replaced_binding(record) for record in records.values() if finished_install(record)} - {None, install_binding(active)}
     superseded_manifest = manifest_path.with_name(manifest_path.name + '.superseded')
-    bindings, protected_apps = [], [active.get('appPath')]
+    bindings, protected_apps, preimage = [], [active.get('appPath')], None
     if database_present(superseded_manifest):
-        value, raw, _ = bounded_native_json(superseded_manifest)
+        value, raw, info = bounded_native_json(superseded_manifest)
         references = retention_references(value, records, stores, payloads)
-        roots.update(references); copy_pins.update(references)
+        roots.update(references)
+        preimage = (references, install_binding(value) in replaced, info.st_mtime_ns)
         bindings.append(hashlib.sha256(raw).hexdigest())
         protected_apps.append(value.get('appPath'))
+    absent = []
+    def noting(reason, path, at): return lambda target: absent.append((reason(target), path, at))
     for name in ('staging', 'attempt-selections'):
         reference_root = manifest_path.parent / 'jones-updates' / name
         if not database_present(reference_root): continue
@@ -3144,11 +3281,13 @@ def install_retention_plan(in_progress=None, retiring=None):
         entries = sorted(reference_root.iterdir())
         if len(entries) > 1000: raise RuntimeError('Native reference inventory exceeds its bound.')
         for path in entries:
-            value, raw, _ = bounded_native_json(path)
+            value, raw, info = bounded_native_json(path)
             bindings.append([str(path), hashlib.sha256(raw).hexdigest()])
-            def missing(target):
-                holds.append(RetentionHold(f'stale-attempt-selection:{path.stem}->missing:{target}', path, 'transactionId'))
-            references = retention_references(value, records, stores, payloads, missing if name == 'attempt-selections' else None)
+            missing = None
+            if name == 'attempt-selections':
+                missing = noting(lambda target, stem=path.stem: f'stale-attempt-selection:{stem}->missing:{target}', path,
+                                 info.st_mtime_ns if spent_attempt(active, path, value) else None)
+            references = retention_references(value, records, stores, payloads, missing)
             roots.update(references)
             # Finished updates leave their selection and attempt records behind for good.
             if install_binding(value.get('active' if name == 'staging' else 'expected')) not in replaced: copy_pins.update(references)
@@ -3158,19 +3297,27 @@ def install_retention_plan(in_progress=None, retiring=None):
         entries = sorted(audit.iterdir())
         if len(entries) > 1000: raise RuntimeError('Retention reconciliation inventory exceeds its bound.')
         for path in entries:
+            if durable_scratch(path): continue
             value, raw, _ = bounded_native_json(path)
             if in_progress is not None and (path, value) == in_progress: continue
             if value.get('protocol') != 1 or value.get('status') not in ('intent', 'held', 'removed'):
                 raise RuntimeError('Unknown retention effect; reconciliation required.')
             identifier = value.get('candidate', {}).get('transactionId')
             if value['status'] != 'removed':
-                # Never resume a possibly partial removal from an intent alone.
+                # Only resume_install_retention may finish one, and never a removal that failed.
                 raise RuntimeError('Interrupted retention effect; reconciliation required: ' + str(identifier))
+    settled_at = dict(launched_at, **{identifier: (transactions / identifier / 'journal.json').stat().st_mtime_ns for identifier in warm_records})
+    def install_references(identifier):
+        # A finished install can outlive the one it replaced; the names it still needs are judged below.
+        store, key = (root, identifier.removeprefix('manual-')) if identifier.startswith('manual-') else (transactions, identifier)
+        return retention_references(records[identifier], records, stores, payloads, noting(
+            lambda target: 'Missing ' + ('manual' if target.startswith('manual-') else 'warm') + ' recovery generation; preserved.',
+            store / key, settled_at[identifier] if finished_install(records[identifier]) else None))
     def closure(seeds):
         keep, pending = set(seeds), list(seeds)
         while pending:
             identifier = pending.pop()
-            for dependency in retention_references(records[identifier], records, stores, payloads):
+            for dependency in install_references(identifier):
                 if dependency not in keep:
                     keep.add(dependency); pending.append(dependency)
         return keep
@@ -3184,13 +3331,19 @@ def install_retention_plan(in_progress=None, retiring=None):
     material = set(roots)
     for identifier, record in warm_records.items():
         material.add(identifier)
-        material.update(retention_references(record, records, stores, payloads))
+        material.update(install_references(identifier))
     anchor, anchor_at = active.get('transactionId'), None
     if isinstance(anchor, str) and anchor in records:
         if anchor.startswith('manual-'):
             if records[anchor]['pair'] is not None: anchor_at = launched_at[anchor]
         elif records[anchor]['journal.json'].get('phase') == 'resumed' and 'previous-pair/pair.json' in records[anchor]:
-            anchor_at = (transactions / anchor / 'journal.json').stat().st_mtime_ns
+            anchor_at = settled_at[anchor]
+    # A name found in no store is finished history only where every record that still uses it is
+    # settled and strictly older than the proved running install. Anything else keeps every copy.
+    # The saved preimage pins its copy until a later install finished over the version it names.
+    if preimage is not None and not (preimage[1] and anchor_at is not None and preimage[2] < anchor_at): copy_pins.update(preimage[0])
+    for reason, path, at in dict.fromkeys(absent):
+        if anchor_at is None or at is None or at >= anchor_at: holds.append(RetentionHold(reason, path, 'transactionId'))
     def superseded(identifier):
         # Strictly older than the intact newest rollback pair and never pinned.
         receipt = records[identifier]['receipt']
@@ -3245,12 +3398,11 @@ def install_retention_plan(in_progress=None, retiring=None):
                      'bytes': inventory['bytes'], 'entries': inventory['entries'], 'receiptSha256': receipt_digests[identifier]}
         if wrapper_identity is not None: candidate['wrapperIdentity'] = wrapper_identity[1]
         bundle_candidates.append(candidate)
-    settled_at = dict(launched_at, **{identifier: (transactions / identifier / 'journal.json').stat().st_mtime_ns for identifier in warm_records})
     # A receipt outside the closure is removed whole, together with its copy.
     copies = superseded_database_copies(active, {identifier: record for identifier, record in records.items()
-                                                 if identifier in manual_keep or identifier in warm_records}, anchor, settled_at, copy_pins)
+                                                 if identifier in manual_keep or identifier in warm_records}, anchor, settled_at, copy_pins, resuming)
     if holds:
-        total = sum(candidate['bytes'] for candidate in bundle_candidates) + copies['databaseBytes']
+        total = sum(candidate['bytes'] for candidate in bundle_candidates + copies['setAsideCandidates']) + copies['databaseBytes']
         holds[0].details.update(reclaimableBytes=total, issues=[dict(item.details, reason=str(item)) for item in holds])
         raise holds[0]
     snapshot = {'manifestSha256': hashlib.sha256(manifest_raw).hexdigest(), 'manifestIdentity': manifest_info.st_ino,
@@ -3262,6 +3414,7 @@ def install_retention_plan(in_progress=None, retiring=None):
             'keep': sorted(keep), 'candidates': retention_candidates(snapshots, keep, bundle_candidates + preserved),
             'rollbackAnchor': anchor if anchor_at is not None else None,
             'bundleCandidates': bundle_candidates, 'preservedBundles': preserved, **copies,
+            'uncovered': uncovered_copies(records, {value['transactionId'] for value in copies['setAsideCandidates']}),
             'externalBundles': 'superseded-manual-previous-bundles'}
 
 def require_retention_exclusion():
@@ -3315,6 +3468,64 @@ def retention_after_bundle(plan, candidate, marker_sha):
     return dict(plan, snapshot=snapshot, closureGeneration=retirement_digest(snapshot), bundleCandidates=bundles,
                 candidates=retention_candidates(records, plan['keep'], bundles + plan['preservedBundles']))
 
+def finish_bundle_removal(directory, candidate, closure):
+    path = pathlib.Path(candidate['path'])
+    # Ordered so that a stop at any point leaves the next step provable from the same intent.
+    if rollback_path_exists(path): remove_retention_tree(path, [path.parent.stat().st_dev, candidate['identity']], links=True)
+    if 'wrapperIdentity' in candidate and rollback_path_exists(path.parent): remove_rollback_wrapper(path, [path.parent.parent.stat().st_dev, candidate['wrapperIdentity']])
+    # The receipt stays as lineage; this marker records what was reclaimed.
+    sidecar = directory / MANUAL_BUNDLE_RETIREMENT
+    if not database_present(sidecar):
+        durable(sidecar, {'protocol': 1, 'operation': 'install-retention', 'effect': 'previous-bundle-retired',
+                          'transactionId': candidate['transactionId'], 'path': candidate['path'], 'identity': candidate['identity'],
+                          'bytes': candidate['bytes'], 'receiptSha256': candidate['receiptSha256'], 'closureGeneration': closure}, True)
+    return digest(sidecar)
+
+def remove_set_aside(active, candidate):
+    directory = database_directory('warm', candidate['transactionId'])
+    journal, _ = database_read(directory / 'journal.json')
+    files = set_aside_files(active, directory, journal)
+    if files is None or retention_identity(directory)[1] != candidate['identity'] or {item['name'] for item in files} - set(candidate['files']):
+        raise RuntimeError('Set-aside state changed immediately before removal.')
+    payload = directory / journal['setAside']['directory']
+    for item in files: database_unlink(payload, retention_identity(payload), item, manual_abort=True)
+
+def resume_install_retention():
+    # Finish exactly the removal a stopped process had already published, under a fresh plan and
+    # only while Retire still stands. A removal that failed is never repeated.
+    require_retention_exclusion()
+    active, _ = database_read(manifest_path)
+    audit, resumed, total = manifest_path.parent / 'jones-install-retention', [], 0
+    for marker in sorted(audit.iterdir()) if database_present(audit) else []:
+        if durable_scratch(marker): continue
+        intent, _ = database_read(marker)
+        if intent.get('status') != 'intent': continue
+        candidate, effect = intent['candidate'], intent.get('effect')
+        current = install_retention_plan((marker, intent))
+        if current['mode'] != 'retire': raise RuntimeError('Propose mode cannot finish an interrupted cleanup.')
+        offered = current[{None: 'candidates', 'previous-bundle': 'bundleCandidates', 'set-aside': 'setAsideCandidates'}[effect]]
+        still = any((value['transactionId'], value['identity']) == (candidate['transactionId'], candidate['identity']) for value in offered)
+        directory = database_directory('warm' if effect == 'set-aside' else 'manual', candidate['transactionId'])
+        gone = (not rollback_path_exists(pathlib.Path(candidate['path'])) if effect == 'previous-bundle'
+                else set_aside_files(active, directory, database_read(directory / 'journal.json')[0]) == [] if effect == 'set-aside'
+                else not database_present(directory / 'receipt.json'))
+        if not still and not gone: raise RuntimeError('Interrupted retention effect no longer matches the running install; preserved.')
+        if effect == 'previous-bundle': finish_bundle_removal(directory, candidate, intent['closureGeneration'])
+        elif effect == 'set-aside': remove_set_aside(active, candidate)
+        elif database_present(directory): remove_retention_tree(directory, [directory.parent.stat().st_dev, candidate['identity']])
+        durable(marker, dict(intent, status='removed'))
+        resumed.append(marker.stem)
+    for key, record in database_records()[1].items():
+        if record['status'] != 'intent': continue
+        current = install_retention_plan(resuming=key)
+        if current['mode'] != 'retire': raise RuntimeError('Propose mode cannot finish an interrupted cleanup.')
+        snapshots = [snap['store'] + ':' + snap['transactionId'] for snap in record['plan']['snapshots']]
+        if set(snapshots) - set(current['databaseCandidates']): raise RuntimeError('Interrupted database cleanup no longer matches the running install; preserved.')
+        result = database_retirement_command(True, snapshots, key)
+        if result['status'] != 'retired': raise RuntimeError('Interrupted database cleanup could not finish: ' + result['reason'])
+        resumed.extend(snapshots); total += result['logicalBytes']
+    return {'protocol': 1, 'operation': 'install-retention', 'status': 'resumed', 'effects': resumed, 'databaseBytes': total}
+
 def apply_install_retention(plan):
     require_retention_exclusion()
     if plan.get('mode') != 'retire': raise RuntimeError('Propose mode cannot remove install material.')
@@ -3345,18 +3556,11 @@ def apply_install_retention(plan):
             identity = [path.parent.stat().st_dev, candidate['identity']]
             if retention_bundle_inventory(path, identity) != {'bytes': candidate['bytes'], 'entries': candidate['entries']}:
                 raise RuntimeError('Superseded bundle changed immediately before removal.')
-            remove_retention_tree(path, identity, links=True)
-            if 'wrapperIdentity' in candidate: remove_rollback_wrapper(path, [identity[0], candidate['wrapperIdentity']])
-            # The receipt stays as lineage; this marker records what was reclaimed.
-            sidecar = directory / MANUAL_BUNDLE_RETIREMENT
-            durable(sidecar, {'protocol': 1, 'operation': 'install-retention', 'effect': 'previous-bundle-retired',
-                              'transactionId': candidate['transactionId'], 'path': candidate['path'], 'identity': candidate['identity'],
-                              'bytes': candidate['bytes'], 'receiptSha256': candidate['receiptSha256'],
-                              'closureGeneration': current['closureGeneration']}, True)
+            sidecar_sha = finish_bundle_removal(directory, candidate, current['closureGeneration'])
             durable(marker, dict(intent, status='removed'))
             bundles.append(candidate['transactionId'])
             reclaimed += candidate['bytes']
-            expected = retention_after_bundle(expected, candidate, digest(sidecar))
+            expected = retention_after_bundle(expected, candidate, sidecar_sha)
             if install_retention_plan() != expected: raise RuntimeError('Retention closure changed after bundle removal.')
         except Exception:
             durable(marker, dict(intent, status='held'))
@@ -3393,11 +3597,40 @@ def apply_install_retention(plan):
         except Exception:
             durable(marker, dict(intent, status='held'))
             raise
-    return {'protocol': 1, 'operation': 'install-retention', 'status': 'removed', 'transactions': removed,
-            'bundles': bundles, 'reclaimedBundleBytes': reclaimed}
+    set_aside_removed, set_aside_bytes = [], 0
+    for candidate in expected['setAsideCandidates']:
+        current = install_retention_plan()
+        if retention_core(current) != retention_core(expected) or candidate not in current['setAsideCandidates']:
+            raise RuntimeError('Retention closure generation or set-aside candidate changed.')
+        audit.mkdir(mode=0o700, exist_ok=True)
+        retention_identity(audit)
+        marker = audit / (candidate['transactionId'] + '.set-aside.json')
+        intent = {'protocol': 1, 'status': 'intent', 'effect': 'set-aside', 'candidate': candidate, 'closureGeneration': current['closureGeneration']}
+        durable(marker, intent, True)
+        try:
+            if install_retention_plan((marker, intent)) != current: raise RuntimeError('Retention closure changed immediately before set-aside removal.')
+            remove_set_aside(database_read(manifest_path)[0], candidate)
+            durable(marker, dict(intent, status='removed'))
+            set_aside_removed.append(candidate['transactionId'])
+            set_aside_bytes += candidate['bytes']
+        except Exception:
+            durable(marker, dict(intent, status='held'))
+            raise
+    return {'protocol': 1, 'operation': 'install-retention', 'status': 'removed', 'transactions': removed, 'bundles': bundles,
+            'reclaimedBundleBytes': reclaimed, **({'setAside': set_aside_removed, 'reclaimedSetAsideBytes': set_aside_bytes} if set_aside_removed else {})}
+
+def interrupted_retention():
+    # True when every open record is a published removal that its process never finished.
+    audit = manifest_path.parent / 'jones-install-retention'
+    states = [database_read(path)[0].get('status') for path in audit.iterdir() if not durable_scratch(path)] if database_present(audit) else []
+    states += [record['status'] for record in database_records()[1].values()]
+    return 'intent' in states and 'held' not in states
 
 def retention_hold(error):
     result = dict(getattr(error, 'details', {}), status='held', reason=str(error)[:512])
+    try:
+        if interrupted_retention(): result.update(resumable=True, mode=retention_mode(database_read(manifest_path)[0])[0])
+    except (OSError, KeyError, ValueError, TypeError, RuntimeError, SelectionRefused): pass
     try:
         prior, _, _ = bounded_native_json(manifest_path.parent / 'jones-install-retention-status.json')
         if prior.get('operation') == 'install-retention-gc' and prior.get('status') == 'held':
@@ -3419,9 +3652,10 @@ def install_retention_summary():
     try: plan = install_retention_plan()
     except Exception as error: return retention_hold(error)
     pending = {'receipts': len(plan['candidates']), 'bundles': len(plan['bundleCandidates']), 'databaseSnapshots': len(plan['databaseCandidates'])}
-    return {'status': 'clean' if not any(pending.values()) else 'retirable' if plan['mode'] == 'retire' else 'proposed',
+    return {'status': 'clean' if not any(pending.values()) and not plan['setAsideCandidates'] else 'retirable' if plan['mode'] == 'retire' else 'proposed',
             'mode': plan['mode'], 'rollbackAnchor': plan['rollbackAnchor'], 'pending': pending,
-            'databaseBytes': plan['databaseBytes'], 'preservedDatabases': len(plan['preservedDatabases']),
+            'databaseBytes': plan['databaseBytes'], 'preservedDatabases': len(plan['preservedDatabases']), 'keptBytes': plan['keptBytes'],
+            'setAside': len(plan['setAsideCandidates']), 'setAsideBytes': sum(value['bytes'] for value in plan['setAsideCandidates']), 'uncovered': plan['uncovered'],
             'bundleBytes': sum(value['bytes'] for value in plan['bundleCandidates']), 'preservedBundles': len(plan['preservedBundles'])}
 
 # A held receipt remains an accurate history. Only this companion, committed after
@@ -3490,7 +3724,8 @@ def manual_reserve_present(reserve, committed):
         manual_check(committed or reserve.get('purpose') == 'journal', 'reserve-changed')
         return False
     info = path.lstat()
-    manual_check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.getuid() and str(info.st_dev) == reserve['device']
+    # A recorded device may predate a volume renumbering; the inode, size and private path still bind it.
+    manual_check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.getuid() and info.st_dev == path.parent.stat().st_dev
                  and str(info.st_ino) == reserve['inode'] and info.st_size == reserve['bytes'], 'reserve-changed')
     return True
 
@@ -3622,9 +3857,19 @@ def manual_abort_reserves(directory, retained):
     if reserve is None: return []
     return [{'path': str(directory / reserve['name']), 'bytes': reserve['bytes'], 'device': reserve['device'], 'inode': reserve['inode'], 'purpose': 'recovery'}]
 
+def manual_abort_on_device(directory, retained):
+    # macOS can renumber the store volume between boots: every other recorded field still has to match.
+    recorded, current = retained['directoryIdentity'][0], directory.lstat().st_dev
+    def visit(value, key=None):
+        if key == 'device' and value == str(recorded): return str(current)
+        if key in ('identity', 'directoryIdentity', 'incomingIdentity') and isinstance(value, list) and value[:1] == [recorded]: return [current] + value[1:]
+        if isinstance(value, dict): return {name: visit(child, name) for name, child in value.items()}
+        return [visit(child) for child in value] if isinstance(value, list) else value
+    return visit(retained)
+
 def manual_abort_remaining(directory, stable, retained):
     # After commit, each artifact is absent (released) or still its recorded identity.
-    remaining = []
+    remaining, retained = [], manual_abort_on_device(directory, retained)
     for reserve in manual_abort_reserves(directory, retained):
         if manual_reserve_present(reserve, True): remaining.append(('reserve', reserve))
     pair, pair_path = retained.get('pair'), directory / 'previous-pair'
@@ -3656,7 +3901,7 @@ def manual_abort_record(directory):
     proof = value['proof']
     manual_check(value == {'protocol': 1, 'status': 'aborted-before-swap', 'proofSha256': retirement_digest(proof), 'proof': proof}
         and raw == database_canon(value), 'witness-unknown')
-    retained = proof['retained']
+    retained = manual_abort_on_device(directory, proof['retained'])
     receipt, receipt_raw = database_read(directory / 'receipt.json')
     phase = receipt.get('phase')
     manual_check(retention_identity(directory) == retained['directoryIdentity'] and database_file(directory / 'receipt.json') == retained['receipt']
@@ -4245,6 +4490,7 @@ action.add_argument('--settle-manual-install')
 action.add_argument('--inspect-manual-install')
 action.add_argument('--manual-install')
 action.add_argument('--inspect-install-retention', action='store_true')
+action.add_argument('--resume-install-retention', action='store_true')
 action.add_argument('--retire-install-retention')
 action.add_argument('--inspect-database-retirement', action='store_true')
 action.add_argument('--retire-database-snapshots', action='store_true')
@@ -4385,7 +4631,7 @@ with os.fdopen(descriptor, 'r' if readonly_lock else 'r+', encoding='utf8') as l
         if readonly_lock:
             print(json.dumps({'protocol': 1, 'operation': lock_operation, 'status': 'refused', 'reason': 'busy'}))
             raise SystemExit(0)
-        if args.inspect_install_retention or args.retire_install_retention:
+        if args.inspect_install_retention or args.retire_install_retention or args.resume_install_retention:
             print(json.dumps({'protocol': 1, 'operation': 'install-retention', 'status': 'held', 'reason': 'busy'}))
             raise SystemExit(0)
         if args.install_doctor:
@@ -4436,6 +4682,12 @@ with os.fdopen(descriptor, 'r' if readonly_lock else 'r+', encoding='utf8') as l
         raise SystemExit(0)
     if args.install_doctor:
         print(json.dumps(install_doctor(args.fix)))
+        raise SystemExit(0)
+    if args.resume_install_retention:
+        try: result = resume_install_retention()
+        except Exception as error:
+            result = {'protocol': 1, 'operation': 'install-retention', 'status': 'held', 'reason': getattr(error, 'reason', None) or str(error) or type(error).__name__}
+        print(json.dumps(result))
         raise SystemExit(0)
     if args.retire_install_retention:
         # A hold is a normal, reportable outcome: automatic callers never parse tracebacks.

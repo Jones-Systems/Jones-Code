@@ -6,6 +6,7 @@ import { chatThreadLinks } from "./chatThreadLinks";
 import { commandPalette } from "./commandPalette";
 import { rightPanelAndDiff } from "./rightPanelAndDiff";
 import { settingsAppearance } from "./settingsAppearance";
+import { settingsStorage } from "./settingsStorage";
 import { sidebarWorkspace } from "./sidebarWorkspace";
 import { threadDetailsSideChat } from "./threadDetailsSideChat";
 
@@ -16,6 +17,7 @@ export const SCENE_IDS = [
   "rightPanelAndDiff",
   "commandPalette",
   "settingsAppearance",
+  "settingsStorage",
 ] as const;
 
 export type SceneId = (typeof SCENE_IDS)[number];
@@ -27,6 +29,7 @@ export const SCENES = {
   rightPanelAndDiff,
   commandPalette,
   settingsAppearance,
+  settingsStorage,
 } satisfies Record<SceneId, VisualScene>;
 
 export function isSceneId(value: string): value is SceneId {

@@ -28,6 +28,8 @@ const holdDetails = {
   field: Schema.optionalKey(Schema.String),
   heldSince: Schema.optionalKey(Schema.String),
   reclaimableBytes: Schema.optionalKey(Schema.Number),
+  /** An interrupted cleanup that only needs the Retire setting to finish. */
+  resumable: Schema.optionalKey(Schema.Boolean),
   issues: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
@@ -51,8 +53,15 @@ export const InstallRetentionReport = Schema.Struct({
   candidates: Schema.optionalKey(Schema.Array(Schema.Unknown)),
   databaseCandidates: Schema.optionalKey(Schema.Array(Schema.String)),
   databaseBytes: Schema.optionalKey(Schema.Number),
+  setAsideCandidates: Schema.optionalKey(Schema.Array(Schema.Struct({ bytes: Schema.Number }))),
+  uncovered: Schema.optionalKey(Schema.Struct({ copies: Schema.Number, bytes: Schema.Number })),
 });
 export type InstallRetentionReport = typeof InstallRetentionReport.Type;
+
+interface CopyTotal {
+  readonly count: number;
+  readonly bytes: number;
+}
 
 export type RetentionInspection =
   | {
@@ -61,7 +70,11 @@ export type RetentionInspection =
       readonly kept: number;
       readonly candidates: number;
       /** Superseded database copies on offer; absent when there are none. */
-      readonly databaseCopies?: { readonly count: number; readonly bytes: number };
+      readonly databaseCopies?: CopyTotal;
+      /** Databases that rolled-back updates set aside and cleanup may remove. */
+      readonly setAside?: CopyTotal;
+      /** Set-aside databases this cleanup leaves alone. */
+      readonly notCovered?: CopyTotal;
     }
   | ({ readonly status: "held"; readonly reason: string } & Pick<
       InstallRetentionReport,
@@ -85,6 +98,7 @@ export function retentionInspection(report: InstallRetentionReport): RetentionIn
           ...(report.reclaimableBytes === undefined
             ? {}
             : { reclaimableBytes: report.reclaimableBytes }),
+          ...(report.resumable === undefined ? {} : { resumable: report.resumable }),
           ...(report.issues === undefined ? {} : { issues: report.issues }),
         };
   if (report.status !== undefined || report.mode === undefined)
@@ -104,6 +118,17 @@ export function retentionInspection(report: InstallRetentionReport): RetentionIn
             bytes: report.databaseBytes ?? 0,
           },
         }
+      : {}),
+    ...(report.setAsideCandidates?.length
+      ? {
+          setAside: {
+            count: report.setAsideCandidates.length,
+            bytes: report.setAsideCandidates.reduce((total, { bytes }) => total + bytes, 0),
+          },
+        }
+      : {}),
+    ...(report.uncovered?.copies
+      ? { notCovered: { count: report.uncovered.copies, bytes: report.uncovered.bytes } }
       : {}),
   };
 }
@@ -128,6 +153,8 @@ const FIX_HINTS: Readonly<Record<string, string>> = {
     "The new build is live and verified; `t3 jones install doctor --fix` releases its recovery reserves and keeps the rollback pair.",
 };
 
+const RETENTION_RESUME_HINT =
+  "An earlier cleanup was interrupted. With Install retention set to Retire, Jones Code finishes it at its next start. Installing is not blocked.";
 const RETENTION_HELD_HINT =
   "Install retention is held, so older recovery material is kept rather than cleaned up. Installing is not blocked; reconcile the reason before approving retention cleanup.";
 
@@ -161,7 +188,11 @@ function retentionFindings(retention: RetentionInspection, now?: number): Doctor
         ...(field === undefined ? {} : { field }),
         reason,
         fixable: false,
-        hint: [path && `${path} (${field ?? "unknown field"}).`, evidence, RETENTION_HELD_HINT]
+        hint: [
+          path && `${path} (${field ?? "unknown field"}).`,
+          evidence,
+          retention.resumable === true ? RETENTION_RESUME_HINT : RETENTION_HELD_HINT,
+        ]
           .filter(Boolean)
           .join(" "),
       }));
@@ -252,6 +283,8 @@ function findingSubject(finding: DoctorFinding): string {
   return `${finding.store}${id}`;
 }
 
+const gigabytes = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
+
 /** Findings grouped by severity, the retention summary and a one-line result. */
 export function formatDoctorFindings(
   findings: ReadonlyArray<DoctorFinding>,
@@ -274,14 +307,22 @@ export function formatDoctorFindings(
     lines.push(
       `Install retention: ${retention.mode} mode; ${retention.kept} kept, ${retention.candidates} cleanup candidate${retention.candidates === 1 ? "" : "s"}.`,
     );
-    const copies = retention.databaseCopies;
-    if (copies !== undefined)
+    const next =
+      retention.mode === "retire"
+        ? "Jones Code removes them at its next start."
+        : "Nothing is removed until Install retention is set to Retire in Settings → Maintenance.";
+    const { databaseCopies, setAside, notCovered } = retention;
+    if (databaseCopies !== undefined)
       lines.push(
-        `Older database copies: ${copies.count} (${(copies.bytes / 1e9).toFixed(1)} GB) can be removed; the running version's rollback copy stays. ${
-          retention.mode === "retire"
-            ? "Jones Code removes them at its next start."
-            : "Nothing is removed until Install retention is set to Retire in Storage settings."
-        }`,
+        `Older database copies: ${databaseCopies.count} (${gigabytes(databaseCopies.bytes)}) can be removed; the running version's rollback copy stays. ${next}`,
+      );
+    if (setAside !== undefined)
+      lines.push(
+        `Databases set aside by rolled-back updates: ${setAside.count} (${gigabytes(setAside.bytes)}) can be removed. ${next}`,
+      );
+    if (notCovered !== undefined)
+      lines.push(
+        `Not covered by this cleanup: ${notCovered.count} set-aside ${notCovered.count === 1 ? "copy" : "copies"} (${gigabytes(notCovered.bytes)}).`,
       );
   }
   const code = doctorExitCode(findings);

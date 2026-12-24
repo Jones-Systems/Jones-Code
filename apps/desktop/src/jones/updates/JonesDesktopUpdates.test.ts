@@ -1374,6 +1374,56 @@ describe("Jones desktop updates", () => {
     },
   );
 
+  it("keeps an update action waiting for at most the cleanup command already running", async () => {
+    const f = await fixture();
+    const nativeCommand = vi.mocked(NodeChildProcess.execFile);
+    const operations: string[] = [];
+    let finishCleanup: () => void = () => {};
+    try {
+      await NodeFSP.mkdir(NodePath.join(f.home, "runtime", "jones-manual-installs"));
+      await f.controller.configure();
+      await f.controller.check();
+      await f.controller.download();
+      const cleanupStarted = new Promise<void>((resolve) => {
+        nativeCommand.mockImplementation((_command, args, _options, callback) => {
+          if (typeof callback !== "function" || !Array.isArray(args))
+            throw new Error("Invalid command fixture.");
+          operations.push(String(args[3]));
+          if (args[3] === "--inspect-install-retention") {
+            finishCleanup = () => callback(null, "{}", "");
+            resolve();
+          } else
+            callback(
+              null,
+              JSON.stringify({
+                protocol: 1,
+                operation: "discard-staged",
+                handle,
+                status: "refused",
+              }),
+              "",
+            );
+          return new NodeChildProcess.ChildProcess();
+        });
+      });
+      const cleanup = f.controller.cleanUpInstalls();
+      await cleanupStarted;
+      const discard = f.controller.discard(handle);
+      await vi.waitFor(() => expect(f.controller.busy).toBe("discard"));
+      // The discard reads its selection and helper files before it asks for a command.
+      for (let turn = 0; turn < 50; turn += 1)
+        // oxlint-disable-next-line t3code/no-real-time-wait-in-tests -- zero-delay macrotask boundaries that let the discard's file reads finish, not a wait for time
+        await new Promise((resolve) => setImmediate(resolve));
+      expect(operations).toEqual(["--inspect-install-retention"]);
+      finishCleanup();
+      await Promise.all([cleanup, discard]);
+      expect(operations).toEqual(["--inspect-install-retention", "--discard-staged"]);
+    } finally {
+      nativeCommand.mockReset();
+      await f.cleanup();
+    }
+  });
+
   it.each(["same process", "new generation"] as const)(
     "recovers a lost discard reply in the %s",
     async (mode) => {
@@ -1633,7 +1683,7 @@ describe("Jones desktop updates", () => {
     { store: "jones-updates/transactions", inspected: true },
     { store: undefined, inspected: false },
   ])(
-    "inspects install retention at startup when the saved installs are $store",
+    "inspects install retention after startup when the saved installs are $store",
     async (example) => {
       const f = await fixture();
       const nativeCommand = vi.mocked(NodeChildProcess.execFile);
@@ -1648,6 +1698,9 @@ describe("Jones desktop updates", () => {
           return new NodeChildProcess.ChildProcess();
         });
         await f.controller.configure();
+        // The first window waits for this configuration, so it never waits for a cleanup.
+        expect(operations).toEqual([]);
+        await Promise.all([f.controller.cleanUpInstalls(), f.controller.cleanUpInstalls()]);
         expect(operations).toEqual(example.inspected ? ["--inspect-install-retention"] : []);
       } finally {
         nativeCommand.mockReset();
@@ -1726,6 +1779,7 @@ describe("Jones desktop updates", () => {
           return new NodeChildProcess.ChildProcess();
         });
         await f.controller.configure();
+        await f.controller.cleanUpInstalls();
         expect(operations).toEqual(
           outcome === "wrong-binding"
             ? ["inspect-retirement", "inspect-install-retention"]
@@ -1852,6 +1906,7 @@ describe("Jones desktop updates", () => {
         await restarted.configure();
         expect(operations[0]).toBe("withdraw-preparation");
         if (outcome === "withdrawn") {
+          await restarted.cleanUpInstalls();
           expect(operations).toEqual([
             "withdraw-preparation",
             "inspect-preparation",
@@ -1926,6 +1981,7 @@ describe("Jones desktop updates", () => {
         });
         await f.controller.configure();
         if (outcome === "retired") {
+          await f.controller.cleanUpInstalls();
           expect(operations).toEqual([
             "inspect-preparation",
             "retire-preparation",

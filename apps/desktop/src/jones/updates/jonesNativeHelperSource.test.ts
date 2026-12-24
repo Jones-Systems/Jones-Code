@@ -718,6 +718,10 @@ else:
         assert 'identity:True' not in events
         assert 'stop:2' not in events
     if journal['phase'] == 'rolled-back':
+        # A later approved cleanup may remove exactly the database files this rollback left behind.
+        left = set_aside(tx, expected)
+        assert {key: value for key, value in journal.items() if key == 'setAside'} == left, (journal, left)
+        if (tx / 'advanced-state').exists(): assert left['setAside']['directory'] == 'advanced-state' and left['setAside']['files'][0]['name'] == 'state.sqlite'
         assert state == 'previous-state'
         assert (home / 'settings.json').read_text() == '{"fixture":"previous-settings"}'
         assert (profile / 'opaque').read_text() == ('advanced-profile' if 'candidate-launch' in events else 'same-host-profile')
