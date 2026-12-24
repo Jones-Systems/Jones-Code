@@ -133,8 +133,8 @@ gets its own process.
 ## Setup must not happen as a health-check side effect
 
 Opening a provider session can start MCP servers, run hooks, or launch a login browser.
-[Grok probes](../../packages/provider-grok/src/server/status.ts) avoid authentication and
-session creation for this reason. Antigravity likewise reserves authenticated catalog sessions for
+[Kiro's check](../../packages/provider-kiro/src/server/status.ts) does not list models while signed
+out for this reason. Antigravity likewise reserves authenticated catalog sessions for
 explicit setup or model refresh; background checks use initialization only.
 
 [Antigravity sign-in](../../apps/server/src/provider/AntigravityAuth.ts) belongs to the initiating

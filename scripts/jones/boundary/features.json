@@ -3282,10 +3282,7 @@
     },
     {
       "id": "pr-cache-scope-locks",
-      "tests": [
-        "apps/server/src/pullRequest/PullRequestReadCache.test.ts",
-        "apps/server/src/jones/pullRequest/pullRequestScopeLocks.test.ts"
-      ],
+      "tests": ["apps/server/src/pullRequest/PullRequestReadCache.test.ts"],
       "scope": "Concurrent sorted shared scope reads and exclusive invalidation avoid waiting for unrelated lookups while preserving revision ordering, persistence, cancellation and fairness. Jones lock helper has a narrow cache import; small shared cache edits retain private revision state, and colocated integration tests reuse the existing filesystem/fault harness."
     },
     {

@@ -243,7 +243,7 @@ T3 Code. The installed Jones build's `t3 triage` playbook targets Jones source a
 keeps server and client build attribution separate, and requires explicit permission
 for bounded private-state inspection and diagnostic uploads. Start with bounded local
 trace summaries and this guide; see
-[`triagePrompt.ts`](../../apps/server/src/cli/triagePrompt.ts).
+[`triagePrompt.ts`](../../apps/server/src/triage/triagePrompt.ts).
 
 ### Option 1: Local Traces Only
 
