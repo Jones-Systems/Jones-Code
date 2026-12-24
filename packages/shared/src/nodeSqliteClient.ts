@@ -238,6 +238,8 @@ const LEASE_ROLLBACK = "ROLLBACK /* outer writer lease */";
 // Only drain small batches: zero and overflowing counts can vacuum the entire free list.
 const incrementalVacuum = /^\s*PRAGMA\s+incremental_vacuum\s*\(\s*[1-9]\d{0,3}\s*\)/i;
 
+const plainRollback = /^\s*ROLLBACK\s*$/i;
+
 // Inline worker source also runs in bundles and single-executable builds without module files.
 const workerSource = `
 const { parentPort, workerData } = require("node:worker_threads");
@@ -250,6 +252,8 @@ const describe = (error) => ({
 });
 let db;
 let fenced = false;
+// Jones: the error with which SQLite ended a transaction its owner has not cleaned up yet.
+let lost;
 const statements = new Map();
 const close = () => {
   statements.clear();
@@ -321,6 +325,7 @@ const resetWriter = () => {
     reopen();
     fenced = false;
   }
+  lost = undefined;
 };
 const prepare = (sql, cached) => {
   if (!cached) return { statement: db.prepare(sql) };
@@ -353,8 +358,17 @@ parentPort.on("message", (request) => {
   let operation = "open";
   const started = process.hrtime.bigint();
   const timing = () => ({ durationMs: Number(process.hrtime.bigint() - started) / 1e6, sentAtMs: Number(process.hrtime.bigint()) / 1e6 });
+  if (lost !== undefined) {
+    // Outside its transaction this would commit by itself. Reported as open until cleanup.
+    if (!${plainRollback}.test(sql)) {
+      parentPort.postMessage({ id, error: lost, isTransaction: true, ...timing() });
+      return;
+    }
+    lost = undefined;
+  }
   let iterator;
   let atomic = false;
+  let owned = false;
   try {
     if (db === undefined || fenced) throw new Error("database connection is unavailable");
     operation = "execute";
@@ -362,6 +376,7 @@ parentPort.on("message", (request) => {
       db.exec("BEGIN IMMEDIATE");
       atomic = true;
     }
+    owned = !atomic && db.isTransaction === true;
     for (const savepoint of savepoints) db.exec(savepoint);
     const canceled = () => workerData.readOnly && Atomics.load(received, 1);
     let rows = [];
@@ -440,7 +455,9 @@ parentPort.on("message", (request) => {
     }
     // A failed iterator can report its previous SQLite error when the statement is reused.
     statements.delete(sql);
-    parentPort.postMessage({ id, error: { operation, ...describe(error) }, isTransaction: fenced ? undefined : db?.isTransaction, ...timing() });
+    const failure = { operation, ...describe(error) };
+    if (owned && db?.isTransaction === false) lost = failure;
+    parentPort.postMessage({ id, error: failure, isTransaction: fenced ? undefined : lost !== undefined || db?.isTransaction, ...timing() });
   }
 });
 `;
@@ -574,7 +591,7 @@ const quietRollback = (
   sql: string,
   effect: Effect.Effect<ReadonlyArray<any>, SqlError.SqlError>,
 ): Effect.Effect<ReadonlyArray<any>, SqlError.SqlError> =>
-  /^\s*ROLLBACK\s*$/i.test(sql)
+  plainRollback.test(sql)
     ? Effect.catchIf(effect, isNoTransactionError, () => Effect.succeed([]))
     : effect;
 
@@ -2393,6 +2410,8 @@ const make = Effect.fn("makeWithDatabase")(function* (
   let legacyReaderRetirementUncertain = false;
   const isReaderRetirementUncertain = () =>
     legacyReaderRetirementUncertain || unprovedReaderWorkers.size > 0;
+  // Jones: as `lost` in the writer worker, for the connection on this thread.
+  let lostTransaction: Exit.Exit<never, SqlError.SqlError> | undefined;
   const makeConnection = Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const db = yield* Effect.try({
@@ -2533,6 +2552,11 @@ const make = Effect.fn("makeWithDatabase")(function* (
       Effect.withFiber<ReadonlyArray<any>, SqlError.SqlError>((fiber) => {
         const classification = checkpointClassifications.get(statement);
         const execute = () => {
+          if (lostTransaction !== undefined) {
+            if (!plainRollback.test(statement.sourceSQL)) return lostTransaction;
+            lostTransaction = undefined;
+          }
+          const owned = db.isTransaction;
           let arrays = false;
           let result: Exit.Exit<ReadonlyArray<unknown>, SqlError.SqlError>;
           try {
@@ -2551,11 +2575,13 @@ const make = Effect.fn("makeWithDatabase")(function* (
             });
             result = Exit.succeed(value);
           } catch (cause) {
-            result = Exit.fail(
+            const failure = Exit.fail(
               new SqlError.SqlError({
                 reason: classifyError(cause, "Failed to execute statement", "execute"),
               }),
             );
+            if (owned && !db.isTransaction) lostTransaction = failure;
+            result = failure;
           } finally {
             // OR FAIL may have committed earlier rows even when execution throws.
             if (classification?.check) checkpoint?.check();
@@ -2643,7 +2669,11 @@ const make = Effect.fn("makeWithDatabase")(function* (
   const rollback = writerWorker ? LEASE_ROLLBACK : "ROLLBACK";
   const writerConnection: Effect.Effect<SqlConnection.Connection, SqlError.SqlError> =
     workerWriter?.acquire ?? Effect.succeed(yield* makeConnection);
-  const ensureCleanWriter = workerWriter?.resetWriter ?? Effect.void;
+  const ensureCleanWriter =
+    workerWriter?.resetWriter ??
+    Effect.sync(() => {
+      lostTransaction = undefined;
+    });
   const finishWriterLease = ensureCleanWriter.pipe(
     // Keep the original transaction exit. A recovery failure is reported here and fences new work.
     Effect.catch((error) => Effect.logWarning("SQLite writer lease cleanup failed", { error })),
