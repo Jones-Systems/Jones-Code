@@ -23,6 +23,22 @@ const MEASURE_BATCH_EVENTS = 256;
 
 type ThreadEventItem = Extract<OrchestrationV2ThreadStreamItem, { readonly kind: "event" }>;
 
+/**
+ * Turns a failed count into `undefined`, which asks for a snapshot. A malformed stored event fails
+ * every count of its gap, so an error would leave the client retrying the same cursor forever.
+ */
+export const sendPageWhenUnmeasured =
+  (threadId: ThreadId) =>
+  <A, E, R>(count: Effect.Effect<A, E, R>) =>
+    count.pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not measure a thread resume; sending a snapshot", {
+          threadId,
+          cause,
+        }).pipe(Effect.as(undefined)),
+      ),
+    );
+
 /** The first measurement of a gap, which stops one event past the replay limit. */
 interface MissedEventStats {
   readonly eventCount: number;
@@ -136,8 +152,7 @@ const measureLongGap = Effect.fn("jones.resumeReplay.measureLongGap")(function* 
 /**
  * Whether the missed events fit the replay limit once superseded updates merge; `undefined` asks
  * for a snapshot. Past the limit it reads only the fields that decide a merge, in batches that stop
- * at the raw payload limit. A gap it cannot measure gets a snapshot too: the client would otherwise
- * retry the same cursor forever.
+ * at the raw payload limit. A gap it cannot measure gets a snapshot too.
  */
 export const measureMissedEvents = Effect.fn("jones.resumeReplay.measureMissedEvents")(
   function* (input: {
@@ -149,13 +164,6 @@ export const measureMissedEvents = Effect.fn("jones.resumeReplay.measureMissedEv
     if (input.stats.eventCount <= THREAD_RESUME_MAX_REPLAY_EVENTS) {
       return { hasCreateEvent: input.stats.hasCreateEvent };
     }
-    return yield* measureLongGap(input).pipe(
-      Effect.catch((cause) =>
-        Effect.logWarning("Could not measure a thread resume; sending a snapshot", {
-          threadId: input.threadId,
-          cause,
-        }).pipe(Effect.as(undefined)),
-      ),
-    );
+    return yield* measureLongGap(input).pipe(sendPageWhenUnmeasured(input.threadId));
   },
 );

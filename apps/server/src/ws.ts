@@ -154,7 +154,11 @@ import {
 } from "@t3tools/contracts/terminal";
 import { OrchestrationSearchThreadsError } from "@t3tools/contracts/threadSearch";
 import { WorkflowRequestError } from "@t3tools/contracts/workflow";
-import { measureMissedEvents, THREAD_RESUME_MAX_STORED_EVENTS } from "./jones/ws/resumeReplay.ts";
+import {
+  measureMissedEvents,
+  sendPageWhenUnmeasured,
+  THREAD_RESUME_MAX_STORED_EVENTS,
+} from "./jones/ws/resumeReplay.ts";
 import * as RetainedWsHandlers from "./jones/ws/retainedHandlers.ts";
 import * as RepoFreshnessWs from "./jones/repoFreshness/wsHandlers.ts";
 import * as WorktreeMcpService from "./mcp/WorktreeMcpService.ts";
@@ -1851,17 +1855,13 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           maxEvents: THREAD_RESUME_MAX_REPLAY_EVENTS,
         })
         .pipe(
-          Effect.mapError(
-            (cause) =>
-              new OrchestrationV2GetThreadProjectionError({
-                threadId: input.threadId,
-                message: `Failed to measure orchestration V2 thread ${input.threadId} replay`,
-                cause,
-              }),
-          ),
+          // Jones: the client would retry a failed resume with the same cursor forever.
+          sendPageWhenUnmeasured(input.threadId),
         );
       // Bound stored and projected payload bytes separately; neither bounds process memory.
-      if (!isThreadReplayRawPayloadSafe(stats.rawPayloadBytes)) return yield* snapshotThenLive();
+      if (stats === undefined || !isThreadReplayRawPayloadSafe(stats.rawPayloadBytes)) {
+        return yield* snapshotThenLive();
+      }
       // Jones: count events as the client will receive them, after superseded updates merge.
       const missed = yield* measureMissedEvents({
         threadId: input.threadId,

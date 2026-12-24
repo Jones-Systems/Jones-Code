@@ -421,6 +421,19 @@ it.effect("a gap that cannot be measured sends a snapshot instead of failing the
   }),
 );
 
+it.effect("a malformed event inside the first count sends a snapshot too", () =>
+  Effect.gen(function* () {
+    const result = yield* resumeAfter([
+      ...range(THREAD_RESUME_MAX_REPLAY_EVENTS).map((index) =>
+        message(index, `text ${index}`, true),
+      ),
+      { rawType: "turn-item.updated", payload: "not JSON" },
+    ]);
+    assert.lengthOf(result.stored, THREAD_RESUME_MAX_REPLAY_EVENTS + 1);
+    assert.deepInclude(result, { mode: "snapshot", bodyReads: 0 });
+  }),
+);
+
 it.effect("a thread recreated late in a long gap is still noticed", () =>
   Effect.gen(function* () {
     const result = yield* resumeAfter([

@@ -1,12 +1,15 @@
-import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
+import * as DateTime from "effect/DateTime";
 
 /**
- * The projection's messages in timeline order. Resumed events append messages as they arrive, so a
- * queued prompt can precede the answer it waited for; a fresh page sorts them by turn item.
- * A message whose item is not loaded stays after the message it follows.
+ * Orders messages like a fresh page (the server's `sortMessagesByTurnItemOrder`): last without a
+ * turn item. One from before the loaded window also lacks its item here, and goes first.
  */
 export function messagesInTurnItemOrder(
-  projection: Pick<OrchestrationV2ThreadProjection, "messages" | "turnItems">,
+  projection: Pick<OrchestrationV2ThreadProjection, "messages" | "runs" | "turnItems">,
 ): OrchestrationV2ThreadProjection["messages"] {
   const ordinals = new Map<string, number>();
   for (const item of projection.turnItems) {
@@ -16,12 +19,26 @@ export function messagesInTurnItemOrder(
       Math.min(item.ordinal, ordinals.get(item.messageId) ?? item.ordinal),
     );
   }
-  let position = -1;
-  return projection.messages
-    .map((message) => {
-      position = ordinals.get(message.id) ?? position;
-      return { message, position };
-    })
-    .toSorted((left, right) => left.position - right.position)
-    .map(({ message }) => message);
+  const createdAt = (message: OrchestrationV2ConversationMessage) =>
+    DateTime.toEpochMillis(message.createdAt);
+  const windowStart = projection.messages.reduce(
+    (start, message) => (ordinals.has(message.id) ? Math.min(start, createdAt(message)) : start),
+    Infinity,
+  );
+  const queued = new Set<string>(
+    projection.runs.flatMap((run) => (run.status === "queued" ? [run.userMessageId] : [])),
+  );
+  const position = (message: OrchestrationV2ConversationMessage) => {
+    const ordinal = ordinals.get(message.id);
+    if (ordinal !== undefined) return ordinal;
+    const beforeWindow =
+      windowStart !== Infinity && createdAt(message) < windowStart && !queued.has(message.id);
+    return beforeWindow ? -1 : Number.MAX_SAFE_INTEGER;
+  };
+  return projection.messages.toSorted(
+    (left, right) =>
+      position(left) - position(right) ||
+      createdAt(left) - createdAt(right) ||
+      left.id.localeCompare(right.id),
+  );
 }

@@ -16,6 +16,7 @@ import type {
   OrchestrationV2DomainEvent,
 } from "@t3tools/contracts/orchestrationV2";
 import { applyOrchestrationV2ProjectionEvent } from "@t3tools/client-runtime/state/orchestration-v2-projection";
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 import { testEnvironment, testRow } from "./fixtures.test-support";
 import { monitorSnapshot } from "./snapshots";
@@ -182,7 +183,7 @@ it("preserves a current connection failure ahead of child-attention guidance", (
 
 it("shows a queued prompt after the answer it waited for, on resume as on a fresh page", () => {
   const page = makeThreadProjectionFixture();
-  const at = page.thread.createdAt;
+  const createdAt = page.thread.createdAt;
   const threadId = page.thread.id;
   const message = (id: string, role: "user" | "assistant"): OrchestrationV2ConversationMessage => ({
     id: MessageId.make(id),
@@ -195,8 +196,8 @@ it("shows a queued prompt after the answer it waited for, on resume as on a fres
     text: id,
     attachments: [],
     streaming: false,
-    createdAt: at,
-    updatedAt: at,
+    createdAt,
+    updatedAt: createdAt,
   });
   const arrive = (entry: OrchestrationV2ConversationMessage, ordinal: number) => {
     const item = {
@@ -211,9 +212,9 @@ it("shows a queued prompt after the answer it waited for, on resume as on a fres
       ordinal,
       status: "completed" as const,
       title: null,
-      startedAt: at,
-      completedAt: at,
-      updatedAt: at,
+      startedAt: createdAt,
+      completedAt: createdAt,
+      updatedAt: createdAt,
       messageId: entry.id,
       text: entry.text,
     };
@@ -222,14 +223,14 @@ it("shows a queued prompt after the answer it waited for, on resume as on a fres
         id: EventId.make(`message-${entry.id}`),
         type: "message.updated",
         threadId,
-        occurredAt: at,
+        occurredAt: createdAt,
         payload: entry,
       },
       {
         id: EventId.make(`item-${entry.id}`),
         type: "turn-item.updated",
         threadId,
-        occurredAt: at,
+        occurredAt: createdAt,
         payload:
           entry.role === "assistant"
             ? { ...item, type: "assistant_message", streaming: false }
@@ -271,8 +272,45 @@ it("shows a queued prompt after the answer it waited for, on resume as on a fres
   // The server sorts a page's messages by turn item.
   expect(entries({ ...resumed, messages: [prompt, answer, queued] })).toEqual(entries(resumed));
 
-  // A message whose item has not arrived stays where it did.
-  const pending = { ...resumed, messages: [...resumed.messages, message("steer", "user")] };
-  expect(entries(pending).toSorted()).toEqual(["answer", "prompt", "queued", "steer"]);
-  expect(entries(pending)[0]).toBe("prompt");
+  // A prompt that is still queued has no turn item until it is dispatched.
+  const second = message("second", "user");
+  const waiting = [...arrive(prompt, 1), arrive(second, 3)[0]!, ...arrive(answer, 2)].reduce(
+    (projection, event) => applyOrchestrationV2ProjectionEvent(projection, event)!,
+    page,
+  );
+  expect(waiting.messages.map(({ id }) => String(id))).toEqual(["prompt", "second", "answer"]);
+  expect(waiting.turnItems).toHaveLength(2);
+  expect(entries(waiting)).toEqual(["prompt", "answer", "second"]);
+
+  // Prompts without an item go by creation time, then ID, whatever order they arrived in.
+  const at = (id: string, seconds: number) => ({
+    ...message(id, "user"),
+    createdAt: DateTime.add(createdAt, { seconds }),
+  });
+  const queue = [at("later", 2), at("b", 1), at("a", 1)];
+  expect(entries({ ...waiting, messages: [...queue, prompt, answer] })).toEqual([
+    "prompt",
+    "answer",
+    "a",
+    "b",
+    "later",
+  ]);
+
+  // A queued prompt can be older than every loaded message when a long turn fills the window.
+  const queuedRun = { userMessageId: queued.id, status: "queued" } as (typeof page.runs)[number];
+  const early = { ...queued, createdAt: DateTime.add(createdAt, { seconds: -60 }) };
+  expect(entries({ ...waiting, runs: [queuedRun], messages: [early, prompt, answer] })).toEqual([
+    "prompt",
+    "answer",
+    "queued",
+  ]);
+
+  // A bounded page keeps a few messages from before its window, without their items.
+  const old = at("old", -60);
+  expect(entries({ ...waiting, messages: [old, prompt, second, answer] })).toEqual([
+    "old",
+    "prompt",
+    "answer",
+    "second",
+  ]);
 });
