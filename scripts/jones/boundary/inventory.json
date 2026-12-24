@@ -1580,7 +1580,7 @@
     "apps/server/src/preview/ServerBrowserContexts.test.ts": "jones-tests-in-upstream",
     "apps/server/src/preview/ServerBrowserContexts.ts": "accepted-shared",
     "apps/server/src/mcp/PreviewAutomationBroker.ts": "accepted-shared",
-    "apps/server/src/mcp/PreviewAutomationBroker.test.ts": "jones-tests-in-upstream",
+    "apps/server/src/mcp/PreviewAutomationBroker.test.ts": "accepted-shared",
     "apps/server/src/preview/ServerBrowser.ts": "accepted-shared",
     "apps/server/src/preview/ServerBrowser.test.ts": "jones-tests-in-upstream",
     "apps/server/src/preview/SessionControl.ts": "accepted-shared",

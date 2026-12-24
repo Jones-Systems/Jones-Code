@@ -1,15 +1,16 @@
 {
   "schema": "jones.boundary-fragment/v1",
   "feature": "preview-tab-handoff",
-  "jonesOwnedPaths": [
-    "apps/server/src/jones/previewHandoff/TabHandoff.ts",
-    "apps/server/src/jones/previewHandoff/TabHandoff.test.ts"
-  ],
+  "jonesOwnedPaths": ["apps/server/src/jones/previewHandoff/TabHandoff.ts"],
   "hookPaths": [],
   "tombstones": [],
   "allowedImports": [
     {
       "from": "apps/server/src/preview/ServerBrowser.ts",
+      "to": "apps/server/src/jones/previewHandoff/TabHandoff.ts"
+    },
+    {
+      "from": "apps/server/src/preview/ServerBrowser.test.ts",
       "to": "apps/server/src/jones/previewHandoff/TabHandoff.ts"
     }
   ]

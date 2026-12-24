@@ -5412,7 +5412,6 @@
     {
       "id": "preview-tab-handoff",
       "tests": [
-        "apps/server/src/jones/previewHandoff/TabHandoff.test.ts",
         "apps/server/src/preview/ServerBrowser.test.ts",
         "apps/server/src/mcp/PreviewAutomationBroker.test.ts"
       ],
