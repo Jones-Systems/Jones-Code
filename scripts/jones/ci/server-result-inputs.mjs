@@ -1222,7 +1222,7 @@ export function createServerInputs(options) {
       const vettedCliCwd =
         name === "expandHomePath" &&
         fileName === relative(NodePath.join(server, "src/cli/config.ts")) &&
-        info.hash === "2004e89caf62a7032b23b193ae75ba4e70561100d4e6e5877e433cf16352f3c0" &&
+        info.hash === "47b9534f85280f0605c255c59bfc4da49a424485e55ea957e482325c5911c3b7" &&
         rawFile(NodePath.join(server, "src/os-jank.ts")).hash ===
           "531273e7d37cb22c7aaffa51642406a061e4c80c4ef07b0e0e91ec16b88118ed";
       const vettedCleanupLoader =
