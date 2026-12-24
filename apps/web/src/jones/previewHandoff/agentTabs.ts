@@ -30,7 +30,7 @@ export const latestAgentTab = (state: ThreadPreviewState): PreviewSessionSnapsho
   );
 
 /** The latest tab an agent keeps in the background that the thread's panel does not hold yet. */
-export function backgroundAgentTabId(
+function backgroundAgentTabId(
   state: ThreadPreviewState,
   panelTabIds: ReadonlySet<string>,
 ): string | null {
