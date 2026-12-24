@@ -17,15 +17,22 @@ export interface ConnectionCost {
 export interface PageSaveConnection extends ConnectionCost {
   /** Remembers a page the connection kept from being saved. */
   readonly skip: (ref: ScopedThreadRef) => void;
+  /** Whether the saver still wants a page. One can stop qualifying while it waits its turn. */
+  readonly wants: (ref: ScopedThreadRef) => boolean;
   /** Hands back the skipped pages, once each, when the connection allows them. Returns the stop. */
-  readonly onRetry: (retry: (refs: ReadonlyArray<ScopedThreadRef>) => void) => () => void;
+  readonly onRetry: (
+    retry: (refs: ReadonlyArray<ScopedThreadRef>) => void,
+    wants?: (ref: ScopedThreadRef) => boolean,
+  ) => () => void;
 }
 
 /** One client's connection and the pages it still owes. They last as long as the app runs. */
 export function createPageSaveConnection(cost: ConnectionCost): PageSaveConnection {
   const allowsBackgroundSaves = () => cost.allowsBackgroundSaves().catch(() => false);
   const skipped = new Map<string, ScopedThreadRef>();
+  const wantsAll = () => true;
   let retry: ((refs: ReadonlyArray<ScopedThreadRef>) => void) | null = null;
+  let wanted: (ref: ScopedThreadRef) => boolean = wantsAll;
   const retrySkipped = (allowed: boolean) => {
     if (!allowed || retry === null || skipped.size === 0) return;
     const refs = Array.from(skipped.values());
@@ -40,12 +47,15 @@ export function createPageSaveConnection(cost: ConnectionCost): PageSaveConnecti
       // The connection can improve between the refusal and this call.
       void allowsBackgroundSaves().then(retrySkipped);
     },
-    onRetry: (listener) => {
+    wants: (ref) => wanted(ref),
+    onRetry: (listener, wants = wantsAll) => {
       retry = listener;
+      wanted = wants;
       const stop = cost.onChange(retrySkipped);
       return () => {
         stop();
         retry = null;
+        wanted = wantsAll;
       };
     },
   };
@@ -64,29 +74,50 @@ export class PageSaveConnections extends Context.Reference<PageSaveConnection>(
 ) {}
 
 /**
- * Runs a background download only while the connection allows it. The check happens here, right
- * before the download, because a save can wait minutes for its turn or for a session. A connection
- * that becomes metered interrupts the download. Either way the page is kept for a retry.
+ * Runs before each page request leaves, after authorization and on every attempt. Only a background
+ * save sets it; an opened thread loads on any connection.
+ */
+export class BeforePageRequest extends Context.Reference<Effect.Effect<void>>(
+  "@t3tools/client-runtime/jones/idlePageSaves/BeforePageRequest",
+  { defaultValue: () => Effect.void },
+) {}
+
+/**
+ * Runs a background download only while the page is wanted and the connection allows it. It checks
+ * when the save's turn comes, which can be minutes after it was queued, and again before each
+ * request: Android reports a network change about 250 ms late. A reported change interrupts the
+ * download. A page the connection refused is kept for a retry.
  */
 export const downloadWhileAllowed = Effect.fn("jones.idlePageSaves.downloadWhileAllowed")(
   function* <A, E, R>(ref: ScopedThreadRef, download: Effect.Effect<A, E, R>) {
     const connection = yield* PageSaveConnections;
+    const mayDownload = Effect.promise(connection.allowsBackgroundSaves).pipe(
+      Effect.map((allowed) => allowed && connection.wants(ref)),
+    );
     const result = yield* Effect.acquireUseRelease(
       Effect.sync(() => {
-        const becameMetered = Deferred.makeUnsafe<Option.Option<A>>();
+        const refused = Deferred.makeUnsafe<Option.Option<A>>();
+        const refuse = () => Deferred.doneUnsafe(refused, Effect.succeedNone);
         const stop = connection.onChange((allowed) => {
-          if (!allowed) Deferred.doneUnsafe(becameMetered, Effect.succeedNone);
+          if (!allowed) refuse();
         });
-        return { becameMetered, stop };
+        return { refused, refuse, stop };
       }),
-      ({ becameMetered }) =>
-        Effect.promise(connection.allowsBackgroundSaves).pipe(
-          Effect.flatMap((allowed) => (allowed ? Effect.asSome(download) : Effect.succeedNone)),
-          Effect.raceFirst(Deferred.await(becameMetered)),
-        ),
+      ({ refused, refuse }) => {
+        // Ends the race below, which interrupts the request before it is sent.
+        const refuseRequest = Effect.sync(refuse).pipe(Effect.andThen(Effect.never));
+        const beforeRequest = mayDownload.pipe(
+          Effect.flatMap((may) => (may ? Effect.void : refuseRequest)),
+        );
+        return beforeRequest.pipe(
+          Effect.andThen(Effect.asSome(download)),
+          Effect.provideService(BeforePageRequest, beforeRequest),
+          Effect.raceFirst(Deferred.await(refused)),
+        );
+      },
       ({ stop }) => Effect.sync(stop),
     );
-    if (Option.isNone(result)) connection.skip(ref);
+    if (Option.isNone(result) && connection.wants(ref)) connection.skip(ref);
     return result;
   },
 );

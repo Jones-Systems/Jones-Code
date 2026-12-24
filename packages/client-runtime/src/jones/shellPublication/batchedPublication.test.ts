@@ -3,6 +3,7 @@ import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
@@ -10,6 +11,12 @@ import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { publishInBatches } from "./batchedPublication.ts";
 import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import * as RemoteEnvironmentAuthorization from "../../authorization/service.ts";
+import { type PreparedConnection, RelayConnectionTarget } from "../../connection/model.ts";
+import * as ManagedRelay from "../../relay/managedRelay.ts";
+import * as RpcHttp from "../../rpc/http.ts";
+import * as BoundedThreadSnapshotHttp from "../../state/boundedThreadSnapshotHttp.ts";
+import * as ThreadSnapshotLoader from "../../state/threadSnapshotHttp.ts";
 import { startIdleThreadPageSaver } from "../../state/idleThreadPages.ts";
 import type { EnvironmentThreadShell } from "../../state/models.ts";
 import {
@@ -345,4 +352,137 @@ it("saves skipped threads on the next unmetered connection if they still qualify
   stop();
   move(true);
   expect(saved).toEqual(["done"]);
+});
+
+it.effect("a retry that waited its turn is dropped once the thread stops qualifying", () =>
+  Effect.gen(function* () {
+    const { connection, move } = switchableConnection(false);
+    const registry = AtomRegistry.make();
+    const pinned = { pinnedAt: "2026-01-01T00:00:00.000Z", latestRun: run("completed", now) };
+    const ids = ["kept", "unpinned", "settled"];
+    const threadsAtom = Atom.make<ReadonlyArray<EnvironmentThreadShell>>(
+      ids.map((id) => shell(id, pinned)),
+    );
+    const queued: ScopedThreadRef[] = [];
+    const stop = startIdleThreadPageSaver({
+      registry,
+      threadsAtom,
+      connection,
+      save: (each) => queued.push(each),
+    });
+    for (const id of ids) connection.skip(ref(id));
+    move(true);
+    expect(queued).toEqual(ids.map(ref));
+
+    registry.set(threadsAtom, [
+      shell("kept", pinned),
+      shell("unpinned", { ...pinned, pinnedAt: null }),
+      shell("settled", { ...pinned, settledOverride: "settled" }),
+    ]);
+    const downloaded: string[] = [];
+    for (const each of queued) {
+      yield* downloadWhileAllowed(
+        each,
+        Effect.sync(() => downloaded.push(each.threadId)),
+      ).pipe(Effect.provideService(PageSaveConnections, connection));
+    }
+    expect(downloaded).toEqual(["kept"]);
+    // Dropped, not kept for another retry.
+    move(false);
+    move(true);
+    expect(queued).toHaveLength(ids.length);
+    stop();
+  }),
+);
+
+describe("a connection that becomes metered before its change is reported", () => {
+  const target = new RelayConnectionTarget({ environmentId, label: "Relay" });
+  const authorization = (accessToken: string) => ({
+    _tag: "Dpop" as const,
+    accessToken,
+    expiresAtEpochMs: Number.MAX_SAFE_INTEGER,
+  });
+  const prepared: PreparedConnection = {
+    environmentId,
+    label: "Relay",
+    httpBaseUrl: "https://environment.example.test",
+    socketUrl: "wss://environment.example.test",
+    httpAuthorization: authorization("first"),
+    target,
+  };
+
+  it.effect.each([
+    ["while the request is authorized", 1, 0],
+    ["while a rejected request is authorized again", 2, 1],
+  ] as const)("downloads nothing more %s", ([, cellularFrom, expectedRequests]) =>
+    Effect.gen(function* () {
+      let authorizations = 0;
+      let requests = 0;
+      let allowed = true;
+      const listeners = new Set<(allowed: boolean) => void>();
+      const connection = createPageSaveConnection({
+        allowsBackgroundSaves: () => Promise.resolve(allowed),
+        onChange: (listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      });
+      const fetchFn = (() => {
+        requests += 1;
+        return Promise.resolve(
+          Response.json(
+            {
+              _tag: "EnvironmentAuthInvalidError",
+              code: "auth_invalid",
+              reason: "invalid_credential",
+              traceId: "trace",
+            },
+            { status: 401 },
+          ),
+        );
+      }) satisfies typeof fetch;
+      const layerAuthorization = Layer.succeed(
+        RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization,
+        {
+          authorizeDpopHttp: () =>
+            Effect.sync(() => {
+              authorizations += 1;
+              if (authorizations === cellularFrom) allowed = false;
+              return {
+                httpBaseUrl: prepared.httpBaseUrl,
+                httpAuthorization: authorization(`token-${authorizations}`),
+              } as never;
+            }),
+        } as unknown as RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization["Service"],
+      );
+      const layerSigner = Layer.succeed(ManagedRelay.ManagedRelayDpopSigner, {
+        thumbprint: Effect.succeed("thumbprint"),
+        createProof: () => Effect.succeed("proof"),
+      });
+      const page = yield* Effect.gen(function* () {
+        const loader = yield* ThreadSnapshotLoader.ThreadSnapshotLoader;
+        return yield* downloadWhileAllowed(ref("a"), loader.load(prepared, ThreadId.make("a")));
+      }).pipe(
+        Effect.provideService(PageSaveConnections, connection),
+        Effect.provide(
+          BoundedThreadSnapshotHttp.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                RpcHttp.layerRemoteHttpClient(fetchFn),
+                layerAuthorization,
+                layerSigner,
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(authorizations).toBe(cellularFrom);
+      expect(requests).toBe(expectedRequests);
+      expect(Option.isNone(page)).toBe(true);
+      const retried: ScopedThreadRef[] = [];
+      connection.onRetry((refs) => retried.push(...refs));
+      for (const listener of listeners) listener(true);
+      expect(retried).toEqual([ref("a")]);
+    }),
+  );
 });

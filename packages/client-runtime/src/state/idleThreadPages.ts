@@ -93,15 +93,16 @@ export function startIdleThreadPageSaver(input: {
     seen = result.seen;
     for (const ref of result.idle) input.save(ref);
   };
-  const stopRetry = input.connection?.onRetry((refs) => {
+  const stillWanted = ({ environmentId, threadId }: ScopedThreadRef) => {
+    const thread = input.registry
+      .get(input.threadsAtom)
+      .find((each) => each.id === threadId && each.environmentId === environmentId);
     // oxlint-disable-next-line effecttsgo/global-date -- Connection changes arrive outside an Effect runtime
-    const now = new Date().toISOString();
-    const skipped = new Set(refs.map(threadKey));
-    for (const thread of input.registry.get(input.threadsAtom)) {
-      const ref = { environmentId: thread.environmentId, threadId: thread.id };
-      if (skipped.has(threadKey(ref)) && isStillWorthSaving(thread, now)) input.save(ref);
-    }
-  });
+    return thread !== undefined && isStillWorthSaving(thread, new Date().toISOString());
+  };
+  const stopRetry = input.connection?.onRetry((refs) => {
+    for (const ref of refs) if (stillWanted(ref)) input.save(ref);
+  }, stillWanted);
   const stopUpdates = input.registry.subscribe(input.threadsAtom, update, { immediate: true });
   return () => {
     stopRetry?.();
