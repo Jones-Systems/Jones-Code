@@ -61,6 +61,7 @@ import * as CommandPolicy from "./CommandPolicy.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
+import * as DelegateLaunches from "./DelegateLaunches.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
@@ -103,6 +104,7 @@ import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as FeedbackStore from "../feedback/FeedbackStore.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
+import * as AgentSourceControlEnvironment from "../sourceControl/AgentSourceControlEnvironment.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 
 export const layerEventInfrastructure = Layer.mergeAll(
@@ -134,6 +136,7 @@ const layerWorkspaceFoldersProvided = WorkspaceFolders.layer.pipe(
 
 const layerRuntimePolicyProvided = RuntimePolicy.layerFromProjectStore.pipe(
   Layer.provide(layerWorkspaceFoldersProvided),
+  Layer.provide(AgentSourceControlEnvironment.layer),
   Layer.provide(ProjectStore.layer),
 );
 
@@ -283,6 +286,7 @@ const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
   Layer.provide(ProjectionStore.layer),
   Layer.provide(
     Layer.mergeAll(
+      DelegateLaunches.layer,
       McpAppModelContext.layer,
       PreviewAgentActivity.layer,
       layerCheckpointServiceProvided,
@@ -353,11 +357,13 @@ const layerProviderTurnStartServiceProvided = layerCapturedProviderTurnStart.pip
   Layer.provide(IngressProvenance.layer),
   Layer.provide(
     Layer.mergeAll(
+      DelegateLaunches.layer,
       BackgroundCompactionService.layer,
       layerContextHandoffServiceProvided,
       layerEventSink,
       IdAllocator.layer,
       ProjectionStore.layer,
+      ProjectStore.layer,
       layerProviderSessionManagerProvided,
       layerProviderAuthServiceProvided,
       layerRunExecutionServiceProvided,
@@ -616,6 +622,7 @@ const layerProviderRuntimeRecoveryProvided = ProviderRuntimeRecoveryService.laye
   Layer.provide(layerPreparedStartCheckout),
   Layer.provide(
     Layer.mergeAll(
+      DelegateLaunches.layer,
       layerEffectWorkerProvided,
       layerOrchestratorProvided,
       layerStores,
@@ -663,6 +670,7 @@ const layerMcpSignInProvided = McpSignIn.layer.pipe(
 );
 
 export const layer = Layer.mergeAll(
+  DelegateLaunches.layer,
   BackgroundCompactionService.layer,
   layerGoalContinuity,
   layerStores,
@@ -701,6 +709,7 @@ export const layerScheduledTask = layerScheduledTaskProvided;
 import * as LegacyCleanup from "../jones/legacyBootstrap/TerminalCleanupWorker.ts";
 
 export const layerProduction = Layer.mergeAll(
+  layerCommandReceiptStoreProvided,
   WorktreeBranchSync.layer.pipe(
     Layer.provide(Layer.merge(layerThreadManagementProvided, ProjectionStore.layer)),
   ),

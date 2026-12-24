@@ -161,12 +161,13 @@ const tracePayloadStatements = () => {
     parameters: ReadonlyArray<unknown>;
     spanName: string;
   }> = [];
+  // Upstream's timeline index reads each item's rowid with its metadata.
   const isMetadata = (query: string) =>
     query
       .replace(/\s+/g, " ")
       .trim()
       .startsWith(
-        "SELECT item.turn_item_id, item.run_id, item.node_id, item.parent_item_id, item.type, item.status, item.ordinal,",
+        "SELECT item.rowid AS rowid, item.turn_item_id, item.run_id, item.node_id, item.type, item.status, item.ordinal,",
       ) && query.includes("FROM orchestration_v2_projection_turn_items AS item");
   const capture: Statement.Transformer = (statement, _sql, _fiber, span) => {
     const [text, parameters] = statement.compile();
@@ -188,7 +189,7 @@ const tracePayloadStatements = () => {
         }
         if (
           typeof query === "string" &&
-          /SELECT\s+(?:item\.thread_id,\s*item\.turn_item_id,\s*item\.)?payload_json\s+FROM\s+orchestration_v2_projection_turn_items\b/.test(
+          /SELECT\s+(?:item\.thread_id,\s*item\.turn_item_id,\s*item\.)?payload_json\s+FROM\s+(?:json_each\(\?\) AS wanted\s+CROSS JOIN\s+)?orchestration_v2_projection_turn_items\b/.test(
             query,
           )
         ) {

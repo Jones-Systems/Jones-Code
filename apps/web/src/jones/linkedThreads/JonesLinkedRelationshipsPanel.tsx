@@ -79,10 +79,9 @@ import {
   useProjects,
   useThreadProjection,
   useThreadRelationshipShells,
-  useThreadShells,
 } from "../../components/../state/entities";
 import { useEnvironment, useEnvironmentProviders } from "../../components/../state/environments";
-import { threadEnvironment } from "../../components/../state/threads";
+import { environmentThreadShells, threadEnvironment } from "../../components/../state/threads";
 import { orchestrationEnvironment } from "../../components/../state/orchestration";
 import { useAtomCommand } from "../../components/../state/use-atom-command";
 import { useEnvironmentQuery } from "../../state/query";
@@ -286,7 +285,8 @@ export function JonesLinkedRelationshipsPanel(props: {
   const machine = useMachineLocation(props.environmentId);
   const relationshipShells = useThreadRelationshipShells(ref);
   const hiddenKeys = useHiddenThreadKeys();
-  const allThreadShells = useThreadShells();
+  // Every shell, including tag-hidden ones (upstream removed useThreadShells).
+  const allThreadShells = useAtomValue(environmentThreadShells.threadShellsAtom);
   const allProjects = useProjects();
   const archived = useArchivedThreadSnapshots([props.environmentId]);
   const archivedShells = archived.snapshots.find(

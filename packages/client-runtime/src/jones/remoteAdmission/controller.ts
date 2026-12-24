@@ -1,5 +1,5 @@
 // oxlint-disable effecttsgo/global-timers -- Review controller backoff runs in the client, outside an Effect runtime.
-import { mFallback, msg } from "gt-i18n";
+import { mSource, msg } from "gt-i18n";
 import type { RemoteAdmissionDecision, RemoteAdmissionRecord } from "@t3tools/contracts";
 import type {
   RemoteAdmissionDispatchResult,
@@ -7,13 +7,13 @@ import type {
   RemoteAdmissionLaunchResult,
 } from "@t3tools/contracts/jones/remoteAdmissionReview";
 
-const CONFLICT_ERROR = mFallback(
+const CONFLICT_ERROR = mSource(
   msg("State changed elsewhere. Review the exact current binding before deciding."),
 );
-const UNKNOWN_OUTCOME_ERROR = mFallback(
+const UNKNOWN_OUTCOME_ERROR = mSource(
   msg("Outcome unknown. Do not repeat this action; refresh its exact binding."),
 );
-const FEED_UNAVAILABLE_ERROR = mFallback(
+const FEED_UNAVAILABLE_ERROR = mSource(
   msg("Receiver result updates are unavailable. Refresh Requests for current evidence."),
 );
 

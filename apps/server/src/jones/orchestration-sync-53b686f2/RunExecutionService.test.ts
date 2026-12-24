@@ -3,6 +3,7 @@
 // here assert Jones behavior.
 /* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases ported from a legacy suite upstream deleted;
    migrate them to Story before adding cases. */
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   CheckpointScopeId,
@@ -57,12 +58,19 @@ import * as ProviderUsageAnalytics from "../../telemetry/ProviderUsageAnalytics.
 import * as McpAppModelContext from "../../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../../preview/PreviewAgentActivity.ts";
 import * as RunExecutionService from "../../orchestration-v2/RunExecutionService.ts";
+import * as DelegateLaunches from "../../orchestration-v2/DelegateLaunches.ts";
+import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import * as RunFinalizationService from "../../orchestration-v2/RunFinalizationService.ts";
 import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as TurnItemPositionStore from "../../orchestration-v2/TurnItemPositionStore.ts";
 import { registerAcceptedTerminalRecoveryTests } from "../orchestration/AcceptedTerminalRecovery.testkit.ts";
 import * as SupersededTerminalTrace from "../orchestration/SupersededTerminalTrace.ts";
 import * as ThreadViewers from "../../orchestration-v2/ThreadViewers.ts";
+
+// Upstream's run execution paces delegate launches; no provider instance reports limits here.
+const layerDelegateLaunches = DelegateLaunches.layer.pipe(
+  Layer.provide(ProviderInstanceRegistry.layerEmpty),
+);
 
 // Upstream's allocator draws ids from SecureRandom.
 const layerIdAllocator = IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom));
@@ -107,15 +115,15 @@ const layerTurnItemPositionsTest = Layer.mock(TurnItemPositionStore.TurnItemPosi
 it.effect("passes the thread's MCP app context to the provider under a safe key", () =>
   Effect.gen(function* () {
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
-    const started = yield* Deferred.make<ProviderAdapter.ProviderAdapterV2TurnInput>();
+    const started = yield* Deferred.make<ProviderAdapter.ProviderAdapterTurnInput>();
     const threadId = ThreadId.make("thread:run-execution-app-context");
     const providerInstanceId = ProviderInstanceId.make("codex");
     const attemptId = RunAttemptId.make("attempt:run-execution-app-context");
     const session = {
       events: Stream.never,
-      startTurn: (input: ProviderAdapter.ProviderAdapterV2TurnInput) =>
+      startTurn: (input: ProviderAdapter.ProviderAdapterTurnInput) =>
         Deferred.succeed(started, input),
-    } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime;
+    } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime;
 
     yield* runExecution.startRootRun({
       commandId: CommandId.make("command:run-execution-app-context"),
@@ -165,6 +173,8 @@ it.effect("passes the thread's MCP app context to the provider under a safe key"
       RunExecutionService.layer.pipe(
         Layer.provide(
           Layer.mergeAll(
+            NodeServices.layer,
+            layerDelegateLaunches,
             ThreadViewers.layer,
             PreviewAgentActivity.layer,
             Layer.mock(McpAppModelContext.McpAppModelContext)({
@@ -209,6 +219,8 @@ it.effect("fails the run when its ownership check cannot be read before calling 
     const layerTest = RunExecutionService.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
+          NodeServices.layer,
+          layerDelegateLaunches,
           ThreadViewers.layer,
           McpAppModelContext.layerEmpty,
           PreviewAgentActivity.layer,
@@ -239,7 +251,7 @@ it.effect("fails the run when its ownership check cannot be read before calling 
         session: {
           events: Stream.never,
           startTurn: () => Ref.update(providerStarts, (count) => count + 1),
-        } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
+        } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime,
         run: { id: runId, threadId, ordinal: 1, providerInstanceId } as OrchestrationV2Run,
         rootNode: {
           id: NodeId.make("node:run-execution-start-guard-read"),
@@ -341,6 +353,8 @@ it.effect("starts the provider when checkpoint baseline capture fails", () =>
     const layerTest = RunExecutionService.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
+          NodeServices.layer,
+          layerDelegateLaunches,
           ThreadViewers.layer,
           McpAppModelContext.layerEmpty,
           PreviewAgentActivity.layer,
@@ -385,7 +399,7 @@ it.effect("starts the provider when checkpoint baseline capture fails", () =>
         session: {
           events: Stream.never,
           startTurn: () => Ref.update(providerStarts, (count) => count + 1),
-        } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
+        } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime,
         run: {
           id: runId,
           threadId,
@@ -477,6 +491,8 @@ it.effect("prompts the provider only after a forked baseline capture finishes", 
     const layerTest = RunExecutionService.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
+          NodeServices.layer,
+          layerDelegateLaunches,
           ThreadViewers.layer,
           McpAppModelContext.layerEmpty,
           PreviewAgentActivity.layer,
@@ -513,7 +529,7 @@ it.effect("prompts the provider only after a forked baseline capture finishes", 
           session: {
             events: Stream.never,
             startTurn: () => Ref.update(order, (current) => [...current, "prompt"]),
-          } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
+          } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime,
           run,
           rootNode: {
             id: NodeId.make("node:run-execution-forked-baseline"),
@@ -579,6 +595,8 @@ it.effect.each(["failure", "interruption", "stale-attempt", "start-guard"] as co
       const layerTest = RunExecutionService.layer.pipe(
         Layer.provide(
           Layer.mergeAll(
+            NodeServices.layer,
+            layerDelegateLaunches,
             ThreadViewers.layer,
             McpAppModelContext.layerEmpty,
             PreviewAgentActivity.layer,
@@ -639,7 +657,7 @@ it.effect.each(["failure", "interruption", "stale-attempt", "start-guard"] as co
           session: {
             events: Stream.never,
             startTurn: () => Ref.update(providerStarts, (count) => count + 1),
-          } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
+          } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime,
           run: {
             id: runId,
             threadId,
@@ -755,6 +773,8 @@ it.effect("ingests new member threads of an owned child after the root turn term
     const layerTest = RunExecutionService.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
+          NodeServices.layer,
+          layerDelegateLaunches,
           ThreadViewers.layer,
           Layer.succeed(ProviderUsageAnalytics.ProviderTurnAnalytics, {
             runStarted: (input) =>
@@ -819,7 +839,7 @@ it.effect("ingests new member threads of an owned child after the root turn term
         ),
       ),
     );
-    const events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event> = [
+    const events: ReadonlyArray<ProviderAdapter.ProviderAdapterEvent> = [
       {
         type: "app_thread.created",
         driver,
@@ -831,7 +851,7 @@ it.effect("ingests new member threads of an owned child after the root turn term
             rootThreadId: threadId,
           },
         },
-      } as ProviderAdapter.ProviderAdapterV2Event,
+      } as ProviderAdapter.ProviderAdapterEvent,
       {
         type: "provider_thread.updated",
         driver,
@@ -839,7 +859,7 @@ it.effect("ingests new member threads of an owned child after the root turn term
           id: childProviderThreadId,
           appThreadId: childThreadId,
         },
-      } as ProviderAdapter.ProviderAdapterV2Event,
+      } as ProviderAdapter.ProviderAdapterEvent,
       {
         type: "subagent.updated",
         driver,
@@ -870,7 +890,7 @@ it.effect("ingests new member threads of an owned child after the root turn term
           runAttemptId: null,
           status: "running",
         },
-      } as ProviderAdapter.ProviderAdapterV2Event,
+      } as ProviderAdapter.ProviderAdapterEvent,
       {
         type: "turn.terminal",
         driver,
@@ -892,7 +912,7 @@ it.effect("ingests new member threads of an owned child after the root turn term
             rootThreadId: threadId,
           },
         },
-      } as ProviderAdapter.ProviderAdapterV2Event,
+      } as ProviderAdapter.ProviderAdapterEvent,
       {
         type: "message.updated",
         driver,
@@ -905,7 +925,7 @@ it.effect("ingests new member threads of an owned child after the root turn term
           text: "Hello.",
           streaming: false,
         },
-      } as ProviderAdapter.ProviderAdapterV2Event,
+      } as ProviderAdapter.ProviderAdapterEvent,
       {
         type: "provider_turn.updated",
         driver,
@@ -917,7 +937,7 @@ it.effect("ingests new member threads of an owned child after the root turn term
           runAttemptId: null,
           status: "completed",
         },
-      } as ProviderAdapter.ProviderAdapterV2Event,
+      } as ProviderAdapter.ProviderAdapterEvent,
       {
         type: "subagent.updated",
         driver,
@@ -927,7 +947,7 @@ it.effect("ingests new member threads of an owned child after the root turn term
           runId,
           status: "completed",
         },
-      } as ProviderAdapter.ProviderAdapterV2Event,
+      } as ProviderAdapter.ProviderAdapterEvent,
     ];
 
     yield* Effect.gen(function* () {
@@ -939,7 +959,7 @@ it.effect("ingests new member threads of an owned child after the root turn term
         session: {
           events: Stream.fromIterable(events),
           startTurn: () => Effect.void,
-        } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
+        } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime,
         run: {
           id: runId,
           threadId,
@@ -1027,6 +1047,8 @@ it.effect("ends a nested native subagent and its thread when the root run is int
     const layerTest = RunExecutionService.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
+          NodeServices.layer,
+          layerDelegateLaunches,
           ThreadViewers.layer,
           McpAppModelContext.layerEmpty,
           PreviewAgentActivity.layer,
@@ -1059,8 +1081,8 @@ it.effect("ends a nested native subagent and its thread when the root run is int
           id,
           lineage: { parentThreadId, relationshipToParent: "subagent", rootThreadId: threadId },
         },
-      }) as ProviderAdapter.ProviderAdapterV2Event;
-    const events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event> = [
+      }) as ProviderAdapter.ProviderAdapterEvent;
+    const events: ReadonlyArray<ProviderAdapter.ProviderAdapterEvent> = [
       subagentThread(childThreadId, threadId),
       subagentThread(grandchildThreadId, childThreadId),
       {
@@ -1074,7 +1096,7 @@ it.effect("ends a nested native subagent and its thread when the root run is int
           childThreadId: grandchildThreadId,
           status: "running",
         },
-      } as ProviderAdapter.ProviderAdapterV2Event,
+      } as ProviderAdapter.ProviderAdapterEvent,
       {
         type: "node.updated",
         driver,
@@ -1085,7 +1107,7 @@ it.effect("ends a nested native subagent and its thread when the root run is int
           kind: "root_turn",
           status: "running",
         },
-      } as ProviderAdapter.ProviderAdapterV2Event,
+      } as ProviderAdapter.ProviderAdapterEvent,
       {
         type: "turn.terminal",
         driver,
@@ -1107,7 +1129,7 @@ it.effect("ends a nested native subagent and its thread when the root run is int
         session: {
           events: Stream.fromIterable(events),
           startTurn: () => Effect.void,
-        } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
+        } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime,
         run: { id: runId, threadId, ordinal: 1, providerInstanceId } as OrchestrationV2Run,
         rootNode: { id: NodeId.make(`node:${key}`) } as OrchestrationV2ExecutionNode,
         checkpointScope: {
@@ -1156,11 +1178,13 @@ it.effect(
       );
       const providerInstanceId = ProviderInstanceId.make("codex");
       const written = yield* Ref.make<ReadonlyArray<OrchestrationV2DomainEvent>>([]);
-      const ingested = yield* Ref.make<ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>>([]);
+      const ingested = yield* Ref.make<ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>>([]);
       const ingestionDone = yield* Deferred.make<void>();
       const layerTest = RunExecutionService.layer.pipe(
         Layer.provide(
           Layer.mergeAll(
+            NodeServices.layer,
+            layerDelegateLaunches,
             ThreadViewers.layer,
             McpAppModelContext.layerEmpty,
             PreviewAgentActivity.layer,
@@ -1370,11 +1394,11 @@ it.effect(
                       completedAt: runningChildNode.startedAt,
                     },
                   },
-                ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>),
+                ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>),
                 close: Deferred.succeed(ingestionDone, undefined),
               }),
             startTurn: () => Effect.void,
-          } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
+          } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime,
           run: {
             id: ids.runId,
             threadId: ids.threadId,
@@ -1604,6 +1628,8 @@ it.effect("settles native subagents when a workspace handoff completes the root 
     const layerTest = RunExecutionService.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
+          NodeServices.layer,
+          layerDelegateLaunches,
           ThreadViewers.layer,
           McpAppModelContext.layerEmpty,
           PreviewAgentActivity.layer,
@@ -1664,13 +1690,13 @@ it.effect("settles native subagents when a workspace handoff completes the root 
                   { type: "node.updated", driver, node: runningChildNode },
                   { type: "turn_item.updated", driver, turnItem: runningTurnItem },
                   rootTerminalEvent(ids, "interrupted"),
-                ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>),
+                ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>),
                 Stream.never,
               ),
               close: Deferred.succeed(ingestionDone, undefined),
             }),
           startTurn: () => Effect.void,
-        } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
+        } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime,
         run: {
           id: ids.runId,
           threadId: ids.threadId,
@@ -2029,7 +2055,7 @@ it.effect.each([
     const reads = yield* Ref.make(0);
     const accepted = yield* Deferred.make<void>();
     const turnConsumed = yield* Deferred.make<void>();
-    const interrupted = yield* Deferred.make<ProviderAdapter.ProviderAdapterV2InterruptInput>();
+    const interrupted = yield* Deferred.make<ProviderAdapter.ProviderAdapterInterruptInput>();
     const { observed } = yield* captureRootRunTermination({
       key,
       initialProviderTurnId: null,
@@ -2128,16 +2154,13 @@ export function captureRootRunTermination(input: {
   readonly hasWorkspaceMoved?: () => Effect.Effect<boolean, never>;
   readonly loadRunInterruptReason?: () => Effect.Effect<string | undefined, never>;
   readonly loadDroppedInlineHandoffs?: RunExecutionService.RunExecutionServiceV2StartRootRunInput["loadDroppedInlineHandoffs"];
-  readonly hasPendingBackgroundWorkForThread?: ProviderAdapter.ProviderAdapterV2SessionRuntime["hasPendingBackgroundWorkForThread"];
+  readonly hasPendingBackgroundWorkForThread?: ProviderAdapter.ProviderAdapterSessionRuntime["hasPendingBackgroundWorkForThread"];
   readonly seedOpenSubagent?: boolean;
   readonly events?: (
     ids: BackgroundScenarioIds,
-  ) => Stream.Stream<
-    ProviderAdapter.ProviderAdapterV2Event,
-    ProviderAdapter.ProviderAdapterV2Error
-  >;
-  readonly startTurn?: ProviderAdapter.ProviderAdapterV2SessionRuntime["startTurn"];
-  readonly interruptTurn?: ProviderAdapter.ProviderAdapterV2SessionRuntime["interruptTurn"];
+  ) => Stream.Stream<ProviderAdapter.ProviderAdapterEvent, ProviderAdapter.ProviderAdapterError>;
+  readonly startTurn?: ProviderAdapter.ProviderAdapterSessionRuntime["startTurn"];
+  readonly interruptTurn?: ProviderAdapter.ProviderAdapterSessionRuntime["interruptTurn"];
   readonly messageText?: string;
   readonly initialProviderTurnId?: ProviderTurnId | null;
   readonly onStartFailure?: (
@@ -2167,7 +2190,7 @@ export function captureRootRunTermination(input: {
       nodes: new Map<string, OrchestrationV2ExecutionNode>(),
       turnItems: new Map<string, OrchestrationV2TurnItem>(),
     };
-    const store = (event: ProviderAdapter.ProviderAdapterV2Event) =>
+    const store = (event: ProviderAdapter.ProviderAdapterEvent) =>
       Effect.sync(() => {
         if (event.type === "subagent.updated")
           stored.subagents.set(event.subagent.id, event.subagent);
@@ -2215,6 +2238,8 @@ export function captureRootRunTermination(input: {
     const layerTest = RunExecutionService.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
+          NodeServices.layer,
+          layerDelegateLaunches,
           ThreadViewers.layer,
           Layer.mock(McpAppModelContext.McpAppModelContext)({
             forThread: () => input.appContext ?? Effect.succeed([]),
@@ -2332,7 +2357,7 @@ export function captureRootRunTermination(input: {
                       ]
                     : []),
                   rootTerminalEvent(ids, "interrupted"),
-                ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>),
+                ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>),
               close: Deferred.succeed(ingestionDone, undefined).pipe(
                 Effect.andThen(input.onSubscriptionClose ?? Effect.void),
               ),
@@ -2340,7 +2365,7 @@ export function captureRootRunTermination(input: {
           startTurn: input.startTurn ?? (() => Effect.void),
           interruptTurn: input.interruptTurn ?? (() => Effect.void),
           hasPendingBackgroundWorkForThread: input.hasPendingBackgroundWorkForThread,
-        } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
+        } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime,
         run: {
           id: ids.runId,
           threadId: ids.threadId,
@@ -2455,9 +2480,7 @@ function backgroundScenarioIds(key: string): BackgroundScenarioIds {
   };
 }
 
-function childThreadCreatedEvent(
-  ids: BackgroundScenarioIds,
-): ProviderAdapter.ProviderAdapterV2Event {
+function childThreadCreatedEvent(ids: BackgroundScenarioIds): ProviderAdapter.ProviderAdapterEvent {
   return {
     type: "app_thread.created",
     driver,
@@ -2469,7 +2492,7 @@ function childThreadCreatedEvent(
         rootThreadId: ids.threadId,
       },
     },
-  } as ProviderAdapter.ProviderAdapterV2Event;
+  } as ProviderAdapter.ProviderAdapterEvent;
 }
 
 function makeRunOwnedSubagentFixture(input: {
@@ -2646,7 +2669,7 @@ function makeRunOwnedSubagentChildNodeFixture(input: {
 export function rootTerminalEvent(
   ids: BackgroundScenarioIds,
   status: "completed" | "interrupted" | "cancelled" | "failed",
-): Extract<ProviderAdapter.ProviderAdapterV2Event, { readonly type: "turn.terminal" }> {
+): Extract<ProviderAdapter.ProviderAdapterEvent, { readonly type: "turn.terminal" }> {
   const common = {
     type: "turn.terminal" as const,
     driver,

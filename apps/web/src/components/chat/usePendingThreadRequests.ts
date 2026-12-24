@@ -69,9 +69,9 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { toastManager } from "../ui/toast";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { m } from "~/i18n/messages";
-import { msg } from "gt-react";
+import { useMessages, msg } from "gt-react";
 import { returnPreparingComposerImagesFromThread } from "./preparingComposerImages";
+import { notifyIfDraftWorkPending } from "./pendingDraftWork";
 
 const EMPTY_PENDING_USER_INPUT_ANSWERS: Record<string, PendingUserInputDraftAnswer> = {};
 const NO_PENDING_REQUESTS = { approvals: [], userInputs: [] } as const;
@@ -289,6 +289,7 @@ export function usePendingThreadRequests(input: {
   readonly setComposerDraftPrompt: (target: ScopedThreadRef | DraftId, prompt: string) => void;
   readonly setThreadError: (threadId: ThreadId, error: string | null) => void;
 }) {
+  const m = useMessages();
   const {
     environmentId,
     activeThreadId,
@@ -409,6 +410,7 @@ export function usePendingThreadRequests(input: {
       request,
       answers,
       composerDraftTarget,
+      savedModelSelection: serverProjection?.thread.modelSelection,
       respond: respondToThreadUserInput,
       setThreadError,
     });
@@ -533,6 +535,9 @@ export function usePendingThreadRequests(input: {
       [activePendingRequestKey]: drafts,
     }));
     if (question.multiSelect) return true;
+    // Jones answers and moves on from the option itself, so it keeps upstream's hold on a
+    // question whose attachments are still being prepared.
+    if (questionTarget && notifyIfDraftWorkPending(questionTarget, m)) return true;
     const answers = buildPendingUserInputAnswers(activePendingUserInput.questions, drafts, {
       notes,
     });
@@ -610,6 +615,21 @@ export function usePendingThreadRequests(input: {
     const { activePendingProgress, activePendingResolvedAnswers } =
       readPendingUserInputDraft(draftScope);
     if (!activePendingProgress) return;
+    if (
+      activeThreadId &&
+      activePendingProgress.activeQuestion &&
+      notifyIfDraftWorkPending(
+        questionAttachmentDraftId(
+          environmentId,
+          activeThreadId,
+          activePendingUserInput.requestId,
+          activePendingProgress.activeQuestion.id,
+        ),
+        m,
+      )
+    ) {
+      return;
+    }
     if (activePendingProgress.isLastQuestion) {
       if (
         activeThreadId &&

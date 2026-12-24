@@ -62,10 +62,6 @@
       "to": "apps/server/src/jones/orchestration/SupersededTerminalTrace.ts"
     },
     {
-      "from": "apps/server/src/serverRuntimeStartup.autoPull.test.ts",
-      "to": "apps/server/src/jones/orchestration/SupersededTerminalTrace.ts"
-    },
-    {
       "from": "apps/server/src/serverRuntimeStartup.test.ts",
       "to": "apps/server/src/jones/orchestration/SupersededTerminalTrace.ts"
     },

@@ -89,8 +89,10 @@ import {
 import * as GitWorkflow from "../../git/GitWorkflowService.ts";
 import { ThreadWorktreeRestore } from "../../workspace/restoreMissingWorktree.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
-import * as ProviderTurnStartTestkit from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
+import * as ProviderTurnStartTestkit from "../orchestration/ProviderTurnStart.testkit.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
+import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
+import * as DelegateLaunches from "../../orchestration-v2/DelegateLaunches.ts";
 import * as ProjectSetupScriptRunner from "../../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../../provider/ProviderAuthService.ts";
 import * as ServerSettings from "../../serverSettings.ts";
@@ -108,7 +110,7 @@ import * as RuntimeRequestService from "../../orchestration-v2/RuntimeRequestSer
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadTitleRegenerationService from "../../orchestration-v2/ThreadTitleRegenerationService.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProjectionMaintenance from "../../orchestration-v2/ProjectionMaintenance.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -118,7 +120,7 @@ import * as RunExecutionService from "../../orchestration-v2/RunExecutionService
 import * as ProviderUsageAnalytics from "../../telemetry/ProviderUsageAnalytics.ts";
 import * as RuntimePolicy from "../../orchestration-v2/RuntimePolicy.ts";
 import * as TurnItemPositionStore from "../../orchestration-v2/TurnItemPositionStore.ts";
-import { layerNoTaskFolders } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
+import { layerNoTaskFolders } from "../orchestration/ProviderTurnStart.testkit.ts";
 import { ScheduledTaskId } from "@t3tools/contracts";
 import * as CheckpointService from "../../orchestration-v2/CheckpointService.ts";
 import * as McpAppModelContext from "../../mcpApps/McpAppModelContext.ts";
@@ -128,6 +130,11 @@ import * as Stream from "effect/Stream";
 import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadViewers from "../../orchestration-v2/ThreadViewers.ts";
 import * as BackgroundCompactionService from "../../orchestration-v2/BackgroundCompactionService.ts";
+
+// Upstream's turn starts pace delegate launches; no provider instance reports limits here.
+const layerDelegateLaunches = DelegateLaunches.layer.pipe(
+  Layer.provide(ProviderInstanceRegistry.layerEmpty),
+);
 
 // Upstream's allocator draws ids from SecureRandom.
 const layerIdAllocator = IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom));
@@ -441,6 +448,7 @@ function startWithMissingWorktree(
           pruneWorktrees,
           createWorktree,
           listLocalBranchNames,
+          repositoryRoot: (cwd) => Effect.succeed(cwd),
           ...(recovery === undefined
             ? {}
             : {
@@ -471,8 +479,17 @@ function startWithMissingWorktree(
           getById: () =>
             Effect.succeedSome({
               workspaceRoot: native?.projectRoot ?? "/tmp/provider-turn-start-project",
+              trackedFolders: [],
             } as never),
         }),
+        Layer.mock(ProjectStore.ProjectStoreV2)({
+          get: () =>
+            Effect.succeedSome({
+              workspaceRoot: native?.projectRoot ?? "/tmp/provider-turn-start-project",
+              trackedFolders: [],
+            } as never),
+        }),
+        layerDelegateLaunches,
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
           ...(!branchAnswer
             ? {}
@@ -507,6 +524,7 @@ function startWithMissingWorktree(
             projectionReadCount += 1;
             return Effect.succeed({
               ...projection,
+              omittedCompletedRuns: false,
               routableSubagents: [],
               hasConversation: projection.messages.some(
                 (m) =>
@@ -1079,7 +1097,7 @@ function makeLocalCommandHarness(
     readonly openFailure?: unknown;
     readonly ensureThreadFailure?: unknown;
     readonly historyReadFailureAfterFallback?: unknown;
-    readonly resumeFailure?: ProviderAdapter.ProviderAdapterV2Error;
+    readonly resumeFailure?: ProviderAdapter.ProviderAdapterError;
     readonly interruptOpen?: boolean;
     readonly interruptRunBeforeOpenFailure?: boolean;
     readonly writeFailure?: unknown;
@@ -1721,7 +1739,7 @@ function makeLocalCommandHarness(
     input.previousTurn.turnStatus === "running" &&
     !input.previousTurn.differentThread &&
     input.previousTurn.liveSession !== false;
-  const interruptTurn = vi.fn((request: ProviderAdapter.ProviderAdapterV2InterruptInput) =>
+  const interruptTurn = vi.fn((request: ProviderAdapter.ProviderAdapterInterruptInput) =>
     Effect.gen(function* () {
       expect(request.providerTurnId).toBe(previousTurnId);
       expect(request.providerThread.id).toBe(providerThreadId);
@@ -1787,17 +1805,17 @@ function makeLocalCommandHarness(
     cwd: "/tmp/native-account-command",
     model: null,
     capabilities: {
-      ...CodexProviderCapabilitiesV2,
+      ...CodexProviderCapabilities,
       threads: {
-        ...CodexProviderCapabilitiesV2.threads,
+        ...CodexProviderCapabilities.threads,
         canForkWhileSourceRunning:
           input.canForkWhileSourceRunning ??
-          CodexProviderCapabilitiesV2.threads.canForkWhileSourceRunning,
+          CodexProviderCapabilities.threads.canForkWhileSourceRunning,
       },
       turns: {
-        ...CodexProviderCapabilitiesV2.turns,
+        ...CodexProviderCapabilities.turns,
         exposesNativeTurnId:
-          input.exposesNativeTurnId ?? CodexProviderCapabilitiesV2.turns.exposesNativeTurnId,
+          input.exposesNativeTurnId ?? CodexProviderCapabilities.turns.exposesNativeTurnId,
         ...(input.nativeGoals === undefined ? {} : { supportsNativeGoals: input.nativeGoals }),
       },
     },
@@ -1850,7 +1868,7 @@ function makeLocalCommandHarness(
   if (input.retireBeforeRevalidation === true) {
     projection = { ...projection, providerSessions: [providerSession] };
   }
-  const startTurn = vi.fn<ProviderAdapter.ProviderAdapterV2SessionRuntime["startTurn"]>(
+  const startTurn = vi.fn<ProviderAdapter.ProviderAdapterSessionRuntime["startTurn"]>(
     () => Effect.void,
   );
   const sideChatThread = {
@@ -1861,10 +1879,10 @@ function makeLocalCommandHarness(
       strength: "strong" as const,
     },
   };
-  const forkThread = vi.fn<ProviderAdapter.ProviderAdapterV2SessionRuntime["forkThread"]>(() =>
+  const forkThread = vi.fn<ProviderAdapter.ProviderAdapterSessionRuntime["forkThread"]>(() =>
     Effect.succeed(sideChatThread),
   );
-  const resumeTurn = vi.fn((input: ProviderAdapter.ProviderAdapterV2ResumeTurnInput) =>
+  const resumeTurn = vi.fn((input: ProviderAdapter.ProviderAdapterResumeTurnInput) =>
     startTurn(ProviderAdapter.resumeTurnInput(input)),
   );
   const sideChatSession = {
@@ -1992,7 +2010,12 @@ function makeLocalCommandHarness(
   const resolveRuntimePolicy = vi.fn(
     ({ thread }: Parameters<RuntimePolicy.RuntimePolicyV2Shape["resolve"]>[0]) =>
       Effect.succeed({
-        cwd: thread.worktreePath ?? "/tmp/native-account-command",
+        // The project folder: a policy outside it makes the start lease that folder and read again.
+        cwd:
+          thread.worktreePath ??
+          input.recreation?.projectRoot ??
+          input.workspaceRoot ??
+          "/tmp/native-account-project",
         runtimeMode: thread.runtimeMode,
       } as never),
   );
@@ -2022,6 +2045,7 @@ function makeLocalCommandHarness(
   );
   const readTurnStartContext = () => ({
     ...projection,
+    omittedCompletedRuns: false,
     routableSubagents: [],
     hasConversation: projection.messages.some(
       (m) =>
@@ -2091,7 +2115,8 @@ function makeLocalCommandHarness(
     id: projection.thread.projectId,
     workspaceRoot:
       input.recreation?.projectRoot ?? input.workspaceRoot ?? "/tmp/native-account-project",
-  } as Project;
+    trackedFolders: [],
+  } as unknown as Project;
   let setupPending = input.recreatedBeforeDispatch === true;
   const markSetupPending = vi.fn(() => Effect.void);
   const setupDone = vi.fn<ThreadWorktreeRestore["Service"]["setupDone"]>(() => Effect.void);
@@ -2222,14 +2247,31 @@ function makeLocalCommandHarness(
               listLocalBranchNames: () => Effect.succeed(["feature/restore"]),
               createWorktree,
               updateWorktreeSubmodules,
+              repositoryRoot: (cwd) => Effect.succeed(cwd),
             })
           : Layer.succeed(GitWorkflow.GitWorkflowService, input.gitWorkflow),
         Layer.mock(ProjectService.ProjectService)({
           getById: () => Effect.succeedSome(project),
         }),
+        Layer.mock(ProjectStore.ProjectStoreV2)({
+          get: () => Effect.succeedSome(project as unknown as ProjectStore.ProjectRow),
+        }),
+        layerDelegateLaunches,
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
-          getForkSourceRunIds: () => Effect.succeed(parentRecords.runs.map((run) => run.id)),
+          // Jones: a side chat inherits the parent runs present when it was created.
+          getForkSourceRunIds: () =>
+            getThreadRecords(parentThreadId, ["runs"]).pipe(
+              Effect.map(({ runs }) => runs.map((run) => run.id)),
+              Effect.orDie,
+            ),
           getThreadRecords,
+          // Upstream reads inherited history through this port; the same records answer it.
+          getHandoffItems: (id, runIds) =>
+            getThreadRecords(id, ["turnItems"]).pipe(
+              Effect.map(({ turnItems }) =>
+                turnItems.filter((item) => runIds === undefined || runIds.includes(item.runId)),
+              ),
+            ),
           getTurnStartContext,
           getTurnItem: () => Effect.succeed(null),
           getRuntimeRecoveryProjection,
@@ -2263,7 +2305,7 @@ function makeLocalCommandHarness(
                     driver: providerThread.driver,
                     providerSessionId,
                     interruptTurn,
-                  } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime),
+                  } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime),
             ),
           ...(input.retireBeforeRevalidation === true
             ? {
@@ -2404,7 +2446,7 @@ effectIt.effect.each(["retire-then-start", "changed-attempt", "changed-selection
               },
               resumeThread: (
                 resume: Parameters<
-                  ProviderAdapter.ProviderAdapterV2SessionRuntime["resumeThread"]
+                  ProviderAdapter.ProviderAdapterSessionRuntime["resumeThread"]
                 >[0],
               ) => Effect.succeed(resume.providerThread),
               startTurn: harness.startTurn,
@@ -2429,7 +2471,7 @@ effectIt.effect.each(["retire-then-start", "changed-attempt", "changed-selection
         status: "ready",
         cwd: "/tmp/native-account-command",
         model: null,
-        capabilities: CodexProviderCapabilitiesV2,
+        capabilities: CodexProviderCapabilities,
         createdAt: original.updatedAt,
         updatedAt: original.updatedAt,
         lastError: null,
@@ -3238,6 +3280,8 @@ effectIt.effect("preserves a replacement committed before exhausted start settle
             writeIfRunCurrent: harness.writeIfRunCurrent,
           }),
           layerIdAllocator,
+          NodeServices.layer,
+          layerDelegateLaunches,
           ThreadCommandExecutor.layer,
           Layer.mock(ProviderEventIngestor.ProviderEventIngestorV2)({
             ingestNormalized: () =>
@@ -3638,26 +3682,28 @@ effectIt.effect.each<{
       );
       const replacementAttempt = RunAttemptId.make("replacement-while-reentering-start");
       if (input.replaced) {
-        const read = harness.getThreadRecords.getMockImplementation()!;
-        harness.getThreadRecords.mockImplementation((...args) =>
-          Effect.suspend(() => {
-            if (args[1].length === 0) {
-              const current = harness.projection();
-              if (current.runs.at(-1)?.activeAttemptId !== replacementAttempt) {
-                harness.setProjection({
-                  ...current,
-                  runs: current.runs.map((run) => ({
-                    ...run,
-                    activeAttemptId: replacementAttempt,
-                  })),
-                  attempts: [
-                    ...current.attempts,
-                    { ...current.attempts[0]!, id: replacementAttempt },
-                  ],
-                });
-              }
+        // Jones: upstream re-enters the start after setup through its turn-start read, not a
+        // fresh runStart. The replacement lands on that read, after the admission check.
+        const read = harness.getTurnStartContext.getMockImplementation()!;
+        let readsAfterSetup = 0;
+        harness.getTurnStartContext.mockImplementation(() =>
+          Effect.gen(function* () {
+            const current = harness.projection();
+            const reentry = (yield* Deferred.isDone(completionObserved)) && ++readsAfterSetup === 2;
+            if (reentry && current.runs.at(-1)?.activeAttemptId !== replacementAttempt) {
+              harness.setProjection({
+                ...current,
+                runs: current.runs.map((run) => ({
+                  ...run,
+                  activeAttemptId: replacementAttempt,
+                })),
+                attempts: [
+                  ...current.attempts,
+                  { ...current.attempts[0]!, id: replacementAttempt },
+                ],
+              });
             }
-            return read(...args);
+            return yield* read();
           }),
         );
       }
@@ -4044,9 +4090,11 @@ effectIt.effect.each(["before-start", "during-fork", "during-fork-without-proof"
         "side-chat-fork-context",
       ]);
       expect(harness.settledRuns).toEqual([]);
+      // Jones: POLICY — upstream keeps a side chat's inherited parent runs after a parent
+      // rewind, so the rolled-back run the side chat was opened from stays in its handoff.
       expect(
         harness.prepareProviderHandoff.mock.calls[0]?.[0].items.map((item) => item.id),
-      ).toEqual([items[0]!.id]);
+      ).toEqual(items.map((item) => item.id));
     }),
 );
 
@@ -4611,7 +4659,7 @@ effectIt.effect.each(["complete", "expired", "cancelled", "selection-changed"] a
             status: "ready",
             cwd: "/tmp/native-account-command",
             model: "previous",
-            capabilities: CodexProviderCapabilitiesV2,
+            capabilities: CodexProviderCapabilities,
             createdAt: projection.updatedAt,
             updatedAt: projection.updatedAt,
             lastError: null,
@@ -4619,6 +4667,8 @@ effectIt.effect.each(["complete", "expired", "cancelled", "selection-changed"] a
         ],
       });
       const starting = yield* harness.startWithRetry.pipe(Effect.forkChild);
+      // The start reads the project's folders from disk, which the test clock does not wait for.
+      yield* Effect.promise(() => vi.waitFor(() => expect(detach).toHaveBeenCalledTimes(1)));
       yield* TestClock.adjust("1 minute");
       expect(starting.pollUnsafe()).toBeUndefined();
       expect(harness.projection().runs.at(-1)?.status).toBe("starting");

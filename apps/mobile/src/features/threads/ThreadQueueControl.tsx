@@ -17,6 +17,7 @@ import {
   makeQueuedRunsAtom,
   queuedRunEditBlockedReason,
 } from "@t3tools/client-runtime/queued-run-edit";
+import { composerModelMentionsToPlainText } from "@t3tools/client-runtime/composer-model-mentions";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   isAtomCommandInterrupted,
@@ -56,14 +57,21 @@ import { Menu } from "../../components/ui/Menu";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { useAssetUrl } from "../../state/assets";
+import { armAgentAwarenessLiveActivityForLocalWork } from "../agent-awareness/remoteRegistration";
 import { useMissingWorkspace } from "./useThreadWorkspace";
 import { useQuietThreadShell } from "../../state/entities";
 import { useEnvironmentSubscription } from "../../state/query";
-import { serverEnvironment } from "../../state/server";
+import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
+import { useModelMentions } from "../../state/model-mentions";
 import { assetImageSource } from "../../lib/assetImageSource";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { beginQueuedRunEdit, useQueuedRunEdit } from "../../state/queued-run-edit";
+import {
+  beginQueuedRunEdit,
+  isQueuedRunEditSaving,
+  useQueuedRunEdit,
+  useQueuedRunEditSaving,
+} from "../../state/queued-run-edit";
 import {
   environmentThreadDetails,
   threadEnvironment,
@@ -175,9 +183,11 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
   const serverConfig = useServerConfigs().get(target.environmentId);
   const canSendNow =
     workflow?.canSendNow === true && serverConfig?.environment.capabilities.queuedRunStart === true;
-  const workspaceMissing = useMissingWorkspace(useQuietThreadShell(target)) !== null;
+  const threadShell = useQuietThreadShell(target);
+  const workspaceMissing = useMissingWorkspace(threadShell) !== null;
   const threadKey = scopedThreadKey(target.environmentId, target.threadId);
   const editing = useQueuedRunEdit(threadKey);
+  const isSavingEdit = useQueuedRunEditSaving(threadKey);
   const pendingRequests = useAtomValue(environmentThreadDetails.pendingRequestsAtom(target));
   const editBlockedReason = queuedRunEditBlockedReason(
     {
@@ -198,6 +208,10 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
   const [previewFile, setPreviewFile] = useState<FilePreviewSource | null>(null);
   const busyRef = useRef(false);
   const queuedRuns = workflow?.queuedRuns ?? [];
+  const mentionedModels = useModelMentions(
+    target.environmentId,
+    queuedRuns.map(({ text }) => text).join("\n"),
+  );
   // A fresh message starts its own turn. It can skip compaction, but cannot steer into a turn.
   const canPromote = ({ startsOwnTurn, stopBlocksPromotion }: (typeof queuedRuns)[number]) =>
     workflow?.canPromoteToSteer === true &&
@@ -269,7 +283,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
     const entry = queuedRuns.find(({ run }) => run.id === runId);
     if (entry === undefined) return;
     if (action === "edit") {
-      if (editBlockedReason !== null) return;
+      if (editBlockedReason !== null || isSavingEdit || isQueuedRunEditSaving(threadKey)) return;
       void Haptics.selectionAsync();
       beginQueuedRunEdit(
         threadKey,
@@ -377,13 +391,23 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
               busyRef.current = false;
               setResuming(false);
               // A usage limit holds the queue until the composer's Resume thread continues the run.
-              if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-                const error = squashAtomCommandFailure(result);
-                Dialog.alert(
-                  gt`Could not resume queue`,
-                  errorDisplayMessage(error, m) ?? gt`Try again.`,
-                );
+              if (result._tag === "Failure") {
+                if (!isAtomCommandInterrupted(result)) {
+                  const error = squashAtomCommandFailure(result);
+                  Dialog.alert(
+                    gt`Could not resume queue`,
+                    errorDisplayMessage(error, m) ?? gt`Try again.`,
+                  );
+                }
+                return;
               }
+              armAgentAwarenessLiveActivityForLocalWork({
+                environmentId: target.environmentId,
+                threadTitle: threadShell?.title ?? "",
+                projectTitle:
+                  appAtomRegistry.get(environmentServerConfigsAtom).get(target.environmentId)
+                    ?.environment.label ?? "T3 Code",
+              });
             }}
           />
         </View>
@@ -404,11 +428,15 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
           canSendNow: !workspaceMissing && workflow?.canSendNow === true,
           editBlocked: editBlockedReason !== null,
           isEditing: editing?.runId === run.id,
+          isSavingEdit,
           isGuestMessage: context?.guest !== undefined,
           text: withoutVoiceReferences(text, context, attachments),
         });
         const title =
-          controls.displayText || (attachments.length > 0 ? gt`Attachments` : gt`Queued message`);
+          composerModelMentionsToPlainText(
+            controls.displayText,
+            (source) => mentionedModels.find((model) => model.source === source)?.label,
+          ) || (attachments.length > 0 ? gt`Attachments` : gt`Queued message`);
         return (
           <View key={run.id} className="flex-row items-center bg-sheet">
             <QueueRowSwipeable

@@ -4,9 +4,7 @@
   "jonesOwnedPaths": [
     "apps/server/src/jones/mcp/routingIndex/RoutingIndexMcpService.test.ts",
     "apps/server/src/jones/mcp/routingIndex/RoutingIndexMcpService.ts",
-    "apps/server/src/jones/mcp/routingIndex/handlers.test.ts",
     "apps/server/src/jones/mcp/routingIndex/handlers.ts",
-    "apps/server/src/jones/mcp/routingIndex/ranking.test.ts",
     "apps/server/src/jones/mcp/routingIndex/ranking.ts",
     "apps/server/src/jones/mcp/routingIndex/reads.ts",
     "apps/server/src/jones/mcp/routingIndex/tools.ts"

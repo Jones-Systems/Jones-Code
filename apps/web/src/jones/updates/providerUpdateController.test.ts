@@ -12,6 +12,7 @@ import {
   getProviderUpdateRunOutcome,
   type ProviderUpdateRun,
 } from "~/components/ProviderUpdateLaunchNotification.logic";
+import { jonesMachineProviderFailure, jonesProviderRunOutcomes } from "./providerRunOutcomes";
 import {
   createProviderUpdateController,
   PROVIDER_UPDATE_CLIENT_TIMEOUT_MS,
@@ -628,5 +629,40 @@ describe("buildProviderUpdateSidebarPillSnapshot", () => {
       title: "Provider updates available",
       dismissible: true,
     });
+  });
+});
+
+const outcomeRun = (
+  instanceId: string,
+  result: ProviderUpdateRun["result"],
+): ProviderUpdateRun => ({
+  environmentId: EnvironmentId.make("mini"),
+  machineLabel: "Mini",
+  driver: ProviderDriverKind.make("codex"),
+  instanceId: ProviderInstanceId.make(instanceId),
+  result,
+});
+
+const finishedRun = (instanceId: string, status: "succeeded" | "unchanged") =>
+  outcomeRun(instanceId, AsyncResult.success({ providers: [provider(instanceId, status)] }));
+
+describe("Jones Update everything provider outcomes", () => {
+  it("reports unverified and interrupted installs as failures with every line", () => {
+    const outcomes = jonesProviderRunOutcomes([
+      finishedRun("personal", "succeeded"),
+      finishedRun("work", "unchanged"),
+      outcomeRun("team", AsyncResult.failure(Cause.interrupt())),
+    ]);
+    expect(outcomes.map((outcome) => outcome.status)).toEqual(["updated", "failed", "failed"]);
+    const failure = jonesMachineProviderFailure(outcomes)?.split("\n");
+    expect(failure).toHaveLength(2);
+    expect(failure?.[0]).toContain("Installed version could not be verified.");
+    expect(failure?.[1]).toBe("Mini · team: Provider update interrupted");
+  });
+
+  it("has no failure when every provider updated", () => {
+    expect(
+      jonesMachineProviderFailure(jonesProviderRunOutcomes([finishedRun("a", "succeeded")])),
+    ).toBe(null);
   });
 });

@@ -11,7 +11,7 @@ import { decodeTestReceipt, serverShardCommand } from "./test-receipt.cjs";
 
 // Server-relative tests that always run fresh. The pilot driver keeps the same list.
 export const alwaysFresh = [
-  "integration/transferBudgetV2.integration.test.ts",
+  "benchmarks/transferBudgetV2.integration.test.ts",
   "src/jones/hostService/systemServiceControl.test.ts",
 ];
 

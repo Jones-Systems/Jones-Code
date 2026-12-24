@@ -51,7 +51,7 @@ import * as DocumentText from "../../../provider/DocumentText.ts";
 import * as CommandReceiptStore from "../../../orchestration-v2/CommandReceiptStore.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
-import * as ProviderReplayHarness from "../../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../../../testkit/ProviderReplayHarness.ts";
 import { claudeLaunchFixture } from "../../accountRouting/claudeLaunch.testkit.ts";
 import * as Selector from "../../accountRouting/selectAutoAccount.ts";
 import {

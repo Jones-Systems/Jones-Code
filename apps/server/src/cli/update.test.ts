@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 import { cliReleaseIndexPageUrl } from "@t3tools/shared/cliRelease";
 import { SERVICE_LAUNCHER_PROTOCOL } from "../cloud/serviceProtocol.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -5,6 +6,7 @@ import { assert, describe, it } from "@effect/vitest";
 import type { ManagedUpdatesPolicy } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Fiber from "effect/Fiber";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -55,6 +57,55 @@ const unrelatedLsof = ProcessRunner.ProcessRunner.of({
     }),
 });
 
+const emptyBootServiceLayer = (input: { readonly baseDir: string; readonly logsDir: string }) =>
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const homeDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-service-home-" });
+      const runner = ProcessRunner.ProcessRunner.of({
+        run: (command) =>
+          command.command === "busctl"
+            ? Effect.succeed({
+                stdout: "",
+                stderr: "",
+                code: ChildProcessSpawner.ExitCode(1),
+                timedOut: false,
+                stdoutTruncated: false,
+                stderrTruncated: false,
+                stdoutInvalidUtf8: false,
+                stderrInvalidUtf8: false,
+              })
+            : Effect.die(`unexpected boot service command: ${command.command}`),
+      });
+      return BootService.layer({
+        baseDir: input.baseDir,
+        logsDir: input.logsDir,
+        cliVersion: "0.0.0",
+        identity: BootService.UPSTREAM_BOOT_SERVICE_IDENTITY,
+      }).pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.succeed(ProcessRunner.ProcessRunner, runner),
+            Layer.succeed(
+              HttpClient.HttpClient,
+              HttpClient.make(() => Effect.die("unexpected boot service http request")),
+            ),
+            Layer.succeed(HostProcess.Platform, "linux"),
+            Layer.succeed(HostProcess.UserId, 1000),
+            ConfigProvider.layer(ConfigProvider.fromEnv({ env: { HOME: homeDir } })),
+          ),
+        ),
+      );
+    }),
+  );
+
+const unusedProcessRunnerLayer = Layer.succeed(
+  ProcessRunner.ProcessRunner,
+  ProcessRunner.ProcessRunner.of({
+    run: () => Effect.die("unexpected process run"),
+  }),
+);
+
 afterEach(() => vi.restoreAllMocks());
 
 it.effect("authenticates each release page until the requested channel is found", () =>
@@ -67,7 +118,7 @@ it.effect("authenticates each release page until the requested channel is found"
       assert.equal(request.headers.accept, "application/vnd.github+json");
       assert.equal(request.headers.authorization, "Bearer gh-token");
       const page = url.searchParams.get("page") ?? "";
-      pages.push(page);
+      pages.push(`${page}/${url.searchParams.get("per_page")}`);
       const tag_name = page === "1" ? "v1.2.4-preview.20260101.1" : "v1.2.3";
       return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json([{ tag_name }])));
     });
@@ -76,7 +127,7 @@ it.effect("authenticates each release page until the requested channel is found"
       Effect.provideService(HttpClient.HttpClient, httpClient),
     );
     assert.equal(version, "1.2.3");
-    assert.deepStrictEqual(pages, ["1", "2"]);
+    assert.deepStrictEqual(pages, ["1/20", "1/100", "2/100"]);
   }),
 );
 
@@ -221,8 +272,8 @@ it.layer(NodeServices.layer)("t3 update under a managed policy", (it) => {
             limits: { updates },
           }),
           // Refusals happen before the update touches the network, the service, or a process.
-          Layer.mock(BootService.BootService, {}),
-          Layer.mock(ProcessRunner.ProcessRunner, {}),
+          emptyBootServiceLayer({ baseDir: "/unused", logsDir: "/unused" }),
+          unusedProcessRunnerLayer,
           Layer.succeed(HttpClient.HttpClient, httpClient),
         ),
       ),
@@ -1069,15 +1120,7 @@ it.layer(NodeServices.layer)("t3 update with a background service", (it) => {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-mirror-401-" });
-      const service = Layer.mock(BootService.BootService, {
-        status: Effect.succeed<BootService.BootServiceStatus>({
-          supported: true,
-          installed: false,
-          current: false,
-          unitPath: path.join(baseDir, "t3code.service"),
-          logPath: path.join(baseDir, "boot-service.log"),
-        }),
-      });
+      const service = emptyBootServiceLayer({ baseDir, logsDir: baseDir });
 
       const error = yield* runUpdate({
         baseDir,
@@ -1126,6 +1169,8 @@ it.layer(NodeServices.layer)("t3 update with a background service", (it) => {
 });
 
 describe("t3 update release source", () => {
+  // Upstream checks a short recent page before walking full pages from page one.
+  const recentStablePage = cliReleaseIndexPageUrl(1, 20);
   it.effect("walks only the configured source pages to find a stable release", () =>
     Effect.gen(function* () {
       const requests: string[] = [];
@@ -1143,7 +1188,7 @@ describe("t3 update release source", () => {
         Effect.provideService(HttpClient.HttpClient, client),
       );
       assert.equal(version, "1.8.0");
-      assert.deepStrictEqual(requests, [cliReleaseIndexPageUrl(1), cliReleaseIndexPageUrl(2)]);
+      assert.deepStrictEqual(requests, [recentStablePage, cliReleaseIndexPageUrl(1)]);
     }),
   );
 
@@ -1171,7 +1216,9 @@ describe("t3 update release source", () => {
           Effect.provideService(HttpClient.HttpClient, client),
         );
         assert.equal(version, `2.0.0-${channel}.20261001.1`);
-        assert.deepStrictEqual(requests, [cliReleaseIndexPageUrl(1)]);
+        assert.deepStrictEqual(requests, [
+          channel === "nightly" ? cliReleaseIndexPageUrl(1, 5) : cliReleaseIndexPageUrl(1),
+        ]);
       }),
   );
 
@@ -1188,8 +1235,8 @@ describe("t3 update release source", () => {
           Effect.provideService(HttpClient.HttpClient, client),
           Effect.flip,
         );
-        assert.equal(error.reason, `Could not list t3 releases from ${cliReleaseIndexPageUrl(1)}.`);
-        assert.deepStrictEqual(requests, [cliReleaseIndexPageUrl(1)]);
+        assert.equal(error.reason, `Could not list t3 releases from ${recentStablePage}.`);
+        assert.deepStrictEqual(requests, [recentStablePage]);
       }),
   );
 
@@ -1207,11 +1254,8 @@ describe("t3 update release source", () => {
       );
       yield* TestClock.adjust(Duration.seconds(30));
       const error = yield* Fiber.join(lookup);
-      assert.equal(
-        error.reason,
-        `Timed out listing t3 releases from ${cliReleaseIndexPageUrl(1)}.`,
-      );
-      assert.deepStrictEqual(requests, [cliReleaseIndexPageUrl(1)]);
+      assert.equal(error.reason, `Timed out listing t3 releases from ${recentStablePage}.`);
+      assert.deepStrictEqual(requests, [recentStablePage]);
     }),
   );
 
@@ -1230,9 +1274,9 @@ describe("t3 update release source", () => {
         );
         assert.equal(
           error.reason,
-          `The t3 release index from ${cliReleaseIndexPageUrl(1)} had an unexpected shape.`,
+          `The t3 release index from ${recentStablePage} had an unexpected shape.`,
         );
-        assert.deepStrictEqual(requests, [cliReleaseIndexPageUrl(1)]);
+        assert.deepStrictEqual(requests, [recentStablePage]);
       }),
   );
 
@@ -1277,10 +1321,10 @@ describe("t3 update release source", () => {
           error.reason,
           `No published stable release was found in ${cliReleaseIndexPageUrl(1)}.`,
         );
-        assert.deepStrictEqual(
-          requests,
-          Array.from({ length: 10 }, (_, index) => cliReleaseIndexPageUrl(index + 1)),
-        );
+        assert.deepStrictEqual(requests, [
+          recentStablePage,
+          ...Array.from({ length: 10 }, (_, index) => cliReleaseIndexPageUrl(index + 1)),
+        ]);
       }),
   );
 });

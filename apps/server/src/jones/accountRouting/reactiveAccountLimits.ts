@@ -1,7 +1,7 @@
 import type { ProviderDriverKind } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
-import { windowLimitsModel } from "../../provider/claudeUsageLimits.ts";
+import { windowLimitsModel } from "@t3tools/shared/usageLimits";
 import type { JonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { blockingReset, currentObservation } from "./policy.ts";
 import type { RoutingCandidate } from "./routingPolicy.ts";

@@ -5,6 +5,7 @@
     "apps/server/src/jones/cleanup/InventoryRead.ts",
     "apps/server/src/jones/cleanup/InventoryRead.test.ts",
     "apps/server/src/jones/workspace/SearchGitProbe.ts",
+    "apps/server/src/jones/workspace/contentSearchWords.ts",
     "apps/server/src/jones/workspace/SearchGitProbe.test.ts",
     "apps/server/src/jones/serverCompute/",
     "apps/server/src/jones/serverParallelism/",
@@ -161,15 +162,11 @@
       "to": "apps/server/src/jones/serverParallelism/config.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.testkit.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.testkit.ts",
       "to": "apps/server/src/jones/serverParallelism/config.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/testkit/ProviderReplayHarness.ts",
-      "to": "apps/server/src/jones/serverParallelism/config.ts"
-    },
-    {
-      "from": "apps/server/src/serverRuntimeStartup.autoPull.test.ts",
+      "from": "apps/server/testkit/ProviderReplayHarness.ts",
       "to": "apps/server/src/jones/serverParallelism/config.ts"
     },
     {

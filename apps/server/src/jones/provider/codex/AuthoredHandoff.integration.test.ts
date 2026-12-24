@@ -36,19 +36,21 @@ import * as Stream from "effect/Stream";
 import { FetchHttpClient, HttpClient } from "effect/http";
 import { ServerConfig } from "../../../config.ts";
 import { ServerEnvironmentIdentity } from "../../../environment/ServerEnvironment.ts";
-import * as Codex from "../../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as Codex from "../../../orchestration-v2/Adapters/CodexAdapter.ts";
+import * as CodexAdapterSupport from "../../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import { EffectOutboxV2 } from "../../../orchestration-v2/EffectOutbox.ts";
 import { EventSinkV2 } from "../../../orchestration-v2/EventSink.ts";
 import { OrchestratorV2 } from "../../../orchestration-v2/Orchestrator.ts";
 import { ProviderSessionManagerV2 } from "../../../orchestration-v2/ProviderSessionManager.ts";
 import * as Adapters from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
-import * as Harness from "../../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as Harness from "../../../../testkit/ProviderReplayHarness.ts";
 import * as PortScanner from "../../../preview/PortScanner.ts";
 import { ProviderRegistry } from "../../../provider/ProviderRegistry.ts";
 import * as ControlAdmission from "../../orchestration/ControlAdmission.ts";
 import * as ProcessAttribution from "../../resourceTelemetry/ProcessAttribution.ts";
 import { makeRestartAdapter, type RestartAdapterState } from "../../threadConfiguration/testkit.ts";
 import type { ManagedHandoffAccess } from "./ManagedSourceHandoffs.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 
 // Upstream's allocator draws ids from SecureRandom.
 const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
@@ -73,7 +75,7 @@ const peer = new URL(
   "../../../../../../scripts/jones/e2e/codex-failover/peer.mjs",
   import.meta.url,
 );
-const sourceDriver = Codex.CODEX_DRIVER_KIND;
+const sourceDriver = CodexAdapterSupport.CODEX_DRIVER_KIND;
 
 function streamSummary(text: string) {
   const event = {
@@ -122,8 +124,10 @@ const scenario = (
     const config = yield* Harness.makeReplayServerConfig(name);
     const cwd = path.join(config.baseDir, "workspace");
     yield* fx.makeDirectory(cwd);
-    const clientFactory = yield* Codex.CodexAppServerClientFactory.pipe(
-      Effect.provide(Codex.layerAppServerClientFactory.pipe(Layer.provide(PortScanner.layerTest))),
+    const clientFactory = yield* CodexAdapterSupport.CodexAppServerClientFactory.pipe(
+      Effect.provide(
+        CodexAdapterSupport.layerAppServerClientFactory.pipe(Layer.provide(PortScanner.layerTest)),
+      ),
     );
     const httpStarted = Promise.withResolvers<void>();
     const releaseResponse = Promise.withResolvers<void>();
@@ -215,7 +219,7 @@ const scenario = (
           setupMode: "managed",
           launchArgs: `--state-dir ${JSON.stringify(config.baseDir)} --account ${account} --mode chain --outcome success${account === "A" && delivery === "queued" ? " --hold" : ""}${pooledIdle ? " --hold-marker SYNTHETIC_SIBLING" : ""}${account === "A" && idleRejected ? " --reject-first-unsubscribe" : ""}${account === "A" && idleArchived ? " --archive" : ""}`,
         });
-        return yield* Codex.createCodexAdapterV2(
+        return yield* Codex.createCodexAdapter(
           {
             instanceId: selection.instanceId,
             displayName: undefined,
@@ -309,7 +313,7 @@ const scenario = (
       }),
     ).pipe(
       Layer.provide(
-        Layer.succeed(Codex.CodexAppServerClientFactory, {
+        Layer.succeed(CodexAdapterSupport.CodexAppServerClientFactory, {
           open: (input) =>
             clientFactory.open(input).pipe(
               Effect.tap((client) =>
@@ -390,6 +394,8 @@ const scenario = (
       Layer.provide(Layer.succeedContext(dependencies)),
       Layer.provide(Layer.succeed(HostProcess.Environment, codexEnv)),
       Layer.provide(Layer.succeed(HostProcess.HomeDirectory, config.baseDir)),
+      // The adapter reads remembered MCP tool approvals from settings.
+      Layer.provide(ServerSettings.layerTest()),
       Layer.provide(PortScanner.layerTest),
     );
     const snapshots = [source, target].map((selection): ServerProvider => ({
@@ -709,6 +715,12 @@ const scenario = (
           restoreFiles: false,
         });
         yield* Effect.promise(() => revertReached.promise);
+        const early = yield* Effect.flip(dispatch("SYNTHETIC_EARLY_TARGET", target, queued));
+        expect(String(early.cause)).toContain("finish rewinding before changing providers");
+        releaseRevert.resolve();
+        yield* outbox.awaitSettled(
+          (yield* outbox.listByCommandId(CommandId.make("synthetic-rewind")))[0]!.id,
+        );
       }
       const runCount = prior.runs.length + 1;
       const send = dispatch("SYNTHETIC_TARGET", target, queued);
@@ -757,16 +769,6 @@ const scenario = (
         }
         yield* rollBackRoot();
         releaseTransport.resolve();
-      }
-      if (outcome === "rollback-pending") {
-        const accepted = yield* read;
-        expect(accepted.runs[1]?.status).toBe("completed");
-        expect(
-          accepted.contextHandoffs[0]?.history?.messages.some(({ text }) =>
-            text.includes("SYNTHETIC_REWIND_ME"),
-          ),
-        ).toBe(true);
-        releaseRevert.resolve();
       }
       if (queued) {
         expect((yield* read).runs.at(-1)?.status).toBe("queued");
@@ -958,8 +960,9 @@ describe("managed outgoing Codex portable switches", () => {
   it.live("sends no source bytes when the source root changes immediately before fetch", () =>
     scenario("immediate", "changed-before-fetch"),
   );
-  it.live("filters the saved transcript when a switch is accepted before the revert reply", () =>
-    scenario("immediate", "rollback-pending"),
+  it.live(
+    "holds a provider switch until the rewind ends, then sends only the kept transcript",
+    () => scenario("immediate", "rollback-pending"),
   );
   it.live("opens a portable successor after an idle unload if a pooled sibling survives", () =>
     scenario("immediate", "idle-unloaded"),

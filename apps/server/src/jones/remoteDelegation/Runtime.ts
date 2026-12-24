@@ -1,6 +1,7 @@
 import type { LinkedDelegatedSendResult } from "./SendProof.ts";
 import * as DurableFollowUp from "./FollowUp.ts";
 import {
+  canonicalJsonDigest,
   CommandId,
   type EnvironmentId,
   NodeId,
@@ -17,6 +18,7 @@ import {
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
 import * as Cause from "effect/Cause";
@@ -62,6 +64,8 @@ import * as FollowerSupervision from "./FollowerSupervision.ts";
 import { FollowRetrySchedule, makeStopContactGate } from "./retrySchedule.ts";
 import { bootWorkerStarted } from "../composition/BootWorkers.ts";
 const FOLLOW_WAIT_MS = 50_000;
+/** A wait there ends only with the run, so a queued one is looked at again soon to see it start. */
+const PENDING_WAIT_MS = 15_000;
 /** Scan cadence and minimum age for periodic follow-up recovery. */
 const UNCERTAIN_SEND_RECONCILE_MS = 2 * 60_000;
 /** A follower that hits this many defects in a row ends instead of retrying. */
@@ -96,6 +100,7 @@ export const make = Effect.gen(function* () {
   );
   // Followers live as long as this service, so shutting down stops them.
   const followers = yield* Scope.Scope;
+  const resultLocks = yield* KeyedLock.make<string>();
   const followRetrySchedule = yield* FollowRetrySchedule;
   // Owed Stops to one environment back off together, across tasks and re-activations.
   const stopContact = yield* makeStopContactGate;
@@ -140,7 +145,9 @@ export const make = Effect.gen(function* () {
     const key =
       here === undefined
         ? undefined
-        : (yield* repositoryIdentities.resolve(here.workspaceRoot))?.canonicalKey;
+        : (yield* repositoryIdentities
+            .resolve(here.workspaceRoot)
+            .pipe(Effect.orElseSucceed(() => null)))?.canonicalKey;
     if (key === undefined) {
       return yield* new OrchestratorMcpFailure({
         code: "target_required",
@@ -406,9 +413,12 @@ export const make = Effect.gen(function* () {
         });
       // The destination resolves omitted worktree base/defaults in its normal launch service.
       // A parent commit or uncommitted files from this host never substitute for that base.
+      // Shared is explicit so the peer's own new-thread default (possibly worktree) does not apply.
       const workspaceStrategy =
         input.workspaceStrategy ??
-        (input.isolation === "worktree" ? { type: "worktree" as const } : undefined);
+        (input.isolation === "worktree"
+          ? { type: "worktree" as const }
+          : { type: "root" as const });
       // The provider and model inherit as they do for a task here. Another
       // provider there has no model to inherit, so the caller names one.
       const inherited = parent.thread.modelSelection;
@@ -494,7 +504,7 @@ export const make = Effect.gen(function* () {
               modelSelection,
               ...(runtimeMode === undefined ? {} : { runtimeMode }),
               ...(interactionMode === undefined ? {} : { interactionMode }),
-              ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
+              workspaceStrategy,
               message: task,
               clientRequestId: launchKey,
               delegatedFrom: {
@@ -537,6 +547,8 @@ export const make = Effect.gen(function* () {
     stopCount?: number,
     /** Only what the provider there reported for the result run; never the requested model. */
     executedModel?: string,
+    /** The run there whose answer this is, when every task it ends gets that same answer. */
+    remoteResultRunId?: RunId,
   ) {
     const attempt = yield* random.uuidV4().pipe(Effect.orDie);
     yield* threads
@@ -550,6 +562,7 @@ export const make = Effect.gen(function* () {
         ...(stoppedThere === undefined ? {} : { stoppedThere }),
         ...(stopCount === undefined ? {} : { stopCount }),
         ...(executedModel === undefined ? {} : { executedModel }),
+        ...(remoteResultRunId === undefined ? {} : { remoteResultRunId }),
       })
       .pipe(
         Effect.catch((error) =>
@@ -792,6 +805,34 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  /** Runs a task here once the queued run there that carries it started. */
+  const recordStarted = Effect.fn("RemoteDelegation.recordStarted")(function* (
+    parentThreadId: ThreadId,
+    taskId: NodeId,
+  ) {
+    yield* threads
+      .dispatch({
+        type: "delegated_task.remote.start",
+        commandId: CommandId.make(`command:remote-task-start:${taskId}`),
+        parentThreadId,
+        taskId,
+      })
+      .pipe(
+        // A result or a cancel recorded meanwhile ended it here first.
+        Effect.catch((error) =>
+          threads
+            .getThreadRecords(parentThreadId, ["subagents"], { subagentIds: [taskId] })
+            .pipe(
+              Effect.flatMap(({ subagents }) =>
+                subagents.some((task) => task.id === taskId && task.status === "pending")
+                  ? Effect.fail(error)
+                  : Effect.void,
+              ),
+            ),
+        ),
+      );
+  });
+
   /**
    * True ends this activation, including when the original authority is unavailable.
    * Parked work stays in the open-task projection for observation and startup recovery.
@@ -894,7 +935,7 @@ export const make = Effect.gen(function* () {
         {
           threadId: remote.threadId,
           runId: remote.runId,
-          timeoutMs: FOLLOW_WAIT_MS,
+          timeoutMs: task.status === "pending" ? PENDING_WAIT_MS : FOLLOW_WAIT_MS,
           untilDelegatedWorkSettled: true,
           childProgressForRunId: remote.runId,
           observeBlockingQuestions: true,
@@ -964,6 +1005,9 @@ export const make = Effect.gen(function* () {
         });
       yield* threads.observeRemoteTask({ parentThreadId, taskId, observation });
     }
+    // A run that ended without being seen to start is completed from pending below.
+    if (task.status === "pending" && waited.status !== "queued" && !isTerminal(waited.status))
+      yield* recordStarted(parentThreadId, taskId);
     // Normal long polls and new question tokens can be followed immediately.
     // A peer that returns early without progress must go through the retry schedule.
     if (waited.timedOut || waited.observationChanged === true || !isTerminal(waited.status)) {
@@ -1016,7 +1060,23 @@ export const make = Effect.gen(function* () {
         code: "orchestration_error",
         message: "The linked peer returned no result for the accepted restart.",
       });
-    const reply = yield* lastReplyWithExecutedModel(
+    const finish = Effect.fn("RemoteDelegation.finish")(function* (
+      report: { readonly text: string; readonly executedModel: string | undefined },
+      remoteResultRunId?: RunId,
+    ) {
+      yield* complete(
+        parentThreadId,
+        taskId,
+        terminalStatus(resultRun.status),
+        report.text,
+        "ran-out",
+        undefined,
+        report.executedModel,
+        remoteResultRunId,
+      );
+      return yield* settled(parentThreadId, taskId);
+    });
+    const readAnswer = lastReplyWithExecutedModel(
       scope,
       remote,
       resultRun.runId,
@@ -1024,27 +1084,42 @@ export const make = Effect.gen(function* () {
       resultRun.status === "completed",
       acceptedSend,
       generation,
-    ).pipe(Effect.result);
-    if (reply._tag === "Failure")
-      return yield* followFailure(
-        parentThreadId,
-        taskId,
-        remote.environmentId,
-        generation,
-        "read",
-        reply.failure,
-      );
-    const result = reply.success;
-    yield* complete(
-      parentThreadId,
-      taskId,
-      terminalStatus(resultRun.status),
-      `${result.text ?? noReply}${goalStopNote(waited.remoteObservation?.blockingQuestions)}`,
-      "ran-out",
-      undefined,
-      result.executedModel,
+    ).pipe(
+      Effect.map((reply) => ({
+        text: `${reply.text ?? noReply}${goalStopNote(waited.remoteObservation?.blockingQuestions)}`,
+        executedModel: reply.executedModel,
+      })),
+      Effect.result,
     );
-    return yield* settled(parentThreadId, taskId);
+    const readFailed = (failure: OrchestratorMcpFailure) =>
+      followFailure(parentThreadId, taskId, remote.environmentId, generation, "read", failure);
+    // An accepted send names its own reply, so tasks that share a run can still differ.
+    if (acceptedSend !== undefined) {
+      const answer = yield* readAnswer;
+      return answer._tag === "Failure"
+        ? yield* readFailed(answer.failure)
+        : yield* finish(answer.success);
+    }
+    // Promoting queued sends can give several tasks one answer. Serialize only that answer
+    // through the first commit so late followers (including after restart) can reuse it.
+    const { environmentId, threadId } = remote;
+    const { runId } = resultRun;
+    return yield* resultLocks.withLock(
+      canonicalJsonDigest([parentThreadId, environmentId, threadId, runId]),
+      Effect.gen(function* () {
+        const {
+          subagents: [owner],
+        } = yield* projections.getThreadRecords(parentThreadId, ["subagents"], {
+          subagentRemoteResult: { environmentId, threadId, runId },
+        });
+        if (owner?.result != null)
+          return yield* finish({ text: owner.result, executedModel: owner.executedModel }, runId);
+        const answer = yield* readAnswer;
+        return answer._tag === "Failure"
+          ? yield* readFailed(answer.failure)
+          : yield* finish(answer.success, runId);
+      }),
+    );
   });
 
   /**

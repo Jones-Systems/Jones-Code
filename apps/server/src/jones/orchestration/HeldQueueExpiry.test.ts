@@ -17,18 +17,18 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
-import type { ProviderAdapterV2Shape } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterShape } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
-import * as ProviderReplayHarness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import {
   DEFAULT_HELD_QUEUE_EXPIRY_HOURS,
@@ -71,10 +71,10 @@ const modelSelection = { instanceId, model: "gpt-5.1-codex" };
 const adapter = {
   instanceId,
   driver: ProviderDriverKind.make("codex"),
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("Queue tests inspect durable start intent without a provider"),
-} as ProviderAdapterV2Shape;
+} as ProviderAdapterShape;
 const database = SqlitePersistence.layerMemory;
 const testLayer = Layer.mergeAll(
   database,
@@ -331,14 +331,16 @@ describe("held queue expiry", () => {
             const { messages, runs } = yield* f.projection();
             const message = messages.find(({ id }) => id === `async-answer:${requestId}`)!;
             const run = runs.find(({ userMessageId }) => userMessageId === message.id)!;
-            assert.equal(message.creationSource, "server");
+            assert.equal(message.creationSource, "web");
             assert.deepEqual(message.context?.ownerAnswer, { requestId });
             yield* f.putRestartHold(run);
             return { message, run };
           });
         const marked = yield* holdAnswer("marked");
         const unmarked = yield* holdAnswer("unmarked");
-        const { context: _marker, ...beforeMarkers } = unmarked.message;
+        // Before markers, the server also saved the owner's answer under its own name.
+        const { context: _marker, ...answer } = unmarked.message;
+        const beforeMarkers = { ...answer, creationSource: "server" as const };
         yield* rewrite(beforeMarkers);
         assert.isUndefined(
           (yield* f.projection()).messages.find(({ id }) => id === beforeMarkers.id)?.context,
@@ -702,10 +704,10 @@ describe("queue hold reasons", () => {
   const adapter = {
     instanceId,
     driver: ProviderDriverKind.make("codex"),
-    getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+    getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
     openSession: () => Effect.die("Queue tests inspect durable start intent without a provider"),
-  } as ProviderAdapterV2Shape;
+  } as ProviderAdapterShape;
   const database = SqlitePersistence.layerMemory;
   const testLayer = Layer.mergeAll(
     database,

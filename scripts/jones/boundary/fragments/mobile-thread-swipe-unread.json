@@ -10,7 +10,7 @@
       "to": "apps/mobile/src/jones/threadSwipeUnread/gesture.ts"
     },
     {
-      "from": "apps/mobile/src/features/threads/thread-list-v2-items.tsx",
+      "from": "apps/mobile/src/features/threads/thread-list-items.tsx",
       "to": "apps/mobile/src/jones/threadSwipeUnread/useThreadMarkUnread.ts"
     }
   ]

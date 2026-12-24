@@ -173,6 +173,9 @@ export interface ServiceLauncherContext {
   readonly launcherHandoffProtocol?: 1;
   readonly startupGateProtocol?: 1;
   readonly update?: ServiceUpdateRecord | LegacyPendingServiceUpdate;
+  /** The launcher restarts its trial deadline on `migrating`. Absent means unknown: the first
+      nightlies that do so, from 0.1.18-nightly.20261219.6465 on, do not say it. */
+  readonly waitsForMigrations?: boolean;
 }
 
 export interface ServiceUpdateRetirement {
@@ -232,6 +235,11 @@ export type ServiceLauncherChildMessage =
       readonly updateId: string;
       readonly startupGateProtocol?: 1;
       readonly qualified?: QualifiedTrialReceipt;
+    }
+  | {
+      /** The trial is still running migrations. Launchers that predate it ignore it. */
+      readonly type: "migrating";
+      readonly updateId: string;
     };
 
 export type ServiceLauncherParentMessage =
@@ -567,6 +575,7 @@ export function decodeServiceLauncherContext(value: string): ServiceLauncherCont
     ...(parsed.launcherHandoffProtocol === 1 ? { launcherHandoffProtocol: 1 as const } : {}),
     ...(parsed.startupGateProtocol === 1 ? { startupGateProtocol: 1 as const } : {}),
     ...(update === undefined ? {} : { update }),
+    ...(parsed.waitsForMigrations === true ? { waitsForMigrations: true } : {}),
   };
 }
 
@@ -702,6 +711,11 @@ export function decodeServiceLauncherChildMessage(
       ...(value.qualifiedRecoveryProtocol === 1 ? { qualifiedRecoveryProtocol: 1 as const } : {}),
       ...(typeof value.operationId === "string" ? { operationId: value.operationId } : {}),
     };
+  }
+  if (value.type === "migrating") {
+    return typeof value.updateId === "string"
+      ? { type: value.type, updateId: value.updateId }
+      : undefined;
   }
   if (value.type !== "prepared" || typeof value.updateId !== "string") return undefined;
   if (value.qualified !== undefined || value.startupGateProtocol !== undefined) {

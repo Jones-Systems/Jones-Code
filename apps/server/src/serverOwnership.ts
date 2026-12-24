@@ -35,6 +35,7 @@ import {
   legacyOwnerStartTimeCommand,
 } from "./legacyServerOwner.ts";
 import * as ProcessRunner from "./processRunner.ts";
+import { lockOwnerMachine } from "./serverOwnerMachine.ts";
 import {
   beginCheckedServerOwnership,
   invalidateCheckedServerOwnership,
@@ -289,6 +290,16 @@ export const isServerOwnershipHeld = (statePath: string): boolean => {
   }
 };
 
+/** Whether a server other than the one on `stateDir` runs on `baseDir`; mirrors the state directories `deriveServerPaths` picks. */
+export const isOtherServerOnBaseDir = (baseDir: string, stateDir: string): boolean =>
+  ["userdata", "dev"].some((name) => {
+    const candidate = NodePath.resolve(baseDir, name);
+    return (
+      candidate !== NodePath.resolve(stateDir) &&
+      isServerOwnershipHeld(NodePath.join(candidate, "server-runtime.json"))
+    );
+  });
+
 /** Hold only the ownership lock until the scope closes, without claiming the runtime state. */
 export const holdServerOwnershipLock = Effect.fn("holdServerOwnershipLock")(function* (
   statePath: string,
@@ -299,6 +310,17 @@ export const holdServerOwnershipLock = Effect.fn("holdServerOwnershipLock")(func
       invalidateCheckedServerOwnership(lock.heldRuntimeOwner);
       lock.db.close();
     }),
+  );
+});
+
+/** Name this machine as the owner's until the scope closes. Only a server does: a command holds the home briefly. */
+export const claimServerOwnerMachine = Effect.fn("claimServerOwnerMachine")(function* (
+  statePath: string,
+) {
+  const hostname = yield* HostProcess.Hostname;
+  yield* Effect.acquireRelease(
+    Effect.sync(() => lockOwnerMachine(NodePath.dirname(statePath), hostname)),
+    (lock) => Effect.sync(() => lock?.close()),
   );
 });
 

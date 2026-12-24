@@ -165,6 +165,7 @@ it.effect("settlement records exact native output duties with retirement disable
                 resolve: () => Effect.succeed(null),
               }),
               Layer.mock(PullRequests.PullRequestService)({
+                pollsChecks: () => false,
                 subscribeMerges: Effect.succeed(Stream.empty),
                 subscribeRefreshes: Stream.empty,
               }),
@@ -439,6 +440,7 @@ it.effect.each([
                   resolve: () => Effect.succeed(null),
                 }),
                 Layer.mock(PullRequests.PullRequestService)({
+                  pollsChecks: () => false,
                   subscribeMerges: Effect.succeed(Stream.empty),
                   subscribeRefreshes: Stream.empty,
                 }),

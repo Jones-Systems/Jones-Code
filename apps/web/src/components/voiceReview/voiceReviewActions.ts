@@ -11,7 +11,7 @@ import type {
   ThreadRegistryMutationReceipt,
 } from "@t3tools/contracts";
 import { msg } from "gt-react";
-import { m } from "../../i18n/messages";
+import { m } from "../../jones/i18n/messages";
 
 export interface RegistryCorrectionTransport {
   correctAssociation(

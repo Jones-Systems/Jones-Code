@@ -45,7 +45,7 @@
       "to": "apps/server/src/jones/goals/continuity/admission.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.testkit.ts",
+      "from": "apps/server/src/jones/orchestration/ProviderTurnStart.testkit.ts",
       "to": "apps/server/src/jones/goals/continuity/admission.testkit.ts"
     },
     {
@@ -57,15 +57,15 @@
       "to": "apps/server/src/jones/goals/continuity/RuntimeIntegration.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
       "to": "apps/server/src/jones/goals/continuity/CodexRecovery.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
       "to": "packages/provider-core/src/server/jones/GoalContinuityContext.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts",
       "to": "packages/provider-core/src/server/jones/GoalContinuityContext.ts"
     },
     {
@@ -81,11 +81,11 @@
       "to": "apps/server/src/jones/goals/continuity/tool.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
       "to": "apps/server/src/jones/goals/continuity/codexTransport.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts",
       "to": "apps/server/src/jones/goals/continuity/capsule.ts"
     },
     {
@@ -101,7 +101,7 @@
       "to": "apps/server/src/jones/goals/continuity/GoalContinuity.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/testkit/ProviderReplayHarness.ts",
+      "from": "apps/server/testkit/ProviderReplayHarness.ts",
       "to": "apps/server/src/jones/goals/continuity/RuntimeIntegration.ts"
     }
   ]

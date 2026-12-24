@@ -8,6 +8,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -116,10 +117,12 @@ it.effect(
       });
       const workerLayer = EffectWorker.layer.pipe(Layer.provide(executor));
       yield* outbox.enqueue(effects);
-      const daemon = yield* EffectWorker.runDaemonWithOptions({ concurrency: 5 }).pipe(
-        Effect.provide(workerLayer),
-        Effect.forkScoped,
-      );
+      // Jones: upstream lanes run steers in the turns lane and free a slot after 10 s. Four turn
+      // workers with a slot wait past the budget keep the budget as what releases them, as the
+      // four ordinary workers of the single pool did.
+      const daemon = yield* EffectWorker.runDaemonWithOptions({
+        lanes: { turns: { concurrency: 4, slotWait: Duration.minutes(5) } },
+      }).pipe(Effect.provide(workerLayer), Effect.forkScoped);
       const firstSends = yield* Effect.forEach([0, 1, 2, 3], () => Queue.take(sent));
       assert.sameMembers(
         firstSends,

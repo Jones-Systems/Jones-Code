@@ -4,12 +4,17 @@ import {
   derivePendingThreadRequests,
   userInputDraftKey,
 } from "@t3tools/client-runtime/state/thread-requests";
-import { ThreadId, type EnvironmentId, type ScopedThreadRef } from "@t3tools/contracts";
+import {
+  ThreadId,
+  type EnvironmentId,
+  type ModelSelection,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
 import type { AnyRouter } from "@tanstack/react-router";
 import { msg, part, plural } from "gt-react";
 import { readPendingUserInputDraft } from "../../components/chat/usePendingThreadRequests";
 import { toastManager } from "../../components/ui/toast";
-import { getActiveLocale, m } from "../../i18n/messages";
+import { getActiveLocale, m } from "../i18n/messages";
 import { isEditableFocused } from "../../lib/editableFocus";
 import {
   hasActiveVoiceInputForQuestionRequest,
@@ -69,6 +74,7 @@ export async function withPendingQuestionRequest<A>(
     readonly ref: ScopedThreadRef;
     /** Null once the request is answered, dismissed or gone, or when the thread did not load. */
     readonly request: PendingUserInput | null;
+    readonly modelSelection: ModelSelection | undefined;
     readonly live: boolean;
     readonly loaded: boolean;
   }) => Promise<A> | A,
@@ -94,6 +100,7 @@ export async function withPendingQuestionRequest<A>(
     return await use({
       ref,
       request: request ?? null,
+      modelSelection: projection?.thread.modelSelection,
       live: appAtomRegistry.get(statusAtom) === "live",
       loaded: projection !== null || appAtomRegistry.get(statusAtom) === "deleted",
     });
@@ -144,7 +151,7 @@ export async function finishQuestionFill(
   fill: QuestionFill,
   { router, respondToUserInput, maySend = true }: FinishQuestionFillOptions,
 ): Promise<void> {
-  await withPendingQuestionRequest(fill, async ({ ref, request, live }) => {
+  await withPendingQuestionRequest(fill, async ({ ref, request, modelSelection, live }) => {
     if (request === null) return;
     const { environmentId, threadId } = ref;
     const { requestId } = request;
@@ -174,6 +181,7 @@ export async function finishQuestionFill(
         request,
         answers: draft.activePendingResolvedAnswers,
         composerDraftTarget: ref,
+        savedModelSelection: modelSelection,
         respond: respondToUserInput,
         setThreadError: (_threadId, error) => {
           failure = error;

@@ -1,0 +1,1553 @@
+import { mSource, msg } from "gt-i18n";
+import type { M } from "gt-i18n";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
+  type EnvironmentId,
+  type ExecutionEnvironmentDescriptor,
+  type OrchestrationV2ShellSnapshot,
+  type OrchestrationV2ShellStreamItem,
+  type OrchestrationV2ThreadShell,
+  type ServerConfig,
+  type ThreadId,
+  type ThreadPullRequestLink,
+} from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as MutableRef from "effect/MutableRef";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
+import * as RcMap from "effect/RcMap";
+import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as SynchronizedRef from "effect/SynchronizedRef";
+
+import { observeServerTime } from "../clock.ts";
+import { connectionProjectionPhase, type PreparedConnection } from "../connection/model.ts";
+import * as EnvironmentRegistry from "../connection/registry.ts";
+import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import * as ConnectionWakeups from "../connection/wakeups.ts";
+import { safeErrorLogAttributes } from "../errors/safeLog.ts";
+import * as Persistence from "../platform/persistence.ts";
+import { runCachePersistence } from "./cachePersistence.ts";
+import {
+  type EnvironmentRpcInput,
+  subscribeDynamicWithInput,
+  subscriptionRetryDelay,
+} from "../rpc/client.ts";
+import type { RpcSession } from "../rpc/session.ts";
+import { makeProducerGuard, type SubscriptionProducer } from "../jones/sync/producerGuard.ts";
+import {
+  shellRefreshSubscription,
+  isThreadReplayBehindRefresh,
+  threadOmissionRemoval,
+  advanceThreadRefreshWatermarks,
+} from "../jones/threadResultDependencies/shellRefresh.ts";
+import * as ShellSnapshotLoader from "./shellSnapshotHttp.ts";
+import type { DeferredShellSnapshot } from "./shellPullRequests.ts";
+import {
+  applyShellStreamEventsWithStatus,
+  applyShellStreamEvent,
+  type ShellStreamEvent,
+  mergeShellSnapshotProjects,
+  reuseUnchangedThreadShells,
+  sameThreadPullRequests,
+} from "./shellReducer.ts";
+import { followStreamInEnvironment } from "./runtime.ts";
+
+export type EnvironmentShellStatus = "empty" | "cached" | "synchronizing" | "live";
+
+export interface EnvironmentShellState {
+  readonly snapshot: Option.Option<OrchestrationV2ShellSnapshot>;
+  readonly status: EnvironmentShellStatus;
+  readonly error: Option.Option<ShellSyncError>;
+  /**
+   * Changes with each authoritative snapshot (not enrichment refreshes); 0 until the first one.
+   * Thread families read for an older generation may miss changes from before the latest snapshot,
+   * so they are read again.
+   */
+  readonly generation: number;
+  readonly commandHistory?: {
+    readonly rewind?: {
+      readonly generation: number;
+      readonly session: RpcSession | undefined;
+      readonly bootstrap: boolean;
+    };
+    readonly synchronizedSession?: RpcSession;
+  };
+  /** Sequences of the thread removals applied since the latest authoritative snapshot. */
+  readonly removedAt: ReadonlyMap<ThreadId, number>;
+}
+
+/** The event sequence an environment's shell has applied through; undefined before its snapshot. */
+export const shellSnapshotSequence = (state: EnvironmentShellState): number | undefined =>
+  Option.getOrUndefined(state.snapshot)?.snapshotSequence;
+
+export interface ShellCommandDispatch {
+  readonly session: RpcSession;
+  readonly history: EnvironmentShellState["commandHistory"];
+}
+
+export interface ShellCommandReceipt {
+  readonly value: { readonly sequence: number };
+  readonly dispatched: ShellCommandDispatch | undefined;
+}
+
+export function shellCommandHistoryInvalidated(
+  dispatched: ShellCommandDispatch | undefined,
+  current: EnvironmentShellState["commandHistory"],
+): boolean {
+  if (dispatched === undefined || current === undefined) return false;
+  const { session, history } = dispatched;
+  const rewind = current.rewind;
+  return (
+    (rewind !== undefined &&
+      rewind !== history?.rewind &&
+      (!rewind.bootstrap || (rewind.session !== undefined && rewind.session !== session))) ||
+    (current.synchronizedSession !== undefined &&
+      current.synchronizedSession !== history?.synchronizedSession &&
+      current.synchronizedSession !== session)
+  );
+}
+
+const EMPTY_REMOVALS: ReadonlyMap<ThreadId, number> = new Map();
+// Shared by every shell state, so a rebuilt one never reuses a generation another already used.
+let lastShellGeneration = 0;
+
+export const EMPTY_SHELL_STATE: EnvironmentShellState = {
+  snapshot: Option.none(),
+  status: "empty",
+  error: Option.none(),
+  generation: 0,
+  removedAt: EMPTY_REMOVALS,
+};
+
+function shellStatusForSnapshot(
+  snapshot: Option.Option<OrchestrationV2ShellSnapshot>,
+): EnvironmentShellStatus {
+  return Option.isSome(snapshot) ? "cached" : "empty";
+}
+
+function withoutDeferredPullRequests(value: DeferredShellSnapshot): OrchestrationV2ShellSnapshot {
+  if (value.loadPullRequests === undefined) return value;
+  const { loadPullRequests: _deferred, ...snapshot } = value;
+  return snapshot;
+}
+
+const SHELL_SYNCHRONIZATION_ERROR_MESSAGE = msg("Could not synchronize environment data.");
+
+/** The shell stream failed; the rows it already holds stay on screen. */
+export class ShellSyncError extends Schema.TaggedError<ShellSyncError>()("ShellSyncError", {
+  cause: Schema.Defect(),
+}) {
+  override get message(): string {
+    return SHELL_SYNCHRONIZATION_ERROR_MESSAGE;
+  }
+}
+
+/** @public The shell's sync error in the active language. */
+export function shellErrorText(_error: ShellSyncError, resolve: M = mSource): string {
+  return resolve(SHELL_SYNCHRONIZATION_ERROR_MESSAGE);
+}
+
+/**
+ * Replay does not refresh the older-settled cut, rows that left the newest window, or
+ * projections the server rebuilt, so drift grows with the age of the last server snapshot.
+ */
+const CACHE_RESUME_MAX_AGE_MILLIS = 12 * 60 * 60 * 1000;
+
+/**
+ * Maximum idle wait for a live session's shell subscription to emit `synchronized` before
+ * reloading. Bounds stalls where the socket's ping/pong stays alive while `subscribeShell` hangs.
+ */
+const SHELL_SYNC_COMPLETION_TIMEOUT = "30 seconds";
+
+type ShellOriginIdentity = Omit<Persistence.ShellCacheOrigin, "snapshotAt">;
+
+type OpeningVerification =
+  | { readonly kind: "matched"; readonly identity: ShellOriginIdentity }
+  | { readonly kind: "mismatched"; readonly identity: ShellOriginIdentity | null }
+  | { readonly kind: "rejected" };
+
+const pollOpeningVerification = (verification: Deferred.Deferred<OpeningVerification>) =>
+  Deferred.poll(verification).pipe(
+    Effect.flatMap(
+      Option.match({
+        onNone: () => Effect.succeedNone,
+        onSome: Effect.asSome,
+      }),
+    ),
+  );
+
+type ShellSubscribeInput = EnvironmentRpcInput<typeof ORCHESTRATION_V2_WS_METHODS.subscribeShell>;
+
+interface ShellSubscription {
+  /** The early HTTP load this subscription claimed, whose answer it alone may commit. */
+  readonly httpOwner?: object;
+  readonly producer: SubscriptionProducer;
+  readonly session: RpcSession;
+  readonly attemptId: number;
+  readonly input?: ShellSubscribeInput;
+  /** What a snapshot from this subscription descends from; null when the server did not say. */
+  readonly identity: ShellOriginIdentity | null;
+  /** Set on pipelined opening sessions until initialConfig validates environmentId and flags. */
+  readonly verification?: Deferred.Deferred<OpeningVerification>;
+  /** Once an authoritative WS snapshot lands on this attempt, throughSequence must not advance past it. */
+  readonly receivedAuthoritativeSnapshot?: boolean;
+}
+
+function shellIdentity(
+  environment: Pick<ExecutionEnvironmentDescriptor, "serverVersion" | "databaseMigration">,
+  flags: { readonly shellThreadFamilies?: boolean; readonly shellOlderSettled?: boolean },
+): ShellOriginIdentity {
+  const omitIdleSubagents = flags.shellThreadFamilies === true;
+  return {
+    serverVersion: environment.serverVersion,
+    // Migrations rewrite projections without events, so a migrated server reloads.
+    databaseMigration: environment.databaseMigration ?? null,
+    omitIdleSubagents,
+    omitOlderSettled: flags.shellOlderSettled === true && omitIdleSubagents,
+  };
+}
+
+function sameConnection(left: PreparedConnection, right: PreparedConnection): boolean {
+  const keys = Object.keys({ ...left, ...right }) as Array<keyof PreparedConnection>;
+  return keys.every((key) => key === "httpAuthorization" || left[key] === right[key]);
+}
+
+/** Null for a server whose descriptor does not name its shell flags; only its config does. */
+function descriptorShellIdentity(
+  descriptor: ExecutionEnvironmentDescriptor | undefined,
+): ShellOriginIdentity | null {
+  if (descriptor?.capabilities.shellThreadFamilies === undefined) return null;
+  return shellIdentity(descriptor, descriptor.capabilities);
+}
+
+function sameShellIdentity(left: ShellOriginIdentity, right: ShellOriginIdentity): boolean {
+  return (
+    left.serverVersion === right.serverVersion &&
+    left.databaseMigration === right.databaseMigration &&
+    left.omitIdleSubagents === right.omitIdleSubagents &&
+    left.omitOlderSettled === right.omitOlderSettled
+  );
+}
+
+function canResumeFrom(
+  origin: Persistence.ShellCacheOrigin | undefined,
+  identity: ShellOriginIdentity | null,
+  now: number,
+): boolean {
+  if (origin === undefined || identity === null) return false;
+  const age = now - origin.snapshotAt;
+  return sameShellIdentity(origin, identity) && age >= 0 && age < CACHE_RESUME_MAX_AGE_MILLIS;
+}
+
+type HttpShellOutcome =
+  | { readonly kind: "snapshot"; readonly projectIdentities: string | undefined }
+  /** The server can replay from the rows the client holds. */
+  | { readonly kind: "resumable" }
+  | { readonly kind: "failed" };
+
+interface EarlyShellLoad {
+  readonly owner: object;
+  readonly prepared: PreparedConnection;
+  readonly identity: ShellOriginIdentity;
+  readonly fiber: Fiber.Fiber<HttpShellOutcome>;
+  // One subscription uses a load; a later one on the same connection decides again.
+  readonly session: Ref.Ref<RpcSession | undefined>;
+}
+
+interface LiveShell {
+  readonly snapshot: OrchestrationV2ShellSnapshot;
+  // Read together with the rows, so a save never pairs them with another snapshot's origin.
+  readonly origin: Persistence.ShellCacheOrigin | undefined;
+}
+
+export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")(function* () {
+  const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+  const cache = yield* Persistence.EnvironmentCacheStore;
+  const snapshotLoader = yield* ShellSnapshotLoader.ShellSnapshotLoader;
+  const wakeups = yield* Effect.serviceOption(ConnectionWakeups.ConnectionWakeups);
+  const registry = yield* Effect.serviceOption(EnvironmentRegistry.EnvironmentRegistry);
+  const environmentId = supervisor.target.environmentId;
+  const inRegistry = Option.match(registry, {
+    onNone: () => Effect.succeed(true),
+    onSome: (service) =>
+      SubscriptionRef.get(service.entries).pipe(Effect.map((map) => map.has(environmentId))),
+  });
+  // Only a removal counts: an environment the registry never listed still saves its cache.
+  const isEnvironmentRegistered = (yield* inRegistry) ? inRegistry : Effect.succeed(true);
+  const cached = yield* cache.loadShell(environmentId).pipe(
+    Effect.catch((error) =>
+      Effect.logWarning("Could not load cached environment shell.").pipe(
+        Effect.annotateLogs({
+          environmentId,
+          ...safeErrorLogAttributes(error),
+        }),
+        Effect.as(Option.none<Persistence.CachedShellSnapshot>()),
+      ),
+    ),
+  );
+  const cachedOrigin = Option.isSome(cached) ? cached.value.origin : undefined;
+  const cachedSnapshot = Option.map(cached, ({ origin: _origin, ...rows }) =>
+    withoutDeferredPullRequests(rows),
+  );
+  const state = yield* SubscriptionRef.make<EnvironmentShellState>({
+    ...EMPTY_SHELL_STATE,
+    snapshot: cachedSnapshot,
+    status: shellStatusForSnapshot(cachedSnapshot),
+  });
+  const producerGuard = makeProducerGuard(supervisor.session, supervisor.openingSession);
+  // Per-thread sequence of the latest `thread.refreshed`, so replayed deltas older than it are dropped.
+  let refreshedAt: ReadonlyMap<ThreadId, number> = new Map();
+  const awaitingCompletion = yield* Ref.make(false);
+  const activeSubscription = yield* Ref.make<ShellSubscription | null>(null);
+  const replaceActiveSubscription = (next: ShellSubscription | null) =>
+    Ref.getAndSet(activeSubscription, next).pipe(
+      Effect.flatMap((previous) =>
+        previous?.verification === undefined || previous.verification === next?.verification
+          ? Effect.void
+          : Deferred.succeed(previous.verification, { kind: "rejected" }).pipe(Effect.asVoid),
+      ),
+    );
+  // The server snapshot the in-memory rows descend from, directly or through the cache.
+  // Only a server snapshot renews it; `snapshot-required` drops it.
+  const origin = yield* Ref.make(cachedOrigin);
+  const reloadRequests = yield* Queue.unbounded<void>();
+  let defectRetries = 0;
+  const latestLive = yield* Ref.make<Option.Option<LiveShell>>(Option.none());
+  const persistence = yield* Queue.sliding<OrchestrationV2ShellSnapshot>(1);
+
+  const persistenceLock = yield* Semaphore.make(1);
+  let lastPersisted: LiveShell | undefined =
+    Option.isSome(cachedSnapshot) &&
+    Option.isSome(cached) &&
+    cached.value.loadPullRequests === undefined
+      ? { snapshot: cachedSnapshot.value, origin: cachedOrigin }
+      : undefined;
+  // Rows still waiting for their deferred pull request links, which must not be saved:
+  // the cache would keep them without links until the next server refresh.
+  let pendingLinkRows: ReadonlySet<OrchestrationV2ThreadShell> = new Set();
+  const persistLatest = Effect.fn("EnvironmentShellState.persistLatest")(function* (
+    flush: boolean,
+  ) {
+    while (true) {
+      if (!(yield* isEnvironmentRegistered)) return;
+      const latest = yield* Ref.get(latestLive);
+      if (Option.isNone(latest) || latest.value === lastPersisted) return;
+      const { snapshot, origin } = latest.value;
+      if (snapshot.threads.some((thread) => pendingLinkRows.has(thread))) return;
+      if (
+        lastPersisted !== undefined &&
+        origin === lastPersisted.origin &&
+        snapshot.snapshotSequence >= lastPersisted.snapshot.snapshotSequence &&
+        snapshot.schemaVersion === lastPersisted.snapshot.schemaVersion &&
+        snapshot.projects === lastPersisted.snapshot.projects &&
+        snapshot.threads === lastPersisted.snapshot.threads &&
+        snapshot.archivedThreads === lastPersisted.snapshot.archivedThreads
+      ) {
+        // Keep the live cursor without rewriting the rows. Remember it here too so a
+        // later authoritative reset to a lower sequence still reaches the cache.
+        lastPersisted = latest.value;
+        return;
+      }
+      const saved = yield* cache.saveShell(environmentId, snapshot, origin).pipe(
+        Effect.as(true),
+        Effect.catch((error) =>
+          Effect.logWarning("Could not persist environment shell cache.").pipe(
+            Effect.annotateLogs({ environmentId, ...safeErrorLogAttributes(error) }),
+            Effect.as(false),
+          ),
+        ),
+      );
+      if (!saved) return;
+      lastPersisted = latest.value;
+      if (!flush) return;
+    }
+  }, persistenceLock.withPermit);
+  const persist = () => persistLatest(false);
+  const flushLiveShellSnapshot = persistLatest(true);
+
+  // Register before scoped worker fibers so reverse finalizer order interrupts
+  // those fibers first and this flush sees a stable latestLiveSnapshot.
+  yield* Effect.addFinalizer(() => flushLiveShellSnapshot);
+
+  yield* runCachePersistence(persistence, persist).pipe(Effect.forkScoped);
+
+  // Server items and deferred link fills both read the snapshot and write it back; one at a
+  // time, so neither can overwrite what the other wrote in between.
+  const snapshotWriteLock = yield* Semaphore.make(1);
+  const isCurrentSession = Effect.fnUntraced(function* (session: RpcSession) {
+    // Promotion writes `session` before clearing `openingSession`, so reading `openingSession`
+    // first ensures promotion between the two reads cannot make both miss the socket.
+    if (
+      supervisor.openingSession !== undefined &&
+      Option.getOrNull(yield* SubscriptionRef.get(supervisor.openingSession)) === session
+    ) {
+      return true;
+    }
+    return Option.getOrNull(yield* SubscriptionRef.get(supervisor.session)) === session;
+  });
+
+  const stateScope = yield* Effect.scope;
+  let syncAttemptId = 0;
+  let syncWatchdog:
+    | {
+        readonly attemptId: number;
+        readonly token: object;
+        readonly fiber: Fiber.Fiber<void>;
+      }
+    | undefined;
+  const cancelSyncWatchdog = (attemptId?: number) =>
+    Effect.suspend(() => {
+      const watchdog = syncWatchdog;
+      if (watchdog === undefined || (attemptId !== undefined && watchdog.attemptId !== attemptId)) {
+        return Effect.void;
+      }
+      syncWatchdog = undefined;
+      return Fiber.interrupt(watchdog.fiber);
+    });
+
+  // Every supervisor stage lands in one of these, and each publish wakes every reader of the
+  // shell, so a stage that changes nothing here publishes nothing.
+  const setDisconnected = snapshotWriteLock
+    .withPermit(
+      Effect.gen(function* () {
+        const active = yield* Ref.get(activeSubscription);
+        const activeIsCurrent = active !== null && (yield* isCurrentSession(active.session));
+        if (!activeIsCurrent) {
+          syncAttemptId += 1;
+          yield* replaceActiveSubscription(null);
+          yield* cancelSyncWatchdog();
+          yield* Ref.set(awaitingCompletion, false);
+        }
+        yield* SubscriptionRef.updateSome(state, (current) => {
+          const status = shellStatusForSnapshot(current.snapshot);
+          return current.status === status ? Option.none() : Option.some({ ...current, status });
+        });
+      }),
+    )
+    .pipe(Effect.andThen(flushLiveShellSnapshot.pipe(Effect.forkScoped)), Effect.asVoid);
+  const synchronizing = (current: EnvironmentShellState): Option.Option<EnvironmentShellState> =>
+    current.status === "synchronizing" && Option.isNone(current.error)
+      ? Option.none()
+      : Option.some({ ...current, status: "synchronizing", error: Option.none() });
+  const setSynchronizing = SubscriptionRef.updateSome(state, synchronizing);
+  const setStreamErrorState = (error: unknown) =>
+    Ref.set(awaitingCompletion, false).pipe(
+      Effect.andThen(Effect.logWarning("Could not synchronize the environment shell.")),
+      Effect.annotateLogs({
+        environmentId,
+        ...safeErrorLogAttributes(error),
+      }),
+      Effect.andThen(
+        SubscriptionRef.update(state, (current) => ({
+          ...current,
+          status: shellStatusForSnapshot(current.snapshot),
+          error: Option.some(new ShellSyncError({ cause: error })),
+        })),
+      ),
+    );
+  // A stream that a newer subscription replaced must not mark the shell failed or parked.
+  const setStreamError = (error: unknown, producer: SubscriptionProducer) =>
+    snapshotWriteLock.withPermit(
+      Effect.gen(function* () {
+        const committed = yield* SubscriptionRef.modify(state, (current) => {
+          if (!producerGuard.isCurrent(producer)) return [false, current] as const;
+          MutableRef.set(awaitingCompletion.ref, false);
+          return [
+            true,
+            {
+              ...current,
+              status: shellStatusForSnapshot(current.snapshot),
+              error: Option.some(new ShellSyncError({ cause: error })),
+            },
+          ] as const;
+        });
+        if (!committed) return;
+        yield* replaceActiveSubscription(null);
+        yield* cancelSyncWatchdog();
+        yield* Effect.logWarning("Could not synchronize the environment shell.").pipe(
+          Effect.annotateLogs({ environmentId, ...safeErrorLogAttributes(error) }),
+        );
+      }),
+    );
+  const armSyncWatchdog = Effect.fnUntraced(function* (session: RpcSession, attemptId: number) {
+    const isCurrentAttempt = Effect.gen(function* () {
+      const active = yield* Ref.get(activeSubscription);
+      return (
+        attemptId === syncAttemptId && active?.session === session && active.attemptId === attemptId
+      );
+    });
+    if (!(yield* isCurrentAttempt)) return;
+    if (syncWatchdog !== undefined) {
+      if (syncWatchdog.attemptId > attemptId) return;
+      yield* cancelSyncWatchdog(syncWatchdog.attemptId);
+      if (!(yield* isCurrentAttempt)) return;
+      if (syncWatchdog !== undefined && syncWatchdog.attemptId > attemptId) return;
+    }
+    const token = {};
+    const fiber = yield* Effect.gen(function* () {
+      yield* Effect.sleep(SHELL_SYNC_COMPLETION_TIMEOUT);
+      const timedOut = yield* snapshotWriteLock.withPermit(
+        Effect.gen(function* () {
+          const [waiting, active, readySession] = yield* Effect.all([
+            Ref.get(awaitingCompletion),
+            Ref.get(activeSubscription),
+            SubscriptionRef.get(supervisor.session),
+          ]);
+          if (
+            !waiting ||
+            attemptId !== syncAttemptId ||
+            active?.session !== session ||
+            active.attemptId !== attemptId ||
+            Option.getOrNull(readySession) !== session
+          ) {
+            if (syncWatchdog?.token === token) syncWatchdog = undefined;
+            return false;
+          }
+          yield* replaceActiveSubscription(null);
+          yield* Ref.set(origin, undefined);
+          yield* setStreamErrorState(new Error("Environment shell synchronization timed out."));
+          return true;
+        }),
+      );
+      if (!timedOut) return;
+      yield* Effect.sleep(subscriptionRetryDelay("250 millis", defectRetries++));
+      const currentReady = yield* SubscriptionRef.get(supervisor.session);
+      if (attemptId === syncAttemptId && Option.getOrNull(currentReady) === session) {
+        yield* Queue.offer(reloadRequests, undefined);
+      }
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (syncWatchdog?.token === token) syncWatchdog = undefined;
+        }),
+      ),
+      Effect.forkIn(stateScope),
+    );
+    syncWatchdog = { attemptId, token, fiber };
+  });
+  const setReady = snapshotWriteLock.withPermit(
+    Effect.gen(function* () {
+      const [waiting, active] = yield* Effect.all([
+        Ref.get(awaitingCompletion),
+        Ref.get(activeSubscription),
+      ]);
+      const activeIsCurrent = active !== null && (yield* isCurrentSession(active.session));
+      yield* SubscriptionRef.updateSome(state, (current) => {
+        if (current.status === "live") return Option.none();
+        if (
+          !waiting &&
+          activeIsCurrent &&
+          Option.isSome(current.snapshot) &&
+          current.commandHistory?.synchronizedSession === active.session
+        ) {
+          return Option.some({ ...current, status: "live", error: Option.none() });
+        }
+        return synchronizing(current);
+      });
+      if (waiting && activeIsCurrent && syncWatchdog?.attemptId !== active.attemptId) {
+        yield* armSyncWatchdog(active.session, active.attemptId);
+      }
+    }),
+  );
+
+  const applyLocked = Effect.fnUntraced(function* (
+    items: ReadonlyArray<OrchestrationV2ShellStreamItem>,
+    /** What an authoritative snapshot among the items descends from. */
+    identity: ShellOriginIdentity | null,
+    /** Set for an HTTP snapshot: the rows that still wait for their pull request links. */
+    pendingLinkIds?: ReadonlySet<ThreadId>,
+    /** Rechecked when the state semaphore is held, so a replaced producer commits nothing. */
+    canCommit: () => boolean = () => true,
+    readSession: () => RpcSession | undefined = () => undefined,
+    allowThroughSequence = false,
+  ) {
+    const fromHttp = pendingLinkIds !== undefined;
+    const now = yield* Clock.currentTimeMillis;
+    const outcome = yield* SubscriptionRef.modify(state, (initial) => {
+      if (!canCommit()) {
+        return [
+          { receivedAuthoritativeSnapshot: false, snapshotRequired: false },
+          initial,
+        ] as const;
+      }
+      const session = readSession();
+      let waiting = Ref.getUnsafe(awaitingCompletion);
+      const observeLiveTime = (updatedAt: DateTime.Utc | undefined) => {
+        // Replayed rows can predate a backward host clock correction.
+        if (updatedAt !== undefined && !waiting && !fromHttp) {
+          observeServerTime(environmentId, DateTime.toEpochMillis(updatedAt), now);
+        }
+      };
+      let snapshotRequired = false;
+      let changed: OrchestrationV2ShellSnapshot | undefined;
+      let nextOrigin = Ref.getUnsafe(origin);
+      // No socket has confirmed an HTTP snapshot, so it never makes the shell live.
+      const disconnected = initial.status === "empty" || initial.status === "cached";
+      let next = initial;
+      let receivedAuthoritativeSnapshot = false;
+      for (let itemIndex = 0; itemIndex < items.length; itemIndex++) {
+        const item = items[itemIndex]!;
+        if (item.kind === "snapshot-required") {
+          // Items the marker follows would land on rows that are about to reload.
+          snapshotRequired = true;
+          break;
+        }
+        if (
+          refreshedAt.size === 0 &&
+          Option.isSome(next.snapshot) &&
+          item.kind !== "snapshot" &&
+          item.kind !== "synchronized" &&
+          item.kind !== "thread.refreshed" &&
+          item.kind !== "thread.omitted"
+        ) {
+          const batch: ShellStreamEvent[] = [];
+          while (itemIndex < items.length) {
+            const delta = items[itemIndex]!;
+            if (
+              delta.kind === "snapshot" ||
+              delta.kind === "snapshot-required" ||
+              delta.kind === "synchronized" ||
+              delta.kind === "thread.refreshed" ||
+              delta.kind === "thread.omitted"
+            )
+              break;
+            batch.push(delta);
+            itemIndex++;
+          }
+          // Deltas that precede `snapshot-required` are discarded with the rows they describe.
+          const discarded = items[itemIndex]?.kind === "snapshot-required";
+          itemIndex--;
+          if (discarded) continue;
+          const applied = applyShellStreamEventsWithStatus(next.snapshot.value, batch);
+          if (applied.missingPatchTarget) {
+            // A patch for a row this client lacks cannot apply; reload instead.
+            snapshotRequired = true;
+            break;
+          }
+          const appliedSequence = applied.snapshot.snapshotSequence;
+          let sequence = next.snapshot.value.snapshotSequence;
+          let removals: Map<ThreadId, number> | undefined;
+          for (const delta of batch) {
+            if (delta.sequence <= sequence || delta.sequence > appliedSequence) continue;
+            switch (delta.kind) {
+              case "thread.updated":
+                observeLiveTime(delta.thread.updatedAt);
+                if (delta.location === "archive") {
+                  removals ??= new Map(next.removedAt);
+                  removals.set(delta.thread.id, delta.sequence);
+                }
+                break;
+              case "thread.patched":
+                observeLiveTime(delta.patch.updatedAt);
+                if (delta.location === "archive") {
+                  removals ??= new Map(next.removedAt);
+                  removals.set(delta.threadId, delta.sequence);
+                }
+                break;
+              case "thread.removed":
+                removals ??= new Map(next.removedAt);
+                removals.set(delta.threadId, delta.sequence);
+                break;
+              case "cursor":
+              case "project.updated":
+              case "project.removed":
+                break;
+              default:
+                continue;
+            }
+            sequence = delta.sequence;
+          }
+          next = Object.assign({}, next, {
+            snapshot: Option.some(applied.snapshot),
+            removedAt: removals ?? next.removedAt,
+            status:
+              fromHttp && disconnected ? "cached" : waiting || fromHttp ? "synchronizing" : "live",
+            error: Option.none(),
+          });
+          continue;
+        }
+        if (item.kind === "synchronized") {
+          if (Option.isSome(next.snapshot)) {
+            const wasWaiting = waiting;
+            waiting = false;
+            const currentSnapshot = next.snapshot.value;
+            const snapshot =
+              wasWaiting &&
+              allowThroughSequence &&
+              !receivedAuthoritativeSnapshot &&
+              item.throughSequence !== undefined &&
+              item.throughSequence > currentSnapshot.snapshotSequence
+                ? { ...currentSnapshot, snapshotSequence: item.throughSequence }
+                : currentSnapshot;
+            next = Object.assign({}, next, {
+              snapshot: snapshot === currentSnapshot ? next.snapshot : Option.some(snapshot),
+              status: "live",
+              error: Option.none(),
+              // A cache resume that caught up is as current as a snapshot for generation readers.
+              generation: next.generation === 0 ? ++lastShellGeneration : next.generation,
+              ...(session !== undefined && session !== next.commandHistory?.synchronizedSession
+                ? { commandHistory: { ...next.commandHistory, synchronizedSession: session } }
+                : {}),
+            });
+          } else {
+            // A completion marker with no snapshot would leave status stuck in synchronizing.
+            snapshotRequired = true;
+          }
+          continue;
+        }
+        const authoritative =
+          item.kind === "snapshot" && item.resolvedRepositoryIdentityRoots === undefined;
+        const previousSnapshot = Option.getOrNull(next.snapshot);
+        if (
+          item.kind === "thread.patched" &&
+          item.location === "active" &&
+          previousSnapshot !== null &&
+          item.sequence > previousSnapshot.snapshotSequence &&
+          !isThreadReplayBehindRefresh(item, refreshedAt) &&
+          !previousSnapshot.threads.some((thread) => thread.id === item.threadId)
+        ) {
+          // A patch for a row this client lacks cannot apply; reload instead.
+          snapshotRequired = true;
+          break;
+        }
+        const nextSnapshot =
+          item.kind === "snapshot"
+            ? mergeShellSnapshotProjects(
+                previousSnapshot,
+                // Socket rows carry their links. Rows still waiting for deferred HTTP links are
+                // replaced, so a late fill cannot reach them.
+                authoritative && !fromHttp
+                  ? reuseUnchangedThreadShells(
+                      previousSnapshot === null || pendingLinkRows.size === 0
+                        ? previousSnapshot
+                        : {
+                            ...previousSnapshot,
+                            threads: previousSnapshot.threads.filter(
+                              (thread) => !pendingLinkRows.has(thread),
+                            ),
+                          },
+                      item.snapshot,
+                      { keepPendingLinks: false },
+                    )
+                  : item.snapshot,
+                item.resolvedRepositoryIdentityRoots === undefined
+                  ? undefined
+                  : { resolvedRepositoryIdentityRoots: item.resolvedRepositoryIdentityRoots },
+              )
+            : Option.match(next.snapshot, {
+                onNone: () => null,
+                onSome: (snapshot) =>
+                  applyShellStreamEvent(snapshot, item, next.removedAt, refreshedAt),
+              });
+        if (nextSnapshot === null) continue;
+        receivedAuthoritativeSnapshot ||= authoritative;
+        const replayBehindRefresh =
+          item.kind !== "snapshot" && isThreadReplayBehindRefresh(item, refreshedAt);
+        const advancesCursor =
+          item.kind !== "snapshot" &&
+          Option.exists(next.snapshot, (snapshot) => item.sequence > snapshot.snapshotSequence);
+        if (advancesCursor && !replayBehindRefresh) {
+          if (item.kind === "thread.updated") observeLiveTime(item.thread.updatedAt);
+          if (item.kind === "thread.patched") observeLiveTime(item.patch.updatedAt);
+        }
+        const omission =
+          item.kind !== "snapshot" && Option.isSome(next.snapshot)
+            ? threadOmissionRemoval(next.snapshot.value, item, next.removedAt, refreshedAt)
+            : null;
+        const removal =
+          omission ??
+          ((item.kind === "thread.removed" ||
+            ((item.kind === "thread.updated" || item.kind === "thread.patched") &&
+              item.location === "archive")) &&
+          !replayBehindRefresh &&
+          advancesCursor
+            ? {
+                threadId: item.kind === "thread.updated" ? item.thread.id : item.threadId,
+                sequence: item.sequence,
+              }
+            : null);
+        if (authoritative) {
+          refreshedAt = new Map();
+        } else if (item.kind !== "snapshot" && Option.isSome(next.snapshot)) {
+          refreshedAt = advanceThreadRefreshWatermarks(
+            refreshedAt,
+            next.snapshot.value,
+            item,
+            next.removedAt,
+          );
+        }
+        const generation = authoritative ? ++lastShellGeneration : next.generation;
+        const previousSequence = Option.getOrUndefined(next.snapshot)?.snapshotSequence;
+        // An early HTTP load may publish before a socket claims it. In that case the
+        // synchronization marker identifies the replacement session once it catches up.
+        const bootstrap =
+          (fromHttp && session === undefined) ||
+          ((waiting || fromHttp || disconnected) &&
+            session !== next.commandHistory?.synchronizedSession);
+        // A refresh at the held cursor on the synchronized socket may predate its pending receipts.
+        const rewound =
+          authoritative &&
+          previousSequence !== undefined &&
+          (nextSnapshot.snapshotSequence < previousSequence ||
+            (bootstrap && nextSnapshot.snapshotSequence === previousSequence));
+        next = {
+          ...next,
+          ...(rewound
+            ? {
+                commandHistory: {
+                  ...next.commandHistory,
+                  rewind: { generation, session, bootstrap },
+                },
+              }
+            : {}),
+          snapshot: Option.some(nextSnapshot),
+          status:
+            fromHttp && disconnected ? "cached" : waiting || fromHttp ? "synchronizing" : "live",
+          error: Option.none(),
+          generation,
+          removedAt: authoritative
+            ? EMPTY_REMOVALS
+            : removal === null
+              ? next.removedAt
+              : new Map(next.removedAt).set(removal.threadId, removal.sequence),
+        };
+      }
+
+      if (snapshotRequired) {
+        // The rows stay on screen but reload before the next resume; the cache keeps the old
+        // origin until that reload saves, which costs at most one more refusal.
+        nextOrigin = undefined;
+      } else if (receivedAuthoritativeSnapshot) {
+        nextOrigin = identity === null ? undefined : { ...identity, snapshotAt: now };
+      }
+      if (pendingLinkIds !== undefined && Option.isSome(next.snapshot)) {
+        pendingLinkRows =
+          pendingLinkIds.size === 0
+            ? new Set()
+            : new Set(
+                next.snapshot.value.threads.filter((thread) => pendingLinkIds.has(thread.id)),
+              );
+      }
+      if (next.snapshot !== initial.snapshot && Option.isSome(next.snapshot)) {
+        changed = next.snapshot.value;
+      }
+      // This callback runs after the state semaphore wait. Commit metadata and nonblocking
+      // queue offers before publication, with no yield where a flush or cancellation can intervene.
+      MutableRef.set(awaitingCompletion.ref, waiting);
+      MutableRef.set(origin.ref, nextOrigin);
+      if (Option.isSome(next.snapshot)) {
+        MutableRef.set(
+          latestLive.ref,
+          Option.some({ snapshot: next.snapshot.value, origin: nextOrigin }),
+        );
+      }
+      if (snapshotRequired) Queue.offerUnsafe(reloadRequests, undefined);
+      if (changed !== undefined) Queue.offerUnsafe(persistence, changed);
+      return [{ receivedAuthoritativeSnapshot, snapshotRequired }, next] as const;
+    });
+    if (outcome.snapshotRequired) yield* replaceActiveSubscription(null);
+    return outcome.receivedAuthoritativeSnapshot;
+  });
+
+  const applyItems = Effect.fn("EnvironmentShellState.applyItems")(function* (
+    entries: ReadonlyArray<readonly [ShellSubscribeInput, OrchestrationV2ShellStreamItem]>,
+  ) {
+    // Buffer opening-session items until initialConfig validates environmentId and shell flags
+    // so an unverified or wrong-environment socket cannot publish or cache rows under environmentId.
+    const pending = yield* Ref.get(activeSubscription);
+    if (
+      pending?.verification !== undefined &&
+      pending.input !== undefined &&
+      entries.some(([input]) => input === pending.input)
+    ) {
+      yield* Deferred.await(pending.verification);
+    }
+    yield* snapshotWriteLock.withPermit(
+      Effect.gen(function* () {
+        // Read under the lock: items buffered across a disconnect, session, or attempt change
+        // must not land on the rows the next subscription loaded or mark a disconnected shell live.
+        const subscription = yield* Ref.get(activeSubscription);
+        if (
+          subscription === null ||
+          subscription.input === undefined ||
+          subscription.attemptId !== syncAttemptId ||
+          !producerGuard.isCurrent(subscription.producer) ||
+          !(yield* isCurrentSession(subscription.session))
+        ) {
+          return;
+        }
+        if (subscription.verification !== undefined) {
+          const settled = yield* pollOpeningVerification(subscription.verification);
+          if (Option.isNone(settled) || settled.value.kind !== "matched") return;
+        }
+        const matchedItems = entries.flatMap(([input, item]) =>
+          input === subscription.input ? [item] : [],
+        );
+        if (matchedItems.length === 0) return;
+        const receivedAuthoritativeSnapshot = yield* applyLocked(
+          matchedItems,
+          subscription.identity,
+          undefined,
+          () => producerGuard.isCurrent(subscription.producer),
+          () => subscription.session,
+          subscription.input.afterSequence !== undefined &&
+            subscription.receivedAuthoritativeSnapshot !== true,
+        );
+        if (receivedAuthoritativeSnapshot) {
+          yield* Ref.update(activeSubscription, (active) =>
+            active?.attemptId === subscription.attemptId
+              ? { ...active, receivedAuthoritativeSnapshot: true }
+              : active,
+          );
+        }
+        if (
+          !(yield* Ref.get(awaitingCompletion)) ||
+          (yield* Ref.get(activeSubscription))?.attemptId !== subscription.attemptId
+        ) {
+          yield* cancelSyncWatchdog(subscription.attemptId);
+        } else {
+          yield* armSyncWatchdog(subscription.session, subscription.attemptId);
+        }
+      }),
+    );
+  });
+
+  // Each full snapshot supersedes the previous one's fill; links from an older snapshot must
+  // not land on rows a newer snapshot reused.
+
+  let activeFill: Fiber.Fiber<void> | undefined;
+  const cancelActiveFill = Effect.suspend(() => {
+    const fill = activeFill;
+    activeFill = undefined;
+    return fill === undefined ? Effect.void : Fiber.interrupt(fill);
+  });
+  const fillDeferredPullRequests = Effect.fnUntraced(function* (
+    source: DeferredShellSnapshot,
+    applied: OrchestrationV2ShellSnapshot,
+    canCommit: () => boolean = () => true,
+  ) {
+    yield* cancelActiveFill;
+    if (source.loadPullRequests === undefined) return;
+    const arrivedRows = new Set(applied.threads);
+    const arrivedIds = new Set(source.threads.map((thread) => thread.id));
+    pendingLinkRows = new Set(applied.threads.filter((thread) => arrivedIds.has(thread.id)));
+    activeFill = yield* source.loadPullRequests.pipe(
+      Effect.flatMap((linksByThreadId) =>
+        writeFilledLinks(linksByThreadId, arrivedRows, arrivedIds, canCommit),
+      ),
+      Effect.forkIn(stateScope),
+    );
+  });
+  const writeFilledLinks = Effect.fnUntraced(
+    function* (
+      linksByThreadId: ReadonlyMap<ThreadId, ReadonlyArray<ThreadPullRequestLink>>,
+      arrivedRows: ReadonlySet<OrchestrationV2ThreadShell>,
+      arrivedIds: ReadonlySet<ThreadId>,
+      canCommit: () => boolean,
+    ) {
+      yield* SubscriptionRef.modify(state, (current): [void, EnvironmentShellState] => {
+        if (!canCommit() || Option.isNone(current.snapshot)) return [undefined, current];
+        const snapshot = current.snapshot.value;
+        let changed = false;
+        const threads = snapshot.threads.map((thread) => {
+          if (!arrivedRows.has(thread) || !arrivedIds.has(thread.id)) return thread;
+          const links = linksByThreadId.get(thread.id);
+          if (sameThreadPullRequests(thread.pullRequests, links)) return thread;
+          changed = true;
+          if (links === undefined) {
+            const { pullRequests: _previous, ...row } = thread;
+            return row;
+          }
+          return { ...thread, pullRequests: links };
+        });
+        const next = changed ? { ...snapshot, threads } : snapshot;
+        pendingLinkRows = new Set();
+        const live = Ref.getUnsafe(latestLive);
+        if (Option.isSome(live)) {
+          MutableRef.set(
+            latestLive.ref,
+            Option.some({ snapshot: next, origin: live.value.origin }),
+          );
+          Queue.offerUnsafe(persistence, next);
+        }
+        return [undefined, changed ? { ...current, snapshot: Option.some(next) } : current];
+      });
+    },
+    (effect) => snapshotWriteLock.withPermit(effect),
+  );
+  if (Option.isSome(cached) && Option.isSome(cachedSnapshot)) {
+    yield* fillDeferredPullRequests(cached.value, cachedSnapshot.value);
+  }
+
+  const applyHttpSnapshot = Effect.fnUntraced(function* (
+    loaded: ShellSnapshotLoader.ShellHttpSnapshot,
+    identity: ShellOriginIdentity | null,
+    canCommit: () => boolean,
+    readSession: () => RpcSession | undefined,
+  ) {
+    if (!canCommit()) return;
+    const { projectIdentities: _identities, ...deferred } = loaded;
+    yield* cancelActiveFill;
+    const previous = yield* SubscriptionRef.get(state);
+    const snapshot = reuseUnchangedThreadShells(
+      Option.getOrNull(previous.snapshot),
+      withoutDeferredPullRequests(deferred),
+    );
+    const pendingLinkIds = new Set(
+      deferred.loadPullRequests === undefined ? [] : deferred.threads.map((thread) => thread.id),
+    );
+    const committed = yield* snapshotWriteLock.withPermit(
+      applyLocked(
+        [{ kind: "snapshot", snapshot }],
+        identity,
+        pendingLinkIds,
+        canCommit,
+        readSession,
+      ).pipe(Effect.andThen(SubscriptionRef.get(state))),
+    );
+    if (!canCommit()) return;
+    if (Option.isSome(committed.snapshot)) {
+      yield* fillDeferredPullRequests(deferred, committed.snapshot.value, canCommit);
+    }
+  }, Effect.uninterruptible);
+
+  /**
+   * One request to the HTTP shell route. Held rows that may resume are named, so the server
+   * answers that they still can, in a few bytes, or sends the snapshot that replaces them.
+   */
+  const loadOverHttp = Effect.fn("EnvironmentShellState.loadOverHttp")(function* (
+    prepared: PreparedConnection,
+    identity: ShellOriginIdentity | null,
+    canCommit: () => boolean,
+    readSession: () => RpcSession | undefined,
+  ) {
+    const held = yield* SubscriptionRef.get(state);
+    const resumeFrom =
+      Option.isSome(held.snapshot) &&
+      canResumeFrom(yield* Ref.get(origin), identity, yield* Clock.currentTimeMillis)
+        ? held.snapshot.value.snapshotSequence
+        : undefined;
+    // HTTP and the socket must agree, or omitted children would return through the socket.
+    const answer = yield* snapshotLoader.load(prepared, {
+      omitIdleSubagents: identity?.omitIdleSubagents === true,
+      omitOlderSettled: identity?.omitOlderSettled === true,
+      ...(resumeFrom === undefined ? {} : { resumeFrom }),
+    });
+    if (Option.isNone(answer)) return { kind: "failed" } satisfies HttpShellOutcome;
+    if ("resumable" in answer.value) return { kind: "resumable" } satisfies HttpShellOutcome;
+    if (!canCommit()) return { kind: "failed" } satisfies HttpShellOutcome;
+    yield* applyHttpSnapshot(answer.value, identity, canCommit, readSession);
+    if (!canCommit()) return { kind: "failed" } satisfies HttpShellOutcome;
+    return {
+      kind: "snapshot",
+      projectIdentities: answer.value.projectIdentities,
+    } satisfies HttpShellOutcome;
+  });
+
+  // A server whose descriptor names its shell flags is asked for the shell as soon as the
+  // connection is prepared, while the socket opens and the config downloads. When the supervisor
+  // exposes an opening socket on a direct route, the socket pipelines the shell subscription
+  // directly alongside initial config instead of racing a second HTTP snapshot on the same host.
+  const canPipelineDirectSocket = (prepared: PreparedConnection | null) =>
+    supervisor.openingSession !== undefined &&
+    prepared !== null &&
+    prepared.target._tag !== "RelayConnectionTarget" &&
+    descriptorShellIdentity(prepared.descriptor) !== null;
+  const earlyLoad = yield* SynchronizedRef.make<EarlyShellLoad | null>(null);
+  const useEarlyLoad = (prepared: PreparedConnection | null, claim?: RpcSession) =>
+    SynchronizedRef.modifyEffect(
+      earlyLoad,
+      Effect.fnUntraced(function* (current) {
+        // A rotated credential replaces the prepared connection of a session that stays up.
+        if (current !== null && prepared !== null && sameConnection(current.prepared, prepared)) {
+          const claimed = Ref.getUnsafe(current.session);
+          if (claim !== undefined) yield* Ref.set(current.session, claim);
+          const next = { ...current, prepared };
+          // A claimed load that still runs is handed out again. A second request could
+          // answer first, and this one would then replace its rows under a passed cursor.
+          const done = current.fiber.pollUnsafe() !== undefined;
+          return [claimed !== undefined && done ? null : current, next] as const;
+        }
+        if (current !== null) yield* Fiber.interrupt(current.fiber);
+        const identity = descriptorShellIdentity(prepared?.descriptor);
+        if (prepared === null || identity === null || canPipelineDirectSocket(prepared)) {
+          return [null, null] as const;
+        }
+        // Items a closed session still has in flight must not land on the rows this loads.
+        // Never clear a subscription owned by the live or opening session.
+        const activeSub = yield* Ref.get(activeSubscription);
+        if (activeSub !== null && !(yield* isCurrentSession(activeSub.session))) {
+          yield* replaceActiveSubscription(null);
+        }
+        // The rows this load replaces must not keep links a superseded snapshot was still filling.
+        yield* cancelActiveFill;
+        const owner = {};
+        const canCommit = () => {
+          const subscription = Ref.getUnsafe(activeSubscription);
+          return (
+            Option.getOrNull(SubscriptionRef.getUnsafe(supervisor.prepared)) === prepared &&
+            (subscription === null ||
+              (subscription.httpOwner === owner && producerGuard.isCurrent(subscription.producer)))
+          );
+        };
+        const session = yield* Ref.make(claim);
+        const fiber = yield* loadOverHttp(prepared, identity, canCommit, () =>
+          Ref.getUnsafe(session),
+        ).pipe(Effect.forkIn(stateScope));
+        const next: EarlyShellLoad = { owner, prepared, identity, fiber, session };
+        return [next, next] as const;
+      }),
+    ).pipe(
+      // Covers the store too. A cancel that lands during the wait above would otherwise take
+      // effect before the store, and the load just started would run on with no record.
+      Effect.uninterruptible,
+    );
+  /**
+   * A ready socket can validate a held cursor itself. When it needs a full snapshot, give the
+   * already-started HTTP load a short head start before falling back to the socket snapshot.
+   */
+  const awaitEarlyLoad = Effect.fnUntraced(function* (
+    early: EarlyShellLoad,
+    identity: ShellOriginIdentity | null,
+  ) {
+    const resumable =
+      Option.isSome((yield* SubscriptionRef.get(state)).snapshot) &&
+      canResumeFrom(yield* Ref.get(origin), identity, yield* Clock.currentTimeMillis);
+    const answered = early.fiber.pollUnsafe();
+    if (answered !== undefined) return answered;
+    if (!resumable && identity !== null && sameShellIdentity(early.identity, identity)) {
+      const completed = yield* Fiber.await(early.fiber).pipe(Effect.timeoutOption("30 millis"));
+      if (Option.isSome(completed)) return completed.value;
+    }
+    // Returns after an answer that is being applied has finished, so the cursor below is read
+    // from rows that no longer change under it.
+    yield* Fiber.interrupt(early.fiber);
+    return yield* Fiber.await(early.fiber);
+  });
+
+  yield* SubscriptionRef.changes(supervisor.prepared).pipe(
+    // Reads the connection of this moment: a change handled late must not start a load for a
+    // connection that ended, which would also drop the items of the session that replaced it.
+    Stream.runForEach(() =>
+      SubscriptionRef.get(supervisor.prepared).pipe(
+        Effect.flatMap((prepared) => useEarlyLoad(Option.getOrNull(prepared))),
+      ),
+    ),
+    Effect.forkScoped,
+  );
+
+  const resubscriptions = Stream.merge(
+    Stream.fromQueue(reloadRequests),
+    Option.match(wakeups, {
+      onNone: () => Stream.never,
+      onSome: (service) =>
+        service.changes.pipe(Stream.filter(ConnectionWakeups.shouldResubscribeAfterWakeup)),
+    }),
+  );
+
+  const verifiedConfigIdentity = new WeakMap<RpcSession, ShellOriginIdentity | null>();
+  const verifiedConfig = new WeakMap<RpcSession, ServerConfig | null>();
+  const rememberConfig = (session: RpcSession, config: ServerConfig | null) => {
+    verifiedConfig.set(session, config);
+    verifiedConfigIdentity.set(
+      session,
+      config === null ? null : shellIdentity(config.environment, config),
+    );
+  };
+
+  yield* setSynchronizing;
+  yield* Effect.forkScoped(
+    subscribeDynamicWithInput(
+      ORCHESTRATION_V2_WS_METHODS.subscribeShell,
+      Effect.fn("EnvironmentShellState.makeSubscribeInput")(function* (session, producer) {
+        yield* producerGuard.begin(producer);
+        const previousSubscription = yield* Ref.get(activeSubscription);
+        if (
+          previousSubscription !== null &&
+          previousSubscription.session !== session &&
+          previousSubscription.verification !== undefined
+        ) {
+          yield* Deferred.succeed(previousSubscription.verification, { kind: "rejected" });
+        }
+        const currentPrepared = Option.getOrNull(yield* SubscriptionRef.get(supervisor.prepared));
+        const descriptorIdentity = descriptorShellIdentity(currentPrepared?.descriptor);
+        let identity: ShellOriginIdentity | null;
+        // The live config; unknown while a pipelined opening socket still downloads it.
+        let config: ServerConfig | null = null;
+        let verification: Deferred.Deferred<OpeningVerification> | undefined;
+        let reloadQueued = false;
+        const queueMismatchReload = Effect.suspend(() => {
+          if (reloadQueued) return Effect.void;
+          reloadQueued = true;
+          return Ref.set(origin, undefined).pipe(
+            Effect.andThen(Queue.offer(reloadRequests, undefined)),
+          );
+        });
+        const readySession = Option.getOrNull(yield* SubscriptionRef.get(supervisor.session));
+        if (verifiedConfigIdentity.has(session)) {
+          identity = verifiedConfigIdentity.get(session) ?? null;
+          config = verifiedConfig.get(session) ?? null;
+        } else if (
+          descriptorIdentity !== null &&
+          supervisor.openingSession !== undefined &&
+          readySession !== session
+        ) {
+          identity = descriptorIdentity;
+          verification = yield* Deferred.make<OpeningVerification>();
+          const currentVerification = verification;
+          const openingSessionRef = supervisor.openingSession;
+          const sessionSuperseded = SubscriptionRef.changes(openingSessionRef).pipe(
+            Stream.filter((opening) => Option.getOrNull(opening) !== session),
+            Stream.filterEffect(() =>
+              SubscriptionRef.get(supervisor.session).pipe(
+                Effect.map((active) => Option.getOrNull(active) !== session),
+              ),
+            ),
+            Stream.runHead,
+            Effect.andThen(Effect.fail(undefined)),
+          );
+          // Verify live config identity and flags in parallel; applyItems buffers until settled.
+          yield* Effect.raceFirst(
+            session.initialConfig,
+            Effect.raceFirst(session.closed, sessionSuperseded),
+          ).pipe(
+            Effect.matchEffect({
+              onFailure: () =>
+                Deferred.succeed(currentVerification, { kind: "rejected" }).pipe(Effect.asVoid),
+              onSuccess: (config) => {
+                if (config.environment.environmentId !== environmentId) {
+                  return Deferred.succeed(currentVerification, { kind: "rejected" }).pipe(
+                    Effect.asVoid,
+                  );
+                }
+                const liveIdentity = shellIdentity(config.environment, config);
+                rememberConfig(session, config);
+                if (sameShellIdentity(descriptorIdentity, liveIdentity)) {
+                  return Deferred.succeed(currentVerification, {
+                    kind: "matched",
+                    identity: liveIdentity,
+                  }).pipe(Effect.asVoid);
+                }
+                return Deferred.succeed(currentVerification, {
+                  kind: "mismatched",
+                  identity: liveIdentity,
+                }).pipe(
+                  Effect.andThen(
+                    Effect.gen(function* () {
+                      const active = yield* Ref.get(activeSubscription);
+                      if (
+                        active?.session !== session ||
+                        active.verification !== currentVerification
+                      ) {
+                        return;
+                      }
+                      yield* queueMismatchReload;
+                    }),
+                  ),
+                );
+              },
+            }),
+            Effect.ensuring(
+              Deferred.succeed(currentVerification, { kind: "rejected" }).pipe(Effect.asVoid),
+            ),
+            Effect.forkIn(stateScope),
+          );
+        } else {
+          config = yield* session.initialConfig.pipe(Effect.orElseSucceed(() => null));
+          if (!producerGuard.isCurrent(producer)) return yield* Effect.never;
+          identity = config === null ? null : shellIdentity(config.environment, config);
+          rememberConfig(session, config);
+        }
+        const early = yield* useEarlyLoad(currentPrepared, session);
+        const earlyExit = early === null ? null : yield* awaitEarlyLoad(early, identity);
+        if (verification !== undefined) {
+          const settled = yield* pollOpeningVerification(verification);
+          if (Option.isSome(settled)) {
+            if (settled.value.kind === "matched") {
+              identity = settled.value.identity;
+              verification = undefined;
+            } else if (settled.value.kind === "mismatched") {
+              identity = settled.value.identity;
+              verification = undefined;
+              yield* Ref.set(origin, undefined);
+            } else if (
+              settled.value.kind === "rejected" &&
+              Option.getOrNull(yield* SubscriptionRef.get(supervisor.session)) === session
+            ) {
+              config = yield* session.initialConfig.pipe(Effect.orElseSucceed(() => null));
+              identity = config === null ? null : shellIdentity(config.environment, config);
+              rememberConfig(session, config);
+              verification = undefined;
+            }
+          }
+        }
+        if (!producerGuard.isCurrent(producer)) return yield* Effect.never;
+        if (config === null) config = verifiedConfig.get(session) ?? null;
+        const { omitIdleSubagents, omitOlderSettled } = identity ?? {
+          omitIdleSubagents: false,
+          omitOlderSettled: false,
+        };
+        // A pipelined opening socket subscribes before its config arrives. A server that
+        // advertises shell flags in its descriptor predates neither the completion marker nor
+        // the refresh option, and one that lacks the latter ignores it.
+        const configPending = config === null && verification !== undefined;
+        const supportsCompletionMarker =
+          configPending || config?.shellResumeCompletionMarker === true;
+        const refreshSubscription = configPending
+          ? { acceptThreadRefresh: true as const }
+          : shellRefreshSubscription(config ?? {});
+        // Rows the descriptor's flags or build loaded are not kept when the live config differs:
+        // their origin then cannot resume, so the load below replaces them.
+        let loaded =
+          early !== null &&
+          earlyExit !== null &&
+          identity !== null &&
+          sameShellIdentity(early.identity, identity)
+            ? Exit.isSuccess(earlyExit)
+              ? earlyExit.value
+              : ({ kind: "failed" } satisfies HttpShellOutcome)
+            : null;
+        const attemptId = yield* snapshotWriteLock.withPermit(
+          Effect.gen(function* () {
+            if (!(yield* isCurrentSession(session))) return null;
+            const nextAttemptId = ++syncAttemptId;
+            yield* replaceActiveSubscription({
+              session,
+              attemptId: nextAttemptId,
+              producer,
+              identity,
+              ...(early === null ? {} : { httpOwner: early.owner }),
+              ...(verification === undefined ? {} : { verification }),
+            });
+            if (verification !== undefined) {
+              const settled = yield* pollOpeningVerification(verification);
+              if (Option.isSome(settled) && settled.value.kind === "mismatched") {
+                yield* queueMismatchReload;
+              }
+            }
+            yield* Ref.set(awaitingCompletion, supportsCompletionMarker);
+            yield* setSynchronizing;
+            if (supportsCompletionMarker) yield* armSyncWatchdog(session, nextAttemptId);
+            return nextAttemptId;
+          }),
+        );
+        const omission = {
+          ...refreshSubscription,
+          ...(omitIdleSubagents ? { omitIdleSubagents: true as const } : {}),
+          ...(omitOlderSettled ? { omitOlderSettled: true as const } : {}),
+          compactShell: true as const,
+          compactIds: true as const,
+          acceptShellDeltas: true as const,
+        };
+        const completionMarker = supportsCompletionMarker
+          ? { requestCompletionMarker: true as const }
+          : {};
+        if (attemptId === null) {
+          return { ...omission, ...completionMarker };
+        }
+
+        // Rows from a recent server snapshot with the same omissions and server build resume
+        // from their cursor, in memory or from the cache. Anything else reloads the HTTP
+        // snapshot so a valid cursor cannot preserve stale or incomplete data. A `resumable`
+        // answer is checked again too: the rows can pass their age limit while the socket opens.
+        const resumingHeldRows =
+          loaded?.kind !== "snapshot" &&
+          Option.isSome((yield* SubscriptionRef.get(state)).snapshot) &&
+          canResumeFrom(yield* Ref.get(origin), identity, yield* Clock.currentTimeMillis);
+        if (!resumingHeldRows && loaded === null && !canPipelineDirectSocket(currentPrepared)) {
+          const prepared = yield* SubscriptionRef.get(supervisor.prepared).pipe(
+            Effect.flatMap(
+              Option.match({
+                onSome: Effect.succeed,
+                onNone: () =>
+                  SubscriptionRef.changes(supervisor.prepared).pipe(
+                    Stream.filter(Option.isSome),
+                    Stream.map((value) => value.value),
+                    Stream.runHead,
+                    Effect.map(Option.getOrThrow),
+                  ),
+              }),
+            ),
+          );
+          loaded = yield* loadOverHttp(
+            prepared,
+            identity,
+            () => producerGuard.isCurrent(producer),
+            () => session,
+          );
+        }
+
+        if (!producerGuard.isCurrent(producer)) return yield* Effect.never;
+        const current = yield* SubscriptionRef.get(state);
+        const resumesFromCursor =
+          Option.isSome(current.snapshot) && (resumingHeldRows || loaded?.kind === "snapshot");
+        if (resumesFromCursor && !supportsCompletionMarker) {
+          // No completion marker will follow, so rows that resume from a cursor are live now.
+          yield* producerGuard.commit(producer, state, (value) => ({
+            ...value,
+            status: "live" as const,
+            error: Option.none(),
+            commandHistory: { ...value.commandHistory, synchronizedSession: session },
+          }));
+        }
+        const subscribeInput: ShellSubscribeInput =
+          Option.isNone(current.snapshot) || !(resumingHeldRows || loaded?.kind === "snapshot")
+            ? { ...omission, ...completionMarker }
+            : {
+                afterSequence: current.snapshot.value.snapshotSequence,
+                // Only rows the client already held may be refused; a cursor from the snapshot just
+                // loaded falls back to the socket snapshot, so a refusal cannot loop.
+                ...(resumingHeldRows ? { httpSnapshotFallback: true as const } : {}),
+                // No stream item has touched the snapshot just loaded, so its identities still hold.
+                ...(loaded?.kind === "snapshot" && loaded.projectIdentities !== undefined
+                  ? { knownProjectIdentities: loaded.projectIdentities }
+                  : {}),
+                ...omission,
+                ...completionMarker,
+              };
+        yield* Ref.update(activeSubscription, (active) =>
+          active?.attemptId === attemptId ? { ...active, input: subscribeInput } : active,
+        );
+        return subscribeInput;
+      }),
+      {
+        onDefect: (cause, failed) => setStreamError(Cause.squash(cause), failed),
+        onExpectedFailure: (cause, failed) => setStreamError(Cause.squash(cause), failed),
+        // A defect or an early end parks the stream, so resubscribe on the live session after a
+        // backoff rather than wait for a wakeup.
+        resubscribeWhileSessionCurrent: "250 millis",
+        // A clean EOF before `synchronized` (without `snapshot-required` replacing it) would park
+        // the shell in `synchronizing` while the socket stays connected.
+        onComplete: Effect.fn("EnvironmentShellState.onComplete")(function* (completedSession) {
+          yield* Effect.sleep(subscriptionRetryDelay("250 millis", defectRetries));
+          const shouldReload = yield* snapshotWriteLock.withPermit(
+            Effect.gen(function* () {
+              const [waiting, active, readySession] = yield* Effect.all([
+                Ref.get(awaitingCompletion),
+                Ref.get(activeSubscription),
+                SubscriptionRef.get(supervisor.session),
+              ]);
+              if (
+                !waiting ||
+                active?.session !== completedSession ||
+                active.attemptId !== syncAttemptId ||
+                Option.getOrNull(readySession) !== completedSession
+              ) {
+                return false;
+              }
+              defectRetries += 1;
+              yield* replaceActiveSubscription(null);
+              yield* cancelSyncWatchdog(active.attemptId);
+              yield* Ref.set(origin, undefined);
+              yield* setStreamErrorState(
+                new Error("Environment shell subscription ended before synchronizing."),
+              );
+              return true;
+            }),
+          );
+          if (shouldReload) {
+            yield* Queue.offer(reloadRequests, undefined);
+          }
+        }),
+        retryExpectedFailureAfter: "250 millis",
+        resubscribe: resubscriptions,
+        includeOpeningSession: true,
+      },
+    ).pipe(
+      Stream.bufferArray({ capacity: 16 }),
+      Stream.runForEachArray((entries) =>
+        applyItems(entries).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              defectRetries = 0;
+            }),
+          ),
+        ),
+      ),
+    ),
+  );
+  yield* SubscriptionRef.changes(supervisor.state).pipe(
+    Stream.runForEach((connectionState) => {
+      switch (connectionProjectionPhase(connectionState)) {
+        case "synchronizing":
+          return snapshotWriteLock.withPermit(
+            Effect.gen(function* () {
+              const [waiting, current, active] = yield* Effect.all([
+                Ref.get(awaitingCompletion),
+                SubscriptionRef.get(state),
+                Ref.get(activeSubscription),
+              ]);
+              if (
+                !waiting &&
+                active !== null &&
+                current.status === "live" &&
+                current.commandHistory?.synchronizedSession === active.session
+              ) {
+                return;
+              }
+              yield* setSynchronizing;
+            }),
+          );
+        case "disconnected":
+          return setDisconnected;
+        case "ready":
+          return setReady;
+      }
+    }),
+    Effect.forkScoped,
+  );
+
+  return state;
+});
+
+/**
+ * Every environment's shell, synced once per environment and shared by everyone reading it.
+ * The sync starts with the first reader and stops an idle TTL after the last one leaves, and it
+ * restarts when the environment is registered again.
+ */
+export class EnvironmentShells extends Context.Service<
+  EnvironmentShells,
+  {
+    /** The environment's shell state, then each change, for as long as the stream runs. */
+    readonly changes: (environmentId: EnvironmentId) => Stream.Stream<EnvironmentShellState>;
+  }
+>()("@t3tools/client-runtime/state/environmentShells") {}
+
+// A reader that leaves and returns within this time keeps the sync instead of reloading it.
+const IDLE_TIME_TO_LIVE = "30 seconds";
+
+const make = Effect.gen(function* () {
+  const states = yield* RcMap.make({
+    lookup: Effect.fn("EnvironmentShells.sync")(function* (environmentId: EnvironmentId) {
+      const state = yield* SubscriptionRef.make(EMPTY_SHELL_STATE);
+      yield* followStreamInEnvironment(
+        environmentId,
+        Stream.unwrap(makeEnvironmentShellState().pipe(Effect.map(SubscriptionRef.changes))),
+        { onRemoved: Stream.make(EMPTY_SHELL_STATE) },
+      ).pipe(
+        Stream.runForEach((next) => SubscriptionRef.set(state, next)),
+        Effect.forkScoped,
+      );
+      return state;
+    }),
+    idleTimeToLive: IDLE_TIME_TO_LIVE,
+  });
+  return EnvironmentShells.of({
+    changes: (environmentId) =>
+      Stream.unwrap(Effect.map(RcMap.get(states, environmentId), SubscriptionRef.changes)),
+  });
+});
+
+export const layer = Layer.effect(EnvironmentShells, make);

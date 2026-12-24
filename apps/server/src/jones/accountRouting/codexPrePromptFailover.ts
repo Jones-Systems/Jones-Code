@@ -9,7 +9,7 @@ import type {
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import {
-  type ProviderAdapterV2Error,
+  type ProviderAdapterError,
   ProviderAdapterProtocolError,
   ProviderAdapterTurnStartError,
   ProviderAdapterEnsureThreadError,
@@ -87,7 +87,7 @@ interface Source {
   readonly cwd: string;
   readonly revalidate: (
     owner: OrchestrationV2ProviderThread,
-  ) => Effect.Effect<void, ProviderAdapterV2Error>;
+  ) => Effect.Effect<void, ProviderAdapterError>;
 }
 
 const isProviderAdapterEnsureThreadError = Schema.is(ProviderAdapterEnsureThreadError);

@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones fixture from main #1859, written with service mocks before this rule reached main */
 import {
   ProjectId,
   ProviderDriverKind,

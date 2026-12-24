@@ -27,13 +27,16 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import * as CodexAdapterV2 from "../../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as CodexAdapter from "../../../orchestration-v2/Adapters/CodexAdapter.ts";
+import * as CodexAdapterSupport from "../../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import {
   makeCodexReplayClientFactory,
   makeReplayServerConfig,
-} from "../../../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
+} from "../../../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
 import * as ControlAdmission from "../../orchestration/ControlAdmission.ts";
 import { materializeCodexReplayAppIdentity } from "../../runtimeIdentity/CodexReplayIdentity.ts";
+import { sampleUsageFor } from "./CodexSampleUsage.testkit.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 
 // Upstream's allocator draws ids from SecureRandom.
 const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
@@ -51,8 +54,11 @@ const childThread = "reader-child";
 const childTurn = "reader-child-turn";
 const lateTurn = "reader-late-child-turn";
 const scenario = "late-child-reader-progress";
-const modelSelection = { instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID, model: "gpt-5.4" };
-const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+const modelSelection = {
+  instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
+  model: "gpt-5.4",
+};
+const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
   runtimeMode: "full-access",
   interactionMode: "default",
   cwd: "/workspace",
@@ -117,7 +123,7 @@ const transcript = decodeCodexTranscript(
       outbound({
         id: 3,
         method: "thread/start",
-        params: { config: CodexAdapterV2.CODEX_THREAD_CONFIG },
+        params: { config: CodexAdapter.CODEX_THREAD_CONFIG },
       }),
       inbound({
         id: 3,
@@ -256,14 +262,18 @@ describe("Codex late subagent reader progress", () => {
         makeDirectory: () => Effect.void,
         exists: () => Effect.succeed(false),
       });
-      const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
+      const serverConfig = yield* makeReplayServerConfig(scenario).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+      );
+      const adapter = yield* CodexAdapter.makeCodexAdapter({
         instanceId: modelSelection.instanceId,
         settings: yield* decodeCodexSettings({}),
         environment: {},
         digest: yield* Digest.Digest,
         fileSystem,
         idAllocator: yield* IdAllocator.IdAllocatorV2,
-        serverConfig: yield* makeReplayServerConfig(scenario).pipe(
+        serverConfig,
+        sampleUsage: yield* sampleUsageFor(serverConfig).pipe(
           Effect.provideService(FileSystem.FileSystem, fileSystem),
         ),
         clientFactory: {
@@ -298,7 +308,7 @@ describe("Codex late subagent reader progress", () => {
         modelSelection,
         runtimePolicy,
       });
-      const events: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+      const events: Array<ProviderAdapter.ProviderAdapterEvent> = [];
       yield* runtime.events.pipe(
         Stream.runForEach((event) =>
           Effect.sync(() => events.push(event)).pipe(
@@ -392,6 +402,7 @@ describe("Codex late subagent reader progress", () => {
           layerIdAllocatorWithRandom,
           McpProviderSessions.layer,
           ControlAdmission.layer,
+          ServerSettings.layerTest(),
           layerNodeServicesWithCrypto,
         ),
       ),

@@ -31,7 +31,7 @@ import {
   liveThreadsLayer,
 } from "../../mcp/McpToolAccess.testkit.ts";
 import { OrchestratorToolkit } from "../../mcp/toolkits/orchestrator/tools.ts";
-import { layerWorkspace } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
+import { layerWorkspace } from "../orchestration/ProviderTurnStart.testkit.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import * as Forwarding from "../../peer/PeerForwarding.ts";
 import * as Links from "../../peer/PeerLinks.ts";
@@ -202,7 +202,8 @@ const fixture = Effect.gen(function* () {
     ),
   );
   // Rebuild the service for every read to rule out an in-memory correlation.
-  const service = Forwarding.PeerForwarding.pipe(Effect.provide(layer));
+  // Building it can only fail on fixture setup, so a test reads just the service's own failures.
+  const service = Forwarding.PeerForwarding.pipe(Effect.provide(layer), Effect.orDie);
   const sendOptions: { expectedGeneration?: string } = {};
   const send = Effect.flatMap(service, (forwarding) =>
     forwarding

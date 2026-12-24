@@ -4,6 +4,7 @@ import {
   createEnvironmentThreadDetailAtoms,
   createEnvironmentThreadShellAtoms,
   createEnvironmentThreadStateAtoms,
+  startIdleThreadPageSaver,
   EMPTY_ENVIRONMENT_THREAD_STATE,
   type EnvironmentThreadState,
   createOlderSettledThreadAtoms,
@@ -13,15 +14,15 @@ import {
 import { createSteadyShellAtoms } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { msg } from "gt-react-native";
+import { mSource, msg } from "gt-react-native";
 
 import { createEnvironmentCommand } from "@t3tools/client-runtime/state/runtime";
 import { observeAutomaticLaunch } from "../jones/accountRouting/observeLaunch";
 import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
-import { m } from "../i18n/messages";
 import { scopedThreadKey } from "../lib/scopedEntities";
 import { appAtomRegistry } from "./atom-registry";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   pendingThreadCreationOutcomesAtom,
   selectThreadCreationDetail,
@@ -42,11 +43,10 @@ export const olderSettledThreads = createOlderSettledThreadAtoms(
 export const threadEnvironment = createThreadEnvironmentAtoms(
   connectionAtomRuntime,
   threadFamilies.snapshotAtom,
-  environmentShell.statusAtom,
   environmentShell.commandHistoryAtom,
 );
 export const observeMobileAutomaticLaunch = createEnvironmentCommand(connectionAtomRuntime, {
-  label: m(msg("Observe automatic account launch")),
+  label: mSource(msg("Observe automatic account launch")),
   execute: observeAutomaticLaunch,
 });
 export const environmentThreads = createEnvironmentThreadStateAtoms(connectionAtomRuntime);
@@ -187,3 +187,17 @@ export function useEnvironmentThread(
   ) as EnvironmentThreadState;
   return state;
 }
+
+/** Saves each listed thread's latest page as it stops working, whatever screen shows. */
+export const installIdleThreadPages = () =>
+  startIdleThreadPageSaver({
+    registry: appAtomRegistry,
+    threadsAtom: environmentThreadShells.liveNavigationThreadShellsAtom,
+    save: ({ environmentId, threadId }) =>
+      void runAtomCommand(
+        appAtomRegistry,
+        threadEnvironment.saveLatestPage,
+        { environmentId, input: { threadId } },
+        { reportFailure: false },
+      ),
+  });

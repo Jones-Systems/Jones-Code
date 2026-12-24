@@ -19,8 +19,8 @@ import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
-import * as Replay from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as Replay from "../../../testkit/ProviderReplayHarness.ts";
 
 /**
  * What reaches the queue first once the first turn has ended: its own run-end reaction, a recovery
@@ -48,7 +48,7 @@ export const assertTerminalQueueReaction = (
       ["codex", "claudeAgent"].map((kind) => ({
         instanceId: ProviderInstanceId.make(kind),
         driver: ProviderDriverKind.make(kind),
-        getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+        getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
         planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
         openSession: () => Effect.die("Pre-session queue hold must not open a provider"),
       })),

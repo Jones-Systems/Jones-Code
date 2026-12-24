@@ -6,7 +6,7 @@ import type {
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { toastManager } from "../../components/ui/toast";
 import { stackedThreadToast } from "../../components/ui/toastHelpers";
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/messages";
 import { useEnvironments } from "../../state/environments";
 import { usePersonalWorkstreams } from "../../state/workstreamsPersonal";
 

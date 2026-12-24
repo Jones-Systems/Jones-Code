@@ -1,4 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { formatConjunctionList } from "@t3tools/client-runtime/list-format";
 import {
   defaultInstanceIdForDriver,
   PROVIDER_DISPLAY_NAMES,
@@ -13,9 +14,10 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import { msg, plural, part } from "gt-react";
+import { getLocale, mSource, msg, plural, part } from "gt-react";
 
-import { m, type MessageResolver } from "../i18n/messages";
+import type { MessageResolver } from "../i18n/messages";
+import { reuseProvidersIgnoringCheckedAt } from "../state/serverProviders.logic";
 
 import {
   canOneClickUpdateProviderCandidate,
@@ -149,6 +151,17 @@ export function isProviderSettingsUpdateCandidate(
   );
 }
 
+/** Picks targets from fresh check times, then keeps `previous` while only check times change. */
+export function reuseProviderUpdateCandidates(
+  previous: ReadonlyArray<ProviderUpdateCandidate> | null,
+  providers: ReadonlyArray<ServerProvider>,
+): ReadonlyArray<ProviderUpdateCandidate> {
+  const candidates = collectProviderUpdateCandidates(providers).filter((candidate) =>
+    canOneClickUpdateProviderCandidate(candidate, providers),
+  );
+  return reuseProvidersIgnoringCheckedAt(previous, candidates);
+}
+
 function formatProviderList(
   providers: ReadonlyArray<Pick<ServerProvider, "driver">>,
   resolve: MessageResolver,
@@ -156,13 +169,7 @@ function formatProviderList(
   const names = providers.map(
     (provider) => PROVIDER_DISPLAY_NAMES[provider.driver] ?? provider.driver,
   );
-  if (names.length <= 1) return names.join("");
-  if (names.length === 2) {
-    return resolve(msg`${{ first: names[0] }} and ${{ second: names[1] }}`);
-  }
-  return resolve(
-    msg`${{ items: names.slice(0, -1).join(", ") }}, and ${{ last: names[names.length - 1] }}`,
-  );
+  return formatConjunctionList(names, getLocale(), resolve);
 }
 
 function getProviderUpdateRunningToastView(providerCount: number): ProviderUpdateToastView {
@@ -179,7 +186,7 @@ export function getProviderUpdateProgressToastView(
     readonly providers: ReadonlyArray<ServerProvider>;
     readonly providerCount: number;
   },
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): ProviderUpdateToastView {
   const providers = dedupeProvidersByInstanceId(input.providers);
   const failedProviders = providers.filter((provider) => provider.updateState?.status === "failed");
@@ -257,7 +264,7 @@ export type ProviderUpdateRunOutcome =
 
 export function getProviderUpdateRunOutcome(
   run: ProviderUpdateRun,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): ProviderUpdateRunOutcome {
   if (isAtomCommandInterrupted(run.result)) return { status: "interrupted" };
   const label = `${run.machineLabel} · ${PROVIDER_DISPLAY_NAMES[run.driver] ?? run.driver}`;
@@ -293,7 +300,7 @@ export function countUpdatedProviders(outcomes: ReadonlyArray<ProviderUpdateRunO
 
 export function getProviderUpdateRunToastView(
   runs: ReadonlyArray<ProviderUpdateRun>,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): {
   readonly type: "success" | "error" | "warning";
   readonly title: string;
@@ -422,7 +429,7 @@ function latestTerminalProvidersByDriver(providers: ReadonlyArray<ServerProvider
 export function getProviderUpdateSidebarPillView(
   providers: ReadonlyArray<ServerProvider>,
   options?: ProviderUpdateSidebarPillOptions,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): ProviderUpdateSidebarPillView | null {
   // Filter active instances before deduplicating drivers because update state is per instance.
   const activeProviders = dedupeProvidersByDriver(providers.filter(isProviderUpdateActive));

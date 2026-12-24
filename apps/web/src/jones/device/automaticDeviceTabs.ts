@@ -72,34 +72,6 @@ export function withFloatingDeviceInOpenedPanel(
   return { ...withAutomaticDeviceTab(restored, target), isOpen: true, activeSurfaceId: id };
 }
 
-/** Drops automatic tabs whose device session ended, and closes a panel they leave empty. */
-export function withoutEndedDeviceTabs(
-  current: ThreadRightPanelState,
-  isLive: (target: DeviceTabTarget) => boolean,
-): ThreadRightPanelState {
-  const kept = (surface: RightPanelSurface) =>
-    surface.kind !== "device" ||
-    surface.automatic !== true ||
-    surface.target === undefined ||
-    isLive(surface.target);
-  const surfaces = current.surfaces.filter(kept);
-  if (surfaces.length === current.surfaces.length) return current;
-  const activeIndex = current.surfaces.findIndex(
-    (surface) => surface.id === current.activeSurfaceId,
-  );
-  const active = current.surfaces[activeIndex];
-  const fallbackIndex = current.surfaces.slice(0, Math.max(activeIndex, 0)).filter(kept).length;
-  return {
-    ...current,
-    isOpen: surfaces.length > 0 && current.isOpen,
-    surfaces,
-    activeSurfaceId:
-      active && !kept(active)
-        ? (surfaces[Math.min(fallbackIndex, surfaces.length - 1)]?.id ?? null)
-        : current.activeSurfaceId,
-  };
-}
-
 /** A device tab the user opened themselves stays after its session ends. */
 export function asUserOpenedDeviceTab(surface: RightPanelSurface): RightPanelSurface {
   if (surface.kind !== "device" || surface.automatic === undefined) return surface;

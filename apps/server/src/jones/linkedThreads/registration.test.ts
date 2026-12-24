@@ -8,7 +8,7 @@ import {
   AuthOrchestrationReadScope,
 } from "@t3tools/contracts";
 import { RPC_REQUIRED_SCOPES } from "../../auth/RpcAuthorization.ts";
-import { CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS } from "../../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import { CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS } from "../../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import { OrchestratorToolkit } from "../../mcp/toolkits/orchestrator/tools.ts";
 import { screensRemoteOperation } from "../remoteAdmissionIntegration/operations.ts";
 

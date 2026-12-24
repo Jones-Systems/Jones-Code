@@ -35,6 +35,28 @@ it("fits the image inside a pane with a fractional width", async () => {
   });
 });
 
+it("keeps every zoom control inside a narrow pane", async () => {
+  const host = document.createElement("div");
+  host.style.cssText =
+    "display:flex;flex-direction:column;width:150px;height:400px;overflow:hidden";
+  await using _screen = await render(
+    <PreviewImageContent src={png(640, 400)} name="photo.png" mimeType="image/png" />,
+    { container: host },
+  );
+  const edge = host.getBoundingClientRect().right;
+
+  await vi.waitFor(() => {
+    const buttons = [...host.querySelectorAll("button[aria-label]")].filter(
+      (button) => !button.getAttribute("aria-label")!.startsWith("Zoom photo"),
+    );
+    // Jones's image toolbar adds Expand image to the four zoom controls.
+    expect(buttons.length).toBe(5);
+    for (const button of buttons) {
+      expect(button.getBoundingClientRect().right).toBeLessThanOrEqual(edge);
+    }
+  });
+});
+
 it("cancels the pending image request when the preview closes", async () => {
   const session = cdp();
   const paused = vi.fn<(event: { networkId?: string }) => void>();
@@ -145,4 +167,28 @@ it("zooms the image on a trackpad pinch instead of the whole app", async () => {
     expect(gesture.defaultPrevented).toBe(true);
   }
   await vi.waitFor(() => expect(image.getBoundingClientRect().width).toBeLessThan(before));
+});
+
+it("keeps a fit below the manual minimum when pinching out", async () => {
+  const host = document.createElement("div");
+  host.style.cssText = "display:flex;flex-direction:column;width:500px;height:600px";
+  await using screen = await render(
+    <PreviewImageContent src={png(20000, 100)} name="strip.png" mimeType="image/png" />,
+    { container: host },
+  );
+  const image = host.querySelector("img")!;
+  await vi.waitFor(() => expect(image.getBoundingClientRect().width).toBeCloseTo(468));
+
+  // Jones's ZoomableImage measures zoom from the fitted size, so this 2% fit reads 100%.
+  const percent = screen.getByRole("textbox", { name: "Zoom percentage" });
+  await expect.element(percent).toHaveValue("100");
+
+  // Pinching out and back in returns to the fit instead of an absolute zoom floor.
+  for (const deltaY of [25, -25]) {
+    image.dispatchEvent(
+      new WheelEvent("wheel", { deltaY, ctrlKey: true, bubbles: true, cancelable: true }),
+    );
+  }
+  await expect.element(percent).toHaveValue("100");
+  expect(image.getBoundingClientRect().width).toBeCloseTo(468);
 });

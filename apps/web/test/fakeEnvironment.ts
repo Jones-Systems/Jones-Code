@@ -83,6 +83,7 @@ const descriptor = {
     fileAttachments: { maxUploadBytes: 10_000_000 },
     serverResolvedCommandContext: true,
     worktreeDefaultBase: true,
+    threadStop: true,
   },
 };
 const auth = {
@@ -263,6 +264,8 @@ export interface FakeThread {
   readonly olderSettled?: true;
   /** Makes this a thread whose snooze has ended, which the sidebar marks Woke until it is visited. */
   readonly woke?: true;
+  /** Jones: null leaves the thread unread, so opening it records a visit. */
+  readonly lastVisitedAt?: null;
   /** Makes this a thread deleted on the server: the shell leaves it out and its detail says so. */
   readonly deleted?: true;
   readonly id: ThreadId;
@@ -403,7 +406,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     archivedAt: null,
     settledOverride: settled ? "settled" : null,
     settledAt: settled ? AT : null,
-    lastVisitedAt: AT,
+    lastVisitedAt: thread.lastVisitedAt === undefined ? AT : thread.lastVisitedAt,
     deletedAt: null,
     ...(thread.woke ? { snoozedAt: AT, snoozedUntil: WOKE_AT } : {}),
   };
@@ -446,7 +449,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
       archivedAt: null,
       settledOverride: shell.settledOverride,
       settledAt: shell.settledAt,
-      lastVisitedAt: AT,
+      lastVisitedAt: shell.lastVisitedAt ?? null,
       deletedAt: thread.deleted ? AT : null,
     },
     runs: [...thread.runs],
@@ -560,6 +563,30 @@ const handlers: Record<string, (input: never) => unknown> = {
         if (isSend && sendHandler)
           return sendHandler(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, command);
         if (!holdCommand(command)) {
+          // An accepted fork joins the shell as the server's thread event would. Scenarios add
+          // side chats themselves with addSideChat.
+          if (
+            acceptCommands &&
+            command.type === "thread.fork" &&
+            !command.sideChat &&
+            shellSubscribers.size > 0
+          ) {
+            const fork: FakeThread = {
+              id: command.targetThreadId,
+              title: command.title ?? "Fork",
+              runs: [],
+              items: [],
+            };
+            threads = [...threads, fork];
+            const event = {
+              kind: "thread.updated",
+              sequence: ++sequence,
+              location: "active",
+              thread: shellOf(fork),
+            } as const;
+            for (const queue of shellSubscribers) Effect.runSync(Queue.offer(queue, event));
+            return Effect.succeed({ sequence });
+          }
           if (!isSend) return Effect.succeed({ sequence: ++sequence });
           if (acceptCommands) return Effect.succeed({ sequence: sequence + 1 });
         }

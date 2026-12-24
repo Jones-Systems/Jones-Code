@@ -7,15 +7,13 @@ import {
   isConversationSurface,
   rightPanelHostRef,
   selectThreadRightPanelState,
+  type ThreadRightPanelState,
   useRightPanelStore,
+  withoutSurfaces,
 } from "~/rightPanelStore";
 import { isThreadPoppedOut } from "~/threadPopoutStore";
 
-import {
-  withAgentDeviceShown,
-  withFloatingDeviceInOpenedPanel,
-  withoutEndedDeviceTabs,
-} from "./automaticDeviceTabs";
+import { withAgentDeviceShown, withFloatingDeviceInOpenedPanel } from "./automaticDeviceTabs";
 
 /** The device floating over the chat that owns `threadRef`'s panel. */
 function floatingDevice(threadRef: ScopedThreadRef): DeviceTabTarget | null {
@@ -78,6 +76,20 @@ export function openFloatingDeviceInPanel(threadRef: ScopedThreadRef): boolean {
   useRightPanelStore.getState().openDevice(threadRef, target);
   usePreviewMiniPlayerStore.getState().close(rightPanelHostRef(threadRef));
   return true;
+}
+
+function withoutEndedDeviceTabs(
+  current: ThreadRightPanelState,
+  isLive: (target: DeviceTabTarget) => boolean,
+): ThreadRightPanelState {
+  const ended = current.surfaces.filter(
+    (surface) =>
+      surface.kind === "device" &&
+      surface.automatic === true &&
+      surface.target !== undefined &&
+      !isLive(surface.target),
+  );
+  return withoutSurfaces(current, new Set(ended.map((surface) => surface.id)));
 }
 
 /** Drops ended automatic device tabs, and returns the threads whose panel changed. */

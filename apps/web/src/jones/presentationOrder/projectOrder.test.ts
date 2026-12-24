@@ -17,6 +17,7 @@ import {
   mergePinnedProjectOrder,
   mergeVisibleOrder,
   orderProjectGroups,
+  projectOrderBaselineSortOrder,
 } from "./projectOrder";
 
 function project(id: string, environment = "local", overrides: Partial<Project> = {}): Project {
@@ -64,12 +65,24 @@ const ordered = (
   sortOrder: "manual" | "updated_at" | "created_at" = "manual",
 ) =>
   orderProjectGroups({
-    groups: items,
-    threads: [],
+    groups: activityBaseline(items, projectOrderBaselineSortOrder(sortOrder)),
     projectOrder,
     sortOrder,
-    delegatedUnderParent: new Set(),
   });
+// Mirrors upstream's thread-less project rank fallback: newest primary project first, then title.
+function activityBaseline(
+  items: ReturnType<typeof groups>,
+  sortOrder: "updated_at" | "created_at",
+): ReturnType<typeof groups> {
+  const timestamp = (group: ReturnType<typeof groups>[number]) =>
+    Date.parse(sortOrder === "created_at" ? group.createdAt : (group.updatedAt ?? group.createdAt));
+  return items.toSorted(
+    (left, right) =>
+      timestamp(right) - timestamp(left) ||
+      left.title.localeCompare(right.title) ||
+      left.projectKey.localeCompare(right.projectKey),
+  );
+}
 const names = (items: ReturnType<typeof groups>) => items.map((item) => item.title);
 
 describe("logical project presentation order", () => {

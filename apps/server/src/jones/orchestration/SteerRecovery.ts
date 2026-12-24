@@ -167,7 +167,11 @@ type SteeringRequest = Extract<
 type SteeringEffect = OrchestrationEffectV2 & { readonly request: SteeringRequest };
 
 export type SteerRecoveryCandidate = {
-  readonly item: Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }>;
+  /** A user steer, or an unread launch result's notification item. */
+  readonly item: Extract<
+    OrchestrationV2TurnItem,
+    { readonly type: "user_message" | "notification" }
+  >;
   readonly message: OrchestrationV2ConversationMessage;
   readonly run: OrchestrationV2Run;
   readonly steer: SteeringRequest | undefined;

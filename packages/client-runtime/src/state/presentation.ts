@@ -163,6 +163,10 @@ export function createEnvironmentPresentationAtoms<E>(input: {
     Atom.make((get) => get(presentationAtom(environmentId))?.connection.phase),
   );
 
+  const connectionAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => get(presentationAtom(environmentId))?.connection ?? null),
+  );
+
   const presentationsAtom = Atom.make((get) => {
     const next = new Map<EnvironmentId, EnvironmentPresentation>();
     for (const [environmentId] of orderedCatalogEntries(get(input.catalogValueAtom).entries)) {
@@ -236,6 +240,7 @@ export function createEnvironmentPresentationAtoms<E>(input: {
 
   return {
     presentationAtom,
+    connectionAtom,
     connectionPhaseAtom,
     presentationsAtom,
     serverConfigsAtom,
@@ -261,6 +266,7 @@ export interface EnvironmentConnectionSummary {
    * state, so a workspace does not wait for it or report it.
    */
   readonly isExpectedOffline?: boolean;
+  readonly awaitingApproval?: true;
 }
 
 export function projectEnvironmentConnectionSummary(
@@ -281,6 +287,7 @@ export function projectEnvironmentConnectionSummary(
       : { i18nConnectionError: environment.connection.i18nError }),
     connectionErrorTraceId: environment.connection.traceId,
     isExpectedOffline: isExpectedOffline(environment),
+    ...(environment.connection.awaitingApproval ? { awaitingApproval: true } : {}),
   };
 }
 
@@ -347,6 +354,7 @@ export function createEnvironmentSummaryAtoms(input: {
         previous.connectionState === next.connectionState &&
         previous.connectionError === next.connectionError &&
         previous.connectionErrorTraceId === next.connectionErrorTraceId &&
+        previous.awaitingApproval === next.awaitingApproval &&
         previous.isExpectedOffline === next.isExpectedOffline
       )
         return previous;

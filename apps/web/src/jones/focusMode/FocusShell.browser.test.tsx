@@ -1,7 +1,8 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import "~/index.css";
 
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
@@ -78,10 +79,12 @@ function Workspace(props: { readonly panelOpen: boolean; readonly maximized: boo
           })}
           surfaces={[{ id: "diff", kind: "diff" }]}
           environmentId={EnvironmentId.make("environment-local")}
+          threadRef={scopeThreadRef(
+            EnvironmentId.make("environment-local"),
+            ThreadId.make("thread-focus"),
+          )}
           activeSurfaceId="diff"
           pendingSurfaceIds={new Set()}
-          previewSessions={{}}
-          desktopByTabId={{}}
           terminalLabelsById={new Map()}
           onActivate={noop}
           onCloseSurface={noop}

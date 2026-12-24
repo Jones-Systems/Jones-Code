@@ -515,6 +515,7 @@ describe("floating device panel state", () => {
   const ref = scopeThreadRef(EnvironmentId.make("env-1"), ThreadId.make("thread-1"));
   const PHONE = "device:local:phone";
   const TABLET = "device:local:tablet";
+  const PHONE_TARGET = { hostId: "local", deviceId: "phone" };
   const float = { sheetLayout: false, autoShowFloatingPreview: true };
   const noFloat = { ...float, autoShowFloatingPreview: false };
 
@@ -744,6 +745,35 @@ describe("floating device panel state", () => {
     });
   });
 
+  describe("when the user powers the device off", () => {
+    const powerOff = () => panels().closeStoppedDevice(ref.environmentId, PHONE_TARGET);
+    const endSession = () => snapshot([]);
+
+    // The power-off reply and the snapshot that ends the session can arrive in either order.
+    it.each([
+      { first: "reply", steps: [powerOff, endSession] },
+      { first: "snapshot", steps: [endSession, powerOff] },
+    ])("leaves no tab or float, $first first, and an agent can open it again", ({ steps }) => {
+      using _fixture = devicePanelFixture();
+      snapshot([session("phone")]);
+      for (const step of steps) step();
+      expect(panel()).toMatchObject({ isOpen: false, surfaces: [] });
+      expect(floatingSource()).toBeUndefined();
+
+      snapshot([session("phone")]);
+      expect(tabs()).toEqual([PHONE]);
+      expect(floatingSource()).toMatchObject({ deviceId: "phone" });
+
+      // A tab the user asked for outlives its session, but not a power-off.
+      expect(openFloatingDeviceInPanel(ref)).toBe(true);
+      for (const step of steps) step();
+      expect(panel()).toMatchObject({ isOpen: false, surfaces: [] });
+
+      snapshot([session("phone")], noFloat);
+      expect(panel()).toMatchObject({ isOpen: true, activeSurfaceId: PHONE });
+    });
+  });
+
   it("a pop-out that hides its side chat tab stays closed until the user opens it", () => {
     using _fixture = devicePanelFixture();
     useThreadPopoutStore.setState({
@@ -869,6 +899,12 @@ describe("floating device panel in the app", () => {
     await expect.element(deviceTab).toHaveAttribute("aria-pressed", "true");
     await expect.element(float).not.toBeInTheDocument();
     await expect.element(launcher).not.toBeInTheDocument();
+
+    await toggle.click();
+    await expect.element(float).toBeVisible();
+    await toggle.click();
+    await expect.element(deviceTab).toHaveAttribute("aria-pressed", "true");
+    await expect.element(float).not.toBeInTheDocument();
 
     await app.endDevice();
     await expect.element(toggle).toHaveAttribute("aria-pressed", "false");

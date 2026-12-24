@@ -37,6 +37,8 @@ import * as ProjectService from "../../../../../project/ProjectService.ts";
 import * as WorkspaceFolders from "../../../../../workspace/WorkspaceFolders.ts";
 import * as PullRequestReviewGuideService from "../../../../../pullRequest/PullRequestReviewGuideService.ts";
 import * as PullRequestService from "../../../../../pullRequest/PullRequestService.ts";
+import * as PullRequestSyncReactor from "../../../../../orchestration-v2/PullRequestSyncReactor.ts";
+import * as HomeWidgets from "../../../../../homeWidgets.ts";
 import * as EnvironmentTheme from "../../../../../environmentTheme.ts";
 import * as ProjectSetupScriptRunner from "../../../../../project/ProjectSetupScriptRunner.ts";
 import { ProviderInstanceRegistry } from "../../../../../provider/ProviderInstanceRegistry.ts";
@@ -58,7 +60,7 @@ import * as ManagedProjectFolders from "../../../../../project/ManagedProjectFol
 import * as ThreadLaunchService from "../../../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadImportService from "../../../../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadViewers from "../../../../../orchestration-v2/ThreadViewers.ts";
-import * as HandoffTestkit from "../../../../../peer/handoff/ThreadHandoff.testkit.ts";
+import * as HandoffTestkit from "../../../../mcp/handoffUnused.testkit.ts";
 import * as HostResources from "../../../../../resourceTelemetry/HostResources.ts";
 import * as ThreadIssueService from "../../../../../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadSearch from "../../../../../orchestration-v2/ThreadSearch.ts";
@@ -82,7 +84,7 @@ type TurnAttachment = Parameters<
 >[0];
 const layerStubServices = (onAttachment: (attach: TurnAttachment) => void) =>
   Layer.mergeAll(
-    Workflows.layerDisabled,
+    Layer.succeed(Workflows.Workflows, Workflows.disabled),
     MilestoneHub.layer,
     Layer.mock(ReceiverInspection.ReceiverInspection)({}),
     Layer.mock(ReceiverProtocol.ReceiverPeerProtocol)({}),
@@ -126,7 +128,9 @@ const layerStubServices = (onAttachment: (attach: TurnAttachment) => void) =>
     Layer.succeed(DocumentText.DocumentText, { ensure: () => Effect.undefined }),
     Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({}),
     // Listing tools never invokes the pull request or theme handlers.
-    Layer.mock(PullRequestService.PullRequestService)({}),
+    Layer.mock(PullRequestService.PullRequestService)({ pollsChecks: () => false }),
+    Layer.mock(PullRequestSyncReactor.PullRequestSyncReactor)({}),
+    Layer.mock(HomeWidgets.HomeWidgetService)({}),
     Layer.mock(EnvironmentTheme.EnvironmentThemeService)({}),
     ServerSettings.layerTest({}),
     Layer.mock(StorageCleanup.StorageCleanup)({}),

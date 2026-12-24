@@ -21,6 +21,7 @@ import {
   applyShellStreamEvents,
   applyShellStreamEventsWithStatus,
   applyShellStreamThreadPatch,
+  getShellArrayReplacementIndex,
   type ShellStreamEvent,
   mergeShellSnapshotProjects,
   reuseUnchangedThreadShells,
@@ -313,6 +314,13 @@ describe("applyShellStreamEvents", () => {
         patch: { archivedAt: later },
       },
     ];
+    const single = applyShellStreamEvents(seed, [
+      ...mixed.slice(0, 2),
+      { kind: "cursor", sequence: 8 },
+    ]);
+    expect(single.snapshotSequence).toBe(8);
+    expect(getShellArrayReplacementIndex(seed.threads, single.threads)).toBe(0);
+
     const batched = applyShellStreamEvents(seed, mixed);
     const sequential = mixed.reduce<OrchestrationV2ShellSnapshot>(
       (current, event) => applyShellStreamEvent(current, event),
@@ -488,4 +496,43 @@ describe("decodeShellSnapshotDeferringPullRequests with compact wire", () => {
         expect(replacedWithEmpty.threads[0]?.pullRequests).toEqual([]);
       }),
   );
+
+  it("indexes batched thread updates in O(N) and ignores unknown future event kinds", () => {
+    let rowVisits = 0;
+    const makeCountingRow = (index: number, title?: string) => ({
+      ...v2ThreadShell,
+      ...(title === undefined ? {} : { title }),
+      get id() {
+        rowVisits += 1;
+        return ThreadId.make(`thread-${index}`);
+      },
+    });
+    const indexed = applyShellStreamEventsWithStatus(
+      {
+        ...v2ShellSnapshot,
+        snapshotSequence: 1,
+        threads: Array.from({ length: 50 }, (_, index) => makeCountingRow(index)),
+      },
+      Array.from({ length: 50 }, (_, index) => ({
+        kind: "thread.updated" as const,
+        sequence: 2 + index,
+        location: "active" as const,
+        thread: makeCountingRow(index, "Indexed"),
+      })),
+    );
+    expect(indexed.snapshot.snapshotSequence).toBe(51);
+    expect(rowVisits).toBeLessThanOrEqual(50 * 6);
+
+    const withUnknown = applyShellStreamEventsWithStatus(indexed.snapshot, [
+      { kind: "future.event", sequence: 99 } as never,
+      {
+        kind: "thread.removed",
+        sequence: 52,
+        location: "active",
+        threadId: ThreadId.make("thread-0"),
+      },
+    ]);
+    expect(withUnknown.missingPatchTarget).toBe(false);
+    expect(withUnknown.snapshot.snapshotSequence).toBe(52);
+  });
 });

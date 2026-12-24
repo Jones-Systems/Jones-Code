@@ -6,7 +6,7 @@ import { ProviderInstanceId } from "@t3tools/contracts";
 import { APP_IDENTITY, readAppIdentity, buildAppIdentityInstructions } from "./AppIdentity.ts";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import { buildCodexAdditionalContext } from "../../provider/CodexDeveloperInstructions.ts";
-import { buildCodexTurnStartParams } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { buildCodexTurnStartParams } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
 import { PI_T3_MCP_EXTENSION_SOURCE } from "@t3tools/provider-pi/server/mcpExtensionSource";
 
 const source = {
@@ -90,7 +90,7 @@ describe("Jones agent app identity", () => {
       (event: { systemPrompt: string }) => { systemPrompt: string }
     >();
     const extension = NodeModule.stripTypeScriptTypes(
-      PI_T3_MCP_EXTENSION_SOURCE.replace(/^import .*;$/gm, "").replace(
+      PI_T3_MCP_EXTENSION_SOURCE.replace(/^import [^;]*;$/gm, "").replace(
         "export default async function",
         "async function",
       ),

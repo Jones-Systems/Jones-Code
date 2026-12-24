@@ -2,6 +2,7 @@ import { PullRequestOperationError, SourceControlProviderKind } from "@t3tools/c
 import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
 
 import type * as PullRequestService from "../../pullRequest/PullRequestService.ts";
 import { bounded } from "./bounded.ts";
@@ -12,7 +13,15 @@ const HOST_READ_LIMIT = "90 seconds";
 /** The reads `PullRequestWatchSource` makes of a host. */
 type HostReads = Pick<
   PullRequestService.PullRequestService["Service"],
-  "detail" | "activity" | "threadComments" | "watchFingerprint" | "invalidate" | "changes"
+  | "detail"
+  | "activity"
+  | "threadComments"
+  | "checks"
+  | "pollsChecks"
+  | "watchFingerprint"
+  | "invalidate"
+  | "changes"
+  | "withSharedProjectReads"
 >;
 
 // `failed` is what a transport failure reports, so the watch is kept and read again next sweep.
@@ -54,6 +63,8 @@ export const makeHostReadsAnswer = (source: HostReads): HostReads => ({
   detail: (...args) => answered("detail", source.detail(...args)),
   activity: (...args) => answered("activity", source.activity(...args)),
   threadComments: (...args) => answered("threadComments", source.threadComments(...args)),
+  checks: (...args) => answered("checks", source.checks(...args)),
+  pollsChecks: source.pollsChecks,
   watchFingerprint: (...args) => answered("watchFingerprint", source.watchFingerprint(...args)),
   // Unfinished, it leaves cached answers in place for the minute they live.
   invalidate: (...args) =>
@@ -62,5 +73,15 @@ export const makeHostReadsAnswer = (source: HostReads): HostReads => ({
         Effect.logWarning("pull request watch cache invalidation failed", { error }),
       ),
     ),
-  changes: source.changes,
+  // Without an answer there is no feed, and the next sweep asks again.
+  changes: (...args) =>
+    answered("changes", source.changes(...args)).pipe(
+      Effect.catch((error) =>
+        Effect.as(
+          Effect.logWarning("pull request watch feed did not open", { error }),
+          Stream.empty,
+        ),
+      ),
+    ),
+  withSharedProjectReads: source.withSharedProjectReads,
 });

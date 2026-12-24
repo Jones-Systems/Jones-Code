@@ -45,7 +45,7 @@ export function ImagePanelToolbar({
           ? `${view.width.toLocaleString(locale)} × ${view.height.toLocaleString(locale)}`
           : "Loading image…"}
       </span>
-      <div className="flex items-center gap-1">
+      <div className="flex flex-wrap items-center gap-1">
         <FileSurfaceAction
           label="Zoom out"
           disabled={!view.width || view.zoom <= 0.6}

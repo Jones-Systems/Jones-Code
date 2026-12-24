@@ -19,12 +19,11 @@ import type {
 } from "@t3tools/contracts/jones/jonesUpdates";
 import * as Schema from "effect/Schema";
 import { ArrowUpCircleIcon, TriangleAlertIcon } from "lucide-react";
-import { msg, T, useGT, useMessages } from "gt-react";
+import { getMessages, msg, T, useGT, useMessages } from "gt-react";
 import { type ComponentProps, type ReactNode, useId, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { isElectron } from "../../env";
-import { m } from "../../i18n/messages";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { cn } from "../../lib/utils";
@@ -46,7 +45,6 @@ import {
   manualUpdateGuidance,
   resolveDesktopUpdateButtonAction,
   shouldShowArm64IntelBuildWarning,
-  shouldToastDesktopUpdateActionResult,
 } from "../desktopUpdate.logic";
 import {
   downloadLocalDesktopUpdate,
@@ -251,61 +249,85 @@ export async function downloadLocalUpdate(
     notifyDownloaded,
     reportError = toastUpdateError,
   }: { readonly notifyDownloaded: boolean; readonly reportError?: ReportLocalUpdateError },
-): Promise<boolean> {
+): Promise<string | null> {
   try {
     const result = await downloadLocalDesktopUpdate(bridge, state);
     if (result.completed && notifyDownloaded) {
-      showDesktopUpdateDownloadedToast(bridge, result.state);
+      showDesktopUpdateDownloadedToast(bridge, result.state, await getMessages());
     }
-    const actionError = shouldToastDesktopUpdateActionResult(result)
-      ? getDesktopUpdateActionError(result)
-      : null;
-    if (actionError) reportError(m(msg("Could not download update")), actionError);
-    return result.completed;
+    const actionError = getDesktopUpdateActionError(result);
+    if (actionError)
+      reportError((await getMessages())(msg("Could not download update")), actionError);
+    return result.completed ? getDesktopUpdateDownloadedVersion(result.state) : null;
   } catch (error) {
+    const m = await getMessages();
     reportError(
       m(msg("Could not start update download")),
       thrownErrorMessage(error, m) ?? m(msg("An unexpected error occurred.")),
     );
-    return false;
+    return null;
   }
 }
 
 export async function installLocalUpdate(
-  bridge: Pick<
-    DesktopBridge,
-    "getUpdateState" | "installUpdate" | "openExternal" | "fleetUpdates" | "installPlan"
-  > &
+  bridge: Pick<DesktopBridge, "getUpdateState" | "installUpdate" | "fleetUpdates" | "installPlan"> &
     Partial<Pick<DesktopBridge, "onUpdateState">>,
+  expectedVersion: string | undefined,
   reportError: ReportLocalUpdateError = toastUpdateError,
-  expectedVersion?: string,
 ): Promise<boolean> {
   try {
     // Update everything installs after its own download finishes, so the rendered
     // state can predate the staged selection that the installer requires.
     const current = await bridge.getUpdateState();
-    const result =
-      current.jones !== undefined
-        ? await installLocalDesktopUpdate(bridge, current)
-        : await installDesktopUpdate(bridge, expectedVersion);
-    const actionError = getDesktopUpdateActionError(result);
+    const jonesInstall = current.jones !== undefined;
+    const result = jonesInstall
+      ? await installLocalDesktopUpdate(bridge, current)
+      : await installDesktopUpdate(bridge, expectedVersion);
+    if (result.completed && result.accepted) return true;
+    const m = await getMessages();
+    // A Jones install selects its staged handle, not the upstream downloaded version.
+    const actionError = getDesktopUpdateActionError(
+      result,
+      jonesInstall ? undefined : expectedVersion,
+      m,
+    );
     if (actionError) {
-      reportError("Could not install update", actionError);
+      reportError(m(msg("Could not install update")), actionError);
       return false;
     }
-
-    if (!result.accepted) {
-      showDesktopUpdateDownloadedToast(bridge, result.state);
-      return false;
-    }
-    return true;
+    return result.accepted;
   } catch (error) {
+    const m = await getMessages();
     reportError(
       m(msg("Could not install update")),
-      thrownErrorMessage(error, m) ?? m(msg("An unexpected error occurred.")),
+      thrownErrorMessage(error, m) ?? m(msg("Install failed.")),
     );
     return false;
   }
+}
+
+export async function confirmAndInstallLocalUpdate(
+  bridge: DesktopBridge,
+  state: DesktopUpdateState,
+) {
+  const version = state.downloadedVersion;
+  // A Jones install selects its staged build, so it does not need an upstream downloaded version.
+  if (!version && state.jones === undefined) return;
+  const m = await getMessages();
+  try {
+    const confirmed = await ensureLocalApi().dialogs.confirm(
+      getDesktopUpdateInstallConfirmationMessage(state, m),
+      { initialFocus: "confirm" },
+    );
+    if (!confirmed) return;
+  } catch (error) {
+    toastUpdateError(
+      m(msg("Could not confirm update")),
+      thrownErrorMessage(error, m) ?? m(msg("Update confirmation failed.")),
+    );
+    return;
+  }
+  await installLocalUpdate(bridge, version ?? undefined);
 }
 
 function ManualUpdateNotice({
@@ -464,12 +486,13 @@ function SidebarUpdateControl() {
     state !== null && action !== "none" && !isDesktopUpdateButtonDisabled(state)
       ? targetForDesktop(state)
       : undefined;
+  // A ready installer stays on the version the user confirmed. Only a download refreshes the feed.
   const everything = useUpdateEverything(
     localUpdateVersion,
     undefined,
     (isConfirmingEverything ? reviewedBuild?.sourceSha : undefined) ??
       desktopJonesTarget?.sourceSha,
-    isConfirmingEverything,
+    isConfirmingEverything && action === "download",
   );
   const review = useJonesBulkReview(
     isConfirmingEverything ? reviewedBuild : undefined,
@@ -602,50 +625,7 @@ function SidebarUpdateControl() {
     }
 
     if (action === "install") {
-      let confirmed = false;
-      try {
-        confirmed = await ensureLocalApi().dialogs.confirm(
-          getDesktopUpdateInstallConfirmationMessage(state),
-          { initialFocus: "confirm" },
-        );
-      } catch (error) {
-        setIsActionPending(false);
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: gt`Could not confirm update`,
-            description: thrownErrorMessage(error, m) ?? gt`Update confirmation failed.`,
-          }),
-        );
-        return;
-      }
-      if (!confirmed) {
-        setIsActionPending(false);
-        return;
-      }
-      void (state.jones ? installLocalDesktopUpdate(bridge, state) : installDesktopUpdate(bridge))
-        .then((result) => {
-          if (!shouldToastDesktopUpdateActionResult(result)) return;
-          const actionError = getDesktopUpdateActionError(result);
-          if (!actionError) return;
-          toastManager.add(
-            stackedThreadToast({
-              type: "error",
-              title: "Could not install update",
-              description: actionError,
-            }),
-          );
-        })
-        .catch((error) => {
-          toastManager.add(
-            stackedThreadToast({
-              type: "error",
-              title: "Could not install update",
-              description: error instanceof Error ? error.message : "An unexpected error occurred.",
-            }),
-          );
-        })
-        .finally(() => setIsActionPending(false));
+      void confirmAndInstallLocalUpdate(bridge, state).finally(() => setIsActionPending(false));
       return;
     }
 
@@ -680,7 +660,10 @@ function SidebarUpdateControl() {
             }
           : {}),
         ...(bridge && action !== "none"
-          ? { installLocal: (reportError) => installLocalUpdate(bridge, reportError) }
+          ? {
+              installLocal: (reportError, version) =>
+                installLocalUpdate(bridge, version, reportError),
+            }
           : {}),
       });
     };
@@ -697,8 +680,8 @@ function SidebarUpdateControl() {
     if (result._tag === "Failure") {
       const error = squashAtomCommandFailure(result);
       toastUpdateError(
-        providersOnly ? "Could not update providers" : "Could not update everything",
-        error instanceof Error ? error.message : "An unexpected error occurred.",
+        providersOnly ? gt`Could not update providers` : gt`Could not update everything`,
+        thrownErrorMessage(error, messages) ?? gt`An unexpected error occurred.`,
       );
     }
   };
@@ -791,7 +774,10 @@ function SidebarUpdateControl() {
             current={everything.machines}
             local={local}
             icon={statusIcon}
-            {...(run.localVersion === null && action === "install" && window.desktopBridge
+            {...(run.localVersion === null &&
+            action === "install" &&
+            localUpdateVersion !== null &&
+            window.desktopBridge
               ? {
                   onRestart: async () => {
                     saveUpdateEverythingResult({
@@ -801,7 +787,7 @@ function SidebarUpdateControl() {
                       failures: [],
                       restarting: [],
                     });
-                    if (!(await installLocalUpdate(window.desktopBridge!))) {
+                    if (!(await installLocalUpdate(window.desktopBridge!, localUpdateVersion))) {
                       clearSavedUpdateEverythingResult();
                     }
                   },

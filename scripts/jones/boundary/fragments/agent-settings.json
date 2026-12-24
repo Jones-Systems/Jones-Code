@@ -35,7 +35,7 @@
       "to": "apps/server/src/jones/mcp/settings/handlers.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts",
       "to": "apps/server/src/jones/mcp/settings/tools.ts"
     }
   ]

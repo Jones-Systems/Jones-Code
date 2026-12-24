@@ -253,7 +253,6 @@ it.each(explicitCases)(
         activePendingUserInput: null,
         localCheckoutBranchMismatch: null,
         gitStatusQuery: { refresh: vi.fn() },
-        nowMinute: "2026-11-02T20:00",
         composerRef,
         composerDraftTarget: target,
         sendInFlightRef: { current: false },

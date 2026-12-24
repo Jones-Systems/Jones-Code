@@ -87,7 +87,7 @@ export function testPiPromptAcknowledgmentSettlement({
   });
 
   const steer = (
-    runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
+    runtime: ProviderAdapter.ProviderAdapterSessionRuntime,
     providerThread: OrchestrationV2ProviderThread,
     providerTurnId: OrchestrationV2ProviderTurn["id"],
     steerOutcomes: Array<string>,

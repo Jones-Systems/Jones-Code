@@ -99,7 +99,7 @@
       "to": "apps/server/src/jones/cleanup/RuntimeUseProtocol.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
       "to": "apps/server/src/jones/cleanup/RuntimeUseLifetime.ts"
     },
     {

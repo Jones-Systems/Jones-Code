@@ -70,19 +70,30 @@ export function manualUpdateHelpDetails(input: {
 /**
  * Remedy for a T3 home that another server owns. Returns `undefined` for owners that
  * need no Jones-specific wording (a foreground `t3 serve` or an SSH-started server).
+ * `baseDir` is the T3 home itself (not its `userdata`), or null when it is not known here.
  */
 export function homeOwnedRemedyMessage(
   owner: HomeOwnerDescription | undefined,
+  baseDir: string | null = null,
 ): string | undefined {
+  const baseDirFlag = baseDir === null ? null : `--base-dir "${baseDir}"`;
   if (owner === undefined) {
-    return `Another Jones Code server, such as the background service, is using this data directory, or a \`t3code.service\` unit (\`com.t3tools.t3code.service\` on macOS) is set up for it. That unit can be an upstream T3 Code service or a Jones host adopted under the legacy name. First run \`t3 jones host status --base-dir <T3 home>\`; if it reports a Jones host, or an update restart is pending, let that finish instead of stopping it. Stop and disable only a confirmed upstream unit, with its service manager (\`systemctl --user\` or \`launchctl\`); \`t3 service uninstall\` from the Jones CLI manages the Jones unit only. ${NO_UPSTREAM_COMMANDS} Then reopen Jones Code. ${SEPARATE_HOME}`;
+    const status =
+      baseDirFlag === null
+        ? "`t3 jones host status --base-dir <T3 home>`"
+        : `\`t3 jones host status\`, passing \`${baseDirFlag}\``;
+    return `Another Jones Code server, such as the background service, is using this data directory, or a \`t3code.service\` unit (\`com.t3tools.t3code.service\` on macOS) is set up for it. That unit can be an upstream T3 Code service or a Jones host adopted under the legacy name. First run ${status}; if it reports a Jones host, or an update restart is pending, let that finish instead of stopping it. Stop and disable only a confirmed upstream unit, with its service manager (\`systemctl --user\` or \`launchctl\`); \`t3 service uninstall\` from the Jones CLI manages the Jones unit only. ${NO_UPSTREAM_COMMANDS} Then reopen Jones Code. ${SEPARATE_HOME}`;
   }
   if (!owner.serviceManaged) return undefined;
   const details =
     owner.serverVersion === undefined || owner.serverVersion === ""
       ? `PID ${owner.pid}, port ${owner.port}`
       : `PID ${owner.pid}, port ${owner.port}, version ${owner.serverVersion}`;
-  return `The Jones Code background service is using this T3 home (${details}). Inspect it with \`t3 jones host status\` and stop it with \`t3 service uninstall\` from the matching Jones CLI, passing \`--base-dir\` with this T3 home, then reopen Jones Code. ${NO_UPSTREAM_COMMANDS} ${SEPARATE_HOME}`;
+  const stop =
+    baseDirFlag === null
+      ? "`t3 service uninstall` from the matching Jones CLI, passing `--base-dir` with this T3 home,"
+      : `\`t3 service uninstall ${baseDirFlag}\` from the matching Jones CLI,`;
+  return `The Jones Code background service is using this T3 home (${details}). Inspect it with \`t3 jones host status\` and stop it with ${stop} then reopen Jones Code. ${NO_UPSTREAM_COMMANDS} ${SEPARATE_HOME}`;
 }
 
 /** WSL is unsupported for Jones Code; the message only keeps the preflight refusal from naming upstream commands. */

@@ -177,6 +177,7 @@ it("reserves the real SidebarContent thread viewport in a short narrow window", 
                   searchInputRef={{ current: null }}
                   searchQuery=""
                   onSearchQueryChange={() => {}}
+                  onSearchFocus={() => {}}
                   onSearchKeyDown={() => {}}
                   isSearching={false}
                   searchResultCount={0}

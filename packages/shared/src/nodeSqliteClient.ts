@@ -550,6 +550,27 @@ const failedWith = (
     operation,
   );
 
+const isNoTransactionError = (error: SqlError): boolean => {
+  const cause = error.reason.cause;
+  const message =
+    typeof cause === "string"
+      ? cause
+      : Predicate.hasProperty(cause, "message") && typeof cause.message === "string"
+        ? cause.message
+        : "";
+  return /no transaction is active/i.test(message);
+};
+
+// SQLite ends a transaction itself on errors like SQLITE_FULL or SQLITE_IOERR, leaving its ROLLBACK moot.
+// A savepoint rollback still fails then, so an enclosing transaction cannot go on writing outside one.
+const quietRollback = (
+  sql: string,
+  effect: Effect.Effect<ReadonlyArray<any>, SqlError>,
+): Effect.Effect<ReadonlyArray<any>, SqlError> =>
+  /^\s*ROLLBACK\s*$/i.test(sql)
+    ? Effect.catchIf(effect, isNoTransactionError, () => Effect.succeed([]))
+    : effect;
+
 // Read-transaction cleanup succeeds after worker exit because it can no longer change anything.
 const endsReadTransaction = (sql: string) => /^\s*ROLLBACK\b|^\s*COMMIT\b/i.test(sql);
 
@@ -853,13 +874,16 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
             }
           }
           if (statement === "COMMIT" || statement === "ROLLBACK") pendingSavepoints.length = 0;
-          return request({
-            sql: statement,
-            params: params ?? [],
-            cached: false,
-            values: false,
-            raw: false,
-          });
+          return quietRollback(
+            statement,
+            request({
+              sql: statement,
+              params: params ?? [],
+              cached: false,
+              values: false,
+              raw: false,
+            }),
+          );
         });
         return rowTransform ? Effect.map(effect, rowTransform) : effect;
       },
@@ -1489,11 +1513,16 @@ const makeJonesReader = Effect.fnUntraced(function* (
   };
 });
 
-const CHECKPOINT_FRAMES = 1000;
-const CHECKPOINT_IDLE_MS = 100;
+const CHECKPOINT_FRAMES = 4_000;
+// Under synchronous=NORMAL, app crashes lose nothing (WAL stays in the OS page cache), while
+// power loss or a kernel panic can roll back commits since the last completed checkpoint without
+// corruption. This targets a 30 s sync attempt; a pinned reader can delay sync indefinitely.
+const CHECKPOINT_MAX_AGE_MS = 30_000;
 const CHECKPOINT_NOTIFY_MS = 50;
 // If checkpoints fall behind constant writes, the writer checkpoints itself, delaying writes only.
-const WRITER_BACKSTOP_FRAMES = 10_000;
+// Sized well above CHECKPOINT_FRAMES because PASSIVE runs during active writes leave a tail that
+// grows the WAL across passes until a quiet gap lets it reset.
+const WRITER_BACKSTOP_FRAMES = 20_000;
 
 const checkpointWorkerSource = `
 const { parentPort, workerData } = require("node:worker_threads");
@@ -1501,7 +1530,8 @@ const { DatabaseSync } = require("node:sqlite");
 let db;
 let frames;
 let passive;
-let idle;
+let deadline;
+let lastAttempt = 0;
 const check = (force) => {
   if (db === undefined) {
     db = new DatabaseSync(workerData.filename);
@@ -1511,22 +1541,28 @@ const check = (force) => {
     frames = db.prepare("PRAGMA wal_checkpoint(NOOP)");
     passive = db.prepare("PRAGMA wal_checkpoint(PASSIVE)");
   }
-  const before = frames.get();
-  let state = before;
-  if (state.log - state.checkpointed >= workerData.frames || (force && state.log > state.checkpointed)) {
+  let state = frames.get();
+  // While a reader pins the WAL, count new frames instead of retrying on every writer reply.
+  if (state.log >= 0 && state.log < lastAttempt) lastAttempt = 0;
+  const added = state.log - Math.max(state.checkpointed, lastAttempt);
+  const attempted = added >= workerData.frames || (force && state.log > state.checkpointed);
+  if (attempted) {
+    lastAttempt = state.log;
     passive.get();
     state = frames.get();
+    if (state.log >= 0 && state.log < lastAttempt) lastAttempt = 0;
   }
-  // The WAL restarts only once every frame is checkpointed, so catch up when writes pause.
-  // A reader pinning the WAL stops progress; the next write retries instead of a timer loop.
-  const progressed = !force || state.checkpointed > before.checkpointed;
-  if (state.log > state.checkpointed && progressed) {
-    idle = setTimeout(() => run(true), workerData.idleMs);
+  const pending = state.busy || state.log > state.checkpointed;
+  if (force || attempted || !pending) {
+    clearTimeout(deadline);
+    deadline = undefined;
   }
+  // Retry even if a reader pinned frame zero and writes have stopped.
+  if (pending) deadline ??= setTimeout(() => run(true), workerData.maxAgeMs);
+  else lastAttempt = 0;
   parentPort.postMessage({ type: "checked", log: state.log, checkpointed: state.checkpointed });
 };
 const run = (force) => {
-  clearTimeout(idle);
   try {
     check(force);
   } catch (error) {
@@ -1558,7 +1594,11 @@ const startCheckpointWorker = Effect.fnUntraced(function* (filename: string, wri
     () =>
       new NodeWorkerThreads.Worker(checkpointWorkerSource, {
         eval: true,
-        workerData: { filename, frames: CHECKPOINT_FRAMES, idleMs: CHECKPOINT_IDLE_MS },
+        workerData: {
+          filename,
+          frames: CHECKPOINT_FRAMES,
+          maxAgeMs: CHECKPOINT_MAX_AGE_MS,
+        },
       }),
   );
   if (Result.isFailure(started)) {
@@ -1601,6 +1641,11 @@ const startCheckpointWorker = Effect.fnUntraced(function* (filename: string, wri
   };
 });
 
+// Jones's coordinated checkpoint worker keeps its own cadence: its admission and backpressure
+// accounting were qualified at 1000 frames with an idle catch-up, not upstream's 4000-frame,
+// 30 s maximum-age policy for uncoordinated writers.
+const JONES_CHECKPOINT_FRAMES = 1000;
+const CHECKPOINT_IDLE_MS = 100;
 const CHECKPOINT_BUSY_TIMEOUT_MS = 1000;
 const CHECKPOINT_BACKPRESSURE_FRAMES = 32_768;
 
@@ -1772,7 +1817,7 @@ const startJonesCheckpointWorker = Effect.fnUntraced(function* (
         eval: true,
         workerData: {
           filename,
-          frames: CHECKPOINT_FRAMES,
+          frames: JONES_CHECKPOINT_FRAMES,
           backpressureFrames: CHECKPOINT_BACKPRESSURE_FRAMES,
           busyTimeoutMs: CHECKPOINT_BUSY_TIMEOUT_MS,
           idleMs: CHECKPOINT_IDLE_MS,
@@ -1846,11 +1891,12 @@ const startJonesCheckpointWorker = Effect.fnUntraced(function* (
     generation++;
     readers.updateUnsafe({ generation, state: "uncertain" });
     try {
-      writer.exec(`PRAGMA wal_autocheckpoint = ${CHECKPOINT_FRAMES};`);
+      writer.exec(`PRAGMA wal_autocheckpoint = ${JONES_CHECKPOINT_FRAMES};`);
       const restored = readSafeSqliteInteger(
         writer.prepare("PRAGMA wal_autocheckpoint").get()?.wal_autocheckpoint,
       );
-      if (restored === CHECKPOINT_FRAMES) readers.updateUnsafe({ generation, state: "restored" });
+      if (restored === JONES_CHECKPOINT_FRAMES)
+        readers.updateUnsafe({ generation, state: "restored" });
     } catch {}
     wake();
     runFork(warn(reason));
@@ -1897,7 +1943,7 @@ const startJonesCheckpointWorker = Effect.fnUntraced(function* (
       checkAgain = true;
       return;
     }
-    if (!force && !gated() && log - checkpointed < CHECKPOINT_FRAMES) return;
+    if (!force && !gated() && log - checkpointed < JONES_CHECKPOINT_FRAMES) return;
     inFlight = ++nextId;
     try {
       send({
@@ -2044,7 +2090,7 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
   const [major = 0, minor = 0] = String(versionRow?.version).split(".").map(Number);
   // NOOP on older SQLite is PASSIVE: keep SQLite's own bounded fallback there.
   if (!transactionStateAvailable() || major < 3 || (major === 3 && minor < 51)) {
-    yield* query(`PRAGMA wal_autocheckpoint = ${CHECKPOINT_FRAMES}`);
+    yield* query(`PRAGMA wal_autocheckpoint = ${JONES_CHECKPOINT_FRAMES}`);
     return undefined;
   }
   const worker = yield* Effect.try({
@@ -2053,7 +2099,7 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
         eval: true,
         workerData: {
           filename,
-          frames: CHECKPOINT_FRAMES,
+          frames: JONES_CHECKPOINT_FRAMES,
           backpressureFrames: CHECKPOINT_BACKPRESSURE_FRAMES,
           busyTimeoutMs: CHECKPOINT_BUSY_TIMEOUT_MS,
           idleMs: CHECKPOINT_IDLE_MS,
@@ -2062,7 +2108,7 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
     catch: (cause) => failed(cause, "Failed to start checkpoint worker", "open"),
   }).pipe(Effect.orElseSucceed(() => undefined));
   if (worker === undefined) {
-    yield* query(`PRAGMA wal_autocheckpoint = ${CHECKPOINT_FRAMES}`);
+    yield* query(`PRAGMA wal_autocheckpoint = ${JONES_CHECKPOINT_FRAMES}`);
     return undefined;
   }
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
@@ -2121,11 +2167,11 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
         try: () => worker.terminate(),
         catch: (cause) => failed(cause, "Checkpoint retirement is unproved", "close"),
       }).pipe(
-        Effect.andThen(query(`PRAGMA wal_autocheckpoint = ${CHECKPOINT_FRAMES}`)),
+        Effect.andThen(query(`PRAGMA wal_autocheckpoint = ${JONES_CHECKPOINT_FRAMES}`)),
         Effect.andThen(query("PRAGMA wal_autocheckpoint")),
         Effect.tap((rows) =>
           Effect.sync(() => {
-            fallbackReady = Number(rows[0]?.wal_autocheckpoint) === CHECKPOINT_FRAMES;
+            fallbackReady = Number(rows[0]?.wal_autocheckpoint) === JONES_CHECKPOINT_FRAMES;
             if (!fallbackReady)
               fallbackFailure = failed(
                 new Error("Checkpoint fallback was not restored"),
@@ -2164,7 +2210,7 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
       return;
     }
     if (inFlight !== undefined) return;
-    if (!force && !uncertain && !pressure && log - checkpointed < CHECKPOINT_FRAMES) return;
+    if (!force && !uncertain && !pressure && log - checkpointed < JONES_CHECKPOINT_FRAMES) return;
     inFlight = ++nextId;
     send({ type: "check", id: inFlight, generation, journalSizeLimit: sizeLimit, force });
   };
@@ -2534,8 +2580,9 @@ const make = Effect.fn("makeWithDatabase")(function* (
         );
       },
       executeUnprepared(sql, params, rowTransform) {
-        const effect = prepare(sql).pipe(
-          Effect.flatMap((statement) => runStatement(statement, params ?? [])),
+        const effect = quietRollback(
+          sql,
+          prepare(sql).pipe(Effect.flatMap((statement) => runStatement(statement, params ?? []))),
         );
         return rowTransform ? Effect.map(effect, rowTransform) : effect;
       },
@@ -2904,17 +2951,6 @@ const make = Effect.fn("makeWithDatabase")(function* (
     ),
   );
 
-  const isNoTransactionError = (error: SqlError): boolean => {
-    const cause = error.reason.cause;
-    const message =
-      typeof cause === "string"
-        ? cause
-        : Predicate.hasProperty(cause, "message") && typeof cause.message === "string"
-          ? cause.message
-          : "";
-    return /no transaction is active/i.test(message);
-  };
-
   const client: Client.SqlClient = yield* Client.make({
     driver: "node:sqlite",
     acquirer: transactionAcquirer,
@@ -2926,11 +2962,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
     rollback,
     // SQLite can leave the transaction open after a deferred constraint rejects COMMIT.
     onCommitFailure: (connection) =>
-      Effect.catchIf(
-        connection.executeUnprepared(rollback, [], undefined),
-        isNoTransactionError,
-        () => Effect.void,
-      ).pipe(Effect.asVoid),
+      Effect.asVoid(connection.executeUnprepared(rollback, [], undefined)),
     spanAttributes: [
       ...(options.spanAttributes ? Object.entries(options.spanAttributes) : []),
       [ATTR_DB_SYSTEM_NAME, "sqlite"],

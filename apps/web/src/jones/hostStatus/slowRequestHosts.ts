@@ -1,5 +1,5 @@
 import type { EnvironmentRpcRequestObservation } from "@t3tools/client-runtime/rpc";
-import { getActiveLocale } from "../../i18n/messages";
+import { getActiveLocale } from "../i18n/messages";
 import { installDeviceNames } from "../installStatus/deviceNames";
 
 export function slowRequestHosts(

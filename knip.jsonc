@@ -13,6 +13,8 @@
         "playwright.config.ts",
         // CodeRabbit loads its configuration by filename.
         ".coderabbit.config.ts",
+        // scripts/i18n-untranslated.ts passes it to `vp lint --config`.
+        "vite.i18n-audit.config.ts",
         ".github/scripts/thread-transfer-report.cjs",
         // Retained upstream helper; its publishing workflow stays disabled in Jones.
         ".github/scripts/mirror-play-apk.cjs",
@@ -32,7 +34,7 @@
       // Knip loads its preprocessor through a CLI option; native verification and
       // worktree setup (from t3.json) run directly. release-desktop.yml bundles the
       // Windows verify script with esbuild through a path knip does not trace,
-      // electron-builder loads the macOS signer and the Linux afterPack hook by path, and mobile-e2e.ts runs
+      // electron-builder loads the macOS signer and the macOS and Linux afterPack hooks by path, and mobile-e2e.ts runs
       // agent-device's CLI by path, and mobile-behavior.ts spawns its runner by path.
       // release-desktop.yml runs the desktop launch check through xvfb-run, which knip
       // does not trace.
@@ -50,6 +52,7 @@
         // Retained release CLI; the release workflow that runs it stays disabled for this sync.
         "generate-release-notes.ts",
         "linux-after-pack.ts",
+        "macos-after-pack.ts",
         "mobile-behavior/fake-fx.ts",
         "mobile-behavior/run.ts",
         "mobile-native-client.ts",
@@ -98,7 +101,7 @@
         "jones/native-enrollment/sea-fixture.node-test.mjs",
         "jones/publish-ui-variation.ts",
       ],
-      "ignoreDependencies": ["agent-device", "esbuild"],
+      "ignoreDependencies": ["agent-device"],
       // The `t3` npm package's files: copied into the package, never imported.
       // knip-check.test.ts writes a throwaway project to .knip-test-*, which a
       // knip run beside it in check:changed must not report.
@@ -121,6 +124,8 @@
         "src/jones/updates/*.ts",
         "src/jones/updates/preparation/packagedDarwinStageRepro.ts",
         "src/claude-history-worker.ts!",
+        // The server reads these scripts as text and embeds them in the CLI bundle.
+        "src/**/*.raw.{js,mjs,cjs}!",
         "scripts/cli.ts",
         "scripts/fetch-expo-schema.ts",
         "scripts/probe-claude-fork-local-rollback-replay.ts",
@@ -144,8 +149,12 @@
         // graphqlgen reads its config.
         "graphql.config.ts",
       ],
-      // The generated operations export every selection's class.
-      "ignoreIssues": { "**/*.graphql.ts": ["exports", "types", "namespaceMembers"] },
+      // The generated operations export every selection's class. Upstream's ProviderAutoUpdate
+      // layer stays unwired: the Jones provider updater owns `autoUpdateProviders` (server.ts).
+      "ignoreIssues": {
+        "**/*.graphql.ts": ["exports", "types", "namespaceMembers"],
+        "src/provider/ProviderAutoUpdate.ts": ["exports"],
+      },
       // Keep the transitive Effect runtime pinned for standalone npm installs.
       // The Vite+ web build prerequisite.
       // Native and disk-loaded provider packages stay external to the bundle; the
@@ -243,9 +252,12 @@
         // Retained upstream host-pressure warning component; its thread-row helper export is unmounted in Jones.
         "src/components/sidebar/SidebarHostPressureWarning.tsx": ["exports"],
       },
-      // Upstream sidebar widgets retained for sync; Jones Code does not mount them.
+      // Upstream sidebar widgets retained for sync; Jones Code does not mount them. The
+      // project-scope menu and its environment filter wait on the owner decision on
+      // unifying the filters.
       "ignore": [
         "src/components/sidebar/SidebarProjectScopeMenu.tsx",
+        "src/components/sidebar/SidebarEnvironmentFilter.tsx",
         "src/components/sidebar/SidebarThreadHostPressure.tsx",
       ],
     },
@@ -323,9 +335,13 @@
         "src/preload.mjs",
       ],
     },
+    "infra/state-key": {
+      "entry": ["alchemy.run.ts!"],
+    },
     "infra/relay": {
       // Alchemy loads src/worker.ts as the Worker entry and reads its default export.
       "entry": ["alchemy.run.ts!", "src/persistence/schema.ts!", "src/worker.ts!"],
+      "vitest": { "entry": ["{src,stories}/**/*.{test,story}.ts"] },
     },
     "packages/client-runtime": {
       "includeEntryExports": true,
@@ -339,6 +355,11 @@
     "packages/*": {
       // These workspace packages are private to this monorepo.
       "includeEntryExports": true,
+    },
+    "packages/shared": {
+      "includeEntryExports": true,
+      // The HTML render generator bundles these entries by path.
+      "entry": ["src/htmlRender/{bootstrap,escape,filePreviewScroll,nativeOpenImage}.js!"],
     },
     "packages/effect-acp": {
       "includeEntryExports": true,

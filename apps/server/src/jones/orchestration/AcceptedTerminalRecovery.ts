@@ -21,7 +21,7 @@ import * as Stream from "effect/Stream";
 import * as SqlError from "effect/sql/SqlError";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 
-type Terminal = Extract<ProviderAdapter.ProviderAdapterV2Event, { readonly type: "turn.terminal" }>;
+type Terminal = Extract<ProviderAdapter.ProviderAdapterEvent, { readonly type: "turn.terminal" }>;
 type CurrentWrite = Parameters<EventSink.EventSinkV2["Service"]["writeIfRunCurrent"]>[0];
 type ProviderOwnerWrite = Parameters<
   EventSink.EventSinkV2["Service"]["writeIfProviderThreadOwner"]

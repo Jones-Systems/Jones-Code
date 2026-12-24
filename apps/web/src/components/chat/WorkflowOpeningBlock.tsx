@@ -23,7 +23,7 @@ import { providersIgnoringCheckedAtAtom } from "../../state/server";
 import ChatMarkdown from "../ChatMarkdown";
 import { Button } from "../ui/button";
 import { SubagentHoverTooltip } from "../../jones/remoteAgentLineage/SubagentHoverTooltip";
-import { AgentElapsed } from "./AgentElapsed";
+import { WorkflowMemberElapsed } from "./AgentElapsed";
 import { findRevealRef } from "./markdownFindContext";
 import { useTallEnoughToFold } from "./useTallEnoughToFold";
 import { SubagentTooltipContent } from "./SubagentTooltipContent";
@@ -72,7 +72,11 @@ export function WorkflowOpeningBlock(props: {
           <p className="text-2xs font-medium text-muted-foreground">
             <T>Workflow started</T>
           </p>
-          <h3 className="truncate text-sm font-medium text-foreground" data-thread-find-text="true">
+          <h3
+            dir="auto"
+            className="truncate text-sm font-medium text-foreground"
+            data-thread-find-text="true"
+          >
             {headline.title}
           </h3>
           {headline.description ? (
@@ -90,7 +94,7 @@ export function WorkflowOpeningBlock(props: {
       {phases.map((phase) => (
         <section key={phase.index} aria-label={gt`${{ title: phase.title }} phase`}>
           <h4 className="flex items-baseline gap-2 px-2 pb-0.5 text-2xs font-medium text-muted-foreground">
-            <span className="min-w-0 truncate" data-thread-find-text="true">
+            <span dir="auto" className="min-w-0 truncate" data-thread-find-text="true">
               {phase.title}
             </span>
             <span className="shrink-0 font-normal tabular-nums">
@@ -140,9 +144,12 @@ function WorkflowMemberRow(props: {
         status={member.status}
       />
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-xs font-medium text-foreground">{member.title}</span>
+        <span dir="auto" className="block truncate text-xs font-medium text-foreground">
+          {member.title}
+        </span>
         {detail ? (
           <span
+            dir="auto"
             className={cn(
               "block truncate text-2xs leading-relaxed",
               failed ? "text-destructive" : "text-muted-foreground",
@@ -152,9 +159,9 @@ function WorkflowMemberRow(props: {
           </span>
         ) : null}
       </span>
-      {member.startedAt ? (
+      {member.cached || member.startedAt ? (
         <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-          <AgentElapsed agent={member} />
+          <WorkflowMemberElapsed member={member} />
         </span>
       ) : null}
       {threadId !== null ? (
@@ -201,7 +208,7 @@ function WorkflowMemberRow(props: {
           )}
           providers={props.providers}
           driver={props.driver}
-          elapsed={<AgentElapsed agent={member} />}
+          elapsed={<WorkflowMemberElapsed member={member} />}
           status={member.status}
           result={member.result ?? member.error}
           progress={member.progress}

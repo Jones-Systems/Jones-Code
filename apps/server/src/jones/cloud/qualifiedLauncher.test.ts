@@ -1789,7 +1789,9 @@ it("does not accept an Install whose admission outlasted the server's exchange",
       assert.equal(readMarker(NodePath.join(base, "userdata", "statev2.sqlite")), "before");
     },
     undefined,
-    { now: () => (++clock === 1 ? 0 : 60_000) },
+    // Past the launcher's 25s exchange fence, but inside the 30s window in which an
+    // unkeyed request still gets its rejection; later, upstream sends no reply.
+    { now: () => (++clock === 1 ? 0 : 27_000) },
   );
 });
 

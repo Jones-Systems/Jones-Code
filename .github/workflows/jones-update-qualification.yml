@@ -18,6 +18,7 @@ on:
       - apps/web/src/jones/updates/**
       - apps/web/src/jones/installStatus/**
       - apps/web/src/jones/fleetUpdates/**
+      - apps/web/src/jones/i18n/messages.ts
       - apps/web/jones-install-fixture.html
       - apps/web/vite.install-preview.config.ts
       - apps/web/src/state/desktopUpdate.ts
@@ -258,6 +259,7 @@ jobs:
             'apps/web/src/jones/updates/**'
             'apps/web/src/jones/installStatus/**'
             'apps/web/src/jones/fleetUpdates/**'
+            'apps/web/src/jones/i18n/messages.ts'
             'apps/web/jones-install-fixture.html'
             'apps/web/vite.install-preview.config.ts'
             'apps/web/src/state/desktopUpdate.ts'
@@ -510,6 +512,7 @@ jobs:
               apps/web/src/jones/updates/
               apps/web/src/jones/installStatus/
               apps/web/src/jones/fleetUpdates/
+              apps/web/src/jones/i18n/messages.ts
               packages/client-runtime/src/jones/updates/
               packages/client-runtime/src/jones/fleetUpdates/
               packages/client-runtime/src/jones/installPlan/

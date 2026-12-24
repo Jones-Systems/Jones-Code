@@ -9,10 +9,37 @@ import { ServerCompute } from "../serverCompute/ServerCompute.ts";
 import { ComputeFailure, computeFailure } from "../serverCompute/failure.ts";
 import { WorkspaceSearchProbe } from "../serverCompute/searchProbeClient.ts";
 import { runProbeCommand } from "../workspace/SearchGitProbe.ts";
+import { canPrefilterWholeWord } from "../workspace/contentSearchWords.ts";
 import { probeFailure } from "../serverCompute/searchProbeProtocol.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import * as NativeSearchRuntime from "../workspace/nativeSearchRuntime.ts";
 import type { WorkspaceJobs } from "./computeContract.ts";
+
+// The worker selects git's word prefilter from its lease's content search; the fixture has no
+// lease, so the search it is serving stands in for it.
+const FixtureContentSearch = Context.Reference<
+  WorkspaceJobs["searchContents"]["input"] | undefined
+>("t3/jones/serverParallelism/nativeWorkspace.testkit/FixtureContentSearch", {
+  defaultValue: () => undefined,
+});
+
+/** Serves a runtime's content searches as the fixture probe's lease would see them. */
+export const withFixtureContentSearch = <
+  A,
+  E,
+  R,
+  Index extends {
+    readonly searchContents: (
+      input: WorkspaceJobs["searchContents"]["input"],
+    ) => Effect.Effect<A, E, R>;
+  },
+>(
+  index: Index,
+): Index => ({
+  ...index,
+  searchContents: (input: WorkspaceJobs["searchContents"]["input"]) =>
+    index.searchContents(input).pipe(Effect.provideService(FixtureContentSearch, input)),
+});
 
 /** In-process algorithm fixture only. It uses fixed real Git operations but
  * supplies no FD4/native-custody evidence; those gates use the actual worker. */
@@ -24,14 +51,16 @@ export const nativeSearchProbeTestLayer = (cwd: string, wholeWord = false) =>
       let epoch = 0;
       return WorkspaceSearchProbe.of({
         run: (input) =>
-          runProbeCommand(
-            vcs,
-            input,
-            input.kind === "ignoredCandidates" || input.kind === "repositoryPresence"
-              ? `${cwd}${input.repository ? `/${input.repository}` : ""}`
-              : cwd,
-            () => 30_000,
-            wholeWord,
+          Effect.flatMap(FixtureContentSearch, (search) =>
+            runProbeCommand(
+              vcs,
+              input,
+              input.kind === "ignoredCandidates" || input.kind === "repositoryPresence"
+                ? `${cwd}${input.repository ? `/${input.repository}` : ""}`
+                : cwd,
+              () => 30_000,
+              wholeWord || (search !== undefined && canPrefilterWholeWord(search)),
+            ),
           ).pipe(
             Effect.map(({ output }) => ({
               ...output,
@@ -116,7 +145,7 @@ export const nativeWorkspaceTestLayer = Layer.effect(
           } = {
             list: () => index.list(),
             search: (value) => index.search(value.query, value.limit, value.kind, value.imageOnly),
-            searchContents: (value) => index.searchContents(value),
+            searchContents: (value) => withFixtureContentSearch(index).searchContents(value),
             refresh: (mode) => index.refresh(mode),
             refreshContent: () => index.refreshContent(),
           };

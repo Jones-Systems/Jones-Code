@@ -53,11 +53,11 @@
       "to": "apps/server/src/jones/taskContinuation/TaskContinuationStore.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts",
       "to": "apps/server/src/jones/taskContinuation/requiredNativeSession.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts",
       "to": "apps/server/src/jones/taskContinuation/claudeNativeSessionProof.ts"
     },
     {
@@ -65,7 +65,7 @@
       "to": "packages/contracts/src/jones/taskContinuation.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts",
       "to": "apps/server/src/jones/taskContinuation/requiredNativeSession.ts"
     },
     {
@@ -81,11 +81,11 @@
       "to": "packages/contracts/src/jones/delegatedTaskNativeSession.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts",
       "to": "apps/server/src/jones/taskContinuation/requiredNativeSession.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
       "to": "apps/server/src/jones/taskContinuation/requiredNativeSession.ts"
     },
     {

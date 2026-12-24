@@ -546,6 +546,19 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
   });
   primaryFixtureAdmission.admit();
   using delivery = deferFakeSends();
+  // A first New worktree send reads the picker's base refs before it launches; an empty
+  // repository leaves the base to the server, which launches without a base ref.
+  using _refs = worktree
+    ? answerRpc(WS_METHODS.vcsListRefs, () =>
+        Effect.succeed({
+          refs: [],
+          isRepo: true,
+          hasPrimaryRemote: false,
+          nextCursor: null,
+          totalCount: 0,
+        }),
+      )
+    : undefined;
   await updateFakeServerConfig((config) => ({
     ...config,
     environment: {

@@ -1,4 +1,7 @@
-import type { ForkSessionOptions } from "@anthropic-ai/claude-agent-sdk";
+import type {
+  ForkSessionOptions,
+  GetSubagentMessagesOptions,
+} from "@anthropic-ai/claude-agent-sdk";
 import { spawnAndCollect } from "@t3tools/provider-core/server/snapshotProbe";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
@@ -9,9 +12,11 @@ import * as ChildProcess from "effect/process/ChildProcess";
 const encodeOptions = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 export interface ClaudeHistoryWorkerInput {
-  readonly method: "forkSession" | "getSessionMessages";
+  readonly method: "forkSession" | "getSessionMessages" | "getSubagentMessages";
   readonly sessionId: string;
-  readonly options?: ForkSessionOptions;
+  readonly options?:
+    | ForkSessionOptions
+    | (GetSubagentMessagesOptions & { readonly agentId: string });
   readonly environment: NodeJS.ProcessEnv;
 }
 
@@ -49,8 +54,6 @@ export const launchClaudeHistoryWorker = Effect.fnUntraced(function* (
       },
     ),
     // Complete session histories have no status-probe size limit; stderr stays bounded.
-    input.method === "getSessionMessages"
-      ? { maxStdoutBytes: Number.POSITIVE_INFINITY }
-      : undefined,
+    input.method === "forkSession" ? undefined : { maxStdoutBytes: Number.POSITIVE_INFINITY },
   ).pipe(Effect.timeout("30 seconds"));
 });

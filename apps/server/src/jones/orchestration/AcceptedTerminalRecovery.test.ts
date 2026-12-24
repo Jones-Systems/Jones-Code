@@ -97,7 +97,7 @@ const terminal = {
     startedAt: now,
     completedAt: now,
   },
-} satisfies Extract<ProviderAdapter.ProviderAdapterV2Event, { readonly type: "turn.terminal" }>;
+} satisfies Extract<ProviderAdapter.ProviderAdapterEvent, { readonly type: "turn.terminal" }>;
 const thread: OrchestrationV2AppThread = {
   id: threadId,
   projectId: ProjectId.make("project:accepted-terminal"),
@@ -731,10 +731,7 @@ describe("accepted terminal recovery properties", () => {
   const pick = <const A>(values: ReadonlyArray<A>) =>
     Arbitrary.map(int(0, values.length - 1), (index) => values[index]!);
 
-  type Terminal = Extract<
-    ProviderAdapter.ProviderAdapterV2Event,
-    { readonly type: "turn.terminal" }
-  >;
+  type Terminal = Extract<ProviderAdapter.ProviderAdapterEvent, { readonly type: "turn.terminal" }>;
   type Publish = Effect.Success<typeof makeTerminalPublisher>;
   type Publication = Parameters<Publish>[2];
   type Result = Effect.Success<ReturnType<Publish>>;

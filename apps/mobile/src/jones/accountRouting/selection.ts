@@ -9,7 +9,7 @@ import {
 } from "@t3tools/contracts";
 import { msg } from "gt-react-native";
 
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/currentMessages";
 import type { ModelOption, ProviderGroup } from "../../lib/modelOptions";
 
 const driverLabels = {

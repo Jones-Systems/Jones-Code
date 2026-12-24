@@ -1563,7 +1563,9 @@ it.effect.each([
   "new user",
   "other answer",
   "changed origin",
+  "agent-sent answer",
   "owner answer",
+  "owner answer saved as the server",
 ] as const)("binds approval to the interactive run or its exact queued answer (%s)", (kind) =>
   Effect.gen(function* () {
     const f = yield* setup;
@@ -1571,13 +1573,14 @@ it.effect.each([
     yield* f.answer(p, "Approve");
     if (kind !== "changed origin") {
       f.state.runId = "later";
-      f.state.messageId = kind.endsWith("answer")
-        ? "async-answer:" + (kind === "owner answer" ? p.requestId : "other")
+      f.state.messageId = kind.includes("answer")
+        ? "async-answer:" + (kind === "other answer" ? "other" : p.requestId)
         : "later";
-      f.state.source = kind.endsWith("answer") ? "server" : "web";
+      f.state.source =
+        kind === "agent-sent answer" ? "mcp" : kind.endsWith("as the server") ? "server" : "web";
     }
     f.state.scheduled = kind === "scheduled" || kind === "changed origin";
-    const legitimate = kind === "owner answer";
+    const legitimate = kind.startsWith("owner answer");
     expect((yield* f.propose()).state).toBe(legitimate ? "approved" : "refused");
     expect((yield* f.receipt()).state).toBe(legitimate ? "approved" : "refused");
     expect((yield* f.retire(p)).state).toBe(legitimate ? "retired" : "refused");

@@ -80,6 +80,8 @@ export interface WatchLoops<E> {
   readonly sweep: Effect.Effect<boolean>;
   /** Runs after each sweep. */
   readonly follow: Effect.Effect<void>;
+  /** Wraps each sweep with what follows it, so both can share what they read. */
+  readonly together?: <A, E2, R>(effect: Effect.Effect<A, E2, R>) => Effect.Effect<A, E2, R>;
   /** The watches waiting on checks, from the local database. */
   readonly awaited: Effect.Effect<ReadonlyArray<AwaitedWatch>, E>;
   /** Reads the named pull requests from the host whatever is remembered about them. */
@@ -163,17 +165,20 @@ export const superviseWatches = Effect.fn("PullRequestWatch.supervise")(function
     nudge = Deferred.makeUnsafe<void>();
     return Deferred.await(nudge).pipe(Effect.timeoutOption(SWEEP_EVERY_MS));
   });
+  const sweepAndFollow = Effect.gen(function* () {
+    if (yield* loops.sweep) {
+      lastSweepAwake = (yield* lookAtClock) - slept;
+      yield* registry.beat(SWEEP_LOOP);
+      sleptSinceBeat = 0;
+      restarts = 0;
+    }
+    yield* loops.follow;
+  });
   const sweepLoop = Effect.gen(function* () {
     yield* lookAtClock;
     sleptSinceBeat = 0;
     while (true) {
-      if (yield* loops.sweep) {
-        lastSweepAwake = (yield* lookAtClock) - slept;
-        yield* registry.beat(SWEEP_LOOP);
-        sleptSinceBeat = 0;
-        restarts = 0;
-      }
-      yield* loops.follow;
+      yield* loops.together?.(sweepAndFollow) ?? sweepAndFollow;
       yield* waitForNextSweep;
     }
   });
