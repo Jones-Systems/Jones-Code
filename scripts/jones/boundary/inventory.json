@@ -1556,6 +1556,7 @@
     "apps/server/src/peer/PeerLinks.testkit.ts": "jones-tests-in-upstream",
     "apps/server/src/peer/PeerLinks.ts": "hook",
     "apps/server/src/peer/PeerMcpClient.test.ts": "jones-tests-in-upstream",
+    "apps/server/src/peer/PeerThreadRelay.test.ts": "jones-tests-in-upstream",
     "apps/server/src/peer/PeerMcpClient.ts": "hook",
     "apps/server/src/peer/RemoteDelegation.test.ts": "jones-tests-in-upstream",
     "apps/server/src/peer/RemoteDelegation.ts": "hook",

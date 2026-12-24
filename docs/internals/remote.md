@@ -101,6 +101,15 @@ Unlinking on the linking side only forgets the token.
   [`linkRequestTarget`](../../packages/client-runtime/src/linkRequest.ts) names
   a machine for it only when the client already reaches exactly one machine
   there. An address alone never moves an unexpired link to another address.
+- **The receiving side owns a link's expiry.** It renews the session when the
+  link is used and answers each call, stream and read with
+  `T3-Link-Expires-At`. The linking side stores that end only when it is later
+  and the link has not been replaced since; it never extends a link on its own.
+  Every caller that gets such an answer must store it, or a link in daily use
+  still ends here, and a history mirror then purges its replica. Receipt lookups
+  are the exception: they never change the stored link. A receiving side that
+  predates renewal sends no header, so the link keeps its original 30 days on
+  both sides.
 - **All callers on one side share the link's single session on the other**,
   so idempotency keys are hashed with the caller's namespace before they
   leave. Without that, two agents reusing a key would collide on the far side.
