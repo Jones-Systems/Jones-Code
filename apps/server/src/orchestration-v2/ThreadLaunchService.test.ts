@@ -1022,8 +1022,8 @@ const launchInExistingTaskFolder = <E>(
     }),
   );
 
-// Jones: OWNER DECISION pending. Upstream renames a reused checkout's temporary branch and moves
-// its other threads along; a Jones launch renames only a checkout it created itself.
+// Jones: a launch renames only a checkout it created itself. Upstream also renames a reused
+// checkout's temporary branch and moves its other threads along.
 it.live("an existing task folder keeps its branch in every checkout and thread", () =>
   launchInExistingTaskFolder("launch-existing-folder-", ({ projectPath, api, branch, current }) =>
     Effect.gen(function* () {
