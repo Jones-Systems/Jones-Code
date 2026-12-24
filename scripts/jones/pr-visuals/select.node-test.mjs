@@ -12,7 +12,7 @@ import {
 const registry = loadRegistry();
 const SCENE_DIRECTORY = "apps/web/src/jones/prVisuals/scenes";
 
-NodeTest.test("the committed registry declares six scenes", () => {
+NodeTest.test("the committed registry declares seven scenes", () => {
   NodeAssert.deepEqual(
     registry.scenarios.map((scenario) => scenario.id),
     [
@@ -22,6 +22,7 @@ NodeTest.test("the committed registry declares six scenes", () => {
       "rightPanelAndDiff",
       "commandPalette",
       "settingsAppearance",
+      "settingsStorage",
     ],
   );
   NodeAssert.deepEqual(
@@ -33,6 +34,7 @@ NodeTest.test("the committed registry declares six scenes", () => {
       "Right Panel & Diff View",
       "Command Palette",
       "Environment permissions and appearance",
+      "Old database copies in Maintenance settings",
     ],
   );
   for (const scenario of registry.scenarios) {

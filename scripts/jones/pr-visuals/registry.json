@@ -79,6 +79,15 @@
         "apps/web/src/jones/workspaceInspection/ProjectExclusions.tsx",
         "apps/web/src/jones/worktreePublish/WorktreePublishSettings.tsx"
       ]
+    },
+    {
+      "id": "settingsStorage",
+      "title": "Old database copies in Maintenance settings",
+      "defaultThemes": ["dark", "light"],
+      "covers": [
+        "apps/web/src/components/settings/StorageSettings.tsx",
+        "apps/web/src/jones/settings/OldDatabaseCopies.tsx"
+      ]
     }
   ]
 }

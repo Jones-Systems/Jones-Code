@@ -175,6 +175,10 @@
       "types": "./src/jones/hostStartAdmission.ts",
       "import": "./src/jones/hostStartAdmission.ts"
     },
+    "./jones/installCopies": {
+      "types": "./src/jones/installCopies.ts",
+      "import": "./src/jones/installCopies.ts"
+    },
     "./jones/progressTripwire": {
       "types": "./src/jones/progressTripwire.ts",
       "import": "./src/jones/progressTripwire.ts"

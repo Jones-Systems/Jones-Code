@@ -94,6 +94,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.serverReclaimDatabaseSpace]: "server",
   [WS_METHODS.serverGetHostStartAdmission]: "server",
   [WS_METHODS.serverSetHostStartAdmissionMode]: "server",
+  [WS_METHODS.serverGetInstallCopies]: "server",
   [WS_METHODS.peerLinksList]: "peerLinks",
   [WS_METHODS.peerLinksGetSourceReadGrants]: "peerLinks",
   [WS_METHODS.peerLinksSetSourceReadGrant]: "peerLinks",

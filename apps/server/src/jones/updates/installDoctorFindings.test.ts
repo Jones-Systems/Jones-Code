@@ -49,7 +49,10 @@ describe("retentionInspection", () => {
   });
 
   it.each([
-    ["propose", "Nothing is removed until Install retention is set to Retire in Storage settings."],
+    [
+      "propose",
+      "Nothing is removed until Install retention is set to Retire in Settings → Maintenance.",
+    ],
     ["retire", "Jones Code removes them at its next start."],
   ])("names the older database copies on offer in %s mode", (mode, next) => {
     const inspection = retentionInspection({
@@ -62,6 +65,39 @@ describe("retentionInspection", () => {
     expect(formatDoctorFindings([], inspection)).toContain(
       `Older database copies: 2 (48.2 GB) can be removed; the running version's rollback copy stays. ${next}`,
     );
+  });
+});
+
+describe("set-aside databases and interrupted cleanup", () => {
+  const base = { protocol: 1, operation: "install-retention" } as const;
+
+  it("separates set-aside databases it may remove from ones it leaves alone", () => {
+    const inspection = retentionInspection({
+      ...base,
+      mode: "propose",
+      setAsideCandidates: [{ bytes: 10_000_000_000 }],
+      uncovered: { copies: 2, bytes: 20_000_000_000 },
+    });
+    const lines = formatDoctorFindings([], inspection);
+    expect(lines).toContain(
+      "Databases set aside by rolled-back updates: 1 (10.0 GB) can be removed. Nothing is removed until Install retention is set to Retire in Settings → Maintenance.",
+    );
+    expect(lines).toContain("Not covered by this cleanup: 2 set-aside copies (20.0 GB).");
+  });
+
+  it("says how an interrupted cleanup finishes instead of asking for reconciliation", () => {
+    const [finding] = doctorFindings(
+      doctor([]),
+      retentionInspection({
+        ...base,
+        status: "held",
+        reason: "database-retirement-pending:abc",
+        resumable: true,
+      }),
+    );
+    expect(finding).toMatchObject({ severity: "holds-cleanup-only", fixable: false });
+    expect(finding?.hint).toContain("Jones Code finishes it at its next start");
+    expect(finding?.hint).not.toContain("reconcile");
   });
 });
 
