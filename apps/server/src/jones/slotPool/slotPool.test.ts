@@ -756,6 +756,8 @@ describe("Server-Side Slot Pool", () => {
           swapWindowMs: 20_000,
           swapThresholdMiBPerSec: 150,
           swapRecheckMs: 30_000,
+          loadHoldEnabled: false,
+          loadThresholdPercent: 150,
         },
       });
       const { launches, serviceLayer } = makeTestHarness({ brokerLayer });
