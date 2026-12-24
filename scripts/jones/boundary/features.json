@@ -5408,6 +5408,17 @@
         "apps/web/src/jones/device/DeviceStreamView.touch.browser.test.tsx"
       ],
       "scope": "Adds a Full or Smaller video size for an iOS simulator to the device Tools panel. The server proxy, direct media policy and standalone gateway accept only PATCH with maxDimension 0 or 1280 and operate scope, and let read scope see the current value. The upstream proxy, its test, the CORS test, the workspace and the Tools panel keep small hooks."
+    },
+    {
+      "id": "browser-engine",
+      "tests": [
+        "apps/server/src/jones/browserEngine/EngineContexts.test.ts",
+        "apps/server/src/jones/browserEngine/installedChrome.test.ts",
+        "apps/web/src/jones/browserEngine/BrowserEngineSettings.browser.test.tsx",
+        "apps/server/src/preview/Manager.test.ts",
+        "apps/server/scripts/jones/currentFixtures.test.ts"
+      ],
+      "scope": "An opt-in, macOS-only server setting draws server browser tabs with the installed Google Chrome, hidden and with its own profile folders. The Jones pool plugs into the upstream contexts provider and reuses the upstream launch. ServerBrowser keeps two optional hooks: the engine name for a tab, and a screencast restart for the first frame Chrome leaves out. Manager stores the engine name in the tab snapshot, and the right-panel tooltip shows it."
     }
   ]
 }
