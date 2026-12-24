@@ -17080,6 +17080,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 return yield* withProducer(runtime.ensureThread(value));
               }),
             ),
+          refusesNewConversations: Effect.sync(
+            () => hasUnknownNativeStart() || startup.isUncertain(currentProducer),
+          ),
           resumeThread: (value) =>
             withStartupPermit(
               "resume",
