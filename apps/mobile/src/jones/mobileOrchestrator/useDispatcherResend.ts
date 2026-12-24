@@ -7,7 +7,10 @@ import {
   readPreparedThreadTurnDeliveryEvidence,
   threadTurnDeliveryStatus,
 } from "@t3tools/client-runtime/jones/deliveryEvidence";
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import {
+  squashAtomCommandFailure,
+  type AtomCommandResult,
+} from "@t3tools/client-runtime/state/runtime";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import * as Option from "effect/Option";
 import { useRef } from "react";
@@ -40,6 +43,33 @@ function currentResendId(target: DispatcherRecoveryTarget) {
   );
 }
 
+type Prepared = Parameters<typeof readPreparedThreadTurnDeliveryEvidence>[1];
+
+/** One attempt. React Compiler cannot lower this try/catch inside the hook. */
+async function deliverResend<PrepareError, Accepted, DispatchError>(attempt: {
+  readonly stillSafe: () => boolean;
+  readonly claim: (() => Promise<boolean>) | undefined;
+  readonly prepare: () => Promise<AtomCommandResult<Prepared, PrepareError>>;
+  readonly dispatch: (prepared: Prepared) => Promise<AtomCommandResult<Accepted, DispatchError>>;
+}) {
+  let issued = false;
+  try {
+    const prepared = await attempt.prepare();
+    if (prepared._tag !== "Success" || !attempt.stillSafe()) return "unprepared";
+    if (attempt.claim && !(await attempt.claim())) return "unprepared";
+    if (!attempt.stillSafe()) return "rejected";
+    issued = true;
+    const result = await attempt.dispatch(prepared.value);
+    return result._tag === "Success"
+      ? "accepted"
+      : threadTurnDeliveryStatus(
+          readPreparedThreadTurnDeliveryEvidence(squashAtomCommandFailure(result), prepared.value),
+        );
+  } catch {
+    return issued ? "unknown" : "unprepared";
+  }
+}
+
 /**
  * Sends a failed run's prompt back to the same Dispatcher under that run's fixed identity, so
  * another tap, card or device cannot start a second copy.
@@ -70,30 +100,15 @@ export function useDispatcherResend(
     });
     if (!input) return null;
     started.current = true;
-    const { environmentId } = target;
-    let issued = false;
-    try {
-      const prepared = await prepare({ environmentId, input });
-      if (prepared._tag !== "Success" || !stillSafe() || (claim && !(await claim()))) {
-        started.current = false;
-        return "unprepared" as const;
-      }
-      if (!stillSafe()) {
-        started.current = false;
-        return "rejected" as const;
-      }
-      issued = true;
-      const result = await dispatch({ environmentId, input: prepared.value });
-      if (result._tag === "Success") return "accepted" as const;
-      const status = threadTurnDeliveryStatus(
-        readPreparedThreadTurnDeliveryEvidence(squashAtomCommandFailure(result), prepared.value),
-      );
-      if (status === "rejected") started.current = false;
-      return status;
-    } catch {
-      if (!issued) started.current = false;
-      return issued ? ("unknown" as const) : ("unprepared" as const);
-    }
+    const outcome = await deliverResend({
+      stillSafe,
+      claim,
+      prepare: () => prepare({ environmentId: target.environmentId, input }),
+      dispatch: (prepared) => dispatch({ environmentId: target.environmentId, input: prepared }),
+    });
+    // Nothing reached the server, so another tap may try. An unknown outcome may have.
+    if (outcome === "unprepared" || outcome === "rejected") started.current = false;
+    return outcome;
   }
 
   return { canResend, resend };

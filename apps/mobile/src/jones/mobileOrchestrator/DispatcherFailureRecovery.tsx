@@ -821,49 +821,51 @@ function DispatcherFailureCard({
     inFlight.current = true;
     setBusy(true);
     setRetryError(null);
+    await deliverAgain(messageId, sendAgain.message.text)
+      .catch(() => setStorageError(true))
+      .finally(() => {
+        inFlight.current = false;
+        setBusy(false);
+      });
+  }
+
+  async function deliverAgain(messageId: string, sentText: string) {
     const next = {
       environmentId: record.environmentId,
       threadId: record.threadId,
       routingRequestId: record.routingRequestId,
       messageId: MessageId.make(messageId),
-      ...dispatcherEnvelopeMetadata(sendAgain.message.text),
+      ...dispatcherEnvelopeMetadata(sentText),
     };
-    try {
-      const outcome = await resend(async () => {
-        let claimed = false;
-        await editRecord((current) => {
-          if (current.retry || current.sentAgain || current.routingObserved) return current;
-          claimed = true;
-          return { ...current, retry: next, sentAgain: true };
-        });
-        return claimed;
+    const outcome = await resend(async () => {
+      let claimed = false;
+      await editRecord((current) => {
+        if (current.retry || current.sentAgain || current.routingObserved) return current;
+        claimed = true;
+        return { ...current, retry: next, sentAgain: true };
       });
-      if (outcome === "accepted") {
-        await editRecord((current) =>
-          current.retry?.messageId === next.messageId
-            ? settleDispatcherRetry(current, {
-                ...next,
-                text: current.text,
-                attachmentIds: current.attachmentIds,
-                attachmentNames: current.attachmentNames,
-              })
-            : current,
-        );
-      } else if (outcome === "rejected") {
-        await editRecord((current) =>
-          current.retry?.messageId === next.messageId
-            ? { ...current, retry: undefined, sentAgain: undefined }
-            : current,
-        );
-        setRetryError(gt`The retry was not delivered. Check the dispatcher and try again.`);
-      } else if (outcome !== "unknown") {
-        setRetryError(gt`Could not prepare the dispatcher retry.`);
-      }
-    } catch {
-      setStorageError(true);
-    } finally {
-      inFlight.current = false;
-      setBusy(false);
+      return claimed;
+    });
+    if (outcome === "accepted") {
+      await editRecord((current) =>
+        current.retry?.messageId === next.messageId
+          ? settleDispatcherRetry(current, {
+              ...next,
+              text: current.text,
+              attachmentIds: current.attachmentIds,
+              attachmentNames: current.attachmentNames,
+            })
+          : current,
+      );
+    } else if (outcome === "rejected") {
+      await editRecord((current) =>
+        current.retry?.messageId === next.messageId
+          ? { ...current, retry: undefined, sentAgain: undefined }
+          : current,
+      );
+      setRetryError(gt`The retry was not delivered. Check the dispatcher and try again.`);
+    } else if (outcome !== "unknown") {
+      setRetryError(gt`Could not prepare the dispatcher retry.`);
     }
   }
 
