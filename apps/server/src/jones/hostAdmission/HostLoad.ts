@@ -9,8 +9,8 @@ export const LOAD_LAG_MS = 60_000;
  * Load counts tasks waiting on disk as well as on a CPU, so a hold also needs CPU pressure (PSI
  * `some avg60`, percent). At 150% load both 16-CPU hosts read 24-35 while CPU-bound.
  */
-export const CPU_PRESSURE_HOLD_PERCENT = 20;
-export const CPU_PRESSURE_RESUME_PERCENT = 10;
+const CPU_PRESSURE_HOLD_PERCENT = 20;
+const CPU_PRESSURE_RESUME_PERCENT = 10;
 /** 150% holds and 120% resumes. One setting moves both. */
 const RESUME_SHARE_OF_THRESHOLD = 0.8;
 

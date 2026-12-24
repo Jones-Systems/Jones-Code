@@ -48,8 +48,8 @@ export const HOST_ADMISSION_MACOS_SWAP_WINDOW_MS = 20_000;
 export const HOST_ADMISSION_MACOS_SWAP_HOLD_THRESHOLD_MIB_PER_SEC = 150;
 export const HOST_ADMISSION_MACOS_SWAP_RECHECK_MS = 30_000;
 const HOST_ADMISSION_MACOS_SWAP_SAMPLE_INTERVAL_MS = 5_000;
-export const HOST_ADMISSION_LINUX_LOAD_THRESHOLD_PERCENT = 150;
-export const HOST_ADMISSION_LINUX_LOAD_RECHECK_MS = 30_000;
+const HOST_ADMISSION_LINUX_LOAD_THRESHOLD_PERCENT = 150;
+const HOST_ADMISSION_LINUX_LOAD_RECHECK_MS = 30_000;
 /** The kernel updates the load average every 5 seconds, so a fresher read says nothing new. */
 const HOST_LOAD_SAMPLE_TTL_MS = 5_000;
 const HOST_ADMISSION_CAPACITY_RECHECK_MS = 30_000;
@@ -1248,7 +1248,7 @@ export type EffectStartClassification =
       readonly key: string;
       readonly runId: RunId;
       readonly lane: HostStartAdmissionLane;
-      readonly continuesWork?: true;
+      readonly continuesWork?: boolean;
     };
 
 /**
