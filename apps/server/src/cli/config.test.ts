@@ -1111,7 +1111,6 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         baseDir,
         ...derivedPaths,
         host: undefined,
-        loopbackByDefault: true,
         staticDir: resolved.staticDir,
         devUrl: undefined,
         noBrowser: true,
@@ -1395,8 +1394,21 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
       expect(yield* resolveHost({ connected: true, env: { T3CODE_LAN: "false" } })).toEqual({
         host: undefined,
         privateNetworkOnly: undefined,
-        loopbackByDefault: true,
+        loopbackByDefault: undefined,
       });
+      // Jones: T3 Connect alone never opens a private network; the host opts in, and a host wins.
+      expect(
+        yield* resolveHost({
+          connected: true,
+          env: { T3CODE_LAN: "false", T3CODE_CONNECT_DIRECT: "true" },
+        }),
+      ).toEqual({ host: undefined, privateNetworkOnly: undefined, loopbackByDefault: true });
+      expect(
+        yield* resolveHost({
+          connected: true,
+          env: { T3CODE_HOST: "127.0.0.1", T3CODE_CONNECT_DIRECT: "true" },
+        }),
+      ).toEqual({ host: "127.0.0.1", privateNetworkOnly: undefined, loopbackByDefault: undefined });
       expect(yield* resolveHost({ connected: false, env: { T3CODE_LAN: "true" } })).toEqual({
         host: "0.0.0.0",
         privateNetworkOnly: true,
@@ -1407,7 +1419,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
       expect(yield* resolveHost({ connected: false })).toEqual({
         host: undefined,
         privateNetworkOnly: undefined,
-        loopbackByDefault: true,
+        loopbackByDefault: undefined,
       });
     }),
   );

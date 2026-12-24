@@ -47,8 +47,8 @@ Deployment and Clerk configuration live in the [Connect setup runbook](../operat
   so a code read off a plain-HTTP LAN is useless to anyone else, and redeems it on the found
   address. The result is an ordinary renewable pairing the host lists and revokes, and the client
   marks the route `pairedOver: "t3-connect"` so a Connect sign-out or account switch removes it.
-- **Linked hosts also listen on private networks.** The tunnel already publishes the host's whole
-  HTTP surface, so while T3 Connect is on,
+- **Linked hosts can also listen on private networks.** The tunnel already publishes the host's whole
+  HTTP surface, so with `T3CODE_CONNECT_DIRECT=true` (a Jones opt-in) and T3 Connect on,
   [`PrivateNetworkListener`](../../apps/server/src/environment/PrivateNetworkListener.ts) serves the
   same port on this machine's LAN and tailnet addresses and nowhere else. The server's own host
   stays loopback: session cookies, pairing URLs, and the auth policy follow that value, so widening

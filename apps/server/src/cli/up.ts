@@ -142,7 +142,7 @@ const needsRestart = (before: Routes, after: Routes) =>
 const CHOICES = {
   connect: {
     title: "T3 Connect",
-    description: "Your signed-in devices, from anywhere. Direct on the same network.",
+    description: "Your signed-in devices, from anywhere.",
   },
   lan: { title: "Local network", description: "Any device on your LAN or tailnet, with a code." },
 } satisfies Record<Route, { readonly title: string; readonly description: string }>;
@@ -204,9 +204,7 @@ const formatSetup = (setup: Setup, hints: Hints) => {
           ? "on · kept from an older install"
           : setup.lan
             ? "on · pairing code only"
-            : setup.connect
-              ? "T3 Connect devices only"
-              : "off",
+            : "off",
     ],
   ];
   const notes = [

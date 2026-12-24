@@ -150,6 +150,11 @@ const EnvServerConfig = Config.all({
     Config.map(Option.getOrUndefined),
   ),
   lan: Config.Boolean("T3CODE_LAN").pipe(Config.option, Config.map(Option.getOrUndefined)),
+  // Jones: upstream listens on private networks whenever T3 Connect is on; here a host opts in.
+  connectDirect: Config.Boolean("T3CODE_CONNECT_DIRECT").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
 });
 
 const DevAuthTokenConfig = Config.Redacted("T3CODE_DEV_AUTH_TOKEN").pipe(
@@ -443,7 +448,10 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     privateNetworkOnly ? "0.0.0.0" : mode === "desktop" ? "127.0.0.1" : undefined,
   );
   const loopbackByDefault =
-    Option.isNone(normalizedFlags.host) && env.host === undefined && !isRemoteReachableHost(host);
+    env.connectDirect === true &&
+    Option.isNone(normalizedFlags.host) &&
+    env.host === undefined &&
+    !isRemoteReachableHost(host);
   const port = yield* Option.match(
     resolveOptionPrecedence(
       normalizedFlags.port,

@@ -103,6 +103,7 @@ export class ServerConfig extends Context.Service<
     /**
      * Nobody asked for loopback, so while T3 Connect is on its devices may also reach this server
      * directly on private networks. A host flag or `T3CODE_HOST` turns that off.
+     * Jones: set only when `T3CODE_CONNECT_DIRECT=true` asks for it.
      */
     readonly loopbackByDefault?: boolean | undefined;
     readonly cwd: string;
