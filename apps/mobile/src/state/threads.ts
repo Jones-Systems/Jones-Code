@@ -189,16 +189,18 @@ export function useEnvironmentThread(
   return state;
 }
 
-/** Saves each listed thread's latest page as it stops working, whatever screen shows. */
-export const installIdleThreadPages = () =>
+/** Saves a listed thread's latest page as it stops working, if likely opened and off cellular. */
+export const installIdleThreadPages = (whenUnmetered: (task: () => void) => Promise<void>) =>
   startIdleThreadPageSaver({
     registry: appAtomRegistry,
     threadsAtom: environmentThreadShells.liveNavigationThreadShellsAtom,
     save: ({ environmentId, threadId }) =>
-      void runAtomCommand(
-        appAtomRegistry,
-        threadEnvironment.saveLatestPage,
-        { environmentId, input: { threadId } },
-        { reportFailure: false },
-      ),
+      void whenUnmetered(() => {
+        void runAtomCommand(
+          appAtomRegistry,
+          threadEnvironment.saveLatestPage,
+          { environmentId, input: { threadId } },
+          { reportFailure: false },
+        );
+      }),
   });

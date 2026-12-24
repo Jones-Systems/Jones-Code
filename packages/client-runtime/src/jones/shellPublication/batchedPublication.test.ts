@@ -1,10 +1,15 @@
-import { expect, it } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { publishInBatches } from "./batchedPublication.ts";
+import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { startIdleThreadPageSaver } from "../../state/idleThreadPages.ts";
+import type { EnvironmentThreadShell } from "../../state/models.ts";
+import { isWorthSavingAhead } from "../idlePageSaves/worthSaving.ts";
 
 it("forwards synchronous startup and nested publications without stale replay", () => {
   const registry = AtomRegistry.make();
@@ -127,3 +132,76 @@ it("unsubscribes on removal and ignores an obsolete callback after disposal", as
   expect(seen).toEqual([0, 1]);
   expect(registry.getNodes().size).toBe(0);
 });
+
+const now = "2026-12-24T12:00:00.000Z";
+const environmentId = EnvironmentId.make("environment-1");
+
+const shell = (id: string, fields: Partial<EnvironmentThreadShell> = {}) =>
+  ({
+    id: ThreadId.make(id),
+    environmentId,
+    pinnedAt: null,
+    lastVisitedAt: null,
+    settledOverride: null,
+    snoozedUntil: null,
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    hasActionableProposedPlan: false,
+    interactionMode: "default",
+    latestRun: null,
+    runtime: null,
+    ...fields,
+  }) as EnvironmentThreadShell;
+
+const run = (status: "running" | "completed" | "failed", completedAt: string | null = null) => ({
+  runId: RunId.make("run-1"),
+  status,
+  requestedAt: null,
+  startedAt: null,
+  completedAt,
+  assistantMessageId: null,
+});
+
+describe("isWorthSavingAhead", () => {
+  it.each<[string, Partial<EnvironmentThreadShell>, boolean]>([
+    ["never opened", {}, false],
+    ["opened yesterday morning", { lastVisitedAt: "2026-12-23T11:59:59.000Z" }, false],
+    ["opened within a day", { lastVisitedAt: "2026-12-23T12:00:00.000Z" }, true],
+    ["pinned", { pinnedAt: "2026-01-01T00:00:00.000Z" }, true],
+    ["waiting for approval", { hasPendingApprovals: true }, true],
+    ["waiting for an answer", { hasPendingUserInput: true }, true],
+    ["plan ready", { hasActionableProposedPlan: true }, true],
+    ["guest request", { pendingGuestMessageCount: 1 }, true],
+    ["failed", { latestRun: run("failed") }, true],
+  ])("%s", (_, fields, expected) => {
+    expect(isWorthSavingAhead(shell("a", fields), now)).toBe(expected);
+  });
+});
+
+it("saves the wanted threads even when many others finish at the same time", () => {
+  const registry = AtomRegistry.make();
+  const working = { latestRun: run("running") };
+  const pinned = { pinnedAt: "2026-01-01T00:00:00.000Z" };
+  const others = Array.from({ length: 30 }, (_, index) => `other-${index}`);
+  const threadsAtom = Atom.make<ReadonlyArray<EnvironmentThreadShell>>([
+    ...others.map((id) => shell(id, remoteWorking(working))),
+    shell("pinned", remoteWorking({ ...working, ...pinned })),
+  ]);
+  const saved: string[] = [];
+  const stop = startIdleThreadPageSaver({
+    registry,
+    threadsAtom,
+    save: (ref: ScopedThreadRef) => saved.push(ref.threadId),
+  });
+  registry.set(threadsAtom, [
+    ...others.map((id) => shell(id, { latestRun: run("completed", now) })),
+    // The oldest finish, so a cap applied first would drop it.
+    shell("pinned", { ...pinned, latestRun: run("completed", "2026-12-24T01:00:00.000Z") }),
+  ]);
+  stop();
+  expect(saved).toEqual(["pinned"]);
+});
+
+function remoteWorking(fields: Partial<EnvironmentThreadShell>): Partial<EnvironmentThreadShell> {
+  return { ...fields, remoteWorking: true };
+}

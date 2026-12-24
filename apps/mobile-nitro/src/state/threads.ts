@@ -42,7 +42,11 @@ import * as Atom from "effect/reactivity/Atom";
 
 import { createForegroundReturnTracker } from "../connection/appStateWakeups.ts";
 import { connectionAtomRuntime } from "../connection/runtime.ts";
-import { currentAppState, onAppStateChange } from "../platform/deviceSignals.ts";
+import {
+  currentAppState,
+  currentNetworkPath,
+  onAppStateChange,
+} from "../platform/deviceSignals.ts";
 import { randomUUID } from "../platform/native.ts";
 import { environmentCatalog, environmentPresentations, environmentShell } from "./environments.ts";
 import { readPreferences } from "./preferences.ts";
@@ -491,16 +495,20 @@ export function warmThread(input: {
   return appAtomRegistry.mount(threadStateAtom(input.environmentId, input.threadId));
 }
 
-/** Saves each listed thread's latest page as it stops working, whatever screen shows. */
+/** Saves a listed thread's latest page as it stops working, if likely opened and off cellular. */
 export const installIdleThreadPages = () =>
   startIdleThreadPageSaver({
     registry: appAtomRegistry,
     threadsAtom: environmentThreadShells.liveNavigationThreadShellsAtom,
-    save: ({ environmentId, threadId }) =>
+    save: ({ environmentId, threadId }) => {
+      // Jones: no background downloads on cellular, or on a path the device cannot name.
+      const { kind } = currentNetworkPath();
+      if (kind !== "wifi" && kind !== "wired") return;
       void runAtomCommand(
         appAtomRegistry,
         threadEnvironment.saveLatestPage,
         { environmentId, input: { threadId } },
         { reportFailure: false },
-      ),
+      );
+    },
   });

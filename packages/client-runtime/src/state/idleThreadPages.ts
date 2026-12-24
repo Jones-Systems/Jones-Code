@@ -3,6 +3,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
+import { isWorthSavingAhead } from "../jones/idlePageSaves/worthSaving.ts";
 import { threadKey } from "./entities.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
 import { isThreadRunWorking } from "./threadInbox.ts";
@@ -27,17 +28,19 @@ interface SeenThread {
  * An environment's first rows are never returned: at launch that is every row. A finished row that
  * joins them later started and finished since, and one that leaves the list keeps its last state.
  */
-export function threadsThatWentIdle(
+export function threadsThatWentIdle<T extends ListedThread>(
   seen: ReadonlyMap<string, SeenThread>,
-  threads: ReadonlyArray<ListedThread>,
+  threads: ReadonlyArray<T>,
   now: string,
+  // Jones: applied before the cap, so a skipped thread never takes the place of a wanted one.
+  isWanted: (thread: T) => boolean = () => true,
 ): {
   readonly seen: ReadonlyMap<string, SeenThread>;
   readonly idle: ReadonlyArray<ScopedThreadRef>;
 } {
   const next = new Map(seen);
   const listed = new Set(Array.from(seen.values(), (thread) => thread.environmentId));
-  const idle: ListedThread[] = [];
+  const idle: T[] = [];
   for (const thread of threads) {
     const key = threadKey({ environmentId: thread.environmentId, threadId: thread.id });
     // A guest request leaves the run going, so its finish must still save the page.
@@ -54,6 +57,7 @@ export function threadsThatWentIdle(
         : !previous.working && previous.runId === runId && previous.finished === finished;
     if (unchanged) continue;
     if (thread.settledOverride === "settled" || effectiveSnoozed(thread, { now })) continue;
+    if (!isWanted(thread)) continue;
     idle.push(thread);
   }
   const finishedAt = (thread: ListedThread) => thread.latestRun?.completedAt ?? "";
@@ -67,8 +71,8 @@ export function threadsThatWentIdle(
 }
 
 /**
- * Calls `save` for each listed thread as it stops working, whatever screen shows, so its latest
- * page is on the device before the user opens it. Returns the stop.
+ * Calls `save` for each listed thread the user is likely to open (`isWorthSavingAhead`) as it stops
+ * working, whatever screen shows, so its latest page is on the device first. Returns the stop.
  */
 export function startIdleThreadPageSaver(input: {
   readonly registry: AtomRegistry.AtomRegistry;
@@ -79,7 +83,10 @@ export function startIdleThreadPageSaver(input: {
   let seen: ReadonlyMap<string, SeenThread> = new Map();
   const update = (threads: ReadonlyArray<EnvironmentThreadShell>) => {
     // oxlint-disable-next-line effecttsgo/global-date -- Atom subscriptions run outside an Effect runtime
-    const result = threadsThatWentIdle(seen, threads, new Date().toISOString());
+    const now = new Date().toISOString();
+    const result = threadsThatWentIdle(seen, threads, now, (thread) =>
+      isWorthSavingAhead(thread, now),
+    );
     seen = result.seen;
     for (const ref of result.idle) input.save(ref);
   };

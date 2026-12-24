@@ -16,6 +16,7 @@ import { expect, it, onTestFinished } from "vite-plus/test";
 import { resolveBackgroundThreadRequest } from "../../components/backgroundThreadAnnouncement";
 import { createRunningThreadKeepAliveAtom } from "../../state/threads";
 import { makeThreadFixture, makeThreadProjectionFixture } from "../../test-fixtures";
+import { isMeteredBrowserConnection } from "../idlePageSaves/meteredConnection";
 
 const local = EnvironmentId.make("local");
 const wsl = EnvironmentId.make("wsl");
@@ -168,4 +169,13 @@ it("allows a shell approval to mount its own detail independently of running thr
   expect(h.open()).toEqual(["local:a", "local:b", "local:c", `local:${waiting.id}`]);
   close();
   expect(h.open()).toEqual(["local:a", "local:b", "local:c"]);
+});
+
+it.each([
+  [{ saveData: true, type: "wifi" }, true],
+  [{ saveData: false, type: "cellular" }, true],
+  [{ saveData: false, type: "wifi" }, false],
+  [{}, false],
+])("%o is metered: %s", (connection, expected) => {
+  expect(isMeteredBrowserConnection(connection)).toBe(expected);
 });
