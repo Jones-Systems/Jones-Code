@@ -773,6 +773,7 @@
     "apps/server/src/jones/cleanup/DeletionWorktreeRemovalTypes.ts": "jones-owned",
     "apps/server/src/jones/cleanup/DeletionWriterFence.test.ts": "jones-owned",
     "apps/server/src/jones/cleanup/DeletionWriterFence.ts": "jones-owned",
+    "apps/server/src/jones/cleanup/RewindSnapshots.ts": "jones-owned",
     "apps/server/src/jones/cleanup/RuntimeUseAttachment.ts": "jones-owned",
     "apps/server/src/jones/cleanup/RuntimeUseClaim.test.ts": "jones-owned",
     "apps/server/src/jones/cleanup/RuntimeUseClaim.ts": "jones-owned",
