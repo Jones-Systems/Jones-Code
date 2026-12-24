@@ -29,7 +29,10 @@ import type * as RuntimeAttachment from "../jones/runtime/CurrentThreadRuntimeAt
 import { makeSessionResidencyObserver } from "../jones/runtime/ProviderSessionResidency.ts";
 import type * as RuntimeObservation from "../jones/provider/observations/ProviderThreadRuntimeObservation.ts";
 import { selectTransferBindings } from "../jones/providerRetirement/transferBindings.ts";
-import { makeProviderRecoveryPublication } from "../jones/providerRetirement/providerRecoveryPublication.ts";
+import {
+  launchPredecessors,
+  makeProviderRecoveryPublication,
+} from "../jones/providerRetirement/providerRecoveryPublication.ts";
 import { makeProviderRecoveryRetirements } from "../jones/providerRetirement/providerRecoveryRetirement.ts";
 import { makeWriterPresence } from "../jones/providerRetirement/writerAbsence.ts";
 import * as RetirementLedger from "../jones/providerRetirement/RetirementLedger.ts";
@@ -1100,17 +1103,11 @@ export const layerWithOptions = (
               );
               writerPresence.issue(generation);
               reservations.set(generation, {
-                previous: new Map(
-                  rows.providerThreads
-                    .filter(
-                      (thread) =>
-                        thread.providerInstanceId === instanceId && thread.driver === driver,
-                    )
-                    .map((thread) => [
-                      String(thread.id),
-                      thread.runtimeIdentity?.runtimeGeneration ?? null,
-                    ]),
-                ),
+                previous: launchPredecessors(rows.providerThreads, {
+                  threadId,
+                  instanceId,
+                  driver,
+                }),
                 capturedThreadIds: new Set([threadId]),
                 bindings: new Map(),
                 invalidated: new Set(),
@@ -1145,20 +1142,19 @@ export const layerWithOptions = (
                 return yield* protocolError("The launch reservation was lost.");
               // A shared producer first sees a sibling's predecessor when admitting that thread.
               const capturePredecessor = !reservation.capturedThreadIds.has(threadId);
-              for (const thread of rows.providerThreads) {
-                if (
-                  thread.providerInstanceId === instanceId &&
-                  thread.driver === driver &&
-                  !reservation.bindings.has(thread.id)
-                ) {
-                  const predecessor = thread.runtimeIdentity?.runtimeGeneration ?? null;
-                  if (capturePredecessor) {
-                    reservation.previous.set(thread.id, predecessor);
-                  } else if (predecessor !== (reservation.previous.get(thread.id) ?? null)) {
-                    return yield* protocolError(
-                      "The original launch predecessor changed before admission.",
-                    );
-                  }
+              const predecessors = launchPredecessors(rows.providerThreads, {
+                threadId,
+                instanceId,
+                driver,
+              });
+              for (const [id, predecessor] of predecessors) {
+                if (reservation.bindings.has(id)) continue;
+                if (capturePredecessor) {
+                  reservation.previous.set(id, predecessor);
+                } else if (predecessor !== (reservation.previous.get(id) ?? null)) {
+                  return yield* protocolError(
+                    "The original launch predecessor changed before admission.",
+                  );
                 }
               }
               reservation.capturedThreadIds.add(threadId);
