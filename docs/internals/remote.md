@@ -137,6 +137,13 @@ internal command reuses the parent half of a local finalize, so the parent
 wakes the same way. Open remote tasks are followed again at startup, which is
 also what keeps restart recovery from treating them as abandoned provider work.
 
+Links expire after 30 days, and renewing one replaces its generation. The
+follower, progress reads and startup recovery read through the environment's
+current link, so a renewal does not strand open work. A forgotten link ends the
+task with that reason. One result cannot cross a renewal: the receiver ties a
+follow-up that restarted a run in place to the link session that sent it, so
+that task ends as unconfirmed and names the thread to read.
+
 The source persists a delegation intent before launch, while the receiver owns
 admission and dispatch. Recovery retains that intent's original key and task:
 an unanswered launch may already have executed. A conflicting admission returns

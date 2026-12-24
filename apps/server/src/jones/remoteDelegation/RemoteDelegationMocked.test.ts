@@ -3948,22 +3948,21 @@ it.effect.each(["original", "replacement"] as const)(
           }),
         );
         const waits: Array<OrchestratorMcpThreadWaitInput> = [];
+        // The box answers each wait at once with its run still going. The wait itself is real, so
+        // it passes the link check; only the observation a legacy box lacks is taken out.
+        yield* Deferred.succeed(thread.finished, undefined);
         const after = yield* makeLaptop(
           database,
           offers,
-          link === "original" ? linking : undefined,
+          linking,
           undefined,
           undefined,
-          (_wait, input) =>
-            Effect.sync(() => {
-              waits.push(input);
-              return {
-                threadId: input.threadId,
-                runId: input.runId ?? null,
-                status: "running" as const,
-                timedOut: true,
-              };
-            }),
+          (wait, input) => {
+            waits.push(input);
+            return wait.pipe(
+              Effect.map(({ remoteObservation: _, ...legacy }) => ({ ...legacy, timedOut: true })),
+            );
+          },
         );
         if (link === "replacement") yield* linkTo(after.links, b, "full-access");
         yield* after.remote.start();

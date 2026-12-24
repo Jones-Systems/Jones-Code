@@ -267,6 +267,16 @@ export const make = Effect.gen(function* () {
     return binding;
   });
 
+  /**
+   * The link generation to read a task's thread through. Reading needs no authority from the link
+   * that launched the task, so a renewed link to the same environment takes over. Stop never does:
+   * `stopThere` stays bound to the original.
+   */
+  const readGeneration = (environmentId: EnvironmentId, original: string) =>
+    links
+      .currentGeneration(environmentId)
+      .pipe(Effect.map((current) => Option.getOrElse(current, () => original)));
+
   const observe: RemoteDelegation["Service"]["observe"] = Effect.fn("RemoteDelegation.observe")(
     function* (scope, task) {
       const remote = task.remoteChild;
@@ -284,7 +294,13 @@ export const make = Effect.gen(function* () {
           message:
             "Remote child progress is unavailable: the original remote run is not attributed.",
         });
-      const { generation } = yield* taskBinding(scope.thread.threadId, task.id, remote);
+      const binding = yield* taskBinding(scope.thread.threadId, task.id, remote);
+      const generation = yield* readGeneration(remote.environmentId, binding.generation).pipe(
+        Effect.mapError(
+          (error) =>
+            new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message }),
+        ),
+      );
       const snapshot = yield* forwarding.readThread(
         scope,
         remote.environmentId,
@@ -755,7 +771,8 @@ export const make = Effect.gen(function* () {
     error: OrchestratorMcpFailure,
   ) {
     const current = yield* links.currentGeneration(environmentId);
-    if (Option.isSome(current) && current.value !== generation) return true;
+    // The link was renewed during the call, so look again through the new one.
+    if (Option.isSome(current) && current.value !== generation) return false;
     // Failure of a named wait can end local tracking. A failed reply read or
     // transport refusal cannot establish a missing run. Neither confirms Stop.
     const forgotten = error.code === "invalid_request" && Option.isNone(current);
@@ -911,7 +928,8 @@ export const make = Effect.gen(function* () {
           Option.isSome(ended) ? Effect.succeed({ endedHere: true } as const) : Effect.never,
         ),
       );
-    const { generation, followUp: intent } = binding;
+    const { followUp: intent } = binding;
+    const generation = yield* readGeneration(remote.environmentId, binding.generation);
     // A restart accepted as a queued next turn already owns a distinct run ID.
     const restartedSend =
       intent?.launched?.delivery === "restarted" && intent.launched.status !== "queued"
@@ -957,7 +975,23 @@ export const make = Effect.gen(function* () {
     ).pipe(Effect.result, Effect.raceFirst(endedHere));
     // The next look reads the result and stops it there.
     if ("endedHere" in outcome) return false;
-    if (outcome._tag === "Failure")
+    if (outcome._tag === "Failure") {
+      // The receiver ties an accepted restart to the link that sent it, so a renewed link can
+      // never confirm that restart's own result. Asking again would leave the task open for good.
+      if (
+        sendProof !== undefined &&
+        generation !== binding.generation &&
+        outcome.failure.code === "request_conflict"
+      ) {
+        yield* complete(
+          parentThreadId,
+          taskId,
+          "failed",
+          `The link to ${remote.label} was renewed after this follow-up restarted the run there, so its result cannot be confirmed here. Read thread ${remote.threadId} there for the answer.`,
+          "unconfirmed",
+        );
+        return false;
+      }
       return yield* followFailure(
         parentThreadId,
         taskId,
@@ -966,6 +1000,7 @@ export const make = Effect.gen(function* () {
         "wait",
         outcome.failure,
       );
+    }
     const waited = outcome.success;
     if (waited.threadId !== remote.threadId)
       return yield* new OrchestratorMcpFailure({
@@ -1371,23 +1406,24 @@ export const make = Effect.gen(function* () {
       yield* followOne(task.threadId, task.id).pipe(Effect.forkIn(followers));
     const binding = yield* taskBinding(scope.thread.threadId, task.id, remote).pipe(Effect.option);
     if (Option.isNone(binding)) return null;
-    return yield* forwarding
-      .readThread(
-        scope,
-        remote.environmentId,
-        {
-          threadId: remote.threadId,
-          runLimit: 50,
-          limit: 1,
-        },
-        binding.value.generation,
-      )
-      .pipe(
-        Effect.map(
-          (read) => read.recentRuns.find((run) => run.runId === remote.runId)?.status ?? null,
+    return yield* readGeneration(remote.environmentId, binding.value.generation).pipe(
+      Effect.flatMap((generation) =>
+        forwarding.readThread(
+          scope,
+          remote.environmentId,
+          {
+            threadId: remote.threadId,
+            runLimit: 50,
+            limit: 1,
+          },
+          generation,
         ),
-        Effect.orElseSucceed(() => null),
-      );
+      ),
+      Effect.map(
+        (read) => read.recentRuns.find((run) => run.runId === remote.runId)?.status ?? null,
+      ),
+      Effect.orElseSucceed(() => null),
+    );
   });
 
   return {
