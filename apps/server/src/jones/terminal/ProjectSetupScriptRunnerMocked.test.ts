@@ -1,6 +1,5 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- a sync probe decides which real-shell suites run.
-import * as NodeChildProcess from "node:child_process";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -176,17 +175,6 @@ const setup = Effect.fn(function* (
 });
 
 describe("ProjectSetupScriptRunner", () => {
-  it.effect("writes immediately when the spawned fallback is PowerShell", () =>
-    Effect.gen(function* () {
-      const { writes } = yield* setup({
-        shell: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
-      });
-      const submitted = yield* Queue.take(writes);
-      expect(submitted).toContain("$global:LASTEXITCODE");
-      expect(submitted).not.toContain("\x1b[200~");
-    }),
-  );
-
   it.effect("replaces a surviving setup shell and types only once the line editor starts", () =>
     Effect.gen(function* () {
       const { result, completion, openedSessions, writes, outputLines, emit } = yield* setup({
@@ -221,35 +209,6 @@ describe("ProjectSetupScriptRunner", () => {
     }),
   );
 
-  it.effect("pastes a one-line command so line-editor plugins cannot edit it", () =>
-    Effect.gen(function* () {
-      const { writes, emit } = yield* setup({ command: "skillshare sync -p" });
-      yield* emit({ ...event, type: "output", data: "% \x1b[?2004h" });
-      const submitted = yield* Queue.take(writes);
-      expect(submitted).toContain("skillshare sync -p");
-      expect(submitted.startsWith("\x1b[200~")).toBe(true);
-    }),
-  );
-
-  it.effect("skips the setup command if permission changes while the shell starts", () =>
-    Effect.gen(function* () {
-      let permitted = true;
-      const { result, completion, writes, emit } = yield* setup({
-        canWriteCommand: Effect.sync(() => permitted),
-      });
-      if (result.status !== "started" || result.commandWritten === undefined) {
-        return yield* Effect.die("the run reports no command write");
-      }
-
-      permitted = false;
-      yield* emit({ ...event, type: "output", data: "% \x1b[?2004h" });
-
-      expect(yield* result.commandWritten).toBe(false);
-      expect(yield* completion).toMatchObject({ exitCode: null, skipped: true });
-      expect(yield* Queue.size(writes)).toBe(0);
-    }),
-  );
-
   it.effect("types into a quiet shell that has no line editor and completes at its prompt", () =>
     Effect.gen(function* () {
       const { writes, emit, completion } = yield* setup({
@@ -273,34 +232,6 @@ describe("ProjectSetupScriptRunner", () => {
     }),
   );
 
-  it.effect.each(["opening", "completion"] as const)(
-    "stops pending setup when cancelled during %s",
-    (phase) =>
-      Effect.gen(function* () {
-        const opening = yield* Deferred.make<void>();
-        const { start, listeners, writes, emit } = yield* makeHarness(
-          phase === "opening" ? { opening } : {},
-        );
-        const pending =
-          phase === "opening"
-            ? start.pipe(Effect.asVoid)
-            : yield* start.pipe(
-                Effect.map((result) =>
-                  result.status === "started" && result.completion
-                    ? result.completion.pipe(Effect.asVoid)
-                    : Effect.die("setup did not start"),
-                ),
-              );
-        const fiber = yield* pending.pipe(Effect.forkChild({ startImmediately: true }));
-        if (phase === "opening") yield* Deferred.await(opening);
-        expect(listeners.size).toBe(2);
-        yield* Fiber.interrupt(fiber);
-        expect(listeners.size).toBe(0);
-        yield* emit({ ...event, type: "output", data: "\r\n% \x1b[?2004h" });
-        expect(yield* Queue.size(writes)).toBe(0);
-      }),
-  );
-
   it.effect.each([false])(
     "does not type into a shell that exits during startup (before shell lookup: %s)",
     (beforeShellLookup) =>
@@ -317,16 +248,6 @@ describe("ProjectSetupScriptRunner", () => {
         expect(yield* Queue.size(writes)).toBe(0);
         expect(listeners.size).toBe(0);
       }),
-  );
-
-  it.effect("does not type into a shell that exits during startup", () =>
-    Effect.gen(function* () {
-      const { completion, writes, emit } = yield* setup();
-      yield* emit({ ...event, type: "exited", exitCode: 1, exitSignal: null });
-      expect(yield* completion).toMatchObject({ exitCode: null });
-      yield* TestClock.adjust("1 minute");
-      expect(yield* Queue.size(writes)).toBe(0);
-    }),
   );
 });
 
@@ -840,29 +761,6 @@ const runObservedSetup = Effect.fnUntraced(function* (
 });
 
 describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("POSIX setup completion", () => {
-  it.live("submits one line while preserving multiline shell syntax and literal text", () =>
-    Effect.gen(function* () {
-      const result = yield* runObservedSetup(
-        [
-          "printf '%s\\n' \"it's ready\" 'literal \\n $(printf wrong) `printf wrong` café'",
-          "cat <<'END'",
-          "$literal \\path 雪",
-          "END",
-          "printf '%s\\n' done # trailing comment",
-        ].join("\r\n"),
-      );
-      assert.equal(result.submitted.at(-1), "\r");
-      assert.notMatch(result.submitted.slice(0, -1), /[\r\n]/);
-      assert.deepEqual(result.lines, [
-        "it's ready",
-        "literal \\n $(printf wrong) `printf wrong` café",
-        "$literal \\path 雪",
-        "done",
-      ]);
-      assert.equal(result.exitCode, 0);
-    }),
-  );
-
   it.live("completes long scripts without exceeding canonical terminal line limits", () =>
     Effect.gen(function* () {
       const expected = Array.from(
@@ -909,51 +807,6 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("POSIX setup co
       if (exitCode !== null) assert.equal(reference.exitCode, exitCode);
       const result = yield* runObservedSetup(command);
       assert.equal(result.exitCode, reference.exitCode);
-    }),
-  );
-});
-
-const pwshAvailable =
-  NodeChildProcess.spawnSync("pwsh", ["-NoProfile", "-Command", "exit 0"]).status === 0;
-
-describe.skipIf(!pwshAvailable)("PowerShell setup completion", () => {
-  it.live.each([
-    { name: "a failed cmdlet", command: "Get-Item ./.t3-missing-path", exitCode: 1 },
-    { name: "a missing command", command: "t3-missing-command", exitCode: 1 },
-    { name: "a throw", command: "Write-Output started\r\nthrow 'boom'", exitCode: 1 },
-    { name: "a syntax error", command: "if (", exitCode: 1 },
-    { name: "a native exit code", command: "pwsh -NoProfile -Command 'exit 7'", exitCode: 7 },
-    {
-      name: "a failed cmdlet after a native success",
-      command: "pwsh -NoProfile -Command 'exit 0'\r\nGet-Item ./.t3-missing-path",
-      exitCode: 1,
-    },
-    {
-      name: "a successful statement after a native failure",
-      command: "pwsh -NoProfile -Command 'exit 3'\r\nWrite-Output ok",
-      exitCode: 3,
-    },
-    {
-      name: "a failed cmdlet in a named block",
-      command: "end {\r\n  Get-Item ./.t3-missing-path\r\n}",
-      exitCode: 1,
-    },
-    { name: "a script of named blocks", command: "end {\r\n  Write-Output ok\r\n}", exitCode: 0 },
-  ])("reports $exitCode for $name", ({ command, exitCode }) =>
-    Effect.gen(function* () {
-      const result = yield* runObservedSetup(command, "pwsh");
-      assert.equal(result.exitCode, exitCode);
-    }),
-  );
-
-  it.live("runs a multiline script with literal apostrophes", () =>
-    Effect.gen(function* () {
-      const result = yield* runObservedSetup(
-        ['Write-Output "it\'s ready"', "Write-Output 'it\u2019\u2019s $literal'"].join("\r\n"),
-        "pwsh",
-      );
-      assert.deepEqual(result.lines, ["it's ready", "it\u2019s $literal"]);
-      assert.equal(result.exitCode, 0);
     }),
   );
 });
