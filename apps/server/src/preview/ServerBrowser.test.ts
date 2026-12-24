@@ -48,6 +48,8 @@ import * as ServerBrowserPage from "./ServerBrowserPage.ts";
 import * as PreviewBrowser from "./PreviewBrowser.ts";
 import { BrowserControlInterrupted, SessionControl } from "./SessionControl.ts";
 
+/** Set when a browser leaves the first frame of a page out of its screencasts. */
+let firstPaint: (() => void) | undefined;
 const fakeContextsLayer = Layer.succeed(ServerBrowser.ServerBrowserContextsProvider, {
   grantPreviewPermissions: async () => {},
   presentAsChrome: async () => {},
@@ -75,6 +77,9 @@ const fakeContextsLayer = Layer.succeed(ServerBrowser.ServerBrowserContextsProvi
       const browser = { close: vi.fn(async () => {}) };
       desktopConnections.push({ endpoint, context, browser });
       return { browser: browser as unknown as Browser, page: context.page as unknown as Page };
+    },
+    async onFirstPaint(_context, _cdp, refresh) {
+      firstPaint = refresh;
     },
     async clearProfile() {},
     async close() {
@@ -1098,6 +1103,32 @@ it.effect("enforces provider ownership and explicit targets when a session has m
       );
       expect((yield* manager.list({ threadId: scope.thread.threadId })).sessions).toContainEqual(
         expect.objectContaining({ tabId: unclaimed.tabId }),
+      );
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("starts screencasts again when a page paints for the first time", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker, browser, tabId } = yield* ready;
+      yield* browser.attachViewer(viewerInput(tabId, false));
+      const viewer = contexts[0]!.sessions.at(-1)!;
+      yield* broker.invoke({ scope, tabId, operation: "recordingStart", input: {} });
+      const recording = contexts[0]!.sessions.at(-1)!;
+      expect(recording).not.toBe(viewer);
+      const screencasts = (session: typeof viewer) =>
+        session.send.mock.calls.map(([method]) => method).filter((m) => m.endsWith("Screencast"));
+      viewer.send.mockClear();
+      recording.send.mockClear();
+
+      firstPaint!();
+      yield* Effect.promise(() =>
+        vi.waitFor(() => {
+          for (const session of [viewer, recording]) {
+            expect(screencasts(session)).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
+          }
+        }),
       );
     }),
   ).pipe(Effect.provide(layer)),

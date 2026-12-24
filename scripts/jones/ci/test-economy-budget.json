@@ -81,7 +81,7 @@
     "apps/server": {
       "maxJonesTestFiles": 990,
       "maxJonesTinyTestFiles": 74,
-      "maxJonesTestToProdLocRatio": 2.88,
+      "maxJonesTestToProdLocRatio": 2.87,
       "maxRuntimeSeconds": 1080
     },
     "apps/web": {

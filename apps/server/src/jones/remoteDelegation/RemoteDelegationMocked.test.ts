@@ -3496,22 +3496,21 @@ it.effect.each(["original", "replacement"] as const)(
           }),
         );
         const waits: Array<OrchestratorMcpThreadWaitInput> = [];
+        // The box answers each wait at once with its run still going. The wait itself is real, so
+        // it passes the link check; only the observation a legacy box lacks is taken out.
+        yield* Deferred.succeed(thread.finished, undefined);
         const after = yield* makeLaptop(
           database,
           offers,
-          link === "original" ? linking : undefined,
+          linking,
           undefined,
           undefined,
-          (_wait, input) =>
-            Effect.sync(() => {
-              waits.push(input);
-              return {
-                threadId: input.threadId,
-                runId: input.runId ?? null,
-                status: "running" as const,
-                timedOut: true,
-              };
-            }),
+          (wait, input) => {
+            waits.push(input);
+            return wait.pipe(
+              Effect.map(({ remoteObservation: _, ...legacy }) => ({ ...legacy, timedOut: true })),
+            );
+          },
         );
         if (link === "replacement") yield* linkTo(after.links, b, "full-access");
         yield* after.remote.start();
@@ -3544,6 +3543,122 @@ it.effect.each(["original", "replacement"] as const)(
         ).toBeUndefined();
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest), TestClock.withLive),
+);
+
+// Links last 30 days and are renewed by linking again, which replaces the link's generation.
+// A task delegated through the old link must still end here once its thread there ends.
+const relinkSetup = Effect.gen(function* () {
+  const thread = yield* makeBoxThread;
+  const b = yield* serveBox(thread);
+  const offers = yield* SubscriptionRef.make<
+    ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+  >([]);
+  const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+  const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
+  return { thread, b, offers, server: makeLaptop(database, offers, linking) };
+});
+
+const finishThere = (thread: Effect.Success<typeof makeBoxThread>, reply: string) =>
+  Ref.set(thread.reply, reply).pipe(
+    Effect.andThen(Ref.set(thread.status, "completed")),
+    Effect.andThen(Deferred.succeed(thread.finished, undefined)),
+  );
+
+it.effect("a running task is followed, read and completed through its renewed link", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { thread, b, offers, server } = yield* relinkSetup;
+      const a = yield* server;
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+      const { taskId } = yield* delegateToBox(a);
+
+      // The follower is already waiting there when the link is renewed.
+      yield* Deferred.await(thread.waitStarted).pipe(Effect.timeout("5 seconds"));
+      yield* linkTo(a.links, b, "full-access");
+
+      const task = (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents[0]!;
+      expect(yield* a.remote.runStatus(parentScope, task)).toBe("running");
+      expect((yield* a.remote.observe(parentScope, task)).observation).toMatchObject({
+        environmentId: box.environmentId,
+        originalRunId: boxRunId,
+      });
+
+      yield* finishThere(thread, "All tests pass.");
+      expect(yield* taskResult(a, taskId).pipe(Effect.timeout("8 seconds"))).toMatchObject({
+        status: "completed",
+        result: "All tests pass.",
+      });
+      yield* SubscriptionRef.changes(offers).pipe(
+        Stream.filter((seen) => seen.some((offer) => offer.threadId === parentThreadId)),
+        Stream.runHead,
+        Effect.timeout("5 seconds"),
+      );
+      expect(yield* a.projections.getOpenRemoteDelegatedTasks).toEqual([]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest), TestClock.withLive),
+);
+
+it.effect("startup completes a task that an earlier renewal stranded", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { thread, b, server } = yield* relinkSetup;
+      const taskId = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const before = yield* server;
+          yield* linkTo(before.links, b, "full-access");
+          yield* seedParent(before);
+          return (yield* delegateToBox(before)).taskId;
+        }),
+      );
+      // Nothing here follows it now: the link is renewed and its thread there ends.
+      const after = yield* server;
+      yield* linkTo(after.links, b, "full-access");
+      yield* finishThere(thread, "All tests pass.");
+      expect(yield* after.projections.getOpenRemoteDelegatedTasks).toEqual([
+        { parentThreadId, taskId },
+      ]);
+
+      yield* after.remote.start();
+      expect(yield* taskResult(after, taskId).pipe(Effect.timeout("8 seconds"))).toMatchObject({
+        status: "completed",
+        result: "All tests pass.",
+      });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest), TestClock.withLive),
+);
+
+it.effect("a renewed link cannot confirm a restart the old link sent, so the task ends", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { thread, b, server } = yield* relinkSetup;
+      const a = yield* server;
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+      const delegated = yield* delegateToBox(a);
+      yield* finishThere(thread, "All tests pass.");
+      yield* taskResult(a, delegated.taskId).pipe(Effect.timeout("8 seconds"));
+
+      yield* Ref.set(thread.sendRestarts, true);
+      const sent = yield* a.call("t3_thread_send", {
+        environmentId: box.environmentId,
+        threadId: delegated.remoteChild.threadId,
+        message: "Start over with the slow suite.",
+        clientRequestId: "restarting-follow-up",
+      });
+      const { taskId } = sent.structuredContent as { taskId: NodeId };
+      yield* linkTo(a.links, b, "full-access");
+      yield* Ref.set(thread.laterReply, "The slow suite passes too.");
+      yield* Deferred.succeed(thread.laterFinished, undefined);
+
+      const ended = yield* taskResult(a, taskId).pipe(Effect.timeout("8 seconds"));
+      expect(ended?.status).toBe("failed");
+      expect(ended?.result).toContain("was renewed");
+      expect(ended?.result).toContain(delegated.remoteChild.threadId);
+      // Its Stop stays owed to the link that sent it.
+      expect(yield* Ref.get(thread.stops)).toEqual([]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest), TestClock.withLive),
 );
 
 it.effect(
