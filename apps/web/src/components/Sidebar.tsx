@@ -5810,7 +5810,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             onClose={() => setAssignmentPicker(null)}
           />
         ) : null}
-        <SidebarChromeFooter isElectron={isElectron} profileMarksKey={profileMarksKey} />
+        <SidebarChromeFooter profileMarksKey={profileMarksKey} />
       </SidebarFolderDrop>
     </SidebarAppearanceProvider>
   );

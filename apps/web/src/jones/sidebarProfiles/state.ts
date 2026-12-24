@@ -18,6 +18,7 @@ import {
   type DraftId,
 } from "../../composerDraftStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { hiddenSidebarRowsAtom, setSidebarRowShown } from "../sidebarBottomBar/rows";
 import { randomUUID, writerOrigin } from "../workstreams/writerIdentity";
 
 export const SELECTED_SIDEBAR_PROFILE_KEY = "jones:sidebar:profile";
@@ -91,9 +92,10 @@ const selectedProfileIdAtom = Atom.writable<string | null, string | null>(
 
 /**
  * The selected profile, or null for All. An unknown ID reads as All but stays stored, so a choice
- * survives a start before the profiles have loaded.
+ * survives a start before the profiles have loaded, and hiding the row of circles.
  */
 const activeSidebarProfileAtom = Atom.make((get): SidebarProfile | null => {
+  if (get(hiddenSidebarRowsAtom).includes("profiles")) return null;
   const id = get(selectedProfileIdAtom);
   return get(sidebarProfilesController.state).profiles.find((profile) => profile.id === id) ?? null;
 }).pipe(Atom.keepAlive);
@@ -104,6 +106,11 @@ export const readActiveSidebarProfile = (): SidebarProfile | null =>
   appAtomRegistry.get(activeSidebarProfileAtom);
 export const useSidebarProfiles = () => useAtomValue(sidebarProfilesController.state);
 export const useActiveSidebarProfile = () => useAtomValue(activeSidebarProfileAtom);
+/** Whether there are profiles to choose, or a server that can store the first one. */
+export const useSidebarProfilesOffered = (): boolean => {
+  const { profiles, supported, canEdit } = useSidebarProfiles();
+  return supported && (profiles.length > 0 || canEdit);
+};
 
 export type SwitchDirection = "back" | "forward";
 export interface SidebarProfileSwitch {
@@ -133,6 +140,14 @@ export function selectSidebarProfile(id: string | null, direction?: SwitchDirect
     sequence: previous.sequence + 1,
     direction: direction ?? (order.indexOf(id) < order.indexOf(from) ? "back" : "forward"),
   });
+}
+
+/** Shows or hides the row of circles. Hidden reads as All, and showing it restores the choice. */
+export function showSidebarProfiles(shown: boolean): void {
+  const from = readActiveSidebarProfile()?.id ?? null;
+  setSidebarRowShown("profiles", shown);
+  const to = readActiveSidebarProfile()?.id ?? null;
+  if (from !== to) moveEmptyDrafts(from, to);
 }
 
 /** An open new thread nobody has typed in follows the switch, unless the owner chose otherwise. */

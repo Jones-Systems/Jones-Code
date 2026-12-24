@@ -1931,6 +1931,16 @@
       ]
     },
     {
+      "id": "jones-sidebar-bottom-bar",
+      "tests": [
+        "apps/web/src/jones/navigation/threadJumpPolicy.browser.test.tsx",
+        "apps/web/src/jones/workMode/WorkButtonSettings.browser.test.tsx"
+      ],
+      "commands": [
+        "vp test run --root apps/web --config vite.config.ts --project browser src/jones/navigation/threadJumpPolicy.browser.test.tsx src/jones/workMode/WorkButtonSettings.browser.test.tsx --maxWorkers=1 --no-file-parallelism"
+      ]
+    },
+    {
       "id": "jones-environment-sidebar-filters",
       "tests": [
         "apps/web/src/jones/environmentFilters/environmentFilters.test.ts",

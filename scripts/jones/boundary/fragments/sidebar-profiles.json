@@ -56,10 +56,6 @@
       "to": "apps/web/src/jones/sidebarProfiles/useSidebarProfileFilter.ts"
     },
     {
-      "from": "apps/web/src/components/sidebar/SidebarChrome.tsx",
-      "to": "apps/web/src/jones/sidebarProfiles/SidebarProfileBar.tsx"
-    },
-    {
       "from": "apps/web/src/components/threadActionMenu.logic.ts",
       "to": "apps/web/src/jones/sidebarProfiles/threadProfileMenu.ts"
     },

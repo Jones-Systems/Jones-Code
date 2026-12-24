@@ -13789,5 +13789,12 @@
   "bd119eaca90fe559": ["Serão desconectados: ", ["clients"], "."],
   "33a463528e3f883a": "Os links de pareamento não usados também deixam de funcionar.",
   "bac62ec12d456c64": "Iniciar a cada sessão",
-  "18865b1ff5d8d40d": "Caso contrário, os agentes o iniciam ao usar uma das ferramentas dele pela primeira vez. Ative para um servidor que monitora arquivos ou abre uma porta."
+  "18865b1ff5d8d40d": "Caso contrário, os agentes o iniciam ao usar uma das ferramentas dele pela primeira vez. Ative para um servidor que monitora arquivos ou abre uma porta.",
+  "d943400ad6c62785": "Mostrar na barra lateral",
+  "aa16c7de2a7e3b16": "Mostrar perfis",
+  "5457359596b01d69": "Mostrar filtros de ambiente",
+  "c1686e1830394685": "Perfis",
+  "b78bc57d0f7ffc3d": "Filtros de ambiente",
+  "29709503f3d7dff3": "Mostra os círculos de perfil na parte inferior da barra lateral. Enquanto estão ocultos, a barra lateral mostra Todos. Seus perfis são mantidos.",
+  "89a5946fde25c044": "Mostra os botões de ambiente e o rótulo da build na parte inferior da barra lateral. Enquanto estão ocultos, aparecem as threads de todos os ambientes."
 }

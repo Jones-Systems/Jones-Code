@@ -17,6 +17,7 @@ import {
   sidebarProfilesController,
   useActiveSidebarProfile,
   useSidebarProfiles,
+  useSidebarProfilesOffered,
 } from "./state";
 
 const NO_MARK: ProfileMark = { input: 0, done: 0 };
@@ -24,7 +25,8 @@ const NO_MARK: ProfileMark = { input: 0, done: 0 };
 /** The row of circles that chooses which profile the sidebar shows. */
 export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
   const gt = useGT();
-  const { profiles, supported, canEdit } = useSidebarProfiles();
+  const { profiles, canEdit } = useSidebarProfiles();
+  const offered = useSidebarProfilesOffered();
   const active = useActiveSidebarProfile();
   const [editing, setEditing] = useState<{
     readonly profile: SidebarProfile | null;
@@ -32,7 +34,7 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
   } | null>(null);
   const [menu, setMenu] = useState<{ readonly id: string; readonly anchor: Element } | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
-  if (!supported || (profiles.length === 0 && !canEdit)) return null;
+  if (!offered) return null;
 
   const marks = JSON.parse(marksKey) as ProfileMarks;
   const colors = profileColors(profiles);

@@ -14083,5 +14083,12 @@
   "bd119eaca90fe559": ["Abgemeldet werden: ", ["clients"], "."],
   "33a463528e3f883a": "Auch unbenutzte Kopplungslinks funktionieren dann nicht mehr.",
   "bac62ec12d456c64": "Mit jeder Sitzung starten",
-  "18865b1ff5d8d40d": "Sonst starten Agenten ihn, sobald sie zum ersten Mal eines seiner Tools nutzen. Schalte das für Server ein, die Dateien überwachen oder einen Port öffnen."
+  "18865b1ff5d8d40d": "Sonst starten Agenten ihn, sobald sie zum ersten Mal eines seiner Tools nutzen. Schalte das für Server ein, die Dateien überwachen oder einen Port öffnen.",
+  "d943400ad6c62785": "In der Seitenleiste anzeigen",
+  "aa16c7de2a7e3b16": "Profile anzeigen",
+  "5457359596b01d69": "Umgebungsfilter anzeigen",
+  "c1686e1830394685": "Profile",
+  "b78bc57d0f7ffc3d": "Umgebungsfilter",
+  "29709503f3d7dff3": "Zeigt die Profilkreise unten in der Seitenleiste. Solange sie ausgeblendet sind, zeigt die Seitenleiste „Alle“. Deine Profile bleiben erhalten.",
+  "89a5946fde25c044": "Zeigt die Umgebungsschaltflächen und die Build-Angabe unten in der Seitenleiste. Solange sie ausgeblendet sind, werden Threads aus allen Umgebungen angezeigt."
 }

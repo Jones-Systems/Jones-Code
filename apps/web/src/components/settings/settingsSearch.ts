@@ -302,6 +302,18 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "show-sidebar-profiles",
+    title: msg("Show profiles"),
+    to: "/settings/jones-code/appearance",
+    searchTerms: ["sidebar appearance visibility hide bottom bar row circles"],
+  },
+  {
+    id: "show-sidebar-environment-filters",
+    title: msg("Show environment filters"),
+    to: "/settings/jones-code/appearance",
+    searchTerms: ["sidebar appearance visibility hide bottom bar row machine pills build label"],
+  },
+  {
     id: "thread-board-appearance",
     title: msg("Thread board appearance"),
     to: "/settings/jones-code/appearance",

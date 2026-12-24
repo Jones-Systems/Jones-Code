@@ -13569,5 +13569,12 @@
   "bd119eaca90fe559": ["Loggas ut: ", ["clients"], "."],
   "33a463528e3f883a": "Oanvända parkopplingslänkar slutar också fungera.",
   "bac62ec12d456c64": "Starta med varje session",
-  "18865b1ff5d8d40d": "Annars startar agenterna den första gången de använder ett av dess verktyg. Slå på det för en server som bevakar filer eller öppnar en port."
+  "18865b1ff5d8d40d": "Annars startar agenterna den första gången de använder ett av dess verktyg. Slå på det för en server som bevakar filer eller öppnar en port.",
+  "d943400ad6c62785": "Visa i sidofältet",
+  "aa16c7de2a7e3b16": "Visa profiler",
+  "5457359596b01d69": "Visa miljöfilter",
+  "c1686e1830394685": "Profiler",
+  "b78bc57d0f7ffc3d": "Miljöfilter",
+  "29709503f3d7dff3": "Visar profilcirklarna längst ned i sidofältet. När de är dolda visar sidofältet Alla. Dina profiler behålls.",
+  "89a5946fde25c044": "Visar miljöknapparna och byggetiketten längst ned i sidofältet. När de är dolda visas trådar från alla miljöer."
 }

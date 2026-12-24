@@ -36,6 +36,7 @@ import {
   fakeProfileServer,
   fakeWorkstreams,
 } from "../sidebarProfiles/fakeProfiles.test-support";
+import { HIDDEN_SIDEBAR_ROWS_KEY, setSidebarRowShown } from "../sidebarBottomBar/rows";
 import { selectSidebarProfile } from "../sidebarProfiles/state";
 
 vi.mock(
@@ -162,10 +163,14 @@ async function openApp(options: {
   readonly server: ReturnType<typeof fakeProfileServer>;
   readonly threads?: readonly FakeThread[];
   readonly supported?: boolean;
+  readonly machine?: "mac-mini";
 }) {
   const threads = options.threads ?? ROSTER;
   const resources = new DisposableStack();
+  setSidebarRowShown("profiles", true);
+  setSidebarRowShown("environmentFilters", true);
   localStorage.clear();
+  sessionStorage.clear();
   selectSidebarProfile(null);
   // A set workspace default, so a send does not wait for the project's own file.
   resources.use(installFakeEnvironment(threads, { settings: { defaultThreadEnvMode: "local" } }));
@@ -189,6 +194,10 @@ async function openApp(options: {
     ...config,
     environment: {
       ...config.environment,
+      platform: {
+        ...config.environment.platform,
+        ...(options.machine ? { machine: options.machine } : {}),
+      },
       capabilities: {
         ...config.environment.capabilities,
         threadPinning: true,
@@ -235,6 +244,19 @@ const showsOnly = (shown: readonly string[], hidden: readonly string[]) =>
     expect(shown.filter((title) => !listed(title))).toEqual([]);
     expect(hidden.filter(listed)).toEqual([]);
   });
+
+const rowItem = (name: string) => page.getByRole("menuitemcheckbox", { name });
+/** Right-clicks the corner of a bottom row, where it has no control. */
+async function openRowMenu(row: Element) {
+  await userEvent.click(row, { button: "right", position: { x: 2, y: 2 } });
+  await expect.element(rowItem("Environment filters")).toBeVisible();
+}
+async function toggleRow(row: Element, name: string) {
+  await openRowMenu(row);
+  await userEvent.click(rowItem(name));
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+}
 
 const picker = () => page.getByRole("button", { name: /^Profile for new thread/ });
 async function send(text: string, delivery: ReturnType<typeof deferFakeSends>) {
@@ -498,6 +520,61 @@ describe("sidebar profiles", () => {
     expect(swipes.history()).toEqual({ back: 0, forward: 0 });
   });
 
+  it("hides and restores the bottom rows from a right-click on their background", async () => {
+    const server = fakeProfileServer(ENVIRONMENT_ID, SEED);
+    await using _app = await openApp({ server, machine: "mac-mini" });
+    using delivery = deferFakeSends();
+    const everything = ["Work loose", "Garden", "Loose open thread"];
+    await userEvent.click(circle("Work"));
+    await showsOnly(["Work loose"], ["Garden", "Loose open thread"]);
+
+    // Controls keep their own right-click: a circle its menu, an environment button and an icon none.
+    await userEvent.click(circle("Work"), { button: "right" });
+    await expect.element(page.getByRole("menuitem", { name: "Move left" })).toBeVisible();
+    expect(rowItem("Profiles").query()).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+    for (const control of [
+      page.getByRole("button", { name: "Show Mini threads" }),
+      page.getByRole("button", { name: "Settings", exact: true }),
+    ]) {
+      await userEvent.click(control, { button: "right" });
+      expect(page.getByRole("menu").query()).toBeNull();
+    }
+
+    await toggleRow(bar()!, "Profiles");
+    await vi.waitFor(() => expect(bar()).toBeNull());
+    await showsOnly(everything, []);
+    const { bridge, swipe } = trackpad();
+    await using swipes = await renderSwipes(bridge);
+    swipe(listRow(), -1);
+    expect(swipes.history()).toEqual({ back: 1, forward: 0 });
+    await userEvent.click(page.getByRole("button", { name: /^New thread/ }).first());
+    expect(picker().query()).toBeNull();
+    const started = await send("Loose", delivery);
+    expect(server.profileOf("thread", started)).toBeNull();
+
+    const mini = page.getByRole("button", { name: "Show Mini threads" });
+    await userEvent.click(mini);
+    await showsOnly([], ["Work loose", "Loose open thread"]);
+    await toggleRow(document.querySelector('[role="note"]')!, "Environment filters");
+    await vi.waitFor(() => expect(mini.query()).toBeNull());
+    await showsOnly(everything, []);
+    expect(JSON.parse(localStorage.getItem(HIDDEN_SIDEBAR_ROWS_KEY)!)).toEqual([
+      "profiles",
+      "environmentFilters",
+    ]);
+
+    // The icons' row is still there to bring both back, with the choices made before.
+    const icons = page.getByRole("button", { name: "Settings", exact: true }).element();
+    await toggleRow(icons.closest("[data-sidebar-bottom-bar]")!, "Environment filters");
+    await expect.element(mini).toHaveAttribute("aria-pressed", "false");
+    await userEvent.click(mini);
+    await toggleRow(icons.closest("[data-sidebar-bottom-bar]")!, "Profiles");
+    await vi.waitFor(() => expect(selected()).toBe("Show Work"));
+    await showsOnly(["Work loose"], ["Garden", "Loose open thread"]);
+  });
+
   it.each([
     ["there are no profiles", true, true],
     ["the server does not support profiles", false, false],
@@ -507,6 +584,9 @@ describe("sidebar profiles", () => {
     await showsOnly(["Work loose", "Garden", "Loose open thread"], []);
     await vi.waitFor(() => expect(bar() !== null).toBe(offersCreate));
     expect(page.getByRole("button", { name: /^Profile for new thread/ }).query()).toBeNull();
+    await openRowMenu(document.querySelector('[role="note"]')!);
+    expect(rowItem("Profiles").query() !== null).toBe(offersCreate);
+    await userEvent.keyboard("{Escape}");
     const { bridge, swipe } = trackpad();
     await using swipes = await renderSwipes(bridge);
     swipe(listRow(), -1);
