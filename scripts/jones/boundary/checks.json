@@ -6078,10 +6078,11 @@
         "packages/shared/src/jones/sqliteReaders/checkpoint.test.ts",
         "packages/shared/src/jones/sqliteReaders/lifecycle.test.ts",
         "packages/shared/src/jones/sqliteReaders/outsideReader.test.ts",
+        "packages/shared/src/jones/sqliteLostTransaction.test.ts",
         "packages/shared/src/nodeSqliteClient.test.ts"
       ],
       "commands": [
-        "vp test run packages/shared/src/jones/sqliteReadPriority.test.ts packages/shared/src/jones/sqliteReaders/admission.test.ts packages/shared/src/jones/sqliteReaders/checkpoint.test.ts packages/shared/src/jones/sqliteReaders/lifecycle.test.ts packages/shared/src/jones/sqliteReaders/outsideReader.test.ts packages/shared/src/nodeSqliteClient.test.ts --maxWorkers=1 --no-file-parallelism"
+        "vp test run packages/shared/src/jones/sqliteReadPriority.test.ts packages/shared/src/jones/sqliteReaders/admission.test.ts packages/shared/src/jones/sqliteReaders/checkpoint.test.ts packages/shared/src/jones/sqliteReaders/lifecycle.test.ts packages/shared/src/jones/sqliteReaders/outsideReader.test.ts packages/shared/src/jones/sqliteLostTransaction.test.ts packages/shared/src/nodeSqliteClient.test.ts --maxWorkers=1 --no-file-parallelism"
       ]
     },
     {
