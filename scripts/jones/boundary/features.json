@@ -4260,6 +4260,11 @@
       "scope": "Optional default-absent in-process presentation fixture capability after launcher trial preparation and before activation/readiness. Exact source/private-home/current-database/descriptor/collision/once-only guards and atomic real projection transaction; task-only factory/payloads remain outside production. No event log, receipt, outbox, live callback, provider execution or public fixture selector. Actual UI use additionally requires unchanged consumer inertness and all actual reader-root isolation proof."
     },
     {
+      "id": "resume-after-merging",
+      "tests": ["apps/server/src/jones/ws/privateReplay.test.ts"],
+      "scope": "A thread resume counts missed events after superseded streaming updates merge, using the upstream merge rule on a few extracted fields, so a long streamed gap replays instead of sending the whole first page. The upstream raw payload and replay limits are unchanged, and a gap that still ends in a snapshot never decodes event bodies. The ws.ts hook replaces only the stored-event count."
+    },
+    {
       "id": "image-panel-controls",
       "tests": [
         "apps/web/src/jones/filePreview/imageView.test.ts",
