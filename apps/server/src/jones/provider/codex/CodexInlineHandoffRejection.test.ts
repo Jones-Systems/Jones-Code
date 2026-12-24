@@ -984,8 +984,9 @@ describe("Codex inline handoff rejection recovery", () => {
           const beforeStop = yield* getProjection();
           assert.equal(beforeStop.runs[0]?.status, "running");
           assert.deepEqual(beforeStop.providerTurns, []);
-          // The restored handoff commits after the terminal turn, so subscribe before Stop.
-          const restored = startedCommitRace
+          // The frame observer fires when the terminal arrives, before the run stores it. Restoring
+          // the handoff is the last change the run stores for a dropped prompt.
+          const droppedPromptStored = startedCommitRace
             ? yield* (yield* orchestrator.acquireDomainEvents).pipe(
                 Stream.filter(
                   (event) =>
@@ -1043,11 +1044,11 @@ describe("Codex inline handoff rejection recovery", () => {
           }
           yield* Deferred.await(rejectionObserved);
           yield* Fiber.join(starting);
+          if (droppedPromptStored !== undefined) yield* Fiber.join(droppedPromptStored);
           assert.equal(interruptsSent, 1);
           if (queuedStop || startedCommitRace) yield* TestClock.adjust(0);
           if (terminalDuringStopLog)
             assert.isTrue(stopLogInterrupted, "The native terminal cancels the parked request");
-          if (restored !== undefined) yield* Fiber.join(restored);
           const afterTerminal = yield* getProjection();
           if (queuedStop || startedCommitRace) {
             const runtime = yield* Deferred.await(sessionOpened);

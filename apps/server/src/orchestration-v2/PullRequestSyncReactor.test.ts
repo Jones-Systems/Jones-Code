@@ -1242,3 +1242,46 @@ describe("PullRequestSyncReactor", () => {
     }),
   );
 });
+
+describe("PullRequestSyncReactor sweep limit", () => {
+  it.effect("gives up on a sweep that hangs, backs off what hung and stops promptly", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const fixture = yield* makeHarness({
+        threads: [
+          makeSyncThread("hung", { pullRequests: [makeLink(13)] }),
+          makeSyncThread("fine", { pullRequests: [makeLink(14)] }),
+        ],
+        summary: (input) =>
+          input.number === 13 ? Effect.never : Effect.succeed(makeSummary(input)),
+      });
+      const calls = (number: number) =>
+        Ref.get(fixture.summaryCalls).pipe(
+          Effect.map((all) => all.filter((call) => call.number === number).length),
+        );
+      yield* Effect.gen(function* () {
+        const reactor = yield* PullRequestSyncReactor.PullRequestSyncReactor;
+        yield* reactor.start();
+        yield* Deferred.succeed(fixture.activation, undefined);
+        yield* Queue.take(fixture.snapshotReads);
+        yield* TestClock.adjust("4 minutes");
+        assert.strictEqual(yield* calls(13), 1);
+        assert.strictEqual(yield* Queue.size(fixture.snapshotReads), 0);
+
+        // The sweep is given up on, and later ones run without the link it hung on.
+        yield* TestClock.adjust("1 minute");
+        for (let minute = 0; minute < 3; minute++) yield* sweepAgain(fixture, reactor);
+        assert.strictEqual(yield* calls(13), 1);
+        assert.isAbove(yield* calls(14), 1);
+
+        // Its back-off over, the link is read again.
+        yield* TestClock.adjust("2 minutes");
+        assert.strictEqual(yield* calls(13), 2);
+      }).pipe(Effect.scoped, Effect.provide(fixture.layer));
+      yield* Queue.clear(fixture.snapshotReads);
+      yield* TestClock.adjust("1 hour");
+      assert.strictEqual(yield* Queue.size(fixture.snapshotReads), 0);
+      assert.strictEqual(yield* calls(13), 2);
+    }),
+  );
+});

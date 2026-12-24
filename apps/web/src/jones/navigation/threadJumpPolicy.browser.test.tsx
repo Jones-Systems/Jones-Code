@@ -2,9 +2,11 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { PutPersonalWorkstreamInput } from "@t3tools/contracts/jones/workstreamsPersonal";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -184,6 +186,11 @@ async function openApp(options: {
       ),
     ),
   );
+  resources.use(
+    answerRpc("workstreamsPersonal.put", ({ workstream }: PutPersonalWorkstreamInput) =>
+      Effect.succeed({ outcome: "applied", workstream, sequence: 2 }),
+    ),
+  );
   resources.use(vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel"));
   await updateFakeServerConfig((config) => ({
     ...config,
@@ -246,6 +253,19 @@ async function send(text: string, delivery: ReturnType<typeof deferFakeSends>) {
   await request.commit();
   request.acknowledge();
   return (request.payload as { readonly threadId: string }).threadId;
+}
+
+const workstreamProfile = () => page.getByRole("button", { name: /^Profile for new Workstream/ });
+async function openWorkstreamForm(name: string) {
+  await userEvent.click(page.getByRole("button", { name: "New Workstream", exact: true }));
+  await userEvent.fill(page.getByRole("textbox", { name: "Workstream name" }), name);
+}
+async function pickWorkstreamProfile(name: string) {
+  await userEvent.click(workstreamProfile());
+  await userEvent.click(page.getByRole("menuitemradio", { name, exact: true }));
+  await expect
+    .element(workstreamProfile())
+    .toHaveAccessibleName(`Profile for new Workstream: ${name}`);
 }
 
 const wheel = (target: Element, deltaX: number, deltaY = 0) =>
@@ -460,6 +480,71 @@ describe("sidebar profiles", () => {
     await vi.waitFor(() => expect(server.profileOf("thread", second)).toBe("home"));
   });
 
+  it("creates a Workstream in the selected profile, which the form follows until one is picked", async () => {
+    const server = fakeProfileServer(ENVIRONMENT_ID, SEED);
+    await using _app = await openApp({ server });
+    const shows = (name: string) =>
+      expect
+        .element(workstreamProfile())
+        .toHaveAccessibleName(`Profile for new Workstream: ${name}`);
+    await openWorkstreamForm("Follows");
+    await shows("No profile");
+    await userEvent.click(circle("Work"));
+    await shows("Work");
+    await userEvent.click(page.getByRole("button", { name: "Create", exact: true }));
+    await vi.waitFor(() => expect(server.workstreamsIn("work")).toHaveLength(2));
+    await showsOnly(["Follows"], []);
+
+    // A pick outlasts a switch, but not Cancel.
+    await openWorkstreamForm("Cancelled");
+    await pickWorkstreamProfile("Home");
+    await userEvent.click(circle("All"));
+    await shows("Home");
+    await userEvent.click(page.getByRole("button", { name: "Cancel", exact: true }));
+    await openWorkstreamForm("Again");
+    await shows("No profile");
+  });
+
+  it("puts a Workstream in the profile picked for it and offers to show it there", async () => {
+    const server = fakeProfileServer(ENVIRONMENT_ID, SEED);
+    await using _app = await openApp({ server });
+    await userEvent.click(circle("Work"));
+    await openWorkstreamForm("Orchard");
+    await pickWorkstreamProfile("Home");
+    // The save fails after the Workstream exists; one error offers the picked profile again.
+    server.rejectWrites(true);
+    await userEvent.click(page.getByRole("button", { name: "Create", exact: true }));
+    const failure = page.getByText("Orchard was not moved to the profile");
+    await expect.element(failure).toBeVisible();
+    expect(page.getByRole("button", { name: "Try again" }).elements()).toHaveLength(1);
+    expect(page.getByText("Orchard was created in Home").query()).toBeNull();
+    server.rejectWrites(false);
+    await userEvent.click(page.getByRole("button", { name: "Try again" }));
+    await vi.waitFor(() => expect(server.workstreamsIn("home")).toHaveLength(2));
+    expect(server.workstreamsIn("work")).toEqual(["release"]);
+    await expect.element(page.getByText("Orchard was created in Home")).toBeVisible();
+    expect(selected()).toBe("Show Work");
+    expect(listed("Orchard")).toBe(false);
+    await userEvent.click(page.getByRole("button", { name: "Show Home", exact: true }).last());
+    await vi.waitFor(() => expect(selected()).toBe("Show Home"));
+    await showsOnly(["Orchard"], []);
+  });
+
+  it("leaves a Workstream without a profile when No profile is picked", async () => {
+    const server = fakeProfileServer(ENVIRONMENT_ID, SEED);
+    await using _app = await openApp({ server });
+    await userEvent.click(circle("Work"));
+    const before = server.snapshot().memberships;
+    await openWorkstreamForm("Unfiled");
+    await pickWorkstreamProfile("No profile");
+    await userEvent.click(page.getByRole("button", { name: "Create", exact: true }));
+    await expect.element(page.getByText("Unfiled was created without a profile")).toBeVisible();
+    expect(server.snapshot().memberships).toEqual(before);
+    await userEvent.click(page.getByRole("button", { name: "Show All", exact: true }).last());
+    await vi.waitFor(() => expect(selected()).toBe("Show All"));
+    await showsOnly(["Unfiled"], []);
+  });
+
   it("switches one profile per swipe over the sidebar, wraps, and leaves history to the thread", async () => {
     await using _app = await openApp({ server: fakeProfileServer(ENVIRONMENT_ID, SEED) });
     await vi.waitFor(() => expect(circle("Home").query()).not.toBeNull());
@@ -507,6 +592,8 @@ describe("sidebar profiles", () => {
     await showsOnly(["Work loose", "Garden", "Loose open thread"], []);
     await vi.waitFor(() => expect(bar() !== null).toBe(offersCreate));
     expect(page.getByRole("button", { name: /^Profile for new thread/ }).query()).toBeNull();
+    await openWorkstreamForm("Plain");
+    expect(workstreamProfile().query()).toBeNull();
     const { bridge, swipe } = trackpad();
     await using swipes = await renderSwipes(bridge);
     swipe(listRow(), -1);

@@ -98,7 +98,7 @@ async function loadModules(source, current, { resolutionGuard, importState } = {
       EventStore: "apps/server/src/orchestration-v2/EventStore.ts",
       ProjectionStore: "apps/server/src/orchestration-v2/ProjectionStore.ts",
       Importer: "apps/server/src/orchestration-v2/legacy/LegacyV1ThreadImporter.ts",
-      Contracts: "packages/contracts/src/index.ts",
+      Contracts: "packages/contracts/src/baseSchemas.ts",
       Guard: "apps/server/src/jones/persistence/JonesMigrationGuard.ts",
       Birth: "apps/server/src/jones/importedHistory/ApplicationBirth.ts",
     });

@@ -91,7 +91,7 @@ const makeHarness = Effect.fnUntraced(function* (
   const emitted: ProviderAdapter.ProviderAdapterEvent[] = [];
   const callbacks: NonNullable<CursorAgentSdk.CursorAgentSdkSendInput<never>["onDelta"]>[] = [];
   const messages: CursorAgentSdk.CursorAgentSdkSendInput<never>["message"][] = [];
-  const counts = { opens: 0, sends: 0, closes: 0, cancels: 0 };
+  const counts = { opens: 0, sends: 0, closes: 0, cancels: 0, abandons: 0 };
   const adapter = yield* Effect.gen(function* () {
     const host = yield* ProviderHost.ProviderHost;
     return yield* makeCursorAdapter({ instanceId, environment: { HOME: workspace } }).pipe(
@@ -214,7 +214,10 @@ const makeHarness = Effect.fnUntraced(function* (
                     runtimeIdentity: { runtimeGeneration, requested, observed },
                   };
                 }),
-              abandon: () => Effect.void,
+              abandon: () =>
+                Effect.sync(() => {
+                  counts.abandons++;
+                }),
               invalidate: () => Effect.void,
             },
           }
@@ -284,6 +287,7 @@ const makeHarness = Effect.fnUntraced(function* (
   });
   return {
     runtime,
+    runtimeScope,
     providerThread,
     turn,
     providerTurnId,
@@ -346,6 +350,52 @@ describe("Cursor adapter origin composition", () => {
       assert.equal(h.counts.sends, 1);
       assert.equal(h.counts.closes, 1);
       assert.equal(h.counts.cancels, mode === "missing handle" ? 0 : 1);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.effect("a teardown past its deadline is settled only by the late native exit", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ persistence: true });
+      yield* h.runtime.startTurn(h.turn);
+      yield* Deferred.succeed(h.resultGate, undefined);
+      yield* Deferred.await(h.terminal);
+      const closing = yield* Scope.close(h.runtimeScope, Exit.void).pipe(
+        Effect.exit,
+        Effect.forkChild({ startImmediately: true }),
+      );
+      yield* Deferred.await(h.closed);
+      yield* TestClock.adjust("10 seconds");
+      const exit = yield* Fiber.join(closing);
+      if (Exit.isSuccess(exit)) return assert.fail("the caller keeps its bounded failure");
+      assert.isDefined(findProviderControlOutcomeUnknown(exit.cause));
+      const late = h.runtime.awaitLateRetirement;
+      if (late === undefined) return assert.fail("the captured agent can still be proved gone");
+      const proved = yield* late.pipe(Effect.forkChild({ startImmediately: true }));
+      yield* TestClock.adjust("6 hours");
+      assert.isUndefined(proved.pollUnsafe(), "elapsed time is not proof");
+      assert.equal(h.counts.abandons, 0);
+      yield* Deferred.succeed(h.nativeGate, undefined);
+      yield* Fiber.join(proved);
+      assert.equal(h.counts.abandons, 1);
+      assert.equal(h.counts.closes, 1);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.effect("a teardown whose native exit failed offers no late proof", () =>
+    Effect.gen(function* () {
+      const opened = yield* Deferred.make<ProviderAdapter.ProviderAdapterSessionRuntime>();
+      // Runs after the harness has closed the session and seen that close fail.
+      yield* Effect.addFinalizer(() =>
+        Deferred.await(opened).pipe(
+          Effect.map((runtime) => assert.isUndefined(runtime.awaitLateRetirement)),
+        ),
+      );
+      const h = yield* makeHarness({ mode: "native failure" });
+      yield* Deferred.succeed(opened, h.runtime);
+      yield* h.runtime.startTurn(h.turn);
+      yield* Deferred.succeed(h.resultGate, undefined);
+      yield* Deferred.await(h.terminal);
+      assert.isDefined(h.runtime.awaitLateRetirement);
     }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 

@@ -143,12 +143,14 @@ an unanswered launch may already have executed. A conflicting admission returns
 `request_conflict` without changing its original binding. An unrecognized RPC
 error is an uncertain outcome, not evidence that the request was rejected.
 
-Failed recovery attempts have a finite budget per activation. Permanent errors
-stop automatic attempts; exhausted or otherwise uncertain work keeps its pending
-intent and reconciliation guidance instead of becoming a fabricated failure.
-Valid owner-approval holds remain actionable and do not consume that failure
-budget. Startup, identical-key replay and cancellation can reopen a recovery
-window without creating a replacement launch. The policy lives in
+Failed recovery attempts have a finite budget of quick attempts per activation.
+Once it is spent, the task is parked with one notice to its parent, and attempts
+continue about every five minutes, so the task reconnects when its machine
+returns. Permanent errors stop automatic attempts; uncertain work keeps its
+pending intent and reconciliation guidance instead of becoming a fabricated
+failure. Valid owner-approval holds remain actionable and do not consume that
+failure budget. Startup, identical-key replay and cancellation can reopen a
+quick window without creating a replacement launch. The policy lives in
 [`remoteDelegation/Lifecycle`](../../apps/server/src/jones/remoteDelegation/Lifecycle.ts).
 
 A cancelled reservation never submits its launch again. The sender checks its

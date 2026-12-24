@@ -41,11 +41,9 @@ Known shared consumers:
 - [ChatComposer](../../apps/web/src/components/chat/ChatComposer.tsx) and
   [MessagesTimeline](../../apps/web/src/components/chat/MessagesTimeline.tsx)
   are composed by ChatView across draft/server and responsive variants.
-- [Sidebar](../../apps/web/src/components/Sidebar.tsx),
-  [LegacySidebar](../../apps/web/src/components/LegacySidebar.tsx) and
+- [Sidebar](../../apps/web/src/components/Sidebar.tsx) and
   [CommandPalette](../../apps/web/src/components/CommandPalette.tsx) share
   [new-thread handling](../../apps/web/src/hooks/useHandleNewThread.ts).
-  A current-sidebar check does not cover the legacy variant.
 - Both sidebar status filters consume
   [thread attention](../../packages/shared/src/jones/threadAttention.ts) through
   [the status-filter model](../../apps/web/src/jones/threadStatusFilter/model.ts).

@@ -56,6 +56,10 @@ t3 usage cost --since 2026-09-01 --until 2026-09-26
   - **Antigravity**: Google sign-ins report the Gemini and Claude/GPT 5-hour and weekly limits through `agy usage`, which needs Antigravity 1.5.22 or newer. The same Google account is not matched across environments, so it can appear once per environment.
   - **Muse Code**: Reports session/weekly limits after running in a thread (not persisted across restarts).
   - Pure API-key accounts generally do not report subscription limits.
+  - A Claude account that runs on a long-lived setup token cannot report its own
+    limits. On the computer that also holds the account's usage companion sign-in,
+    its limits come from that sign-in, read at most every five minutes. Elsewhere it
+    says "Usage isn't available from this sign-in."
 - **Mobile widget**: Add the **Subscription usage** widget on iOS or Android to monitor Codex and Claude quotas from your home screen.
 
 ## Choose an account for a new thread

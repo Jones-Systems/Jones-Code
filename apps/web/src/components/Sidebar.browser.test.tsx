@@ -35,6 +35,7 @@ import { DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { makeThreadFixture } from "../test-fixtures";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useNowMinute } from "../hooks/useNowMinute";
+import { useNowSecond } from "../hooks/useNowSecond";
 import { __setClientSettingsForTests, getClientSettings } from "../hooks/useSettings";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import {
@@ -90,6 +91,7 @@ vi.mock("../jones/navigation/steadySidebar", () => ({
 }));
 vi.mock("../hooks/useHandleNewThread", { spy: true });
 vi.mock("../hooks/useNowMinute", { spy: true });
+vi.mock("../hooks/useNowSecond", { spy: true });
 vi.mock("../hooks/useThreadRouteTarget", { spy: true });
 vi.mock("./sidebar/SidebarThreadRow", { spy: true });
 vi.mock("../state/session", { spy: true });
@@ -790,10 +792,13 @@ describe("sidebar render isolation", () => {
     const activeProject = project("active");
     const threads = Array.from({ length: 6 }, (_, index) => threadShell(activeProject.id, index));
     vi.mocked(useNowMinute).mockReturnValue("2026-01-01T00:00");
+    // The status filter also renders the sidebar on each new second.
+    vi.mocked(useNowSecond).mockReturnValue(Date.parse("2026-01-01T00:00:00.000Z"));
     vi.mocked(useProjects).mockReturnValue([activeProject]);
     vi.mocked(useQuietThreadShells).mockReturnValue(threads);
     stack.defer(() => {
       vi.mocked(useNowMinute).mockReset();
+      vi.mocked(useNowSecond).mockReset();
       vi.mocked(useProjects).mockReset();
       vi.mocked(useQuietThreadShells).mockReset();
     });

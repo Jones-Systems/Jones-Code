@@ -4226,9 +4226,22 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             Effect.asVoid,
           );
         };
-        const hasPendingRootStop = (producer: CodexRuntimeProducer, nativeThreadId?: string) => {
+        const hasPendingRootStop = (
+          producer: CodexRuntimeProducer,
+          nativeThreadId?: string,
+          options?: { readonly ignoreIdleObservers: true },
+        ) => {
           if (silenceFences.blocked(producer, nativeThreadId)) return true;
           for (const [turn, stop] of queuedRootStops) {
+            // Jones: Codex acknowledges every start as queued, so each turn keeps an observer
+            // until it ends. Once the turn runs, the observer is work only if it saw a Stop.
+            if (
+              options?.ignoreIdleObservers &&
+              !Deferred.isDoneUnsafe(stop.authorized) &&
+              turn.nativeStartReady !== undefined &&
+              Deferred.isDoneUnsafe(turn.nativeStartReady)
+            )
+              continue;
             if (
               stop.producer === producer &&
               (nativeThreadId === undefined ||
@@ -14166,7 +14179,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               nativeThreadId != null &&
               ownsNativeBinding(producer, nativeThreadId, providerThread.id) &&
               (lateStarts.hasPendingStop(producer.generation, nativeThreadId) ||
-                hasPendingRootStop(producer, nativeThreadId))
+                hasPendingRootStop(producer, nativeThreadId, { ignoreIdleObservers: true }))
             )
               return true;
             const request = capacityByThread.get(nativeThreadId ?? "");

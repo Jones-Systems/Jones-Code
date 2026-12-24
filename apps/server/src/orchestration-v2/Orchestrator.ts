@@ -26826,6 +26826,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const run = yield* projectionStore.getRun(row.threadId, row.successorRunId);
       if (run !== undefined) yield* reconcileUsageLimitSuccessor(run);
     }
+    yield* usageRecovery.recoverOvertaken();
   }).pipe(Effect.mapError((cause) => new UsageLimitRecoveryStartupError({ cause })));
   const recoverPlannedUpdateQueues = Effect.gen(function* () {
     if (Option.isNone(plannedContinuity)) return;
