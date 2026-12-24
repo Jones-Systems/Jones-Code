@@ -27434,10 +27434,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         stored.event.threadId,
         Effect.gen(function* () {
           const childThreadId = stored.event.threadId;
-          yield* codexFailover.afterChildWorkSettled(childThreadId);
-          const parentThreadId = yield* appOwnedSubagentParentThreadId(childThreadId);
-          if (parentThreadId === undefined) return;
-          yield* threadDispatch.withLock(parentThreadId, finalizeAppOwnedSubagent(childThreadId));
+          // A native helper's last work can close the limit decision that held an ancestor's result.
+          for (const owner of yield* codexFailover.afterChildWorkSettled(childThreadId)) {
+            const parentThreadId = yield* appOwnedSubagentParentThreadId(owner);
+            if (parentThreadId === undefined) continue;
+            yield* threadDispatch.withLock(parentThreadId, finalizeAppOwnedSubagent(owner));
+          }
         }).pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("Failed to finalize a delegated child after its work settled", {

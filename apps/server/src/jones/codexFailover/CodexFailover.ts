@@ -1,7 +1,6 @@
 import {
   CommandId,
   EventId,
-  MessageId,
   type NodeId,
   type RunId,
   type ThreadId,
@@ -41,6 +40,7 @@ import {
   codexFailoverPostSwitchEligible,
   latestCodexExecutedRun,
 } from "./CodexFailoverEligibility.ts";
+import { codexFailoverContinuationMessageId } from "./CodexFailoverEvidence.ts";
 import * as Store from "./CodexFailoverStore.ts";
 import * as Lineage from "./CodexFailoverLineage.ts";
 
@@ -79,7 +79,10 @@ export interface CodexFailoverHooks {
     threadId: ThreadId,
     runId: RunId,
   ) => Effect.Effect<void, CodexFailoverError>;
-  readonly afterChildWorkSettled: (threadId: ThreadId) => Effect.Effect<void, CodexFailoverError>;
+  /** Returns the thread and each native ancestor whose held result this may have released. */
+  readonly afterChildWorkSettled: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<ThreadId>, CodexFailoverError>;
   readonly queuedSelection: (
     threadId: ThreadId,
     run: RecordedRun,
@@ -316,7 +319,7 @@ export const make = Effect.fn("CodexFailover.make")(function* <DispatchError, Qu
       targetInstanceId: target.savedSelection.instanceId,
       ...target,
       continueCommandId: CommandId.make(`${prefix}${origin.id}:continue`),
-      continueMessageId: MessageId.make(`codex-failover:${origin.id}`),
+      continueMessageId: codexFailoverContinuationMessageId(origin.id),
       status: "switched",
       createdAt: updatedAt,
       updatedAt,
@@ -412,10 +415,11 @@ export const make = Effect.fn("CodexFailover.make")(function* <DispatchError, Qu
   const afterChildWorkSettled = Effect.fn("CodexFailover.afterChildWorkSettled")(function* (
     threadId: ThreadId,
   ) {
-    if (!enabled) return;
+    if (!enabled) return [threadId];
     // Discover ownership without locks, then release each lock before taking an ancestor's.
     // Native descendants publish independently; nesting parent under child would invert delegation.
-    for (const owner of yield* lineage.settleThreadIds(threadId))
+    const owners = yield* lineage.settleThreadIds(threadId);
+    for (const owner of owners)
       yield* locks.withLock(
         owner,
         Effect.gen(function* () {
@@ -428,6 +432,7 @@ export const make = Effect.fn("CodexFailover.make")(function* <DispatchError, Qu
           }
         }),
       );
+    return owners;
   });
   const queuedSelection = (threadId: ThreadId, run: RecordedRun) =>
     !enabled || run.threadId !== threadId || run.status !== "queued"

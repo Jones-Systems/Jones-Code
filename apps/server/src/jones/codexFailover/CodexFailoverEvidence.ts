@@ -1,9 +1,10 @@
-import type {
-  ProviderThreadId,
-  ProviderTurnId,
-  RunAttemptId,
-  RunId,
-  ThreadId,
+import {
+  MessageId,
+  type ProviderThreadId,
+  type ProviderTurnId,
+  type RunAttemptId,
+  type RunId,
+  type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { V2CodexErrorInfo, V2TurnStatus } from "effect-codex-app-server/schema";
@@ -15,6 +16,17 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { classifyCodexFailoverFailure } from "../provider/codex/CodexFailoverFailure.ts";
 import { codexFailoverContraryInfo } from "./CodexFailoverNativeEvidence.ts";
+
+const continuationMessagePrefix = "codex-failover:";
+/** The message that continues a failed run on the account its thread moved to. */
+export const codexFailoverContinuationMessageId = (originRunId: RunId) =>
+  MessageId.make(`${continuationMessagePrefix}${originRunId}`);
+/**
+ * Whether Jones sent this "continue" message itself because a usage limit had stopped the thread:
+ * after a move to another account, or once the same account's limit reset (`limitRecoveryCommand`).
+ */
+export const continuesAfterUsageLimit = (messageId: MessageId) =>
+  messageId.startsWith(continuationMessagePrefix) || messageId.startsWith("limit-resume:");
 
 export interface CodexFailoverEvidenceInput {
   readonly providerTurnId: ProviderTurnId;

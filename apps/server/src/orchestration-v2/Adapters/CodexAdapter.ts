@@ -14665,11 +14665,21 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   projectedGoal,
                 );
               }
+              // Codex stopped the goal at the limit this message continues from, and an ordinary turn
+              // never reactivates one. A goal stopped for any other reason keeps its status.
+              const continuesLimit =
+                !continuation &&
+                nativeThreadId != null &&
+                CodexFailoverEvidence.continuesAfterUsageLimit(turnInput.message.messageId);
+              // Without an answer the message still goes out, and the goal stays as Codex left it.
+              if (continuesLimit) yield* readUnreportedGoal(nativeThreadId).pipe(Effect.ignore);
               if (
                 !continuation &&
                 nativeThreadId != null &&
-                goalsPausedForWake.has(nativeThreadId) &&
-                goalsByNativeThread.get(nativeThreadId)?.status === "paused"
+                ((goalsPausedForWake.has(nativeThreadId) &&
+                  goalsByNativeThread.get(nativeThreadId)?.status === "paused") ||
+                  (continuesLimit &&
+                    goalsByNativeThread.get(nativeThreadId)?.status === "usage_limited"))
               ) {
                 return yield* activateGoal(
                   turnInput,

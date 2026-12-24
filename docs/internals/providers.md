@@ -76,8 +76,8 @@ Account runtimes keep separate provider-thread records while sharing the native 
 so explicitly returning to an earlier account preserves its runtime-generation ownership.
 Detaching a Codex session interrupts native children, so failover waits for its owned native
 descendants to settle, including descendants of completed parents. Final turn-item updates
-wake deferred ancestors. The same pending decision holds delegated-child result delivery until continuation or
-exhaustion, preventing a transient failure from finalizing its parent. Startup reconciles these
+wake deferred ancestors and tell each one's parent once its limit is final. The same pending
+decision holds delegated-child result delivery until continuation or exhaustion, preventing a transient failure from finalizing its parent. Startup reconciles these
 decisions after native runtime recovery and before delegated-result recovery and effect workers;
 evidence older than 24 hours cannot start an automatic continuation. Rejected command receipts
 are terminal and never become retry permission.
@@ -266,6 +266,12 @@ and adds that turn to it. One run can therefore own several native turns. `/goal
 start no Codex turn settle on a provider turn without a native ref, which native rollback must
 not count. Claude's SDK mode emits no goal events; its adapter reads goal state from the
 synthetic command output and Stop hook feedback in the transcript.
+
+Codex marks a goal `usageLimited` when its account runs out, and an ordinary turn never restarts
+it. The message Jones sends to continue after a limit, on another account or after the reset,
+therefore sets such a goal active again. A paused goal stays paused. A `blocked` goal also stays
+as it is: Codex uses that status both for an outage and for an agent that is stuck, and records no
+reason that tells them apart.
 
 Jones [goal continuity](../../apps/server/src/jones/goals/continuity/GoalContinuity.ts)
 stores semantic progress separately from native goal lifecycle. Its durable owner names the exact
