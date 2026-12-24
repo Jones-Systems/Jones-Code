@@ -4034,6 +4034,7 @@
         "packages/shared/src/jones/sqliteReaders/admission.test.ts",
         "packages/shared/src/jones/sqliteReaders/checkpoint.test.ts",
         "packages/shared/src/jones/sqliteReaders/lifecycle.test.ts",
+        "packages/shared/src/jones/sqliteReaders/outsideReader.test.ts",
         "packages/shared/src/nodeSqliteClient.test.ts",
         "scripts/jones/ci/server-parallel-observer-control.node-test.mjs",
         "scripts/jones/serverParallelism/buildIdentity.node-test.mjs",

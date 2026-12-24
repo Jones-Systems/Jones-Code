@@ -2873,6 +2873,8 @@
     "packages/shared/src/jones/sqliteReaders/checkpoint.test.ts": "jones-owned",
     "packages/shared/src/jones/sqliteReaders/lifecycle.test.ts": "jones-owned",
     "packages/shared/src/jones/sqliteReaders/lifecycle.ts": "jones-owned",
+    "packages/shared/src/jones/sqliteReaders/outsideReader.test.ts": "jones-owned",
+    "packages/shared/src/jones/sqliteReaders/outsideReader.ts": "jones-owned",
     "packages/shared/src/jones/sqliteWriterAdmission.fixture.ts": "jones-owned",
     "apps/server/src/jones/persistence/ReaderCheckpointPressure.test.ts": "jones-owned",
     "packages/shared/src/jones/sqliteWriterAdmission.test.ts": "jones-owned",
