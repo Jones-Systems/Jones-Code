@@ -7019,14 +7019,14 @@
     {
       "id": "jones-launch-failure-message",
       "tests": [
-        "apps/server/src/jones/launchFailure/launchFailureMessage.test.ts",
-        "apps/server/src/jones/conversationWorkspace/backgroundBlocker.test.ts",
+        "apps/server/src/jones/orchestration/ThreadLaunchService.jones.test.ts",
+        "apps/server/src/jones/conversationWorkspace/ConversationPolicy.test.ts",
         "packages/provider-core/src/server/jones/nativeStartFailure.test.ts",
         "apps/server/src/jones/orchestration/ActiveWorkspaceHandoff.test.ts",
         "apps/server/src/jones/orchestration/EventSink.runtimeIdentity.jones.test.ts"
       ],
       "commands": [
-        "vp test run apps/server/src/jones/launchFailure/launchFailureMessage.test.ts apps/server/src/jones/conversationWorkspace/backgroundBlocker.test.ts packages/provider-core/src/server/jones/nativeStartFailure.test.ts apps/server/src/jones/orchestration/ActiveWorkspaceHandoff.test.ts apps/server/src/jones/orchestration/EventSink.runtimeIdentity.jones.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/jones/orchestration/ThreadLaunchService.jones.test.ts apps/server/src/jones/conversationWorkspace/ConversationPolicy.test.ts packages/provider-core/src/server/jones/nativeStartFailure.test.ts apps/server/src/jones/orchestration/ActiveWorkspaceHandoff.test.ts apps/server/src/jones/orchestration/EventSink.runtimeIdentity.jones.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp run --filter t3 --filter @t3tools/provider-core --concurrency-limit 1 typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]

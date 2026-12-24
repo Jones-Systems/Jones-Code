@@ -4338,7 +4338,6 @@
         "apps/server/src/jones/conversationWorkspace/SourceBroker.node-test.mjs",
         "apps/server/src/jones/conversationWorkspace/ConversationPolicy.test.ts",
         "apps/server/src/jones/conversationWorkspace/AdapterProof.test.ts",
-        "apps/server/src/jones/conversationWorkspace/backgroundBlocker.test.ts",
         "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts",
         "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
         "packages/shared/src/projectSettings.test.ts",
@@ -4611,10 +4610,7 @@
     },
     {
       "id": "launch-failure-message",
-      "tests": [
-        "apps/server/src/jones/launchFailure/launchFailureMessage.test.ts",
-        "apps/server/src/jones/orchestration/ThreadLaunchService.jones.test.ts"
-      ],
+      "tests": ["apps/server/src/jones/orchestration/ThreadLaunchService.jones.test.ts"],
       "scope": "A failed workspace preparation shows its stage, a reviewed reason and the next step instead of the outer dispatch error. Unknown inner causes show only their error type names. Text from any other cause is redacted. The failure class, code, retry policy and stored shape are unchanged."
     },
     {
