@@ -64,6 +64,8 @@ import * as FollowerSupervision from "./FollowerSupervision.ts";
 import { FollowRetrySchedule, makeStopContactGate } from "./retrySchedule.ts";
 import { bootWorkerStarted } from "../composition/BootWorkers.ts";
 const FOLLOW_WAIT_MS = 50_000;
+/** A wait there ends only with the run, so a queued one is looked at again soon to see it start. */
+const PENDING_WAIT_MS = 15_000;
 /** Scan cadence and minimum age for periodic follow-up recovery. */
 const UNCERTAIN_SEND_RECONCILE_MS = 2 * 60_000;
 /** A follower that hits this many defects in a row ends instead of retrying. */
@@ -803,6 +805,34 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  /** Runs a task here once the queued run there that carries it started. */
+  const recordStarted = Effect.fn("RemoteDelegation.recordStarted")(function* (
+    parentThreadId: ThreadId,
+    taskId: NodeId,
+  ) {
+    yield* threads
+      .dispatch({
+        type: "delegated_task.remote.start",
+        commandId: CommandId.make(`command:remote-task-start:${taskId}`),
+        parentThreadId,
+        taskId,
+      })
+      .pipe(
+        // A result or a cancel recorded meanwhile ended it here first.
+        Effect.catch((error) =>
+          threads
+            .getThreadRecords(parentThreadId, ["subagents"], { subagentIds: [taskId] })
+            .pipe(
+              Effect.flatMap(({ subagents }) =>
+                subagents.some((task) => task.id === taskId && task.status === "pending")
+                  ? Effect.fail(error)
+                  : Effect.void,
+              ),
+            ),
+        ),
+      );
+  });
+
   /**
    * True ends this activation, including when the original authority is unavailable.
    * Parked work stays in the open-task projection for observation and startup recovery.
@@ -905,7 +935,7 @@ export const make = Effect.gen(function* () {
         {
           threadId: remote.threadId,
           runId: remote.runId,
-          timeoutMs: FOLLOW_WAIT_MS,
+          timeoutMs: task.status === "pending" ? PENDING_WAIT_MS : FOLLOW_WAIT_MS,
           untilDelegatedWorkSettled: true,
           childProgressForRunId: remote.runId,
           observeBlockingQuestions: true,
@@ -975,6 +1005,9 @@ export const make = Effect.gen(function* () {
         });
       yield* threads.observeRemoteTask({ parentThreadId, taskId, observation });
     }
+    // A run that ended without being seen to start is completed from pending below.
+    if (task.status === "pending" && waited.status !== "queued" && !isTerminal(waited.status))
+      yield* recordStarted(parentThreadId, taskId);
     // Normal long polls and new question tokens can be followed immediately.
     // A peer that returns early without progress must go through the retry schedule.
     if (waited.timedOut || waited.observationChanged === true || !isTerminal(waited.status)) {

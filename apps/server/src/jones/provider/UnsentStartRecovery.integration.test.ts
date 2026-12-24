@@ -488,6 +488,7 @@ const launchPreparedInput = Effect.fnUntraced(function* (
     readonly immediate?: true;
     readonly unboundParent?: true;
     readonly auto?: true;
+    readonly byUser?: true;
     readonly swapAtNativeBoundary?: true;
     readonly swapAtLoadBoundary?: true;
   } = {},
@@ -684,7 +685,7 @@ const launchPreparedInput = Effect.fnUntraced(function* (
             }),
     };
     const actor =
-      source === "scheduled"
+      source === "scheduled" || options.byUser
         ? { createdBy: "user" as const, creationSource: "web" as const }
         : { createdBy: "agent" as const, creationSource: "mcp" as const };
     // ThreadLaunch carries a scheduled user input in its create command and
@@ -823,11 +824,11 @@ const launchPreparedInput = Effect.fnUntraced(function* (
   }).pipe(Effect.provide(context));
 });
 
-const reconcilePrepared = (elapsed: number) =>
+const reconcilePrepared = (elapsed: number, trigger: "startup" | "shutdown" = "startup") =>
   Effect.gen(function* () {
     yield* TestClock.setTime(initialTime + elapsed);
     const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
-    yield* recovery.reconcile("startup");
+    yield* recovery.reconcile(trigger);
   }).pipe(Effect.provide(preparedRecovery, { local: true }));
 
 it.effect.each([
@@ -1353,7 +1354,27 @@ it.effect.each([
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
-const seedUnattendedStart = Effect.fnUntraced(function* (source: "mcp" | "scheduled") {
+it.effect("sends a user's first message from a new worktree once after a planned restart", () =>
+  Effect.gen(function* () {
+    const { run, input, sends, cwd, context } = yield* launchPreparedInput("mcp", { byUser: true });
+    yield* Effect.gen(function* () {
+      yield* reconcilePrepared(1, "shutdown");
+      yield* reconcilePrepared(1_000);
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      assert.isTrue(yield* worker.runOnce());
+      assert.isFalse(yield* worker.runOnce());
+      assert.lengthOf(sends, 1);
+      assert.deepInclude(sends[0], { threadId: run.threadId, runId: run.id });
+      assert.deepInclude(sends[0]?.message, { messageId: input.messageId, text: input.text });
+      assert.equal(sends[0]?.runtimePolicy.cwd, cwd);
+    }).pipe(Effect.provide(context));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+const seedUnattendedStart = Effect.fnUntraced(function* (
+  source: "mcp" | "scheduled" | "user",
+  followUp = false,
+) {
   yield* TestClock.setTime(initialTime);
   const now = yield* DateTime.now;
   const sink = yield* EventSink.EventSinkV2;
@@ -1378,9 +1399,10 @@ const seedUnattendedStart = Effect.fnUntraced(function* (source: "mcp" | "schedu
   const providerInstanceId = ProviderInstanceId.make("codex");
   const modelSelection = { instanceId: providerInstanceId, model: "gpt-5.4" };
   const driver = ProviderDriverKind.make("codex");
-  const actor = bornQueued
-    ? { createdBy: "user" as const, creationSource: "web" as const }
-    : { createdBy: "agent" as const, creationSource: "mcp" as const };
+  const actor =
+    source !== "mcp"
+      ? { createdBy: "user" as const, creationSource: "web" as const }
+      : { createdBy: "agent" as const, creationSource: "mcp" as const };
   const thread: OrchestrationV2AppThread = {
     ...actor,
     id: threadId,
@@ -1437,7 +1459,7 @@ const seedUnattendedStart = Effect.fnUntraced(function* (source: "mcp" | "schedu
   const run: OrchestrationV2Run = {
     id: runId,
     threadId,
-    ordinal: 1,
+    ordinal: followUp ? 2 : 1,
     providerInstanceId,
     modelSelection,
     providerThreadId,
@@ -1484,6 +1506,26 @@ const seedUnattendedStart = Effect.fnUntraced(function* (source: "mcp" | "schedu
     events: [
       { ...base, id: event("thread"), type: "thread.created", payload: thread },
       { ...base, id: event("provider"), type: "provider-thread.updated", payload: providerThread },
+      ...(followUp
+        ? [
+            {
+              ...base,
+              id: event("earlier-run"),
+              type: "run.created" as const,
+              payload: {
+                ...run,
+                id: RunId.make("run:unattended-recovery:earlier"),
+                ordinal: 1,
+                userMessageId: MessageId.make("message:unattended-recovery:earlier"),
+                rootNodeId: null,
+                activeAttemptId: null,
+                status: "completed" as const,
+                startedAt: now,
+                completedAt: now,
+              },
+            },
+          ]
+        : []),
       {
         ...runBase,
         id: event("run"),
@@ -1795,4 +1837,183 @@ it.effect("rolls back the recovery receipt and events when the replacement write
       1,
     );
   }).pipe(Effect.provide(unattendedRecoveryLayer)),
+);
+
+const plannedRestart = Effect.gen(function* () {
+  const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+  yield* recovery.prepareForShutdown;
+  yield* recovery.reconcile("shutdown");
+  yield* TestClock.adjust("1 second");
+  yield* recovery.recover;
+  yield* TestClock.adjust("1 second");
+});
+const firstMessageState = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const outbox = yield* EffectOutbox.EffectOutboxV2;
+  const current = yield* projections.getRun(run.threadId, run.id);
+  const starts = (yield* outbox.listByThreadId(run.threadId)).filter(
+    ({ status, request }) => status === "pending" && request.type === "provider-turn.start",
+  );
+  return {
+    status: current?.status,
+    held: current?.queueHeld ?? false,
+    pendingStarts: starts.length,
+  };
+});
+const claimStart = (workerId: string) =>
+  Effect.flatMap(EffectOutbox.EffectOutboxV2, (outbox) =>
+    outbox.claimNext({ workerId, lane: "turns" }),
+  );
+
+it.effect("sends a user's first message once after a planned restart, and never again", () =>
+  Effect.gen(function* () {
+    const { run } = yield* seedUnattendedStart("user");
+    yield* plannedRestart;
+    assert.deepEqual(yield* firstMessageState(run), {
+      status: "starting",
+      held: false,
+      pendingStarts: 1,
+    });
+    const start = Option.getOrThrow(yield* claimStart("first-message"));
+    assert.deepEqual(start.request, { type: "provider-turn.start", runId: run.id });
+    assert.isTrue(Option.isNone(yield* claimStart("first-message-again")));
+
+    // Once a worker takes the start, nothing proves the provider missed the message.
+    yield* plannedRestart;
+    assert.deepEqual(yield* firstMessageState(run), {
+      status: "cancelled",
+      held: false,
+      pendingStarts: 0,
+    });
+  }).pipe(Effect.provide(unattendedRecoveryLayer)),
+);
+
+it.effect("holds a user's first message after three planned restarts sent it in vain", () =>
+  Effect.gen(function* () {
+    const { run } = yield* seedUnattendedStart("user");
+    for (let restart = 0; restart < 3; restart++) {
+      yield* plannedRestart;
+      assert.deepEqual(yield* firstMessageState(run), {
+        status: "starting",
+        held: false,
+        pendingStarts: 1,
+      });
+    }
+    yield* plannedRestart;
+    assert.deepEqual(yield* firstMessageState(run), {
+      status: "queued",
+      held: true,
+      pendingStarts: 0,
+    });
+  }).pipe(Effect.provide(unattendedRecoveryLayer)),
+);
+
+const heldFirstMessage = { status: "queued", held: true, pendingStarts: 0 } as const;
+const cancelledFirstMessage = { status: "cancelled", held: false, pendingStarts: 0 } as const;
+it.effect.each([
+  { scenario: "a crash", expected: heldFirstMessage },
+  { scenario: "a crash after the resend", expected: heldFirstMessage },
+  { scenario: "a crash after a worker took the resend", expected: cancelledFirstMessage },
+  { scenario: "a quit over five minutes ago", expected: heldFirstMessage },
+  { scenario: "a Stop", expected: heldFirstMessage },
+  { scenario: "a started run", expected: cancelledFirstMessage },
+  { scenario: "a follow-up run", expected: heldFirstMessage },
+  { scenario: "continuation turned off", expected: heldFirstMessage },
+  { scenario: "continuation turned off during the restart", expected: heldFirstMessage },
+  { scenario: "a checkout replaced during the restart", expected: cancelledFirstMessage },
+] as const)(
+  "does not send a user's first message again after $scenario",
+  ({ scenario, expected }) =>
+    Effect.gen(function* () {
+      const { run, cwd } = yield* seedUnattendedStart("user", scenario === "a follow-up run");
+      const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const shutDown = recovery.prepareForShutdown.pipe(
+        Effect.andThen(recovery.reconcile("shutdown")),
+        Effect.andThen(TestClock.adjust("1 second")),
+      );
+      const now = yield* DateTime.now;
+      const event = {
+        threadId: run.threadId,
+        runId: run.id,
+        occurredAt: now,
+        id: EventId.make("event:first-message:cut"),
+      };
+      switch (scenario) {
+        case "a crash":
+          break;
+        case "a crash after the resend":
+          yield* plannedRestart;
+          break;
+        case "a crash after a worker took the resend":
+          yield* plannedRestart;
+          assert.isTrue(Option.isSome(yield* claimStart("cut-before-the-provider")));
+          break;
+        case "a quit over five minutes ago":
+          yield* shutDown;
+          yield* TestClock.adjust("6 minutes");
+          break;
+        case "a Stop":
+          yield* (yield* EventSink.EventSinkV2).write({
+            events: [
+              {
+                ...event,
+                type: "turn-item.updated",
+                payload: {
+                  id: TurnItemId.make("item:first-message:stop"),
+                  type: "run_interrupt_request",
+                  threadId: run.threadId,
+                  runId: run.id,
+                  nodeId: run.rootNodeId,
+                  providerThreadId: run.providerThreadId,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: 200,
+                  status: "completed",
+                  title: "Interrupt requested",
+                  message: "Stop",
+                  startedAt: now,
+                  completedAt: now,
+                  updatedAt: now,
+                },
+              },
+            ],
+          });
+          yield* shutDown;
+          break;
+        case "a started run":
+          yield* (yield* EventSink.EventSinkV2).write({
+            events: [
+              {
+                ...event,
+                type: "run.updated",
+                payload: { ...run, status: "running", startedAt: now },
+              },
+            ],
+          });
+          yield* shutDown;
+          break;
+        case "a follow-up run":
+          yield* shutDown;
+          break;
+        case "continuation turned off":
+          yield* settings.updateSettings({ continueThreadsAfterServerUpdate: false });
+          yield* shutDown;
+          break;
+        case "continuation turned off during the restart":
+          yield* shutDown;
+          yield* settings.updateSettings({ continueThreadsAfterServerUpdate: false });
+          break;
+        case "a checkout replaced during the restart": {
+          yield* shutDown;
+          const fs = yield* FileSystem.FileSystem;
+          yield* fs.rename(cwd, `${cwd}-displaced`);
+          yield* fs.makeDirectory(cwd);
+          break;
+        }
+      }
+      yield* recovery.recover;
+      assert.deepEqual(yield* firstMessageState(run), expected);
+    }).pipe(Effect.provide(Layer.fresh(unattendedRecoveryLayer))),
 );

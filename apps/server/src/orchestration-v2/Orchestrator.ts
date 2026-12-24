@@ -14896,6 +14896,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
   });
 
+  const remoteTaskRunningProgress = "Running in the linked environment.";
   const dispatchRemoteDelegatedTaskBind = Effect.fn(
     "orchestrationV2.dispatch.remoteDelegatedTaskBind",
   )(function* (
@@ -14906,7 +14907,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
   ) {
     const projection = yield* projectionStore
-      .getThreadRecords(command.parentThreadId, ["subagents", "turnItems"])
+      .getThreadRecords(command.parentThreadId, ["subagents", "nodes", "turnItems"], {
+        nodeIds: [command.taskId],
+      })
       .pipe(
         Effect.mapError(
           (cause) => new OrchestratorProjectionError({ threadId: command.parentThreadId, cause }),
@@ -14935,6 +14938,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...command.remoteChild,
       ...(task.result === null ? {} : { stoppedThere: false }),
     };
+    const bound =
+      task.result !== null
+        ? undefined
+        : command.queued === true
+          ? { status: "pending" as const, progress: "Queued in the linked environment." }
+          : { status: "running" as const, progress: remoteTaskRunningProgress };
     const emitEvent = emit(events, command);
     const common = {
       threadId: command.parentThreadId,
@@ -14949,12 +14958,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       payload: {
         ...task,
         remoteChild,
-        ...(task.result === null
-          ? { status: "running", progress: "Running in the linked environment." }
-          : {}),
+        ...bound,
         updatedAt: now,
       },
     });
+    for (const node of projection.nodes) {
+      if (node.id === task.id && bound !== undefined && node.status !== bound.status)
+        yield* emitEvent({
+          ...common,
+          type: "node.updated",
+          payload: { ...node, status: bound.status },
+        });
+    }
     for (const item of projection.turnItems) {
       if (item.type === "subagent" && item.subagentId === task.id)
         yield* emitEvent({
@@ -14963,9 +14978,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           payload: {
             ...item,
             remoteChild,
-            ...(task.result === null
-              ? { status: "running", progress: "Running in the linked environment." }
-              : {}),
+            ...bound,
             updatedAt: now,
           },
         });
@@ -15218,6 +15231,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
+    // A task bound to a queued run says so until now.
+    const progress = task.progress === undefined ? {} : { progress: remoteTaskRunningProgress };
     yield* emitEvent({
       type: "subagent.updated",
       threadId: command.parentThreadId,
@@ -15225,7 +15240,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       nodeId: task.id,
       driver: task.driver,
       occurredAt: now,
-      payload: { ...task, status: "running", updatedAt: now },
+      payload: { ...task, status: "running", ...progress, updatedAt: now },
     });
     const node = parentProjection.nodes.find((candidate) => candidate.id === task.id);
     if (node !== undefined) {
@@ -15250,7 +15265,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
         driver: task.driver,
         occurredAt: now,
-        payload: { ...item, status: "running", updatedAt: now } as OrchestrationV2TurnItem,
+        payload: {
+          ...item,
+          status: "running",
+          ...progress,
+          updatedAt: now,
+        } as OrchestrationV2TurnItem,
       });
     }
   });
