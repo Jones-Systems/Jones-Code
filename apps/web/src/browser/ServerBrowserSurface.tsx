@@ -733,17 +733,19 @@ export function ServerBrowserSurface(props: {
     [],
   );
 
+  /** Whether taking control leaves the page the size it is. */
+  const fitsPanel = () => {
+    const page = viewportRef.current;
+    const panel = sizeRef.current;
+    return !followSize || (page?.width === panel?.width && page?.height === panel?.height);
+  };
+
   /**
    * Jones: pressing the page takes control; looking at it does not. In a tab no agent owns, the
    * press then also reaches the page, so returning to your own tab costs no extra click. In an
    * agent's tab, or one that taking control will resize, the first press only takes over, as the
    * page changes under the pointer.
    */
-  const fitsPanel = () => {
-    const page = viewportRef.current;
-    const panel = sizeRef.current;
-    return !followSize || (page?.width === panel?.width && page?.height === panel?.height);
-  };
   const takeControlOnPress = (event: PointerEvent<HTMLCanvasElement>) => {
     const press = takingPressRef.current;
     if (event.type === "pointerdown") {
