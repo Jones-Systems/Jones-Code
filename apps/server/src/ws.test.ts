@@ -6985,6 +6985,9 @@ it.effect.each([
     let launches = 0;
     const services = Layer.mergeAll(
       layerUnusedConfigRpcServices,
+      FetchHttpClient.layer,
+      WorkspacePreviewRevisions.layer,
+      AssetSigner.layer.pipe(Layer.provide(ServerSecretStore.layer)),
       Layer.mock(ExternalLauncher.ExternalLauncher)({}),
       Layer.mock(ProviderRegistry.ProviderRegistry)({}),
       Layer.mock(UsageLimitSources.UsageLimitSources)({}),
