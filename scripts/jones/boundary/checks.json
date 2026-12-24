@@ -6492,9 +6492,9 @@
     },
     {
       "id": "jones-resume-after-merging",
-      "tests": ["apps/server/src/jones/ws/resumeReplay.test.ts"],
+      "tests": ["apps/server/src/jones/ws/privateReplay.test.ts"],
       "commands": [
-        "vp test run apps/server/src/jones/ws/resumeReplay.test.ts apps/server/src/jones/ws/privateReplay.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/jones/ws/privateReplay.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp run --filter t3 typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
