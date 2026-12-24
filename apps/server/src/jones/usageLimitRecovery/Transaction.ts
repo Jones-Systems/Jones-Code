@@ -322,21 +322,68 @@ export function makeUsageLimitRecoveryTransaction(
     return true;
   });
 
+  /**
+   * Closes every open recovery the thread has worked past: its latest executed run completed, and a
+   * provider took that run's prompt. Reads only stored state, so repeating it is harmless.
+   */
+  const closeOvertaken = Effect.fn("UsageLimitRecovery.closeOvertaken")(function* (
+    threadId: ThreadId,
+  ) {
+    const open = yield* store.listOpenForThread(threadId);
+    if (open.length === 0) return;
+    const { runs } = yield* projections.getThreadRecords(threadId, ["runs"], {
+      runStatuses: ["queued", "preparing", "starting", "running", "waiting"],
+      includeLatestExecutedRun: true,
+    });
+    const latest = latestExecutedRun(runs);
+    if (latest?.status !== "completed" || latest.activeAttemptId === null) return;
+    // Provider sign-out completes its run without a provider turn, so the limit still stands.
+    const { providerTurns } = yield* projections.getThreadRecords(threadId, ["providerTurns"], {
+      providerTurnAttemptIds: [latest.activeAttemptId],
+    });
+    const turn = providerTurns.find(
+      (row) => row.runAttemptId === latest.activeAttemptId && row.promptDropped !== true,
+    );
+    if (turn === undefined) return;
+    const at = yield* DateTime.now;
+    for (const row of open) {
+      // The run's own recovery closes through observeSuccessor, after its checkpoint.
+      if (row.runId === latest.id || row.successorRunId === latest.id) continue;
+      // An admitted resume that has not ended is still due.
+      if (runs.some((run) => run.id === row.successorRunId && run.id !== latest.id)) continue;
+      // Work on another account leaves messages queued for the limited one waiting for its reset.
+      if (
+        latest.providerInstanceId !== row.providerInstanceId &&
+        row.resetAt !== null &&
+        Date.parse(row.resetAt) > DateTime.toEpochMillis(at) &&
+        runs.some(
+          (run) => run.status === "queued" && run.providerInstanceId === row.providerInstanceId,
+        )
+      )
+        continue;
+      yield* store.resolve({
+        ...row,
+        state: "superseded",
+        evidenceId: turn.id,
+        reason: "later_run_completed",
+        at,
+      });
+    }
+  });
+
   const observeSuccessor = Effect.fn("UsageLimitRecovery.observeSuccessor")(function* (
     threadId: ThreadId,
     runId: RunId,
     finalized: boolean,
   ) {
     const obligation = yield* store.getForSuccessor(threadId, runId);
-    if (
-      obligation == null ||
-      obligation.stoppedAt !== null ||
-      obligation.reason === "goal_paused" ||
-      (!finalized && obligation.reason === "checkpoint_unconfirmed")
-    )
+    if (obligation == null || (!finalized && obligation.reason === "checkpoint_unconfirmed"))
       return;
+    // A Stop or goal pause holds the successor's start. It cannot hold one that finished anyway.
+    const paused = obligation.stoppedAt !== null || obligation.reason === "goal_paused";
+    if (paused && !finalized) return;
     const run = yield* projections.getRun(threadId, runId);
-    if (run?.activeAttemptId == null) return;
+    if (run?.activeAttemptId == null || (paused && run.status !== "completed")) return;
     const { attempts, providerTurns } = yield* projections.getThreadRecords(
       threadId,
       ["attempts", "providerTurns"],
@@ -351,6 +398,17 @@ export function makeUsageLimitRecoveryTransaction(
         row.promptDropped !== true,
     );
     const at = yield* DateTime.now;
+    if (paused) {
+      if (turn?.status === "completed" && attempt?.status === "completed")
+        yield* store.resolve({
+          ...obligation,
+          state: "superseded",
+          evidenceId: turn.id,
+          reason: "successor_completed",
+          at,
+        });
+      return;
+    }
     if (turn === undefined || attempt === undefined) {
       if (run.status === "failed" || run.status === "cancelled" || run.status === "interrupted")
         yield* store.hold({ ...obligation, reason: "successor_outcome_unconfirmed", at });
@@ -420,9 +478,16 @@ export function makeUsageLimitRecoveryTransaction(
   const events = Effect.fnUntraced(function* (stored: ReadonlyArray<OrchestrationV2StoredEvent>) {
     const failed = new Map<RunId, ThreadId>();
     const successors = new Map<RunId, ThreadId>();
+    const ended = new Set<ThreadId>();
     for (const { event } of stored) {
       if (event.type === "run.updated" && event.payload.status === "failed")
         failed.set(event.payload.id, event.threadId);
+      // A cancelled queued message or resume can be the last thing that kept a recovery open.
+      if (
+        event.type === "run.updated" &&
+        (event.payload.status === "completed" || event.payload.status === "cancelled")
+      )
+        ended.add(event.threadId);
       if (
         event.type === "turn-item.updated" &&
         event.payload.type === "error" &&
@@ -446,6 +511,7 @@ export function makeUsageLimitRecoveryTransaction(
     if (
       failed.size === 0 &&
       successors.size === 0 &&
+      ended.size === 0 &&
       !stored.some(
         ({ event }) => event.type === "provider-thread.updated" && event.payload.goal != null,
       )
@@ -461,6 +527,7 @@ export function makeUsageLimitRecoveryTransaction(
         yield* applyGoalObservation(event);
     }
     for (const [runId, threadId] of successors) yield* observeSuccessor(threadId, runId, false);
+    for (const threadId of ended) yield* closeOvertaken(threadId);
   });
 
   const recover = Effect.fn("UsageLimitRecovery.reconstructLegacy")(function* () {
@@ -516,9 +583,23 @@ export function makeUsageLimitRecoveryTransaction(
       );
     }
   });
+  /** Startup repair for recoveries an earlier build left open behind a later completed run. */
+  const recoverOvertaken = Effect.fn("UsageLimitRecovery.recoverOvertaken")(function* () {
+    for (const threadId of yield* store.listOpenThreads())
+      yield* sql.withTransaction(closeOvertaken(threadId)).pipe(
+        // One unreadable thread keeps its record; it must not stop the server from starting.
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Usage-limit recovery behind a later run remains open", {
+            threadId,
+            cause,
+          }),
+        ),
+      );
+  });
   return {
     events,
     recover,
+    recoverOvertaken,
     claim,
     applyChoice,
     observeSuccessor,
