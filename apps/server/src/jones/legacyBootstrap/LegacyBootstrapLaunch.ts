@@ -2,6 +2,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Storage from "./Storage.ts";
 import * as LegacyCleanup from "./TerminalCleanupWorker.ts";
 import * as WorkspaceProvenance from "../workspaceLifecycle/Provenance.ts";
+import { logPreparationFailure } from "../launchDiagnostics/preparationFailureLog.ts";
 import {
   LegacyOwnedTerminalControl,
   LegacyNoTerminalControl,
@@ -1786,6 +1787,11 @@ export const make = Effect.gen(function* () {
             }),
           })
           .pipe(
+            (persistFailure) =>
+              Effect.andThen(
+                logPreparationFailure({ commandId: input.commandId, threadId, runId, cause }),
+                persistFailure,
+              ),
             Effect.catchCause((persistCause) =>
               Effect.logWarning("Failed to persist thread workspace preparation failure", {
                 commandId: input.commandId,
@@ -1890,7 +1896,15 @@ export const make = Effect.gen(function* () {
           input.legacyBootstrap !== undefined &&
           isThreadLaunchError(failure) &&
           failure.operation === "release-run";
-        if (releaseRejected) return Effect.void;
+        if (releaseRejected)
+          return runId === null
+            ? Effect.void
+            : logPreparationFailure({
+                commandId: input.commandId,
+                threadId,
+                runId,
+                cause: failure,
+              });
         return failPreparedRun(
           input,
           threadId,

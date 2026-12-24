@@ -1777,3 +1777,63 @@ it.effect("leaves a top-level existing-worktree setup running in the background 
     }).pipe(Effect.provide(harness.layer));
   }),
 );
+
+it.effect("logs the stage and cause code when a prepared launch is refused at release", () =>
+  Effect.gen(function* () {
+    const entered = yield* Deferred.make<void>();
+    const hold = yield* Deferred.make<void>();
+    const logged: Array<string> = [];
+    const harness = makeHarness({
+      runSetup: () =>
+        Deferred.succeed(entered, undefined).pipe(
+          Effect.andThen(Deferred.await(hold)),
+          Effect.as({ status: "no-script" as const }),
+        ),
+    });
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const launched = yield* launches.launch(
+        launchInput({
+          command: "command:release-log",
+          thread: "thread:release-log",
+          message: "Start",
+          workspace: { type: "worktree", baseRef: "main", branch: "feature" },
+        }),
+      );
+      yield* Deferred.await(entered);
+      yield* threads.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("command:release-log:branch"),
+        threadId: launched.threadId,
+        branch: "changed-during-setup",
+      });
+      yield* Deferred.succeed(hold, undefined);
+      yield* threads.streamStoredEventsFrom({ threadId: launched.threadId }).pipe(
+        Stream.filter(
+          ({ event }) => event.type === "run.updated" && event.payload.status === "failed",
+        ),
+        Stream.runHead,
+      );
+      const reports = logged.filter((line) => line.includes("Prepared launch failed"));
+      assert.lengthOf(reports, 1);
+      assert.include(reports[0], '"stage":"release-run"');
+      assert.include(reports[0], '"causeCode":"prepared_checkout_changed"');
+      assert.include(reports[0], `"threadId":"${launched.threadId}"`);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          harness.layer,
+          Logger.layer(
+            [
+              Logger.make<unknown, void>(
+                ({ message }) => void logged.push(JSON.stringify(message)),
+              ),
+            ],
+            { mergeWithExisting: false },
+          ),
+        ),
+      ),
+    );
+  }),
+);
