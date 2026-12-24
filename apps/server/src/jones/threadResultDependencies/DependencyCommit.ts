@@ -1,5 +1,5 @@
 import * as Context from "effect/Context";
-import type { ThreadId, MessageId, RunId } from "@t3tools/contracts";
+import type { ThreadId, MessageId, RunId } from "@t3tools/contracts/baseSchemas";
 
 export interface OpenRequest {
   readonly requestId: string;

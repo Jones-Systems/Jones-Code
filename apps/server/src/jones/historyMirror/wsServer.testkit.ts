@@ -13,18 +13,21 @@ import {
   AuthAccessWriteScope,
   AuthOrchestrationReadScope,
   type AuthEnvironmentScope,
-  AuthSessionId,
-  EnvironmentId,
+} from "@t3tools/contracts/auth";
+import { AuthSessionId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import {
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
   ORCHESTRATION_PROTOCOL_VERSION,
-  type PeerLinkName,
-  VcsProcessSpawnError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/environment";
+import type { PeerLinkName } from "@t3tools/contracts/peerLink";
+import { VcsProcessSpawnError } from "@t3tools/contracts/vcs";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import { FetchHttpClient, HttpRouter, HttpServer } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServer from "effect/http/HttpServer";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { AccountRoutingControlService } from "../accountRouting/AccountRoutingControlService.ts";

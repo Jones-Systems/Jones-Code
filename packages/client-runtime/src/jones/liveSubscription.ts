@@ -1,7 +1,8 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
-import { type AsyncResult, Atom } from "effect/reactivity";
+import type * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 
 import type * as EnvironmentRegistry from "../connection/registry.ts";
 import type { EnvironmentRpcStreamValue, EnvironmentSubscriptionRpcTag } from "../rpc/client.ts";

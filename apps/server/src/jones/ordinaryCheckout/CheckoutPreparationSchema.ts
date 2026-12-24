@@ -1,17 +1,14 @@
+import { CommandId, EnvironmentId, ThreadId, RunId } from "@t3tools/contracts/baseSchemas";
+import { ImportedHistoryStart } from "@t3tools/contracts/jones/importedHistory";
+import { ThreadSelfConfigurationInput } from "@t3tools/contracts/jones/threadSelfConfiguration";
 import {
-  CommandId,
-  EnvironmentId,
-  ImportedHistoryStart,
   OrchestrationV2Command,
   OrchestrationV2DomainEventJson,
   OrchestrationV2InternalCommand,
   OrchestrationV2LegacyBootstrapPolicy,
-  ThreadId,
-  RunId,
-  ThreadSelfConfigurationInput,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2DomainEvent,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

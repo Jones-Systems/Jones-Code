@@ -1,15 +1,13 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { assert, describe, it } from "@effect/vitest";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
   type DestructiveGuardHold,
   type DestructiveGuardHoldResolution,
   type DestructiveGuardProposal,
   DestructiveGuardHoldError,
-  EnvironmentId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/destructiveGuardHold";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";

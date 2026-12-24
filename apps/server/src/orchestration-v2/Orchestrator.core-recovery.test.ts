@@ -7,19 +7,20 @@ import {
   MessageId,
   NodeId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   RunId,
   RunAttemptId,
   ProviderThreadId,
   ProviderTurnId,
   ProviderSessionId,
-  OrchestrationV2ProviderThread,
   RuntimeRequestId,
   ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type { RemoteTaskObservation } from "@t3tools/contracts/jones/remoteTaskObservation";
+import {
+  OrchestrationV2ProviderThread,
   type OrchestrationV2Subagent,
-  type RemoteTaskObservation,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as Adapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

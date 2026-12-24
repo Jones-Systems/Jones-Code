@@ -1,3 +1,4 @@
+import type { ProviderSessionId, ProviderThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2ExecutionNode,
@@ -8,10 +9,8 @@ import type {
   OrchestrationV2WorkflowAgent,
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderTurn,
-  ProviderInstanceId,
-  ProviderSessionId,
-  ProviderThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { IdAllocatorV2Derive } from "@t3tools/provider-core/server/IdAllocator";
 import type { ProviderAuthController } from "@t3tools/provider-core/server/auth";
 import * as DateTime from "effect/DateTime";

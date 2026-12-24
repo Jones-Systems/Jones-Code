@@ -4,7 +4,7 @@ import * as Clock from "effect/Clock";
 import * as TestClock from "effect/testing/TestClock";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as Schema from "effect/Schema";
-import { PullRequestCiStatusResult } from "@t3tools/contracts";
+import { PullRequestCiStatusResult } from "@t3tools/contracts/pullRequest";
 import * as GitHubRest from "@t3tools/source-control-github/server/GitHubRest";
 import * as GitHubRequestPolicy from "@t3tools/source-control-github/server/GitHubRequestPolicy";
 import * as GitHubPullRequestProvider from "@t3tools/source-control-github/server/GitHubPullRequestProvider";

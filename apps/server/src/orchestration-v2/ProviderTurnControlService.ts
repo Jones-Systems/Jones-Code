@@ -16,7 +16,6 @@ import { projectComposerContextForProvider } from "@t3tools/shared/composerConte
 import { Quiescence } from "@t3tools/shared/Quiescence";
 import {
   MessageId,
-  ModelSelection,
   type NodeId,
   ProviderSessionId,
   ProviderThreadId,
@@ -24,8 +23,9 @@ import {
   RunAttemptId,
   type RunId,
   ThreadId,
-  withMessageSenderNote,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { withMessageSenderNote } from "@t3tools/contracts/orchestrationV2";
 import type * as DateTime from "effect/DateTime";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";

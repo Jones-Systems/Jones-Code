@@ -1,13 +1,14 @@
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  DispatcherDegradation,
+  DispatcherSlotState,
+} from "@t3tools/contracts/jones/dispatcher";
 import {
   isListedThreadLineage,
-  type EnvironmentId,
-  type DispatcherDegradation,
-  type DispatcherSlotState,
   isProviderNativeSubagentThread,
   type OrchestrationV2ThreadShell,
-  type Project,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { Project } from "@t3tools/contracts/project";
 import * as DateTime from "effect/DateTime";
 
 import {

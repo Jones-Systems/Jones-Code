@@ -15,7 +15,7 @@ import {
 } from "./Protocol.ts";
 import * as Context from "effect/Context";
 import * as SqlClient from "effect/sql/SqlClient";
-import { isSqlError } from "effect/sql/SqlError";
+import * as SqlError from "effect/sql/SqlError";
 import { JournalConnection } from "./Journal.ts";
 import * as LocalSchema from "./LocalSchema.ts";
 
@@ -156,7 +156,7 @@ export const layer = Layer.effect(
               return yield* write;
             }).pipe(Effect.provideService(SqlClient.SqlClient, sql)),
           )
-          .pipe(Effect.mapError((cause) => (isSqlError(cause) ? storageError(cause) : cause)));
+          .pipe(Effect.mapError((cause) => (SqlError.isSqlError(cause) ? storageError(cause) : cause)));
       }),
       validate: Effect.fn("CommonLocalBridge.validate")(function* (certificate) {
         yield* outside;
@@ -205,7 +205,7 @@ export const layer = Layer.effect(
               return yield* write;
             }).pipe(Effect.provideService(SqlClient.SqlClient, sql)),
           )
-          .pipe(Effect.mapError((cause) => (isSqlError(cause) ? storageError(cause) : cause)));
+          .pipe(Effect.mapError((cause) => (SqlError.isSqlError(cause) ? storageError(cause) : cause)));
       }),
       validateRecreationBinding: Effect.fn("CommonLocalBridge.validateRecreationBinding")(
         function* (certificate) {

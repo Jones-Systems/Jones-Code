@@ -1,11 +1,11 @@
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   DispatcherSlotError,
   type DispatcherRotateInput,
   type DispatcherSlotState,
-  type EnvironmentId,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/dispatcher";
 import * as Schema from "effect/Schema";
 import { useGT } from "gt-react";
 import { useRef, useState } from "react";

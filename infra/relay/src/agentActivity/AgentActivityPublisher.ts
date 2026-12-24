@@ -2,12 +2,12 @@ import {
   makeAggregateState,
   TERMINAL_AGENT_ACTIVITY_DISPLAY_TTL_MS,
 } from "./agentActivityAggregate.ts";
+import type { DispatcherDegradation } from "@t3tools/contracts/jones/dispatcher";
 import type {
   RelayAgentActivityState,
   RelayDeliveryResult,
   RelayPublishResponse,
 } from "@t3tools/contracts/relay";
-import type { DispatcherDegradation } from "@t3tools/contracts";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

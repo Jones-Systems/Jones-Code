@@ -2,12 +2,15 @@ import { resolveTextGenerationProvider } from "@t3tools/client-runtime/provider-
 import {
   DEFAULT_TEXT_GENERATION_MODEL,
   DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER,
+} from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
   defaultInstanceIdForDriver,
-  type ModelSelection,
   ProviderDriverKind,
   ProviderInstanceId,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { UnifiedSettings } from "@t3tools/contracts/settings";
 import {
   type CustomModelDefinition,
   createModelSelection,
@@ -16,7 +19,6 @@ import {
   resolveSelectableModel,
 } from "@t3tools/shared/model";
 import { getComposerProviderState } from "./components/chat/composerProviderState";
-import { UnifiedSettings } from "@t3tools/contracts/settings";
 import * as Arr from "effect/Array";
 import * as Result from "effect/Result";
 import {

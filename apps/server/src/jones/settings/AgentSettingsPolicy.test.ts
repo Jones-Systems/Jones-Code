@@ -3,7 +3,7 @@ import {
   ProjectSettingsOverrides,
   ServerSettings,
   ServerSettingsPatch,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import { expect, it } from "vite-plus/test";
 import { agentSettingsPolicy, isProjectSetting } from "./AgentSettingsPolicy.ts";
 

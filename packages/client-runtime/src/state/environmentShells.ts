@@ -1,16 +1,15 @@
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import {
   ORCHESTRATION_V2_WS_METHODS,
-  type EnvironmentId,
-  type ExecutionEnvironmentDescriptor,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ShellStreamItem,
   type OrchestrationV2ThreadShell,
-  type ServerConfig,
-  type ThreadId,
-  type ThreadPullRequestLink,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Clock from "effect/Clock";

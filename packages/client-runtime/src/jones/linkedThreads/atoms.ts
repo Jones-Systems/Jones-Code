@@ -1,7 +1,8 @@
 import type { EnvironmentRegistry } from "../../connection/registry.ts";
 import type { ThreadEndpointRef } from "@t3tools/contracts/jones/linkedThreads";
 import * as Effect from "effect/Effect";
-import { Atom, type AtomRegistry } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import {
   createEnvironmentRpcCommand,
   createEnvironmentRpcQueryAtomFamily,

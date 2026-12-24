@@ -1,10 +1,12 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  SettlementRestoreCommand,
+  SettlementRestoreRejectionCode,
+} from "@t3tools/contracts/jones/settlementRestore";
 import type {
   OrchestrationV2AppThread,
   OrchestrationV2ThreadShell,
-  SettlementRestoreCommand,
-  SettlementRestoreRejectionCode,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { planSettlementRestore } from "./plan.ts";

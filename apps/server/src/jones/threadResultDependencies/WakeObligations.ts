@@ -1,4 +1,5 @@
-import { RunAttemptId, RunId, ThreadId, type OrchestrationV2StoredEvent } from "@t3tools/contracts";
+import { RunAttemptId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2StoredEvent } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type { JonesTablePresence } from "../persistence/JonesTablePresence.ts";

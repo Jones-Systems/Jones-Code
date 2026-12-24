@@ -3,7 +3,7 @@ import {
   type JarvisControlRequest,
   type JarvisControlResult,
   type JarvisStatusSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/jarvisStatus";
 import { useSyncExternalStore } from "react";
 
 type Listener = () => void;

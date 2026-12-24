@@ -1,4 +1,4 @@
-import type { JonesUpdateState } from "@t3tools/contracts";
+import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
 
 /** Receipt read support is independent of the advertised operation admission capability. */
 export const JONES_OPERATION_RECEIPTS_HEADER = "x-jones-operation-receipts";

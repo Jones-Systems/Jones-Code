@@ -2,7 +2,7 @@ import {
   PROJECT_SCOPED_SERVER_SETTING_KEYS,
   type ProjectSettingsOverrides,
   type ServerSettings,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 
 type Access = "read_write" | "read_only" | "excluded";
 

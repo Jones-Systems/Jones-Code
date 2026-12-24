@@ -1,4 +1,5 @@
-import { ProviderRequestKind, type OrchestrationV2ThreadShell } from "@t3tools/contracts";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import { ProviderRequestKind } from "@t3tools/contracts/providerPolicy";
 import * as Schema from "effect/Schema";
 
 import type { ProviderRuntimeObservation } from "@t3tools/provider-core/server/jones/runtimeTypes";

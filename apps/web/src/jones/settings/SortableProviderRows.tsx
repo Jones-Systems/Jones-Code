@@ -15,14 +15,14 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { AuthProvidersManageScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthProvidersManageScope,
   defaultInstanceIdForDriver,
-  type EnvironmentId,
   type ProviderDriverKind,
   type ProviderInstanceConfig,
   type ProviderInstanceId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerInstance";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,

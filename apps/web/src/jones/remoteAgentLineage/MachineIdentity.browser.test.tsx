@@ -1,5 +1,5 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ComponentProps } from "react";
 import { act, render as renderTest, type Screen } from "../../../test/render";
 import { expect, it, vi } from "vite-plus/test";

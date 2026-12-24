@@ -1,13 +1,8 @@
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
-import {
-  ProviderInstanceId,
-  ProjectId,
-  ScheduledTaskId,
-  ScheduledTask,
-  ScheduledTaskUpsertInput,
-  ThreadId,
-} from "@t3tools/contracts";
+import { ProjectId, ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ScheduledTask, ScheduledTaskUpsertInput } from "@t3tools/contracts/scheduledTask";
 import {
   changeDraftProject,
   createDraft,

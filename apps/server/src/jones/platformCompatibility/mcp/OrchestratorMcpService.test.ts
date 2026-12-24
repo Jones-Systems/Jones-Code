@@ -8,27 +8,30 @@ import {
   EventId,
   MessageId,
   NodeId,
-  OrchestratorMcpTarget,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
   RunId,
   ThreadId,
   TurnItemId,
-  type ChatAttachment,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2ProjectedTurnItem,
-  type OrchestrationV2ThreadProjection,
-  type OrchestrationV2ThreadShell,
-  type OrchestrationV2ServerCommand,
+} from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2ProjectedTurnItem,
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2ThreadShell,
+  OrchestrationV2ServerCommand,
+} from "@t3tools/contracts/orchestrationV2";
+import {
+  OrchestratorMcpTarget,
   type OrchestratorMcpDelegateTaskInput,
-  type ProviderOptionDescriptor,
-  type RuntimeMode,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";

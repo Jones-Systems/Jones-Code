@@ -5,20 +5,24 @@ import {
   type RecordedEvent as OrchestrationV2RecordedEvent,
 } from "../orchestration-v2/RecordedTypes.ts";
 import {
-  OrchestrationV2DomainEventJson,
   ApplicationEventMetadata,
   ApplicationProjectEvent,
+} from "@t3tools/contracts/applicationEvent";
+import {
   CommandId,
   EventId,
   IsoDateTime,
-  isKnownOrchestrationV2EventType,
   NonNegativeInt,
   ProjectId,
-  StoredProjectIcon,
   ThreadId,
   TrimmedString,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  OrchestrationV2DomainEventJson,
+  isKnownOrchestrationV2EventType,
   type OrchestrationV2DomainEvent,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { StoredProjectIcon } from "@t3tools/contracts/project";
 import * as Context from "effect/Context";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -26,7 +30,7 @@ import type * as Statement from "effect/sql/Statement";
 import * as SqlSchema from "effect/sql/SqlSchema";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
-import { identity } from "effect/Function";
+import * as Function from "effect/Function";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Option from "effect/Option";
@@ -854,7 +858,7 @@ const makeEventStore = Effect.gen(function* () {
     ).pipe(
       // Query the next page on the reader while this one decodes.
       Stream.bufferArray({ capacity: 1 }),
-      input?.skipUnknownEventTypes === true ? Stream.filterEffect(keepKnownEventTypeRow) : identity,
+      input?.skipUnknownEventTypes === true ? Stream.filterEffect(keepKnownEventTypeRow) : Function.identity,
       Stream.mapEffect((row) =>
         rowToV2StoredEvent(row).pipe(
           Effect.mapError(
@@ -994,7 +998,7 @@ const makeEventStore = Effect.gen(function* () {
     ).pipe(
       // Query the next page on the reader while this one decodes.
       Stream.bufferArray({ capacity: 1 }),
-      input.skipUnknownEventTypes === true ? Stream.filterEffect(keepKnownEventTypeRow) : identity,
+      input.skipUnknownEventTypes === true ? Stream.filterEffect(keepKnownEventTypeRow) : Function.identity,
       Stream.mapEffect((row) =>
         rowToApplicationStoredEvent(row).pipe(
           Effect.mapError(

@@ -12,23 +12,23 @@ import * as NodeCrypto from "node:crypto";
 import * as WorkspaceProvenance from "../jones/workspaceLifecycle/Provenance.ts";
 import {
   CommandId,
-  ChatAttachment,
-  type GitCommandError,
-  type TaskFolderError,
   MessageId,
-  type Project,
   ProjectId,
   type RunId,
   ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { GitCommandError, VcsListRefsInput, VcsListRefsResult } from "@t3tools/contracts/git";
+import type { Project } from "@t3tools/contracts/project";
+import type { TaskFolderError } from "@t3tools/contracts/workspaceFolders";
+import {
   WorktreeMcpFailure,
   type WorktreeMcpContinuationStatus,
   type WorktreeMcpHandoffInput,
   type WorktreeMcpHandoffResult,
   type WorktreeMcpSetupScriptStatus,
   type WorktreeMcpStatusResult,
-  type VcsListRefsInput,
-  type VcsListRefsResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/worktreeMcp";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";

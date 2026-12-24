@@ -1,4 +1,4 @@
-import { DispatcherFailoverOrder, DispatcherSlotError } from "@t3tools/contracts";
+import { DispatcherFailoverOrder, DispatcherSlotError } from "@t3tools/contracts/jones/dispatcher";
 import { mergeDispatcherFailoverOrder } from "@t3tools/shared/dispatcherFailoverOrder";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

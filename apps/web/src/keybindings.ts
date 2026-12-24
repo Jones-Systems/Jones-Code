@@ -8,7 +8,7 @@ import {
   THREAD_JUMP_KEYBINDING_COMMANDS,
   type ModelPickerJumpKeybindingCommand,
   type ThreadJumpKeybindingCommand,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/keybindings";
 import {
   createKeybindingShortcutMatcher,
   duplicateSymbolLetterKey,

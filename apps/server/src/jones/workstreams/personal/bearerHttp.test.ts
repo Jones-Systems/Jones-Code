@@ -2,23 +2,21 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, expect, it } from "@effect/vitest";
 import { describe } from "vite-plus/test";
+import type { AuthEnvironmentScope } from "@t3tools/contracts/auth";
+import { AuthSessionId, EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthSessionId,
   EnvironmentAuthenticatedAuth,
   EnvironmentAuthenticatedPrincipal,
   EnvironmentAuthInvalidError,
   EnvironmentHttpApi,
-  EnvironmentId,
-  ThreadId,
-  type AuthEnvironmentScope,
-} from "@t3tools/contracts";
-import * as P from "@t3tools/contracts/jones/workstreamsPersonal";
+} from "@t3tools/contracts/environmentHttp";
 import {
   PERSONAL_WORKSTREAMS_ASSIGN_PATH,
   PERSONAL_WORKSTREAMS_LIST_PATH,
   PersonalWorkstreamHttpAssignResult,
   PersonalWorkstreamsHttpList,
 } from "@t3tools/contracts/jones/workstreamsPersonalHttp";
+import * as P from "@t3tools/contracts/jones/workstreamsPersonal";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

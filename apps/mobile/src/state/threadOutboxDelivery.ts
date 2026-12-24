@@ -38,17 +38,17 @@ import {
   reportAtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import { threadFamilyRead, type ThreadFamilyRead } from "@t3tools/client-runtime/state/threads";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { CommandId, MessageId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthOrchestrationOperateScope,
-  CommandId,
-  DEFAULT_PROVIDER_INTERACTION_MODE,
-  DEFAULT_RUNTIME_MODE,
-  MessageId,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
-  type EnvironmentId,
-  type OrchestrationV2AppThread,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/chatAttachment";
+import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
+import {
+  DEFAULT_PROVIDER_INTERACTION_MODE,
+  DEFAULT_RUNTIME_MODE,
+} from "@t3tools/contracts/providerPolicy";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -56,7 +56,8 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Latch from "effect/Latch";
 import * as Schema from "effect/Schema";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { type M, getMessages, msg, select } from "gt-react-native";
 
 import * as Dialog from "../components/ui/Dialog";

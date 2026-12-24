@@ -1,17 +1,17 @@
 import { expect, it } from "@effect/vitest";
+import { RunAttemptId } from "@t3tools/contracts/baseSchemas";
+import { GoalContinuityError } from "@t3tools/contracts/jones/goalContinuity";
 import {
-  GoalContinuityError,
-  RunAttemptId,
   OrchestrationV2DomainEventJson,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { SqliteReaderAdmissionError } from "@t3tools/shared/jones/sqliteReaders/admissionFailure";
 import type { ContinuityRequirement } from "@t3tools/provider-core/server/jones/GoalContinuityContext";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { SqlError, classifySqliteError } from "effect/sql/SqlError";
+import * as SqlError from "effect/sql/SqlError";
 import { ProjectionStoreReadError } from "../../../orchestration-v2/ProjectionStore.ts";
 import { CurrentEffectClaim, EffectClaimLost } from "../../workspaceLifecycle/ActiveEffectClaim.ts";
 import type * as GoalContinuity from "./GoalContinuity.ts";
@@ -42,7 +42,7 @@ const encodeEventJson = Schema.encodeEffect(OrchestrationV2DomainEventJson);
 const decodeEventJson = Schema.decodeEffect(OrchestrationV2DomainEventJson);
 
 const admission = (reason: "queue-timeout" | "checkpoint-held") =>
-  new SqlError({ reason: classifySqliteError(new SqliteReaderAdmissionError({ reason })) });
+  new SqlError.SqlError({ reason: SqlError.classifySqliteError(new SqliteReaderAdmissionError({ reason })) });
 const unavailable = (reason: "queue-timeout" | "checkpoint-held") =>
   Object.defineProperty(new GoalContinuityError({ reason: "unavailable" }), "cause", {
     value: admission(reason),
@@ -84,7 +84,7 @@ export function registerReaderAdmissionStartTests<E extends Error>(
               providerThreadId: provider.id,
               driver: provider.driver,
               nativeThreadId: provider.nativeThreadRef!.nativeId!,
-            } as import("@t3tools/contracts").ContinuityOwner,
+            } as import("@t3tools/contracts/jones/goalContinuity").ContinuityOwner,
             target: {
               goalId: "goal",
               revision: "1",

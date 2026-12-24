@@ -1,3 +1,4 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   HOST_ADMISSION_MAX_BATCH_CAP,
   HOST_ADMISSION_MAX_COOLDOWN_MS,
@@ -5,11 +6,10 @@ import {
   HOST_ADMISSION_MIN_BATCH_CAP,
   HOST_ADMISSION_MIN_COOLDOWN_MS,
   HOST_ADMISSION_MIN_SWAP_THRESHOLD_MIB_PER_SEC,
-  type EnvironmentId,
   type HostStartAdmissionCustomConfig,
   type HostStartAdmissionMode,
   type HostStartAdmissionSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/hostStartAdmission";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { msg, T, useGT, useMessages } from "gt-react";

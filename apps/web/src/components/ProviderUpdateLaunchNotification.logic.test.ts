@@ -22,12 +22,9 @@ import {
   localEnvironmentUpdateNotificationKey,
 } from "./ProviderUpdateLaunchNotification.logic";
 import { describe, expect, it } from "vite-plus/test";
-import {
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ServerProvider,
-  EnvironmentId,
-} from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 
 import {
   canOneClickUpdateProviderCandidate,
@@ -37,7 +34,7 @@ import {
   reuseProviderUpdateCandidates,
   type ProviderUpdateCandidate,
 } from "./ProviderUpdateLaunchNotification.logic";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Cause from "effect/Cause";
 
 const checkedAt = "2026-04-23T10:00:00.000Z";

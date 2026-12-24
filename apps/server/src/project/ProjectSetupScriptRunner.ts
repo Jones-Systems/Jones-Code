@@ -1,7 +1,9 @@
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
 import * as NativeSetup from "../terminal/NativeSetupControl.ts";
-import type { TerminalError, TerminalSessionSnapshot } from "@t3tools/contracts";
-import { linkOriginIsFenced, ProjectId, type ProjectScript, ThreadId } from "@t3tools/contracts";
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { linkOriginIsFenced } from "@t3tools/contracts/orchestrationV2";
+import type { ProjectScript } from "@t3tools/contracts/project";
+import type { TerminalError, TerminalSessionSnapshot } from "@t3tools/contracts/terminal";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import {
   projectScriptRuntimeEnv,

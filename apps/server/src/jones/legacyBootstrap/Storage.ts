@@ -1,13 +1,10 @@
+import type { CommandId, EventId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  type CommandId,
-  type EventId,
-  type RunId,
-  type ThreadId,
   type OrchestrationV2DomainEvent,
   OrchestrationV2DomainEventJson,
   OrchestrationV2PrivateEvent,
-  QueueDispatchCommand,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { QueueDispatchCommand } from "@t3tools/contracts/queueDispatch";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

@@ -7,19 +7,20 @@ import {
   MessageId,
   NodeId,
   ProjectId,
-  ProviderDriverKind,
   ProviderSessionId,
-  type OrchestrationV2ProviderThread,
-  type OrchestrationV2Run,
-  ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
   RunId,
   ThreadId,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2RunAttempt,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ProviderThread,
+  OrchestrationV2Run,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2RunAttempt,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { unobservedRuntimeIdentity } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

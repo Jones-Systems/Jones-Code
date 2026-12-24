@@ -16,20 +16,24 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import {
-  AuthSessionId,
   AuthOrchestrationReadScope,
   AuthOrchestrationOperateScope,
-  EnvironmentAuthenticatedAuth,
-  EnvironmentAuthenticatedPrincipal,
-  EnvironmentOrchestrationHttpApi,
+  type AuthEnvironmentScope,
+} from "@t3tools/contracts/auth";
+import {
+  AuthSessionId,
   EnvironmentId,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   ThreadId,
-  type AuthEnvironmentScope,
-  type OrchestrationV2ProviderThread,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentAuthenticatedAuth,
+  EnvironmentAuthenticatedPrincipal,
+  EnvironmentOrchestrationHttpApi,
+} from "@t3tools/contracts/environmentHttp";
+import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { failEnvironmentAuthInvalid } from "../auth/http.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";

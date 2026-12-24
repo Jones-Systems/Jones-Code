@@ -1,4 +1,11 @@
 import * as ReviewChanges from "./ReviewChanges.ts";
+import {
+  RemoteAdmissionEnvelope,
+  RemoteAdmissionEvaluation,
+  RemoteAdmissionRecord,
+  RemoteAdmissionRequest,
+  RemoteAdmissionReceiverPolicy,
+} from "@t3tools/contracts/jones/remoteAdmission";
 import { RemoteAdmissionAccessBinding } from "@t3tools/contracts/jones/remoteAdmissionReview";
 import { makeReviewRetention } from "./ReviewRetention.ts";
 import {
@@ -18,13 +25,6 @@ import * as DependencyChanges from "../threadResultDependencies/DependencyChange
 import { canonicalJsonStrict as canonicalJson } from "../remoteDelegation/shared.ts";
 import * as Option from "effect/Option";
 import * as NodeCrypto from "node:crypto";
-import {
-  RemoteAdmissionEnvelope,
-  RemoteAdmissionEvaluation,
-  RemoteAdmissionRecord,
-  RemoteAdmissionRequest,
-  RemoteAdmissionReceiverPolicy,
-} from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -33,7 +33,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import type { SqlError } from "effect/sql/SqlError";
+import type * as SqlError from "effect/sql/SqlError";
 import {
   classifyEvaluationFailure,
   evaluationDiagnostic,
@@ -115,7 +115,7 @@ export class RemoteAdmission extends Context.Service<
     readonly request: (
       input: RemoteAdmissionRequest & {
         readonly accessBinding?: AccessBinding;
-        readonly checkRegistration?: () => Effect.Effect<void, AdmissionError | SqlError>;
+        readonly checkRegistration?: () => Effect.Effect<void, AdmissionError | SqlError.SqlError>;
       },
     ) => Effect.Effect<RemoteAdmissionRecord, AdmissionError>;
     readonly get: (id: string) => Effect.Effect<RemoteAdmissionRecord | null, AdmissionError>;
@@ -249,7 +249,7 @@ const make = Effect.fn("RemoteAdmission.make")(function* <E>(
         Effect.orDie,
         Effect.flatMap((sequence) => changes.value.publish({ threadIds: [], sequence })),
       );
-  const database = <A>(effect: Effect.Effect<A, AdmissionError | SqlError>) =>
+  const database = <A>(effect: Effect.Effect<A, AdmissionError | SqlError.SqlError>) =>
     effect.pipe(
       Effect.catchTags({
         SqlError: (cause) => Effect.fail(new RemoteAdmissionPersistenceError({ cause })),

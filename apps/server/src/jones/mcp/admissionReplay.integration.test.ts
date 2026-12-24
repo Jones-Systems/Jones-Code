@@ -16,25 +16,25 @@ import { screensRemoteOperation } from "../remoteAdmissionIntegration/operations
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import { AttachmentCreateUploadUrlInput, AttachmentDeleteInput } from "@t3tools/contracts/assets";
 import {
-  AttachmentCreateUploadUrlInput,
-  OrchestratorMcpThreadSendReceiptLookupInput,
-  ThreadAttachmentForwardingUpload,
-  AttachmentDeleteInput,
-  ChatAttachmentId,
   CommandId,
   EnvironmentId,
   EventId,
   MessageId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderTurnId,
   ProjectId,
   ScheduledTaskId,
   ThreadId,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
+import {
+  ThreadAttachmentForwardingUpload,
+} from "@t3tools/contracts/jones/threadAttachmentForwarding";
+import { OrchestratorMcpThreadSendReceiptLookupInput } from "@t3tools/contracts/orchestratorMcp";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

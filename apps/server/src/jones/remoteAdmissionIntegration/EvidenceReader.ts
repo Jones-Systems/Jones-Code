@@ -1,4 +1,5 @@
-import { CommandId, ThreadId, type RemoteAdmissionRecord } from "@t3tools/contracts";
+import { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { RemoteAdmissionRecord } from "@t3tools/contracts/jones/remoteAdmission";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";

@@ -4,12 +4,11 @@
 import * as ContinuityAdmissionTestkit from "../goals/continuity/admission.testkit.ts";
 import * as ControlAdmission from "./ControlAdmission.ts";
 import * as RestartPreparation from "./RestartPreparation.ts";
-import {
-  EventId,
-  type CommandId,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
+import { EventId, type CommandId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

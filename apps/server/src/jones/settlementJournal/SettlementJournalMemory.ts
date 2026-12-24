@@ -1,4 +1,5 @@
-import type { SettlementJournalEntry, ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { SettlementJournalEntry } from "@t3tools/contracts/jones/settlementJournal";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

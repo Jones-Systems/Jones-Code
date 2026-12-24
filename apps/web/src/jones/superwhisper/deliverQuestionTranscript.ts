@@ -1,4 +1,7 @@
-import type { SuperwhisperDeliveryPayload, SuperwhisperQuestionTarget } from "@t3tools/contracts";
+import type {
+  SuperwhisperDeliveryPayload,
+  SuperwhisperQuestionTarget,
+} from "@t3tools/contracts/jones/superwhisper";
 import { supportsUserResponseAnswerNotes } from "@t3tools/contracts/jones/userResponseRequest";
 import { userInputDraftKey } from "@t3tools/client-runtime/state/thread-requests";
 import type { AnyRouter } from "@tanstack/react-router";

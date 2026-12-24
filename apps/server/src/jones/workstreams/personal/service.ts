@@ -2,13 +2,13 @@ import { pinOrderKeyBetween } from "@t3tools/shared/jones/pinOrder";
 import * as Digest from "effect/crypto/Digest";
 import * as Hex from "effect/encoding/Hex";
 import * as DateTime from "effect/DateTime";
-import type { SqlError } from "effect/sql/SqlError";
-import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
-import * as P from "@t3tools/contracts/jones/workstreamsPersonal";
+import type * as SqlError from "effect/sql/SqlError";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   CancelPersonalWorkstreamOperationInput,
   ResolvePersonalWorkstreamConflictInput,
 } from "@t3tools/contracts/jones/workstreamsPersonalRpc";
+import * as P from "@t3tools/contracts/jones/workstreamsPersonal";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -381,7 +381,7 @@ const make = Effect.gen(function* () {
     candidate: P.PersonalWorkstream,
     expected?: P.PersonalWorkstream,
     exact = false,
-  ): Effect.fn.Return<P.PutResult, SqlError | P.WorkstreamsPersonalError> {
+  ): Effect.fn.Return<P.PutResult, SqlError.SqlError | P.WorkstreamsPersonalError> {
     const old = yield* definition(candidate.id);
     const merged =
       old && !exact
@@ -1100,7 +1100,7 @@ const make = Effect.gen(function* () {
       write(
         Effect.gen(function* (): Effect.fn.Return<
           P.PutResult,
-          SqlError | P.WorkstreamsPersonalError
+          SqlError.SqlError | P.WorkstreamsPersonalError
         > {
           yield* requireLegacy;
           const old = yield* definition(input.id);
@@ -1153,7 +1153,7 @@ const make = Effect.gen(function* () {
           write(
             Effect.gen(function* (): Effect.fn.Return<
               P.AssignResult,
-              SqlError | P.WorkstreamsPersonalError
+              SqlError.SqlError | P.WorkstreamsPersonalError
             > {
               if (!(yield* exists(valid.threadId)))
                 return yield* new P.WorkstreamsPersonalError({ code: "thread_not_found" });
@@ -1293,7 +1293,7 @@ const make = Effect.gen(function* () {
           write(
             Effect.gen(function* (): Effect.fn.Return<
               P.SetPersonalWorkstreamAlwaysShowResult,
-              SqlError | P.WorkstreamsPersonalError
+              SqlError.SqlError | P.WorkstreamsPersonalError
             > {
               if (!(yield* exists(valid.threadId)))
                 return yield* new P.WorkstreamsPersonalError({ code: "thread_not_found" });

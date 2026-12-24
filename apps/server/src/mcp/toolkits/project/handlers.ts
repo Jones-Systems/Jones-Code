@@ -1,4 +1,4 @@
-import type { Tool } from "effect/ai";
+import type * as Tool from "effect/ai/Tool";
 import { claimForCaller } from "../../../jones/linkedThreads/launch.ts";
 import * as ClientLaunch from "../../../jones/mcp/clientLaunch/ClientLaunchService.ts";
 import { callerKeyNamespace } from "../../../jones/mcp/callerKeyNamespace.ts";
@@ -7,17 +7,19 @@ import { inheritsLinkedDelegationModes } from "../../../jones/mcp/delegatedTaskS
 import {
   CommandId,
   type EnvironmentId,
-  linkOriginIsFenced,
   MessageId,
   ThreadId,
-  OrchestratorMcpFailure,
-  type OrchestrationV2ThreadLaunchWorkspaceStrategy,
   ProjectId,
-  type TaskFolderError,
-  type Project as ProjectRecord,
   type RunId,
-  T3_PROJECT_FILE_NAME,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import {
+  linkOriginIsFenced,
+  type OrchestrationV2ThreadLaunchWorkspaceStrategy,
+} from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { Project as ProjectRecord } from "@t3tools/contracts/project";
+import { T3_PROJECT_FILE_NAME } from "@t3tools/contracts/t3ProjectFile";
+import type { TaskFolderError } from "@t3tools/contracts/workspaceFolders";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";

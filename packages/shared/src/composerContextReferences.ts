@@ -2,19 +2,19 @@ import {
   projectThreadReferenceExcerpts,
   threadReferenceReadInstructions,
 } from "./jones/threadReferenceExcerpt.ts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   COMPOSER_CONTEXT_LABEL_MAX_CHARS,
   ComposerContextId,
   type ComposerContextKind,
   type ComposerContextRecord,
   type ElementContextDetails,
-  type EnvironmentId,
   type KnownComposerContextRecord,
-  type ScopedThreadRef,
   type EnvironmentContextRecord,
   type ThreadContextRecord,
   type WorkstreamContextRecord,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/composerContext";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 
 import type { Nodes } from "mdast";
 import remarkParse from "remark-parse";
@@ -687,10 +687,10 @@ export function threadContextsOutsideEnvironment(input: {
 }
 
 export function remapComposerContextAttachments(
-  context: import("@t3tools/contracts").OrchestrationMessageContext | undefined,
+  context: import("@t3tools/contracts/composerContext").OrchestrationMessageContext | undefined,
   before: ReadonlyArray<{ readonly id?: string | undefined }>,
   after: ReadonlyArray<{ readonly id: string }>,
-): import("@t3tools/contracts").OrchestrationMessageContext | undefined {
+): import("@t3tools/contracts/composerContext").OrchestrationMessageContext | undefined {
   if (context === undefined) return undefined;
   const ids = new Map(
     before.flatMap((attachment, index) => {

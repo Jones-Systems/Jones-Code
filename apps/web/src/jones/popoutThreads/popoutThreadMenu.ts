@@ -1,4 +1,5 @@
-import type { ContextMenuItem, ContextMenuSource, ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ContextMenuItem, ContextMenuSource } from "@t3tools/contracts/ipc";
 import { msg } from "gt-react";
 
 import { m } from "../i18n/messages";

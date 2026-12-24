@@ -7,16 +7,17 @@ import {
   CommandId,
   EnvironmentId,
   EventId,
-  GitCommandError,
   MessageId,
-  OrchestratorMcpFailure,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ThreadId,
-  type ServerProvider,
-  type OrchestrationV2ThreadLaunchWorkspaceStrategy,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { GitCommandError } from "@t3tools/contracts/git";
+import type {
+  OrchestrationV2ThreadLaunchWorkspaceStrategy,
+} from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Deferred from "effect/Deferred";

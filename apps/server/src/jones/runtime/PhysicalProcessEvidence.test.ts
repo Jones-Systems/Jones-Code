@@ -1,7 +1,7 @@
 import * as DateTime from "effect/DateTime";
 import * as PlatformError from "effect/PlatformError";
 import { describe, expect, it } from "@effect/vitest";
-import type { PhysicalProcessIdentity } from "@t3tools/contracts";
+import type { PhysicalProcessIdentity } from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as ByteSize from "effect/ByteSize";

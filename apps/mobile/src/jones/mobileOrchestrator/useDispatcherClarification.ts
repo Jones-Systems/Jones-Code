@@ -1,11 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
-import {
-  CommandId,
-  PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { CommandId } from "@t3tools/contracts/baseSchemas";
+import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Option from "effect/Option";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useRef, useState } from "react";
 
 import { makeQueuedMessageMetadata } from "../../lib/commandMetadata";

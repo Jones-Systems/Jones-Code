@@ -3,7 +3,7 @@ import {
   monitorThreadKey,
   type MonitorEnvironmentInput,
 } from "@t3tools/client-runtime/jones/thread-monitor";
-import type { ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import * as Equal from "effect/Equal";
 import { countRows } from "./store";

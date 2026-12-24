@@ -1,7 +1,7 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import * as Schema from "effect/Schema";
-import { StopCurrentThreadRuntimeInput } from "@t3tools/contracts";
+import { StopCurrentThreadRuntimeInput } from "@t3tools/contracts/jones/runtimeStop";
 vi.mock("../state/threads", () => ({
   threadEnvironment: {
     readCurrentRuntimeStopTarget: "capture",

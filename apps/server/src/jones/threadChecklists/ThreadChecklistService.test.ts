@@ -1,19 +1,18 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { EnvironmentId, IsoDateTime, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
-  IsoDateTime,
-  ProviderInstanceId,
   summarizeThreadChecklist,
   THREAD_CHECKLIST_MAX_CHECKLISTS,
-  THREAD_CHECKLIST_RPC_METHODS,
-  ThreadId,
   type ThreadChecklist,
   type ThreadChecklistEvent,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/threadChecklist";
+import { THREAD_CHECKLIST_RPC_METHODS } from "@t3tools/contracts/jones/threadChecklistRpc";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
-import { McpSchema, McpServer } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";

@@ -1,17 +1,17 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Mint a sparse record identity synchronously inside the SQL transaction.
 import * as NodeCrypto from "node:crypto";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   ContinuitySnapshot,
   GoalContinuityError,
-  OrchestrationV2ProviderThreadJson,
-  OrchestrationV2RunAttemptJson,
   type ContinuityOwner,
   type ContinuityWitness,
-  type EnvironmentId,
-  type ThreadId,
-  type RuntimeMode,
-  type ProviderInteractionMode,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/goalContinuity";
+import {
+  OrchestrationV2ProviderThreadJson,
+  OrchestrationV2RunAttemptJson,
+} from "@t3tools/contracts/orchestrationV2";
+import type { RuntimeMode, ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

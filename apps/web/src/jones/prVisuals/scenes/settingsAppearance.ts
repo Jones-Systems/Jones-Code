@@ -1,10 +1,12 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fixed English scene data, selectors and diagnostics.
 
-import { AuthAdministrativeScopes, UI_VARIATIONS_LIST_ROUTE, WS_METHODS } from "@t3tools/contracts";
+import { AuthAdministrativeScopes } from "@t3tools/contracts/auth";
+import { UI_VARIATIONS_LIST_ROUTE } from "@t3tools/contracts/jones/uiVariations";
 import {
   WORKTREE_PUBLISH_OWNER_POLICY_ROUTE,
   WORKTREE_PUBLISH_VERSION,
 } from "@t3tools/contracts/jones/worktreePublish";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Effect from "effect/Effect";
 import { page, userEvent } from "vite-plus/test/browser";
 import { answerRpc } from "../../../../test/fakeEnvironment";

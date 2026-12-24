@@ -1,18 +1,121 @@
-import type { RoutingLaunchSelection } from "@t3tools/contracts";
 import {
-  AccountRoutingControlService,
-  supportedAgentRoutingFamily,
-} from "../jones/accountRouting/AccountRoutingControlService.ts";
-import { DispatcherSlotService } from "../jones/dispatcher/DispatcherSlotService.ts";
-import { DISPATCHER_SLOT_VERSION } from "@t3tools/contracts";
-import { THREAD_ATTACHMENT_FORWARDING_VERSION } from "@t3tools/contracts";
-import * as AttachmentForwarding from "../jones/mcp/ThreadAttachmentForwarding.ts";
-import { checkoutOwedListing } from "../jones/workspaceRetirement/CheckoutOwed.ts";
+  CommandId,
+  type RunId,
+  MessageId,
+  NodeId,
+  TurnItemId,
+  type ProjectId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type { RoutingLaunchSelection } from "@t3tools/contracts/jones/accountRouting";
+import { DISPATCHER_SLOT_VERSION } from "@t3tools/contracts/jones/dispatcher";
+import { THREAD_HISTORY_MIRROR_VERSION } from "@t3tools/contracts/jones/historyMirror";
+import {
+  type RemoteTaskObservation,
+  REMOTE_TASK_NAMED_SETTLEMENT_VERSION,
+  REMOTE_TASK_SEND_SETTLEMENT_VERSION,
+} from "@t3tools/contracts/jones/remoteTaskObservation";
+import { scheduledTaskOverdueMs } from "@t3tools/contracts/jones/scheduledTaskDiagnostics";
+import type {
+  OrchestratorMcpTaskListInput,
+  OrchestratorMcpTaskListResult,
+} from "@t3tools/contracts/jones/taskRoster";
+import {
+  THREAD_ATTACHMENT_FORWARDING_VERSION,
+} from "@t3tools/contracts/jones/threadAttachmentForwarding";
+import { THREAD_CONTENT_EVIDENCE_CAPABILITY } from "@t3tools/contracts/jones/threadContentEvidence";
 import {
   WORKSPACE_FETCH_VERSION,
   WORKSPACE_INSPECTION_VERSION,
 } from "@t3tools/contracts/jones/workspaceInspection";
 import { WORKTREE_PUBLISH_VERSION } from "@t3tools/contracts/jones/worktreePublish";
+import type { ProviderOptionDescriptor, ProviderOptionSelection } from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
+  sideChatContextThreadId,
+  idleCompactionOf,
+  OrchestrationV2DomainEvent,
+  type OrchestrationV2ForceStopThreadResult,
+  type OrchestrationV2Run,
+  type OrchestrationV2Subagent,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ThreadShell,
+  type OrchestrationV2ThreadLaunchWorkspaceStrategy,
+  type OrchestrationV2TurnItem,
+  isOrchestrationV2WorkActive,
+  latestProviderTurnForAttempt,
+  liveQuestionRequestIds,
+} from "@t3tools/contracts/orchestrationV2";
+import {
+  ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
+  OrchestratorMcpFailure,
+  type OrchestratorMcpCapabilitiesInput,
+  type OrchestratorMcpModelOption,
+  type OrchestratorMcpCreateThreadsInput,
+  type OrchestratorMcpCreateThreadsResult,
+  type OrchestratorMcpCreatedThread,
+  type OrchestratorMcpDelegateTaskResult,
+  type OrchestratorMcpDelegateTaskLookupInput,
+  type OrchestratorMcpDelegateTaskLookupResult,
+  type OrchestratorMcpDeleteScheduledTaskInput,
+  type OrchestratorMcpRequestSecretInput,
+  type OrchestratorMcpRequestSecretResult,
+  type OrchestratorMcpDeleteScheduledTaskResult,
+  type OrchestratorMcpListScheduledTasksResult,
+  type OrchestratorMcpScheduledTask,
+  type OrchestratorMcpScheduleTaskInput,
+  type OrchestratorMcpScheduleTaskResult,
+  type OrchestratorMcpTarget,
+  type OrchestratorMcpTaskCancelInput,
+  type OrchestratorMcpTaskCancelResult,
+  type OrchestratorMcpUpdateScheduledTaskInput,
+  type OrchestratorMcpListScheduledTasksInput,
+  type OrchestratorMcpThreadDetail,
+  type OrchestratorMcpThreadForceStopInput,
+  type OrchestratorMcpThreadInterruptInput,
+  type OrchestratorMcpThreadInterruptResult,
+  type OrchestratorMcpThreadListInput,
+  type OrchestratorMcpThreadListItem,
+  type OrchestratorMcpThreadListResult,
+  type OrchestratorMcpThreadReadInput,
+  type OrchestratorMcpThreadReadResult,
+  type OrchestratorMcpThreadRun,
+  type OrchestratorMcpThreadSendResult,
+  type PeerSendReceiptResult,
+  type OrchestratorMcpThreadSettleInput,
+  type OrchestratorMcpThreadSettleResult,
+  type OrchestratorMcpThreadTimelineItem,
+  type OrchestratorMcpThreadWaitInput,
+  type OrchestratorMcpThreadWaitResult,
+  orchestratorMcpThreadMovedTo,
+  orchestratorMcpThreadReadOnly,
+} from "@t3tools/contracts/orchestratorMcp";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import {
+  type ProviderInteractionMode,
+  ProviderRequestKind,
+  type RuntimeMode,
+} from "@t3tools/contracts/providerPolicy";
+import {
+  type ScheduledTask,
+  type ScheduledTaskUpsertInput,
+  scheduledTaskEffectiveSendMode,
+  scheduledTaskThreadMode,
+} from "@t3tools/contracts/scheduledTask";
+import { SECRET_REQUEST_UNSAVED_NOTE } from "@t3tools/contracts/secretRequest";
+import {
+  isProviderAvailable,
+  type ServerProvider,
+  type ServerProviderModel,
+} from "@t3tools/contracts/server";
+import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
+import {
+  AccountRoutingControlService,
+  supportedAgentRoutingFamily,
+} from "../jones/accountRouting/AccountRoutingControlService.ts";
+import { DispatcherSlotService } from "../jones/dispatcher/DispatcherSlotService.ts";
+import * as AttachmentForwarding from "../jones/mcp/ThreadAttachmentForwarding.ts";
+import { checkoutOwedListing } from "../jones/workspaceRetirement/CheckoutOwed.ts";
 import { DELEGATED_LAUNCH_LOOKUP_VERSION } from "../jones/remoteDelegation/LaunchLookup.ts";
 import { readTaskSendReceipt } from "../jones/remoteDelegation/SendProof.ts";
 import { delegatedPeerOrigin } from "../jones/remoteDelegation/LaunchFences.ts";
@@ -73,100 +176,13 @@ import {
 // Remote observations attribute results after the original run, unlike local restart chains.
 import { latestTerminalResultRun as latestRemoteTaskResultRun } from "../jones/remoteDelegation/ChildProgress.ts";
 import * as ObservationSupport from "../jones/remoteDelegation/ObservationSupport.ts";
-import type { RemoteTaskObservation } from "@t3tools/contracts";
 import * as Result from "effect/Result";
-import { THREAD_CONTENT_EVIDENCE_CAPABILITY } from "@t3tools/contracts";
 import {
   prepareThreadContentEvidence,
   admitThreadEvidencePage,
 } from "../jones/mcp/threadContentEvidence.ts";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 
-import {
-  CommandId,
-  ProviderDriverKind,
-  type RunId,
-  sideChatContextThreadId,
-  idleCompactionOf,
-  isProviderAvailable,
-  MessageId,
-  type ModelSelection,
-  NodeId,
-  ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
-  TurnItemId,
-  OrchestrationV2DomainEvent,
-  type OrchestrationV2ForceStopThreadResult,
-  type OrchestrationV2Run,
-  type OrchestrationV2Subagent,
-  type OrchestrationV2ThreadProjection,
-  type OrchestrationV2ThreadShell,
-  type OrchestrationV2ThreadLaunchWorkspaceStrategy,
-  type OrchestrationV2TurnItem,
-  OrchestratorMcpFailure,
-  type OrchestratorMcpCapabilitiesInput,
-  REMOTE_TASK_NAMED_SETTLEMENT_VERSION,
-  REMOTE_TASK_SEND_SETTLEMENT_VERSION,
-  type OrchestratorMcpModelOption,
-  type OrchestratorMcpCreateThreadsInput,
-  type OrchestratorMcpCreateThreadsResult,
-  type OrchestratorMcpCreatedThread,
-  type OrchestratorMcpDelegateTaskResult,
-  type OrchestratorMcpDelegateTaskLookupInput,
-  type OrchestratorMcpDelegateTaskLookupResult,
-  type OrchestratorMcpDeleteScheduledTaskInput,
-  type OrchestratorMcpRequestSecretInput,
-  type OrchestratorMcpRequestSecretResult,
-  type OrchestratorMcpDeleteScheduledTaskResult,
-  type OrchestratorMcpListScheduledTasksResult,
-  type OrchestratorMcpScheduledTask,
-  type OrchestratorMcpScheduleTaskInput,
-  type OrchestratorMcpScheduleTaskResult,
-  type OrchestratorMcpTarget,
-  type OrchestratorMcpTaskCancelInput,
-  type OrchestratorMcpTaskCancelResult,
-  type OrchestratorMcpTaskListInput,
-  type OrchestratorMcpTaskListResult,
-  type OrchestratorMcpUpdateScheduledTaskInput,
-  type OrchestratorMcpListScheduledTasksInput,
-  type ProjectId,
-  type OrchestratorMcpThreadDetail,
-  type OrchestratorMcpThreadForceStopInput,
-  type OrchestratorMcpThreadInterruptInput,
-  type OrchestratorMcpThreadInterruptResult,
-  type OrchestratorMcpThreadListInput,
-  type OrchestratorMcpThreadListItem,
-  type OrchestratorMcpThreadListResult,
-  type OrchestratorMcpThreadReadInput,
-  type OrchestratorMcpThreadReadResult,
-  type OrchestratorMcpThreadRun,
-  type OrchestratorMcpThreadSendResult,
-  type PeerSendReceiptResult,
-  type OrchestratorMcpThreadSettleInput,
-  type OrchestratorMcpThreadSettleResult,
-  type OrchestratorMcpThreadTimelineItem,
-  type OrchestratorMcpThreadWaitInput,
-  type OrchestratorMcpThreadWaitResult,
-  type ProviderInteractionMode,
-  type ProviderOptionDescriptor,
-  type ProviderOptionSelection,
-  ProviderRequestKind,
-  type RuntimeMode,
-  type ScheduledTask,
-  type ScheduledTaskUpsertInput,
-  scheduledTaskEffectiveSendMode,
-  scheduledTaskThreadMode,
-  type ServerProvider,
-  type ServerProviderModel,
-  ThreadId,
-  isOrchestrationV2WorkActive,
-  latestProviderTurnForAttempt,
-  orchestratorMcpThreadMovedTo,
-  orchestratorMcpThreadReadOnly,
-  resolveProjectProviderInstanceEnabled,
-  liveQuestionRequestIds,
-  SECRET_REQUEST_UNSAVED_NOTE,
-  scheduledTaskOverdueMs,
-} from "@t3tools/contracts";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { getProviderOptionCurrentValue, modelSelectionsEqual } from "@t3tools/shared/model";
 import { foldSearchText } from "@t3tools/shared/path";
@@ -277,7 +293,6 @@ import {
   threadNotFound,
   validateThreadWaitTimeoutMs,
 } from "./threadAccess.ts";
-import { THREAD_HISTORY_MIRROR_VERSION } from "@t3tools/contracts/jones/historyMirror";
 import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";

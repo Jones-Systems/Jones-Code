@@ -1,46 +1,53 @@
 import { resolveDefaultWorktreeBaseBranch } from "@t3tools/shared/git";
 import { requireMonitorGuardedSettle } from "../jones/threadMonitor/guardedSettle.ts";
-import type { ActiveThreadExpectedPosition } from "@t3tools/contracts/jones/activeThreadExpectedPosition";
-import type { GuardedThreadSettlement } from "@t3tools/contracts/jones/guardedThreadSettlement";
-import { requireQueuedRunStart } from "../jones/queue/commands.ts";
-export { promoteQueuedBatch, type PromoteQueuedBatchInput } from "../jones/queue/commands.ts";
-import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
+import type { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
 import {
-  type ThreadLinkedPullRequest,
   CommandId,
   CheckpointId,
   CheckpointScopeId,
+  MessageId,
+  type NodeId,
+  type PlanId,
+  type ProjectId,
+  type RunId,
+  type RuntimeRequestId,
+  type ThreadId,
+  type GuestMessageId,
+} from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment, UploadChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { ThreadEnvMode } from "@t3tools/contracts/environment";
+import type { AccountRouting } from "@t3tools/contracts/jones/accountRouting";
+import type {
+  ActiveThreadExpectedPosition,
+} from "@t3tools/contracts/jones/activeThreadExpectedPosition";
+import type { GuardedThreadSettlement } from "@t3tools/contracts/jones/guardedThreadSettlement";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { OrchestrationDispatchCommandError } from "@t3tools/contracts/orchestrationDispatch";
+import {
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2CheckpointUnavailableError,
-  OrchestrationDispatchCommandError,
-  WS_METHODS,
-  type AccountRouting,
-  type ChatAttachment,
-  MessageId,
-  type ModelSelection,
-  type NodeId,
   type OrchestrationV2Command,
   type OrchestrationV2CreationSource,
   type OrchestrationV2GetThreadProjectionInput,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
-  type PlanId,
-  type ProjectId,
-  type ProjectIconOverride,
-  type ProjectScript,
-  type ProjectTrackedFolder,
-  type ProviderApprovalDecision,
-  type ProviderInteractionMode,
-  type ProviderUserInputAnswers,
-  type RunId,
-  type RuntimeMode,
-  type RuntimeRequestId,
   type ThreadGroup,
-  type ThreadId,
-  type ThreadToolOverrides,
-  type ThreadEnvMode,
-  type UploadChatAttachment,
-  type GuestMessageId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type {
+  ProjectIconOverride,
+  ProjectScript,
+  ProjectTrackedFolder,
+} from "@t3tools/contracts/project";
+import type {
+  ProviderApprovalDecision,
+  ProviderInteractionMode,
+  ProviderUserInputAnswers,
+  RuntimeMode,
+} from "@t3tools/contracts/providerPolicy";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import type { ThreadLinkedPullRequest } from "@t3tools/contracts/threadPullRequest";
+import { requireQueuedRunStart } from "../jones/queue/commands.ts";
+export { promoteQueuedBatch, type PromoteQueuedBatchInput } from "../jones/queue/commands.ts";
+import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -172,7 +179,7 @@ export interface VisitThreadInput extends ThreadCommandInput {
 export type MarkThreadUnreadInput = ThreadCommandInput;
 
 export interface UpdateThreadMetadataInput extends ThreadCommandInput {
-  readonly limitRecovery?: import("@t3tools/contracts").OrchestrationV2LimitRecoveryUpdate | null;
+  readonly limitRecovery?: import("@t3tools/contracts/orchestrationV2").OrchestrationV2LimitRecoveryUpdate | null;
   readonly title?: string;
   readonly modelSelection?: ModelSelection;
   readonly branch?: string | null;
@@ -250,8 +257,8 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
     readonly role: "user";
     readonly text: string;
     readonly attachments: ReadonlyArray<ChatAttachment | UploadChatAttachment>;
-    readonly context?: import("@t3tools/contracts").OrchestrationMessageContext;
-    readonly idleCompaction?: import("@t3tools/contracts").OrchestrationV2IdleCompaction;
+    readonly context?: import("@t3tools/contracts/composerContext").OrchestrationMessageContext;
+    readonly idleCompaction?: import("@t3tools/contracts/orchestrationV2").OrchestrationV2IdleCompaction;
   };
   readonly modelSelection?: ModelSelection;
   readonly modelSelectionExplicit?: boolean;
@@ -266,7 +273,7 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
   /** Start a new provider session; needs the server's `freshContext` capability. */
   readonly freshContext?: boolean;
   /** Jones: optional ingress provenance forwarded on V2 `message.dispatch` when the server advertises support. */
-  readonly ingressProvenance?: import("@t3tools/contracts").IngressProvenance;
+  readonly ingressProvenance?: import("@t3tools/contracts/jones/ingressProvenance").IngressProvenance;
   /** Defaults to true. Callers with their own retry queue opt out so a dead socket fails fast. */
   readonly resendAfterSocketLoss?: boolean;
   /**
@@ -294,7 +301,7 @@ export interface RespondToThreadUserInputInput extends ThreadCommandInput {
   readonly requestId: RuntimeRequestId;
   readonly answers: ProviderUserInputAnswers;
   readonly modelSelection?: ModelSelection;
-  readonly attachmentsByQuestionId?: import("@t3tools/contracts").UserInputAttachments;
+  readonly attachmentsByQuestionId?: import("@t3tools/contracts/providerPolicy").UserInputAttachments;
 }
 
 export interface DismissThreadUserInputInput extends ThreadCommandInput {
@@ -363,7 +370,7 @@ export interface EditQueuedRunInput extends ThreadCommandInput {
   readonly edit?: {
     readonly messageId: MessageId;
     readonly attachments: ReadonlyArray<ChatAttachment | UploadChatAttachment>;
-    readonly context?: import("@t3tools/contracts").OrchestrationMessageContext;
+    readonly context?: import("@t3tools/contracts/composerContext").OrchestrationMessageContext;
   };
 }
 

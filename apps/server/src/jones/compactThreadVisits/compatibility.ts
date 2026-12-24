@@ -2,7 +2,7 @@ import {
   applyOrchestrationV2ThreadVisit,
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { applyThreadPullRequestLinkUpdate } from "../../sourceControl/threadPullRequests.ts";
 
 /** One instance per subscriber/generation. Never store expanded events in wire caches. */

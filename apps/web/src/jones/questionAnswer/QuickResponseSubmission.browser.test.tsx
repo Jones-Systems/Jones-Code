@@ -1,6 +1,6 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { derivePendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import {
   EnvironmentId,
@@ -9,8 +9,8 @@ import {
   RuntimeRequestId,
   ThreadId,
   TurnItemId,
-  type UserInputQuestion,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { UserInputQuestion } from "@t3tools/contracts/providerRuntime";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { useLayoutEffect } from "react";
 import { expect, it, vi } from "vite-plus/test";

@@ -1,5 +1,5 @@
-import type { QualifiedQuota, QualifiedQuotaMap } from "@t3tools/contracts";
-import { ProviderDriverKind } from "@t3tools/contracts";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { QualifiedQuota, QualifiedQuotaMap } from "@t3tools/contracts/providerQueue";
 import {
   recordReactiveAccountLimit,
   rejection,

@@ -1,20 +1,16 @@
-import type {
-  MessageId,
-  OrchestrationV2RunStatus,
-  OrchestrationV2ProviderSettlement,
-  OrchestrationV2ProviderFailureClass,
-  OrchestrationV2ThreadShell,
-  PlanId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
-import { isProviderNativeSubagentThread } from "@t3tools/contracts";
+import type { MessageId, PlanId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   ThreadAttentionStatus,
   ThreadAttentionPill,
 } from "@t3tools/contracts/jones/threadAttention";
+import {
+  type OrchestrationV2RunStatus,
+  type OrchestrationV2ProviderSettlement,
+  type OrchestrationV2ProviderFailureClass,
+  type OrchestrationV2ThreadShell,
+  isProviderNativeSubagentThread,
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { Msg } from "gt-i18n";
 import * as DateTime from "effect/DateTime";
 import { requestOutlivesRun } from "../agentAwareness.ts";

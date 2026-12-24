@@ -1,10 +1,15 @@
-import { CommandId, EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
-import { monitorThreadKey } from "@t3tools/client-runtime/jones/thread-monitor";
+import {
+  CommandId,
+  EnvironmentId,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import type {
   ThreadMonitorPeerIntent,
   ThreadMonitorAction,
   ThreadMonitorNativeState,
 } from "@t3tools/contracts/jones/desktopThreadMonitor";
+import { monitorThreadKey } from "@t3tools/client-runtime/jones/thread-monitor";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 import { act, render, stubGlobal } from "../../../test/render";

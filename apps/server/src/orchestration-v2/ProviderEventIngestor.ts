@@ -12,16 +12,6 @@ import {
 import {
   NodeId,
   CommandId,
-  isOrchestrationV2WorkActive,
-  OrchestrationV2DomainEvent,
-  OrchestrationV2StoredEvent,
-  type OrchestrationV2PlanArtifact,
-  type OrchestrationV2Run,
-  type OrchestrationV2Subagent,
-  type OrchestrationV2ThreadProjection,
-  type ModelSelection,
-  OrchestrationV2ProviderTurn,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
@@ -30,7 +20,19 @@ import {
   RunId,
   type RuntimeRequestId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
+  isOrchestrationV2WorkActive,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2StoredEvent,
+  type OrchestrationV2PlanArtifact,
+  type OrchestrationV2Run,
+  type OrchestrationV2Subagent,
+  type OrchestrationV2ThreadProjection,
+  OrchestrationV2ProviderTurn,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Clock from "effect/Clock";
@@ -229,7 +231,7 @@ function runsOffNativeBranch(input: {
 }
 
 export interface ProviderEventIngestInput {
-  readonly runtimeIdentityEventId?: import("@t3tools/contracts").EventId;
+  readonly runtimeIdentityEventId?: import("@t3tools/contracts/baseSchemas").EventId;
   readonly providerSessionId: ProviderSessionId;
   readonly providerInstanceId: ProviderInstanceId;
   readonly commandId?: CommandId;

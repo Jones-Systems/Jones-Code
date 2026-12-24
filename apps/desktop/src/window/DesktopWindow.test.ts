@@ -1,10 +1,10 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import { DesktopSnapShotId } from "@t3tools/contracts/ipc";
 import {
   DESKTOP_SUPERWHISPER_CHANNELS,
-  DesktopSnapShotId,
   type SuperwhisperEvent,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/superwhisper";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";

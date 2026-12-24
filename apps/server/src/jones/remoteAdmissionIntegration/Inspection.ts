@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as DTO from "@t3tools/contracts/jones/remoteAdmissionReview";
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Invocation from "../../mcp/McpInvocationContext.ts";
 import { readCaller, assertLiveCaller } from "../../mcp/threadAccess.ts";
 import * as Admission from "../remoteAdmission/RemoteAdmission.ts";

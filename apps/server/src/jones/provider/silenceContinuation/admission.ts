@@ -1,9 +1,9 @@
 import {
   latestProviderTurnForAttempt,
   parseGoalCommand,
-  resolveProjectProviderInstanceEnabled,
   type OrchestrationV2Run,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import { latestRootProviderFailureItem } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

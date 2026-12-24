@@ -1,8 +1,8 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   SETTLEMENT_ORIGINS_CAPABILITY,
-  type EnvironmentId,
   type SettlementOriginQuery,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/settlementOrigins";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

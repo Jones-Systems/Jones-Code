@@ -1,4 +1,4 @@
-import type { DesktopUpdateState } from "@t3tools/contracts";
+import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
 import * as DateTime from "effect/DateTime";
 
 export type JonesDesktopPreparationState = NonNullable<DesktopUpdateState["jonesPreparation"]>;

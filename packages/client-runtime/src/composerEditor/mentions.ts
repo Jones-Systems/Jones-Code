@@ -1,6 +1,6 @@
 import { collectComposerModelMentions } from "@t3tools/client-runtime/composer-model-mentions";
 import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
-import type { AssistantCitation } from "@t3tools/contracts";
+import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
 import { oneSpaceThreadQuery } from "@t3tools/shared/jones/composerThreadQuery";
 import { collectAssistantCitations } from "@t3tools/shared/assistantCitations";
 import {

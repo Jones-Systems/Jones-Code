@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
-import { AuthSessionId, type AuthClientSession } from "@t3tools/contracts";
+import type { AuthClientSession } from "@t3tools/contracts/auth";
+import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

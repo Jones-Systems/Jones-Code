@@ -1,22 +1,25 @@
+import { McpServerName } from "@t3tools/contracts/agentTools";
+import { ProjectId, SecretRef, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
+import { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import {
-  BackgroundActivityProfile,
-  BackgroundActivityProfileSelection,
-  ExecutionEnvironmentDescriptor,
-  HostPressureLevel,
   INSTALL_STATUS_TOOL,
   InstallDiagnosticsQueryFields,
   JonesInstallDiagnosticsReport,
-  McpServerName,
+} from "@t3tools/contracts/jones/jonesUpdateDiagnostics";
+import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
-  ProjectId,
+} from "@t3tools/contracts/orchestratorMcp";
+import { HostPressureLevel } from "@t3tools/contracts/resourceTelemetry";
+import {
+  BackgroundActivityProfile,
+  BackgroundActivityProfileSelection,
   ServerSettings,
-  SecretRef,
   ServerSettingsPatch,
-  TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import * as Schema from "effect/Schema";
-import { Tool, Toolkit } from "effect/ai";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
 import * as McpSignIn from "../../../mcpApps/McpSignIn.ts";
 import * as HostResources from "../../../resourceTelemetry/HostResources.ts";

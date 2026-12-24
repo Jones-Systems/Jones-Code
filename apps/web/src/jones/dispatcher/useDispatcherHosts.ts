@@ -1,14 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
 import { createLiveEnvironmentRpcSubscriptionAtomFamily } from "@t3tools/client-runtime/jones/live-subscription";
 import { createEnvironmentRpcCommand } from "@t3tools/client-runtime/state/runtime";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
   DISPATCHER_SLOT_VERSION,
   DISPATCHER_FAILOVER_SYNC_VERSION,
-  type EnvironmentId,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/dispatcher";
 import {
   dispatcherHostReadiness,
   observeDispatcherSlot,

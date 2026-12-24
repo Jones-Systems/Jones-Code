@@ -1,12 +1,7 @@
-import type {
-  CommandId,
-  MessageId,
-  ModelSelection,
-  ProviderInstanceId,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
-import { AccountRoutingProvenance } from "@t3tools/contracts";
+import type { CommandId, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { AccountRoutingProvenance } from "@t3tools/contracts/jones/accountRouting";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Schema from "effect/Schema";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";

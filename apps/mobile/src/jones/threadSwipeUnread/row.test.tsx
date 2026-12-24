@@ -1,8 +1,8 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { RegistryContext } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
-import { AtomRegistry } from "effect/reactivity";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import {
   act,
   useImperativeHandle,

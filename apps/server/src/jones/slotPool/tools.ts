@@ -1,12 +1,13 @@
 import {
-  OrchestratorMcpFailure,
   OrchestratorMcpPoolCreateInput,
   OrchestratorMcpPoolDrainInput,
   OrchestratorMcpPoolSetTargetInput,
   OrchestratorMcpPoolStatusInput,
   OrchestratorMcpPoolStatusResult,
-} from "@t3tools/contracts";
-import { McpSchema, Tool } from "effect/ai";
+} from "@t3tools/contracts/jones/slotPool";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";

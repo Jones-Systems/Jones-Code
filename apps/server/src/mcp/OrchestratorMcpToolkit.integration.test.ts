@@ -24,40 +24,42 @@ import { describe, expect, it } from "@effect/vitest";
 import {
   CommandId,
   EnvironmentId,
-  isProviderNativeSubagentThread,
   MessageId,
-  type ModelSelection,
+  ProjectId,
+  ThreadId,
+  EventId,
+  RuntimeRequestId,
+  TurnItemId,
+  IsoDateTime,
+  ProviderThreadId,
+  ProviderTurnId,
+  ScheduledTaskId,
+} from "@t3tools/contracts/baseSchemas";
+import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
+  isProviderNativeSubagentThread,
+  type OrchestrationV2DelegatedCompletionDelivery,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ProviderCapabilities,
+  type OrchestrationV2ProviderSession,
+  type OrchestrationV2ProviderThread,
+} from "@t3tools/contracts/orchestrationV2";
+import {
   OrchestratorMcpDelegateTaskResult,
   OrchestratorMcpThreadInterruptResult,
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadReadResult,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ProviderOptionDescriptor,
-  type ServerProvider,
-  ThreadId,
   type OrchestratorMcpCapabilitiesResult,
-  EventId,
-  type OrchestrationV2DelegatedCompletionDelivery,
-  type OrchestrationV2ThreadProjection,
-  type ScheduledTask,
-  RuntimeRequestId,
-  TurnItemId,
-  IsoDateTime,
-  type OrchestrationV2ProviderCapabilities,
-  type OrchestrationV2ProviderSession,
-  type OrchestrationV2ProviderThread,
   OrchestratorMcpCreateThreadsResult,
   OrchestratorMcpTaskCancelResult,
   OrchestratorMcpThreadListResult,
   OrchestratorMcpThreadWaitResult,
-  ProviderThreadId,
-  ProviderTurnId,
-  ScheduledTaskId,
-  type ScheduledTaskUpsertInput,
-  ThreadMetadataMcpUpdateResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ScheduledTask, ScheduledTaskUpsertInput } from "@t3tools/contracts/scheduledTask";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { ThreadMetadataMcpUpdateResult } from "@t3tools/contracts/threadMetadataMcp";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Queue from "effect/Queue";
@@ -78,7 +80,8 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
-import { McpSchema, McpServer } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";

@@ -1,9 +1,5 @@
-import {
-  CommandId,
-  type OrchestrationV2InternalCommand,
-  RuntimeRequestId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2InternalCommand } from "@t3tools/contracts/orchestrationV2";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";

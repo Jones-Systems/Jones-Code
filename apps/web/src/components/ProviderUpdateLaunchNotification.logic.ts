@@ -1,14 +1,14 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { formatConjunctionList } from "@t3tools/client-runtime/list-format";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ExecutionEnvironmentPlatformOs } from "@t3tools/contracts/environment";
+import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
 import {
   defaultInstanceIdForDriver,
-  PROVIDER_DISPLAY_NAMES,
-  type EnvironmentId,
-  type ExecutionEnvironmentPlatformOs,
   type ProviderDriverKind,
   type ProviderInstanceId,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,

@@ -1,5 +1,5 @@
 import { useComposerDraftStore, type ComposerThreadTarget } from "../../composerDraftStore";
-import type { ModelSelection } from "@t3tools/contracts";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { hasExplicitComposerModelSelection } from "../../lib/chatThreadActions";
 
 export function composerSelectionForDispatch(

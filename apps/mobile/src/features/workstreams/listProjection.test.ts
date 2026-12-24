@@ -1,4 +1,4 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { buildThreadListItems } from "@t3tools/client-runtime/state/thread-list";
 import { describe, expect, it } from "vite-plus/test";

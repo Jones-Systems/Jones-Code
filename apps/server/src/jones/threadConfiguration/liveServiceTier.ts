@@ -1,8 +1,6 @@
-import type {
-  LiveCodexServiceTierInput,
-  ModelSelection,
-  OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
+import type { LiveCodexServiceTierInput } from "@t3tools/contracts/jones/threadSelfConfiguration";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { getCodexServiceTierOptionValue } from "../../codexModelOptions.ts";
 

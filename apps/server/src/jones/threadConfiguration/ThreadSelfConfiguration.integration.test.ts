@@ -12,15 +12,18 @@ import {
   ThreadId,
   ProjectId,
   EnvironmentId,
-  ProviderInstanceId,
-  ProviderDriverKind,
-  type ModelSelection,
-  type OrchestrationV2ProviderCapabilities,
-  type ServerProvider,
+} from "@t3tools/contracts/baseSchemas";
+import {
   ThreadConfigurationEvidence,
   ThreadSelfConfigurationResult,
+} from "@t3tools/contracts/jones/threadSelfConfiguration";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
+  type OrchestrationV2ProviderCapabilities,
   OrchestrationV2Command,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import { useReplayWorkspaceCopies } from "../orchestration/replayWorkspace.testkit.ts";
@@ -38,7 +41,8 @@ import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import type * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
-import { McpServer, McpSchema } from "effect/ai";
+import * as McpServer from "effect/ai/McpServer";
+import * as McpSchema from "effect/ai/McpSchema";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as Worker from "../../orchestration-v2/EffectWorker.ts";
 import * as Outbox from "../../orchestration-v2/EffectOutbox.ts";
@@ -750,7 +754,7 @@ it.live.each(["implicit", "notification"] as const)(
           id: string,
           dispatchMode:
             | { type: "queue_after_active" }
-            | { type: "steer_active"; targetRunId: import("@t3tools/contracts").RunId },
+            | { type: "steer_active"; targetRunId: import("@t3tools/contracts/baseSchemas").RunId },
         ) =>
           orchestrator.dispatch({
             type: "message.dispatch",

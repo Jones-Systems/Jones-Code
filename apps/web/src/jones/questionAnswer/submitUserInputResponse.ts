@@ -8,15 +8,11 @@ import {
   questionAnswerModel,
   userInputDraftKey,
 } from "@t3tools/client-runtime/state/thread-requests";
-import {
-  AuthOrchestrationOperateScope,
-  type EnvironmentId,
-  type ModelSelection,
-  type RuntimeRequestId,
-  type ScopedThreadRef,
-  type ThreadId,
-  type UserInputAttachments,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { UserInputAttachments } from "@t3tools/contracts/providerPolicy";
 import { msg } from "gt-react";
 import { create } from "zustand";
 import { composerDraftContentChanged } from "../../components/chat/composerSend.logic";

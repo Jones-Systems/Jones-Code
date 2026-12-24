@@ -1,16 +1,17 @@
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { makeForegroundWorkTracker } from "../orchestration-v2/foregroundWork.ts";
 import type { AgentAwarenessThread } from "../orchestration-v2/ProjectionStore.ts";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   DISPATCHER_AWARENESS_THREAD_KEY,
-  isListedThreadLineage,
   type DispatcherDegradation,
-  ThreadId,
-  type EnvironmentId,
+} from "@t3tools/contracts/jones/dispatcher";
+import {
+  isListedThreadLineage,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2TurnItem,
-  type Project,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { Project } from "@t3tools/contracts/project";
 import {
   RelayApi,
   RelayAgentActivityPublishRateLimitedError,

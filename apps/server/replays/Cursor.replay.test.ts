@@ -1,10 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
-import {
-  ProviderSessionId,
-  ThreadId,
-  type ProviderReplayEntry,
-  type ProviderReplayTranscript,
-} from "@t3tools/contracts";
+import { ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  ProviderReplayEntry,
+  ProviderReplayTranscript,
+} from "@t3tools/contracts/orchestrationV2";
 import * as CursorAgentSdk from "@t3tools/provider-cursor/server/CursorAgentSdk";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

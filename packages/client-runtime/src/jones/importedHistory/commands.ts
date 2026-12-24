@@ -1,11 +1,10 @@
+import type { ThreadId, CommandId } from "@t3tools/contracts/baseSchemas";
 import {
   ImportedHistoryStart,
   ImportedHistoryReview,
   ImportedHistoryOutcome,
   type ImportedHistoryDelivery,
-  type ThreadId,
-  type CommandId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/importedHistory";
 import { importedHistoryCanonicalJson } from "@t3tools/shared/jones/importedHistoryCanonical";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -13,8 +12,8 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import { Atom } from "effect/reactivity";
-import type { HttpClient } from "effect/http";
+import * as Atom from "effect/reactivity/Atom";
+import type * as HttpClient from "effect/http/HttpClient";
 import type { EnvironmentRegistry } from "../../connection/registry.ts";
 import { EnvironmentSupervisor } from "../../connection/supervisor.ts";
 import { RemoteEnvironmentAuthorization } from "../../authorization/service.ts";

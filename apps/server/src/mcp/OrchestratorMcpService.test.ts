@@ -6,36 +6,38 @@ import {
   CommandId,
   ContextTransferId,
   EnvironmentId,
-  type ExecutionEnvironmentDescriptor,
-  GitCommandError,
-  isLiveSubagentShell,
   MessageId,
   NodeId,
-  ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
-  type OrchestratorMcpCapabilitiesResult,
-  type Project,
-  OrchestratorMcpTarget,
-  type OrchestrationV2ThreadShell,
-  type ScheduledTask,
-  type ScheduledTaskUpsertInput,
   ScheduledTaskId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
   RunId,
   ThreadId,
+  RuntimeRequestId,
+} from "@t3tools/contracts/baseSchemas";
+import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
+import { GitCommandError } from "@t3tools/contracts/git";
+import type { RemoteTaskObservation } from "@t3tools/contracts/jones/remoteTaskObservation";
+import {
+  isLiveSubagentShell,
+  type OrchestrationV2ThreadShell,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadProjection,
-  type ServerProvider,
-  OrchestratorMcpFailure,
   type OrchestrationV2Subagent,
   type OrchestrationV2PendingBackgroundTask,
-  type RemoteTaskObservation,
-  RuntimeRequestId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import {
+  ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
+  type OrchestratorMcpCapabilitiesResult,
+  OrchestratorMcpTarget,
+  OrchestratorMcpFailure,
+} from "@t3tools/contracts/orchestratorMcp";
+import type { Project } from "@t3tools/contracts/project";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ScheduledTask, ScheduledTaskUpsertInput } from "@t3tools/contracts/scheduledTask";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";

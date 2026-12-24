@@ -9,7 +9,7 @@ import {
   shortJonesSource,
   type JonesSourceComparison,
 } from "@t3tools/client-runtime/jones/updates";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   JonesUpdateDownloadInput,
   JonesUpdateInstallInput,

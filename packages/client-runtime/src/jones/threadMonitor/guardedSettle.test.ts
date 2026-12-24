@@ -1,13 +1,12 @@
 import { describe, expect, it } from "@effect/vitest";
+import { CommandId, EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  CommandId,
-  EnvironmentId,
-  MessageId,
+  THREAD_MONITOR_GUARDED_SETTLE_CAPABILITY,
+} from "@t3tools/contracts/jones/guardedThreadSettlement";
+import {
   ORCHESTRATION_V2_WS_METHODS,
-  ThreadId,
   type OrchestrationV2Command,
-} from "@t3tools/contracts";
-import { THREAD_MONITOR_GUARDED_SETTLE_CAPABILITY } from "@t3tools/contracts/jones/guardedThreadSettlement";
+} from "@t3tools/contracts/orchestrationV2";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

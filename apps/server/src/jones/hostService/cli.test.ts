@@ -6,7 +6,7 @@ import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { Command } from "effect/cli";
+import * as Command from "effect/cli/Command";
 
 import * as HostService from "./HostService.ts";
 import { jonesCommand } from "./cli.ts";

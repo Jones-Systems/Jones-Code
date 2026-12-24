@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
-import { ConstraintError, SqlError } from "effect/sql/SqlError";
+import * as SqlError from "effect/sql/SqlError";
 
 const table = "jones_native_creation_execution_starts";
 const trigger = "jones_native_creation_execution_starts_no_update";
@@ -18,8 +18,8 @@ export default Effect.gen(function* () {
     prior[0]!.tbl_name !== table ||
     prior[0]!.sql !== releasedSql
   ) {
-    return yield* new SqlError({
-      reason: new ConstraintError({
+    return yield* new SqlError.SqlError({
+      reason: new SqlError.SqlError.ConstraintError({
         cause: undefined,
         operation: "Jones migration 137 prerequisite",
         message: "Native lease renewal requires the released immutable start trigger.",

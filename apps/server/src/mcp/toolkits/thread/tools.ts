@@ -1,40 +1,50 @@
 import * as ThreadMetadataReads from "../../../jones/orchestration/threadMetadataReads.ts";
 import {
-  LiveCodexServiceTierInput,
-  LiveCodexServiceTierResult,
-  ThreadConfigurationEvidence,
-} from "@t3tools/contracts";
-import { HistoryProvenance } from "@t3tools/contracts/jones/historyMirror";
-import {
-  OrchestratorMcpEnvironmentTarget,
-  OrchestratorMcpHistorySource,
   ScheduledTaskId,
-  ScheduledTask,
-  OrchestrationSearchThreadsInput,
-  OrchestrationThreadSearchMatch,
-  OrchestrationV2ThreadForkSourcePoint,
-  OrchestrationV2ContextTransfer,
   TrimmedNonEmptyString,
-  ModelSelection,
-  RuntimeMode,
-  ProviderInteractionMode,
   RuntimeRequestId,
-  ProviderUserInputAnswers,
   IsoDateTime,
-  OrchestratorMcpFailure,
-  OrchestratorMcpModelSelection,
-  OrchestrationV2DispatchCommandResult,
-  ThreadGroup,
   ThreadId,
   RunId,
   NonNegativeInt,
   PositiveInt,
   ProjectId,
+} from "@t3tools/contracts/baseSchemas";
+import { HistoryProvenance } from "@t3tools/contracts/jones/historyMirror";
+import {
+  LiveCodexServiceTierInput,
+  LiveCodexServiceTierResult,
+  ThreadConfigurationEvidence,
+} from "@t3tools/contracts/jones/threadSelfConfiguration";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
+  OrchestrationV2ThreadForkSourcePoint,
+  OrchestrationV2ContextTransfer,
+  OrchestrationV2DispatchCommandResult,
+  ThreadGroup,
+} from "@t3tools/contracts/orchestrationV2";
+import {
+  OrchestratorMcpEnvironmentTarget,
+  OrchestratorMcpHistorySource,
+  OrchestratorMcpFailure,
+  OrchestratorMcpModelSelection,
   clampedPositiveInt,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
+import {
+  RuntimeMode,
+  ProviderInteractionMode,
+  ProviderUserInputAnswers,
+} from "@t3tools/contracts/providerPolicy";
+import { ScheduledTask } from "@t3tools/contracts/scheduledTask";
+import {
+  OrchestrationSearchThreadsInput,
+  OrchestrationThreadSearchMatch,
+} from "@t3tools/contracts/threadSearch";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
-import { McpSchema, Tool, Toolkit } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 
 import * as JonesPinPlacement from "../../../jones/mcp/pinPlacement/pinPlacement.ts";
 

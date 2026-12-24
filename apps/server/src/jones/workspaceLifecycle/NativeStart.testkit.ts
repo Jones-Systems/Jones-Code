@@ -4,9 +4,9 @@ import {
   EventId,
   MessageId,
   ThreadId,
-  NativeCreationHistoricalBinding,
-  OrchestrationV2Command,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { NativeCreationHistoricalBinding } from "@t3tools/contracts/nativeCreation";
+import { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";

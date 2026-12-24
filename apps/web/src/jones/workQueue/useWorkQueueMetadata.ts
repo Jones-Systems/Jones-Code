@@ -2,7 +2,7 @@ import { EnvironmentSupervisor } from "@t3tools/client-runtime/connection";
 import { fetchWorkQueueMetadata } from "@t3tools/client-runtime/work-queue-metadata";
 import * as ManagedRelay from "@t3tools/client-runtime/relay";
 import { createEnvironmentCommand } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

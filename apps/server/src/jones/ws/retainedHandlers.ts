@@ -1,14 +1,15 @@
 import { workspaceInspectionRpcHandlers } from "../workspaceInspection/rpcHandlers.ts";
+import { EnvironmentAuthenticatedPrincipal } from "@t3tools/contracts/environmentHttp";
 import {
-  CurrentRuntimeStopRequestError,
-  EnvironmentAuthenticatedPrincipal,
+  ProviderConversationReselectionError,
+} from "@t3tools/contracts/jones/providerConversationReselection";
+import { CurrentRuntimeStopRequestError } from "@t3tools/contracts/jones/runtimeStop";
+import {
   NativeBootstrapDispatchError,
   NativeCreationRejectionCode,
-  ORCHESTRATION_V2_WS_METHODS,
-  ProviderConversationReselectionError,
-  WS_METHODS,
-  WsRpcGroup,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nativeCreation";
+import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
+import { WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

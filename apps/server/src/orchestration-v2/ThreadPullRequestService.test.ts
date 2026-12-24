@@ -1,24 +1,28 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 import {
   CheckpointId,
-  GitManagerError,
   CheckpointRef,
   CheckpointScopeId,
   EventId,
   MessageId,
   NodeId,
   ProjectId,
-  ProviderInstanceId,
   RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { GitManagerError } from "@t3tools/contracts/git";
+import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2CheckpointScope,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ServerCommand,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
   SourceControlProviderError,
   SourceControlProviderKind,
-  ThreadId,
-  type OrchestrationProjectShell,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2CheckpointScope,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ServerCommand,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/sourceControl";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { describe, expect, it } from "@effect/vitest";
 import { SourceControlRateLimitPausedError } from "@t3tools/source-control-core/server/SourceControlRateLimit";

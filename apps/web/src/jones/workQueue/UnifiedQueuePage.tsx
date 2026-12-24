@@ -21,7 +21,8 @@ import {
   subscribeWorkQueueLocalNames,
   workQueueDestinationLabel,
 } from "@t3tools/client-runtime/work-queue-metadata";
-import { EnvironmentId, type WorkQueueMetadataResult } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { WorkQueueMetadataResult } from "@t3tools/contracts/jones/workQueueMetadata";
 import {
   useLivePersonalAssignments,
   usePersonalWorkstreams,

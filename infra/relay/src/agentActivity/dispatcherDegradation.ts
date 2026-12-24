@@ -1,4 +1,5 @@
-import { DispatcherDegradation, EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { DispatcherDegradation } from "@t3tools/contracts/jones/dispatcher";
 import type { RelayAgentAwarenessPreferences } from "@t3tools/contracts/relay";
 import {
   buildAgentAwarenessDeepLink,

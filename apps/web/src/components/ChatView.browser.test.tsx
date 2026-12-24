@@ -7,23 +7,29 @@ import {
 import {
   EventId,
   MessageId,
-  ORCHESTRATION_V2_WS_METHODS,
-  type OrchestrationV2ProviderThread,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderThreadId,
   RunId,
   ThreadId,
-  T3_PROJECT_FILE_NAME,
   TurnItemId,
-  WS_METHODS,
-  type HostStatusSnapshot,
-  type OrchestrationV2ThreadLaunchInput,
-  type ProjectReadFileInput,
-  IssueTrackerKind,
   EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { HostStatusSnapshot } from "@t3tools/contracts/hostStatus";
+import {
+  IssueTrackerKind,
+  type IssueRef,
+  type ThreadIssueLink,
+  type IssueDetail,
+} from "@t3tools/contracts/issue";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
+  type OrchestrationV2ProviderThread,
+  type OrchestrationV2ThreadLaunchInput,
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProjectReadFileInput } from "@t3tools/contracts/project";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { T3_PROJECT_FILE_NAME } from "@t3tools/contracts/t3ProjectFile";
 import {
   compileResolvedKeybindingsConfig,
   mergeWithDefaultKeybindings,
@@ -94,7 +100,6 @@ import {
 } from "../../test/fakeEnvironment";
 import { openApp } from "../../test/openApp";
 import { act, render, fakeTimers, stubGlobal } from "../../test/render";
-import type { IssueRef, ThreadIssueLink, IssueDetail } from "@t3tools/contracts";
 // Sidebar chrome positions its width probe with these utilities; unstyled, it covers the composer.
 import "~/index.css";
 import stylesheet from "~/index.css?inline";

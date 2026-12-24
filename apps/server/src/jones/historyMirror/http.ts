@@ -1,5 +1,5 @@
-import { HISTORY_MIRROR_LIMITS } from "@t3tools/contracts/jones/historyMirror";
 import {
+  HISTORY_MIRROR_LIMITS,
   HISTORY_MIRROR_INVENTORY_ROUTE,
   HISTORY_MIRROR_QUERY_ROUTE,
   HISTORY_MIRROR_READER_TICKET_ROUTE,
@@ -19,12 +19,10 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
-import {
-  HttpIncomingMessage,
-  HttpRouter,
-  HttpServerRequest,
-  HttpServerResponse,
-} from "effect/http";
+import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";

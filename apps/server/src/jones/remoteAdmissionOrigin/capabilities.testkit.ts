@@ -1,4 +1,4 @@
-import type { OrchestratorMcpCapabilitiesResult } from "@t3tools/contracts";
+import type { OrchestratorMcpCapabilitiesResult } from "@t3tools/contracts/orchestratorMcp";
 
 /** Valid pre-observation peer response: absent optional versions mean unsupported. */
 export const legacyCapabilities: OrchestratorMcpCapabilitiesResult = {

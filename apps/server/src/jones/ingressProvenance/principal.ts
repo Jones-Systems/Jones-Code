@@ -1,13 +1,12 @@
+import { AuthOrchestrationOperateScope, type AuthEnvironmentScope } from "@t3tools/contracts/auth";
 import {
-  AuthOrchestrationOperateScope,
-  type AuthEnvironmentScope,
   type IngressChannel,
   type IngressProvenance,
   type IngressTrustTier,
   UNATTESTED_INGRESS_PROVENANCE,
   ingressTrustTierForChannel,
   weakerIngressTrustTier,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/ingressProvenance";
 
 /**
  * Who authenticated a request, as far as provenance cares. The kind comes from the credential the

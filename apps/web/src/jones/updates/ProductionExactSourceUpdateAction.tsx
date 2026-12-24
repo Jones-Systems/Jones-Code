@@ -4,8 +4,8 @@ import {
   AuthOrchestrationOperateScope,
   sessionGrantsScope,
   type AuthSessionState,
-} from "@t3tools/contracts";
-import type { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/auth";
+import type * as AsyncResult from "effect/reactivity/AsyncResult";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { environmentSession } from "../../state/session";

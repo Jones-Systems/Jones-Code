@@ -1,11 +1,6 @@
 import { makeCommit } from "./Transactions.ts";
-import {
-  CommandId,
-  MessageId,
-  EnvironmentId,
-  type ThreadId,
-  type ThreadRequestObservation,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadRequestObservation } from "@t3tools/contracts/jones/threadResultDependency";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";

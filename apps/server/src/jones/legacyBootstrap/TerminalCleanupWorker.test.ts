@@ -4,12 +4,14 @@ import {
   CommandId,
   EventId,
   MessageId,
-  OrchestrationV2AppThreadJson,
-  OrchestrationV2DomainEventJson,
   ProjectId,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import {
+  OrchestrationV2AppThreadJson,
+  OrchestrationV2DomainEventJson,
+} from "@t3tools/contracts/orchestrationV2";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Cause from "effect/Cause";
 import * as SecureRandom from "effect/crypto/SecureRandom";

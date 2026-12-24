@@ -1,13 +1,7 @@
 import { assert, it } from "@effect/vitest";
-import {
-  CommandId,
-  EnvironmentAuthenticatedPrincipal,
-  EventId,
-  RunId,
-  MessageId,
-  NodeId,
-  ProviderDriverKind,
-} from "@t3tools/contracts";
+import { CommandId, EventId, RunId, MessageId, NodeId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentAuthenticatedPrincipal } from "@t3tools/contracts/environmentHttp";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

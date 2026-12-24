@@ -29,45 +29,39 @@ import type {
   LinkedDelegatedSend,
   LinkedDelegatedSendResult,
 } from "../jones/remoteDelegation/SendProof.ts";
-import type { RemoteBlockingQuestions } from "@t3tools/contracts";
-import * as Queue from "effect/Queue";
-import * as DependencyChanges from "../jones/threadResultDependencies/DependencyChanges.ts";
-import * as SqlClient from "effect/sql/SqlClient";
 import {
-  AcceptedDelegatedStop,
-  readChildrenBornAfterStop,
-  readRemoteTasksBornAfterStop,
-} from "../jones/provider/RecoveryStartParentStop.ts";
-import { dispatchDeliveryEvidence } from "../jones/orchestration/deliveryEvidence.ts";
-import type { DispatchDeliveryEvidence } from "@t3tools/contracts/jones/deliveryEvidence";
-import type {
-  OrchestrationV2SearchThreadInput,
-  OrchestrationV2SearchThreadResult,
-} from "@t3tools/contracts";
-import type {
-  ActiveThreadListEntry,
-  ProjectionRecordField,
-  ProjectionRecordFilter,
-  ProjectionRecords,
-  ShellSnapshotOptions,
-} from "./ProjectionStore.ts";
-import {
-  canonicalJsonDigest,
-  type ChatAttachment,
   CommandId,
+  MessageId,
+  type NodeId,
+  ProjectId,
+  type ProviderSessionId,
+  RunId,
+  RuntimeRequestId,
+  type ScheduledTaskId,
+  ThreadId,
+  type TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
+import {
+  type ChatAttachment,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+} from "@t3tools/contracts/chatAttachment";
+import type { DispatchDeliveryEvidence } from "@t3tools/contracts/jones/deliveryEvidence";
+import type { RemoteBlockingQuestions } from "@t3tools/contracts/jones/remoteTaskObservation";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
+  type OrchestrationV2SearchThreadInput,
+  type OrchestrationV2SearchThreadResult,
   isCompactionCommandMessage,
   isDelegatedAppThread,
   isListedThreadLineage,
   isOrchestrationV2WorkActive,
-  MessageId,
-  type NodeId,
   type OrchestrationV2ProjectedTurnItem,
   OrchestrationV2StopWorkflowError,
   type OrchestrationV2StopWorkflowInput,
   OrchestrationV2ForceStopThreadError,
   type OrchestrationV2ForceStopThreadInput,
   type OrchestrationV2ForceStopThreadResult,
-  type ModelSelection,
   type OrchestrationV2Actor,
   type OrchestrationV2Command,
   type OrchestrationV2GetTurnItemResult,
@@ -80,17 +74,25 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadTranscript,
   type OrchestrationV2TurnItem,
-  ProjectId,
-  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
-  ProviderInstanceId,
-  type ProviderSessionId,
-  resolveProjectProviderInstanceEnabled,
-  RunId,
-  RuntimeRequestId,
-  type ScheduledTaskId,
-  ThreadId,
-  type TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
+import * as Queue from "effect/Queue";
+import * as DependencyChanges from "../jones/threadResultDependencies/DependencyChanges.ts";
+import * as SqlClient from "effect/sql/SqlClient";
+import {
+  AcceptedDelegatedStop,
+  readChildrenBornAfterStop,
+  readRemoteTasksBornAfterStop,
+} from "../jones/provider/RecoveryStartParentStop.ts";
+import { dispatchDeliveryEvidence } from "../jones/orchestration/deliveryEvidence.ts";
+import type {
+  ActiveThreadListEntry,
+  ProjectionRecordField,
+  ProjectionRecordFilter,
+  ProjectionRecords,
+  ShellSnapshotOptions,
+} from "./ProjectionStore.ts";
 import {
   delegatedTaskProgress,
   delegatedTaskReportRuns,
@@ -717,7 +719,7 @@ export interface ThreadManagementServiceShape
   >;
   readonly stopDelegatedTasks: (input: {
     readonly acceptedStop?: true;
-    readonly ownedTaskIds?: ReadonlyArray<import("@t3tools/contracts").NodeId>;
+    readonly ownedTaskIds?: ReadonlyArray<import("@t3tools/contracts/baseSchemas").NodeId>;
     readonly rootStop?: TaskStopReceipt;
     readonly remoteDispatch?: Orchestrator.OrchestratorV2["Service"]["dispatch"];
     readonly threadId: ThreadId;

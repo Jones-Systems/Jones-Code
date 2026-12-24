@@ -1,12 +1,14 @@
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
-  DEFAULT_SERVER_SETTINGS,
-  ProviderInstanceId,
   compactProviderModelCapabilities,
-  diffServerSettingsWire,
-  encodeSparseServerSettings,
   type ServerConfig,
   type ServerConfigStreamEvent,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/server";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  diffServerSettingsWire,
+  encodeSparseServerSettings,
+} from "@t3tools/contracts/settings";
 import {
   DEFAULT_RESOLVED_KEYBINDINGS,
   compileResolvedKeybindingsConfig,

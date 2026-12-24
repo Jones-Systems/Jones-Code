@@ -4,15 +4,16 @@ import {
   CheckpointScopeId,
   CommandId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
   ThreadId,
-  type OrchestrationV2TurnItem,
-  type ProviderRuntimeEvidenceCapture,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  ProviderRuntimeEvidenceCapture,
+} from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { makeProviderControlTerminalDrain } from "@t3tools/provider-core/server/jones/providerControlOutcome";
 import { retryAdmissionUnavailable } from "./AcceptedTerminalRecovery.ts";

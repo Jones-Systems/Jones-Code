@@ -4,12 +4,9 @@ import {
   derivePendingThreadRequests,
   userInputDraftKey,
 } from "@t3tools/client-runtime/state/thread-requests";
-import {
-  ThreadId,
-  type EnvironmentId,
-  type ModelSelection,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { AnyRouter } from "@tanstack/react-router";
 import { msg, part, plural } from "gt-react";
 import { readPendingUserInputDraft } from "../../components/chat/usePendingThreadRequests";

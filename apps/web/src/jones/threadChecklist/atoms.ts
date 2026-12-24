@@ -8,16 +8,15 @@ import {
   supportsMultipleThreadChecklists,
   supportsThreadChecklists,
 } from "@t3tools/client-runtime/jones/thread-checklist";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
   summarizeThreadChecklists,
-  type ScopedThreadRef,
   type ThreadChecklist,
   type ThreadChecklistSummary,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/threadChecklist";
 import * as Option from "effect/Option";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { useEnvironment } from "../../state/environments";

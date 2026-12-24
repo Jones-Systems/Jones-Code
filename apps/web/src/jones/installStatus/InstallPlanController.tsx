@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { AuthOrchestrationReadScope } from "@t3tools/contracts";
+import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import {
   advanceInstallPlan,
   type InstallPlanDriver,

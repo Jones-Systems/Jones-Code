@@ -2,7 +2,7 @@ import type {
   OrchestrationV2ConversationMessage,
   OrchestrationV2ProviderThread,
   OrchestrationV2Run,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Schema from "effect/Schema";
 
 export class GoalNotificationNotDelivered extends Schema.TaggedError<GoalNotificationNotDelivered>()(

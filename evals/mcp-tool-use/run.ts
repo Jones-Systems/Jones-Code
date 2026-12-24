@@ -13,15 +13,19 @@ import * as NodeZlib from "node:zlib";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ComposerContextRecord } from "@t3tools/contracts/composerContext";
+import { DeviceOperationError, DeviceSummary } from "@t3tools/contracts/device";
 import {
-  ComposerContextRecord,
-  DeviceOperationError,
-  DeviceSummary,
   OrchestratorMcpTaskRole,
+  ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
+} from "@t3tools/contracts/orchestratorMcp";
+import {
   PreviewAutomationError,
   PreviewAutomationUnavailableError,
-  ProviderInstanceId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/previewAutomation";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { PullRequestState } from "@t3tools/contracts/pullRequest";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Config from "effect/Config";
@@ -34,9 +38,11 @@ import * as Schedule from "effect/Schedule";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
-import { Tool } from "effect/ai";
+import * as Tool from "effect/ai/Tool";
 import * as McpSchema from "effect/ai/McpSchema";
-import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import { SourceControlRateLimitPausedError } from "../../packages/source-control-core/src/server/SourceControlRateLimit.ts";
 import { remoteQuestionNotice } from "../../apps/server/src/peer/remoteQuestion.ts";
@@ -44,12 +50,6 @@ import { taskPrompt } from "../../apps/server/src/mcp/delegatedTaskModes.ts";
 import * as McpInvocationContext from "../../apps/server/src/mcp/McpInvocationContext.ts";
 import { advertisedJsonSchema } from "../../apps/server/src/mcp/advertisedJsonSchema.ts";
 import * as Contracts from "@t3tools/contracts";
-import {
-  EnvironmentId,
-  ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
-  PullRequestState,
-  ThreadId,
-} from "@t3tools/contracts";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import {
   DEFAULT_STORED_SIDEBAR_ROW_LAYOUT,

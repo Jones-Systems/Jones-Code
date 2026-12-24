@@ -3,7 +3,7 @@ import {
   StoredConnectionCompatibilityHint,
   decodeConnectionCompatibilityHints,
 } from "@t3tools/client-runtime/platform";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";

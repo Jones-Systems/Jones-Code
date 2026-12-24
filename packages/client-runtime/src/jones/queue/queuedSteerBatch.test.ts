@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vite-plus/test";
+import { CommandId } from "@t3tools/contracts/baseSchemas";
 import {
-  CommandId,
   QUEUED_STEER_BATCH_CAPABILITY,
   QUEUED_STEER_BATCH_LIMITS,
-  type OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/queuedSteerBatch";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import { v2Projection } from "../../state/orchestrationV2TestFixtures.ts";
 import { createQueuedSteerBatchSubmission, deriveQueuedSteerBatch } from "./queuedSteerBatch.ts";

@@ -1,4 +1,4 @@
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   compareSidebarProfileMemberships,
   compareSidebarProfiles,
@@ -6,7 +6,7 @@ import {
   type SidebarProfileMembership,
   type SidebarProfilesSnapshot,
 } from "@t3tools/contracts/jones/sidebarProfiles";
-import { AtomRegistry } from "effect/reactivity";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it } from "vite-plus/test";
 import { personalThreadKey } from "../workstreams/personal/controller.ts";
 import { createSidebarProfilesController, type SidebarProfilesConnection } from "./controller.ts";

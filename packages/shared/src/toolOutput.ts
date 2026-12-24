@@ -1,8 +1,8 @@
 import {
-  DispatcherDestinationUnreachable,
   isProviderSendTurnSupportedImageMimeType,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/chatAttachment";
+import { DispatcherDestinationUnreachable } from "@t3tools/contracts/jones/dispatcher";
 import * as Predicate from "effect/Predicate";
 
 import {

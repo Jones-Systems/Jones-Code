@@ -1,3 +1,4 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type DeviceError,
   type DeviceHostId,
@@ -9,8 +10,7 @@ import {
   type DeviceToolTargetInput,
   DeviceToolUnavailableError,
   LOCAL_DEVICE_HOST_ID,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/device";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { readImageDimensions } from "@t3tools/shared/imageDimensions";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";

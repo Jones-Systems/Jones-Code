@@ -2,7 +2,7 @@
 import { act, render as renderTest, type Screen } from "../../../test/render";
 import { type ComponentProps } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { FavoriteModelShortcuts } from "./FavoriteModelShortcuts";

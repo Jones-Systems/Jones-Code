@@ -10,12 +10,8 @@ import { beginProduction, finishProduction } from "../workspaceRetirement/Produc
 import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import {
-  CommandId,
-  DEFAULT_SERVER_SETTINGS,
-  EventId,
-  WorktreeCleanupRules,
-} from "@t3tools/contracts";
+import { CommandId, EventId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_SERVER_SETTINGS, WorktreeCleanupRules } from "@t3tools/contracts/settings";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

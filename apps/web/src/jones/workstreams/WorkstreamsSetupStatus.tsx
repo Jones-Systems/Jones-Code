@@ -4,7 +4,8 @@ import type {
   PersonalWorkstreamsState,
   PersonalResult,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
-import { AuthAccessWriteScope, type EnvironmentId } from "@t3tools/contracts";
+import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { useState } from "react";
 import { SettingsRow, SettingsSection } from "../../components/settings/settingsLayout";

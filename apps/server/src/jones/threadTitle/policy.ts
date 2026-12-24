@@ -1,9 +1,8 @@
+import type { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
 import type {
-  CommandId,
-  MessageId,
   OrchestrationV2ServerCommand,
   OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import type { ThreadTitleVerdict } from "@t3tools/provider-core/server/jones/ThreadTitleAssessment";
 import type { TitleState } from "./store.ts";
 import { eligibleOwnerMessages } from "./evidence.ts";

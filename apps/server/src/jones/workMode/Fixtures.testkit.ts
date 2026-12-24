@@ -1,4 +1,4 @@
-import { OrchestrationV2ThreadProjection } from "@t3tools/contracts";
+import { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import * as Schema from "effect/Schema";
 import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 

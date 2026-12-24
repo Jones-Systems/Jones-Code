@@ -1,13 +1,15 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { RegistryContext } from "@effect/atom-react";
-import { AuthSessionId, EnvironmentId, ProjectId } from "@t3tools/contracts";
+import { AuthSessionId, EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   WORKSPACE_INSPECTION_VERSION,
   type SetSourceReadGrantInput,
   type SourceReadGrant,
 } from "@t3tools/contracts/jones/workspaceInspection";
 import * as DateTime from "effect/DateTime";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { expect, it, vi } from "vite-plus/test";
 
 import "~/index.css";

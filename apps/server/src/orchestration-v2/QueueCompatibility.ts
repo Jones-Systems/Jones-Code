@@ -5,15 +5,11 @@ import {
   legacyBootstrapCreateCommandId,
   legacyPayloadHash,
 } from "./LegacyBootstrap.ts";
-import {
-  ChatAttachmentId,
-  CommandId,
-  OrchestrationDispatchCommandError,
-  QueueDispatchCommand,
-  RunId,
-  type ChatAttachment,
-  type OrchestrationV2Command,
-} from "@t3tools/contracts";
+import { CommandId, RunId } from "@t3tools/contracts/baseSchemas";
+import { ChatAttachmentId, type ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import { OrchestrationDispatchCommandError } from "@t3tools/contracts/orchestrationDispatch";
+import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
+import { QueueDispatchCommand } from "@t3tools/contracts/queueDispatch";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

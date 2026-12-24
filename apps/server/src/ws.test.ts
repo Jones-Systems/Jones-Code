@@ -18,43 +18,36 @@ import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
+  type AuthAccessStreamEvent,
+} from "@t3tools/contracts/auth";
+import {
   AuthSessionId,
-  CALM_HOST_PRESSURE,
   CheckpointId,
   CheckpointRef,
   CheckpointScopeId,
   CommandId,
   NodeId,
-  ORCHESTRATION_PROTOCOL_VERSION,
-  ORCHESTRATION_PROTOCOL_QUERY_PARAM,
-  ORCHESTRATION_V2_WS_METHODS,
-  OrchestrationV2ThreadFamily,
   EnvironmentId,
   EventId,
-  GitManagerError,
   MessageId,
   ProjectId,
   ThreadId,
   TurnItemId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   RunId,
-  WS_METHODS,
-  WsRpcGroup,
-  WsServerRefreshProvidersRpc,
-  WsSubscribeServerConfigRpc,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  ORCHESTRATION_PROTOCOL_VERSION,
+  ORCHESTRATION_PROTOCOL_QUERY_PARAM,
+} from "@t3tools/contracts/environment";
+import { GitManagerError } from "@t3tools/contracts/git";
+import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
+import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
+  OrchestrationV2ThreadFamily,
   isListedThreadLineage,
   OrchestrationV2ThreadStreamItem,
-  SERVER_SETTINGS_DEFAULTS_DIGEST,
-  ServerConfigStreamEvent,
-  ServerSettingsUpdateResult,
-  applyServerProviderDeltas,
-  applyServerSettingsWirePatch,
-  expandCompactServerConfig,
-  expandProviderModelCapabilities,
-  serverConfigSnapshotDigest,
-  type AuthAccessStreamEvent,
   type OrchestrationV2AppThread,
   type OrchestrationV2Checkpoint,
   type OrchestrationV2CheckpointScope,
@@ -64,13 +57,32 @@ import {
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
-  type OrchestrationProjectShell,
-  type ProviderOptionDescriptor,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { UsageLimitSourceSnapshot } from "@t3tools/contracts/providerUsageLimits";
+import { CALM_HOST_PRESSURE } from "@t3tools/contracts/resourceTelemetry";
+import {
+  WS_METHODS,
+  WsRpcGroup,
+  WsServerRefreshProvidersRpc,
+  WsSubscribeServerConfigRpc,
+} from "@t3tools/contracts/rpc";
+import {
+  ServerConfigStreamEvent,
+  applyServerProviderDeltas,
+  expandCompactServerConfig,
+  expandProviderModelCapabilities,
+  serverConfigSnapshotDigest,
   type ServerProvider,
   type ServerConfig,
-  UsageLimitSourceId,
-  type UsageLimitSourceSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/server";
+import {
+  SERVER_SETTINGS_DEFAULTS_DIGEST,
+  ServerSettingsUpdateResult,
+  applyServerSettingsWirePatch,
+} from "@t3tools/contracts/settings";
+import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
+import { VcsProcessSpawnError } from "@t3tools/contracts/vcs";
 import {
   DEFAULT_RESOLVED_KEYBINDINGS,
   KEYBINDINGS_DEFAULTS_DIGEST,
@@ -91,13 +103,19 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { Headers, HttpRouter, HttpServer } from "effect/http";
+import * as Headers from "effect/http/Headers";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServer from "effect/http/HttpServer";
 import * as Context from "effect/Context";
 import * as Ws from "./ws.ts";
-import { Rpc, RpcGroup, RpcMessage, RpcSerialization, RpcServer } from "effect/rpc";
+import * as Rpc from "effect/rpc/Rpc";
+import * as RpcGroup from "effect/rpc/RpcGroup";
+import * as RpcMessage from "effect/rpc/RpcMessage";
+import * as RpcSerialization from "effect/rpc/RpcSerialization";
+import * as RpcServer from "effect/rpc/RpcServer";
 import * as RpcTest from "effect/rpc/RpcTest";
 import * as SqlClient from "effect/sql/SqlClient";
-import { SqlError, classifySqliteError } from "effect/sql/SqlError";
+import * as SqlError from "effect/sql/SqlError";
 import {
   applyShellStreamEvents,
   mergeShellSnapshotProjects,
@@ -259,7 +277,6 @@ import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as TriageService from "./triage/TriageService.ts";
 import * as UsageService from "./usage/UsageService.ts";
 import * as VcsProcess from "./vcs/VcsProcess.ts";
-import { VcsProcessSpawnError } from "@t3tools/contracts";
 import * as VcsProvisioningService from "./vcs/VcsProvisioningService.ts";
 import * as VcsStatusBroadcaster from "./vcs/VcsStatusBroadcaster.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
@@ -6599,9 +6616,9 @@ it.effect.each([
       projectId,
       cause: taken
         ? new Orchestrator.OrchestratorThreadAlreadyExistsError({ commandId, threadId })
-        : // The reader pool wraps its tagged failure in a SqlError.
-          new SqlError({
-            reason: classifySqliteError(
+        : // The reader pool wraps its tagged failure in a SqlError.SqlError.
+          new SqlError.SqlError({
+            reason: SqlError.classifySqliteError(
               admission
                 ? new SqliteReaderAdmissionError({ reason: "queue-timeout" })
                 : new Error("queue-timeout"),

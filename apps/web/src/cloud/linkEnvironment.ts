@@ -5,23 +5,25 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import type { HttpClient } from "effect/http";
+import type * as HttpClient from "effect/http/HttpClient";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentCloudEndpointUnavailableError,
-  type EnvironmentCloudLinkStateResult,
-  type EnvironmentConnectReachability,
   EnvironmentHttpBadRequestError,
   EnvironmentHttpConflictError,
   EnvironmentHttpForbiddenError,
   EnvironmentHttpInternalServerError,
   EnvironmentHttpUnauthorizedError,
-  EnvironmentId,
-  WS_METHODS,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/environmentConnectHttp";
 import {
-  type RelayEnvironmentLinkResponse,
-  type RelayManagedEndpointProviderKind,
+  EnvironmentCloudEndpointUnavailableError,
+  type EnvironmentCloudLinkStateResult,
+  type EnvironmentConnectReachability,
+} from "@t3tools/contracts/environmentHttp";
+import type {
+  RelayEnvironmentLinkResponse,
+  RelayManagedEndpointProviderKind,
 } from "@t3tools/contracts/relay";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { EnvironmentRegistry, EnvironmentSupervisor } from "@t3tools/client-runtime/connection";
 import { request, runStream } from "@t3tools/client-runtime/rpc";
 import { ManagedRelay, relayRequestFailureDetail } from "@t3tools/client-runtime/relay";

@@ -3,7 +3,7 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as SqlClient from "effect/sql/SqlClient";
-import { SqlError, UnknownError } from "effect/sql/SqlError";
+import * as SqlError from "effect/sql/SqlError";
 import { migrationManifest, runMigrations } from "../../../persistence/Migrations.ts";
 import { runJonesMigrations } from "../JonesMigrationGuard.ts";
 import { jonesMigrationEntries } from "../JonesMigrations.ts";
@@ -109,8 +109,8 @@ it.effect("151 schema and ledger insertion share the actual migration runner tra
     const failAfterDDL = upgrade.pipe(
       Effect.andThen(
         Effect.fail(
-          new SqlError({
-            reason: new UnknownError({ cause: "synthetic failure after complete journal DDL" }),
+          new SqlError.SqlError({
+            reason: new SqlError.UnknownError({ cause: "synthetic failure after complete journal DDL" }),
           }),
         ),
       ),

@@ -1,11 +1,8 @@
+import { CommandId, type EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  CommandId,
-  type EnvironmentId,
-  MessageId,
   OrchestratorMcpCapabilitiesResult,
   OrchestratorMcpFailure,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
 import * as Review from "@t3tools/contracts/jones/remoteAdmissionReview";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";

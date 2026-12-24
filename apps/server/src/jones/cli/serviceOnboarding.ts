@@ -5,7 +5,7 @@ import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Terminal from "effect/Terminal";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { Prompt } from "effect/cli";
+import * as Prompt from "effect/cli/Prompt";
 
 export type ServiceOnboardingOutcome = "ready" | "pending" | "skipped";
 export function makeServiceOnboarding<E, R>(input: {

@@ -1,14 +1,16 @@
 import {
   CommandId,
   MessageId,
-  type OrchestrationV2Command,
-  type OrchestrationV2ProviderGoal,
-  type OrchestrationV2ThreadProjection,
-  type OrchestrationV2ThreadShell,
-  type ModelSelection,
   type ProviderThreadId,
   type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2Command,
+  OrchestrationV2ProviderGoal,
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
 import {
   WORK_MODE_INITIAL_MAX_IDLE_MS,
   WORK_MODE_INTERVAL_MS,

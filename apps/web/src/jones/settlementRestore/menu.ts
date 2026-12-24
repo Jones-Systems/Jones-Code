@@ -1,4 +1,4 @@
-import type { ContextMenuItem } from "@t3tools/contracts";
+import type { ContextMenuItem } from "@t3tools/contracts/ipc";
 
 export const SETTLEMENT_RESTORE_MENU_ID = "jones:undo-settle" as const;
 type SettlementRestoreMenuId = typeof SETTLEMENT_RESTORE_MENU_ID;

@@ -1,5 +1,5 @@
-import { DateTime } from "effect";
-import { isListedThreadLineage } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import { isListedThreadLineage } from "@t3tools/contracts/orchestrationV2";
 import {
   threadRuntimeIsActive,
   type EnvironmentThreadShell,

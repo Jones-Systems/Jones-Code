@@ -5,8 +5,14 @@ import {
   applyProducerBatches,
   type SubscriptionProducer,
 } from "../jones/sync/producerGuard.ts";
+import { EnvironmentAuthorizationError } from "@t3tools/contracts/auth";
+import type {
+  RunId,
+  EnvironmentId as EnvironmentIdType,
+  ThreadId as ThreadIdType,
+} from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
-  EnvironmentAuthorizationError,
   isOrchestrationV2WorkActive,
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2GetThreadProjectionError,
@@ -16,11 +22,7 @@ import {
   type OrchestrationV2ThreadStreamItem,
   type OrchestrationV2ThreadTextDelta,
   type OrchestrationV2TurnItem,
-  type RunId,
-  type ScopedThreadRef,
-  type EnvironmentId as EnvironmentIdType,
-  type ThreadId as ThreadIdType,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { boundedSnapshotProjection } from "@t3tools/shared/orchestrationV2BoundedSnapshot";
 import { pendingBackgroundTurnItems } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Cause from "effect/Cause";
@@ -43,7 +45,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import { HttpClient } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
 
 import { observeServerTime } from "../clock.ts";
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";

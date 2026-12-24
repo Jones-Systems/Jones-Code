@@ -1,15 +1,15 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { userEvent } from "vite-plus/test/browser";
 import { act, render as renderTest, type Screen } from "../../../test/render";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
   ProviderDriverKind,
   ProviderInstanceId,
   defaultInstanceIdForDriver,
   type ProviderInstanceConfig,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerInstance";
 import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 import { expect, it, vi } from "vite-plus/test";
 import "~/index.css";

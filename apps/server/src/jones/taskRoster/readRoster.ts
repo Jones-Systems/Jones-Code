@@ -1,15 +1,18 @@
-import {
-  type NodeId,
-  type OrchestrationV2Run,
-  type OrchestrationV2Subagent,
-  type OrchestrationV2ThreadProjection,
-  type OrchestratorMcpDelegateTaskResult,
-  type OrchestratorMcpFailure,
-  type OrchestratorMcpTaskListInput,
-  type OrchestratorMcpTaskListItem,
-  type OrchestratorMcpTaskListResult,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { NodeId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestratorMcpTaskListInput,
+  OrchestratorMcpTaskListItem,
+  OrchestratorMcpTaskListResult,
+} from "@t3tools/contracts/jones/taskRoster";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2Subagent,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestratorMcpDelegateTaskResult,
+  OrchestratorMcpFailure,
+} from "@t3tools/contracts/orchestratorMcp";
 import { delegatedTaskProgress } from "@t3tools/provider-core/server/subagentProjection";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import * as DateTime from "effect/DateTime";

@@ -6,14 +6,16 @@ import {
   TurnItemId,
   RunId,
   RunAttemptId,
-  ProviderInstanceId,
   ProviderThreadId,
   NodeId,
+} from "@t3tools/contracts/baseSchemas";
+import {
   OrchestrationV2AppThread,
   OrchestrationV2TurnItem,
   OrchestrationV2Run,
   type OrchestrationV2DomainEvent,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Deferred from "effect/Deferred";

@@ -1,4 +1,5 @@
-import { OrchestratorMcpFailure, settlementRestoreMcpCommandId } from "@t3tools/contracts";
+import { settlementRestoreMcpCommandId } from "@t3tools/contracts/jones/settlementRestore";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as McpToolAccess from "../../../mcp/McpToolAccess.ts";
 import { readCaller } from "../../../mcp/threadAccess.ts";

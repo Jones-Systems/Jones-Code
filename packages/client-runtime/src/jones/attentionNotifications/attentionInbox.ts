@@ -3,12 +3,12 @@
  * current by the deltas that follow. The server owns the list and its order; this only applies
  * what it is sent.
  */
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   attentionInboxItemKey,
   type AttentionInboxEvent,
   type AttentionInboxItem,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/attentionInbox";
 
 export interface AttentionInboxState {
   readonly environmentId: EnvironmentId;

@@ -26,30 +26,32 @@ import {
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { afterEach, describe, expect, it } from "@effect/vitest";
 import {
   CommandId,
-  ComposerContextId,
-  ComposerContextRecord,
   EnvironmentId,
   ForwardCompatibleArray,
   MessageId,
-  ModelSelection,
+  ProjectId,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { ComposerContextId, ComposerContextRecord } from "@t3tools/contracts/composerContext";
+import { ProviderOptionSelection } from "@t3tools/contracts/model";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2Command,
   OrchestrationV2ThreadLaunchInput,
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
-  ProjectId,
-  ProviderInstanceId,
-  ProviderInteractionMode,
-  ProviderOptionSelection,
-  RuntimeMode,
-  RuntimeRequestId,
-  ThreadId,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ShellSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { onTestFinished, vi } from "vite-plus/test";
 
 import { buildIncomingShareDraft } from "../features/sharing/incoming-share-model";

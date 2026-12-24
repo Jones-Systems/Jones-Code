@@ -1,4 +1,4 @@
-import { PullRequestOperationError } from "@t3tools/contracts";
+import { PullRequestOperationError } from "@t3tools/contracts/pullRequest";
 import { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "../../../index.css";

@@ -1,5 +1,5 @@
-import type { ModelSelection } from "@t3tools/contracts";
 import { TextGenerationError } from "@t3tools/contracts/git";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 

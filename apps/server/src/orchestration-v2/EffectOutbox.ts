@@ -1,7 +1,7 @@
 import { makeJonesTablePresence } from "../jones/persistence/JonesTablePresence.ts";
 import * as DeletionWriterFence from "../jones/cleanup/DeletionWriterFence.ts";
 import type * as Statement from "effect/sql/Statement";
-import type { SqlError } from "effect/sql/SqlError";
+import type * as SqlError from "effect/sql/SqlError";
 import {
   makeStartCapacityQueue,
   type StartCapacityHold,
@@ -37,8 +37,8 @@ import {
   ThreadId,
   type RunId,
   type RunAttemptId,
-  type OrchestrationV2Run,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -406,14 +406,14 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
     const deletionWriterFence = yield* DeletionWriterFence.make;
     const withDeletionWriterFence = Effect.fn("EffectOutbox.withDeletionWriterFence")(function* <A>(
       column: Statement.Fragment,
-      execute: (allowed: Statement.Fragment) => Effect.Effect<A, SqlError>,
+      execute: (allowed: Statement.Fragment) => Effect.Effect<A, SqlError.SqlError>,
     ) {
       const allowed = yield* deletionWriterFence.excludeReservedThreads(column);
       return yield* execute(allowed);
     });
     const guardedRows = <A>(
       column: Statement.Fragment,
-      execute: (allowed: Statement.Fragment) => Effect.Effect<A, SqlError>,
+      execute: (allowed: Statement.Fragment) => Effect.Effect<A, SqlError.SqlError>,
     ) => sql.withTransaction(withDeletionWriterFence(column, execute));
     const available = {
       control: yield* Queue.dropping<void>(64),

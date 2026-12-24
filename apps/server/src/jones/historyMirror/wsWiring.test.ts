@@ -7,29 +7,29 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
 import { assert, describe, it } from "@effect/vitest";
 import {
-  type AccountRoutingUpdateInput,
   AuthAccessReadScope,
   AuthAccessWriteScope,
   AuthOrchestrationReadScope,
   type AuthEnvironmentScope,
   AuthProvidersManageScope,
-  AuthSessionId,
   AuthSettingsWriteScope,
-  EnvironmentId,
+} from "@t3tools/contracts/auth";
+import { AuthSessionId, EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import {
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
   ORCHESTRATION_PROTOCOL_VERSION,
-  ProjectId,
-  WsRpcGroup,
-} from "@t3tools/contracts";
-import * as NetService from "@t3tools/shared/Net";
+} from "@t3tools/contracts/environment";
+import type { AccountRoutingUpdateInput } from "@t3tools/contracts/jones/accountRouting";
 import { HistoryMirrorError } from "@t3tools/contracts/jones/historyMirror";
+import { WsRpcGroup } from "@t3tools/contracts/rpc";
+import * as NetService from "@t3tools/shared/Net";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { Command } from "effect/cli";
+import * as Command from "effect/cli/Command";
 import * as RpcClient from "effect/rpc/RpcClient";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as Socket from "effect/socket/Socket";

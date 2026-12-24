@@ -1,10 +1,15 @@
 import {
   CommandId,
-  GitCommandError,
-  GitManagerError,
   NonNegativeInt,
   PositiveInt,
-  type ProviderApprovalPushHooks,
+  type ThreadId,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts/baseSchemas";
+import { GitCommandError, GitManagerError } from "@t3tools/contracts/git";
+import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderApprovalPushHooks } from "@t3tools/contracts/providerPolicy";
+import {
   type PullRequestActivity,
   type PullRequestDetail,
   PullRequestListCursors,
@@ -12,16 +17,16 @@ import {
   type PullRequestReviewCommentDraft,
   type PullRequestCheck,
   type PullRequestReviewThread,
-  type OrchestrationProjectShell,
   type PullRequestState,
-  type PullRequestWatchUntil,
-  type OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/pullRequest";
+import {
   type SourceControlFailureReason,
   SourceControlProviderError,
-  type ThreadId,
-  type ThreadPullRequestLink,
-  TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/sourceControl";
+import type {
+  PullRequestWatchUntil,
+  ThreadPullRequestLink,
+} from "@t3tools/contracts/threadPullRequest";
 import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as Cause from "effect/Cause";
 import * as SecureRandom from "effect/crypto/SecureRandom";

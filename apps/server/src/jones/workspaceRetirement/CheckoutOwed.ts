@@ -1,8 +1,6 @@
-import type {
-  CheckoutOwedReason,
-  OrchestrationV2ThreadShell,
-  OrchestratorMcpThreadListItem,
-} from "@t3tools/contracts";
+import type { CheckoutOwedReason } from "@t3tools/contracts/jones/checkoutOwed";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import type { OrchestratorMcpThreadListItem } from "@t3tools/contracts/orchestratorMcp";
 import { isPullRequestWatchTask } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 

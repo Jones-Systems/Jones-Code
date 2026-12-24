@@ -3,7 +3,7 @@ import * as Cause from "effect/Cause";
 import { SqliteReaderAdmissionError } from "@t3tools/shared/jones/sqliteReaders/admissionFailure";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { appFailureCodeFromCause } from "./appFailureReason.ts";
-import { SqlError, classifySqliteError } from "effect/sql/SqlError";
+import * as SqlError from "effect/sql/SqlError";
 import { toPersistenceSqlError } from "../../persistence/Errors.ts";
 import { userFacingDispatchErrorMessage } from "../../orchestration-v2/UserFacingErrors.ts";
 
@@ -52,8 +52,8 @@ describe("reader admission failure messages", () => {
   ] as const)(
     "explains %s through the production dispatch and SQL wrappers without promising replay",
     (reason) => {
-      const sql = new SqlError({
-        reason: classifySqliteError(new SqliteReaderAdmissionError({ reason })),
+      const sql = new SqlError.SqlError({
+        reason: SqlError.classifySqliteError(new SqliteReaderAdmissionError({ reason })),
       });
       const message = userFacingDispatchErrorMessage({
         message: "Failed to dispatch orchestration command message.dispatch (synthetic-command).",
@@ -75,14 +75,14 @@ describe("reader admission failure messages", () => {
   ] as const)("preserves native guidance for code %s", (errcode, guidance) => {
     const native = Object.assign(new Error("private-query"), { errcode, errno: errcode });
     const message = userFacingDispatchErrorMessage(
-      new SqlError({ reason: classifySqliteError(native) }),
+      new SqlError.SqlError({ reason: SqlError.classifySqliteError(native) }),
     );
     expect(message).toContain(guidance);
     expect(message).not.toContain("private-query");
   });
 
   it("keeps the private unknown-SQL fallback unchanged", () => {
-    const error = new SqlError({ reason: classifySqliteError(new Error("SELECT private-secret")) });
+    const error = new SqlError.SqlError({ reason: SqlError.classifySqliteError(new Error("SELECT private-secret")) });
     expect(userFacingDispatchErrorMessage({ cause: error })).toBe(
       "The T3 Code server could not complete this database request. Retry once; if it still fails, check the server logs for the database error.",
     );

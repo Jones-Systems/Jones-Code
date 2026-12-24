@@ -1,4 +1,5 @@
-import type { OrchestrationV2ThreadShell, ProjectId, ThreadId } from "@t3tools/contracts";
+import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import { threadPullRequestsOf } from "../../sourceControl/threadPullRequests.ts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

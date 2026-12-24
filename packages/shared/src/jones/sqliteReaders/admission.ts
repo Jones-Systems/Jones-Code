@@ -12,8 +12,8 @@ import * as Scheduler from "effect/Scheduler";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
-import type { Connection } from "effect/sql/SqlConnection";
-import { SqlError, classifySqliteError } from "effect/sql/SqlError";
+import type * as SqlConnection from "effect/sql/SqlConnection";
+import * as SqlError from "effect/sql/SqlError";
 import * as Statement from "effect/sql/Statement";
 
 import type { SqliteReadPriority } from "../sqliteReadPriority.ts";
@@ -21,8 +21,8 @@ import type { SqliteReaderObservation, SqliteReaderPoolOptions } from "../sqlite
 import { SqliteReaderAdmissionError } from "./admissionFailure.ts";
 
 const admissionError = (reason: SqliteReaderAdmissionError["reason"]) =>
-  new SqlError({
-    reason: classifySqliteError(new SqliteReaderAdmissionError({ reason }), {
+  new SqlError.SqlError({
+    reason: SqlError.classifySqliteError(new SqliteReaderAdmissionError({ reason }), {
       message: "SQLite reader admission failed",
       operation: "acquire",
     }),
@@ -30,8 +30,8 @@ const admissionError = (reason: SqliteReaderAdmissionError["reason"]) =>
 
 export interface ReaderSlot {
   /** Only an already-ready, non-retiring generation; cold startup stays scoped below. */
-  readonly readyConnection?: () => Connection | undefined;
-  readonly acquire: Effect.Effect<Connection | undefined>;
+  readonly readyConnection?: () => SqlConnection.Connection | undefined;
+  readonly acquire: Effect.Effect<SqlConnection.Connection | undefined>;
   readonly generation: () => number;
   readonly available?: () => boolean;
   readonly retire: (reason: string) => Effect.Effect<void>;
@@ -46,7 +46,7 @@ export interface ReaderSlot {
 export interface ReaderLease {
   readonly slotId: number;
   readonly generation: number;
-  readonly connection: Connection;
+  readonly connection: SqlConnection.Connection;
 }
 
 type CheckpointState = {
@@ -150,7 +150,7 @@ export const makeReaderPool = Effect.fnUntraced(function* (
     readonly deadline: number;
     checkpointStart: number | undefined;
     checkpointMs: number;
-    readonly resume: (slot: number | SqlError) => void;
+    readonly resume: (slot: number | SqlError.SqlError) => void;
     timer: ReturnType<typeof NodeTimers.setTimeout> | undefined;
     done: boolean;
     viaPressureLane: boolean;
@@ -519,7 +519,7 @@ export const makeReaderPool = Effect.fnUntraced(function* (
           });
           waiting.resume(admissionError("generation-retired"));
         };
-        const wait = Effect.callback<number, SqlError>((resume) => {
+        const wait = Effect.callback<number, SqlError.SqlError>((resume) => {
           if (closed || !active) {
             resume(Effect.fail(admissionError("reader-unavailable")));
             return;
@@ -567,7 +567,7 @@ export const makeReaderPool = Effect.fnUntraced(function* (
         let watchdog: ReturnType<typeof NodeTimers.setTimeout> | undefined;
         let timedOut = false;
         const retired = yield* Deferred.make<void>();
-        let starting: Fiber.Fiber<Connection | undefined> | undefined;
+        let starting: Fiber.Fiber<SqlConnection.Connection | undefined> | undefined;
         const released = yield* Deferred.make<void>();
         let releasing = false;
         const runFork = Effect.runForkWith(yield* Effect.context<never>());
@@ -677,13 +677,13 @@ export const makeReaderPool = Effect.fnUntraced(function* (
           const generation = slot.generation();
           const guard = <A, E>(
             execute: () => Effect.Effect<A, E>,
-          ): Effect.Effect<A, E | SqlError> =>
-            Effect.suspend((): Effect.Effect<A, E | SqlError> =>
+          ): Effect.Effect<A, E | SqlError.SqlError> =>
+            Effect.suspend((): Effect.Effect<A, E | SqlError.SqlError> =>
               active && slot.generation() === generation
                 ? execute()
                 : Effect.fail(admissionError("generation-retired")),
             ).pipe(Effect.provideService(Scheduler.PreventSchedulerYield, true));
-          const scopedConnection: Connection = {
+          const scopedConnection: SqlConnection.Connection = {
             execute: (...args) => guard(() => connection.execute(...args)),
             executeRaw: (...args) => guard(() => connection.executeRaw(...args)),
             executeValues: (...args) => guard(() => connection.executeValues(...args)),

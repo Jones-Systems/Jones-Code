@@ -1,12 +1,12 @@
 import type { JonesAction } from "@t3tools/client-runtime/jones/updates";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   JonesUpdateProvenance,
   JonesUpdateState,
 } from "@t3tools/contracts/jones/jonesUpdates";
 import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { APP_SOURCE_SHA } from "../../../branding";
 import { ComposerBannerStack } from "../../../components/chat/ComposerBannerStack";

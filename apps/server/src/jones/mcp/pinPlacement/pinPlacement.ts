@@ -1,10 +1,6 @@
-import {
-  NonNegativeInt,
-  OrchestratorMcpFailure,
-  ThreadId,
-  TrimmedNonEmptyString,
-  type OrchestrationV2ThreadShell,
-} from "@t3tools/contracts";
+import { NonNegativeInt, ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { planPinnedReorder, sortPinnedThreadsByOrderKey } from "@t3tools/shared/jones/pinOrder";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";

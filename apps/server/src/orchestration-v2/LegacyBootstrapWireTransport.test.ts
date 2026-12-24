@@ -50,14 +50,37 @@ import {
 import * as Deferred from "effect/Deferred";
 import * as Console from "effect/Console";
 import * as PtyAdapter from "@t3tools/shared/PtyAdapter";
-import type { ProjectScript } from "@t3tools/contracts";
-import type { OrchestrationV2PrivateEvent } from "@t3tools/contracts";
+import {
+  CommandId,
+  EventId,
+  MessageId,
+  ProjectId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  ORCHESTRATION_PROTOCOL_QUERY_PARAM,
+  ORCHESTRATION_PROTOCOL_HEADER,
+  ORCHESTRATION_PROTOCOL_VERSION_TEXT,
+} from "@t3tools/contracts/environment";
+import { EnvironmentOrchestrationHttpApi } from "@t3tools/contracts/environmentHttp";
+import { GitCommandError } from "@t3tools/contracts/git";
+import { OrchestrationDispatchCommandError } from "@t3tools/contracts/orchestrationDispatch";
+import {
+  type OrchestrationV2PrivateEvent,
+  ORCHESTRATION_V2_WS_METHODS,
+  OrchestrationV2ThreadProjectionJson,
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProjectScript } from "@t3tools/contracts/project";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import { WorktreeSetupStreamEvent } from "@t3tools/contracts/worktreeSetup";
 import type { LegacyPreflightReceipt } from "../jones/legacyBootstrap/StorageSchema.ts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as ProcessRunner from "../processRunner.ts";
-import { ProviderDriverKind } from "@t3tools/contracts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import type { ProviderAdapterShape } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
@@ -69,20 +92,12 @@ import {
   legacyNeverInvokedSetupOpen,
   legacyPreparationReleaseBlocker,
 } from "./LegacyBootstrap.ts";
-import { OrchestrationDispatchCommandError } from "@t3tools/contracts";
 import * as WsFileSystem from "effect/FileSystem";
 import { it as effectIt } from "@effect/vitest";
 import * as WsSocket from "effect/socket/Socket";
 import * as WsQueue from "effect/Queue";
 import * as WsFiber from "effect/Fiber";
 import * as WsHttpServerRequest from "effect/http/HttpServerRequest";
-import {
-  DEFAULT_SERVER_SETTINGS,
-  ORCHESTRATION_V2_WS_METHODS,
-  OrchestrationV2ThreadProjectionJson,
-  WorktreeSetupStreamEvent,
-  WS_METHODS,
-} from "@t3tools/contracts";
 import * as WsTraceDiagnostics from "../diagnostics/TraceDiagnostics.ts";
 import * as WsProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as WsEffectOutbox from "./EffectOutbox.ts";
@@ -180,23 +195,9 @@ import * as WsRelayClient from "@t3tools/shared/relayClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 
-import { ORCHESTRATION_PROTOCOL_QUERY_PARAM } from "@t3tools/contracts";
 import * as WsPreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
 
 import { expect, it } from "vite-plus/test";
-import {
-  CommandId,
-  GitCommandError,
-  EnvironmentOrchestrationHttpApi,
-  EventId,
-  MessageId,
-  ProjectId,
-  ProviderInstanceId,
-  RunId,
-  ORCHESTRATION_PROTOCOL_HEADER,
-  ORCHESTRATION_PROTOCOL_VERSION_TEXT,
-  ThreadId,
-} from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

@@ -1,15 +1,13 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { RegistryContext } from "@effect/atom-react";
 import type { JonesUpdateObservation } from "@t3tools/client-runtime/jones/updates";
-import {
-  AuthEnvironmentMaintainScope,
-  DEFAULT_SERVER_SETTINGS,
-  EnvironmentId,
-  type AuthSessionState,
-  type ServerConfig,
-} from "@t3tools/contracts";
+import { AuthEnvironmentMaintainScope, type AuthSessionState } from "@t3tools/contracts/auth";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
-import { AsyncResult, Atom } from "effect/reactivity";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";

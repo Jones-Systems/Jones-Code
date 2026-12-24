@@ -10,13 +10,13 @@ import {
 } from "../../jones/installStatus/entrypoints";
 import { useInstallPlan } from "../../jones/installStatus/useInstallPlan";
 import { CopyManualUpdateHelpButton } from "../../jones/updates/ManualUpdateHelp";
-import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts";
-import { useAtomValue } from "@effect/atom-react";
-import { managedUpdatesDenial } from "@t3tools/client-runtime/contract-labels";
+import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts/ipc";
 import type {
   JonesUpdateBuildList,
   JonesUpdateProvenance,
 } from "@t3tools/contracts/jones/jonesUpdates";
+import { useAtomValue } from "@effect/atom-react";
+import { managedUpdatesDenial } from "@t3tools/client-runtime/contract-labels";
 import * as Schema from "effect/Schema";
 import { ArrowUpCircleIcon, TriangleAlertIcon } from "lucide-react";
 import { getMessages, msg, T, useGT, useMessages } from "gt-react";

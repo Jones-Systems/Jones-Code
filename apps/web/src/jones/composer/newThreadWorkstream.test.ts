@@ -1,5 +1,11 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import { CommandId, EnvironmentId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts";
+import {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { initialMessageCommandId } from "@t3tools/contracts/jones/deliveryEvidence";
 import type { PersonalWorkstreamView } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";

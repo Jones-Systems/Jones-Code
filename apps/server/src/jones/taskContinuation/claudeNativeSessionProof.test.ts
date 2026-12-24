@@ -1,4 +1,5 @@
-import { ProviderDriverKind, RunAttemptId, RunId } from "@t3tools/contracts";
+import { RunAttemptId, RunId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { assert, describe, it } from "@effect/vitest";
 import { ProviderAdapterProtocolError } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Deferred from "effect/Deferred";

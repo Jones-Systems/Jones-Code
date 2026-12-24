@@ -2,7 +2,7 @@
 // admission cases that shared this file were retired with that scheme in the 8f712c20 sync:
 // upstream's per-lane worker pools replace it, and EffectOutbox.test.ts covers lane isolation.
 import { describe, expect, it } from "@effect/vitest";
-import { CommandId, ThreadId } from "@t3tools/contracts";
+import { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";

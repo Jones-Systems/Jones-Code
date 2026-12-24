@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Sqlite from "@t3tools/shared/nodeSqliteClient";
-import type { RemoteAdmissionRecord } from "@t3tools/contracts";
+import type { RemoteAdmissionRecord } from "@t3tools/contracts/jones/remoteAdmission";
 import events from "../../persistence/Migrations/001_OrchestrationEvents.ts";
 import receipts from "../../persistence/Migrations/002_OrchestrationCommandReceipts.ts";
 import core from "../persistence/Migrations/116_JonesRemoteAdmission.ts";

@@ -6,22 +6,25 @@ import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environ
 import { answerDraftKey } from "@t3tools/client-runtime/jones/attention-notifications";
 import { derivePendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import {
-  getSuperwhisperTargetKey,
   NodeId,
   ProviderSessionId,
   RuntimeRequestId,
   ThreadId,
   TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  getSuperwhisperTargetKey,
   type DesktopSuperwhisperBridge,
-  type OrchestrationV2UserInputQuestion,
   type SuperwhisperArmState,
   type SuperwhisperArmStatus,
   type SuperwhisperDeliveryPayload,
   type SuperwhisperQuestionTarget,
   type SuperwhisperTarget,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/superwhisper";
+import type { OrchestrationV2UserInputQuestion } from "@t3tools/contracts/orchestrationV2";
 import * as Cause from "effect/Cause";
-import { AsyncResult, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { createRef, useState, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";

@@ -1,3 +1,4 @@
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   THREAD_CHECKLIST_MAX_ITEMS,
   type ThreadChecklist,
@@ -6,8 +7,7 @@ import {
   ThreadChecklistTitle,
   ThreadChecklistToolItemDraft,
   ThreadChecklistToolResult,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/threadChecklist";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
@@ -16,7 +16,9 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
-import { Argument, Command, Flag } from "effect/cli";
+import * as Argument from "effect/cli/Argument";
+import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
 
 import { projectLocationFlags } from "../../cli/config.ts";
 import {

@@ -5,8 +5,21 @@ import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as SupersededTerminalTrace from "../orchestration/SupersededTerminalTrace.ts";
 import * as ThreadLaunch from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as Questions from "../../orchestration-v2/DelegatedTaskQuestionReactor.ts";
-import { DEFAULT_SERVER_SETTINGS, EnvironmentId } from "@t3tools/contracts";
-import { HttpServer } from "effect/http";
+import {
+  EnvironmentId,
+  EventId,
+  ProjectId,
+  ThreadId,
+  MessageId,
+  RunId,
+  NodeId,
+  RuntimeRequestId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import * as HttpServer from "effect/http/HttpServer";
 import * as NetAddress from "effect/net/NetAddress";
 import * as Startup from "../../serverRuntimeStartup.ts";
 import { ServerActivation } from "../../serverActivation.ts";
@@ -37,18 +50,6 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { importedHistoryCanonicalJson as canonical } from "@t3tools/shared/jones/importedHistoryCanonical";
-import {
-  EventId,
-  ProjectId,
-  ProviderInstanceId,
-  ThreadId,
-  MessageId,
-  RunId,
-  NodeId,
-  RuntimeRequestId,
-  OrchestrationV2DomainEvent,
-  TurnItemId,
-} from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";

@@ -1,29 +1,34 @@
-import { DISPATCHER_FAILOVER_SYNC_VERSION, DISPATCHER_SLOT_VERSION } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts/chatAttachment";
+import {
+  ORCHESTRATION_PROTOCOL_VERSION,
+  type ExecutionEnvironmentDescriptor,
+} from "@t3tools/contracts/environment";
+import {
+  DISPATCHER_FAILOVER_SYNC_VERSION,
+  DISPATCHER_SLOT_VERSION,
+} from "@t3tools/contracts/jones/dispatcher";
+import {
+  readJonesBuildSource,
+  readJonesBuildStartedAt,
+} from "@t3tools/contracts/jones/fleet-updates";
+import {
+  THREAD_MONITOR_GUARDED_SETTLE_CAPABILITY,
+} from "@t3tools/contracts/jones/guardedThreadSettlement";
 import { THREAD_HISTORY_MIRROR_VERSION } from "@t3tools/contracts/jones/historyMirror";
+import { LINKED_THREADS_CAPABILITY } from "@t3tools/contracts/jones/linkedThreadsCapability";
+import { QUEUED_STEER_BATCH_CAPABILITY } from "@t3tools/contracts/jones/queuedSteerBatch";
+import { SETTLEMENT_ORIGINS_CAPABILITY } from "@t3tools/contracts/jones/settlementOrigins";
+import { SETTLEMENT_RESTORE_CAPABILITY } from "@t3tools/contracts/jones/settlementRestore";
+import { THREAD_ATTENTION_CAPABILITY } from "@t3tools/contracts/jones/threadAttention";
 import {
   WORKSPACE_FETCH_VERSION,
   WORKSPACE_INSPECTION_VERSION,
 } from "@t3tools/contracts/jones/workspaceInspection";
 import { WORKTREE_PUBLISH_VERSION } from "@t3tools/contracts/jones/worktreePublish";
-import { THREAD_MONITOR_GUARDED_SETTLE_CAPABILITY } from "@t3tools/contracts/jones/guardedThreadSettlement";
-import { LINKED_THREADS_CAPABILITY } from "@t3tools/contracts/jones/linkedThreadsCapability";
-import { THREAD_ATTENTION_CAPABILITY } from "@t3tools/contracts/jones/threadAttention";
-import {
-  EnvironmentId,
-  ORCHESTRATION_PROTOCOL_VERSION,
-  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
-  QUEUED_STEER_BATCH_CAPABILITY,
-  QUEUE_DISPATCH_CAPABILITY,
-  SETTLEMENT_ORIGINS_CAPABILITY,
-  SETTLEMENT_RESTORE_CAPABILITY,
-  type ExecutionEnvironmentDescriptor,
-} from "@t3tools/contracts";
+import { QUEUE_DISPATCH_CAPABILITY } from "@t3tools/contracts/queueProtocol";
 import { findVoiceDecoder } from "@t3tools/shared/m4a";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import {
-  readJonesBuildSource,
-  readJonesBuildStartedAt,
-} from "@t3tools/contracts/jones/fleet-updates";
 import { MAX_SOCKET_ACK_WINDOW } from "@t3tools/shared/socketFrameParts";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";

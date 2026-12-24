@@ -1,5 +1,5 @@
 import { expect, it } from "vite-plus/test";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { LinkedThreadHandoff } from "@t3tools/contracts/jones/linkedThreads";
 import { renderThreadHandoff } from "./handoffText.ts";
 

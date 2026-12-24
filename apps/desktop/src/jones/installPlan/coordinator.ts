@@ -3,7 +3,7 @@ import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 import * as NodeCrypto from "node:crypto";
 import { canonicalJonesCommand } from "@t3tools/client-runtime/jones/updates/action-journal";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   JonesInstallPlanRequest as RequestSchema,
   JonesInstallPlanTarget,

@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest";
-import { OrchestratorMcpFailure, type RemoteAdmissionRecord } from "@t3tools/contracts";
+import type { RemoteAdmissionRecord } from "@t3tools/contracts/jones/remoteAdmission";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";

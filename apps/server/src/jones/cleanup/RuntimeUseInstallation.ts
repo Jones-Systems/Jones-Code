@@ -3,7 +3,7 @@ import * as Context from "effect/Context";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { SqlError, UnknownError } from "effect/sql/SqlError";
+import * as SqlError from "effect/sql/SqlError";
 import { canonical, digest, RuntimeUseError, runtimeUseError } from "./RuntimeUseProtocol.ts";
 import { runtimeUseCreationObjectNames } from "./RuntimeUseCreationSchema.ts";
 
@@ -91,11 +91,11 @@ export const withRuntimeUseInstallationAdmission = Effect.fn(
   "RuntimeUseInstallation.withAdmission",
 )(function* <A, E, R>(
   effect: Effect.Effect<A, E, R>,
-): Effect.fn.Return<A, E | SqlError, R | SqlClient.SqlClient> {
+): Effect.fn.Return<A, E | SqlError.SqlError, R | SqlClient.SqlClient> {
   const sql = yield* SqlClient.SqlClient;
   if (Option.isNone(yield* Effect.serviceOption(sql.transactionService)))
-    return yield* new SqlError({
-      reason: new UnknownError({
+    return yield* new SqlError.SqlError({
+      reason: new SqlError.UnknownError({
         cause: "Installation admission requires the original migration transaction",
       }),
     });
@@ -194,7 +194,7 @@ export const createRuntimeUseInstallation = Effect.gen(function* () {
   yield* decodeInstallation(basis);
   yield* sql`INSERT INTO jones_workspace_runtime_installation (id,basis_json,basis_sha256)
     VALUES (1,${canonical(basis)},${digest(basis)})`;
-}).pipe(Effect.mapError((cause) => new SqlError({ reason: new UnknownError({ cause }) })));
+}).pipe(Effect.mapError((cause) => new SqlError.SqlError({ reason: new SqlError.UnknownError({ cause }) })));
 
 /** Missing installation evidence stays missing, including a database whose old
  * candidate139 ran without it. Never read today's MAX to repair that absence. */

@@ -1,4 +1,4 @@
-import type { ApplicationProjectEvent } from "@t3tools/contracts";
+import type { ApplicationProjectEvent } from "@t3tools/contracts/applicationEvent";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";

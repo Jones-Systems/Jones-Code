@@ -4,14 +4,14 @@ import { afterEach, expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import { ChildProcessSpawner } from "effect/process";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
-import { VcsProcessStdinWriteError } from "@t3tools/contracts";
+import { VcsProcessStdinWriteError } from "@t3tools/contracts/vcs";
 import * as Deferred from "effect/Deferred";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Distinguishes the explicit synthetic finder fixture from task-owned temporary real workspaces.
 import * as NodeFS from "node:fs";

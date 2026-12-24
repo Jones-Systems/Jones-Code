@@ -1,12 +1,7 @@
 import { presentThreadShell, applyShellStreamEvent } from "@t3tools/client-runtime/state/shell";
 import { presentPendingBackgroundWork } from "@t3tools/client-runtime/state/thread-execution";
-import {
-  EnvironmentId,
-  RunId,
-  RuntimeRequestId,
-  ThreadId,
-  type OrchestrationV2ShellSnapshot,
-} from "@t3tools/contracts";
+import { EnvironmentId, RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ShellSnapshot } from "@t3tools/contracts/orchestrationV2";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { describe, expect, it } from "vite-plus/test";
 import { resolveThreadListStatus } from "../../features/threads/threadList";

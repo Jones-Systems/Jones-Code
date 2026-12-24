@@ -1,10 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 // A follower mints UUID v4 operation identifiers for its own stages, like the laptop does.
-import type {
-  JonesUpdateExactInput,
-  JonesUpdatePolicy,
-  JonesUpdateState,
-} from "@t3tools/contracts";
 import {
   FleetHostError,
   type FleetActivateInput,
@@ -20,6 +15,11 @@ import {
   type FleetPlanDirectiveFenceEvidence,
   type FleetReleasePlanDirectiveInput,
 } from "@t3tools/contracts/jones/fleet-updates";
+import type {
+  JonesUpdateExactInput,
+  JonesUpdatePolicy,
+  JonesUpdateState,
+} from "@t3tools/contracts/jones/jonesUpdates";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

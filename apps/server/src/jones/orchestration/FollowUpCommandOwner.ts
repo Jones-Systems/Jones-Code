@@ -1,9 +1,7 @@
 import * as CheckoutIntent from "../ordinaryCheckout/CheckoutIntent.ts";
-import {
-  OrchestratorMcpFailure,
-  type OrchestrationV2ServerCommand,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ServerCommand } from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

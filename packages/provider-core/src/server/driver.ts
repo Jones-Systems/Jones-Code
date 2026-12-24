@@ -1,17 +1,21 @@
 // Context tags are runtime singletons; drivers need multiple instances.
 import type {
-  ProviderConsumeResetCreditOutcome,
   AcpRegistryListSessionsResult,
   AcpRegistryListProvidersResult,
   AcpRegistryOperationError,
   AcpRegistrySetProviderInput,
+} from "@t3tools/contracts/acpRegistry";
+import type {
   ProviderDriverKind,
   ResolvedProviderInstanceEnvironment,
   ProviderInstanceId,
+} from "@t3tools/contracts/providerInstance";
+import type { ProviderConsumeResetCreditOutcome } from "@t3tools/contracts/providerUsageLimits";
+import type {
   ProviderRuntimeModeLimit,
   ServerProvider,
   ServerProviderWorkspaceSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/server";
 import type * as Effect from "effect/Effect";
 import type * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
@@ -79,9 +83,9 @@ export interface ProviderInstance {
   readonly textGeneration: ProviderTextGeneration;
   /** Optional exact-selector text transport with no agent or tool execution. */
   readonly generatePromptOnlyText?: (input: {
-    readonly modelSelection: import("@t3tools/contracts").ModelSelection;
+    readonly modelSelection: import("@t3tools/contracts/modelSelection").ModelSelection;
     readonly prompt: string;
-  }) => Effect.Effect<string, import("@t3tools/contracts").TextGenerationError>;
+  }) => Effect.Effect<string, import("@t3tools/contracts/git").TextGenerationError>;
   /** Its text generation can investigate a checkout read-only, which review guides need. */
   readonly investigatesCheckout?: boolean;
   readonly auth?: ProviderAuthController;

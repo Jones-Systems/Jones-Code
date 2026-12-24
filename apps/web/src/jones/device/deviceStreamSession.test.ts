@@ -1,8 +1,8 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import type { DeviceStreamClient, DeviceStreamEvents } from "@t3tools/client-runtime/device/stream";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { mSource } from "gt-react";
-import { AtomRegistry } from "effect/reactivity";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { deviceStreamScreenAtom } from "../../components/device/deviceStreamScreen";
 import {

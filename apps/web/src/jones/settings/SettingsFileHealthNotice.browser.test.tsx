@@ -4,14 +4,14 @@ import {
   applyServerConfigProjection,
   type ServerConfigProjection,
 } from "@t3tools/client-runtime/state/server-config-projection";
-import {
-  EnvironmentId,
-  type ServerConfig,
-  type ServerConfigIssue,
-  type ServerConfigStreamEvent,
-} from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type {
+  ServerConfig,
+  ServerConfigIssue,
+  ServerConfigStreamEvent,
+} from "@t3tools/contracts/server";
 import * as Option from "effect/Option";
-import type { Atom } from "effect/reactivity";
+import type * as Atom from "effect/reactivity/Atom";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import "~/index.css";

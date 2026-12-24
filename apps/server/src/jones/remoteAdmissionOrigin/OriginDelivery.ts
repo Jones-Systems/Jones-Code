@@ -1,5 +1,6 @@
-import { ClientLaunchSuccess, OrchestratorMcpFailure } from "@t3tools/contracts";
+import { ClientLaunchSuccess } from "@t3tools/contracts/jones/clientLaunch";
 import type { RemoteAdmissionLaunchResult } from "@t3tools/contracts/jones/remoteAdmissionReview";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -113,7 +114,7 @@ export class OriginDelivery extends Context.Service<
   OriginDelivery,
   {
     readonly prepare: (input: {
-      readonly environmentId: import("@t3tools/contracts").EnvironmentId;
+      readonly environmentId: import("@t3tools/contracts/baseSchemas").EnvironmentId;
       readonly clientRequestId: string;
       readonly binding: ReturnBinding;
       readonly fingerprint: string;

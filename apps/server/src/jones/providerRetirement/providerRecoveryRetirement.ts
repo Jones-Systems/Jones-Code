@@ -1,4 +1,4 @@
-import { ProviderRuntimeBinding } from "@t3tools/contracts";
+import { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import type {
   CapturedRuntimeRetirement,
   ProviderAdapterError,

@@ -1,6 +1,6 @@
 import * as Layer from "effect/Layer";
 import * as StartRefusalProbe from "../../startRefusal/Probe.ts";
-import { RunId } from "@t3tools/contracts";
+import { RunId } from "@t3tools/contracts/baseSchemas";
 import * as Schema from "effect/Schema";
 import { OrchestrationEffectRequestV2 } from "../../../orchestration-v2/EffectOutboxEnqueue.ts";
 import { silenceBudgetAvailable, silenceEffect } from "./policy.ts";

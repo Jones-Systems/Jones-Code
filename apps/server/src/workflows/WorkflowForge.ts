@@ -1,12 +1,15 @@
 // Issues and pull requests for workflows: the same trackers and hosts the app's own Issues and
 // Pull requests pages read, through the project's credentials. A step names a project the way
 // an agent step does, by id or by folder.
+import { PositiveInt, ProjectId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import {
   IssueDetail,
   IssueListEntry,
   type IssueCreateResult,
   type IssueListState,
   IssueRef,
+} from "@t3tools/contracts/issue";
+import {
   type PullRequestAction,
   type PullRequestDetail,
   type PullRequestListCursors,
@@ -14,11 +17,8 @@ import {
   type PullRequestListState,
   type PullRequestMergeMethod,
   type PullRequestRef,
-  PositiveInt,
-  ProjectId,
-  TrimmedNonEmptyString,
-  WorkflowReferenceKind,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/pullRequest";
+import { WorkflowReferenceKind } from "@t3tools/contracts/workflow";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

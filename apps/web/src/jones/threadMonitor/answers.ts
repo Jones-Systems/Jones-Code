@@ -1,9 +1,9 @@
-import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts";
 import type {
   ThreadMonitorAction,
   ThreadMonitorQuestion,
 } from "@t3tools/contracts/jones/desktopThreadMonitor";
 import { formatUserResponseChoiceWithNote } from "@t3tools/contracts/jones/userResponseRequest";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { derivePendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import {
   buildPendingUserInputAnswers,

@@ -2,7 +2,7 @@ import {
   readRuntimeUseSessionTarget,
   revalidateRuntimeUseConversation,
 } from "./RuntimeUseConversation.ts";
-import { OrchestrationV2ProviderSessionJson } from "@t3tools/contracts";
+import { OrchestrationV2ProviderSessionJson } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";

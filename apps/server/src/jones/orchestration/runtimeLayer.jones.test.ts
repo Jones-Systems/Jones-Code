@@ -1,13 +1,12 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { FetchHttpClient } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as SourceControlProviderRegistry from "../../sourceControl/SourceControlProviderRegistry.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import {
   AuthSessionId,
-  EnvironmentAuthenticatedPrincipal,
   EnvironmentId,
   ProviderThreadId,
   CommandId,
@@ -16,19 +15,18 @@ import {
   NodeId,
   RuntimeRequestId,
   ScheduledTaskId,
-  type ModelSelection,
-  type OrchestrationV2ExecutionNode,
   ProjectId,
-  type PullRequestDetail,
-  PullRequestOperationError,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderTurnId,
   RunId,
-  SourceControlProviderKind,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { EnvironmentAuthenticatedPrincipal } from "@t3tools/contracts/environmentHttp";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2ExecutionNode } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { type PullRequestDetail, PullRequestOperationError } from "@t3tools/contracts/pullRequest";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SettlementOrigins from "../settlementOrigins/SettlementOrigins.ts";

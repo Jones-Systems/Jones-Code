@@ -6,15 +6,13 @@ import {
   EventId,
   type IsoDateTime,
   NodeId,
-  type OrchestrationV2DomainEvent,
-  ProviderDriverKind,
-  ProviderInstanceId,
   RunId,
   RuntimeRequestId,
-  type SlotPoolId,
   ThreadId,
-  slotPoolClientRequestId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { type SlotPoolId, slotPoolClientRequestId } from "@t3tools/contracts/jones/slotPool";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";

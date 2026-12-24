@@ -3,12 +3,12 @@ import {
   nextToggledChecklistStatus,
 } from "@t3tools/client-runtime/jones/thread-checklist";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
-  ScopedThreadRef,
   ThreadChecklist,
   ThreadChecklistItem,
   ThreadChecklistItemStatus,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/threadChecklist";
 import { useGT } from "gt-react";
 import { AlertCircleIcon, CheckIcon, ClockIcon } from "lucide-react";
 import { type Ref, useState } from "react";

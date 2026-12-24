@@ -1,5 +1,5 @@
 import * as NodeUtil from "node:util";
-import type { OrchestrationV2ProviderFailure } from "@t3tools/contracts";
+import type { OrchestrationV2ProviderFailure } from "@t3tools/contracts/orchestrationV2";
 
 const reasons = new Set([
   "runtime_use_app_thread_unbound",

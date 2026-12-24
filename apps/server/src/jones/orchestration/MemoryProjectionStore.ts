@@ -1,13 +1,25 @@
 import * as Schema from "effect/Schema";
 import {
+  RunId,
+  ThreadId,
+  ProjectId,
+  type ProviderSessionId,
+  type ProviderThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
   idleCompactionOf,
   isDelegatedAppThread,
   OrchestrationV2DomainEvent,
   type OrchestrationV2AppThread,
-  ProviderRequestKind,
   type OrchestrationV2Run,
-  RunId,
-} from "@t3tools/contracts";
+  type OrchestrationV2DomainEvent as OrchestrationV2RecordedEvent,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ProjectedTurnItem,
+  type OrchestrationV2SearchThreadInput,
+  type OrchestrationV2SearchThreadResult,
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderRequestKind } from "@t3tools/contracts/providerPolicy";
 import {
   RecordedAppThread,
   RecordedRun,
@@ -44,21 +56,7 @@ import * as Stream from "effect/Stream";
 import { searchableMessageSegments, searchablePlanSegments } from "@t3tools/shared/threadFindText";
 import { countThreadSearchOccurrences } from "@t3tools/shared/threadSearch";
 import { htmlRenderFromToolItem, mcpAppFromToolItem } from "@t3tools/shared/toolOutput";
-import {
-  type OrchestrationV2DomainEvent as OrchestrationV2RecordedEvent,
-  type OrchestrationV2ThreadProjection,
-  type OrchestrationV2ProjectedTurnItem,
-  type OrchestrationV2SearchThreadInput,
-  type OrchestrationV2SearchThreadResult,
-} from "@t3tools/contracts";
 import { latestUnheldRun } from "@t3tools/shared/orchestrationV2ThreadError";
-import {
-  ThreadId,
-  ProjectId,
-  type ProviderSessionId,
-  type ProviderThreadId,
-  type ProviderInstanceId,
-} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";

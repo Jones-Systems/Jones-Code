@@ -1,34 +1,32 @@
 // oxlint-disable effecttsgo/global-date -- Offer expiry is a client refusal only; the server requalifies before native retirement.
 import { jonesBuildLabels } from "@t3tools/shared/jones/buildTime";
-import { sameJonesUpdateAlternative } from "@t3tools/contracts/jones/jonesUpdates";
-import type { EnvironmentId } from "@t3tools/contracts";
-import type {
-  JonesUpdateState,
-  JonesUpdateDownloadInput,
-  JonesUpdateExactInput,
-  JonesUpdateInstallInput,
-  JonesUpdateReconcileInput,
-  JonesUpdateAlternative,
-} from "@t3tools/contracts/jones/jonesUpdates";
-import type {
-  JonesOperationStartInput,
-  JonesOperationStopInput,
-  JonesOperationFenceInput,
-  JonesOperationReadInput,
-  JonesAbandonStageInput,
-  JonesAbandonStageResult,
-  JonesRecoverCleanupInput,
-  JonesRecoverCleanupResult,
-  JonesRecoveryPreflightInput,
-  JonesOperationReceipt,
-  JonesOperationReadResult,
-  JonesRecoveryPreflight,
-} from "@t3tools/contracts/jones/jonesOperations";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
+  type JonesOperationStartInput,
+  type JonesOperationStopInput,
+  type JonesOperationFenceInput,
+  type JonesOperationReadInput,
+  type JonesAbandonStageInput,
+  type JonesAbandonStageResult,
+  type JonesRecoverCleanupInput,
+  type JonesRecoverCleanupResult,
+  type JonesRecoveryPreflightInput,
+  type JonesOperationReceipt,
+  type JonesOperationReadResult,
+  type JonesRecoveryPreflight,
   JONES_RECOVER_CLEANUP_TIMEOUT_MS,
   JonesBoundOperationStartInput,
   JonesLegacyOperationStartInput,
 } from "@t3tools/contracts/jones/jonesOperations";
+import {
+  sameJonesUpdateAlternative,
+  type JonesUpdateState,
+  type JonesUpdateDownloadInput,
+  type JonesUpdateExactInput,
+  type JonesUpdateInstallInput,
+  type JonesUpdateReconcileInput,
+  type JonesUpdateAlternative,
+} from "@t3tools/contracts/jones/jonesUpdates";
 import * as Schema from "effect/Schema";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -36,8 +34,9 @@ import * as Option from "effect/Option";
 import * as Random from "effect/Random";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import { Atom } from "effect/reactivity";
-import { HttpClientError, type HttpClient } from "effect/http";
+import * as Atom from "effect/reactivity/Atom";
+import * as HttpClientError from "effect/http/HttpClientError";
+import type * as HttpClient from "effect/http/HttpClient";
 import { EnvironmentRegistry } from "../../connection/registry.ts";
 import { EnvironmentSupervisor } from "../../connection/supervisor.ts";
 import { ManagedRelayDpopSigner } from "../../relay/managedRelay.ts";
@@ -446,7 +445,7 @@ export function createJonesUpdateAtoms<R, E>(
         ),
       ),
   });
-  const observation = Atom.family((environmentId: import("@t3tools/contracts").EnvironmentId) =>
+  const observation = Atom.family((environmentId: import("@t3tools/contracts/baseSchemas").EnvironmentId) =>
     Atom.make((get): JonesUpdateObservation =>
       // The status stream stays open, so the latest delivered observation is current; after a
       // failure the last one it delivered stands, as before.
@@ -456,7 +455,7 @@ export function createJonesUpdateAtoms<R, E>(
       ),
     ),
   );
-  const value = Atom.family((environmentId: import("@t3tools/contracts").EnvironmentId) =>
+  const value = Atom.family((environmentId: import("@t3tools/contracts/baseSchemas").EnvironmentId) =>
     Atom.make((get) => get(observation(environmentId)).state),
   );
   const readStatus = createEnvironmentCommand(runtime, {

@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
-import { ConstraintError, SqlError } from "effect/sql/SqlError";
+import * as SqlError from "effect/sql/SqlError";
 
 // Old Jones foreign keys can reject upstream deletes/rebuilds when foreign_keys is enabled.
 // Rebuild with identical columns, rows, rowids, indexes and triggers, removing only upstream references.
@@ -105,8 +105,8 @@ export default Effect.gen(function* () {
         ({ table: target }) => !target.startsWith("jones_") && target !== "native_creation_intents",
       )
     ) {
-      return yield* new SqlError({
-        reason: new ConstraintError({
+      return yield* new SqlError.SqlError({
+        reason: new SqlError.SqlError.ConstraintError({
           cause: undefined,
           operation: "Jones migration 105 self-check",
           message: "Jones migration 105 did not preserve rows or isolate upstream references.",

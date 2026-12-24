@@ -1,9 +1,5 @@
-import type {
-  AccountKey,
-  FamilyRoutingPolicy,
-  ProviderDriverKind,
-  ProviderInstanceId,
-} from "@t3tools/contracts";
+import type { AccountKey, FamilyRoutingPolicy } from "@t3tools/contracts/jones/accountRouting";
+import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -22,8 +18,8 @@ import {
 } from "./policy.ts";
 import { matchingLimit, type ReactiveLimit } from "./reactiveAccountLimits.ts";
 
-export { FamilyRoutingPolicy } from "@t3tools/contracts";
-export type { AccountKey, AccountRoutingPhase, AccountRoutingRule } from "@t3tools/contracts";
+export { FamilyRoutingPolicy } from "@t3tools/contracts/jones/accountRouting";
+export type { AccountKey, AccountRoutingPhase, AccountRoutingRule } from "@t3tools/contracts/jones/accountRouting";
 
 type BillingSafetyAttestation = NonNullable<
   FamilyRoutingPolicy["billingSafetyAttestations"]

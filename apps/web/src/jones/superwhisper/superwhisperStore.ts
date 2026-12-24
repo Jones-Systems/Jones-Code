@@ -6,7 +6,7 @@ import {
   type SuperwhisperRootResolution,
   type SuperwhisperStatus,
   type SuperwhisperTarget,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/superwhisper";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";

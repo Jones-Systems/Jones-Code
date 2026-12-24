@@ -1,13 +1,15 @@
 import { describe, expect, it } from "@effect/vitest";
 
-import type {
-  EnvironmentId,
-  DispatcherSlotState,
-  OrchestrationV2ThreadShell,
-  Project,
-  ThreadId,
-} from "@t3tools/contracts";
-import { ProjectId, ProviderInstanceId, RuntimeRequestId } from "@t3tools/contracts";
+import {
+  type EnvironmentId,
+  type ThreadId,
+  ProjectId,
+  RuntimeRequestId,
+} from "@t3tools/contracts/baseSchemas";
+import type { DispatcherSlotState } from "@t3tools/contracts/jones/dispatcher";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import type { Project } from "@t3tools/contracts/project";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 
 import {

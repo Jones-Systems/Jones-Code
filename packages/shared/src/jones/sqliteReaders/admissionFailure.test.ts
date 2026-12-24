@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as Cause from "effect/Cause";
-import { SqlError, classifySqliteError } from "effect/sql/SqlError";
+import * as SqlError from "effect/sql/SqlError";
 import {
   findSqliteReaderAdmissionFailure,
   SqliteReaderAdmissionError,
@@ -18,7 +18,7 @@ describe("reader admission authority", () => {
   it.each(reasons)("retains %s through SQL, dispatch and Effect cause wrappers", (reason) => {
     const admission = new SqliteReaderAdmissionError({ reason });
     expect(admission.message).toBe(reason);
-    const sql = new SqlError({ reason: classifySqliteError(admission, { operation: "acquire" }) });
+    const sql = new SqlError.SqlError({ reason: SqlError.classifySqliteError(admission, { operation: "acquire" }) });
     for (const value of [
       admission,
       sql,
@@ -33,7 +33,7 @@ describe("reader admission authority", () => {
   it.each([5, 13, 10])("does not mistake native SQLite code %s for admission", (errcode) => {
     const native = Object.assign(new Error("queue-timeout"), { errcode, errno: errcode });
     expect(
-      findSqliteReaderAdmissionFailure(new SqlError({ reason: classifySqliteError(native) })),
+      findSqliteReaderAdmissionFailure(new SqlError.SqlError({ reason: SqlError.classifySqliteError(native) })),
     ).toBeUndefined();
   });
 

@@ -3,7 +3,7 @@ import { usePendingPreviewRelease } from "./previews";
 import { useEffect } from "react";
 import { useGT } from "gt-react";
 import * as Option from "effect/Option";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { threadEnvironment, useEnvironmentThread } from "../../state/threads";
 import { usePendingSends } from "./hooks";
 import { pendingSends } from "./store";

@@ -1,4 +1,4 @@
-import type { ProviderRuntimeBinding } from "@t3tools/contracts";
+import type { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

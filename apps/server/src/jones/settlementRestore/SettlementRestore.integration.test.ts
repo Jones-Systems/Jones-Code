@@ -1,25 +1,26 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { FetchHttpClient } from "effect/http";
-import { SETTLEMENT_RESTORE_CAPABILITY } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
-import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import {
   CommandId,
   EnvironmentId,
   EventId,
   MessageId,
-  type ModelSelection,
-  type OrchestrationV2Command,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  SETTLEMENT_RESTORE_CAPABILITY,
   type SettlementRestoreCommand,
   type SettlementRestoreInspectQuery,
   type SettlementRestoreInspection,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/settlementRestore";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, it } from "@effect/vitest";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import type { ProviderAdapterShape } from "@t3tools/provider-core/server/ProviderAdapter";

@@ -1,21 +1,24 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 import { expect, it } from "@effect/vitest";
 import {
-  CALM_HOST_PRESSURE,
-  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   EventId,
   MessageId,
   ProjectId,
-  ProviderInstanceId,
   RunId,
   SecretRef,
   ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  JonesInstallDiagnosticsReport,
+} from "@t3tools/contracts/jones/jonesUpdateDiagnostics";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
+  CALM_HOST_PRESSURE,
   type HostResourcesSnapshot,
-  type JonesInstallDiagnosticsReport,
-  type OrchestrationV2DomainEvent,
-  type ServerSettings,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/resourceTelemetry";
+import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

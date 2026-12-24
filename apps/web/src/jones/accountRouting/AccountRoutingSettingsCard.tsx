@@ -1,16 +1,16 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   AccountRoutingPhase,
   AccountRoutingRule,
   AgentPinMode,
   AutoRoutingFamily,
-  EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/accountRouting";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { ChevronDownIcon } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { useGT } from "gt-react";

@@ -6,7 +6,7 @@ import type {
   TripwireRefusalMode,
   TripwireRepeatedEffect,
   TripwireThreadObservations,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/progressTripwire";
 
 import {
   DEFAULT_TRIPWIRE_CONFIG,

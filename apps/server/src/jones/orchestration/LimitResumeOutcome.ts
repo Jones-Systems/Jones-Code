@@ -1,4 +1,5 @@
-import type { CommandId, OrchestrationV2LimitRecovery, RunId } from "@t3tools/contracts";
+import type { CommandId, RunId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2LimitRecovery } from "@t3tools/contracts/orchestrationV2";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 

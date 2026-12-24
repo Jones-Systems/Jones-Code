@@ -1,11 +1,24 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+import { AuthAdministrativeScopes } from "@t3tools/contracts/auth";
 import {
   AuthSessionId,
+  CommandId,
+  EventId,
+  MessageId,
+  NodeId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import {
   OrchestratorMcpDelegateTaskResult,
-  AuthAdministrativeScopes,
   OrchestratorMcpFailure,
   type OrchestratorMcpThreadWaitInput,
-} from "@t3tools/contracts";
+  type OrchestratorMcpThreadReadInput,
+} from "@t3tools/contracts/orchestratorMcp";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Duration from "effect/Duration";
 import * as TestClock from "effect/testing/TestClock";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
@@ -15,22 +28,8 @@ import * as RemoteAdmission from "../remoteAdmission/RemoteAdmission.ts";
 import * as AdmissionIntake from "../remoteAdmissionIntegration/RemoteAdmissionIntake.ts";
 import * as AdmissionCancel from "../remoteAdmissionIntegration/cancelTool.ts";
 import { syntheticReceiverLayers } from "../remoteAdmissionIntegration/receiver.testkit.ts";
-import { NodeHttpServer } from "@effect/platform-node";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import {
-  CommandId,
-  EventId,
-  MessageId,
-  NodeId,
-  type OrchestrationV2Run,
-  type OrchestratorMcpThreadReadInput,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  RunId,
-  type ServerProvider,
-  ThreadId,
-  TurnItemId,
-} from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

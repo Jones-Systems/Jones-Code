@@ -1,14 +1,14 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { assert, describe, it } from "@effect/vitest";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  DestructiveGuardHold,
-  EnvironmentId,
-  ProjectId,
   AttentionInboxEvent,
   type AttentionInboxItem,
+} from "@t3tools/contracts/jones/attentionInbox";
+import {
+  DestructiveGuardHold,
   type DestructiveGuardHold as GuardHold,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/destructiveGuardHold";
 import { ReadPriority, type SqliteReadPriority } from "@t3tools/shared/jones/sqliteReadPriority";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
@@ -23,7 +23,7 @@ import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
-import type { SqlError } from "effect/sql/SqlError";
+import type * as SqlError from "effect/sql/SqlError";
 
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
@@ -307,7 +307,7 @@ const withInbox = <A, E>(
   body: (inbox: AttentionInbox["Service"]) => Effect.Effect<A, E>,
   options: {
     readonly projections?: MockProjectionHooks;
-    readonly seed?: Effect.Effect<void, SqlError, SqlClient.SqlClient>;
+    readonly seed?: Effect.Effect<void, SqlError.SqlError, SqlClient.SqlClient>;
     readonly onListHolds?: () => Effect.Effect<void>;
   } = {},
 ) =>

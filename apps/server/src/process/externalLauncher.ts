@@ -15,7 +15,7 @@ import {
   type EditorId,
   type FileManagerRevealKind,
   type LaunchEditorInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/editor";
 import { stripAppImageRuntimeEnv } from "@t3tools/shared/appImageRuntimeEnv";
 import { resolveEditorCommand } from "@t3tools/shared/editor";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -39,17 +39,7 @@ import * as WindowsShellOpen from "./windowsShellOpen.ts";
 import * as DesktopTelemetryReceiver from "../resourceTelemetry/DesktopTelemetryReceiver.ts";
 import { toHostDrivePath } from "../workspace/hostDrivePath.ts";
 import { WindowsVerbatimSpawn } from "./windowsVerbatimSpawn.ts";
-export {
-  ExternalLauncherError,
-  ExternalLauncherBrowserSpawnError,
-  ExternalLauncherCommandNotFoundError,
-  ExternalLauncherEditorSpawnError,
-  ExternalLauncherNoDesktopSessionError,
-  ExternalLauncherRevealTargetMissingError,
-  ExternalLauncherUnknownEditorError,
-  ExternalLauncherUnsupportedEditorError,
-  ExternalLauncherUnsupportedTargetError,
-} from "@t3tools/contracts";
+export { ExternalLauncherError, ExternalLauncherBrowserSpawnError, ExternalLauncherCommandNotFoundError, ExternalLauncherEditorSpawnError, ExternalLauncherNoDesktopSessionError, ExternalLauncherRevealTargetMissingError, ExternalLauncherUnknownEditorError, ExternalLauncherUnsupportedEditorError, ExternalLauncherUnsupportedTargetError } from "@t3tools/contracts/editor";
 export type { LaunchEditorInput };
 interface EditorLaunch {
   readonly editor: EditorId;

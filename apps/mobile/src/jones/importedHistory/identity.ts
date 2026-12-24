@@ -1,4 +1,4 @@
-import { ImportedHistoryStart } from "@t3tools/contracts";
+import { ImportedHistoryStart } from "@t3tools/contracts/jones/importedHistory";
 import { importedHistoryCanonicalJson } from "@t3tools/shared/jones/importedHistoryCanonical";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

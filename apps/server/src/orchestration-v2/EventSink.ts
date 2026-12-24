@@ -7,7 +7,35 @@ import {
   type RecordedLifecycleEvent as OrchestrationV2DomainEvent,
   type RecordedStoredLifecycleEvent as OrchestrationV2StoredEvent,
 } from "./RecordedTypes.ts";
-import type { OrchestrationV2PrivateEvent } from "@t3tools/contracts";
+import {
+  type MessageId,
+  CommandId,
+  ProviderThreadId,
+  type ProviderSessionId,
+  RunAttemptId,
+  RunId,
+  RuntimeRequestId,
+  NodeId,
+  type ProjectId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  ProviderRuntimeEvidenceCapture,
+  RequestedRuntimeIdentity,
+} from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
+  type OrchestrationV2PrivateEvent,
+  type OrchestrationV2Run,
+  type OrchestrationV2RunAttempt,
+  type OrchestrationV2ProviderThread,
+  OrchestrationV2ProviderRef,
+  type OrchestrationV2Subagent,
+  type OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
+import { ThreadTokenUsageSnapshot } from "@t3tools/contracts/providerRuntime";
 import {
   LegacyStorageError,
   type LegacyPreflightReceipt,
@@ -68,7 +96,6 @@ import {
 import { makeAccountBindingStore } from "../jones/accountRouting/accountBindingStore.ts";
 import type { ThreadSelfConfigurationCommitContext } from "../jones/threadConfiguration/ThreadSelfConfiguration.ts";
 import * as CodexFailoverStore from "../jones/codexFailover/CodexFailoverStore.ts";
-import type { ModelSelection, MessageId, ProviderInstanceId } from "@t3tools/contracts";
 import type { HoldReservation, RefusalReason } from "../jones/startRefusal/model.ts";
 import {
   bindRecreatedCheckout,
@@ -138,27 +165,6 @@ import * as UpdateAdmissionFence from "../jones/updates/UpdateAdmissionFence.ts"
 import * as NativeCreationRepository from "../jones/nativeCreation/NativeCreationRepository.ts";
 import { refusePublicNativeReservation } from "../jones/nativeCreation/NativeCreationStageDispatch.ts";
 import { identityForRequest } from "@t3tools/provider-core/server/ProviderAdapter";
-import {
-  CommandId,
-  type OrchestrationV2Run,
-  type OrchestrationV2RunAttempt,
-  type OrchestrationV2ProviderThread,
-  OrchestrationV2ProviderRef,
-  type ProviderRuntimeEvidenceCapture,
-  type RequestedRuntimeIdentity,
-  type OrchestrationV2Subagent,
-  type OrchestrationV2TurnItem,
-  ProviderThreadId,
-  type ProviderSessionId,
-  RunAttemptId,
-  RunId,
-  RuntimeRequestId,
-  NodeId,
-  type ProjectId,
-  ProviderUserInputAnswers,
-  ThreadId,
-  ThreadTokenUsageSnapshot,
-} from "@t3tools/contracts";
 import * as ProviderCommitBatch from "./ProviderCommitBatch.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 import * as Context from "effect/Context";
@@ -316,18 +322,18 @@ export interface EventSinkV2Shape {
   ) => Effect.Effect<void, EventSinkV2Error>;
   readonly reviewImportedHistory?: (
     input: Parameters<typeof ImportedChoice.reviewImportedHistory>[0],
-  ) => Effect.Effect<import("@t3tools/contracts").ImportedHistoryReview, EventSinkV2Error>;
+  ) => Effect.Effect<import("@t3tools/contracts/jones/importedHistory").ImportedHistoryReview, EventSinkV2Error>;
   readonly readImportedHistoryChoice?: (
     input: Parameters<typeof ImportedChoice.readImportedHistoryChoice>[0],
-  ) => Effect.Effect<import("@t3tools/contracts").ImportedHistoryOutcome | null, EventSinkV2Error>;
+  ) => Effect.Effect<import("@t3tools/contracts/jones/importedHistory").ImportedHistoryOutcome | null, EventSinkV2Error>;
   readonly assertImportedHistoryStartAllowed?: (
     input: Parameters<typeof ImportedChoice.claimImportedHistoryStart>[0],
   ) => Effect.Effect<void, EventSinkV2Error>;
   readonly readStoppedRuntime: (
     provider: OrchestrationV2ProviderThread,
-  ) => Effect.Effect<import("@t3tools/contracts").ProviderRuntimeBinding | null, EventSinkV2Error>;
+  ) => Effect.Effect<import("@t3tools/contracts/jones/providerRuntimeIdentity").ProviderRuntimeBinding | null, EventSinkV2Error>;
   readonly hasStoppedRuntime: (
-    binding: import("@t3tools/contracts").ProviderRuntimeBinding,
+    binding: import("@t3tools/contracts/jones/providerRuntimeIdentity").ProviderRuntimeBinding,
   ) => Effect.Effect<boolean, EventSinkV2Error>;
   readonly hasAttributedRuntimeStop: (
     threadId: ThreadId,
@@ -358,7 +364,7 @@ export interface EventSinkV2Shape {
   >;
   readonly startRuntimeStop: (
     commandId: CommandId,
-    target: import("@t3tools/contracts").CurrentRuntimeStopTarget,
+    target: import("@t3tools/contracts/jones/runtimeStop").CurrentRuntimeStopTarget,
     revalidate: Effect.Effect<void, RuntimeStop.RuntimeStopError>,
   ) => Effect.Effect<boolean, EventSinkV2Error>;
   readonly completeRuntimeStop: (
@@ -534,7 +540,7 @@ export interface EventSinkV2Shape {
     };
     readonly nativeCreation?: {
       readonly claimId: string;
-      readonly command: import("@t3tools/contracts").OrchestrationV2Command;
+      readonly command: import("@t3tools/contracts/orchestrationV2").OrchestrationV2Command;
     };
     readonly selfSettlementRevalidate?: Effect.Effect<void, unknown>;
     readonly selfSettlementProjectRemaining?: SelfSettlementProjectRemaining;

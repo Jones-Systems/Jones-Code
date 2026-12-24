@@ -5,14 +5,16 @@ import {
   EnvironmentId,
   MessageId,
   NodeId,
-  OrchestratorMcpFailure,
-  OrchestratorMcpThreadSendReceiptLookupInput,
-  ProviderDriverKind,
   RunId,
   ThreadId,
-  type OrchestrationV2Subagent,
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Subagent } from "@t3tools/contracts/orchestrationV2";
+import {
+  OrchestratorMcpFailure,
+  OrchestratorMcpThreadSendReceiptLookupInput,
   type OrchestratorMcpThreadSendResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";

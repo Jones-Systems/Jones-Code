@@ -2,6 +2,9 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as Stream from "effect/Stream";
 import type {
+  PullRequestCheckObservation,
+} from "@t3tools/contracts/jones/pullRequestCheckObservation";
+import type {
   PullRequestStackMembership,
   PullRequestAction,
   PullRequestStackHead,
@@ -15,7 +18,6 @@ import type {
   PullRequestCapabilities,
   PullRequestChecksState,
   PullRequestCheck,
-  PullRequestCheckObservation,
   PullRequestChecks,
   PullRequestFileViewed,
   PullRequestInvolvement,
@@ -41,9 +43,11 @@ import type {
   PullRequestUpdateMethod,
   PullRequestViewerPermissions,
   PullRequestVisibility,
-  SourceControlProviderKind,
-} from "@t3tools/contracts";
-import { SourceControlProviderKind as SourceControlProviderKindSchema } from "@t3tools/contracts";
+} from "@t3tools/contracts/pullRequest";
+import {
+  type SourceControlProviderKind,
+  SourceControlProviderKind as SourceControlProviderKindSchema,
+} from "@t3tools/contracts/sourceControl";
 
 export class PullRequestProviderError extends Schema.TaggedError<PullRequestProviderError>()(
   "PullRequestProviderError",

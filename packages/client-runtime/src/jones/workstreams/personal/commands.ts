@@ -1,7 +1,7 @@
 import type { EnvironmentRegistry } from "../../../connection/registry.ts";
 import { createEnvironmentCommand } from "../../../state/runtime.ts";
 import * as Effect from "effect/Effect";
-import type { Atom } from "effect/reactivity";
+import type * as Atom from "effect/reactivity/Atom";
 import type { PersonalWorkstreamsController } from "./types.ts";
 
 /** Shared command binding; create once beside the client-owned controller. */

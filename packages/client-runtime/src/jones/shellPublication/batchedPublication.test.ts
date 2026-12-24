@@ -1,7 +1,9 @@
 import { expect, it } from "vite-plus/test";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { publishInBatches } from "./batchedPublication.ts";
 
 it("forwards synchronous startup and nested publications without stale replay", () => {

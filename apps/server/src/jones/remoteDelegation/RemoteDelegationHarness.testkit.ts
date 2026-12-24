@@ -13,39 +13,41 @@ import * as InProcessMcp from "../../mcp/McpHttpServer.ts";
 import * as DelegationIntents from "./IntentStore.ts";
 import { acceptingSendReceipts } from "./RemoteDelegation.testkit.ts";
 import * as CoreFollowUpOwner from "../orchestration/FollowUpCommandOwnerLayer.ts";
-import type {
-  OrchestratorMcpThreadReadResult,
-  OrchestratorMcpThreadWaitResult,
-} from "@t3tools/contracts";
-import { OrchestratorMcpFailure, type OrchestratorMcpThreadWaitInput } from "@t3tools/contracts";
-import * as AdmissionIntake from "../remoteAdmissionIntegration/RemoteAdmissionIntake.ts";
-import * as DocumentText from "../../provider/DocumentText.ts";
-import * as ThreadImportService from "../../orchestration-v2/ThreadImportService.ts";
-import { NodeHttpServer } from "@effect/platform-node";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
+import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
 import {
   CommandId,
   EventId,
   MessageId,
-  type AuthMcpClientAccess,
-  type ExecutionEnvironmentDescriptor,
-  type ModelSelection,
   NodeId,
-  type OrchestrationV2Run,
-  type OrchestratorMcpThreadReadInput,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
-  type Project,
-  type RepositoryIdentity,
   RunId,
-  type ServerProvider,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  ExecutionEnvironmentDescriptor,
+  RepositoryIdentity,
+} from "@t3tools/contracts/environment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import {
+  type OrchestratorMcpThreadReadResult,
+  type OrchestratorMcpThreadWaitResult,
+  OrchestratorMcpFailure,
+  type OrchestratorMcpThreadWaitInput,
+  type OrchestratorMcpThreadReadInput,
+} from "@t3tools/contracts/orchestratorMcp";
+import type { Project } from "@t3tools/contracts/project";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import * as AdmissionIntake from "../remoteAdmissionIntegration/RemoteAdmissionIntake.ts";
+import * as DocumentText from "../../provider/DocumentText.ts";
+import * as ThreadImportService from "../../orchestration-v2/ThreadImportService.ts";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -61,7 +63,9 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 // oxlint-disable-next-line t3code/no-raw-mcp-registration -- The harness reads the server McpHttpServer registered; it registers nothing itself.
-import { McpSchema, McpServer, type Tool } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
+import type * as Tool from "effect/ai/Tool";
 import * as ServerConfig from "../../config.ts";
 import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";

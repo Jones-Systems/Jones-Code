@@ -7,7 +7,8 @@ export {
   PlannedUpdateContinuity,
   type PlannedUpdateProof,
 } from "./PlannedUpdateContinuityService.ts";
-import { CommandId, ThreadId, type OrchestrationV2ThreadProjection } from "@t3tools/contracts";
+import { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

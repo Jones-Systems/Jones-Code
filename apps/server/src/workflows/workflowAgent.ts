@@ -2,11 +2,12 @@
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import { identity } from "effect/Function";
+import * as Function from "effect/Function";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import { Activity, DurableDeferred } from "effect/workflow";
+import * as Activity from "effect/workflow/Activity";
+import * as DurableDeferred from "effect/workflow/DurableDeferred";
 
 import { checkOptions } from "./options.ts";
 import { stepReferences } from "./runReferences.ts";
@@ -153,7 +154,7 @@ export const settleTurn = Effect.fn("workflow.agent.settle")(function* ({
     // the workflow even when the step normally returns failures to its caller.
     const stopping = agents
       .interrupt({ ...threadOf, turnId: turn.turnId, workflowRunId })
-      .pipe(turn.environment === undefined ? Effect.retry({ times: 2 }) : identity);
+      .pipe(turn.environment === undefined ? Effect.retry({ times: 2 }) : Function.identity);
     const stop: "stopped" | "ended" | "failed" = yield* watch.onFailure === "pause"
       ? stopping
       : stopping.pipe(
@@ -466,7 +467,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         agents
           .interrupt({ ...threadOf(lost), turnId: lost.turnId, workflowRunId: run.runId })
           .pipe(
-            lost.environment === undefined ? Effect.retry({ times: 2 }) : identity,
+            lost.environment === undefined ? Effect.retry({ times: 2 }) : Function.identity,
             Effect.as(true),
             onFailure === "pause"
               ? identity

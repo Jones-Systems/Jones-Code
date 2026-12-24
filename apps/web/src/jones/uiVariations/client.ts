@@ -5,7 +5,7 @@ import {
   UiVariationsSnapshotSchema,
   type UiVariationId,
   type UiVariationsSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/uiVariations";
 import * as Schema from "effect/Schema";
 
 const decodeSnapshot = Schema.decodeUnknownSync(UiVariationsSnapshotSchema);

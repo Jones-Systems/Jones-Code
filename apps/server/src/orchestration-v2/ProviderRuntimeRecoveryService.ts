@@ -22,17 +22,19 @@ import { makeUsageLimitRecoveryStore } from "../jones/usageLimitRecovery/Store.t
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
+  type ProviderThreadId,
+  type RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
   isProviderNativeSubagentThread,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
-  type ProviderThreadId,
-  type RunId,
   type OrchestrationV2RestartCancelledBackgroundWork,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   isOrchestrationV2WorkActive,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

@@ -1,12 +1,9 @@
 import { assert, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import {
-  AuthSessionId,
-  EventId,
-  NativeCreationHistoricalBinding,
-  ProviderRuntimeBinding,
-  OrchestrationV2Command,
-} from "@t3tools/contracts";
+import { AuthSessionId, EventId } from "@t3tools/contracts/baseSchemas";
+import { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import { NativeCreationHistoricalBinding } from "@t3tools/contracts/nativeCreation";
+import { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";

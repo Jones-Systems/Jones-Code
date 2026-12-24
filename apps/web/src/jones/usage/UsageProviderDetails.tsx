@@ -1,7 +1,7 @@
 import { formatCount, formatTokens, formatUsd } from "@t3tools/shared/usageFormat";
 import type { ModelTotals, ProviderTotals } from "@t3tools/shared/usageMerge";
 import { XIcon } from "lucide-react";
-import type { UsageProviderKind } from "@t3tools/contracts";
+import type { UsageProviderKind } from "@t3tools/contracts/usage";
 import type { ReactNode, Ref } from "react";
 import { cn } from "../../lib/utils";
 

@@ -1,7 +1,8 @@
 import type { NativeSetupControl } from "../../terminal/NativeSetupControl.ts";
 import { readRuntimeUsePreparedTerminal } from "./RuntimeUsePreparedTerminal.ts";
-import { OrchestrationV2AppThreadJson, TerminalCwdStatError } from "@t3tools/contracts";
 import { SHELL_RUN_THREAD_ID } from "@t3tools/contracts/jones/shellDestinationFence";
+import { OrchestrationV2AppThreadJson } from "@t3tools/contracts/orchestrationV2";
+import { TerminalCwdStatError } from "@t3tools/contracts/terminal";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";

@@ -9,12 +9,10 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as DateTime from "effect/DateTime";
-import {
-  ProjectTrackedFolders,
-  ThreadId,
-  type WorkspaceRetirementOutcome,
-  type WorktreeCleanupRules,
-} from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { WorkspaceRetirementOutcome } from "@t3tools/contracts/jones/workspaceRetirement";
+import { ProjectTrackedFolders } from "@t3tools/contracts/project";
+import type { WorktreeCleanupRules } from "@t3tools/contracts/settings";
 import * as Config from "../../config.ts";
 import * as Projections from "../../orchestration-v2/ProjectionStore.ts";
 import * as Registry from "../workspaceLifecycle/RegistryCli.ts";

@@ -1,9 +1,9 @@
 import * as Cause from "effect/Cause";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { DescendantApprovalSources } from "@t3tools/client-runtime/jones/descendant-approval";
-import type { Atom as AtomType } from "effect/reactivity";
+import type * as AtomType from "effect/reactivity/Atom";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { makeThreadFixture } from "../../test-fixtures";
 import { expect, it, vi } from "vite-plus/test";
@@ -21,7 +21,7 @@ vi.mock(import("../../jones/descendantApproval/atoms"), async () => {
     await import("@t3tools/client-runtime/jones/descendant-approval");
   const { Atom } = await import("effect/reactivity");
   const Option = await import("effect/Option");
-  const { RuntimeRequestId } = await import("@t3tools/contracts");
+  const { RuntimeRequestId } = await import("@t3tools/contracts/baseSchemas");
   const { appAtomRegistry } = await import("../../rpc/atomRegistry");
   const children = Atom.make<readonly EnvironmentThreadShell[]>([]);
   state.setApprovalChildren = (next) => appAtomRegistry.set(children, next);

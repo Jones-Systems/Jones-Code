@@ -1,4 +1,5 @@
-import { EnvironmentId, type DesktopUpdateState } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
 import type { JonesInstallPlanState } from "@t3tools/contracts/jones/installPlan";
 import type { JonesUpdateProvenance } from "@t3tools/contracts/jones/jonesUpdates";
 import { startPlan } from "@t3tools/client-runtime/jones/install-plan";

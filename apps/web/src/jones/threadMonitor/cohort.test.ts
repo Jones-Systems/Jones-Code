@@ -1,11 +1,9 @@
-import {
-  EnvironmentId,
-  MessageId,
-  ThreadId,
-  type OrchestrationV2ThreadShell,
-} from "@t3tools/contracts";
+import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { THREAD_MONITOR_LIMITS } from "@t3tools/contracts/jones/desktopThreadMonitor";
-import { THREAD_MONITOR_GUARDED_SETTLE_CAPABILITY } from "@t3tools/contracts/jones/guardedThreadSettlement";
+import {
+  THREAD_MONITOR_GUARDED_SETTLE_CAPABILITY,
+} from "@t3tools/contracts/jones/guardedThreadSettlement";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { makeThreadFixture } from "../../test-fixtures";

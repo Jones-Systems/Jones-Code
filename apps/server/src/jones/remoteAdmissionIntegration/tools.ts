@@ -1,10 +1,10 @@
 import {
-  OrchestratorMcpFailure,
   RemoteAdmissionDigest,
   RemoteAdmissionPublicStatus,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/remoteAdmission";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Schema from "effect/Schema";
-import { Tool } from "effect/ai";
+import * as Tool from "effect/ai/Tool";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as RemoteAdmissionIntake from "./RemoteAdmissionIntake.ts";
 

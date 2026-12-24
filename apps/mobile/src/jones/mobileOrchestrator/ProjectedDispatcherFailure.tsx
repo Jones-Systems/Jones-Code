@@ -4,7 +4,8 @@ import {
   dispatcherSlotFailure,
   type DispatcherFailureRecovery,
 } from "@t3tools/client-runtime/jones/dispatcher";
-import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Option from "effect/Option";
 import { useGT, useMessages } from "gt-react-native";
 import { useRef, useState, type ReactNode } from "react";

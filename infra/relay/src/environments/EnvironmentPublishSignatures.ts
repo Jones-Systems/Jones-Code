@@ -1,4 +1,4 @@
-import { DISPATCHER_AWARENESS_THREAD_KEY } from "@t3tools/contracts";
+import { DISPATCHER_AWARENESS_THREAD_KEY } from "@t3tools/contracts/jones/dispatcher";
 import {
   RelayAgentActivityPublishProofPayload,
   RelayAgentActivityPublishProofInvalidReason,

@@ -1,15 +1,11 @@
 import { DisplacedAnswerLedger } from "../../jones/questionAnswer/displacedAnswer";
 import { derivePendingUserInputProgress } from "../../jones/questionAnswer/answerProgress";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { supportsUserResponseAnswerNotes } from "@t3tools/contracts/jones/userResponseRequest";
+import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
-import {
-  AuthOrchestrationOperateScope,
-  type EnvironmentId,
-  type ProviderApprovalDecision,
-  type RuntimeRequestId,
-  type ScopedThreadRef,
-  type ThreadId,
-} from "@t3tools/contracts";
 import {
   type PendingThreadRequests,
   seedUserInputDraftAnswers,

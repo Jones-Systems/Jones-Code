@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
-import { AuthAccessWriteScope, type EnvironmentId } from "@t3tools/contracts";
+import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { WORKTREE_PUBLISH_VERSION } from "@t3tools/contracts/jones/worktreePublish";
 import { T, useGT } from "gt-react";
 import { useEffect, useRef } from "react";

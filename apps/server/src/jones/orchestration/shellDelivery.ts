@@ -1,4 +1,5 @@
-import type { OrchestrationV2ShellStreamItem, ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ShellStreamItem } from "@t3tools/contracts/orchestrationV2";
 
 /** Keep row freshness separate from the application replay cursor. */
 export function createShellDeliveryGuard() {

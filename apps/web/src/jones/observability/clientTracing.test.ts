@@ -3,7 +3,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { afterEach, beforeEach, vi } from "vite-plus/test";
 import * as Effect from "effect/Effect";
 import * as Tracer from "effect/Tracer";
-import { OtlpTracer } from "effect/observability";
+import * as OtlpTracer from "effect/observability/OtlpTracer";
 
 vi.mock("../../environments/primary", () => ({
   resolvePrimaryEnvironmentHttpUrl: (path: string) => `https://environment.example.test${path}`,

@@ -1,9 +1,10 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { VisitThreadInput } from "@t3tools/client-runtime/operations";
 import { appThreadOpens, claimThreadOpen } from "@t3tools/client-runtime/state/thread-search";
 import { suppressThreadReadDwell } from "@t3tools/client-runtime/jones/thread-read-dwell";
 import * as Effect from "effect/Effect";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { createMobileThreadVisitTracker } from "./tracker";
 

@@ -3,21 +3,20 @@ import * as Digest from "effect/crypto/Digest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, assert, it } from "@effect/vitest";
 import {
-  CodexSettings,
   CommandId,
   MessageId,
   PlanId,
   ProjectId,
-  ProviderInstanceId,
   ThreadId,
-  type ModelSelection,
   type RunId,
   EventId,
   NodeId,
-  OrchestrationV2StoredEvent,
-  ProviderDriverKind,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
 import { initialMessageCommandId } from "@t3tools/contracts/jones/deliveryEvidence";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { OrchestrationV2StoredEvent } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import { CodexSettings } from "@t3tools/contracts/settings";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import type * as CodexClient from "effect-codex-app-server/client";

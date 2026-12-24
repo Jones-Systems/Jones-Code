@@ -7,7 +7,7 @@ import * as Fiber from "effect/Fiber";
 import * as PlatformError from "effect/PlatformError";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Scope from "effect/Scope";
-import { TestClock } from "effect/testing";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ControlAdmission from "./ControlAdmission.ts";
 import {

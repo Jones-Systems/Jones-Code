@@ -1,11 +1,11 @@
+import { MessageId } from "@t3tools/contracts/baseSchemas";
 import {
   type IngressChannel,
   IngressProvenance,
   type IngressTrustTier,
-  MessageId,
   type MessageOrigin,
   ingressTrustTierRank,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/ingressProvenance";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";

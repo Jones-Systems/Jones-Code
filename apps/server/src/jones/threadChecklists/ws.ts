@@ -1,5 +1,4 @@
 import {
-  THREAD_CHECKLIST_RPC_METHODS,
   type ThreadChecklistAddItemInput,
   type ThreadChecklistClearInput,
   type ThreadChecklistCreateInput,
@@ -10,7 +9,8 @@ import {
   type ThreadChecklistSetTitleInput,
   type ThreadChecklistUpdateItemInput,
   type ThreadChecklistUpsertInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/threadChecklist";
+import { THREAD_CHECKLIST_RPC_METHODS } from "@t3tools/contracts/jones/threadChecklistRpc";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";

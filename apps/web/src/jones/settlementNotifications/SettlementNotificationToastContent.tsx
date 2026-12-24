@@ -9,8 +9,9 @@ import {
   personalThreadKey,
   type PersonalWorkstreamView,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
-import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { ChevronDownIcon, ChevronUpIcon, FolderCodeIcon, XIcon } from "lucide-react";
 import { useGT } from "gt-react";
 import { useLayoutEffect, useState } from "react";

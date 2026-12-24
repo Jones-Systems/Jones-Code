@@ -1,4 +1,5 @@
-import type { ServerProvider, ServerProviderResetCredits } from "@t3tools/contracts";
+import type { ServerProviderResetCredits } from "@t3tools/contracts/providerUsageLimits";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";

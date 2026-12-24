@@ -1,6 +1,6 @@
 import { answerDraftKey } from "@t3tools/client-runtime/jones/attention-notifications";
 import { userInputDraftKey } from "@t3tools/client-runtime/state/thread-requests";
-import type { SuperwhisperQuestionTarget } from "@t3tools/contracts";
+import type { SuperwhisperQuestionTarget } from "@t3tools/contracts/jones/superwhisper";
 import type { AnyRouter } from "@tanstack/react-router";
 import { randomUUID } from "../../lib/utils";
 import { usePendingUserInputAnswers } from "../../questionAttachments";

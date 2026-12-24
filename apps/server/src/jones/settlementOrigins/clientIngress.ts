@@ -1,4 +1,4 @@
-import type { OrchestrationV2Command } from "@t3tools/contracts";
+import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as SettlementOrigins from "./SettlementOrigins.ts";
 

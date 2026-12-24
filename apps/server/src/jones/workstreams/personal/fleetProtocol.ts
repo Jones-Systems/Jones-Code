@@ -1,4 +1,4 @@
-import { EnvironmentId, NonNegativeInt } from "@t3tools/contracts";
+import { EnvironmentId, NonNegativeInt } from "@t3tools/contracts/baseSchemas";
 import * as Schema from "effect/Schema";
 import * as P from "@t3tools/contracts/jones/workstreamsPersonal";
 

@@ -1,4 +1,5 @@
-import type { ScopedThreadRef, ThreadChecklistSummary } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ThreadChecklistSummary } from "@t3tools/contracts/jones/threadChecklist";
 import { T, useGT } from "gt-react";
 import { ListChecksIcon } from "lucide-react";
 

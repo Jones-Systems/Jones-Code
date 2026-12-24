@@ -1,4 +1,6 @@
-import type { EnvironmentId, OrchestrationV2RunStatus, ScopedThreadRef } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { OrchestrationV2RunStatus } from "@t3tools/contracts/orchestrationV2";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { useGT } from "gt-react-native";
 import { use, useState, type ReactNode } from "react";

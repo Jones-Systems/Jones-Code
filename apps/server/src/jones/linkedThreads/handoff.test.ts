@@ -6,29 +6,31 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as SqlClient from "effect/sql/SqlClient";
-import {
-  EnvironmentId,
-  ThreadId,
-  RunId,
-  OrchestratorMcpFailure,
-  OrchestratorMcpThreadSendInput,
-  CommandId,
-  type ExecutionEnvironmentDescriptor,
-  type RuntimeMode,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId, RunId, CommandId } from "@t3tools/contracts/baseSchemas";
+import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import {
   ThreadHandoffToolResult,
   ThreadLinkToolResult,
   type LinkedThreadLink,
   type ThreadHandoffToolInput,
 } from "@t3tools/contracts/jones/linkedThreads";
+import {
+  REMOTE_ADMISSION_OBSERVATION_VERSION,
+} from "@t3tools/contracts/jones/remoteAdmissionReview";
+import {
+  OrchestratorMcpFailure,
+  OrchestratorMcpThreadSendInput,
+} from "@t3tools/contracts/orchestratorMcp";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import { McpSchema, McpServer, Toolkit } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
+import * as Toolkit from "effect/ai/Toolkit";
 import * as Environment from "../../environment/ServerEnvironment.ts";
 import * as Invocation from "../../mcp/McpInvocationContext.ts";
 import { type ThreadStartGate, toLayer } from "../../mcp/McpToolAccess.ts";
@@ -71,7 +73,6 @@ import { handoffRequestKey, linkedThreadIdentity } from "./identity.ts";
 import * as OriginDelivery from "../remoteAdmissionOrigin/OriginDelivery.ts";
 import * as OriginBindings from "../remoteAdmissionOrigin/OriginPeerBindings.ts";
 import { legacyCapabilities } from "../remoteAdmissionOrigin/capabilities.testkit.ts";
-import { REMOTE_ADMISSION_OBSERVATION_VERSION } from "@t3tools/contracts/jones/remoteAdmissionReview";
 import {
   encodeIntent,
   encodeReturnBinding,

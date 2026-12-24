@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { StartThreadTurnInput } from "@t3tools/client-runtime/operations";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { resolveImportedHistoryReview } from "@t3tools/client-runtime/jones/imported-history/continuation";

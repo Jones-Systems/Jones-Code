@@ -1,14 +1,14 @@
+import type { MessageId, ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { mobileDispatcherRequestPrefix } from "@t3tools/contracts/jones/dispatcher";
 import {
   isVoiceIngressChannel,
-  mobileDispatcherRequestPrefix,
-  type MessageId,
   type MessageOrigin,
-  type OrchestrationV2Actor,
-  type OrchestrationV2CreationSource,
-  type OrchestrationV2LinkedSender,
-  type ScheduledTaskId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/ingressProvenance";
+import type {
+  OrchestrationV2Actor,
+  OrchestrationV2CreationSource,
+  OrchestrationV2LinkedSender,
+} from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 
 import type { IngressProvenanceService } from "./IngressProvenanceService.ts";

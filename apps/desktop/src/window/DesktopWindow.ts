@@ -13,12 +13,13 @@ import * as Semaphore from "effect/Semaphore";
 import * as Electron from "electron";
 import { msg } from "gt-i18n";
 
+import type { DesktopSnapShotEvent } from "@t3tools/contracts/ipc";
 import {
-  DEFAULT_CLIENT_SETTINGS,
   DESKTOP_SUPERWHISPER_CHANNELS,
-  type DesktopSnapShotEvent,
   type SuperwhisperEvent,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/superwhisper";
+import type { DatabaseMigrationProgress } from "@t3tools/contracts/server";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 
 import * as DesktopAssets from "../app/DesktopAssets.ts";
 import * as DesktopClerk from "../app/DesktopClerk.ts";
@@ -65,7 +66,6 @@ import { installMainWindowNetworkDiagnostics } from "../jones/networkDiagnostics
 import { attachFocusDisplay } from "../jones/focusDisplay/attach.ts";
 import type { FocusDisplayHost } from "../jones/focusDisplay/host.ts";
 import { attachThreadMonitor, type ThreadMonitorHost } from "../jones/threadMonitor/host.ts";
-import type { DatabaseMigrationProgress } from "@t3tools/contracts";
 import { installMainWindowRemoteRequestHeaderPolicy } from "./RemoteRequestHeaders.ts";
 import { resolveSpellCheckerLanguages } from "./SpellCheckerLanguages.ts";
 import { holdBackgroundThrottlingOff } from "./backgroundThrottling.ts";

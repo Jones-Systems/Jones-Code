@@ -1,4 +1,4 @@
-import { type EnvironmentId, OrchestratorMcpFailure } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   HISTORY_MIRROR_INVENTORY_ROUTE,
   HISTORY_MIRROR_LIMITS,
@@ -21,9 +21,10 @@ import {
   THREAD_HISTORY_MIRROR_VERSION,
 } from "@t3tools/contracts/jones/historyMirror";
 import {
+  OrchestratorMcpFailure,
   OrchestratorMcpThreadListResult,
   OrchestratorMcpThreadReadResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Data from "effect/Data";
@@ -37,7 +38,7 @@ import * as Random from "effect/Random";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
-import { HttpClient } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
 
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as Config from "../../config.ts";

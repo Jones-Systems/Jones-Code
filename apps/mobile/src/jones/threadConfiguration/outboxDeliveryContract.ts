@@ -1,18 +1,13 @@
 import { PreparedThreadTurnJson } from "@t3tools/client-runtime/jones/preparedThreadTurn";
 import type { PreparedThreadTurn } from "@t3tools/client-runtime/operations";
-import {
-  ORCHESTRATION_V2_WS_METHODS,
-  type AccountRouting,
-  type CommandId,
-  type ModelSelection,
-  type MessageId,
-  type ProjectId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { CommandId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { AccountRouting } from "@t3tools/contracts/jones/accountRouting";
 import {
   DispatchDeliveryEvidence,
   LaunchDeliveryEvidence,
 } from "@t3tools/contracts/jones/deliveryEvidence";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import * as Schema from "effect/Schema";
 import { sameModelSelection } from "../accountRouting/selection";
 

@@ -1,13 +1,10 @@
+import { CommandId, EventId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  CommandId,
-  EventId,
-  MessageId,
   OrchestrationV2AppThread,
   OrchestrationV2Run,
   OrchestrationV2ConversationMessage,
-  ThreadId,
   type OrchestrationV2DomainEvent,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

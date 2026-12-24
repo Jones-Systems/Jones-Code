@@ -3,14 +3,16 @@ import {
   CommandId,
   EventId,
   MessageId,
-  OrchestrationV2AppThreadJson,
-  OrchestrationV2DomainEventJson,
-  OrchestrationV2RunJson,
   ProjectId,
   RunId,
   ThreadId,
-  ProviderInstanceId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import {
+  OrchestrationV2AppThreadJson,
+  OrchestrationV2DomainEventJson,
+  OrchestrationV2RunJson,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

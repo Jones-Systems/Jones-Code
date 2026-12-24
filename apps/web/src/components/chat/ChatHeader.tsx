@@ -1,12 +1,9 @@
 import { MachineRouteBadge } from "../../jones/remoteAgentLineage/MachineIdentity";
 import { useHeaderControlsClearance } from "../../jones/hostStatus/useHeaderControlsClearance";
 import { GlobalHostStatusIndicators } from "../../jones/hostStatus/GlobalHostStatusIndicators";
-import {
-  AuthOrchestrationOperateScope,
-  type EnvironmentId,
-  type ScopedThreadRef,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { contextMenuSourceOf } from "~/contextMenuSource";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";

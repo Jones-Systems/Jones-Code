@@ -1,6 +1,7 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { RegistryProvider, useAtomValue } from "@effect/atom-react";
-import { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "../../../test/render";
@@ -37,7 +38,7 @@ vi.mock("../../hooks/useSettings", async () => {
 vi.mock("../../state/server", async () => {
   const { Atom } = await import("effect/reactivity");
   const Stream = await import("effect/Stream");
-  const { ProviderDriverKind, ProviderInstanceId } = await import("@t3tools/contracts");
+  const { ProviderDriverKind, ProviderInstanceId } = await import("@t3tools/contracts/providerInstance");
   const { DEFAULT_RESOLVED_KEYBINDINGS } = await import("@t3tools/shared/keybindings");
   const providers = [
     {

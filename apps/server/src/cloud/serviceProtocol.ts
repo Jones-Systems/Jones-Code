@@ -1,5 +1,5 @@
 import { decodeMigrationPlan, type MigrationPlan } from "../jones/updates/migrationPlan.ts";
-import type { ServerSelfUpdateOutcome } from "@t3tools/contracts";
+import type { ServerSelfUpdateOutcome } from "@t3tools/contracts/server";
 import {
   decodeStagedQualifiedRuntime,
   RECOVERED_QUALIFIED_STAGE_PROTOCOL,

@@ -1,4 +1,5 @@
-import { CommandId, type RunId, type OrchestrationV2TurnItem } from "@t3tools/contracts";
+import { CommandId, type RunId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import { findSqliteReaderAdmissionFailure } from "@t3tools/shared/jones/sqliteReaders/admissionFailure";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";

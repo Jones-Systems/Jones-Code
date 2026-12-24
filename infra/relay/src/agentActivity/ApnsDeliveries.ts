@@ -1,11 +1,9 @@
-import type {
-  RelayAgentActivityAggregateState,
-  RelayAgentActivityState,
-  RelayAgentAwarenessPreferences,
-  RelayDeliveryKind,
-  RelayDeliveryResult,
-} from "@t3tools/contracts/relay";
 import {
+  type RelayAgentActivityAggregateState,
+  type RelayAgentActivityState,
+  type RelayAgentAwarenessPreferences,
+  type RelayDeliveryKind,
+  type RelayDeliveryResult,
   RelayAgentActivityAggregateState as RelayAgentActivityAggregateStateSchema,
   RelayAgentAwarenessPreferences as RelayAgentAwarenessPreferencesSchema,
   RelayDeliveryKind as RelayDeliveryKindSchema,

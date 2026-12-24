@@ -1,5 +1,5 @@
 import { expect, it } from "vite-plus/test";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
 import { jonesCheckOutcome, jonesTargetStatus } from "./targetStatus.ts";
 

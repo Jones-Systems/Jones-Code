@@ -1,9 +1,8 @@
-import {
-  CommandId,
-  type OrchestrationV2Run,
-  type OrchestrationV2TurnItem,
-  type RunId,
-} from "@t3tools/contracts";
+import { CommandId, type RunId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import {
   latestRootProviderFailureItem,
   runRanAfter,

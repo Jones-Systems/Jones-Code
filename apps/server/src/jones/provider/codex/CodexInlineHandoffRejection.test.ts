@@ -8,9 +8,9 @@ import {
   EventId,
   MessageId,
   ProjectId,
-  ProviderDriverKind,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import {
   historyResponseItems,
   renderHistory,

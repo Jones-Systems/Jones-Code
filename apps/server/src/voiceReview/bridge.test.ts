@@ -1,21 +1,23 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { describe, expect, it, vi } from "vite-plus/test";
 import { it as effectIt } from "@effect/vitest";
+import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentSessionPrincipalShape } from "@t3tools/contracts/environmentHttp";
 import {
-  AuthSessionId,
+  ThreadRegistryAssociationPayload,
+  ThreadRegistryLabelPayload,
+  ThreadRegistrySnapshot,
+} from "@t3tools/contracts/threadRegistry";
+import {
   VoiceReviewForbiddenError,
   VoiceReviewNotConfiguredError,
   VoiceReviewNotFoundError,
   VoiceReviewConflictError,
   VoiceReviewUnavailableError,
-  type EnvironmentSessionPrincipalShape,
   type VoiceReviewDraft,
   type VoiceReviewRecentEntry,
-  ThreadRegistryAssociationPayload,
-  ThreadRegistryLabelPayload,
-  ThreadRegistrySnapshot,
   VoiceReviewRecentList,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/voiceReview";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- native fixtures prove credential permission and symlink defenses, with exact-root cleanup in finally.
 import * as NodeFSP from "node:fs/promises";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- native path joins bind permission and symlink fixtures to their exact cleanup-owned root.

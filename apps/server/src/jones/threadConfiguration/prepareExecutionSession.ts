@@ -3,17 +3,15 @@ import {
   awaitRetirementForAdmission,
   RETIREMENT_ADMISSION_BUDGET_MS,
 } from "../providerRetirement/admissionWait.ts";
+import { EventId, ProviderSessionId, RunId } from "@t3tools/contracts/baseSchemas";
+import { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import {
-  EventId,
   OrchestrationV2ProviderRef,
-  ProviderSessionId,
-  RunId,
-  ProviderRuntimeBinding,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";

@@ -1,16 +1,13 @@
-import type {
-  BackgroundScope,
-  ChatAttachment,
-  ServerSettings,
-  ServerSettingsError,
-} from "@t3tools/contracts";
+import type { BackgroundScope } from "@t3tools/contracts/background";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { JonesAppIdentity } from "@t3tools/contracts/jones/organizationMetadata";
+import type { ServerSettings, ServerSettingsError } from "@t3tools/contracts/settings";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 import type * as Option from "effect/Option";
 import type * as Scope from "effect/Scope";
 import type * as Stream from "effect/Stream";
 
-import type { JonesAppIdentity } from "@t3tools/contracts/jones/organizationMetadata";
 
 import type { ProviderCredentialError } from "./errors.ts";
 import type { ProviderCompatibilityLookup } from "./compatibility.ts";

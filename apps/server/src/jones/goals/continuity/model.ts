@@ -15,7 +15,7 @@ import type {
   ContinuitySnapshot,
   ContinuityTarget,
   ContinuityWitness,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/goalContinuity";
 
 // Runtime bounds live here so these pure modules can run without loading Effect.
 // The contract's counter schema independently enforces the same signed-64 domain.
