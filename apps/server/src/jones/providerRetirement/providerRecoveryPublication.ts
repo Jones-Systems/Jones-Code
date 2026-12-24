@@ -48,7 +48,7 @@ export const launchPredecessors = (
   launch: {
     readonly threadId: ThreadId;
     readonly instanceId: ProviderInstanceId;
-    readonly driver: ProviderAdapterV2SessionRuntime["driver"];
+    readonly driver: ProviderAdapterSessionRuntime["driver"];
   },
 ): Map<string, string | null> =>
   new Map(
