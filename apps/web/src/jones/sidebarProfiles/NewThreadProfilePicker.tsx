@@ -4,18 +4,11 @@ import { CircleUserRoundIcon } from "lucide-react";
 import { ComposerContextLabel } from "../../components/ComposerContextLabel";
 import { ComposerControl } from "../../components/chat/ComposerControl";
 import { useComposerMenuProps } from "../../components/chat/composerEventScope";
-import {
-  Menu,
-  MenuPopup,
-  MenuRadioGroup,
-  MenuRadioItem,
-  MenuRadioItemIndicator,
-  MenuSeparator,
-  MenuTrigger,
-} from "../../components/ui/menu";
+import { Menu, MenuPopup, MenuTrigger } from "../../components/ui/menu";
 import { useComposerDraftStore, type DraftId } from "../../composerDraftStore";
 import { draftProfileId } from "./filter";
 import { chooseDraftProfile } from "./draftProfile";
+import { ProfileRadioItems } from "./ProfileRadioItems";
 import { ProfileSwatch } from "./ProfileSwatch";
 import { profileColors } from "./presentation";
 import { sidebarProfilesController, useSidebarProfiles } from "./state";
@@ -67,27 +60,11 @@ export function NewThreadProfilePicker({
         <ComposerContextLabel>{name ?? gt`No profile`}</ComposerContextLabel>
       </MenuTrigger>
       <MenuPopup align="start" {...composerMenuProps}>
-        <MenuRadioGroup
+        <ProfileRadioItems
+          profiles={profiles.profiles}
           value={value}
-          onValueChange={(id: string | null) => chooseDraftProfile(draftId, id)}
-        >
-          {profiles.profiles.map((profile) => (
-            <MenuRadioItem key={profile.id} value={profile.id} closeOnClick>
-              <span className="flex items-center gap-2">
-                <ProfileSwatch color={colors.get(profile.id)!} />
-                <span className="min-w-0 flex-1 truncate">{profile.name}</span>
-                <MenuRadioItemIndicator />
-              </span>
-            </MenuRadioItem>
-          ))}
-          <MenuSeparator />
-          <MenuRadioItem value={null} closeOnClick>
-            <span className="flex items-center gap-2">
-              <span className="min-w-0 flex-1">{gt`No profile`}</span>
-              <MenuRadioItemIndicator />
-            </span>
-          </MenuRadioItem>
-        </MenuRadioGroup>
+          onChange={(id) => chooseDraftProfile(draftId, id)}
+        />
       </MenuPopup>
     </Menu>
   );

@@ -60,6 +60,9 @@ import {
   AlertDialogDescription,
   AlertDialogFooter,
 } from "../ui/alert-dialog";
+import { NewWorkstreamProfilePicker } from "../../jones/sidebarProfiles/NewWorkstreamProfilePicker";
+import { useNewWorkstreamProfile } from "../../jones/sidebarProfiles/useNewWorkstreamProfile";
+import { createWorkstreamsIn } from "../../jones/sidebarProfiles/workstreamMembership";
 import { WorkstreamProfileMenu } from "../../jones/sidebarProfiles/WorkstreamProfileMenu";
 import { ClosedWorkstreams } from "../../jones/workstreams/ClosedWorkstreams";
 import { showPersonalFailure } from "../../jones/workstreams/personalNotifications";
@@ -238,12 +241,15 @@ export function WorkstreamCreateForm({
 }) {
   const [name, setName] = useState("");
   const [nameIconProjectKey, setNameIconProjectKey] = useState<string | null>(null);
+  const profile = useNewWorkstreamProfile();
   const [pending, setPending] = useState(false);
   const pendingRef = useRef(false);
+  const gt = useGT();
   if (!open) return null;
+  const showIcon = canSetNameIcon || nameIconProjectKey !== null;
   return (
     <form
-      className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-start gap-1 p-2"
+      className="flex flex-col gap-1.5 p-2"
       onSubmit={async (event) => {
         event.preventDefault();
         if (pendingRef.current || !name.trim() || (nameIconProjectKey && !canSetNameIcon)) return;
@@ -251,13 +257,16 @@ export function WorkstreamCreateForm({
         setPending(true);
         onPendingChange(true);
         try {
-          const result = await controller.create({
+          const result = await createWorkstreamsIn(controller, () => profile.profileId, {
+            announceHidden: true,
+          }).create({
             name: name.trim(),
             ...(nameIconProjectKey ? { nameIconProjectKey } : {}),
           });
           if (result.ok) {
             setName("");
             setNameIconProjectKey(null);
+            profile.reset();
             onClose();
           } else showPersonalFailure(result.failure);
         } catch (error) {
@@ -271,44 +280,54 @@ export function WorkstreamCreateForm({
         pendingRef.current = false;
       }}
     >
-      <Input
-        autoFocus
-        size="compact"
-        aria-label="Workstream name"
-        placeholder="Workstream name"
-        maxLength={160}
-        value={name}
-        onChange={(event) => setName(event.target.value)}
-      />
-      <Button
-        type="submit"
-        size="compact"
-        disabled={pending || !name.trim() || Boolean(nameIconProjectKey && !canSetNameIcon)}
-      >
-        Create
-      </Button>
-      <Button
-        type="button"
-        size="compact"
-        variant="ghost"
-        disabled={pending}
-        onClick={() => {
-          setNameIconProjectKey(null);
-          onClose();
-        }}
-      >
-        Cancel
-      </Button>
-      {canSetNameIcon || nameIconProjectKey !== null ? (
-        <div className="col-start-1 row-start-2 min-w-0">
+      <div className={showIcon ? "grid grid-cols-[--spacing(7.5)_minmax(0,1fr)] gap-1" : "grid"}>
+        {showIcon ? (
           <WorkstreamNameIconPicker
             projects={nameIconProjects}
             value={nameIconProjectKey}
             onChange={setNameIconProjectKey}
             disabled={pending}
           />
+        ) : null}
+        <Input
+          autoFocus
+          size="compact"
+          aria-label={gt`Workstream name`}
+          placeholder={gt`Workstream name`}
+          maxLength={160}
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+        />
+      </div>
+      <div className="flex items-center gap-1">
+        <NewWorkstreamProfilePicker
+          value={profile.profileId}
+          onChange={profile.pick}
+          disabled={pending}
+        />
+        <div className="ms-auto flex shrink-0 gap-1">
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            disabled={pending}
+            onClick={() => {
+              setNameIconProjectKey(null);
+              profile.reset();
+              onClose();
+            }}
+          >
+            {gt`Cancel`}
+          </Button>
+          <Button
+            type="submit"
+            size="xs"
+            disabled={pending || !name.trim() || Boolean(nameIconProjectKey && !canSetNameIcon)}
+          >
+            {gt`Create`}
+          </Button>
         </div>
-      ) : null}
+      </div>
     </form>
   );
 }
