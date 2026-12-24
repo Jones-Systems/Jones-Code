@@ -62,9 +62,12 @@ function adjacentGutterThread(input: {
   const takenKeys = new Set(input.taken.map((ref) => ref && scopedThreadKey(ref)));
   const byKey = new Map(input.listed.map((ref) => [scopedThreadKey(ref), ref] as const));
   const keys = [...byKey.keys()].filter((key) => key === currentKey || !takenKeys.has(key));
+  const index = currentKey === null ? -1 : keys.indexOf(currentKey);
+  // The main chat's own list wraps around at its ends; a gutter stops there.
+  if (index !== -1 && index === (input.direction === "previous" ? 0 : keys.length - 1)) return null;
   const target = resolveAdjacentThreadId({
     threadIds: keys,
-    currentThreadId: currentKey !== null && byKey.has(currentKey) ? currentKey : null,
+    currentThreadId: index === -1 ? null : currentKey,
     direction: input.direction,
   });
   return target === null ? null : (byKey.get(target) ?? null);
