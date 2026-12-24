@@ -7,7 +7,6 @@ import {
 import {
   buildDestructiveDecision,
   initialDestructiveSelection,
-  originPillLabel,
   toggleDestructiveItem,
   toggleDestructiveMember,
 } from "./destructiveBatch.ts";
@@ -108,41 +107,6 @@ describe("guardHoldBatchView", () => {
       origin: { channel: "interactive_ui", originLabel: "Mac mini", isVoice: false },
     } as DestructiveGuardHold;
     expect(guardHoldBatchView(manual).origin.kind).toBe("manual");
-  });
-
-  it("labels the origin pill once, whatever the server's label already says", () => {
-    const pill = (origin: DestructiveGuardHold["origin"]) =>
-      originPillLabel(guardHoldBatchView({ ...hold, origin } as DestructiveGuardHold).origin);
-    // A run with no recorded lineage: the server labels it just "Manual".
-    expect(pill({ channel: "interactive_ui", originLabel: "Manual", isVoice: false })).toBe(
-      "Manual",
-    );
-    expect(
-      pill({ channel: "interactive_ui", originLabel: "Manual · MacBook", isVoice: false }),
-    ).toBe("Manual · MacBook");
-    expect(pill({ channel: "interactive_ui", originLabel: "MacBook", isVoice: false })).toBe(
-      "Manual · MacBook",
-    );
-    expect(pill({ channel: "voice_ptt", originLabel: "Voice · MacBook", isVoice: true })).toBe(
-      "Voice · MacBook",
-    );
-    expect(pill({ channel: "mobile_ui", originLabel: "Mobile", isVoice: false })).toBe("Mobile");
-  });
-
-  it("never calls a scheduled, agent, queue or unattested request manual", () => {
-    for (const [channel, originLabel] of [
-      ["scheduled", "Scheduled"],
-      ["mcp_agent", "Agent"],
-      ["queue_cli", "Queue"],
-      ["unattested", "Unattested"],
-    ] as const) {
-      const view = guardHoldBatchView({
-        ...hold,
-        origin: { channel, originLabel, isVoice: false },
-      } as DestructiveGuardHold);
-      expect(view.origin).toEqual({ kind: "other", device: originLabel });
-      expect(originPillLabel(view.origin)).toBe(originLabel);
-    }
   });
 
   it("starts a member the proposal did not select by default as skipped", () => {

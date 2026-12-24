@@ -5,18 +5,11 @@
  */
 import { mSource, msg, type M } from "gt-i18n";
 
-/**
- * `other` is a channel the card has no word of its own for, such as a scheduled task, another
- * agent or an unattested sender; its pill shows only the server's label, never `Manual`.
- */
-export type DestructiveOriginKind = "voice" | "manual" | "mobile" | "other";
+export type DestructiveOriginKind = "voice" | "manual" | "mobile";
 
 export interface DestructiveOrigin {
   readonly kind: DestructiveOriginKind;
-  /**
-   * Where the request came from, as the server labels it: a device such as `MacBook`, or a label
-   * that already names the kind, such as `Manual` or `Voice · MacBook`.
-   */
+  /** The server's label: a device such as `MacBook`, or one that names the kind, such as `Manual`. */
   readonly device: string;
   /** What was said, for a voice request. Shown only on demand. */
   readonly transcriptExcerpt?: string | undefined;
@@ -219,40 +212,25 @@ export function formatDestructiveBytes(bytes: number): string {
   return `${value.toFixed(digits)} ${SIZE_UNITS[unit]}`;
 }
 
-/** The English word the server's generic origin labels use for each kind, such as `Manual`. */
-const SERVER_KIND_WORD: Readonly<Record<Exclude<DestructiveOriginKind, "other">, string>> = {
+/** The English kind words the server's own origin labels use. */
+const SERVER_KIND_WORD: Readonly<Record<DestructiveOriginKind, string>> = {
   voice: "Voice",
   manual: "Manual",
   mobile: "Mobile",
 };
 
-const LABEL_SEPARATOR = /\s*[·•|]\s*/u;
-
-const sameWord = (left: string, right: string) =>
-  left.localeCompare(right, undefined, { sensitivity: "accent" }) === 0;
-
-/**
- * `Manual · MacBook`: the kind, then the server's label. The server's label can already name the
- * kind (`Manual` for a typed request, `Voice · MacBook`, `Mobile Dispatcher`), so the kind is not
- * repeated; a label that starts with it has that word localized. An `other` origin shows only the
- * server's label, or nothing when there is none.
- */
+/** The kind, then the server's label, without repeating a kind the label already starts with. */
 export function originPillLabel(origin: DestructiveOrigin, resolve: M = mSource): string {
-  const device = origin.device.trim();
-  if (origin.kind === "other") return device;
   const kind =
     origin.kind === "voice"
       ? resolve(msg("Voice"))
       : origin.kind === "mobile"
         ? resolve(msg("Mobile"))
         : resolve(msg("Manual"));
-  if (device.length === 0) return kind;
-  const names = [SERVER_KIND_WORD[origin.kind], kind];
-  const isKind = (word: string) => names.some((name) => sameWord(name, word));
-  const parts = device.split(LABEL_SEPARATOR).filter((part) => part.length > 0);
-  if (parts.length > 0 && isKind(parts[0]!)) return [kind, ...parts.slice(1)].join(" · ");
-  const firstWord = device.split(/\s+/u)[0] ?? "";
-  if (isKind(firstWord) || parts.some(isKind)) return device;
+  const device = origin.device.trim();
+  const serverWord = SERVER_KIND_WORD[origin.kind];
+  if (device === "" || device === serverWord) return kind;
+  if (device.startsWith(`${serverWord} `)) return `${kind}${device.slice(serverWord.length)}`;
   return `${kind} · ${device}`;
 }
 

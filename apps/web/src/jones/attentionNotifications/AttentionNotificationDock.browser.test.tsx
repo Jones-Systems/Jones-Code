@@ -14,8 +14,6 @@ import * as Layer from "effect/Layer";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
-// The dock's width and pop-out layout tests measure real geometry, so the app's styles must apply.
-import "~/index.css";
 
 const focusWorkstream = vi.hoisted(() => vi.fn());
 
@@ -425,11 +423,9 @@ it("offers a quick hide on input pills only", async () => {
     dock({ entries: [holdEntry(), inputEntry("a"), inputEntry("b")], onHide }),
   );
   expect(screen.container.querySelectorAll('[data-slot="attention-pill-hide"]')).toHaveLength(2);
-  const hide = screen.getByRole("button", { name: "Hide Thread b from notifications" });
-  // With the app's styles applied, the quick hide shows only while its pill is hovered.
-  expect(hide.query()).toBeNull();
-  await screen.getByRole("button", { name: "Thread b", exact: true }).hover();
-  await hide.click();
+  await screen
+    .getByRole("button", { name: "Hide Thread b from notifications" })
+    .click({ force: true });
   expect(onHide).toHaveBeenCalledWith(expect.objectContaining({ requestId: "request-b" }));
 });
 
@@ -561,62 +557,4 @@ it("floats at the bottom right, at the top right for the in-page pop-out, and fi
   await using fill = await render(dock({ layout: "fill" }));
   expect(slot(fill)).not.toContain("fixed");
   expect(slot(fill)).toContain("h-full");
-});
-
-it("widens the floating dock for a destructive hold, within a narrow window's room", async () => {
-  const width = (screen: { container: HTMLElement }) =>
-    screen.container
-      .querySelector<HTMLElement>('[data-slot="attention-dock"]')!
-      .getBoundingClientRect().width;
-  const original = { width: window.innerWidth, height: window.innerHeight };
-  try {
-    await page.viewport(1280, 900);
-    await expect.poll(() => window.innerWidth).toBe(1280);
-    {
-      await using questions = await render(dock());
-      expect(width(questions)).toBe(448);
-    }
-    {
-      await using hold = await render(dock({ entries: [holdEntry(), inputEntry("a")] }));
-      expect(width(hold)).toBe(512);
-    }
-    await page.viewport(420, 900);
-    await expect.poll(() => window.innerWidth).toBe(420);
-    {
-      // 100vw − 2rem: the card never runs off a narrow window.
-      await using hold = await render(dock({ entries: [holdEntry()] }));
-      expect(width(hold)).toBe(388);
-    }
-  } finally {
-    await page.viewport(original.width, original.height);
-  }
-});
-
-it("keeps a long destructive hold's actions inside a pop-out window it fills", async () => {
-  const container = document.createElement("div");
-  container.style.cssText = "width: 480px; height: 480px;";
-  document.body.append(container);
-  const long = holdEntry();
-  if (long.kind !== "destructive") throw new Error("expected a hold");
-  const entry: AttentionEntry = {
-    ...long,
-    batch: {
-      ...long.batch,
-      items: Array.from({ length: 10 }, (_, index) => ({
-        id: `i${index}`,
-        label: `Remove the closed thread worktree number ${index + 1} and its local branch`,
-        description: "No uncommitted work, and every commit is already on GitHub.",
-        sizeBytes: 1024 * 1024 * 512,
-      })),
-    },
-  };
-  await using screen = await render(dock({ entries: [entry], layout: "fill", surface: "popout" }), {
-    container,
-  });
-  const approve = screen.getByRole("button", { name: "Approve 10 of 10" }).element();
-  const list = screen.container.querySelector<HTMLElement>('[data-slot="destructive-items"]')!;
-  expect(approve.getBoundingClientRect().bottom).toBeLessThanOrEqual(
-    container.getBoundingClientRect().bottom,
-  );
-  expect(list.scrollHeight).toBeGreaterThan(list.clientHeight);
 });

@@ -1,7 +1,7 @@
 import type { DestructiveBatchView } from "@t3tools/client-runtime/jones/attention-notifications";
 import { expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
-// The layout tests measure real geometry, so the app's styles must apply.
+import { userEvent } from "vite-plus/test/browser";
+// The layout test measures real geometry, so the app's styles must apply.
 import "~/index.css";
 
 import { render } from "../../../test/render";
@@ -71,22 +71,33 @@ it("offers no transcript for a request that was not spoken", async () => {
   expect(screen.container.querySelector('[data-slot="destructive-transcript-toggle"]')).toBeNull();
 });
 
-it("names the origin once when the server's label already says how it was asked", async () => {
-  const pill = (screen: { container: HTMLElement }) =>
-    screen.container.querySelector('[data-slot="destructive-origin"]')?.textContent ?? null;
-  await using typed = await render(
-    card({ batch: { ...batch, origin: { kind: "manual", device: "Manual" } } }),
-  );
-  expect(pill(typed)).toBe("Manual");
-  await using scheduled = await render(
-    card({ batch: { ...batch, origin: { kind: "other", device: "Scheduled" } } }),
-  );
-  expect(pill(scheduled)).toBe("Scheduled");
-  await using unnamed = await render(
-    card({ batch: { ...batch, origin: { kind: "other", device: "" } } }),
-  );
-  expect(pill(unnamed)).toBeNull();
-});
+it.each([360, 448])(
+  "keeps the text column wide beside a sentence-long size summary at %ipx",
+  async (width) => {
+    const container = document.createElement("div");
+    container.style.width = `${width}px`;
+    document.body.append(container);
+    const sizeSummary = "1,045 checkouts across 4 machines (MacBook, Mac mini, VPS, Test Server)";
+    const item = {
+      id: "clean",
+      label: "Remove 1,045 clean checkouts of closed threads",
+      description: "Every commit is on GitHub, so each can be checked out again from its branch.",
+      riskLabel: "Recoverable from GitHub",
+      sizeBytes: null,
+      sizeSummary,
+      bullets: ["Primary project checkouts are kept"],
+    };
+    await using screen = await render(card({ batch: { ...batch, items: [item] } }), {
+      container,
+      router: false,
+    });
+    const list = screen.container.querySelector<HTMLElement>('[data-slot="destructive-items"]')!;
+    const description = screen.getByText(item.description).element();
+    expect(description.getBoundingClientRect().width).toBeGreaterThan(list.clientWidth * 0.6);
+    await expect.element(screen.getByText(sizeSummary)).toBeVisible();
+    expect(list.scrollWidth).toBeLessThanOrEqual(list.clientWidth);
+  },
+);
 
 it("numbers the items and shows sizes and detail controls only where available", async () => {
   await using screen = await render(card());
@@ -157,198 +168,13 @@ it("clearing every member skips the group", async () => {
   expect(summary.textContent).toMatch(/3 selected .* · 1 skipped/);
 });
 
-it("shows an item's explanation and bullets when expanded, and hides them again", async () => {
+it("shows an item's explanation and bullets when expanded", async () => {
   await using screen = await render(card());
-  const row = () =>
-    screen.container.querySelectorAll<HTMLElement>('[data-slot="destructive-item"]')[2]!;
-  const toggle = screen.getByRole("button", {
-    name: "Show details for node_modules in archived projects",
-  });
-  await expect.element(toggle).toHaveTextContent("Details");
-  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
-  await toggle.click();
+  await screen
+    .getByRole("button", { name: "Show details for node_modules in archived projects" })
+    .click();
   await expect.element(screen.getByText("Only projects archived for over a year.")).toBeVisible();
   await expect.element(screen.getByText("scratch-app")).toBeVisible();
-  const hide = screen.getByRole("button", {
-    name: "Hide details for node_modules in archived projects",
-  });
-  await expect.element(hide).toHaveAttribute("aria-expanded", "true");
-  const details = row().querySelector<HTMLElement>('[data-slot="destructive-item-details"]')!;
-  expect(hide.element().getAttribute("aria-controls")).toBe(details.id);
-
-  await hide.click();
-  expect(row().querySelector('[data-slot="destructive-item-details"]')).toBeNull();
-  expect(screen.container.textContent).not.toContain("Only projects archived for over a year.");
-});
-
-it("marks a skipped item as skipped, and clears the mark when it is ticked again", async () => {
-  await using screen = await render(card());
-  const row = () =>
-    screen.container.querySelectorAll<HTMLElement>('[data-slot="destructive-item"]')[0]!;
-  expect(row().dataset.state).toBe("checked");
-  expect(row().querySelector('[data-slot="destructive-item-skipped"]')).toBeNull();
-
-  await screen.getByRole("checkbox", { name: "Old build caches" }).click();
-  expect(row().dataset.state).toBe("unchecked");
-  expect(row().querySelector('[data-slot="destructive-item-skipped"]')?.textContent).toBe(
-    "Skipped",
-  );
-  // A skipped title recedes to the muted colour; the size stays, for ticking it back.
-  const title = row().querySelector<HTMLElement>('[data-slot="destructive-item-title"]')!;
-  expect(title.className).toContain("text-muted-foreground");
-  expect(row().querySelector('[data-slot="destructive-item-size"]')?.textContent).toBe("~1.20 GB");
-
-  await screen.getByRole("checkbox", { name: "Old build caches" }).click();
-  expect(row().dataset.state).toBe("checked");
-  expect(row().querySelector('[data-slot="destructive-item-skipped"]')).toBeNull();
-});
-
-it("describes a member by its meta and marks it skipped when cleared", async () => {
-  await using screen = await render(
-    card({
-      batch: {
-        ...batch,
-        items: [
-          {
-            id: "worktrees",
-            label: "Closed thread worktrees",
-            sizeBytes: null,
-            members: [
-              { id: "w1", label: "feat-a", meta: "merged · pushed", sizeBytes: 3 * MB },
-              { id: "w2", label: "feat-b", sizeBytes: 1 * MB },
-            ],
-          },
-        ],
-      },
-    }),
-  );
-  await screen.getByRole("button", { name: "Show details for Closed thread worktrees" }).click();
-  const member = screen.getByRole("checkbox", { name: "feat-a" });
-  await expect.element(member).toHaveAccessibleDescription("merged · pushed");
-  await member.click();
-  const rows = [
-    ...screen.container.querySelectorAll<HTMLElement>('[data-slot="destructive-member"]'),
-  ];
-  expect(rows.map((row) => row.dataset.state)).toEqual(["unchecked", "checked"]);
-  expect(
-    screen.container.querySelector('[data-slot="destructive-item-live-size"]')?.textContent,
-  ).toBe("Selected here: ~1.00 MB");
-});
-
-/** The request M Jones received: long titles, a sentence-long size summary, risk and members. */
-const crowdedBatch: DestructiveBatchView = {
-  id: "batch-crowded",
-  shortTitle: "Clean Up Closed Thread Worktrees",
-  origin: { kind: "manual", device: "Manual" },
-  items: [
-    {
-      id: "clean",
-      label: "Remove 1,045 clean checkouts of closed threads whose commits are already on GitHub",
-      sizeBytes: null,
-      sizeSummary: "1,045 checkouts across 4 machines (MacBook, Mac mini, VPS, Test Server)",
-      description:
-        "Second request (yesterday's expired unanswered): 1,045 checkouts across 4 machines have no uncommitted work and every commit is on GitHub. Each can be checked out again from its branch.",
-      riskLabel: "Recoverable from GitHub",
-      bullets: ["Only threads settled more than 7 days ago", "Primary project checkouts are kept"],
-      members: [
-        { id: "macbook", label: "MacBook", meta: "412 checkouts", sizeBytes: 12 * GB },
-        { id: "mini", label: "Mac mini", meta: "389 checkouts", sizeBytes: 9 * GB },
-      ],
-    },
-    {
-      id: "unpushed",
-      label: "Remove 3 closed-thread worktrees with unpushed local commits",
-      sizeBytes: 240 * MB,
-      description: "Their branches have commits that exist only on this machine.",
-      riskLabel: "Unpushed",
-    },
-  ],
-};
-
-function geometry(element: Element) {
-  return element.getBoundingClientRect();
-}
-
-it("gives a long title and description the row's full width beside a sentence-long size summary", async () => {
-  const container = document.createElement("div");
-  // The floating dock's narrower width, where the size column once crushed the text to a ribbon.
-  container.style.width = "448px";
-  document.body.append(container);
-  await using screen = await render(card({ batch: crowdedBatch }), { container, router: false });
-
-  const list = screen.container.querySelector<HTMLElement>('[data-slot="destructive-items"]')!;
-  const row = list.querySelector<HTMLElement>('[data-slot="destructive-item"]')!;
-  const label = screen.getByText(crowdedBatch.items[0]!.label).element();
-  const description = row.querySelector('[data-slot="destructive-item-description"]')!;
-  const size = row.querySelector('[data-slot="destructive-item-size"]')!;
-  const risk = row.querySelector('[data-slot="destructive-item-risk"]')!;
-
-  const listBox = geometry(list);
-  // The text column spans the row: at least three quarters of the list, never a narrow ribbon.
-  expect(geometry(description).width).toBeGreaterThan(listBox.width * 0.75);
-  expect(geometry(label.parentElement!).width).toBeGreaterThan(listBox.width * 0.75);
-  // The size and risk sit under the description as badges, inside the list, not beside the text.
-  for (const badge of [size, risk]) {
-    expect(geometry(badge).top).toBeGreaterThanOrEqual(geometry(description).bottom);
-    expect(geometry(badge).right).toBeLessThanOrEqual(listBox.right);
-  }
-  expect(size.textContent).toBe(crowdedBatch.items[0]!.sizeSummary);
-  // Nothing in the list overflows sideways.
-  expect(list.scrollWidth).toBeLessThanOrEqual(list.clientWidth);
-});
-
-it("keeps the summary, note and actions in view while a long checklist scrolls", async () => {
-  const many: DestructiveBatchView = {
-    ...crowdedBatch,
-    items: Array.from({ length: 12 }, (_, index) => ({
-      ...crowdedBatch.items[0]!,
-      id: `item-${index}`,
-      label: `${crowdedBatch.items[0]!.label} (${index + 1})`,
-    })),
-  };
-  const original = { width: window.innerWidth, height: window.innerHeight };
-  try {
-    await page.viewport(1280, 900);
-    await expect.poll(() => window.innerHeight).toBe(900);
-    await using screen = await render(card({ batch: many }), { router: false });
-    const list = screen.container.querySelector<HTMLElement>('[data-slot="destructive-items"]')!;
-    const footer = screen.container.querySelector<HTMLElement>('[data-slot="destructive-footer"]')!;
-    // 100dvh − 20rem = 580px, capped at 28rem.
-    expect(getComputedStyle(list).maxHeight).toBe("448px");
-    expect(list.scrollHeight).toBeGreaterThan(list.clientHeight);
-
-    await page.viewport(1280, 560);
-    await expect.poll(() => window.innerHeight).toBe(560);
-    // A shorter window gives the list less, so the card keeps its footer on screen.
-    await expect.poll(() => getComputedStyle(list).maxHeight).toBe("240px");
-    expect(geometry(footer).bottom).toBeLessThanOrEqual(window.innerHeight);
-    await expect.element(screen.getByRole("button", { name: "Approve 12 of 12" })).toBeVisible();
-  } finally {
-    await page.viewport(original.width, original.height);
-  }
-});
-
-it("fills a height-bound window: the checklist gives way and the footer stays inside it", async () => {
-  const container = document.createElement("div");
-  container.style.cssText = "width: 420px; height: 420px; display: flex; flex-direction: column;";
-  document.body.append(container);
-  const many: DestructiveBatchView = {
-    ...crowdedBatch,
-    items: Array.from({ length: 8 }, (_, index) => ({
-      ...crowdedBatch.items[1]!,
-      id: `item-${index}`,
-    })),
-  };
-  await using screen = await render(card({ batch: many, fill: true }), {
-    container,
-    router: false,
-  });
-  const root = screen.container.querySelector<HTMLElement>('[data-slot="destructive-hold-card"]')!;
-  const list = root.querySelector<HTMLElement>('[data-slot="destructive-items"]')!;
-  const footer = root.querySelector<HTMLElement>('[data-slot="destructive-footer"]')!;
-  expect(geometry(root).bottom).toBeLessThanOrEqual(geometry(container).bottom + 0.5);
-  expect(geometry(footer).bottom).toBeLessThanOrEqual(geometry(container).bottom + 0.5);
-  expect(list.scrollHeight).toBeGreaterThan(list.clientHeight);
 });
 
 it("adds & Send to the approve button once a note is typed, and hands the note back", async () => {

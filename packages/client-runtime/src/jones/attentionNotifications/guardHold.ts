@@ -16,17 +16,9 @@ import type {
   DestructiveOriginKind,
 } from "./destructiveBatch.ts";
 
-/** Only a typed request is `manual`; a queue, agent, scheduled or unattested one is `other`. */
 function originKind(hold: DestructiveGuardHold): DestructiveOriginKind {
   if (hold.origin.isVoice) return "voice";
-  switch (hold.origin.channel) {
-    case "interactive_ui":
-      return "manual";
-    case "mobile_ui":
-      return "mobile";
-    default:
-      return "other";
-  }
+  return hold.origin.channel === "mobile_ui" ? "mobile" : "manual";
 }
 
 /** The item's own size, or the sum of its members when every one of them has a known size. */
@@ -67,8 +59,7 @@ function batchItem(item: DestructiveGuardHoldItem, resolve: M): DestructiveBatch
 
 /**
  * The card's view of a hold. The origin says only where the request came from, as the server
- * describes it; its label can already name the kind, which `originPillLabel` does not repeat. A
- * transcript excerpt is offered only for a voice request.
+ * describes it; a transcript excerpt is offered only for a voice request.
  */
 export function guardHoldBatchView(
   hold: DestructiveGuardHold,
