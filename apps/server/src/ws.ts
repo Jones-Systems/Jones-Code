@@ -154,6 +154,7 @@ import {
 } from "@t3tools/contracts/terminal";
 import { OrchestrationSearchThreadsError } from "@t3tools/contracts/threadSearch";
 import { WorkflowRequestError } from "@t3tools/contracts/workflow";
+import { missedEventsFitReplay, THREAD_RESUME_MAX_STORED_EVENTS } from "./jones/ws/resumeReplay.ts";
 import * as RetainedWsHandlers from "./jones/ws/retainedHandlers.ts";
 import * as RepoFreshnessWs from "./jones/repoFreshness/wsHandlers.ts";
 import * as WorktreeMcpService from "./mcp/WorktreeMcpService.ts";
@@ -287,7 +288,6 @@ import {
   decideThreadResume,
   isThreadReplayRawPayloadSafe,
   threadReplayEncodedBytes,
-  THREAD_RESUME_MAX_REPLAY_EVENTS,
   withLiveTextDeltas,
 } from "./orchestration-v2/ThreadStream.ts";
 import {
@@ -1707,7 +1707,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           // Private preparation rows are excluded in SQL, so they cannot consume the
           // replay limit; live still resumes from highWater, which includes them.
           publicOnly: true,
-          limit: THREAD_RESUME_MAX_REPLAY_EVENTS + 1,
+          limit: THREAD_RESUME_MAX_STORED_EVENTS + 1,
           // Downgrades can leave unknown rows; skip them and resume live from highWater so later events survive.
           skipUnknownEventTypes: true,
         })
@@ -1847,7 +1847,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           threadId: input.threadId,
           afterSequence: input.afterSequence,
           throughSequence: highWater,
-          maxEvents: THREAD_RESUME_MAX_REPLAY_EVENTS,
+          maxEvents: THREAD_RESUME_MAX_STORED_EVENTS,
         })
         .pipe(
           Effect.mapError(
@@ -1860,12 +1860,24 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           ),
         );
       // Bound stored and projected payload bytes separately; neither bounds process memory.
-      if (
-        stats.eventCount > THREAD_RESUME_MAX_REPLAY_EVENTS ||
-        !isThreadReplayRawPayloadSafe(stats.rawPayloadBytes)
-      ) {
-        return yield* snapshotThenLive();
-      }
+      if (!isThreadReplayRawPayloadSafe(stats.rawPayloadBytes)) return yield* snapshotThenLive();
+      // Jones: count events as the client will receive them, after superseded updates merge.
+      const fitsReplay = yield* missedEventsFitReplay({
+        threadId: input.threadId,
+        afterSequence: input.afterSequence,
+        throughSequence: highWater,
+        storedEventCount: stats.eventCount,
+      }).pipe(
+        Effect.mapError(
+          (cause) =>
+            new OrchestrationV2GetThreadProjectionError({
+              threadId: input.threadId,
+              message: `Failed to measure orchestration V2 thread ${input.threadId} replay`,
+              cause,
+            }),
+        ),
+      );
+      if (!fitsReplay) return yield* snapshotThenLive();
       if (stats.hasCreateEvent) {
         const shell = yield* threadManagement.getThreadShell(input.threadId).pipe(
           Effect.mapError(
