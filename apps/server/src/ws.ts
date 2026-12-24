@@ -156,6 +156,7 @@ import { OrchestrationSearchThreadsError } from "@t3tools/contracts/threadSearch
 import { WorkflowRequestError } from "@t3tools/contracts/workflow";
 import * as RetainedWsHandlers from "./jones/ws/retainedHandlers.ts";
 import * as RepoFreshnessWs from "./jones/repoFreshness/wsHandlers.ts";
+import * as SlowSpanLog from "./jones/resourceTelemetry/SlowSpanLog.ts";
 import * as WorktreeMcpService from "./mcp/WorktreeMcpService.ts";
 import { readRemoteTaskOwnerIds } from "./jones/remoteDelegation/ShellRetention.ts";
 import * as DependencyChanges from "./jones/threadResultDependencies/DependencyChanges.ts";
@@ -4855,6 +4856,7 @@ export const layerWsRpc = (
             TraceDiagnostics.readTraceDiagnostics({
               traceFilePath: config.serverTracePath,
               maxFiles: config.traceMaxFiles,
+              failedSpanLog: SlowSpanLog.failedSpanLog(config.serverTracePath),
             }),
           [WS_METHODS.serverGetProcessDiagnostics]: (_input) => processDiagnostics.read,
           [WS_METHODS.serverGetHostResources]: (_input) => hostResources.read,
