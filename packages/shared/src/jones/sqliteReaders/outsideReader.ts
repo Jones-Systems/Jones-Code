@@ -42,10 +42,9 @@ export const inertOutsideReaderMonitor: OutsideReaderMonitor = {
 };
 
 /**
- * Decides when waiting on checkpoints is pointless. It may only admit work that would otherwise
- * wait, never hold any: a database that grows is better than a server that stops. The verdict lasts
- * while the copied frame count stands still. Readers admitted since start at newer frames, so any
- * movement means the outside snapshot is gone and normal gating must resume.
+ * It may only admit work that would otherwise wait, never hold any: a growing database is better
+ * than a stopped server. Readers admitted since start at newer frames, so the verdict ends when
+ * copying moves, or when a reader of ours that may share the outside reader's frame is seen.
  */
 export const makeOutsideReaderMonitor = Effect.gen(function* () {
   const clock = yield* Clock.Clock;
@@ -64,6 +63,7 @@ export const makeOutsideReaderMonitor = Effect.gen(function* () {
   let stalledSince = 0;
   let quiet: { readonly since: number; readonly granted: number } | undefined;
   let blocking = false;
+  let fullyCopied = false;
 
   const sample = (next: CheckpointSample) => {
     const time = now();
@@ -83,7 +83,9 @@ export const makeOutsideReaderMonitor = Effect.gen(function* () {
       quiet = undefined;
     }
     checkpointedFrames = next.checkpointedFrames;
-    if (!next.blocked || blocking) return;
+    const wasFullyCopied = fullyCopied;
+    fullyCopied = next.logFrames === next.checkpointedFrames;
+    if (!next.blocked) return;
 
     let active = 0;
     let granted = 0;
@@ -91,6 +93,19 @@ export const makeOutsideReaderMonitor = Effect.gen(function* () {
       const own = read();
       active += own.active;
       granted += own.granted;
+    }
+    if (blocking) {
+      // From a fully copied WAL our reader can take over from the outside one without any copying.
+      if (!wasFullyCopied || fullyCopied || active === 0) return;
+      blocking = false;
+      quiet = undefined;
+      log(
+        Effect.logInfo(
+          "SQLite checkpoints may now wait for one of our own readers instead of an outside one; checking the cause again",
+          fields(),
+        ),
+      );
+      return;
     }
     if (!next.attempted || !next.writerIdle || active > 0) {
       quiet = undefined;
@@ -121,12 +136,15 @@ export const makeOutsideReaderMonitor = Effect.gen(function* () {
 
 export interface WalSpaceOptions {
   readonly intervalMs?: number | undefined;
+  /** The interval while something outside the server keeps the WAL growing. */
+  readonly blockedIntervalMs?: number | undefined;
   readonly walWarnBytes?: number | undefined;
   /** Free bytes on the database's file system. */
   readonly readFreeBytes?: (() => Promise<number>) | undefined;
 }
 
 const WAL_SPACE_INTERVAL_MS = 30_000;
+const WAL_SPACE_BLOCKED_INTERVAL_MS = 2000;
 const WAL_WARN_BYTES = 2 * 1024 * 1024 * 1024;
 
 /**
@@ -136,10 +154,10 @@ const WAL_WARN_BYTES = 2 * 1024 * 1024 * 1024;
 const FREE_SPACE_RESERVE_BYTES = 256 * 1024 * 1024;
 
 /** Runs now and then repeatedly, without keeping the process alive. */
-const repeatUnreferenced = (run: () => Promise<void>, intervalMs: number) => {
-  void run();
+const repeatUnreferenced = (run: () => void, intervalMs: number) => {
+  run();
   // oxlint-disable-next-line effecttsgo/global-timers -- Effect timers keep the process alive; this one is unreferenced.
-  const timer = NodeTimers.setInterval(() => void run(), intervalMs);
+  const timer = NodeTimers.setInterval(run, intervalMs);
   timer.unref();
   return () => NodeTimers.clearInterval(timer);
 };
@@ -147,6 +165,8 @@ const repeatUnreferenced = (run: () => Promise<void>, intervalMs: number) => {
 /** Logs once when the WAL or the disk needs attention, and once when it no longer does. */
 export const watchWalSpace = Effect.fnUntraced(function* (
   filename: string,
+  /** Whether an outside reader blocks checkpoints now, when the WAL can only grow. */
+  blocked: () => boolean,
   options: WalSpaceOptions = {},
 ) {
   const walWarnBytes = options.walWarnBytes ?? WAL_WARN_BYTES;
@@ -199,8 +219,18 @@ export const watchWalSpace = Effect.fnUntraced(function* (
       checking = false;
     }
   };
+  const blockedIntervalMs = options.blockedIntervalMs ?? WAL_SPACE_BLOCKED_INTERVAL_MS;
+  const ticks = Math.max(
+    1,
+    Math.round((options.intervalMs ?? WAL_SPACE_INTERVAL_MS) / blockedIntervalMs),
+  );
+  let tick = 0;
+  const checkWhenDue = () => {
+    if (blocked() || tick % ticks === 0) void check();
+    tick++;
+  };
   yield* Effect.acquireRelease(
-    Effect.sync(() => repeatUnreferenced(check, options.intervalMs ?? WAL_SPACE_INTERVAL_MS)),
+    Effect.sync(() => repeatUnreferenced(checkWhenDue, blockedIntervalMs)),
     (stop) =>
       Effect.sync(() => {
         closed = true;

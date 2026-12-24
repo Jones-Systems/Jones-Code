@@ -2699,7 +2699,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
   }
   // Separate from the checkpoint worker, so it also covers a worker that died or never started.
   if (writerWorker && options.readonly !== true && coordinatedCheckpoint) {
-    yield* watchWalSpace(options.filename, options.walSpace);
+    yield* watchWalSpace(options.filename, readerAdmission.outside.active, options.walSpace);
   }
   const asyncCheckpoint =
     writerWorker && options.readonly !== true && coordinatedCheckpoint

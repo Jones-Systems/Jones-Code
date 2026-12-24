@@ -27,6 +27,7 @@ import {
 } from "../sqliteWriterAdmission.fixture.ts";
 import {
   makeOutsideReaderMonitor,
+  watchWalSpace,
   type OwnReaders,
   type WalSpaceOptions,
 } from "./outsideReader.ts";
@@ -292,6 +293,86 @@ it.effect("keeps serving when a second outside reader arrives before the first l
   ).pipe(Effect.provide(logs.layer));
 });
 
+it.effect("notices when one of our own readers takes over from the outside one", () => {
+  const logs = captureLogs();
+  return withServer(({ sql, walSize, pinOutside, attempts, stall }) =>
+    Effect.gen(function* () {
+      yield* insert(sql);
+      const outside = yield* pinOutside;
+      yield* sql`PRAGMA journal_size_limit = 1024`;
+      yield* stall;
+      assert.deepEqual(logs.levels(), ["Warn"]);
+
+      // Our snapshot shares the newest frame with the outside reader, then a write moves past both.
+      const pinned = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const own = yield* Effect.forkChild(
+        sql
+          .withTransaction(
+            Effect.gen(function* () {
+              yield* sql`SELECT COUNT(*) FROM entries`;
+              yield* Deferred.succeed(pinned, undefined);
+              yield* Deferred.await(release);
+            }),
+          )
+          .pipe(SqliteClient.readOnly, withReadPriority("background")),
+      );
+      yield* Deferred.await(pinned);
+      yield* insert(sql);
+      yield* outside.close;
+      yield* attempts(true, 3);
+      const held = yield* Effect.forkChild(insert(sql), { startImmediately: true });
+      yield* stall;
+      assert.isUndefined(held.pollUnsafe(), "our own reader holds writes as usual");
+      assert.deepEqual(logs.levels(), ["Warn", "Info"], "and is not blamed on an outside one");
+
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(own);
+      yield* Fiber.join(held);
+      yield* sql`PRAGMA journal_size_limit`;
+      assert.equal(yield* count(sql, "interactive"), 4);
+      assert.isBelow(walSize(), 64 * 1024);
+    }),
+  ).pipe(Effect.provide(logs.layer));
+});
+
+it.effect("checks the disk more often while an outside reader blocks", () => {
+  let checks = 0;
+  let blocked = false;
+  let waiter = receipt();
+  let expected = Infinity;
+  const checked = (total: number) =>
+    Effect.suspend(() => {
+      waiter = receipt();
+      expected = checks + total;
+      return waiter.wait;
+    });
+  return Effect.gen(function* () {
+    let ticks = 0;
+    yield* watchWalSpace(
+      yield* temporaryDatabase,
+      () => {
+        ticks++;
+        return blocked;
+      },
+      {
+        intervalMs: 50,
+        blockedIntervalMs: 1,
+        readFreeBytes: async () => {
+          if (++checks >= expected) waiter.complete();
+          return 1024 * 1024 * MiB;
+        },
+      },
+    );
+    yield* checked(3);
+    assert.isAtLeast(ticks, 50 * checks - 100);
+    blocked = true;
+    const from = ticks;
+    yield* checked(20);
+    assert.isBelow(ticks - from, 500, "every tick checks unless the last check still runs");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+});
+
 it.effect("keeps writing after the checkpoint worker dies during a blockage", () =>
   withServer(({ sql, pinOutside, checkpointWorker, stall }) =>
     Effect.gen(function* () {
@@ -349,7 +430,11 @@ it.effect("keeps serving and warning when the checkpoint worker cannot start", (
       yield* insert(sql);
       assert.equal(workers.length, 1, "only the writer worker started");
       assert.equal(yield* count(sql, "interactive"), 41);
-    }).pipe(Effect.provide(serverLayer(filename, { intervalMs: 5, walWarnBytes: 256 * 1024 })));
+    }).pipe(
+      Effect.provide(
+        serverLayer(filename, { intervalMs: 5, blockedIntervalMs: 5, walWarnBytes: 256 * 1024 }),
+      ),
+    );
   }).pipe(Effect.scoped, Effect.provide(Layer.merge(NodeServices.layer, logs.layer)));
 });
 
@@ -472,7 +557,7 @@ it.effect("warns once about WAL size and disk space, and never holds a write", (
         assert.deepEqual(logs.levels(), ["Error", "Error", "Info", "Error", "Info"]);
       }),
     undefined,
-    { intervalMs: 5, walWarnBytes: 256 * 1024, readFreeBytes: () => free() },
+    { intervalMs: 5, blockedIntervalMs: 5, walWarnBytes: 256 * 1024, readFreeBytes: () => free() },
   ).pipe(Effect.provide(logs.layer));
 });
 
