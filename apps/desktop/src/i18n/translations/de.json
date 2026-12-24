@@ -450,5 +450,6 @@
   "1cf3eda3c00343a1": "Falls du ein AppImage entpackt hast, ändere das Ziel deiner Verknüpfung auf die ursprüngliche AppImage-Datei oder installiere unter Ubuntu oder Debian das .deb-Paket. Bei einer Installation über einen Paketmanager nutze diesen für Updates.",
   "c38ec1ad5100c82e": "Manuelles Update erforderlich",
   "50423d47fe8e463f": "Diese Kopie kann keine Updates installieren. Starte das AppImage direkt oder installiere unter Ubuntu oder Debian das .deb-Paket.",
-  "9836bb67559ddebc": "Downloads öffnen"
+  "9836bb67559ddebc": "Downloads öffnen",
+  "7ac6c5e098aabe51": "WSL hat nicht rechtzeitig auf die Anfrage von wslpath geantwortet."
 }

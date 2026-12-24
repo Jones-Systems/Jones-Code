@@ -39,6 +39,7 @@ import {
   composerSelectionForDispatch,
 } from "../../jones/threadConfiguration/composerSelection";
 import { useImportedHistoryComposer } from "../../jones/importedHistory/useImportedHistoryComposer";
+import { presentLaunchedThreadShell } from "../../jones/pendingSends/launchedThreadShell";
 import { clearSubmittedComposer } from "./composerSendRecovery";
 import {
   mergeDirectPreviewAnnotation,
@@ -50,7 +51,6 @@ import {
   formatOutgoingPrompt,
   optimisticMessageAttachments,
   planComposerTurn,
-  presentThreadShellFromProjection,
   deriveComposerSendTitle,
   snapshotComposerSend,
   makeThreadErrorSetter,
@@ -2386,15 +2386,7 @@ export function useComposerSend(input: ComposerSendInput) {
           pendingSends.attachThread(
             environmentId,
             accepted.threadId,
-            presentThreadShellFromProjection(
-              environmentId,
-              accepted.threadId,
-              accepted.projection,
-              {
-                updatedAt: accepted.projection.updatedAt,
-                lastVisitedAt: accepted.projection.thread.lastVisitedAt,
-              },
-            ),
+            presentLaunchedThreadShell(environmentId, accepted.projection),
           );
           pendingSends.confirmThreadCreation(environmentId, accepted.threadId, messageIdForSend);
         }

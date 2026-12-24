@@ -205,7 +205,7 @@ describe("filterSidebarOperatingThreads", () => {
     expect(visible.filter(isSidebarThreadOperating)).toHaveLength(2);
     expect(active.map((item) => item.id)).toEqual(["parent", "match"]);
     const matches = searchSidebarThreads(active, "Needle");
-    expect(matches.titleMatches.map((item) => item.id)).toEqual(["match"]);
+    expect(matches.results.map((item) => item.id)).toEqual(["match"]);
     expect(matches.contentMatches).toEqual([]);
     expect(visible.filter(isSidebarThreadOperating)).toHaveLength(2);
   });

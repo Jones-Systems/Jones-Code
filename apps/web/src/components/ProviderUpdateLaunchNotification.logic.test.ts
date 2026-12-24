@@ -21,6 +21,7 @@ import {
   isTerminalProviderUpdatePhase,
   localEnvironmentUpdateNotificationKey,
 } from "./ProviderUpdateLaunchNotification.logic";
+import { canUpdateProvider } from "@t3tools/client-runtime/provider-update";
 import { describe, expect, it } from "vite-plus/test";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -30,7 +31,6 @@ import {
   canOneClickUpdateProviderCandidate,
   getProviderUpdateSidebarPillView,
   isProviderUpdateCandidate,
-  isProviderSettingsUpdateCandidate,
   reuseProviderUpdateCandidates,
   type ProviderUpdateCandidate,
 } from "./ProviderUpdateLaunchNotification.logic";
@@ -139,8 +139,8 @@ describe("provider update launch notification logic", () => {
 
     expect(canOneClickUpdateProviderCandidate(candidate, [candidate])).toBe(true);
     expect(canOneClickUpdateProviderCandidate(manual, [manual])).toBe(false);
-    expect(isProviderSettingsUpdateCandidate(candidate)).toBe(true);
-    expect(isProviderSettingsUpdateCandidate(manual)).toBe(false);
+    expect(canUpdateProvider(candidate)).toBe(true);
+    expect(canUpdateProvider(manual)).toBe(false);
   });
 
   it("allows one-click updates when provider instances use different update commands", () => {
@@ -836,7 +836,7 @@ it("does not offer incompatible latest versions and restores suggestions after p
     };
     const expected = latestVersionStatus === "supported" || latestVersionStatus === "unknown";
     expect(isProviderUpdateCandidate(snapshot)).toBe(expected);
-    expect(isProviderSettingsUpdateCandidate(snapshot)).toBe(expected);
+    expect(canUpdateProvider(snapshot)).toBe(expected);
   }
 });
 describe("getProviderUpdateRunToastView", () => {

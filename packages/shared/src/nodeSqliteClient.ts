@@ -801,7 +801,7 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
           Effect.asVoid,
           Effect.catchCause((cause) => {
             writerFailure ??= new SqlError.SqlError({
-              reason: new SqlError.SqlError.ConnectionError({
+              reason: new SqlError.ConnectionError({
                 cause,
                 operation: "open",
                 message: "SQLite writer recovery failed",

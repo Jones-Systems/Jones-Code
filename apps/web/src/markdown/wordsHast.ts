@@ -519,6 +519,9 @@ function hasRawHeading(source: string, options: RenderOptions): boolean {
   return raw !== headings(parse(source, { ...options, escapeHtml: true })).join();
 }
 
+const hasTagFilteredRawText = (markdown: string, options: RenderOptions) =>
+  !options.escapeHtml && !options.skipHtml && /<(?:script|style)(?=[\s/>])/i.test(markdown);
+
 /**
  * Words' HTML for `markdown` as hast. A position marks what Words generated, so raw HTML that
  * writes its own `data-sourcepos` keeps none: Words' elements are those it also writes with raw
@@ -526,8 +529,7 @@ function hasRawHeading(source: string, options: RenderOptions): boolean {
  */
 function parse(markdown: string, options: RenderOptions): Root {
   const offsetOf = utf16Offsets(markdown);
-  const tagFilteredRawText =
-    !options.escapeHtml && !options.skipHtml && /<(?:script|style)(?=[\s/>])/i.test(markdown);
+  const tagFilteredRawText = hasTagFilteredRawText(markdown, options);
   const render = (escapeHtml?: true) =>
     tokenize(
       decoder.decode(
@@ -1477,6 +1479,7 @@ function populateMathSearchText(walk: Walk): void {
         }),
       ),
       () => 0,
+      hasTagFilteredRawText(marked, walk.renderOptions),
     ).root,
   );
 

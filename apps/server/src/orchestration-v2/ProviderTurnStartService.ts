@@ -4121,13 +4121,15 @@ export const layer: Layer.Layer<
       const loadProviderThread = Effect.gen(function* () {
         yield* revalidatePreparedCheckout();
         if (nativeForkTransfer !== undefined) {
-          let sourceProjection = yield* projectionStore.getThreadRecords(
+          const sourceRunId = nativeForkTransfer.sourcePoint.runId;
+          const sourceProjection = yield* projectionStore.getThreadRecords(
             nativeForkTransfer.sourceThreadId,
             ["runs", "providerThreads", "attempts", "providerTurns"],
+            sourceRunId === undefined
+              ? { runIds: [], providerThreadIds: [], attemptIds: [], providerTurnIds: [] }
+              : { forkSource: { point: { type: "run", runId: sourceRunId }, withLaterWork: true } },
           );
-          const sourceRun = sourceProjection.runs.find(
-            (candidate) => candidate.id === nativeForkTransfer.sourcePoint.runId,
-          );
+          const sourceRun = sourceProjection.runs.find((candidate) => candidate.id === sourceRunId);
           const sourceProviderThread = sourceProjection.providerThreads.find(
             (candidate) => candidate.id === sourceRun?.providerThreadId,
           );
@@ -4210,17 +4212,6 @@ export const layer: Layer.Layer<
                 sourceProviderTurn?.nativeTurnRef != null,
               ))
           ) {
-            // Rolled-back turns are no longer in the source conversation, so they cannot bound a fork.
-            const rolledBackAttemptIds = new Set(
-              sourceProjection.attempts
-                .filter((attempt) =>
-                  sourceProjection.runs.some(
-                    (candidate) =>
-                      candidate.id === attempt.runId && candidate.status === "rolled_back",
-                  ),
-                )
-                .map((attempt) => attempt.id),
-            );
             const sourceMessage = (yield* projectionStore.getThreadRecords(
               nativeForkTransfer.sourceThreadId,
               ["messages"],
@@ -4230,10 +4221,17 @@ export const layer: Layer.Layer<
               session
                 .forkThread({
                   sourceProviderThread,
-                  sourceProviderTurns: sourceProjection.providerTurns.filter(
-                    (turn) =>
-                      turn.runAttemptId === null || !rolledBackAttemptIds.has(turn.runAttemptId),
-                  ),
+                  sourceRunHasAssistantMessage: projectionStore
+                    .getThreadRecords(nativeForkTransfer.sourceThreadId, ["messages"], {
+                      messageRunIds: [sourceRun.id],
+                      messageRoles: ["assistant"],
+                      recentMessageLimit: 1,
+                    })
+                    .pipe(
+                      Effect.map(({ messages }) => messages.length > 0),
+                      Effect.orElseSucceed(() => true),
+                    ),
+                  sourceProviderTurns: sourceProjection.providerTurns,
                   targetThreadId: projection.thread.id,
                   targetProviderThread: providerThread,
                   modelSelection: run.modelSelection,
@@ -4284,18 +4282,10 @@ export const layer: Layer.Layer<
               message: startFailureMessage(forked.failure),
               class: "provider_error",
             }).message;
-            sourceProjection = {
-              ...sourceProjection,
-              ...(yield* projectionStore.getThreadRecords(nativeForkTransfer.sourceThreadId, [
-                "runs",
-                "attempts",
-              ])),
-            };
           }
           const nativeForkFailed = nativeForkFailure !== undefined;
-          const sourceItems = yield* ContextHandoffService.readForkHistoryItems(
+          const history = yield* ContextHandoffService.readForkHistoryItems(
             projectionStore,
-            sourceProjection,
             sourceRun,
             projection.thread,
           );
@@ -4309,12 +4299,12 @@ export const layer: Layer.Layer<
             fromProviderInstanceId: sourceRun.providerInstanceId,
             toProviderInstanceId: run.providerInstanceId,
             coveredRunOrdinals: ContextHandoffService.visibleDeltaRunOrdinals(
-              sourceProjection,
-              sourceItems,
+              history,
+              history.items,
             ),
             strategy: "full_thread_summary",
-            items: sourceItems,
-            runs: sourceProjection.runs,
+            items: history.items,
+            runs: history.runs,
             createdAt,
           });
           const needsFreshDestination = nativeForkFailed || session.driver === "claudeAgent";
@@ -5713,6 +5703,36 @@ export const layer: Layer.Layer<
           const inlineContextLength = startInput.message.text.length - requestText.length;
           const inlineStart =
             delivery.context === "" && sideChatContext === "" ? undefined : inlineHistory;
+          let offerRecorded = false;
+          // The delivery lock is held here. The mark and its ownership settle together, so a Stop
+          // cannot leave a mark that nothing restores.
+          const recordOffer = Effect.suspend(() =>
+            // An adapter can send the same prompt again, also after its delivery was recorded.
+            offerRecorded || promptDroppedOnTerminal
+              ? Effect.void
+              : delivery.offered.pipe(
+                  Effect.tap(() =>
+                    Effect.sync(() => {
+                      offerRecorded = true;
+                    }),
+                  ),
+                  Effect.uninterruptible,
+                ),
+          );
+          const onPromptOffer = inlineDeliveryLock.withPermits(1)(recordOffer).pipe(
+            // Sent without this mark, a lost acceptance would send the history twice.
+            Effect.mapError(
+              (cause) =>
+                new ProviderAdapter.ProviderAdapterTurnStartError({
+                  driver: session.driver,
+                  threadId: projection.thread.id,
+                  providerThreadId: targetThread.id,
+                  runId: run.id,
+                  cause,
+                  refusedBeforePrompt: true,
+                }),
+            ),
+          );
           // Serialize acceptance writes against dropped-terminal restoration so neither overwrites the other.
           const recordDelivered = inlineDeliveryLock.withPermits(1)(
             Effect.gen(function* () {
@@ -5721,7 +5741,8 @@ export const layer: Layer.Layer<
               const nativeThreadId = targetThread.nativeThreadRef?.nativeId;
               yield* Effect.forEach(
                 [
-                  delivery.delivered,
+                  // The inline record builds on the mark, also when an accepted start made no offer.
+                  recordOffer.pipe(Effect.ignore({ log: true }), Effect.andThen(delivery.delivered)),
                   ...(deferSideChatContext && redeliveredSideChatHandoff !== undefined
                     ? [persistHandoff(redeliveredSideChatHandoff)]
                     : sideChatContext === "" ||
@@ -5767,6 +5788,7 @@ export const layer: Layer.Layer<
                     },
                   }),
               ...(inlineContextLength === 0 ? {} : { inlineContextLength }),
+              ...(delivery.inlineHandoffs.length === 0 ? {} : { onPromptOffer }),
             },
             compact,
           ).pipe(

@@ -511,6 +511,45 @@ describe("cross-environment model selection planning", () => {
     },
   );
 
+  it.each([
+    ["the same API", "https://models.example.invalid/v1", true],
+    ["another API", "https://other.example.invalid/v1", false],
+  ] as const)("keeps a text generator's shared id only on %s", (_, baseUrl, saves) => {
+    const instanceId = ProviderInstanceId.make("writer");
+    const withGenerator = <T extends { settings: ServerSettings }>(target: T, url: string) => ({
+      ...target,
+      settings: {
+        ...target.settings,
+        textGenerators: {
+          [instanceId]: {
+            kind: "openaiCompatible" as const,
+            baseUrl: url,
+            apiKey: "",
+            enabled: true,
+          },
+        },
+      },
+    });
+    const patch = { textGenerationModelSelection: { instanceId, model: "small" } };
+    const resolve = createModelSelectionResolver({
+      ...context,
+      representative: withGenerator(representative, "https://models.example.invalid/v1"),
+      settingsForDestination,
+    });
+    const destination = withGenerator(
+      {
+        environmentId: remote.environmentId,
+        label: remote.label,
+        settings: remote.serverConfig.settings,
+        projectId: null,
+      },
+      baseUrl,
+    );
+    const resolved = resolve(patch, destination);
+    if (saves) expect(resolved).toEqual({ patch });
+    else expect(resolved).toHaveProperty("refused");
+  });
+
   it("rejects a model absent from the destination catalog before dispatch", () => {
     expect(
       planScopedSettingsPatch(

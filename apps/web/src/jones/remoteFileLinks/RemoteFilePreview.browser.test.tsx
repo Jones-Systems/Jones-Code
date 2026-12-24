@@ -1,11 +1,16 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
 import "~/index.css";
 
 import ChatMarkdown from "~/components/ChatMarkdown";
+import { FileLinkOpenerContext } from "~/components/files/fileLinkOpener";
+import { FilePreviewDialogHost, openFileLinkFromChat } from "~/components/files/FilePreviewDialog";
+import { __setClientSettingsForTests, getClientSettings } from "~/hooks/useSettings";
 import { selectActiveRightPanelSurface, useRightPanelStore } from "~/rightPanelStore";
 import { parseRemoteFileHref } from "./remoteFileLink";
 import RemoteFilePreview from "./RemoteFilePreview";
@@ -64,6 +69,68 @@ function OpenReference() {
     </>
   );
 }
+
+// The chat, which hosts the file dialog. The thread has no project, so no local file could open.
+function ChatWithFileDialog() {
+  return (
+    <FileLinkOpenerContext value={openFileLinkFromChat}>
+      <OpenReference />
+      <FilePreviewDialogHost
+        threadRef={origin}
+        panelOnThreadPage={false}
+        workspaceRoot={undefined}
+        projectName={null}
+        projectId={undefined}
+        composerDraftTarget={origin}
+        keybindings={[]}
+        availableEditors={[]}
+        pendingSurfaceIds={new Set()}
+        onPendingChange={() => {}}
+        workspaceMutationId={null}
+      />
+    </FileLinkOpenerContext>
+  );
+}
+
+function applyClientSettings(stack: DisposableStack, settings: typeof DEFAULT_CLIENT_SETTINGS) {
+  const previous = getClientSettings();
+  stack.defer(() => __setClientSettingsForTests(previous));
+  __setClientSettingsForTests(settings);
+}
+
+it("opens the cited computer's file in the chat's dialog by default, then in the panel", async () => {
+  using stack = new DisposableStack();
+  applyClientSettings(stack, DEFAULT_CLIENT_SETTINGS);
+  asset.allowed = true;
+  asset.read.mockClear();
+  useRightPanelStore.setState({ byThreadKey: {} });
+  await using screen = await render(<ChatWithFileDialog />);
+
+  await screen.getByRole("button", { name: "Release notes" }).click();
+  const dialog = page.getByRole("dialog", { name: path });
+  await expect.element(dialog.getByText("Content from the VPS")).toBeVisible();
+  expect(asset.read).toHaveBeenCalledWith(destination, "/", path);
+  expect(
+    selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, origin),
+  ).toBeNull();
+
+  await dialog.getByRole("button", { name: "Open in panel" }).click();
+  await expect.element(dialog).not.toBeInTheDocument();
+  const panel = screen.getByRole("complementary", { name: "Files" });
+  await expect.element(panel.getByText("Content from the VPS")).toBeVisible();
+});
+
+it("opens the cited computer's file in the panel when file links open there", async () => {
+  using stack = new DisposableStack();
+  applyClientSettings(stack, { ...DEFAULT_CLIENT_SETTINGS, fileLinkOpenTarget: "panel" });
+  asset.allowed = true;
+  useRightPanelStore.setState({ byThreadKey: {} });
+  await using screen = await render(<ChatWithFileDialog />);
+
+  await screen.getByRole("button", { name: "Release notes" }).click();
+  await expect.element(screen.getByRole("complementary", { name: "Files" })).toBeVisible();
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+});
 
 it("opens the cited computer's file on click without fetching it in the conversation", async () => {
   asset.allowed = true;

@@ -213,7 +213,10 @@ it("does not shrink the actual independent approval component inside the constra
     },
   ]);
   await using screen = await render(
-    <Fixture independent independentNotices={<ChildThreadApprovals threadRef={thread} />} />,
+    <Fixture
+      independent
+      independentNotices={<ChildThreadApprovals threadRef={thread} onOpenThread={() => {}} />}
+    />,
   );
   const cards = screen.getByRole("region", { name: "Conversation cards" }).element();
   const approval = screen.getByRole("region", { name: "Approval from Actual child" }).element();

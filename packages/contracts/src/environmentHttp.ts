@@ -68,7 +68,9 @@ import {
 import {
   EnvironmentConnectHealthEndpoint,
   EnvironmentConnectMintCredentialEndpoint,
+  EnvironmentHttpBadRequestError,
   EnvironmentHttpCloudErrors,
+  EnvironmentHttpConflictError,
   EnvironmentHttpForbiddenError,
   EnvironmentHttpInternalServerError,
   EnvironmentHttpUnauthorizedError,

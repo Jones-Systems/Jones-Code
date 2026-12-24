@@ -70,7 +70,6 @@ it.effect("sets, reads, and resets environment defaults with wire-native values"
         enableAgentDeviceAccess: true,
         enableAgentDecisionSnapshotAccess: true,
         enableDeviceSupport: true,
-        simlockDeviceHostsEnabled: true,
         deviceHosts: [{ kind: "ssh", id: "fixture", target: "fixture.invalid", label: "Fixture" }],
         favorites: [{ provider, model: "fixture" }],
         providerModelPreferences: { [provider]: { modelOrder: ["fixture"], hiddenModels: [] } },

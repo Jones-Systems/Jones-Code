@@ -19,7 +19,7 @@ import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { readSavedAutoLaunch } from "../accountRouting/autoLaunchRecovery";
 import { acknowledgeAccountRouting } from "../accountRouting/composerAccountRouting";
 import { bindRecoveredPendingTurn } from "./send";
-import { presentThreadShellFromProjection } from "../../components/ChatView.logic";
+import { presentLaunchedThreadShell } from "./launchedThreadShell";
 
 function useRecoverAutoLaunches() {
   const gt = useGT();
@@ -95,10 +95,7 @@ function useRecoverAutoLaunches() {
                 pendingSends.attachThread(
                   environmentId,
                   threadId,
-                  presentThreadShellFromProjection(environmentId, threadId, projection, {
-                    updatedAt: projection.updatedAt,
-                    lastVisitedAt: projection.thread.lastVisitedAt,
-                  }),
+                  presentLaunchedThreadShell(environmentId, projection),
                 );
                 pendingSends.confirmThreadCreation(environmentId, threadId, messageId);
               }

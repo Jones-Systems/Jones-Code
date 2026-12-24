@@ -65,6 +65,7 @@ import { forStep, KeyValues, layerKeyValues, EngineLink, layerEngineLink } from 
 import { WorkflowAgents } from "./WorkflowAgents.ts";
 import { answerProblem, settleTurn, TurnEnd, TurnWatch } from "./workflowAgent.ts";
 import {
+  answersPullRequestQuery,
   type Issue,
   isSettled,
   type PullRequest,
@@ -106,6 +107,11 @@ const WATCH_SETTLE = Duration.millis(100);
 interface Sent {
   readonly runs: Map<string, string>;
   readonly questions: Map<string, { runId: string; name: string; text: string }>;
+}
+interface OpenedItems {
+  readonly entries: ReadonlyArray<Issue | PullRequest>;
+  readonly incomplete: boolean;
+  readonly excludedByQuery?: ReadonlySet<Issue | PullRequest>;
 }
 const END_TRIES = 5;
 // How long a cancelled run's cleanup rests after each failed try before the sweep tries again.
@@ -571,6 +577,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     sinceMillis: number,
   ) {
     const read: Array<PullRequest> = [];
+    const excludedByQuery = new Set<PullRequest>();
     let cursors: PullRequestListCursors | undefined;
     let incomplete = false;
     do {
@@ -582,9 +589,12 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         cursors,
       });
       read.push(...page.entries);
+      // Nonmatches still count for paging and for advancing the trigger's mark.
+      const matches = answersPullRequestQuery(page.localSearchHosts, trigger.query);
       incomplete ||= page.incomplete;
       const oldestByRepository = new Map<string, number>();
       for (const entry of page.entries) {
+        if (!matches(entry)) excludedByQuery.add(entry);
         const key = `${entry.host}\n${entry.repository}`;
         const updated = millisOf(entry.updatedAt) ?? Number.POSITIVE_INFINITY;
         oldestByRepository.set(key, Math.min(oldestByRepository.get(key) ?? updated, updated));
@@ -592,7 +602,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       const readOn = [...oldestByRepository.values()].some((oldest) => oldest >= sinceMillis);
       cursors = readOn ? page.cursors : undefined;
     } while (cursors !== undefined);
-    return { entries: read, incomplete };
+    return { entries: read, incomplete, excludedByQuery };
   });
 
   /**
@@ -614,10 +624,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         const at = DateTime.toEpochMillis(now);
         if (last !== undefined && at - last < Duration.toMillis(LOOK_EVERY)) continue;
         const sinceMillis = millisOf(since) ?? at;
-        const found: Effect.Effect<
-          { readonly entries: ReadonlyArray<Issue | PullRequest>; readonly incomplete: boolean },
-          WorkflowForgeError
-        > =
+        const found: Effect.Effect<OpenedItems, WorkflowForgeError> =
           trigger.kind === "issues"
             ? forge.issues.listPage({
                 project: trigger.project,
@@ -641,10 +648,8 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
               Effect.fnUntraced(function* ({
                 entries,
                 incomplete,
-              }: {
-                readonly entries: ReadonlyArray<Issue | PullRequest>;
-                readonly incomplete: boolean;
-              }) {
+                excludedByQuery,
+              }: OpenedItems) {
                 // From the mark on, not after it: two items can share a moment. As times, since a
                 // host writes them in its own format and the mark is ours.
                 const fresh = entries
@@ -669,7 +674,11 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
                   // The key is the address, so an issue seen twice is still one run. One the
                   // workflow turns down is passed over, so it does not hold back the ones after it.
                   const key = `trigger:${id}:${entry.url}`;
-                  if (!turnedDown.has(key) && !(yield* store.runSeen(definition.name, key))) {
+                  if (
+                    !excludedByQuery?.has(entry) &&
+                    !turnedDown.has(key) &&
+                    !(yield* store.runSeen(definition.name, key))
+                  ) {
                     yield* admission
                       .run(start(definition.name, entry, { idempotencyKey: key }))
                       .pipe(

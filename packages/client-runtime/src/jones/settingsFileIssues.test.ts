@@ -20,7 +20,7 @@ const settingsIssue: ServerConfigIssue = {
 
 const projection = (issues: ReadonlyArray<ServerConfigIssue>) =>
   Option.some({
-    config: { settings: {}, keybindings: [], issues } as unknown as ServerConfig,
+    config: { settings: {}, keybindings: [], observability: {}, issues } as unknown as ServerConfig,
     latestEvent: {} as ServerConfigStreamEvent,
     source: "live" as const,
   });

@@ -448,5 +448,6 @@
   "1cf3eda3c00343a1": "Om du har packat upp en AppImage kan du ändra genvägen så att den öppnar den ursprungliga AppImage-filen eller installera .deb-paketet på Ubuntu eller Debian. Om du använde en pakethanterare ska du uppdatera via den.",
   "c38ec1ad5100c82e": "Manuell uppdatering krävs",
   "50423d47fe8e463f": "Den här kopian kan inte installera uppdateringar. Kör AppImage-filen direkt eller installera .deb-paketet på Ubuntu eller Debian.",
-  "9836bb67559ddebc": "Öppna nedladdningssidan"
+  "9836bb67559ddebc": "Öppna nedladdningssidan",
+  "7ac6c5e098aabe51": "Tidsgränsen för wslpath överskreds i väntan på svar från WSL."
 }

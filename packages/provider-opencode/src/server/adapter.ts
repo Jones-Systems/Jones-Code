@@ -70,6 +70,7 @@ import { brokenVersionDetail } from "@t3tools/provider-core/server/compatibility
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import {
   structuralProtocolMethod,
@@ -1304,6 +1305,10 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
         const scope = yield* Effect.scope;
         const cwd = input.runtimePolicy.cwd ?? host.paths.cwd;
         const backgroundCompactionEnabled = input.backgroundCompaction ?? Effect.succeed(false);
+        const environment = {
+          ...options.environment,
+          ...ProviderAdapter.runtimePolicyEnvironment(input.runtimePolicy),
+        };
         const connection = yield* runtime.connectToOpenCodeServer({
           binaryPath: options.settings.binaryPath,
           directory: cwd,
@@ -1312,10 +1317,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             ? { serverPassword: settingsSecretLiteral(options.settings.serverPassword) }
             : {}),
           // An external server keeps the environment it was started with.
-          environment: {
-            ...options.environment,
-            ...ProviderAdapter.runtimePolicyEnvironment(input.runtimePolicy),
-          },
+          environment,
           ...(options.authority !== undefined
             ? { creationHooks: options.authority.creationHooks }
             : {}),
@@ -1374,7 +1376,13 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
         // that switched them off, so it gets none, like T3's own. One that fails
         // to register must not stop the session.
         yield* Effect.forEach(
-          connection.external ? [] : (mcpSession?.tools?.servers ?? []),
+          connection.external
+            ? []
+            : ((yield* McpProviderSession.withCommandsOnFirstUse(mcpSession, {
+                agent: "opencode",
+                cwd,
+                environment,
+              }))?.tools?.servers ?? []),
           (server) =>
             OpenCodeRuntime.runOpenCodeSdk("mcp.add", () =>
               client.mcp.add({
@@ -4156,6 +4164,9 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           abortController: AbortController,
           messageText: string,
           revalidateStartAdmission?: ProviderAdapter.ProviderAdapterTurnInput["revalidateStartAdmission"],
+          onPromptOffer: NonNullable<
+            ProviderAdapter.ProviderAdapterTurnInput["onPromptOffer"]
+          > = Effect.void,
         ) {
           const sendIfLive =
             <A>(send: (signal: AbortSignal) => Promise<A>) =>
@@ -4187,6 +4198,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 Effect.orElseSucceed(() => []),
               )).find((entry) => entry.name === match[1])
             : undefined;
+          yield* onPromptOffer;
           if (!command) {
             return yield* sdkCall(
               "session.promptAsync",
@@ -5277,6 +5289,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 admissionAbortController!,
                 turnInput.message.text,
                 turnInput.revalidateStartAdmission,
+                turnInput.onPromptOffer,
               ).pipe(
                 Effect.tapError((cause) =>
                   admissionAbortController!.signal.aborted

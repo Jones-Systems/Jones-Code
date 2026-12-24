@@ -305,7 +305,7 @@ const config: ExpoConfig = {
   slug: isJonesTestFlight ? "jones-code-testflight" : "t3-code",
   platforms: isJonesTestFlight ? ["ios"] : ["ios", "android"],
   scheme: isJonesTestFlight ? "jonescode-testflight" : variant.scheme,
-  version: repoEnv.T3CODE_MOBILE_VERSION ?? "2.6.2",
+  version: repoEnv.T3CODE_MOBILE_VERSION ?? "2.6.3",
   // Skip costly fingerprinting on dev launches; preview and production OTAs require matching native projects.
   runtimeVersion: isJonesTestFlight ? undefined : { policy: runtimeVersionPolicy },
   orientation: "portrait",

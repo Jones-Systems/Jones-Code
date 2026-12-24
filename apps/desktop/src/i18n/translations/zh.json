@@ -449,5 +449,6 @@
   "1cf3eda3c00343a1": "如果你解压了 AppImage，请将快捷方式指向原始 AppImage 文件，或在 Ubuntu 或 Debian 上安装 .deb 软件包。如果你使用包管理器安装，请通过它更新。",
   "c38ec1ad5100c82e": "需要手动更新",
   "50423d47fe8e463f": "此副本无法安装更新。请直接运行 AppImage，或在 Ubuntu 或 Debian 上安装 .deb 软件包。",
-  "9836bb67559ddebc": "打开下载页面"
+  "9836bb67559ddebc": "打开下载页面",
+  "7ac6c5e098aabe51": "wslpath 等待 WSL 响应超时。"
 }

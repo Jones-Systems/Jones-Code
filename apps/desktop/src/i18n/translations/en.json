@@ -447,5 +447,6 @@
   "1cf3eda3c00343a1": "If you extracted an AppImage, point your shortcut to the original AppImage or install the .deb on Ubuntu or Debian. If you used a package manager, update through it.",
   "c38ec1ad5100c82e": "Manual update required",
   "50423d47fe8e463f": "This copy can’t install updates. Run the AppImage directly or install the .deb on Ubuntu or Debian.",
-  "9836bb67559ddebc": "Open downloads"
+  "9836bb67559ddebc": "Open downloads",
+  "7ac6c5e098aabe51": "wslpath timed out waiting for WSL to respond."
 }

@@ -186,6 +186,7 @@ to deferred until its trigger, runner, permissions and secrets are reviewed.
 | `mobile-eas-preview-fork.yml`       | pull_request_target                              | Deferred               | Privileged EAS fork-preview publishing and credentials.              |
 | `mobile-fingerprint-label.yml`      | workflow_run                                     | Deferred               | Privileged native fingerprint labeling requires separate review.     |
 | `windows-tests.yml`                 | Manual                                           | Retired                | Jones Code does not support Windows.                                 |
+| `sign-audio-cpp.yml`                | Manual                                           | Retired                | Signs Windows builds with upstream credentials; no Windows support.  |
 | `mobile-dev-client.yml`             | Push, PR, manual                                 | Deferred               | Blacksmith runners and upstream native-client write credentials.     |
 | `issue-vouch.yml`                   | Issues, main push, manual                        | Deferred               | Upstream contributor automation; no Jones activation.                |
 | `pr-limits.yml`                     | Privileged PR event, schedule, manual            | Deferred               | Upstream contribution limits; requires separate review.              |

@@ -87,7 +87,11 @@ const runCursorSdkWorkerWithStdio = Effect.fn("CursorAgentSdkWorker.run")(functi
   const backgroundShellStops = new Map<string, () => void>();
   const startingSends = new Map<
     number,
-    { readonly sessionId: number; readonly controller: AbortController }
+    {
+      readonly sessionId: number;
+      readonly controller: AbortController;
+      readonly promptConfirmed: Deferred.Deferred<void>;
+    }
   >();
   const sessionIdByOptions = new WeakMap<object, number>();
   let shuttingDown = false;
@@ -232,7 +236,12 @@ const runCursorSdkWorkerWithStdio = Effect.fn("CursorAgentSdkWorker.run")(functi
         }
         // oxlint-disable-next-line effecttsgo/abort-controller-in-effect -- A separate cancel request can stop startup while the send fiber still owes a response.
         const start = new AbortController();
-        startingSends.set(req.id, { sessionId: req.sessionId, controller: start });
+        const promptConfirmed = yield* Deferred.make<void>();
+        startingSends.set(req.id, {
+          sessionId: req.sessionId,
+          controller: start,
+          promptConfirmed,
+        });
         const exit = yield* Effect.exit(
           session.send({
             message: req.message,
@@ -252,6 +261,13 @@ const runCursorSdkWorkerWithStdio = Effect.fn("CursorAgentSdkWorker.run")(functi
                   writeMessage({ type: "startupPhase", sendId: req.id, phase });
                 }
               }),
+            ...(req.confirmPrompt === true
+              ? {
+                  onPromptReady: Effect.sync(() =>
+                    writeMessage({ type: "promptReady", sendId: req.id }),
+                  ).pipe(Effect.andThen(Deferred.await(promptConfirmed))),
+                }
+              : {}),
             ...(req.listenBackgroundShells === true
               ? {
                   onBackgroundShell: (event: CursorAgentSdk.CursorBackgroundShellEvent) =>
@@ -351,6 +367,13 @@ const runCursorSdkWorkerWithStdio = Effect.fn("CursorAgentSdkWorker.run")(functi
           ),
           Effect.forkIn(workerScope, { startImmediately: true }),
         );
+        return;
+      }
+
+      case "confirmPrompt": {
+        const starting = startingSends.get(req.sendId);
+        if (starting !== undefined) yield* Deferred.succeed(starting.promptConfirmed, undefined);
+        writeMessage({ type: "response", id: req.id, ok: true, result: null });
         return;
       }
 

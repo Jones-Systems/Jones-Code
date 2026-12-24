@@ -4,12 +4,14 @@ import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
 import {
+  EnvironmentId,
   MessageId,
   NodeId,
   PlanId,
-  ProviderInstanceId,
-  ProviderDriverKind,
   RunAttemptId,
+  RunId,
+  ScheduledTaskId,
+  ThreadId,
   TrimmedNonEmptyString,
   TurnItemId,
 } from "./baseSchemas.ts";
@@ -29,7 +31,7 @@ import {
   OrchestrationV2TurnItemJson,
   withMessageSenderNote,
 } from "./orchestrationV2.ts";
-import { RunId, ThreadId, EnvironmentId, ScheduledTaskId } from "./index.ts";
+import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 
 const now = DateTime.makeUnsafe("2026-04-20T00:00:00.000Z");
 

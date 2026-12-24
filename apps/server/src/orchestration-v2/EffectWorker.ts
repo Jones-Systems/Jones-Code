@@ -931,6 +931,8 @@ export const layerExecutor: Layer.Layer<
                           ? error
                           : new GoalNotificationDeliveryUnknown({ cause: error });
                       }
+                      // The end of the turn already requeued this steer as its own run.
+                      if (run.userMessageId === message.id) return;
                       // Ordinary steers that the completed turn could not receive keep their
                       // original queue position and selection. The dispatcher checks the source
                       // run's Stop fence before moving the message to a successor.

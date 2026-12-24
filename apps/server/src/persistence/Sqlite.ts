@@ -41,7 +41,7 @@ import {
 } from "../jones/persistence/migrationTemplate.ts";
 import * as MigrationTiming from "../jones/updates/migrationTiming.ts";
 
-const WAL_SIZE_LIMIT_BYTES = 128 * 1024 * 1024;
+export const WAL_SIZE_LIMIT_BYTES = 128 * 1024 * 1024;
 
 export const SqliteClientLayer = Context.Reference<typeof NodeSqliteClient.layer>(
   "t3/persistence/Sqlite/SqliteClientLayer",

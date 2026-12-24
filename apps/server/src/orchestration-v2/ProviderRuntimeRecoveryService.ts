@@ -1472,6 +1472,15 @@ export const make = Effect.gen(function* () {
         ),
       );
     }
+    // After the loop: a live thread sharing a session reads whether it was open. Also after the
+    // closures above, which find a turn's open items through the turn while it is still open.
+    if (trigger === "startup") {
+      yield* projections.endDeletedThreadProviderWork.pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Failed to end the provider work of deleted threads", { cause }),
+        ),
+      );
+    }
     return {
       terminalizedRuns,
       stoppedSessions,

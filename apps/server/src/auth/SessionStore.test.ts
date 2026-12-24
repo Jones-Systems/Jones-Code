@@ -595,6 +595,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
       const client = yield* sessions.issue({
         subject: "one-time-token",
         scopes: ["orchestration:read"],
+        method: "dpop-access-token",
+        proofKeyThumbprint: "iphone-key",
         client: {
           label: "Julius iPhone",
           deviceType: "mobile",
@@ -615,6 +617,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
       );
 
       expect(beforeRevoke).toHaveLength(2);
+      expect(
+        beforeRevoke.map((entry) => [entry.sessionId, entry.proofKeyThumbprint]).toSorted(),
+      ).toEqual(
+        [
+          [administrative.sessionId, undefined],
+          [client.sessionId, "iphone-key"],
+        ].toSorted(),
+      );
       expect(beforeRevoke.find((entry) => entry.sessionId === client.sessionId)?.connected).toBe(
         true,
       );

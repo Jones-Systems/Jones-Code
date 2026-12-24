@@ -1661,6 +1661,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
       windowsDrivePaths,
     } = use(ChatMarkdownRendererContext);
     const text = use(ChatMarkdownTextContext);
+    const openFileLink = use(FileLinkOpenerContext);
     const citation = href ? parseAssistantCitationHref(href) : null;
     const before = node?.position?.start.offset;
     const after = node?.position?.end.offset;
@@ -1681,7 +1682,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
                 type="button"
                 className="chat-markdown-file-link cursor-pointer text-primary hover:underline"
                 onClick={() => {
-                  useRightPanelStore.getState().openRemoteFile(threadRef, href);
+                  openFileLink(threadRef, href, undefined);
                   onOpenFilePanel?.();
                 }}
               >

@@ -1375,6 +1375,8 @@ it.effect("cancels a queued remote follow-up beyond the recent runs page", () =>
       const active = before.runs.find((run) => run.status === "starting")!;
       expect(target.status).toBe("queued");
       expect(before.runs.filter((run) => run.ordinal > target.ordinal)).toHaveLength(50);
+      const status = yield* a.call("task_status", { taskId: queued });
+      expect(status.structuredContent).toMatchObject({ status: "queued" });
 
       yield* a.call("task_cancel", { taskId: queued });
       // Jones: the follower sends the Stop there once the cancellation's receipt commits.
@@ -1434,7 +1436,7 @@ it.effect(
 it.effect("a follow-up queued there is pending here until its run starts there", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const { a, queued } = yield* followUpsBehindEachOther();
+      const { a, queued } = yield* followUpsBehindEachOther(true, true);
       const { subagents, nodes, turnItems } =
         yield* a.orchestrator.getThreadProjection(parentThreadId);
       const task = subagents.find((candidate) => candidate.id === queued);
@@ -1444,6 +1446,8 @@ it.effect("a follow-up queued there is pending here until its run starts there",
       expect(
         turnItems.find((item) => item.type === "subagent" && item.subagentId === queued)?.status,
       ).toBe("pending");
+      const status = yield* a.call("task_status", { taskId: queued });
+      expect(status.structuredContent).toMatchObject({ status: "queued", workState: "working" });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

@@ -348,6 +348,7 @@ export const make = (input: {
           // inline history it carries, so its context delivery is recorded.
           const inlineHistory = yield* CodexInlineHistoryStart;
           if (inlineHistory?.tryDispatch() === true) inlineHistory.markAcknowledged();
+          yield* turn.onPromptOffer ?? Effect.void;
           rememberTurn(turn, startedAt);
         }),
         compactThread: Effect.fn("Story.StubAdapter.compactThread")(function* (turn) {
@@ -371,6 +372,7 @@ export const make = (input: {
               messageId: steer.message.messageId,
               text: steer.message.text,
               requeuedIfUnread: steer.requeuedIfUnread === true,
+              delegatedCompletion: steer.message.delegatedCompletion !== undefined,
               raw: steer,
             })
             .pipe(Effect.asVoid),

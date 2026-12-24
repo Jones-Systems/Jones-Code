@@ -149,29 +149,28 @@ function supportsSteering(turns: OrchestrationV2ProviderCapabilities["turns"]): 
   );
 }
 
-/** The server rejects a steer into a run that Stop has reached, though the run still reads as running. */
 /** Every run Stop has reached, for a reader that holds the result instead of the rows. */
 export function stopRequestedRunIds(
-  projection: Pick<Projection, "turnItems"> | null | undefined,
+  projection: Pick<Projection, "turnItems" | "capturedRuntimeStopRunId"> | null | undefined,
 ): ReadonlyArray<Run["id"]> {
-  return (projection?.turnItems ?? []).flatMap((item) =>
-    item.runId !== null && item.type === "run_interrupt_request" && item.status !== "cancelled"
-      ? [item.runId]
-      : [],
-  );
+  const captured = projection?.capturedRuntimeStopRunId;
+  return [
+    ...(captured === undefined ? [] : [captured]),
+    ...(projection?.turnItems ?? []).flatMap((item) =>
+      item.runId !== null && item.type === "run_interrupt_request" && item.status !== "cancelled"
+        ? [item.runId]
+        : [],
+    ),
+  ];
 }
 
+/** The server rejects a steer into a run that Stop has reached, though the run still reads as running. */
 export function runStopRequested(
   projection: Pick<Projection, "turnItems" | "capturedRuntimeStopRunId"> | null | undefined,
   runId: Run["id"] | null | undefined,
 ): boolean {
   if (projection == null || runId == null) return false;
-  return (
-    projection.capturedRuntimeStopRunId === runId ||
-    projection.turnItems?.some(
-      (item) => item.runId === runId && item.type === "run_interrupt_request",
-    ) === true
-  );
+  return stopRequestedRunIds(projection).includes(runId);
 }
 
 interface ThreadSteerInput {
@@ -196,7 +195,8 @@ export function threadCanSteer(
   const turnItems = projection?.turnItems;
   if (
     input.stopRequested ??
-    (turnItems !== undefined && runStopRequested({ turnItems }, input.activeRunId))
+    (projection !== null &&
+      runStopRequested({ ...projection, turnItems: turnItems ?? [] }, input.activeRunId))
   ) {
     return false;
   }

@@ -183,6 +183,8 @@ const T3_CLI_COMMANDS: ReadonlyArray<string> = [
   "t3 routing preview",
   "t3 routing attest",
   "t3 routing revoke-attestation",
+  "t3 thread settle",
+  "t3 thread unsettle",
   "t3 usage",
   "t3 usage limits",
   "t3 usage tokens",

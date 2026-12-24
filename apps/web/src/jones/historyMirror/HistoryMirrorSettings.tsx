@@ -39,8 +39,10 @@ import { useEnvironment } from "~/state/environments";
 import { useEnvironmentQuery } from "~/state/query";
 import { useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
-import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
-import { formatExpiresInLabel } from "~/timestampFormat";
+import {
+  formatExpiresInLabel,
+  formatRelativeTimeLabel,
+} from "@t3tools/client-runtime/relative-time";
 import { ProjectExclusions, type ExclusionProject } from "../workspaceInspection/ProjectExclusions";
 
 const historyMirror = createHistoryMirrorAtoms(connectionAtomRuntime);

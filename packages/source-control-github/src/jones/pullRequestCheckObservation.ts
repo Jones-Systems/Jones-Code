@@ -8,7 +8,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
   toUnfinishedWorkflowRuns,
-  type GitHubWorkflowRunApproval,
+  type GitHubUnfinishedWorkflowRun,
 } from "../server/gitHubPullRequestJson.ts";
 import { GitHubRest } from "../server/GitHubRest.ts";
 import { makeConditionalRestRead } from "./conditionalRestRead.ts";
@@ -33,6 +33,7 @@ const Status = Schema.Struct({
 });
 const Workflow = Schema.Struct({
   id: Schema.Number,
+  node_id: Schema.optional(Schema.String),
   workflow_id: Schema.Number,
   html_url: Schema.optional(Schema.NullOr(Schema.String)),
   check_suite_id: Schema.Number,
@@ -75,7 +76,7 @@ export interface CheckObservationResult {
   readonly headSha: string;
   readonly checks: ReadonlyArray<PullRequestCheck>;
   readonly jonesCheckObservation: PullRequestCheckObservation;
-  readonly unfinishedWorkflowRuns?: ReadonlyArray<GitHubWorkflowRunApproval>;
+  readonly unfinishedWorkflowRuns?: ReadonlyArray<GitHubUnfinishedWorkflowRun>;
 }
 
 /** The newest row per key. A row repeated on a later page was read later, so that copy wins. */
@@ -251,6 +252,12 @@ export const makeCheckObservationReader = Effect.gen(function* () {
         valid && checks.complete && statuses.complete && workflows.complete && !ambiguousWorkflow;
       const counts = new Map<string, number>();
       for (const check of currentChecks) counts.set(check.name, (counts.get(check.name) ?? 0) + 1);
+      // REST calls a job held by its environment "waiting"; only GraphQL knows reviewers hold it.
+      const heldJobs = new Set(
+        input.checks.flatMap((check) =>
+          check.status === "action-required" ? (actionsJob(check.url) ?? []) : [],
+        ),
+      );
       const checkRows: Array<PullRequestCheck> = currentChecks.map((check) => {
         const run = currentSuites.get(check.check_suite.id);
         const name =
@@ -261,7 +268,10 @@ export const makeCheckObservationReader = Effect.gen(function* () {
         return {
           name,
           jonesWatchKey: checkKey(check),
-          status: checkStatus(check.status, check.conclusion),
+          status:
+            check.status === "waiting" && heldJobs.has(actionsJob(check.details_url) ?? "")
+              ? "action-required"
+              : checkStatus(check.status, check.conclusion),
           description: null,
           url: check.details_url,
           ...(gql?.required === undefined ? {} : { required: gql.required }),
@@ -316,13 +326,24 @@ export const makeCheckObservationReader = Effect.gen(function* () {
           complete,
         }),
       };
+      const unfinishedWorkflowRuns = toUnfinishedWorkflowRuns(workflows.rows.slice(0, 100));
+      // Reviewers can hold a waiting run whose job is not listed here, which takes a separate read.
+      const holdUnknown = unfinishedWorkflowRuns.some(
+        (run) =>
+          run.waitingNodeId !== undefined &&
+          !checkRows.some(
+            (row) =>
+              (row.status === "pending" || row.status === "action-required") &&
+              row.url?.includes(`/actions/runs/${run.id}/`) === true,
+          ),
+      );
       const result: CheckObservationResult = {
         headSha: sha,
         checks: checkRows,
         jonesCheckObservation,
         // Detail shows the first page, including older queued runs superseded in the check evidence.
-        ...(workflows.complete && workflowsMatchHead
-          ? { unfinishedWorkflowRuns: toUnfinishedWorkflowRuns(workflows.rows.slice(0, 100)) }
+        ...(workflows.complete && workflowsMatchHead && !holdUnknown
+          ? { unfinishedWorkflowRuns }
           : {}),
       };
       return result;

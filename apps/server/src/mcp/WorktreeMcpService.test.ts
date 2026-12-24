@@ -520,6 +520,29 @@ const runStatus = (harness: ReturnType<typeof makeHarness>) =>
 const decodeHandoffInput = Schema.decodeUnknownEffect(WorktreeMcpHandoffInput);
 
 describe("t3_worktree_handoff", () => {
+  it.effect("skips a handoff prompt when Stop reached the calling run before binding", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const service = yield* WorktreeMcpService.WorktreeMcpService;
+      const caller = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      yield* orchestrator.dispatch({
+        type: "thread.stop",
+        commandId: CommandId.make("stop:worktree"),
+        threadId,
+      });
+      const result = yield* service.handoff(
+        harness.scope,
+        { branch: "feature/stopped", continuationPrompt: "Keep going." },
+        caller.id,
+      );
+      expect(result.continuation).toEqual({ status: "skipped" });
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      expect(after.thread.worktreePath).toBe(result.worktreePath);
+      expect(after.runs.map((run) => run.id)).toEqual([caller.id]);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
   // Jones: once the binding is issued its outcome decides the checkout, so a refused late
   // handoff keeps the worktree it created instead of removing it.
   it.effect("refuses a late handoff when another run has taken over the thread", () => {
