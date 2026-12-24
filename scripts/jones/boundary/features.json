@@ -5408,6 +5408,11 @@
         "apps/web/src/jones/device/DeviceStreamView.touch.browser.test.tsx"
       ],
       "scope": "Adds a Full or Smaller video size for an iOS simulator to the device Tools panel. The server proxy, direct media policy and standalone gateway accept only PATCH with maxDimension 0 or 1280 and operate scope, and let read scope see the current value. The upstream proxy, its test, the CORS test, the workspace and the Tools panel keep small hooks."
+    },
+    {
+      "id": "preview-secret-ref-guard",
+      "tests": ["apps/server/src/mcp/toolkits/preview/handlers.test.ts"],
+      "scope": "Preview tools refuse a request_secret handle (secretRef) anywhere in their input before any browser sees it, without repeating it. The shared preview handlers keep two small hooks into the Jones guard: one in invoke, and one before preview_act decodes its input, whose errors can quote a field. No tool, schema or wire change."
     }
   ]
 }
