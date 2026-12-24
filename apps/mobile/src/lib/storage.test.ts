@@ -267,4 +267,68 @@ describe("mobile connection storage", () => {
       expect(JSON.parse(mocks.getPreferencesJson() ?? "")).toEqual({ baseFontSize: 21 });
     }).pipe(Effect.provide(PreferencesLayer)),
   );
+
+  describe("while the saved preferences cannot be read", () => {
+    const settings = { baseFontSize: 17, codeWordBreak: true, navigationTabOrder: ["usage"] };
+    const fallbackKey = "t3code.preferences.fallback";
+    /** Each launch is a new store over the same phone storage. */
+    const launch = <A, E>(run: Effect.Effect<A, E, MobilePreferences.MobilePreferencesStore>) =>
+      run.pipe(Effect.provide(PreferencesLayer));
+
+    it.effect("keeps every other setting once the database works again", () =>
+      Effect.gen(function* () {
+        mocks.setPreferencesJson(JSON.stringify(settings), 10);
+        mocks.setDatabaseFailures(true, true);
+        yield* launch(savePreferencesPatch({ baseFontSize: 19 }));
+        const changes = { baseFontSize: 19, threadListSettledShelfExpanded: true };
+        yield* launch(savePreferencesPatch({ threadListSettledShelfExpanded: true }));
+        expect(yield* launch(loadPreferences)).toEqual(changes);
+        mocks.setDatabaseFailures(false, false);
+
+        expect(yield* launch(loadPreferences)).toEqual({ ...settings, ...changes });
+        expect(JSON.parse(mocks.getPreferencesJson() ?? "")).toEqual({ ...settings, ...changes });
+        expect(mocks.getStoredValue(fallbackKey)).toBeNull();
+      }),
+    );
+
+    it.effect("does not replace them when only the read failed", () =>
+      Effect.gen(function* () {
+        mocks.setPreferencesJson(JSON.stringify(settings), 10);
+        mocks.setDatabaseFailures(true, false);
+        yield* savePreferencesPatch({ baseFontSize: 19 });
+        mocks.setDatabaseFailures(false, false);
+        expect(yield* loadPreferences).toEqual({ ...settings, baseFontSize: 19 });
+        expect(JSON.parse(mocks.getPreferencesJson() ?? "")).toEqual({
+          ...settings,
+          baseFontSize: 19,
+        });
+      }).pipe(Effect.provide(PreferencesLayer)),
+    );
+
+    it.effect("keeps a setting cleared", () =>
+      Effect.gen(function* () {
+        const manualThreadOverride = {
+          environmentId: "synthetic-environment",
+          threadId: "synthetic-thread",
+          enabledAt: "2026-12-01T00:00:00.000Z",
+        };
+        mocks.setPreferencesJson(JSON.stringify({ ...settings, manualThreadOverride }), 10);
+        expect(yield* launch(loadPreferences)).toEqual({ ...settings, manualThreadOverride });
+        mocks.setDatabaseFailures(true, true);
+        yield* launch(savePreferencesPatch({ manualThreadOverride: undefined }));
+        mocks.setDatabaseFailures(false, false);
+        expect(yield* launch(loadPreferences)).toEqual(settings);
+      }),
+    );
+
+    it.effect("merges changes into preferences an older app left in secure storage", () =>
+      Effect.gen(function* () {
+        yield* setSecureItem("t3code.preferences", JSON.stringify(settings));
+        mocks.setDatabaseFailures(true, true);
+        yield* launch(savePreferencesPatch({ baseFontSize: 19 }));
+        mocks.setDatabaseFailures(false, false);
+        expect(yield* launch(loadPreferences)).toEqual({ ...settings, baseFontSize: 19 });
+      }),
+    );
+  });
 });

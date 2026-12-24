@@ -200,6 +200,7 @@
     "apps/mobile/src/features/layout/workspace/workspace-tabs-state.test.ts": "jones-tests-in-upstream",
     "apps/mobile/src/features/layout/workspace/workspace-tabs-state.ts": "accepted-shared",
     "apps/mobile/src/features/threads/thread-inspector-header.tsx": "accepted-shared",
+    "apps/mobile/src/lib/storage.test.ts": "jones-tests-in-upstream",
     "apps/mobile/src/persistence/mobile-preferences.ts": "accepted-shared",
     "apps/mobile/src/state/preferences.ts": "accepted-shared",
     "apps/mobile/src/state/preferences.test.ts": "jones-tests-in-upstream",
