@@ -3407,6 +3407,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         reorder: async (target, orderKey) =>
           (await reorderPinnedThread(scopeThreadRef(target.environmentId, target.id), orderKey))
             ._tag === "Success",
+        pin: async (target, orderKey) =>
+          (await pinThread(scopeThreadRef(target.environmentId, target.id), { orderKey }))._tag ===
+          "Success",
         onWaiting: showPersonalPositionWaiting,
         onPositionFailure: showPersonalPositionUnconfirmed,
       });
