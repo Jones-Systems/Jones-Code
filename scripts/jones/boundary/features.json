@@ -5326,12 +5326,11 @@
     {
       "id": "floating-device-panel",
       "tests": [
-        "apps/web/src/jones/device/floatingDevicePanel.test.ts",
-        "apps/web/src/jones/device/FloatingDevicePanel.browser.test.tsx",
+        "apps/web/src/jones/popoutThreads/PopoutWorkspace.browser.test.tsx",
         "apps/web/src/components/preview/agentOpenedPreviews.test.ts",
         "apps/web/src/rightPanelStore.test.ts"
       ],
-      "scope": "A device an agent opens gets a right panel tab beside its floating view, without opening the panel, moving the active tab or restoring a tab the user closed. Opening an otherwise empty panel or choosing Device shows the floating device and ends the float. Tabs added this way carry an optional browser-local marker and go when the device session ends. The shared right panel store, panel actions and device snapshot follower keep small hooks into the Jones modules. No wire, server or database changes."
+      "scope": "A device an agent opens gets a right panel tab beside its floating view, without opening the panel, moving the active tab or restoring a tab the user closed. With Auto-show floating preview off, the panel opens on the device instead, as upstream does, unless it already has a tab or the user closed it. Opening an otherwise empty panel or choosing Device shows the floating device and ends the float. Tabs added this way carry an optional browser-local marker and go when the device session ends. The shared right panel store, panel actions and device snapshot follower keep small hooks into the Jones modules. No wire, server or database changes."
     },
     {
       "id": "device-stream-responsiveness",

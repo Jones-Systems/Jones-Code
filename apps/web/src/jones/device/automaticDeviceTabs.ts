@@ -27,6 +27,30 @@ export function withAutomaticDeviceTab(
 }
 
 /**
+ * Opens the panel on a device an agent opened, for users who turned floating previews off. A
+ * device that already has a tab, or whose tab the user closed, changes nothing.
+ */
+export function withAgentDeviceShown(
+  current: ThreadRightPanelState,
+  target: DeviceTabTarget,
+): ThreadRightPanelState {
+  const id = deviceSurfaceId(target);
+  if (current.dismissedDeviceSurfaceIds?.includes(id)) return current;
+  if (current.surfaces.some((surface) => surface.id === id)) return current;
+  const surface: DeviceSurface = { id, kind: "device", target, automatic: true };
+  // An open device picker tab becomes the device, as when the user picks one there.
+  const hasPicker = current.surfaces.some((entry) => entry.id === "device");
+  return {
+    ...current,
+    isOpen: true,
+    surfaces: hasPicker
+      ? current.surfaces.map((entry) => (entry.id === "device" ? surface : entry))
+      : [...current.surfaces, surface],
+    activeSurfaceId: id,
+  };
+}
+
+/**
  * The panel the user just opened while a device floats: on that device when it has no other tab,
  * even one the user closed before, and otherwise on the user's tab with the device beside it.
  */

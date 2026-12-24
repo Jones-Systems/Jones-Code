@@ -11,7 +11,11 @@ import {
 } from "~/rightPanelStore";
 import { isThreadPoppedOut } from "~/threadPopoutStore";
 
-import { withFloatingDeviceInOpenedPanel, withoutEndedDeviceTabs } from "./automaticDeviceTabs";
+import {
+  withAgentDeviceShown,
+  withFloatingDeviceInOpenedPanel,
+  withoutEndedDeviceTabs,
+} from "./automaticDeviceTabs";
 
 /** The device floating over the chat that owns `threadRef`'s panel. */
 function floatingDevice(threadRef: ScopedThreadRef): DeviceTabTarget | null {
@@ -23,9 +27,20 @@ function floatingDevice(threadRef: ScopedThreadRef): DeviceTabTarget | null {
   return target;
 }
 
-/** Gives a device an agent opened a tab, without opening the panel or changing its active tab. */
-export function addAgentDeviceTab(threadRef: ScopedThreadRef, target: DeviceTabTarget): void {
-  const { byThreadKey, openDevice } = useRightPanelStore.getState();
+/**
+ * Gives a device an agent opened a tab. While devices float, that never opens the panel or changes
+ * its active tab; with floating previews off, the panel opens on the device instead.
+ */
+export function addAgentDeviceTab(
+  threadRef: ScopedThreadRef,
+  target: DeviceTabTarget,
+  options: { readonly autoShowFloatingPreview: boolean },
+): void {
+  const { byThreadKey, openDevice, updateDeviceTabs } = useRightPanelStore.getState();
+  if (!options.autoShowFloatingPreview) {
+    updateDeviceTabs(threadRef, (current) => withAgentDeviceShown(current, target));
+    return;
+  }
   const { activeSurfaceId, surfaces } = selectThreadRightPanelState(byThreadKey, threadRef);
   // A pop-out hides conversation tabs, so its panel looks closed while it has no other tab. A new
   // tab would open it; opening the panel there adds the floating device instead.

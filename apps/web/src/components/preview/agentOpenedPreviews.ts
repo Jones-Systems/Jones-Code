@@ -247,9 +247,9 @@ function hasLiveSession(
 }
 
 /**
- * A device the agent opens becomes a panel tab, and floats over its thread's chat
- * unless the open panel shows it or floating previews are off; sheet layouts get
- * neither. A session without a device summary yet stays out of the baseline so a
+ * A device the agent opens floats over its thread's chat and waits in a panel tab,
+ * unless the open panel shows it. With floating previews off, the panel opens on it
+ * instead; sheet layouts get neither. A session without a device summary yet stays out of the baseline so a
  * later snapshot opens it. Floats and automatic tabs whose session ended close here.
  */
 export function applyDeviceSnapshot(
@@ -300,7 +300,7 @@ export function applyDeviceSnapshot(
       platform: device.platform,
       name: device.name,
     };
-    addAgentDeviceTab(threadRef, target);
+    addAgentDeviceTab(threadRef, target, options);
     const source: PreviewMiniPlayerSource = { kind: "device", ...target };
     if (options.autoShowFloatingPreview && !panelShows(threadRef, source)) {
       usePreviewMiniPlayerStore.getState().open(threadRef, source);

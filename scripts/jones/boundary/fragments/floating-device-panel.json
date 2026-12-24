@@ -3,9 +3,7 @@
   "feature": "floating-device-panel",
   "jonesOwnedPaths": [
     "apps/web/src/jones/device/automaticDeviceTabs.ts",
-    "apps/web/src/jones/device/floatingDevicePanel.ts",
-    "apps/web/src/jones/device/floatingDevicePanel.test.ts",
-    "apps/web/src/jones/device/FloatingDevicePanel.browser.test.tsx"
+    "apps/web/src/jones/device/floatingDevicePanel.ts"
   ],
   "hookPaths": ["apps/web/src/components/preview/agentOpenedPreviews.ts"],
   "tombstones": [],
