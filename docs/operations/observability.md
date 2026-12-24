@@ -42,6 +42,12 @@ server starts: production and explicitly configured homes use
 `<worktree>/.t3/userdata/logs/server.trace.ndjson`, and an implicit dev run outside a linked
 worktree uses `~/.t3/dev/logs/server.trace.ndjson`.
 
+The main trace can rotate within minutes on a busy server, so two smaller logs beside it, in the
+same format, last longer. `failed-spans.ndjson` keeps every span that ended in failure (20 MB in
+total), and `slow-spans.ndjson` keeps every span of one second or longer (8 MiB in total). Look in
+the failed-span log first for a thread that did not start. **Settings → Diagnostics** includes its
+failures. `t3 trace summary` does not, unless `T3CODE_TRACE_FILE` names that file.
+
 Important fields common to both record types:
 
 - `type`: `effect-span` or `otlp-span`
@@ -243,7 +249,7 @@ T3 Code. The installed Jones build's `t3 triage` playbook targets Jones source a
 keeps server and client build attribution separate, and requires explicit permission
 for bounded private-state inspection and diagnostic uploads. Start with bounded local
 trace summaries and this guide; see
-[`triagePrompt.ts`](../../apps/server/src/cli/triagePrompt.ts).
+[`triagePrompt.ts`](../../apps/server/src/triage/triagePrompt.ts).
 
 ### Option 1: Local Traces Only
 

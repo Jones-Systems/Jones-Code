@@ -9675,6 +9675,16 @@
   "acceecbca182eb36": "Search checkouts",
   "5e169fb3b957638c": "Project scope",
   "3a062e698b951ddc": "Unavailable project",
+  "54d460870b1e99f7": "Workstream name",
+  "cc580deec4e2bcd4": "No profile",
+  "963bc8635bed1180": ["Profile for new Workstream: ", ["name"]],
+  "ff45421155abc119": [["name"], " was created without a profile"],
+  "47e2d1769b1baa13": [["name"], " was created in ", ["profile"]],
+  "7090b827e5b16e8f": "Show All",
+  "fa2e4e274db46b39": ["Show ", ["profile"]],
+  "b647f53a6b1b9128": "Icon",
+  "017d5aa3312d41f0": ["Icon: ", ["name"]],
+  "deb26e2d9211f2f9": "Add an icon",
   "4621c679ba854397": [
     {
       "t": "span",
