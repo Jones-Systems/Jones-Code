@@ -2857,7 +2857,7 @@ function layerStartEffectWorker(
                 get: () => Effect.succeedNone,
                 ...absentOptional<ProviderSessionManager.ProviderSessionManagerV2["Service"]>(
                   "captureThreadRetirement",
-                  "proveThreadWriterAbsent",
+                  "proveThreadWriterEnded",
                 ),
               }),
               Layer.mock(ProviderTurnControlService.ProviderTurnControlServiceV2)(control),

@@ -799,7 +799,7 @@ const holdWithoutRetirement = (
   proofs: Partial<
     Pick<
       Parameters<RestartPreparation.RestartPreparation["Service"]["run"]>[0],
-      "captureRetirement" | "proveWriterAbsent"
+      "captureRetirement" | "proveWriterEnded"
     >
   > = {},
   beforeHold: Effect.Effect<unknown> = Effect.void,
@@ -874,23 +874,23 @@ it.effect("a Stop of another runtime, or one with an unknown result, keeps the h
   }).pipe(Effect.provide(testLayer)),
 );
 
-it.effect("the hold clears once the old session's writer is proved gone, never by waiting", () =>
+it.effect("the hold clears once the old runtime is proved ended, never by waiting", () =>
   Effect.gen(function* () {
     const f = yield* fixture();
     const generations: Array<string | undefined> = [];
-    let absent = false;
+    let ended = false;
     yield* holdWithoutRetirement(f, {
       captureRetirement: () => Effect.succeed(null),
-      proveWriterAbsent: (generation) =>
+      proveWriterEnded: (generation) =>
         Effect.sync(() => {
           generations.push(generation);
-          return absent;
+          return ended;
         }),
     });
     yield* assertHeld(f);
     yield* TestClock.adjust("6 hours");
     yield* assertHeld(f);
-    absent = true;
+    ended = true;
     yield* f.preparation.assertThreadOpen(f.target.threadId);
     assert.deepEqual(new Set(generations), new Set([f.binding.runtimeGeneration]));
   }).pipe(Effect.provide(testLayer)),
@@ -942,4 +942,113 @@ it.effect.each(["ready", "pending", "wrong capture", "wrong receipt"] as const)(
       }
       assert.equal(observations, mode === "wrong capture" ? 0 : 1);
     }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect.each([
+  { clearedBy: "Stop", captured: "late", observation: "pending" },
+  { clearedBy: "Stop", captured: "late", observation: "failing" },
+  { clearedBy: "Stop", captured: "before the hold", observation: "failing" },
+  { clearedBy: "proof of closure", captured: "late", observation: "failing" },
+] as const)(
+  "clearing a hold by $clearedBy ends its $observation observer (captured $captured)",
+  ({ clearedBy, captured, observation }) =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      let available = captured === "before the hold";
+      let ended = false;
+      let observations = 0;
+      let running = 0;
+      const awaitRetired = Effect.suspend(() => {
+        observations += 1;
+        running += 1;
+        return observation === "pending"
+          ? Effect.never
+          : Effect.fail(
+              new ProviderAdapterCloseSessionError({
+                driver: f.binding.driver,
+                providerSessionId: f.binding.providerSessionId,
+                cause: "synthetic unconfirmed exit",
+              }),
+            );
+      }).pipe(Effect.ensuring(Effect.sync(() => (running -= 1))));
+      yield* holdWithoutRetirement(f, {
+        captureRetirement: () =>
+          Effect.sync(() => (available ? { binding: f.binding, awaitRetired } : null)),
+        proveWriterEnded: () => Effect.sync(() => ended),
+      });
+      available = true;
+      const first = yield* assertHeld(f).pipe(Effect.forkScoped);
+      yield* TestClock.adjust("3 seconds");
+      yield* Fiber.join(first);
+      assert.isAbove(observations, 0);
+      if (clearedBy === "Stop") yield* f.preparation.resolveAfterTeardown(f.binding);
+      else ended = true;
+      yield* f.preparation.assertThreadOpen(f.target.threadId);
+      const before = observations;
+      yield* TestClock.adjust("1 hour");
+      assert.equal(observations, before);
+      assert.equal(running, 0);
+    }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("a Stop during the receipt lookup clears the hold and starts no observer", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture();
+    const lookup = { entered: yield* Deferred.make<void>(), release: yield* Deferred.make<void>() };
+    let available = false;
+    let observations = 0;
+    yield* holdWithoutRetirement(f, {
+      captureRetirement: () =>
+        Effect.gen(function* () {
+          if (!available) return null;
+          yield* Deferred.succeed(lookup.entered, undefined);
+          yield* Deferred.await(lookup.release);
+          return {
+            binding: f.binding,
+            awaitRetired: Effect.suspend(() => {
+              observations += 1;
+              return Effect.never;
+            }),
+          };
+        }),
+    });
+    available = true;
+    const open = yield* f.preparation.assertThreadOpen(f.target.threadId).pipe(Effect.forkScoped);
+    yield* Deferred.await(lookup.entered);
+    yield* f.preparation.resolveAfterTeardown(f.binding);
+    yield* Deferred.succeed(lookup.release, undefined);
+    yield* TestClock.adjust("1 second");
+    yield* Fiber.join(open);
+    assert.equal(observations, 0);
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("an observer outlives the interrupted start that began it", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture();
+    const observed = yield* Deferred.make<void>();
+    const closed = yield* Deferred.make<RuntimeRetirementReceipt>();
+    let available = false;
+    yield* holdWithoutRetirement(f, {
+      captureRetirement: () =>
+        Effect.sync(() =>
+          available
+            ? {
+                binding: f.binding,
+                awaitRetired: Deferred.succeed(observed, undefined).pipe(
+                  Effect.andThen(Deferred.await(closed)),
+                ),
+              }
+            : null,
+        ),
+    });
+    available = true;
+    const start = yield* f.preparation.assertThreadOpen(f.target.threadId).pipe(Effect.forkScoped);
+    yield* Deferred.await(observed);
+    yield* Fiber.interrupt(start);
+    const receipt: RuntimeRetirementReceipt = { binding: f.binding, evidence: "producer_exited" };
+    yield* Deferred.succeed(closed, receipt);
+    yield* TestClock.adjust("1 second");
+    yield* f.preparation.assertThreadOpen(f.target.threadId);
+  }).pipe(Effect.provide(testLayer)),
 );

@@ -20092,6 +20092,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           getModelContextWindow: (selection) => claudeContextWindow(selection) ?? undefined,
           eventOriginMode: "captured",
           events: Stream.fromEffectRepeat(Queue.take(events)),
+          closeProvesNativeExit: true,
           awaitLateRetirement: Effect.suspend(() =>
             Effect.forEach([...queryRetirements], (query) => query.retired, { discard: true }),
           ).pipe(

@@ -615,8 +615,15 @@ const scenario = (
           yield* prove({ threadId: bystander, providerSessionId, runtimeGeneration: earlier }),
         );
         assert.isFalse(yield* prove({ threadId, providerSessionId, runtimeGeneration: earlier }));
+        const proveEnded = sessions.proveThreadWriterEnded!;
+        assert.isFalse(yield* proveEnded({ threadId, providerSessionId, runtimeGeneration }));
         // The source runtime ends before any switch, so no retirement receipt is ever retained.
         yield* sessions.close(providerSessionId);
+        assert.isTrue(yield* proveEnded({ threadId, providerSessionId, runtimeGeneration }));
+        for (const unproved of [undefined, earlier])
+          assert.isFalse(
+            yield* proveEnded({ threadId, providerSessionId, runtimeGeneration: unproved }),
+          );
         yield* awaitTrace("source producer exit", (traces) =>
           traces.some(
             (trace) => trace.method === "synthetic/exit" && trace.processId === sourceProcess,

@@ -184,10 +184,8 @@ export class RestartPreparation extends Context.Service<
       readonly captureRetirement?: (
         binding: ProviderRuntimeBinding,
       ) => Effect.Effect<CapturedRuntimeRetirement | null, ProviderSessionManagerV2Error>;
-      /** True only when the session manager proves the old session's writer for this thread ended. */
-      readonly proveWriterAbsent?: (
-        runtimeGeneration: string | undefined,
-      ) => Effect.Effect<boolean>;
+      /** True only when the session manager proves that exact runtime generation ended. */
+      readonly proveWriterEnded?: (runtimeGeneration: string | undefined) => Effect.Effect<boolean>;
     }) => Effect.Effect<
       void,
       | RestartPreparationError
@@ -222,37 +220,47 @@ const make = Effect.gen(function* () {
     readonly retirement: CapturedRuntimeRetirement | null;
     readonly stage: "interrupt" | "detach";
     readonly readRetirement: Effect.Effect<CapturedRuntimeRetirement | null>;
-    readonly writerAbsent: Effect.Effect<boolean>;
-    lateRetirementObserved?: true;
+    readonly writerEnded: Effect.Effect<boolean>;
+    /** Set before the observer starts, so concurrent callers share one. */
+    observed?: true;
+    observer?: Fiber.Fiber<unknown>;
   };
   const holds = new Map<string, Hold>();
-  // Outlives the caller. Only an exact receipt clears the hold, whenever it arrives.
-  const observeRetirement = Effect.fn("RestartPreparation.observeRetirement")(function* (
-    id: string,
-    hold: Hold,
-    retirement: CapturedRuntimeRetirement,
-  ) {
-    return yield* Effect.gen(function* () {
-      const observation = yield* retirement.awaitRetired.pipe(Effect.forkChild);
-      const result = yield* Fiber.await(observation);
-      return Exit.isFailure(result) ? yield* Effect.fail(result.cause) : result.value;
-    }).pipe(
-      // oxlint-disable-next-line t3code/no-unbounded-retry -- legacy Jones retry is bounded by its caller's lifetime
-      Effect.retry({ schedule: Schedule.spaced("1 second") }),
-      Effect.tap((receipt) =>
-        Effect.sync(() => {
-          if (
-            holds.get(id) === hold &&
-            hold.binding !== undefined &&
-            sameBinding(hold.binding, receipt.binding)
-          )
-            holds.delete(id);
-        }),
-      ),
-      Effect.ignoreCause,
-      Effect.forkIn(scope, { uninterruptible: false }),
-    );
-  });
+  const isCurrent = (id: string, hold: Hold) => holds.get(id) === hold;
+  // The only way a hold leaves the map, so its observer cannot outlive it.
+  const release = (id: string, hold: Hold) => {
+    if (isCurrent(id, hold)) holds.delete(id);
+    hold.observer?.interruptUnsafe();
+  };
+  // Outlives the caller but not the hold. Only an exact receipt clears the hold, whenever it arrives.
+  const observeRetirement = Effect.fn("RestartPreparation.observeRetirement")(
+    function* (id: string, hold: Hold, retirement: CapturedRuntimeRetirement) {
+      if (hold.observed || !isCurrent(id, hold)) return;
+      hold.observed = true;
+      const observer = yield* Effect.gen(function* () {
+        const observation = yield* retirement.awaitRetired.pipe(Effect.forkChild);
+        const result = yield* Fiber.await(observation);
+        return Exit.isFailure(result) ? yield* Effect.fail(result.cause) : result.value;
+      }).pipe(
+        // oxlint-disable-next-line t3code/no-unbounded-retry -- legacy Jones retry is bounded by the hold's lifetime
+        Effect.retry({ schedule: Schedule.spaced("1 second") }),
+        Effect.tap((receipt) =>
+          Effect.sync(() => {
+            if (hold.binding !== undefined && sameBinding(hold.binding, receipt.binding))
+              release(id, hold);
+          }),
+        ),
+        Effect.ignoreCause,
+        Effect.forkIn(scope, { uninterruptible: false }),
+      );
+      hold.observer = observer;
+      // The hold can be released while the observer is being forked.
+      if (!isCurrent(id, hold)) observer.interruptUnsafe();
+      return observer;
+    },
+    // A caller interrupted here must not leave an observer the hold does not know about.
+    (effect) => Effect.uninterruptible(effect),
+  );
   // A hold set without a captured retirement has no observer, and resolveAfterTeardown reports
   // only a Stop that finishes later. So each start reads the exact proofs recorded since.
   const clearIfRuntimeEnded = Effect.fn("RestartPreparation.clearIfRuntimeEnded")(function* (
@@ -263,16 +271,13 @@ const make = Effect.gen(function* () {
     const stopped =
       hold.binding !== undefined &&
       (yield* sink.hasStoppedRuntime(hold.binding).pipe(Effect.orElseSucceed(() => false)));
-    if (stopped || (yield* hold.writerAbsent)) {
-      if (holds.get(id) === hold) holds.delete(id);
-      return;
-    }
-    if (hold.lateRetirementObserved) return;
+    if (stopped || (yield* hold.writerEnded)) return release(id, hold);
+    if (hold.observed) return;
     const retirement = yield* hold.readRetirement;
-    if (retirement === null || hold.lateRetirementObserved) return;
-    hold.lateRetirementObserved = true;
+    if (retirement === null) return;
     const observer = yield* observeRetirement(id, hold, retirement);
-    yield* Fiber.await(observer).pipe(Effect.timeoutOption(LATE_RECEIPT_WAIT));
+    if (observer !== undefined)
+      yield* Fiber.await(observer).pipe(Effect.timeoutOption(LATE_RECEIPT_WAIT));
   });
   const assertThreadOpen = Effect.fn("RestartPreparation.assertThreadOpen")(function* (
     threadId: ThreadId,
@@ -290,12 +295,12 @@ const make = Effect.gen(function* () {
           current.providerTurn.runAttemptId === hold.target.interruptedAttemptId &&
           current.providerTurn.status !== "running"
         ) {
-          holds.delete(id);
+          release(id, hold);
           continue;
         }
       }
       yield* clearIfRuntimeEnded(id, hold);
-      if (holds.get(id) !== hold) continue;
+      if (!isCurrent(id, hold)) continue;
       return yield* new RestartThreadHeld({ threadId, stage: hold.stage });
     }
   });
@@ -321,7 +326,7 @@ const make = Effect.gen(function* () {
               ([key, value]) => binding[key as keyof ProviderRuntimeBinding] === value,
             )
           )
-            holds.delete(id);
+            release(id, hold);
         }
       }),
     ),
@@ -332,7 +337,7 @@ const make = Effect.gen(function* () {
       start,
       captureStop,
       captureRetirement,
-      proveWriterAbsent,
+      proveWriterEnded,
     }: Parameters<RestartPreparation["Service"]["run"]>[0]) {
       const { request, threadId } = effect;
       const committed = yield* events
@@ -633,9 +638,10 @@ const make = Effect.gen(function* () {
               retirement,
               stage,
               readRetirement,
-              writerAbsent:
-                proveWriterAbsent?.(binding?.runtimeGeneration) ?? Effect.succeed(false),
+              writerEnded: proveWriterEnded?.(binding?.runtimeGeneration) ?? Effect.succeed(false),
             };
+            const replaced = holds.get(effect.id);
+            if (replaced !== undefined) release(effect.id, replaced);
             holds.set(effect.id, hold);
             // Keep the original observer after detach returns; missing manager state is never retirement proof.
             if (stage === "detach" && retirement !== null)

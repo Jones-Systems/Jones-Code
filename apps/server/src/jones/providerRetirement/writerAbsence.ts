@@ -1,4 +1,7 @@
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
+
+type WriterRuntime = Pick<ProviderAdapterSessionRuntime, "closeProvesNativeExit">;
 
 /**
  * Whether this server process can still hold the provider writer a thread recorded. A writer
@@ -25,17 +28,44 @@ export function writerProvablyAbsent(facts: {
 /** Process-lifetime facts the proof needs after a detach or a failed load erased live state. */
 export function makeWriterPresence() {
   const issuedGenerations = new Set<string>();
+  // Keyed by the session lifetime that issued them: a session key can be reopened by another.
+  const generationsByOwner = new WeakMap<object, Set<string>>();
+  const endedGenerations = new Set<string>();
   // Kept after detach: a runtime's native thread can outlive this thread's attachment.
   const attachedThreads = new WeakMap<object, Set<ThreadId>>();
   return {
-    issue: (generation: string) => {
+    issue: (generation: string, owner: object) => {
       issuedGenerations.add(generation);
+      const generations = generationsByOwner.get(owner) ?? new Set<string>();
+      generations.add(generation);
+      generationsByOwner.set(owner, generations);
+    },
+    /** Call once the owner's scope closed. Only an adapter that vouches for its close is proof. */
+    closed: (owner: { readonly runtime: WriterRuntime | undefined }) => {
+      if (owner.runtime?.closeProvesNativeExit !== true) return;
+      for (const generation of generationsByOwner.get(owner) ?? [])
+        endedGenerations.add(generation);
     },
     attach: (runtime: object, threadId: ThreadId) => {
       const threads = attachedThreads.get(runtime) ?? new Set<ThreadId>();
       threads.add(threadId);
       attachedThreads.set(runtime, threads);
     },
+    /**
+     * Positive evidence that the exact generation ended, unlike `provablyAbsent`, which reads
+     * missing state. An unknown generation or a thread attached again stays unproved.
+     */
+    provablyEnded: (input: {
+      readonly threadId: ThreadId;
+      readonly runtimeGeneration: string | undefined;
+      readonly retirementPending: boolean;
+      readonly runtime: object | undefined;
+    }) =>
+      input.runtimeGeneration !== undefined &&
+      endedGenerations.has(input.runtimeGeneration) &&
+      !input.retirementPending &&
+      (input.runtime === undefined ||
+        attachedThreads.get(input.runtime)?.has(input.threadId) !== true),
     provablyAbsent: (input: {
       readonly threadId: ThreadId;
       readonly runtimeGeneration: string | undefined;

@@ -1459,6 +1459,12 @@ export interface ProviderAdapterSessionRuntime {
    */
   readonly awaitLateRetirement?: Effect.Effect<void> | undefined;
   /**
+   * True when a session close that succeeds, or later completes `awaitLateRetirement`, proves
+   * that every native turn this session started has ended. Leave it unset when teardown ignores
+   * a failed abort or exit check, or when the work runs on a server that outlives the session.
+   */
+  readonly closeProvesNativeExit?: boolean;
+  /**
    * True while this shared process refuses every new conversation over an earlier unconfirmed
    * start, so a new one needs its own process.
    */

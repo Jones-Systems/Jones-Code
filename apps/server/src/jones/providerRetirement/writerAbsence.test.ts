@@ -49,7 +49,7 @@ it("remembers issued generations and attachments for the life of each runtime", 
     readonly runtime: object | undefined;
     readonly runtimeGeneration: string | undefined;
   }) => presence.provablyAbsent({ ...input, threadId, retirementPending: false });
-  presence.issue("generation-issued-here");
+  presence.issue("generation-issued-here", {});
   presence.attach(runtime, threadId);
   // The runtime attached the thread, so even an earlier process's generation stays unknown.
   assert.isFalse(prove({ runtime, runtimeGeneration: "earlier-process-generation" }));
@@ -58,4 +58,38 @@ it("remembers issued generations and attachments for the life of each runtime", 
   assert.isFalse(prove({ runtime: replacement, runtimeGeneration: "generation-issued-here" }));
   assert.isFalse(prove({ runtime: replacement, runtimeGeneration: undefined }));
   assert.isTrue(prove({ runtime: undefined, runtimeGeneration: "generation-issued-here" }));
+});
+
+it("proves only the exact generation of a session whose adapter vouches for its close", () => {
+  const presence = makeWriterPresence();
+  const threadId = ThreadId.make("held-thread");
+  const ended = (
+    runtimeGeneration: string | undefined,
+    facts: { readonly runtime?: object; readonly retirementPending?: boolean } = {},
+  ) =>
+    presence.provablyEnded({
+      threadId,
+      runtimeGeneration,
+      retirementPending: facts.retirementPending ?? false,
+      runtime: facts.runtime,
+    });
+  const local = { runtime: { closeProvesNativeExit: true } };
+  const external = { runtime: {} };
+  const neverOpened = { runtime: undefined };
+  presence.issue("local", local);
+  presence.issue("external", external);
+  presence.issue("never-opened", neverOpened);
+  // No live session is missing state, not evidence.
+  assert.isFalse(ended("local"));
+  for (const owner of [local, external, neverOpened]) presence.closed(owner);
+  assert.isTrue(ended("local"));
+  for (const generation of ["external", "never-opened", "earlier-process", undefined])
+    assert.isFalse(ended(generation));
+  // Another thread may reopen the session key; this thread attaching again is a new writer.
+  const reopened = {};
+  presence.attach(reopened, ThreadId.make("sibling"));
+  assert.isTrue(ended("local", { runtime: reopened }));
+  presence.attach(reopened, threadId);
+  assert.isFalse(ended("local", { runtime: reopened }));
+  assert.isFalse(ended("local", { retirementPending: true }));
 });

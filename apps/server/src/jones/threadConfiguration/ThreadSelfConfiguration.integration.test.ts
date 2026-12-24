@@ -2048,98 +2048,142 @@ it.live.each(["interrupt", "plan"] as const)(
     ),
 );
 
-it.live(
-  "A8 failed owner interrupt prevents a second execution until the old session has closed",
-  () =>
-    scenario("owner-interrupt-failure", true, ({ threadId, state, sql }) =>
-      Effect.gen(function* () {
-        const orchestrator = yield* Orchestrator.OrchestratorV2;
-        const worker = yield* Worker.OrchestrationEffectWorkerV2;
-        const effects = yield* Outbox.EffectOutboxV2;
-        yield* Ref.update(state, (s) => ({ ...s, failInterrupt: true }));
-        const failed = yield* observeRun(threadId, 1, "failed");
-        const command = {
-          ...messageCommand(threadId, "owner:interrupt-fails"),
-          modelSelection: replacement,
-          modelSelectionExplicit: true,
-          deliveryIntent: "auto" as const,
-        };
-        yield* orchestrator.dispatch(command).pipe(withOwnerSelectionIngress);
-        yield* Fiber.join(failed);
-        yield* worker.drain();
-        const restarts = (yield* effects.listByCommandId(command.commandId)).filter(
-          (effect) => effect.request.type === "provider-turn.restart",
-        );
-        assert.lengthOf(restarts, 1);
-        yield* effects.awaitSettled(restarts[0]!.id);
-        const after = yield* orchestrator.getThreadProjection(threadId);
-        assert.lengthOf(after.runs, 1);
-        assert.lengthOf(after.attempts, 2);
-        assert.equal(after.attempts.find((a) => a.reason === "initial")?.status, "superseded");
-        assert.equal(after.attempts.find((a) => a.reason === "steering_restart")?.status, "failed");
-        assert.isTrue(
-          after.turnItems.some(
-            (item) =>
-              item.type === "error" && item.failure.message.includes("replacement was not started"),
-          ),
-        );
-        const outbox = yield* sql<{
-          status: string;
-          attempt_count: number;
-        }>`SELECT status, attempt_count FROM orchestration_v2_effect_outbox WHERE command_id = ${command.commandId}`;
-        assert.isTrue(
-          outbox.some((effect) => effect.status === "failed" && effect.attempt_count === 1),
-        );
-        yield* orchestrator.dispatch(command).pipe(withOwnerSelectionIngress);
-        yield* worker.drain();
-        assert.lengthOf((yield* Ref.get(state)).started, 1);
-        assert.lengthOf((yield* Ref.get(state)).interrupted ?? [], 1);
-        assert.equal((yield* Ref.get(state)).closedSessionCount, 0);
-        const second = yield* observeRun(threadId, 2, "failed");
-        yield* orchestrator
-          .dispatch({
-            ...messageCommand(threadId, "owner:held-after-failure"),
-            dispatchMode: { type: "start_immediately" },
-          })
-          .pipe(withOwnerSelectionIngress);
-        yield* Fiber.join(second);
-        yield* worker.drain();
-        assert.lengthOf((yield* Ref.get(state)).started, 1);
-        const held = yield* orchestrator.getThreadProjection(threadId);
-        assert.isTrue(
-          held.turnItems.some(
-            (item) =>
-              item.type === "error" &&
-              item.title === "Provider restart is held" &&
-              item.failure.message.includes("unresolved restart interrupt"),
-          ),
-        );
+it.live.each([
+  { after: "closed with proof", reopened: false, proved: true },
+  { after: "closed, then reopened by a sibling", reopened: true, proved: true },
+  { after: "closed without proof its turn ended", reopened: false, proved: false },
+] as const)(
+  "A8 failed owner interrupt prevents a second execution until the old session has $after",
+  ({ reopened, proved }) =>
+    scenario(
+      `owner-interrupt-failure-${reopened}-${proved}`,
+      true,
+      ({ threadId, state, sql }) =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* Worker.OrchestrationEffectWorkerV2;
+          const effects = yield* Outbox.EffectOutboxV2;
+          yield* Ref.update(state, (s) => ({ ...s, failInterrupt: true }));
+          const failed = yield* observeRun(threadId, 1, "failed");
+          const command = {
+            ...messageCommand(threadId, "owner:interrupt-fails"),
+            modelSelection: replacement,
+            modelSelectionExplicit: true,
+            deliveryIntent: "auto" as const,
+          };
+          yield* orchestrator.dispatch(command).pipe(withOwnerSelectionIngress);
+          yield* Fiber.join(failed);
+          yield* worker.drain();
+          const restarts = (yield* effects.listByCommandId(command.commandId)).filter(
+            (effect) => effect.request.type === "provider-turn.restart",
+          );
+          assert.lengthOf(restarts, 1);
+          yield* effects.awaitSettled(restarts[0]!.id);
+          const after = yield* orchestrator.getThreadProjection(threadId);
+          assert.lengthOf(after.runs, 1);
+          assert.lengthOf(after.attempts, 2);
+          assert.equal(after.attempts.find((a) => a.reason === "initial")?.status, "superseded");
+          assert.equal(
+            after.attempts.find((a) => a.reason === "steering_restart")?.status,
+            "failed",
+          );
+          assert.isTrue(
+            after.turnItems.some(
+              (item) =>
+                item.type === "error" &&
+                item.failure.message.includes("replacement was not started"),
+            ),
+          );
+          const outbox = yield* sql<{
+            status: string;
+            attempt_count: number;
+          }>`SELECT status, attempt_count FROM orchestration_v2_effect_outbox WHERE command_id = ${command.commandId}`;
+          assert.isTrue(
+            outbox.some((effect) => effect.status === "failed" && effect.attempt_count === 1),
+          );
+          yield* orchestrator.dispatch(command).pipe(withOwnerSelectionIngress);
+          yield* worker.drain();
+          assert.lengthOf((yield* Ref.get(state)).started, 1);
+          assert.lengthOf((yield* Ref.get(state)).interrupted ?? [], 1);
+          assert.equal((yield* Ref.get(state)).closedSessionCount, 0);
+          const second = yield* observeRun(threadId, 2, "failed");
+          yield* orchestrator
+            .dispatch({
+              ...messageCommand(threadId, "owner:held-after-failure"),
+              dispatchMode: { type: "start_immediately" },
+            })
+            .pipe(withOwnerSelectionIngress);
+          yield* Fiber.join(second);
+          yield* worker.drain();
+          assert.lengthOf((yield* Ref.get(state)).started, 1);
+          const held = yield* orchestrator.getThreadProjection(threadId);
+          assert.isTrue(
+            held.turnItems.some(
+              (item) =>
+                item.type === "error" &&
+                item.title === "Provider restart is held" &&
+                item.failure.message.includes("unresolved restart interrupt"),
+            ),
+          );
 
-        // An ordinary close reports no teardown to the hold; the next start must look for its proof.
-        const sessions = yield* Sessions.ProviderSessionManagerV2;
-        yield* sessions.close((yield* Ref.get(state)).started[0]!.sessionId);
-        assert.equal((yield* Ref.get(state)).closedSessionCount, 1);
-        const third = yield* (yield* Sink.EventSinkV2).stream({ threadId }).pipe(
-          Stream.filter(
-            ({ event }) =>
-              event.type === "run.updated" &&
-              event.payload.ordinal === 3 &&
-              event.payload.completedAt !== null,
-          ),
-          Stream.take(1),
-          Stream.runDrain,
-          Effect.forkScoped,
-        );
-        yield* orchestrator
-          .dispatch({
-            ...messageCommand(threadId, "owner:sent-after-close"),
-            dispatchMode: { type: "start_immediately" },
-          })
-          .pipe(withOwnerSelectionIngress);
-        yield* Fiber.join(third);
-        yield* worker.drain();
-        assert.lengthOf((yield* Ref.get(state)).started, 2);
-      }),
+          // An ordinary close reports no teardown to the hold; the next start must look for its proof.
+          const sessions = yield* Sessions.ProviderSessionManagerV2;
+          const sessionId = (yield* Ref.get(state)).started[0]!.sessionId;
+          yield* Ref.update(state, (s) => ({ ...s, closeWithoutProof: !proved }));
+          yield* sessions.close(sessionId);
+          assert.equal((yield* Ref.get(state)).closedSessionCount, 1);
+          if (reopened) {
+            const source = held.thread;
+            const sibling = ThreadId.make("owner-interrupt-failure-sibling");
+            yield* orchestrator.dispatch({
+              type: "thread.create",
+              commandId: CommandId.make("held-sibling-create"),
+              threadId: sibling,
+              projectId: source.projectId,
+              title: "Sibling",
+              modelSelection: replacementSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: source.worktreePath,
+              createdBy: "user",
+              creationSource: "web",
+            });
+            const siblingDone = yield* observeRun(sibling, 1, "completed");
+            yield* orchestrator.dispatch({
+              ...messageCommand(sibling, "held-sibling-start"),
+              dispatchMode: { type: "start_immediately" },
+            });
+            yield* Fiber.join(siblingDone);
+            yield* worker.drain();
+            assert.equal((yield* Ref.get(state)).started.at(-1)?.sessionId, sessionId);
+          }
+          const startedBefore = (yield* Ref.get(state)).started.length;
+          const third = yield* observeRun(threadId, 3, proved ? "completed" : "failed");
+          yield* orchestrator
+            .dispatch({
+              ...messageCommand(threadId, "owner:sent-after-close"),
+              // Without proof the old turn may still run, so another provider must not start either.
+              modelSelection: proved
+                ? replacement
+                : { ...initialSelection, instanceId: ProviderInstanceId.make("target-provider") },
+              modelSelectionExplicit: true,
+              dispatchMode: { type: "start_immediately" },
+            })
+            .pipe(withOwnerSelectionIngress);
+          yield* Fiber.join(third);
+          yield* worker.drain();
+          assert.lengthOf((yield* Ref.get(state)).started, startedBefore + (proved ? 1 : 0));
+          if (!proved) {
+            const refused = (yield* orchestrator.getThreadProjection(threadId)).turnItems.filter(
+              (item) => item.type === "error" && item.title === "Provider restart is held",
+            );
+            assert.lengthOf(refused, 2);
+          }
+        }),
+      proved ? undefined : { driver: "claude-code", compatible: false },
+      undefined,
+      reopened,
     ),
 );
 

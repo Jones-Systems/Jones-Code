@@ -126,9 +126,15 @@ closure within the same 110 seconds, whichever provider it selects. An exit
 that is never proven keeps the fence.
 
 A failed restart holds its thread. When no retirement was captured at that
-moment, each later start looks again: a recorded Stop of that exact runtime, the
-session manager's proof that its writer is gone, or a receipt captured since.
-Elapsed time or proof for another runtime keeps the hold.
+moment, each later start looks again: a recorded Stop of that exact runtime,
+proof that its generation closed, or a receipt captured since. Elapsed time or
+proof for another runtime keeps the hold.
+
+A closed session is proof only when its adapter sets `closeProvesNativeExit`,
+which promises that a turn or process still running makes the close fail. Codex,
+Claude and Cursor set it. ACP, Pi, Muse and OpenCode do not: their teardown only
+logs a failed kill or abort, and OpenCode's server can outlive the session. Their
+held threads need a persisted end of the turn, a retirement receipt or Stop.
 
 A switch that opens a new conversation from the transcript shares no native
 history with the previous writer, so it needs proof only that the thread is

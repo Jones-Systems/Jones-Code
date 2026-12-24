@@ -3412,3 +3412,27 @@ it.live.each([true, false])("opens an authenticated OpenCode session (external=%
     assert.equal(managedStarts, external ? 0 : 1);
   }).pipe(Effect.scoped, Effect.provide(testLayer)),
 );
+
+// Jones: a refused abort is only logged, so a clean close must not read as "the turn ended".
+it.effect("closes after a refused external abort without claiming its turn ended", () =>
+  Effect.gen(function* () {
+    let aborts = 0;
+    const session = yield* Effect.scoped(
+      Effect.gen(function* () {
+        const { harness, thread } = yield* openHarness({
+          suffix: "external-abort-refused",
+          session: {
+            abort: async () => {
+              aborts += 1;
+              throw new Error("abort refused");
+            },
+          },
+        });
+        yield* thread.startTurn("hello");
+        return harness.session;
+      }),
+    );
+    assert.equal(aborts, 1);
+    assert.isNotTrue(session.closeProvesNativeExit);
+  }).pipe(Effect.provide(testLayer)),
+);
