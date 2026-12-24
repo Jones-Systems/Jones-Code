@@ -1314,7 +1314,7 @@
       "id": "sidebar-profiles",
       "tests": [
         "packages/client-runtime/src/jones/sidebarProfiles/controller.test.ts",
-        "apps/server/src/jones/sidebarProfiles/service.test.ts",
+        "apps/server/src/jones/workstreams/personal/service.test.ts",
         "apps/server/src/jones/persistence/Migrations.test.ts",
         "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
         "apps/server/src/jones/updates/migrationPlan.test.ts",
