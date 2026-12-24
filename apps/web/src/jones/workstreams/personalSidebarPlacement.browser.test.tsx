@@ -1595,10 +1595,6 @@ it.each([
           const divider = lane(group)?.querySelector("[data-personal-pinned-divider]");
           expect(divider?.previousElementSibling).toBe(row("pin-b"));
           expect(divider?.nextElementSibling).toBe(row("active-a"));
-          expect(await dropAt(row("active-c"), row("pin-a"))).toBe(false);
-          expect(assign).not.toHaveBeenCalled();
-          expect(activeWrites()).toEqual([]);
-          expect(pinWrites()).toEqual([]);
           expect(await dropAt(row("pin-b"), row("pin-a"))).toBe(true);
           await vi.waitFor(() =>
             expect(pinWrites().map(({ threadId }) => threadId)).toEqual(["pin-b"]),
@@ -1846,12 +1842,14 @@ it.each(["header", "blank list", "pinned header"] as const)(
         });
         if (target === "blank list")
           expect(document.elementFromPoint(landing.clientX, landing.clientY)).toBe(list);
-        expect(insertion()).toBeNull();
+        if (target === "blank list") expect(insertion()?.previousElementSibling).toBe(row("pin"));
+        else expect(insertion()).toBeNull();
         await act(() => pressAt(document, "pointerup", landing));
         expect(await finishDrop()).toBe(true);
         expect(assign.mock.calls.map(([thread, id]) => [thread.id, id])).toEqual([
           ["moving", "alpha"],
         ]);
+        expect(pins()).toEqual([]);
         expect(activeWrites()).toEqual([]);
         expect(pinWrites()).toEqual([]);
         expect(unpins()).toEqual([]);
@@ -1864,6 +1862,94 @@ it.each(["header", "blank list", "pinned header"] as const)(
     );
   },
 );
+
+it.each([
+  { slot: "above the first pin", from: null, source: "card" },
+  { slot: "between pins", from: null, source: "card" },
+  { slot: "between pins", from: "beta", source: "card" },
+  { slot: "between pins", from: "alpha", source: "card" },
+  { slot: "between pins", from: null, source: "chat title" },
+  { slot: "below the last pin", from: null, source: "card" },
+  { slot: "below the last pin", from: null, source: "chat title" },
+] as const)(
+  "drops an unpinned $source from $from into a Workstream $slot",
+  async ({ slot, from, source }) => {
+    await withSidebar(
+      {
+        threads: [
+          makeThread("pin-a", { pinnedAt: DateTime.makeUnsafe(at), pinOrderKey: "c" }),
+          makeThread("pin-b", { pinnedAt: DateTime.makeUnsafe(at), pinOrderKey: "m" }),
+          // The chat title fixture drags this thread.
+          makeThread("a2"),
+        ],
+        assignments: {
+          "pin-a": "alpha",
+          "pin-b": "alpha",
+          ...(from === null ? {} : { a2: from }),
+        },
+      },
+      async ({ assign, replaySavedOrder, remount }) => {
+        await vi.waitFor(() => expect(rows(from)).toContain("a2"));
+        await using title = await render(<PinnedChatTitle />, { router: false });
+        const dragged = source === "card" ? row("a2") : title.container.querySelector("button")!;
+        const below = slot === "below the last pin";
+        const neighbor = slot === "above the first pin" ? "pin-a" : "pin-b";
+        expect(await dropAt(dragged, row(neighbor), below)).toBe(true);
+        const key = slot === "above the first pin" ? [null, "c"] : ["c", "m"];
+        await vi.waitFor(() =>
+          expect({
+            assigned: assign.mock.calls.map(([thread, id]) => [thread.id, id]),
+            pinned: pins().map(({ threadId, orderKey }) => [threadId, orderKey]),
+          }).toEqual({
+            assigned: from === "alpha" ? [] : [["a2", "alpha"]],
+            pinned: below ? [] : [["a2", pinOrderKeyBetween(key[0]!, key[1]!)]],
+          }),
+        );
+        expect([...activeWrites(), ...pinWrites(), ...unpins()]).toEqual([]);
+        await replaySavedOrder();
+        await remount();
+        const expected = {
+          "above the first pin": ["a2", "pin-a", "pin-b"],
+          "between pins": ["pin-a", "a2", "pin-b"],
+          "below the last pin": ["pin-a", "pin-b", "a2"],
+        }[slot];
+        await vi.waitFor(() => expect(rows("alpha")).toEqual(expected));
+        expect(Boolean(lane("alpha")?.querySelector("[data-personal-pinned-divider]"))).toBe(below);
+      },
+    );
+  },
+);
+
+it("pins at the top when the card covers the first pin and the pointer is on the header's edge", async () => {
+  await withSidebar(
+    {
+      threads: [
+        makeThread("pin", { pinnedAt: DateTime.makeUnsafe(at), pinOrderKey: "m" }),
+        makeThread("moving"),
+      ],
+      assignments: { pin: "alpha" },
+    },
+    async ({ assign }) => {
+      await vi.waitFor(() => expect(rows("alpha")).toEqual(["pin"]));
+      const list = lane("alpha")!.querySelector("[data-personal-thread-list]")!;
+      await beginDrag(row("moving"));
+      const bounds = list.getBoundingClientRect();
+      const landing = { clientX: bounds.left + bounds.width / 2, clientY: bounds.top - 2 };
+      await act(() => pressAt(document, "pointermove", landing));
+      expect(list.contains(document.elementFromPoint(landing.clientX, landing.clientY))).toBe(false);
+      expect(insertion()?.nextElementSibling).toBe(row("pin"));
+      await act(() => pressAt(document, "pointerup", landing));
+      await vi.waitFor(() =>
+        expect(pins().map(({ threadId, orderKey }) => [threadId, orderKey])).toEqual([
+          ["moving", pinOrderKeyBetween(null, "m")],
+        ]),
+      );
+      expect(assign.mock.calls.map(([thread, id]) => [thread.id, id])).toEqual([
+        ["moving", "alpha"],
+      ]);
+    },
+  );
+});
 
 it.each([null, "alpha"])(
   "unpins the last pin inside the gap below the divider in %s",
