@@ -54,7 +54,6 @@
     "apps/web/src/jones/workstreams/PersonalSidebarGroupHeader.tsx",
     "apps/web/src/jones/workstreams/PersonalWorkstreamColorMenu.tsx",
     "apps/web/src/jones/workstreams/PersonalWorkstreamTitleEditor.tsx",
-    "apps/web/src/jones/workstreams/RecentWorkstreamLabel.browser.test.tsx",
     "apps/web/src/jones/workstreams/RecentWorkstreamLabel.tsx",
     "apps/web/src/jones/workstreams/WorkstreamNameIconPicker.tsx",
     "apps/web/src/jones/workstreams/workstreamNameIconList.ts",

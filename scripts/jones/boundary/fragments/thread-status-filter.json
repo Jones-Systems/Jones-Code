@@ -8,7 +8,6 @@
     "apps/web/src/jones/threadStatusFilter/useThreadStatusFilter.ts",
     "apps/web/src/jones/threadStatusFilter/ThreadStatusFilterPill.tsx",
     "apps/web/src/jones/threadStatusFilter/model.ts",
-    "apps/web/src/jones/threadStatusFilter/recentThreads.test.ts",
     "apps/web/src/jones/threadStatusFilter/recentThreads.ts",
     "apps/web/src/jones/threadStatusFilter/ThreadActivitySettings.tsx",
     "apps/web/src/jones/threadStatusFilter/ThreadActivitySettings.browser.test.tsx"
