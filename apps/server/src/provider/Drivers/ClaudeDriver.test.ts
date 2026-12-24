@@ -21,7 +21,7 @@ import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../../config.ts";
 import { probeClaudeDriverRouting } from "../../jones/accountRouting/claudeLaunch.testkit.ts";
-import * as ClaudeAdapterV2 from "../../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import * as ClaudeAdapter from "../../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as ModelManifest from "../ModelManifest.ts";
 import * as ProviderHostLive from "../ProviderHostLive.ts";
@@ -38,7 +38,7 @@ const layerDeps = ServerConfig.layerTest(process.cwd(), {
   Layer.provideMerge(IdAllocator.layer),
   Layer.provideMerge(NodeCrypto.layer),
   Layer.provideMerge(McpProviderSessions.layer),
-  Layer.provideMerge(Layer.mock(ClaudeAdapterV2.ClaudeAgentSdkQueryRunner)({})),
+  Layer.provideMerge(Layer.mock(ClaudeAdapter.ClaudeAgentSdkQueryRunner)({})),
   Layer.provideMerge(Layer.mock(ServerSecretStore.ServerSecretStore)({})),
   Layer.provideMerge(
     Layer.mock(BackgroundPolicy.BackgroundPolicy)({
@@ -122,13 +122,13 @@ it.layer(layerTest)("ClaudeDriver evaluator capability", (it) => {
               }),
           }),
           Effect.provide(
-            Layer.mock(ClaudeAdapterV2.ClaudeAgentSdkQueryRunner)({
+            Layer.mock(ClaudeAdapter.ClaudeAgentSdkQueryRunner)({
               allocateSessionId: Effect.succeed("00000000-0000-4000-8000-000000000123"),
               open: (input) =>
                 Effect.gen(function* () {
                   reads.push("query.open");
                   yield* input.verifyAutoAccount?.(account) ?? Effect.void;
-                  return yield* new ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError({
+                  return yield* new ClaudeAdapter.ClaudeAgentSdkQueryRunnerError({
                     method: "verifyAutoAccount",
                     cause: "Unexpected Auto startup",
                     nativeOutcome: "not_spawned",

@@ -446,6 +446,7 @@ describe("Peer authentication", () => {
             McpHttpServer.layerMcpTransport(Layer.empty).pipe(
               Layer.provide(McpOAuth.layerMcpClientAuthenticator),
               Layer.provide(ServerSettings.layerTest()),
+              Layer.provide(ManagedPolicy.layerTest()),
             ),
             { disableListenLog: true, disableLogger: true },
           ).pipe(Layer.build);

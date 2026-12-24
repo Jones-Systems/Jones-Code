@@ -2,7 +2,7 @@ import type { SidebarProfilesFailureReason } from "@t3tools/client-runtime/jones
 import { msg } from "gt-react";
 import { toastManager } from "../../components/ui/toast";
 import { stackedThreadToast } from "../../components/ui/toastHelpers";
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/messages";
 
 export function profileFailureMessage(reason: SidebarProfilesFailureReason): string {
   switch (reason) {

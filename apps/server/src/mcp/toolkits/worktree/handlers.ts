@@ -89,13 +89,14 @@ const handlers = {
       };
     }),
   ),
-  t3_worktree_handoff: McpToolAccess.actsAsCallerWithReceipt((input, beforeWrite) =>
+  t3_worktree_handoff: McpToolAccess.actsAsCallerWithReceipt((input, beforeWrite, activeRunId) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const service = yield* WorktreeMcpService.WorktreeMcpService;
       return yield* service.handoff(
         scope,
         input,
+        activeRunId,
         beforeWrite.pipe(
           Effect.mapError(
             (cause) =>

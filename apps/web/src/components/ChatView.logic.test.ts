@@ -4,13 +4,15 @@ import { rewindFileRestore } from "@t3tools/client-runtime/state/thread-reposito
 import { rewindToMessage } from "./chat/chatViewSend";
 import * as session from "../state/session";
 import {
-  environmentContextRecord,
   environmentContextReference,
   reviewCommentContextRecord,
   terminalContextRecord,
   threadContextReference,
 } from "../lib/composerContextRecords";
-import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
+import {
+  environmentContextRecord,
+  threadContextRecord,
+} from "@t3tools/shared/composerContextReferences";
 import {
   planComposerTurn,
   deriveAvailableRevertTurnCounts,
@@ -18,17 +20,18 @@ import {
   hasThreadStartCheckpoint,
   snapshotComposerSend,
   resolveProactiveSubagentsOfferRevision,
+  resolveProactiveTurnDiffRevision,
 } from "./ChatView.logic";
 import {
   deriveProactiveSubagentsKey,
   reconcileProjectedSubagent,
 } from "./chat/threadSubagentsPanel.logic";
-import { NodeId } from "@t3tools/contracts";
+import { NodeId, TurnItemId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { resolveThreadErrorBanner } from "./ChatView.logic";
 import { ProviderDriverKind, type ServerProvider } from "@t3tools/contracts";
 import { deriveProviderInstanceEntries } from "../providerInstances";
-import { ensureInlineContextReferences } from "../lib/composerContextReferences";
+import { ensureInlineContextReferences } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import {
   CheckpointId,
   CheckpointScopeId,
@@ -42,7 +45,6 @@ import {
   ProviderThreadId,
   ThreadId,
   RunId,
-  TurnItemId,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
@@ -1088,7 +1090,7 @@ describe("deriveThreadPendingBackgroundTasks", () => {
             ],
           }),
         ),
-      ).toEqual([{ taskId: "shell-1", description: "sleep 600", kind: "command" }]);
+      ).toEqual([{ taskId: "shell-1", description: "sleep 600", kind: "command", runId: "run-1" }]);
     },
   );
 });
@@ -1187,6 +1189,36 @@ describe("resolveProactiveSubagentsOfferRevision", () => {
         activeSubagentsKey: "a1,a2",
       }),
     ).toBe(2);
+  });
+});
+
+describe("resolveProactiveTurnDiffRevision", () => {
+  const turn = RunId.make("turn-1");
+
+  it.each([
+    {
+      name: "opens with the deferred revision once the checkpoint lands",
+      deferral: { turnId: turn, revision: 1 },
+      completedTurnId: turn,
+      diffAction: "open",
+      expected: { revision: 1, deferral: undefined },
+    },
+    {
+      name: "starts the next turn from the current revision",
+      deferral: { turnId: turn, revision: 1 },
+      completedTurnId: RunId.make("turn-2"),
+      diffAction: "open",
+      expected: { revision: 2, deferral: undefined },
+    },
+  ] as const)("$name", ({ deferral, completedTurnId, diffAction, expected }) => {
+    expect(
+      resolveProactiveTurnDiffRevision({
+        deferral,
+        completedTurnId,
+        diffAction,
+        userActionRevision: 2,
+      }),
+    ).toEqual(expected);
   });
 });
 

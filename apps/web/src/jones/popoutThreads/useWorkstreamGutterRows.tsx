@@ -115,7 +115,7 @@ export function useWorkstreamGutterRows(input: {
         dropVerb={null}
         dragOverPinned={false}
         sweepAction={null}
-        snoozeWakeLabelText={null}
+        snoozedUntil={null}
         wokeAt={null}
         isActive={activeKey === threadKey}
         isRoutedUnseen={isPersonalThreadRoutedUnseen(workstreamState, thread)}

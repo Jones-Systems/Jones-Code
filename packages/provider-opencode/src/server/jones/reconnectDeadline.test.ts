@@ -121,6 +121,8 @@ describe("OpenCode owned reconnect deadline", () => {
           usageLimits: () => Effect.undefined,
           imageJobs: () => Effect.succeed([]),
           readImage: () => Effect.die("Unexpected image read"),
+          runningScripts: () => Effect.succeed({ data: [] }),
+          cancelScript: () => Effect.void,
         };
         const server = yield* OpenCode2Server.make({
           binaryPath: "opencode",

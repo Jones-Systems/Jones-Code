@@ -4,7 +4,7 @@ import type {
   PersonalWorkstreamsController,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { msg } from "gt-react";
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/messages";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { showProfileFailure } from "./notices";
 import { readActiveSidebarProfile, readSidebarProfiles, sidebarProfilesController } from "./state";

@@ -33,7 +33,7 @@ import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
 import { emptyProjection } from "../../../orchestration-v2/ProjectionStore.ts";
-import { v2PullRequestThread } from "../../../orchestration-v2/testkit/pullRequestFixtures.ts";
+import { v2PullRequestThread } from "../../../../testkit/PullRequestFixtures.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as ThreadHandlers from "./handlers.ts";
 import * as ThreadSelfConfiguration from "../../../jones/threadConfiguration/ThreadSelfConfiguration.ts";

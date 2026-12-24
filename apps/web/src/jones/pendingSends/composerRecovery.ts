@@ -31,7 +31,8 @@ export function createPendingComposerRecovery(
       if (
         cleared &&
         !owner.backgroundDraftOpened &&
-        owner.currentRouteThreadKeyRef.current === owner.routeThreadKey
+        owner.currentRouteThreadKeyRef.current === owner.routeThreadKey &&
+        owner.ownsEditor?.() !== false
       ) {
         owner.composerImagesRef.current = [];
         owner.composerFilesRef.current = [];

@@ -171,10 +171,11 @@ it("loads the emitted packaged boot entry and backend cache preload", async () =
       "src/jones/updates/jonesColdDarwinLayout.ts",
     ];
     await NodeFSP.mkdir(NodePath.join(directory, "scripts/lib"), { recursive: true });
-    await NodeFSP.copyFile(
-      new URL("../../../scripts/lib/server-compile-cache.ts", import.meta.url),
-      NodePath.join(directory, "scripts/lib/server-compile-cache.ts"),
-    );
+    for (const helper of ["server-compile-cache.ts", "compile-cache.ts"])
+      await NodeFSP.copyFile(
+        new URL(`../../../scripts/lib/${helper}`, import.meta.url),
+        NodePath.join(directory, "scripts/lib", helper),
+      );
     const sharedPackageDirectory = NodePath.join(directory, "node_modules/@t3tools/shared");
     const electronPackageDirectory = NodePath.join(directory, "node_modules/electron");
     await Promise.all([
@@ -258,8 +259,9 @@ export const startBackend = startJonesColdBackend;
           {
             name: "owned-server-cache-fixture-layout",
             resolveId(id) {
-              if (id === "../../../scripts/lib/server-compile-cache.ts")
-                return NodePath.join(directory, "scripts/lib/server-compile-cache.ts");
+              const helper =
+                /^\.\.\/\.\.\/\.\.\/scripts\/lib\/((?:server-)?compile-cache\.ts)$/.exec(id);
+              if (helper) return NodePath.join(directory, "scripts/lib", helper[1]);
             },
           },
         ],

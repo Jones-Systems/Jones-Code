@@ -27,6 +27,7 @@ import {
   codexAutoProbeConfigArgs,
   codexCustomEndpoint,
   codexRoutesSpendNativeQuota,
+  codexSupportedRuntimeModes,
   makeCodexSkillsProbe,
   mapCodexModelCapabilities,
   probeCodexAutoRouting,
@@ -266,6 +267,8 @@ it.live("waits for a new Codex catalog and performs only contextual reads", () =
       "initialize",
       "account/read",
       "config/read",
+      // Upstream discovery also reads the managed config requirements.
+      "configRequirements/read",
       "config/read",
       "account/rateLimits/read",
       "model/list",
@@ -828,3 +831,19 @@ it.effect("a bounded whole-probe timeout cannot qualify a partial quota response
     ),
   ),
 );
+
+it("offers only the modes whose sandbox Codex's managed requirements allow", () => {
+  assert.deepStrictEqual(
+    codexSupportedRuntimeModes({
+      requirements: { allowedSandboxModes: ["read-only", "workspace-write"] },
+    }),
+    ["approval-required", "auto-accept-edits", "auto"],
+  );
+  assert.deepStrictEqual(
+    codexSupportedRuntimeModes({ requirements: { allowedSandboxModes: ["workspace-write"] } }),
+    ["auto-accept-edits", "auto"],
+  );
+  assert.strictEqual(codexSupportedRuntimeModes({ requirements: null }), undefined);
+  assert.strictEqual(codexSupportedRuntimeModes({ requirements: {} }), undefined);
+  assert.strictEqual(codexSupportedRuntimeModes(undefined), undefined);
+});

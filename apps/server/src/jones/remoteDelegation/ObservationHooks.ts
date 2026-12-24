@@ -330,6 +330,8 @@ export const make = Effect.fn("RemoteTaskObservation.make")(function* <E>(
               text,
               notification: {
                 source: { kind: "delegated_task", taskIds: [taskId] },
+                // As upstream's notice does: the wake belongs to the run that owns the task.
+                ...(task.runId === null ? {} : { sourceRunId: task.runId }),
                 outcome: "updated",
                 summary,
               },

@@ -7,7 +7,7 @@ import type { ContextMenuItem } from "@t3tools/contracts";
 import { msg } from "gt-react";
 import { toastManager } from "../../components/ui/toast";
 import { stackedThreadToast } from "../../components/ui/toastHelpers";
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/messages";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { personalWorkstreamsController } from "../../state/workstreamsPersonal";
 import { showProfileFailure } from "./notices";

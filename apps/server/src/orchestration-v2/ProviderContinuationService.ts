@@ -22,7 +22,7 @@ import { EventSinkStreamError } from "./EventSink.ts";
 import { LiveStreamBufferError } from "./LiveStreamBudget.ts";
 import type * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
-import { isSettledMailboxSteer } from "./NotificationMailbox.ts";
+import { delegatedCompletionText, isSettledMailboxSteer } from "./NotificationMailbox.ts";
 import {
   wakeSteerRedeliveryId,
   wakeSteerSettlementId,
@@ -94,13 +94,6 @@ export const readContinuationTerminal = Effect.fn(
   return { ended, continuouslyQueued };
 });
 
-function delegatedCompletionText(taskIds: ReadonlyArray<string>): string {
-  const taskList = taskIds.join(", ");
-  return taskIds.length === 1
-    ? `Delegated task ${taskList} reached a terminal state. Use task_status with taskId ${taskList} to read the result.`
-    : `Delegated tasks ${taskList} reached terminal states. Use task_status with each taskId to read the results.`;
-}
-
 function currentDelegatedCompletionDelivery(
   projection: Pick<OrchestrationV2ThreadProjection, "messages" | "runs" | "providerTurns">,
   completion: NonNullable<
@@ -143,6 +136,7 @@ export const layer = Layer.effectDiscard(
     const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
     const threads = yield* ThreadManagementService.ThreadManagementService;
     const retryAttempts = yield* Ref.make(new Map<string, number>());
+    const delayedRetryKeys = yield* Ref.make(new Set<string>());
     const continuations = yield* KeyedLock.makeRunner<ThreadId>();
 
     const clearRetryAttempt = (key: string) =>
@@ -231,18 +225,25 @@ export const layer = Layer.effectDiscard(
       },
     );
 
+    const readContinuation = Effect.fn("ProviderContinuationService.readContinuation")(function* (
+      request: ProviderContinuationRequests.ProviderContinuationRequest,
+    ) {
+      const completion = request.delegatedCompletion;
+      return yield* threads.getThreadRecords(
+        request.threadId,
+        ["messages", "runs", "providerTurns"],
+        completion === undefined
+          ? { messageIds: [], runIds: [], providerTurnIds: [] }
+          : {
+              messageIds: [completion.messageId],
+              mailboxDelivery: completion,
+            },
+      );
+    });
+
     const dispatchContinuation = Effect.fn("ProviderContinuationService.dispatchContinuation")(
       function* (request: ProviderContinuationRequests.ProviderContinuationRequest) {
-        const projection = yield* threads.getThreadRecords(
-          request.threadId,
-          ["messages", "runs", "providerTurns"],
-          {
-            messageIds:
-              request.delegatedCompletion === undefined
-                ? []
-                : [request.delegatedCompletion.messageId],
-          },
-        );
+        const projection = yield* readContinuation(request);
         if (projection.thread.archivedAt !== null || projection.thread.deletedAt !== null) {
           yield* Effect.logInfo("orchestration-v2.provider-continuation.thread-archived", {
             threadId: request.threadId,
@@ -261,13 +262,39 @@ export const layer = Layer.effectDiscard(
           return;
         }
         if (request.delegatedCompletion !== undefined) {
-          const retryKey = delegatedCompletionRetryKey(request, request.delegatedCompletion);
-          const delivery = currentDelegatedCompletionDelivery(
-            projection,
-            request.delegatedCompletion,
-          );
+          const completion = request.delegatedCompletion;
+          const retryKey = delegatedCompletionRetryKey(request, completion);
+          const delivery = currentDelegatedCompletionDelivery(projection, completion);
           if (delivery === undefined) {
             yield* clearRetryAttempt(retryKey);
+            return;
+          }
+          const delayMs = request.delayMs;
+          if (delayMs !== undefined && delayMs > 0) {
+            const scheduled = yield* Ref.modify(delayedRetryKeys, (current) => {
+              if (current.has(retryKey)) return [false, current] as const;
+              const updated = new Set(current);
+              updated.add(retryKey);
+              return [true, updated] as const;
+            });
+            if (!scheduled) return;
+            const { delayMs: _delay, ...readyRequest } = request;
+            const clearDelayedRetry = Ref.update(delayedRetryKeys, (current) => {
+              if (!current.has(retryKey)) return current;
+              const updated = new Set(current);
+              updated.delete(retryKey);
+              return updated;
+            });
+            // dispatchContinuation re-checks the delivery when the request comes back.
+            yield* Effect.sleep(`${delayMs} millis`).pipe(
+              Effect.andThen(clearDelayedRetry),
+              Effect.andThen(requests.offer(readyRequest)),
+              Effect.ensuring(clearDelayedRetry),
+              Effect.forkScoped,
+            );
+            return;
+          }
+          if ((yield* Ref.get(delayedRetryKeys)).has(retryKey)) {
             return;
           }
           const recovery = request.delegatedCompletion.steerRecovery;
@@ -442,16 +469,7 @@ export const layer = Layer.effectDiscard(
                 const retryDelay = yield* nextRetryDelay(retryKey);
                 yield* Effect.gen(function* () {
                   yield* Effect.sleep(`${retryDelay} millis`);
-                  const projection = yield* threads.getThreadRecords(
-                    request.threadId,
-                    ["messages", "runs", "providerTurns"],
-                    {
-                      messageIds:
-                        request.delegatedCompletion === undefined
-                          ? []
-                          : [request.delegatedCompletion.messageId],
-                    },
-                  );
+                  const projection = yield* readContinuation(request);
                   if (currentDelegatedCompletionDelivery(projection, completion) !== undefined) {
                     yield* requests.offer(request);
                   } else {

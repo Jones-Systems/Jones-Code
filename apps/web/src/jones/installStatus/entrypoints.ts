@@ -1,6 +1,6 @@
 import { migrationBinding, migrationRequest, migrationReview } from "./migrationLimit";
 import { msg, select } from "gt-react";
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/messages";
 import { randomUUID } from "../../lib/utils";
 import type {
   DesktopBridge,

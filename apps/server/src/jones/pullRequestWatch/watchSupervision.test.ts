@@ -121,16 +121,18 @@ describe("the pull request watch loop on real orchestration state", () => {
         {
           detail: ({ number }) => Effect.sync(() => pullRequestDetail(number, checks)),
           changes: ({ number }) =>
-            number === 1
-              ? Stream.never.pipe(
-                  Stream.ensuring(
-                    Effect.suspend(() => {
-                      cleanups++;
-                      return Deferred.await(release);
-                    }),
-                  ),
-                )
-              : Stream.never,
+            Effect.succeed(
+              number === 1
+                ? Stream.never.pipe(
+                    Stream.ensuring(
+                      Effect.suspend(() => {
+                        cleanups++;
+                        return Deferred.await(release);
+                      }),
+                    ),
+                  )
+                : Stream.never,
+            ),
         },
         ({ reactor, createThread, watch, unwatch, wakes }, logs) =>
           Effect.gen(function* () {

@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import {
   applyGuardHoldOverlay,
   dismissedNotificationKey,
@@ -10,7 +11,8 @@ import { resolveBackgroundThreadRequest } from "../../components/backgroundThrea
 import { isSnoozedForNotification } from "../../components/ThreadNotificationCoordinator.logic";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useThreadRouteRef } from "../../hooks/useThreadRouteTarget";
-import { useThreadShells } from "../../state/entities";
+// Upstream retired `useThreadShells` (c731ea3235); attention still reads every shell, hidden ones too.
+import { environmentThreadShells } from "../../state/threads";
 import { startAnswerDraftBridge } from "./answerDraftBridge";
 import { useAttentionInboxes } from "./attentionInbox";
 import {
@@ -58,7 +60,7 @@ function useAttentionEntries(): {
 } {
   const gt = useGT();
   const m = useMessages();
-  const shells = useThreadShells();
+  const shells = useAtomValue(environmentThreadShells.threadShellsAtom);
   const nowMinute = useNowMinute();
   const inboxes = useAttentionInboxes();
   const overlay = useGuardHoldOverlayState();

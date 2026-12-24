@@ -1,5 +1,5 @@
 import type { RunAttemptId, RunId } from "@t3tools/contracts";
-import type { ProviderAdapterV2Error } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterError } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -15,9 +15,7 @@ export interface NativeSessionRequirement {
   readonly runId: RunId;
   readonly attemptId: RunAttemptId;
   readonly nativeSessionId: string;
-  readonly confirm: (
-    input: NativeSessionObservation,
-  ) => Effect.Effect<void, ProviderAdapterV2Error>;
+  readonly confirm: (input: NativeSessionObservation) => Effect.Effect<void, ProviderAdapterError>;
 }
 
 export const RequiredNativeSession = Context.Reference<NativeSessionRequirement | undefined>(

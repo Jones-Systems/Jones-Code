@@ -45,6 +45,10 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 import { RuntimePolicyAboveCeilingError, RuntimePolicyV2 } from "./RuntimePolicy.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import {
+  rollbackProviderInstance,
+  rollbackSelection,
+} from "../jones/threadConfiguration/executionSelection.ts";
 
 export const ROLLBACK_FAILED_MESSAGE =
   "The provider could not roll back this conversation. Try again; if it keeps failing, check the provider and server logs.";
@@ -193,6 +197,8 @@ export const layer: Layer.Layer<
         );
       });
       const context = yield* projections.getCheckpointRollbackContext(input.threadId, input);
+      // Jones: the thread's selection may be a queued pick saved for a later run.
+      const executionSelection = rollbackSelection(context);
       if (context.thread.deletedAt !== null) return;
       if (context.hasActiveRun === true) {
         return yield* new CheckpointRollbackExecutionError({
@@ -202,8 +208,7 @@ export const layer: Layer.Layer<
           checkpointId: input.checkpointId,
         });
       }
-      const { providerThread, checkpoint, scope, targetAttempt, runsToRollback, staleCheckpoints } =
-        context;
+      const { providerThread, checkpoint, scope, targetAttempt, runsToRollback } = context;
       const restoreFiles = input.restoreFiles !== false;
       const { worktreePath, branch } = context.thread;
       const taskFolderUnverified = (cause: unknown) =>
@@ -252,7 +257,8 @@ export const layer: Layer.Layer<
       }
       if (
         providerThread.id !== context.thread.activeProviderThreadId ||
-        providerThread.providerInstanceId !== context.thread.modelSelection.instanceId
+        providerThread.providerInstanceId !==
+          rollbackProviderInstance(context.thread, providerThread)
       ) {
         return yield* new CheckpointRollbackExecutionError({
           reason: "active-provider-changed",
@@ -315,7 +321,7 @@ export const layer: Layer.Layer<
           !NodeUtil.isDeepStrictEqual(current.providerTurns, context.providerTurns) ||
           !NodeUtil.isDeepStrictEqual(current.rolledBackAttemptIds, context.rolledBackAttemptIds) ||
           !NodeUtil.isDeepStrictEqual(current.runsToRollback, runsToRollback) ||
-          !NodeUtil.isDeepStrictEqual(current.staleCheckpoints, staleCheckpoints)
+          !NodeUtil.isDeepStrictEqual(current.staleCheckpoints, context.staleCheckpoints)
         ) {
           return yield* new CheckpointRollbackExecutionError({
             reason: "rollback-target-invalid",
@@ -339,7 +345,7 @@ export const layer: Layer.Layer<
         rollbackTarget,
         targetRunAttempt,
       }: {
-        readonly rollbackTarget: ProviderAdapter.ProviderAdapterV2RollbackTarget;
+        readonly rollbackTarget: ProviderAdapter.ProviderAdapterRollbackTarget;
         readonly targetRunAttempt: OrchestrationV2RunAttempt | undefined;
       } =
         targetOrdinal === 0 || intermediateBaseline
@@ -408,7 +414,7 @@ export const layer: Layer.Layer<
       // this thread (a retired adapter, or its instance id now another driver's) stops first.
       const ensureProviderCanOpen = sessions.checkCompatible({
         providerSessionId: providerThread.providerSessionId,
-        instanceId: context.thread.modelSelection.instanceId,
+        instanceId: executionSelection.instanceId,
         expectedDriver,
       });
 
@@ -553,6 +559,7 @@ export const layer: Layer.Layer<
             (candidate) =>
               candidate.scopeId === repository.id &&
               candidate.ordinalWithinScope > targetOrdinal &&
+              candidate.status !== "stale" &&
               (candidate.status === "ready" || candidate.runId !== null),
           ),
       );
@@ -581,7 +588,7 @@ export const layer: Layer.Layer<
         }
       }
 
-      const modelSelection = context.thread.modelSelection;
+      const modelSelection = executionSelection;
       const resolvedRuntimePolicy = yield* runtimePolicy.resolve({
         thread: context.thread,
         modelSelection,
@@ -648,13 +655,25 @@ export const layer: Layer.Layer<
                 providerThreadTurns,
               })
               .pipe(Effect.provideService(StartAdmission.CurrentRevalidation, rollbackAdmission));
-      if (restoreFiles)
+      if (restoreFiles) {
         yield* checkpoints.restore({ targets: restoreTargets, scopes: [scope, ...repositories] });
-
+      }
       // Lock against full-row thread writes that could restore the old native session after rollback.
-      yield* threadCommands.withLock(
+      const committed = yield* threadCommands.withLock(
         input.threadId,
         Effect.gen(function* () {
+          // A concurrent checkpoint.capture can commit between the initial load and this lock.
+          const reread = yield* projections.getCheckpointRollbackContext(input.threadId, input);
+          if (reread.thread.deletedAt !== null) return null;
+          // Jones: a successor selected while the provider's revert reply was outstanding stays
+          // active. The native rewind already happened, so record it from the first read.
+          const freshContext =
+            reread.providerThread !== undefined &&
+            reread.providerThread.id === reread.thread.activeProviderThreadId &&
+            reread.providerThread.providerInstanceId ===
+              rollbackProviderInstance(reread.thread, reread.providerThread)
+              ? reread
+              : { ...context, thread: reread.thread };
           const now = yield* DateTime.now;
           const makeEvent = <Event extends OrchestrationV2DomainEvent>(event: Omit<Event, "id">) =>
             Effect.map(
@@ -666,7 +685,7 @@ export const layer: Layer.Layer<
                 }) as Event,
             );
           const events: Array<OrchestrationV2DomainEvent> = [];
-          const thread = yield* projections.getThread(input.threadId);
+          const { thread } = freshContext;
           const rollbackUnrestored =
             input.requestId !== undefined && unrestorable.length > 0
               ? {
@@ -685,6 +704,9 @@ export const layer: Layer.Layer<
               occurredAt: now,
               payload: {
                 ...snapshot.providerThread,
+                // A rewind can replace the native session. Queued and starting runs still point at this row.
+                id: providerThread.id,
+                createdAt: providerThread.createdAt,
                 // Usage measured before the rewind counts discarded turns; the kept turns' reports remain.
                 contextUsage: null,
                 ...(intermediateBaseline
@@ -715,10 +737,11 @@ export const layer: Layer.Layer<
               }),
             );
           }
+          const freshRewindHandoff = freshContext.rewindHandoff;
           const handoffsToClear = [
-            ...(rewindHandoff === undefined ? [] : [rewindHandoff]),
-            ...(context.discardedInlineHandoffs ?? []).filter(
-              (candidate) => candidate.id !== rewindHandoff?.id,
+            ...(freshRewindHandoff === undefined ? [] : [freshRewindHandoff]),
+            ...(freshContext.discardedInlineHandoffs ?? []).filter(
+              (candidate) => candidate.id !== freshRewindHandoff?.id,
             ),
           ];
           for (const discarded of handoffsToClear) {
@@ -732,13 +755,13 @@ export const layer: Layer.Layer<
                 occurredAt: now,
                 payload: {
                   ...handoff,
-                  toProviderThreadId: snapshot.providerThread.id,
+                  toProviderThreadId: providerThread.id,
                   updatedAt: now,
                 },
               }),
             );
           }
-          for (const staleCheckpoint of staleCheckpoints) {
+          for (const staleCheckpoint of freshContext.staleCheckpoints) {
             events.push(
               yield* makeEvent({
                 type: "checkpoint.captured",
@@ -765,7 +788,7 @@ export const layer: Layer.Layer<
             );
           }
           // Every reader skips superseded plans, so the discarded turn's tasks and plan stop showing.
-          for (const plan of context.discardedPlans ?? []) {
+          for (const plan of freshContext.discardedPlans ?? []) {
             events.push(
               yield* makeEvent({
                 type: "plan.updated",
@@ -778,8 +801,10 @@ export const layer: Layer.Layer<
               }),
             );
           }
-          for (const run of runsToRollback) {
-            const rootNode = context.rootNodes.find((candidate) => candidate.id === run.rootNodeId);
+          const rootNodesById = new Map(freshContext.rootNodes.map((node) => [node.id, node]));
+          for (const run of freshContext.runsToRollback) {
+            const rootNode =
+              run.rootNodeId === null ? undefined : rootNodesById.get(run.rootNodeId);
             events.push(
               yield* makeEvent({
                 type: "run.updated",
@@ -806,13 +831,17 @@ export const layer: Layer.Layer<
             }
           }
           yield* eventSink.write({ events });
+          return freshContext;
         }),
       );
+      if (committed === null) return;
 
       // After the rewind commits: these wait on the folder's lock, which a turn-end capture can
       // hold until its Git timeout. Still before this effect ends, so the next turn's baseline
       // is taken after them.
-      const staleScopeCheckpoints = staleCheckpoints.filter((stale) => stale.scopeId === scope.id);
+      const staleScopeCheckpoints = committed.staleCheckpoints.filter(
+        (stale) => stale.scopeId === scope.id && stale.status !== "missing",
+      );
       if (staleScopeCheckpoints.length > 0) {
         yield* checkpoints.deleteStaleRefs({ scope, checkpoints: staleScopeCheckpoints }).pipe(
           Effect.catch((cause) =>
@@ -825,8 +854,8 @@ export const layer: Layer.Layer<
       }
       yield* checkpoints.discardRepositorySnapshots({
         rootScope: scope,
-        thread: context.thread,
-        ordinals: runsToRollback.map((run) => run.ordinal),
+        thread: committed.thread,
+        ordinals: committed.runsToRollback.map((run) => run.ordinal),
       });
     }, Effect.scoped);
 

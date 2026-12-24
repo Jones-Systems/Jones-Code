@@ -41,6 +41,7 @@ import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as ServerConfig from "./config.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
+import * as DeviceService from "./device/DeviceService.ts";
 import { flushCompileCache } from "./compileCache.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as EffectWorker from "./orchestration-v2/EffectWorker.ts";
@@ -258,6 +259,9 @@ export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
     (cwd) =>
       Effect.gen(function* () {
         const startedAtMs = yield* Clock.currentTimeMillis;
+        // The driver reports a missing or non-Git folder as a successful non-repository status,
+        // so it backs off like a failure without being logged as one.
+        let notARepository = false;
         const failure = yield* Effect.gen(function* () {
           // Startup checks once, so it waits for the fetch rather than reading the old references.
           // The remote status is cheap; the working-tree scan runs only for a checkout that is behind.
@@ -266,7 +270,10 @@ export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
             .pipe(Effect.provideService(GitVcsDriver.AwaitStatusFetch, true));
           const skip = (reason: string) =>
             Effect.logDebug("Skipped automatic project pull", { cwd, reason });
-          if (!remote.isRepo) return yield* skip("not-a-repository");
+          if (!remote.isRepo) {
+            notARepository = true;
+            return yield* skip("not-a-repository");
+          }
           if (!remote.isDefaultBranch || remote.branch === null)
             return yield* skip("not-on-default-branch");
           if (!remote.hasUpstream) return yield* skip("no-upstream");
@@ -290,7 +297,8 @@ export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
           return;
         }
         const finishedAtMs = yield* Clock.currentTimeMillis;
-        const consecutiveFailures = failure
+        const backOff = failure !== undefined || notARepository;
+        const consecutiveFailures = backOff
           ? (pacing.roots.get(cwd)?.consecutiveFailures ?? 0) + 1
           : 0;
         const nextDelayMs = Math.max(
@@ -298,7 +306,7 @@ export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
             (finishedAtMs - startedAtMs) * AUTO_PULL_DURATION_PACING_FACTOR,
             Duration.toMillis(AUTO_PULL_MAX_PACING_DELAY),
           ),
-          failure
+          backOff
             ? Duration.toMillis(remoteRefreshFailureDelay(consecutiveFailures, pacing.interval))
             : 0,
         );
@@ -552,15 +560,19 @@ export const runRuntimeShutdown = Effect.fn("serverRuntimeStartup.runRuntimeShut
   readonly continuationWritesAllowed: boolean;
   readonly prepareForShutdown: Effect.Effect<void, PrepareError, R>;
   readonly shutdownSessions: Effect.Effect<void, never, R>;
+  /** Local cleanup once provider sessions are gone, run alongside reconciliation. */
+  readonly afterSessions?: Effect.Effect<void, never, R>;
   readonly reconcile: Effect.Effect<void, ReconcileError, R>;
 }) {
+  const afterSessions = input.afterSessions ?? Effect.void;
   // An unactivated native trial owns local cleanup but must preserve paired continuation state.
   if (!input.continuationWritesAllowed) {
     yield* input.shutdownSessions;
+    yield* afterSessions;
     return;
   }
   yield* input.prepareForShutdown.pipe(Effect.ensuring(input.shutdownSessions));
-  yield* input.reconcile;
+  yield* Effect.all([input.reconcile, afterSessions], { concurrency: 2, discard: true });
 });
 
 const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: StartupOptions) {
@@ -570,6 +582,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
   const providerRuntimeRecovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  const devices = yield* DeviceService.DeviceService;
   const agentAwarenessRelay = yield* AgentAwarenessRelay.AgentAwarenessRelay;
   const dispatcher = yield* Effect.serviceOption(DispatcherSlotService);
   const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
@@ -620,6 +633,11 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
         continuationWritesAllowed: !nativeTrial || (yield* Ref.get(trialActivated)),
         prepareForShutdown: providerRuntimeRecovery.prepareForShutdown,
         shutdownSessions: providerSessions.shutdown,
+        // Provider sessions no longer need the device helpers. Keep the database alive for reconciliation.
+        afterSessions: devices.stopLocalHelpers.pipe(
+          Effect.withSpan("server.shutdown.deviceHelpers"),
+          Effect.ignoreCause({ log: true }),
+        ),
         reconcile: providerRuntimeRecovery
           .reconcile("shutdown")
           .pipe(

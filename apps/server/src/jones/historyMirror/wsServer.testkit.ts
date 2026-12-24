@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 // A real Ws.layer on a loopback port with the history mirror provided the way server.ts provides it:
 // to the route layers, not to HttpRouter.serve. A per-socket `Effect.serviceOption(HistoryMirror)`
 // cannot see a service that only the route layer's construction received. wsWiring.test.ts and the
@@ -38,6 +39,8 @@ import * as AntigravityInstallation from "../../provider/AntigravityInstallation
 import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
 import * as BuiltInDrivers from "../../sourceControl/builtInDrivers.ts";
 import * as CheckpointDiffQuery from "../../checkpointing/CheckpointDiffQuery.ts";
+import * as CheckpointStore from "../../checkpointing/CheckpointStore.ts";
+import * as HomeWidgets from "../../homeWidgets.ts";
 import * as CodexInstallation from "../../provider/CodexInstallation.ts";
 import * as CommandOutputHub from "../../orchestration-v2/CommandOutputHub.ts";
 import * as DatabaseStorage from "../../persistence/DatabaseStorage.ts";
@@ -165,6 +168,8 @@ const layerUnusedWsServices = Layer.mergeAll(
   Layer.mock(PeerLinks.PeerLinks)({}),
   Layer.mock(QueueCompatibility.QueueCompatibility)({}),
   Layer.mock(SettlementOrigins.SettlementOrigins)({}),
+  Layer.mock(CheckpointStore.CheckpointStore)({}),
+  Layer.mock(HomeWidgets.HomeWidgetService)({}),
   Layer.mock(TokenAccountingService.TokenAccountingService)({ isAvailable: Effect.succeed(false) }),
   Layer.mock(ServerSecretStore.ServerSecretStore)({}),
   Layer.mock(SecretCheck.SecretCheck)({}),
@@ -224,7 +229,7 @@ const layerUnusedWsServices = Layer.mergeAll(
   Layer.mock(ProviderMaintenanceRunner.ProviderMaintenanceRunner)({}),
   Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
   Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({}),
-  Layer.mock(PullRequestService.PullRequestService)({}),
+  Layer.mock(PullRequestService.PullRequestService)({ pollsChecks: () => false }),
   Layer.mock(IssueService.IssueService)({}),
   Layer.mock(ThreadIssueService.ThreadIssueService)({}),
   Layer.mock(IssueTrackerConnections.IssueTrackerConnections)({}),
@@ -234,7 +239,7 @@ const layerUnusedWsServices = Layer.mergeAll(
   Layer.mock(ResourceTelemetry.ResourceTelemetry)({}),
   Layer.mock(ReviewService.ReviewService)({}),
   Layer.mock(ScheduledTasks.ScheduledTaskService)({}),
-  Workflows.layerDisabled,
+  Layer.succeed(Workflows.Workflows, Workflows.disabled),
   Layer.mock(WorkflowRuntime.WorkflowDefinitions)({}),
   Layer.mock(SecretRequests.SecretRequests)({}),
   Layer.mock(FeedbackStore.FeedbackStore)({}),

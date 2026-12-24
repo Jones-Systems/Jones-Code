@@ -34,10 +34,10 @@ import { runMigrations } from "../../persistence/Migrations.ts";
 import * as EventStore from "../../orchestration-v2/EventStore.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
-import * as Replay from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as Replay from "../../../testkit/ProviderReplayHarness.ts";
 import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
-import type { ProviderAdapterV2Shape } from "@t3tools/provider-core/server/ProviderAdapter";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import type { ProviderAdapterShape } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Native from "../nativeCreation/NativeCreationRepositorySqlite.ts";
 import * as Physical from "../nativeCreation/NativeWorkspacePhysicalPorts.ts";
 import * as Workspace from "../nativeCreation/NativeCreationWorkspacePreparation.ts";
@@ -227,10 +227,10 @@ export const makeLaunchFixture = Effect.fn("LaunchPreparationFixture.make")(func
   const adapter = {
     instanceId,
     driver: ProviderDriverKind.make("codex"),
-    getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+    getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
     openSession: () => Effect.die("No provider execution in receiving-seam tests"),
-  } as ProviderAdapterV2Shape;
+  } as ProviderAdapterShape;
   const serverSettings = ServerSettings.layerTest();
   const receipts = Receipts.layer.pipe(Layer.provide(database));
   const replay = Replay.layerWithRegistry(

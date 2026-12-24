@@ -1,11 +1,12 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
 import { makeClientLaunchHarness } from "../../../jones/mcp/clientLaunch/ClientLaunch.testkit.ts";
 import { clientLaunchIds } from "../../../jones/mcp/clientLaunch/ClientLaunchIdentity.ts";
 import {
   encodeLinkedMessageOrigin,
   withLinkedMessageOrigin,
 } from "../../../jones/peerTransport/LinkedMessageOrigin.ts";
-import { ClaudeProviderCapabilitiesV2 } from "../../../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
-import { CodexProviderCapabilitiesV2 } from "../../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { ClaudeProviderCapabilities } from "../../../orchestration-v2/Adapters/ClaudeAdapterSupport.ts";
+import { CodexProviderCapabilities } from "../../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as Deferred from "effect/Deferred";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -411,6 +412,7 @@ it.effect("starts a project from just a title when workspaceRoot is omitted", ()
 
 const clientLaunchHarness = Effect.fn("test.clientLaunchHarness")(function* (input: {
   readonly runtimeModeCeiling: RuntimeMode;
+  readonly pullRequests?: boolean;
   readonly linked?: boolean;
   readonly defaultRuntimeMode?: RuntimeMode;
   readonly newWorktreesStartFromOrigin?: boolean;
@@ -512,7 +514,7 @@ const clientLaunchHarness = Effect.fn("test.clientLaunchHarness")(function* (inp
       driver: ProviderDriverKind.make(driver),
       getCapabilities: () =>
         Effect.succeed(
-          driver === "claudeAgent" ? ClaudeProviderCapabilitiesV2 : CodexProviderCapabilitiesV2,
+          driver === "claudeAgent" ? ClaudeProviderCapabilities : CodexProviderCapabilities,
         ),
       planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
       openSession: () => Effect.die("Provider execution is disabled in project launch tests"),
@@ -594,7 +596,10 @@ const clientLaunchHarness = Effect.fn("test.clientLaunchHarness")(function* (inp
             }
           : undefined,
       issuedAt: 0,
-      capabilities: new Set(["orchestration" as const]),
+      capabilities: new Set([
+        "orchestration" as const,
+        ...(input.pullRequests ? ["pull-requests" as const] : []),
+      ]),
     }),
     Layer.mock(PeerForwarding.PeerForwarding)({}),
     DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer)),
@@ -854,6 +859,53 @@ it.effect("a launch steps an inherited mode down to the provider's, and refuses 
 
     const offered = yield* launchPi("approval-required");
     expect(offered.launched[0]?.runtimeMode).toBe("approval-required");
+  }),
+);
+
+it.effect("launches a review only with PR access and a recognized URL", () =>
+  Effect.gen(function* () {
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const url = "https://github.com/Acme/App/pull/42";
+    for (const pullRequests of [false, true]) {
+      const { projectId, modelSelection, dependencies } = yield* clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched,
+        pullRequests,
+      });
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      const launch = (reviewPullRequest: string) =>
+        toolkit
+          .handle("t3_thread_launch", {
+            projectId,
+            modelSelection,
+            title: "Review",
+            reviewPullRequest,
+          })
+          .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+      if (!pullRequests) {
+        expect(Array.from(yield* launch(url)).at(-1)?.result).toMatchObject({
+          code: "capability_denied",
+        });
+        continue;
+      }
+      expect(
+        Array.from(yield* launch("https://github.com/Acme/App/issues/42")).at(-1)?.result,
+      ).toMatchObject({ code: "invalid_request" });
+      expect(launched).toHaveLength(0);
+      yield* launch(url);
+      expect(launched[0]?.reviewPullRequest).toEqual({
+        host: "github.com",
+        repository: "acme/app",
+        number: 42,
+        url,
+      });
+    }
   }),
 );
 
@@ -1454,7 +1506,14 @@ it.effect("a launch binds only an existing checkout that is one of the project's
           toolkit.handle("t3_thread_import", encoded).pipe(Stream.unwrap, Stream.runCollect),
         ),
         Effect.provide(
-          Layer.mergeAll(dependencies, imports, Layer.mock(HandoffImport.HandoffImport)({})),
+          Layer.mergeAll(
+            dependencies,
+            imports,
+            // Without a scratch folder, a move lands in the project it names.
+            Layer.mock(HandoffImport.HandoffImport)({
+              destination: (input) => Effect.succeed({ projectId: input.projectId ?? projectId }),
+            }),
+          ),
         ),
       );
     expect((yield* importThroughLink(importInput)).at(-1)?.result).toMatchObject({

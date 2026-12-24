@@ -5,6 +5,7 @@ import {
   isParentThreadRelationship,
   type ThreadRelationshipWalkRow,
 } from "@t3tools/client-runtime/state/thread-relationships";
+import { isPreferredRemoteSubagent } from "@t3tools/client-runtime/state/thread-subagents";
 import type {
   EnvironmentId,
   EnvironmentMachineKind,
@@ -93,11 +94,24 @@ export function groupLineageRows(
   agents: readonly OrchestrationV2Subagent[],
   threadId: ThreadId,
 ) {
+  // Each follow-up sent to a linked thread is its own task; the thread gets one row, like local ones.
+  const remoteByChild = new Map<string, RemoteAgent>();
+  for (const agent of agents) {
+    if (agent.remoteChild === undefined) continue;
+    const remote = agent as RemoteAgent;
+    const key = `${remote.remoteChild.environmentId}\u0000${remote.remoteChild.threadId}`;
+    const current = remoteByChild.get(key);
+    if (current === undefined || isPreferredRemoteSubagent(remote, current)) {
+      remoteByChild.set(key, remote);
+    }
+  }
   const rows: LineageRow[] = [
     ...local.map((row): LineageRow => ({ kind: "local", row, status: row.edge.status ?? null })),
-    ...agents
-      .filter((agent): agent is RemoteAgent => agent.remoteChild !== undefined)
-      .map((agent): LineageRow => ({ kind: "remote", agent, status: agent.status })),
+    ...[...remoteByChild.values()].map((agent): LineageRow => ({
+      kind: "remote",
+      agent,
+      status: agent.status,
+    })),
   ];
   const related: LineageRow[] = [],
     active: LineageRow[] = [],

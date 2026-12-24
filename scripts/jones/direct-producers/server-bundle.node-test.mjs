@@ -202,6 +202,8 @@ for (const scenario of [
     finiteFixture(async ({ worktree, root, records }) => {
       await copyModule("scripts/jones/direct-producers/server-bundle.ts", worktree);
       await copyModule("apps/server/vite.config.ts", worktree);
+      // The build config embeds this source as text.
+      await copyModule("packages/provider-pi/src/server/mcpExtension.ts", worktree);
       const result = await runRoute(worktree, [], scenario, records);
       if (scenario !== "spawn-failed") {
         NodeAssert.ok(result.observed, result.stderr);

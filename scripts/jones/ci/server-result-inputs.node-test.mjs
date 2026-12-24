@@ -56,6 +56,7 @@ const base = {
   "packages/shared/src/testing/gitEnv.ts": 'import "./gitRepositoryEnv.ts";',
   "packages/shared/src/testing/gitRepositoryEnv.ts": "export {};",
   "packages/shared/src/testing/providerEnv.ts": "export {};",
+  "packages/shared/src/testing/i18n.ts": "export {};",
   "vite.config.ts": "export default {};\n",
   "apps/server/package.json": '{"name":"t3"}\n',
   "apps/server/vite.config.ts": "export default { test: {} };\n",
@@ -134,7 +135,7 @@ NodeTest.test("the digest changes with the test, a transitive import or nothing 
   NodeAssert.equal(digest(unrelated), before.feature);
 });
 
-const claudeAdapter = "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+const claudeAdapter = "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts";
 const claudeLaunch = "apps/server/src/jones/provider/claudeHistoryWorkerLaunch.ts";
 const claudeEntry = "apps/server/src/claude-history-worker.ts";
 const claudeWorker = "apps/server/src/claudeHistoryWorker.ts";
@@ -158,7 +159,7 @@ function claudeRepository(t) {
         JSON.stringify({ name, version: "1.0.0" }),
       ]),
     ),
-    "apps/server/src/feature.ts": 'import "./orchestration-v2/Adapters/ClaudeAdapterV2.ts";',
+    "apps/server/src/feature.ts": 'import "./orchestration-v2/Adapters/ClaudeAdapter.ts";',
     [claudeAdapter]: 'import "../../jones/provider/claudeHistoryWorkerLaunch.ts";',
     [claudeLaunch]: source(claudeLaunch),
     [claudeEntry]: source(claudeEntry),
@@ -238,6 +239,7 @@ NodeTest.test("every shared setup, configuration and lock file invalidates every
     "packages/shared/src/testing/gitEnv.ts",
     "packages/shared/src/testing/gitRepositoryEnv.ts",
     "packages/shared/src/testing/providerEnv.ts",
+    "packages/shared/src/testing/i18n.ts",
     "apps/server/package.json",
     "apps/server/vite.config.ts",
     ...configHelpers,
@@ -423,11 +425,11 @@ NodeTest.test(
   "tests that must run fresh are never eligible, and unknown or odd paths are refused",
   (t) => {
     const root = repository(t, {
-      "apps/server/integration/transferBudgetV2.integration.test.ts": "export {};\n",
+      "apps/server/benchmarks/transferBudgetV2.integration.test.ts": "export {};\n",
       "apps/server/src/jones/hostService/systemServiceControl.test.ts": "export {};\n",
     });
     for (const test of [
-      "integration/transferBudgetV2.integration.test.ts",
+      "benchmarks/transferBudgetV2.integration.test.ts",
       "src/jones/hostService/systemServiceControl.test.ts",
     ])
       NodeAssert.deepEqual(inspector(root).inspect(test), {
@@ -518,6 +520,37 @@ NodeTest.test("only stable test environment inputs affect reuse", (t) => {
 
 const pathSource = `import * as fs from "node:fs"; import * as path from "node:path";
 import {join, resolve} from "node:path"; import {fileURLToPath} from "node:url";\n`;
+
+NodeTest.test(
+  "a literal rawAsset file is an input; any other use of the reader runs fresh",
+  (t) => {
+    const reader = NodeFS.readFileSync(
+      new URL("../../../apps/server/src/rawAsset.ts", import.meta.url),
+      "utf8",
+    );
+    const files = {
+      "apps/server/src/rawAsset.ts": reader,
+      "apps/server/src/worker.raw.mjs": "before",
+    };
+    const load = 'import { rawAsset } from "./rawAsset.ts";\n';
+    const helper = "apps/server/src/helper.ts";
+    const root = repository(t, { ...files, [helper]: load + 'rawAsset("worker.raw.mjs");' });
+    const before = digest(root);
+    append(root, "apps/server/src/worker.raw.mjs");
+    NodeAssert.notEqual(digest(root), before);
+    for (const [source, problem] of [
+      [load + "rawAsset(name);", "dynamic-raw-asset:"],
+      [load + "export const read = rawAsset;", "dynamic-raw-asset:"],
+      ['import * as raw from "./rawAsset.ts";\nraw.rawAsset(name);', "dynamic-raw-asset:"],
+      [load + 'rawAsset("missing.raw.mjs");', "unresolved-raw-asset:"],
+    ]) {
+      const result = inspector(repository(t, { ...files, [helper]: source })).inspect(
+        "src/feature.test.ts",
+      );
+      NodeAssert.deepEqual([result.eligible, result.reason], [false, problem + helper], source);
+    }
+  },
+);
 
 NodeTest.test("anchored path bindings and literal segments cover files and trees", (t) => {
   for (const expression of [
@@ -1050,7 +1083,7 @@ NodeTest.test(
     ])
       NodeAssert.ok(paths.has(path), path);
     for (const fresh of [
-      "integration/transferBudgetV2.integration.test.ts",
+      "benchmarks/transferBudgetV2.integration.test.ts",
       "src/jones/hostService/systemServiceControl.test.ts",
     ])
       NodeAssert.equal(excluded.get(fresh), "always-fresh", fresh);

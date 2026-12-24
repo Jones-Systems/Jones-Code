@@ -20,9 +20,9 @@ export function selectOpenCodeRuntimeAdapter(input: {
   readonly probe: OpenCodeRuntimeProbe;
   /** Admission read for a session the user started; defaults to the fresh protocol probe. */
   readonly resolve?: ResolveOpenCodeRuntime;
-  readonly v1: ProviderAdapter.ProviderAdapterV2["Service"];
-  readonly v2: ProviderAdapter.ProviderAdapterV2["Service"];
-}): ProviderAdapter.ProviderAdapterV2["Service"] {
+  readonly v1: ProviderAdapter.ProviderAdapter["Service"];
+  readonly v2: ProviderAdapter.ProviderAdapter["Service"];
+}): ProviderAdapter.ProviderAdapter["Service"] {
   const forProbe = (probed: ProbedOpenCode | undefined) =>
     probed?.generation === "v2" ? input.v2 : input.v1;
   const hot = input.probe.lastSuccess.pipe(
@@ -31,6 +31,9 @@ export function selectOpenCodeRuntimeAdapter(input: {
   return {
     instanceId: input.v1.instanceId,
     driver: DRIVER_KIND,
+    preload: Effect.flatMap(input.probe.lastSuccess, (probed) =>
+      Option.isSome(probed) ? (forProbe(probed.value).preload ?? Effect.void) : Effect.void,
+    ),
     getCapabilities: Effect.fn("OpenCodeDriver.getCapabilities")(function* () {
       const probed = Option.getOrUndefined(yield* input.probe.lastSuccess);
       const capabilities = yield* forProbe(probed).getCapabilities();

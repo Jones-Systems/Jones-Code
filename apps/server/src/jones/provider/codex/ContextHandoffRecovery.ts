@@ -17,9 +17,9 @@ export const deliverWithHandoffRecovery = <
 >(
   delivery: Parameters<typeof deliverContextHandoffs<InjectError, PersistError, BudgetError>>[0],
   recovery: {
-    readonly input: ProviderAdapter.ProviderAdapterV2TurnInput;
-    readonly compact?: ProviderAdapter.ProviderAdapterV2SessionRuntime["compactForContextHandoff"];
-    readonly revalidate: Effect.Effect<void, ProviderAdapter.ProviderAdapterV2Error>;
+    readonly input: ProviderAdapter.ProviderAdapterTurnInput;
+    readonly compact?: ProviderAdapter.ProviderAdapterSessionRuntime["compactForContextHandoff"];
+    readonly revalidate: Effect.Effect<void, ProviderAdapter.ProviderAdapterError>;
     readonly budgetAfter: (
       usage: NonNullable<OrchestrationV2ProviderThread["contextUsage"]>,
     ) => number;
@@ -50,7 +50,7 @@ export const deliverWithHandoffRecovery = <
           ...(delivery.inject === undefined
             ? {}
             : {
-                inject: (history: ProviderAdapter.ProviderAdapterV2HistoricalContext) =>
+                inject: (history: ProviderAdapter.ProviderAdapterHistoricalContext) =>
                   recovery.revalidate.pipe(
                     Effect.mapError((cause) => new HistoryNotApplied({ cause })),
                     Effect.andThen(markDelivery),

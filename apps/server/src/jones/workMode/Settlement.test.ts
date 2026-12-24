@@ -175,6 +175,7 @@ const makeHarness = Effect.fn("makeWorkModeSettlementHarness")(function* (option
       resolve: () => Effect.succeed(null),
     }),
     Layer.mock(PullRequestService.PullRequestService)({
+      pollsChecks: () => false,
       subscribeMerges: PubSub.subscribe(merges).pipe(Effect.map(Stream.fromSubscription)),
     }),
     Layer.succeed(
@@ -185,6 +186,7 @@ const makeHarness = Effect.fn("makeWorkModeSettlementHarness")(function* (option
         getSettings: Ref.get(settings),
         updateSettings: () => Effect.die("Unexpected settings update"),
         updateProviderInstance: () => Effect.die("Unexpected provider mutation"),
+        updateProjectSettingsOverrides: () => Effect.die("Unexpected project overrides"),
         withSettingsSnapshot: (use) => Ref.get(settings).pipe(Effect.flatMap(use)),
         updateProjectMcpServer: () => Effect.die("The settle fixture does not update MCP servers"),
         streamChanges: Stream.fromPubSub(settingsChanges),

@@ -4,10 +4,14 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import { userInputDraftKey } from "@t3tools/client-runtime/state/thread-requests";
+import {
+  questionAnswerModel,
+  userInputDraftKey,
+} from "@t3tools/client-runtime/state/thread-requests";
 import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
+  type ModelSelection,
   type RuntimeRequestId,
   type ScopedThreadRef,
   type ThreadId,
@@ -16,8 +20,9 @@ import {
 import { msg } from "gt-react";
 import { create } from "zustand";
 import { composerDraftContentChanged } from "../../components/chat/composerSend.logic";
+import { notifyIfDraftWorkPending } from "../../components/chat/pendingDraftWork";
 import { type DraftId, useComposerDraftStore } from "../../composerDraftStore";
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/messages";
 import {
   getUploadedAttachments,
   refreshExpiredAttachmentUploads,
@@ -40,6 +45,7 @@ export type RespondToUserInput = (value: {
     readonly requestId: RuntimeRequestId;
     readonly answers: Record<string, unknown>;
     readonly attachmentsByQuestionId?: UserInputAttachments;
+    readonly modelSelection?: ModelSelection;
   };
 }) => Promise<AtomCommandResult<unknown, unknown>>;
 
@@ -81,6 +87,7 @@ export async function submitUserInputResponse({
   request,
   answers,
   composerDraftTarget,
+  savedModelSelection,
   respond,
   setThreadError,
   fromRecording = false,
@@ -90,6 +97,8 @@ export async function submitUserInputResponse({
   readonly request: PendingUserInput;
   readonly answers: Record<string, unknown>;
   readonly composerDraftTarget: ScopedThreadRef | DraftId;
+  /** The model the thread runs on now, which a pick in its composer can replace. */
+  readonly savedModelSelection: ModelSelection | undefined;
   readonly respond: RespondToUserInput;
   readonly setThreadError: (threadId: ThreadId, error: string | null) => void;
   /** The recording this request was waiting for has landed and completed it. */
@@ -114,6 +123,12 @@ export async function submitUserInputResponse({
     const attachmentsByQuestionId = new Map<string, UserInputAttachments[string]>();
     const providerAnswers = { ...answers };
     const threadDraft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
+    const pick =
+      typeof composerDraftTarget !== "string" &&
+      threadDraft?.modelSelectionExplicit &&
+      threadDraft.activeProvider
+        ? threadDraft.modelSelectionByProvider[threadDraft.activeProvider]
+        : undefined;
     const questionDrafts = request.questions.map((question) => {
       const target = questionAttachmentDraftId(environmentId, threadId, requestId, question.id);
       const draft = useComposerDraftStore.getState().getComposerDraft(target);
@@ -171,12 +186,14 @@ export async function submitUserInputResponse({
       );
       return;
     }
+    if (questionDrafts.some(({ target }) => notifyIfDraftWorkPending(target, m))) return;
     const result = await respond({
       environmentId,
       input: {
         threadId,
         requestId,
         answers: providerAnswers,
+        ...questionAnswerModel(request, savedModelSelection, pick),
         ...(attachmentsByQuestionId.size > 0
           ? { attachmentsByQuestionId: Object.fromEntries(attachmentsByQuestionId) }
           : {}),

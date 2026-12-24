@@ -19,7 +19,6 @@ import {
 import "../../../index.css";
 import { isElectron } from "../../../env";
 import { I18nProvider } from "../../../i18n/I18nProvider";
-import { initializeI18n } from "../../../i18n/initializeI18n";
 import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
 import { useDesktopUpdateState } from "../../../state/desktopUpdate";
 import { AboutVersionSection } from "../../../components/settings/SettingsPanels";
@@ -443,7 +442,6 @@ function FixtureScreen({ fixture }: { readonly fixture: InstallPreviewFixture })
 }
 
 export async function mountInstallPreview(fixture: InstallPreviewFixture) {
-  initializeI18n();
   const routeTree = createRootRoute({ component: () => <FixtureScreen fixture={fixture} /> });
   const router = createRouter({
     routeTree,

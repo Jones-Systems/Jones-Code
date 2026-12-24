@@ -41,7 +41,7 @@ import {
   threadContextRecord,
   threadContextReference,
 } from "../../lib/composerContextRecords";
-import { formatInlineContextReference } from "../../lib/composerContextReferences";
+import { formatInlineContextReference } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { readThreadShell } from "../../state/entities";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import { assetEnvironment } from "../../state/assets";

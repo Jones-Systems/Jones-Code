@@ -25,19 +25,23 @@ import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import * as OpenCode2TextGeneration from "./v2/textGeneration.ts";
-import { makeOpenCodeTextGeneration } from "./textGeneration.ts";
+import {
+  loadProviderModule,
+  makeLazyProviderAdapter,
+  makeLazyProviderTextGeneration,
+} from "@t3tools/provider-core/server/lazyAdapter";
+import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { compareSemverVersions } from "@t3tools/shared/semver";
-import * as OpenCodeAdapterV2 from "./adapter.ts";
-import * as OpenCode2AdapterV2 from "./v2/adapter.ts";
+import type * as OpenCodeAdapter from "./adapter.ts";
+import { OpenCode2ProviderCapabilities, OpenCodeProviderCapabilities } from "./capabilities.ts";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import { openCodeUsageReader, type OpenCodeUsageReaderEnv } from "./usage.ts";
-import { withUsageAccess } from "@t3tools/provider-core/server/usageLimits";
+import { withUsageAccess, workspaceUsage } from "@t3tools/provider-core/server/usageLimits";
 import { readOpenCodeGoUsageLimits } from "./usageLimits.ts";
 import { loadOpenCode2Catalog, loadOpenCode2DirectoryCatalog } from "./openCode2Catalog.ts";
 import {
@@ -72,9 +76,8 @@ import {
   type ProbedOpenCode,
 } from "./versionProbe.ts";
 import * as OpenCodeServerOwner from "./OpenCodeServerOwner.ts";
-import * as OpenCode2Client from "./v2/OpenCode2Client.ts";
+import * as OpenCode2Client from "./v2/OpenCode2ClientService.ts";
 import * as OpenCode2Server from "./v2/OpenCode2Server.ts";
-import { replaceOutdatedService } from "./v2/OpenCode2Service.ts";
 import {
   defaultProviderContinuationIdentity,
   type ProviderDriver,
@@ -173,7 +176,7 @@ function workspaceModelsFor(
 }
 
 export type OpenCodeDriverEnv =
-  | OpenCodeAdapterV2.OpenCodeAdapterV2DriverEnv
+  | OpenCodeAdapter.OpenCodeAdapterDriverEnv
   | ProviderHost.ProviderHost
   | ChildProcessSpawner.ChildProcessSpawner
   | Digest.Digest
@@ -316,24 +319,22 @@ export const OpenCodeDriver: ProviderDriver<
           )
         : cachedMaintenance();
     };
-    const openCodeV1Adapter = yield* OpenCodeAdapterV2.OpenCodeAdapterV2Driver.create({
+    const openCodeV1Adapter = yield* makeLazyProviderAdapter({
       instanceId,
-      displayName,
-      accentColor,
-      environment,
-      enabled,
-      config: effectiveConfig,
-    }).pipe(
-      Effect.mapError(
-        (cause) =>
-          new ProviderDriverError({
-            driver: DRIVER_KIND,
-            instanceId,
-            detail: "Failed to build OpenCode orchestration adapter.",
-            cause,
-          }),
-      ),
-    );
+      driver: DRIVER_KIND,
+      getCapabilities: () => Effect.succeed(OpenCodeProviderCapabilities),
+      planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
+      loadModule: () => import("./adapter.ts"),
+      create: ({ OpenCodeAdapterDriver }) =>
+        OpenCodeAdapterDriver.create({
+          instanceId,
+          displayName,
+          accentColor,
+          environment,
+          enabled,
+          config: effectiveConfig,
+        }),
+    });
     // Shared by this instance's OpenCode 1 and 2 servers and by instances sharing their files.
     const retirementKeys = yield* openCodeRetirementKeys({
       instanceId,
@@ -362,16 +363,27 @@ export const OpenCodeDriver: ProviderDriver<
       Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, openCodeRuntime),
       Effect.provideService(
         OpenCode2Client.OpenCode2Client,
-        yield* OpenCode2Client.make.pipe(Effect.provideService(HttpClient.HttpClient, httpClient)),
+        yield* OpenCode2Client.makeLazy.pipe(
+          Effect.provideService(HttpClient.HttpClient, httpClient),
+        ),
       ),
     );
+    const openCodeV2Adapter = yield* makeLazyProviderAdapter({
+      instanceId,
+      driver: DRIVER_KIND,
+      getCapabilities: () => Effect.succeed(OpenCode2ProviderCapabilities),
+      planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
+      loadModule: () => import("./v2/adapter.ts"),
+      create: ({ make }) =>
+        make(instanceId).pipe(
+          Effect.provideService(OpenCode2Server.OpenCode2Server, openCode2Server),
+        ),
+    });
     const orchestrationAdapter = selectOpenCodeRuntimeAdapter({
       probe: runtimeProbe,
       resolve: resolveRuntime,
       v1: openCodeV1Adapter,
-      v2: yield* OpenCode2AdapterV2.make(instanceId).pipe(
-        Effect.provideService(OpenCode2Server.OpenCode2Server, openCode2Server),
-      ),
+      v2: openCodeV2Adapter,
     });
     const catalogWatch = yield* makeOpenCode2CatalogWatch(processEnv);
     // An external server may not have the host's cwd; without a location it uses its own default.
@@ -561,12 +573,24 @@ export const OpenCodeDriver: ProviderDriver<
     });
     const textGeneration = selectOpenCodeRuntimeTextGeneration(
       runtimeProbe,
-      yield* makeOpenCodeTextGeneration(effectiveConfig).pipe(
-        Effect.provideService(OpenCodeServerOwner.OpenCodeServerOwner, serverOwner),
-      ),
-      yield* OpenCode2TextGeneration.make().pipe(
-        Effect.provideService(OpenCode2Server.OpenCode2Server, openCode2Server),
-      ),
+      yield* makeLazyProviderTextGeneration({
+        driver: DRIVER_KIND,
+        load: Effect.promise(() => import("./textGeneration.ts")).pipe(
+          Effect.flatMap(({ makeOpenCodeTextGeneration }) =>
+            makeOpenCodeTextGeneration(effectiveConfig).pipe(
+              Effect.provideService(OpenCodeServerOwner.OpenCodeServerOwner, serverOwner),
+            ),
+          ),
+        ),
+      }),
+      yield* makeLazyProviderTextGeneration({
+        driver: DRIVER_KIND,
+        load: Effect.promise(() => import("./v2/textGeneration.ts")).pipe(
+          Effect.flatMap(({ make }) =>
+            make().pipe(Effect.provideService(OpenCode2Server.OpenCode2Server, openCode2Server)),
+          ),
+        ),
+      }),
       resolveRuntime,
     );
 
@@ -597,6 +621,10 @@ export const OpenCodeDriver: ProviderDriver<
       if (limits !== undefined && limits.unavailable?.reason !== "unsupported") return limits;
       // Without a Console workspace the server reports nothing, but a local Go key still has usage.
       const legacy = yield* legacyUsageLimits;
+      if (limits?.credentialFingerprint && legacy.windows.length)
+        workspaceUsage.set(legacy, limits);
+      if (limits?.credentialFingerprint && legacy.needsUsageAccess)
+        return { ...legacy, credentialFingerprint: limits.credentialFingerprint };
       return limits !== undefined && legacy.unavailable?.reason === "unsupported" ? limits : legacy;
     }).pipe(
       // Each inner stage (version probe, server startup/verify, usage HTTP reads) bounds itself,
@@ -710,7 +738,7 @@ export const OpenCodeDriver: ProviderDriver<
                 authority,
                 "inventory",
               );
-              const client = openCodeRuntime.createOpenCodeSdkClient({
+              const client = yield* openCodeRuntime.createOpenCodeSdkClient({
                 baseUrl: server.url,
                 directory: cwd,
                 ...(effectiveConfig.serverPassword
@@ -722,15 +750,15 @@ export const OpenCodeDriver: ProviderDriver<
           )
         : serverOwner.withServer(
             (server) =>
-              loadWorkspaceInventory(
-                openCodeRuntime.createOpenCodeSdkClient({
+              openCodeRuntime
+                .createOpenCodeSdkClient({
                   baseUrl: server.url,
                   directory: cwd,
                   ...(server.serverPassword !== undefined
                     ? { serverPassword: server.serverPassword }
                     : {}),
-                }),
-              ),
+                })
+                .pipe(Effect.flatMap(loadWorkspaceInventory)),
             undefined,
             "inventory",
           );
@@ -738,11 +766,14 @@ export const OpenCodeDriver: ProviderDriver<
     const serverUrl = effectiveConfig.serverUrl.trim();
     const afterUpdate =
       serverUrl.length > 0
-        ? replaceOutdatedService({
-            binaryPath: effectiveConfig.binaryPath,
-            serverUrl,
-            environment: processEnv,
-          }).pipe(
+        ? loadProviderModule(() => import("./v2/OpenCode2Service.ts")).pipe(
+            Effect.flatMap(({ replaceOutdatedService }) =>
+              replaceOutdatedService({
+                binaryPath: effectiveConfig.binaryPath,
+                serverUrl,
+                environment: processEnv,
+              }),
+            ),
             Effect.ensuring(openCode2Server.forget),
             Effect.mapError(
               (cause) =>
@@ -779,6 +810,17 @@ export const OpenCodeDriver: ProviderDriver<
       checkProvider,
       checkUsageLimits,
       recoverUsageOnInterval: true,
+      // Starts no OpenCode 2 server only to reread limits: they refresh while a session keeps
+      // one up, and whenever the Usage page asks.
+      refreshUsageOnInterval: Effect.gen(function* () {
+        const runtime = yield* runtimeProbe.lastSuccess;
+        const server =
+          Option.isSome(runtime) &&
+          runtime.value.generation === "v2" &&
+          runtime.value.version !== unsupportedUsageVersion;
+        if (server && !(yield* openCode2Server.isRunning)) return undefined;
+        return yield* checkUsageLimits;
+      }),
       awaitEnrichmentOnRefresh: true,
       enrichSnapshot: Effect.fn("enrichSnapshot")(function ({
         settings,
@@ -962,6 +1004,7 @@ export const OpenCodeDriver: ProviderDriver<
                 }),
               ),
             ),
+      listsWorkspaceModels: true,
       workspaceRescans: Stream.merge(catalogWatch.rescans, Stream.fromQueue(skillRescans)),
       invalidateCaches: openCode2Server.forget,
       // On Windows a running server locks the executable the installer must replace.

@@ -24,6 +24,7 @@ import { HttpClient } from "effect/http";
 import * as Authorization from "../../authorization/service.ts";
 import * as TokenStore from "../../authorization/tokenStore.ts";
 import * as Connectivity from "../../connection/connectivity.ts";
+import type { ConnectionCredential } from "../../connection/catalog.ts";
 import * as ConnectionCredentialStore from "../../connection/credentialStore.ts";
 import { connectionDiagnosisText, presentConnectionDiagnosis } from "../../connection/diagnosis.ts";
 import * as Driver from "../../connection/driver.ts";
@@ -264,10 +265,20 @@ const harness = Effect.fn("ConnectDiagnosticTest.harness")(function* (scenario: 
       );
     },
   });
-  const credentials = ConnectionCredentialStore.layerMemory();
+  // A store that lives only as long as its layer (upstream removed layerMemory from production).
+  const stored = new Map<string, ConnectionCredential>();
+  const credentials = Layer.succeed(
+    ConnectionCredentialStore.ConnectionCredentialStore,
+    ConnectionCredentialStore.make({
+      get: (connectionId) => Effect.sync(() => Option.fromNullishOr(stored.get(connectionId))),
+      put: (connectionId, credential) =>
+        Effect.sync(() => void stored.set(connectionId, credential)),
+      remove: (connectionId) => Effect.sync(() => void stored.delete(connectionId)),
+    }),
+  );
   // Keep the authorization service's renewal scope alive for the whole test.
   const authorizationContext = yield* Layer.build(
-    Authorization.layer.pipe(
+    Authorization.layerWithOptions().pipe(
       Layer.provide(
         Layer.mergeAll(
           httpLayer,

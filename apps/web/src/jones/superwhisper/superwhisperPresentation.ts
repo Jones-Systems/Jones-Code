@@ -9,7 +9,8 @@ import {
   type ComposerThreadTarget,
 } from "../../composerDraftStore";
 import { toastManager } from "../../components/ui/toast";
-import { m, type MessageResolver } from "../../i18n/messages";
+import { type MessageResolver } from "../../i18n/messages";
+import { m } from "../i18n/messages";
 import { superwhisperTargetToast } from "./SuperwhisperToastLink";
 
 export function composerTargetForSuperwhisper(target: SuperwhisperTarget): ComposerThreadTarget {

@@ -1,4 +1,4 @@
-// Jones coverage from the Jones version of orchestration-v2/Adapters/AntigravityAdapterV2.test.ts. Upstream moved that
+// Jones coverage from the Jones version of orchestration-v2/Adapters/AntigravityAdapter.test.ts. Upstream moved that
 // suite to AdapterHarness in 597f909ce78f; the cases here assert Jones behavior on the legacy
 // session-runtime harness.
 
@@ -39,7 +39,7 @@ import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
-import { makeAcpAdapterV2 } from "@t3tools/provider-acp/server/adapter";
+import { makeAcpAdapter } from "@t3tools/provider-acp/server/adapter";
 import { makeAntigravityAcpRuntime } from "../../provider/acp/AntigravityAcpSupport.ts";
 import { normalizeAntigravitySessionUpdate } from "../../provider/acp/AntigravityProtocol.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -47,14 +47,14 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "../../orchestration-v2/ProviderSessionManager.ts";
-import * as ProviderReplayHarness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import {
-  type AntigravityAdapterV2Options,
-  type AntigravityAdapterV2RuntimeInput,
+  type AntigravityAdapterOptions,
+  type AntigravityAdapterRuntimeInput,
   makeAntigravityAcpAdapterFlavor,
-  makeAntigravityAdapterV2,
-} from "../../orchestration-v2/Adapters/AntigravityAdapterV2.ts";
+  makeAntigravityAdapter,
+} from "../../orchestration-v2/Adapters/AntigravityAdapter.ts";
 
 const _flavor = makeAntigravityAcpAdapterFlavor({
   instanceId: ProviderInstanceId.make("antigravity-test"),
@@ -85,7 +85,7 @@ const layerSession = Layer.mergeAll(
   TestProviderHost.layer(),
 ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
-describe("AntigravityAdapterV2 workspace changes", () => {
+describe("AntigravityAdapter workspace changes", () => {
   it.effect(
     "starts a fresh native session and reports an unapplied source resume when the workspace changes",
     () =>
@@ -102,7 +102,7 @@ describe("AntigravityAdapterV2 workspace changes", () => {
         const runtimeInputs: Array<{ readonly cwd: string; readonly resumeSessionId?: string }> =
           [];
         const instanceId = ProviderInstanceId.make("antigravity-workspace-handoff-test");
-        const adapter = yield* makeAntigravityAdapterV2({
+        const adapter = yield* makeAntigravityAdapter({
           instanceId,
           selfInvocation: yield* resolveSelfInvocation(),
           makeRuntime: (input) => {
@@ -149,7 +149,7 @@ describe("AntigravityAdapterV2 workspace changes", () => {
             updatedAt: now,
             lastError: null,
           },
-          runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy.make({
             runtimeMode: "full-access",
             interactionMode: "default",
             cwd: workspaceB,
@@ -185,7 +185,7 @@ describe("AntigravityAdapterV2 workspace changes", () => {
             providerThread: previousProviderThread,
             threadId,
             modelSelection,
-            runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+            runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy.make({
               runtimeMode: "full-access",
               interactionMode: "default",
               cwd: workspaceB,
@@ -273,7 +273,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
   const steered = yield* Deferred.make<void>();
   const releaseSteer = yield* Deferred.make<void>();
   let native: RuntimeService;
-  let terminate: AntigravityAdapterV2RuntimeInput["onTermination"];
+  let terminate: AntigravityAdapterRuntimeInput["onTermination"];
   const usage = { sessionUpdate: "usage_update", used: 9000, size: 1048576 } as const;
   const offers: Array<ProviderContinuationRequests.ProviderContinuationRequest> = [];
   const scheduledFinalizes = yield* Queue.unbounded<Duration.Input>();
@@ -284,7 +284,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
   const threadId = ThreadId.make("thread-antigravity-wake");
   const selfInvocation = yield* resolveSelfInvocation();
   const profileDirectory = options?.profileDirectory ?? detachedChildProfile;
-  const adapterOptions: AntigravityAdapterV2Options = {
+  const adapterOptions: AntigravityAdapterOptions = {
     instanceId,
     selfInvocation,
     continuationRequests: { offer: (request) => Effect.sync(() => void offers.push(request)) },
@@ -402,8 +402,8 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
         });
   const adapter =
     baseFlavor === undefined
-      ? yield* makeAntigravityAdapterV2(adapterOptions)
-      : yield* makeAcpAdapterV2({
+      ? yield* makeAntigravityAdapter(adapterOptions)
+      : yield* makeAcpAdapter({
           instanceId,
           flavor: {
             ...baseFlavor,
@@ -446,7 +446,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
                             Effect.tap((working) =>
                               Effect.gen(function* () {
                                 if (
-                                  working.length > 0 &&
+                                  working.atWork.length > 0 &&
                                   (yield* Deferred.isDone(trailingTranscriptGate.reached))
                                 ) {
                                   yield* Deferred.succeed(
@@ -472,7 +472,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
             onPromptInactivityCheck: (outcome) => Queue.offer(inactivityChecks, outcome),
           },
         });
-  const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+  const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
     runtimeMode: options?.runtimeMode ?? "full-access",
     interactionMode: "default",
     cwd: process.cwd(),
@@ -487,14 +487,14 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     modelSelection,
     runtimePolicy,
   });
-  const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+  const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
   yield* session.events.pipe(
     Stream.runForEach((event) => Queue.offer(events, event)),
     Effect.forkScoped,
   );
-  const until = (done: (event: ProviderAdapter.ProviderAdapterV2Event) => boolean) =>
+  const until = (done: (event: ProviderAdapter.ProviderAdapterEvent) => boolean) =>
     Effect.gen(function* () {
-      const seen: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+      const seen: Array<ProviderAdapter.ProviderAdapterEvent> = [];
       while (true) {
         const event = yield* Queue.take(events);
         seen.push(event);
@@ -507,7 +507,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     runtimePolicy,
   });
   const now = yield* DateTime.now;
-  const appThread: ProviderAdapter.ProviderAdapterV2TurnInput["appThread"] = {
+  const appThread: ProviderAdapter.ProviderAdapterTurnInput["appThread"] = {
     createdBy: "user",
     creationSource: "web",
     id: threadId,
@@ -595,7 +595,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
   };
 });
 
-describe("AntigravityAdapterV2 work after the prompt ends", () => {
+describe("AntigravityAdapter work after the prompt ends", () => {
   // agy sets `IsDaemon` on a command it does not wait for. When it exits, the agent replies
   // with no prompt open.
 
@@ -676,7 +676,7 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         assert.equal(failed.turnItem.status, "failed");
         // Replay the untouched objects after retirement. The manager must discard the old
         // native update and deliver the session's cleanup before the new terminal.
-        const pending = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        const pending = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
         const registry = ProviderAdapterRegistry.layerSingle({
           ...run.adapter,
           openSession: () => Effect.succeed({ ...run.session, events: Stream.fromQueue(pending) }),

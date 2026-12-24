@@ -1,4 +1,4 @@
-import { CommandId } from "@t3tools/contracts";
+import { CommandId, WORKSPACE_MISSING_ERROR_CODE } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
@@ -428,10 +428,21 @@ export const layer = Layer.effect(
               original.request.type === "provider-turn.start" &&
               original.nativeCreationExecutionReference === undefined &&
               original.id === `effect:${original.commandId}:provider-turn.start:${source.id}` &&
-              original.status === "cancelled" &&
-              original.attemptCount === 0 &&
               original.leaseOwner === null &&
-              original.payloadIdentity !== undefined
+              original.payloadIdentity !== undefined &&
+              ((original.status === "cancelled" && original.attemptCount === 0) ||
+                // The only claim ended on a missing workspace, which is found before
+                // the provider receives input. A second claim could have sent it.
+                (original.status === "succeeded" &&
+                  original.attemptCount === 1 &&
+                  source.status === "failed" &&
+                  (yield* projections.getThreadRecords(input.threadId, ["turnItems"], {
+                    turnItemTypes: ["error"],
+                    turnItemRunId: source.id,
+                  })).turnItems.some(
+                    (item) =>
+                      item.type === "error" && item.failure?.code === WORKSPACE_MISSING_ERROR_CODE,
+                  )))
             ) {
               const receipt = yield* receipts.getByCommandId(original.commandId);
               const events = yield* sink

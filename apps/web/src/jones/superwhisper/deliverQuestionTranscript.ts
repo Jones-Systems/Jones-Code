@@ -5,7 +5,7 @@ import type { AnyRouter } from "@tanstack/react-router";
 import { msg } from "gt-react";
 import { toastManager } from "../../components/ui/toast";
 import { flushComposerDraftStorage, useComposerDraftStore } from "../../composerDraftStore";
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/messages";
 import { carryDisplacedCustomAnswerIntoPrompt } from "../../pendingUserInput";
 import { usePendingUserInputAnswers } from "../../questionAttachments";
 import { setPendingUserInputCustomAnswer } from "../questionAnswer/pendingAnswers";

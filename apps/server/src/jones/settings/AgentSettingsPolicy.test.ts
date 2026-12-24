@@ -7,7 +7,7 @@ import {
 import { expect, it } from "vite-plus/test";
 import { agentSettingsPolicy, isProjectSetting } from "./AgentSettingsPolicy.ts";
 
-it("explicitly classifies all 106 server fields and requires a patch schema for every writable field", () => {
+it("explicitly classifies all 110 server fields and requires a patch schema for every writable field", () => {
   expect(Object.keys(agentSettingsPolicy).sort()).toEqual(
     Object.keys(ServerSettings.fields).sort(),
   );
@@ -24,9 +24,16 @@ it("explicitly classifies all 106 server fields and requires a patch schema for 
   expect(entries.filter(([, access]) => access === "excluded").map(([key]) => key)).toEqual([
     "backgroundCompactionEnabled",
     "cloudSpeechCredentials",
+    // Agents must not approve their own Codex MCP tool calls.
+    "codexMcpToolApprovals",
     "defaultAppearanceSetAt",
+    // Upstream 8f712c20 settings; agent access awaits an owner decision.
+    "defaultSidebarRowLayout",
+    "defaultSidebarRowLayoutSetAt",
     "defaultThemeSetAt",
     "deviceOnboardingCompleted",
+    // MCP server configuration stays with the owner, like the servers themselves.
+    "eagerMcpServers",
     "enablePreviewTunnel",
     "githubStarPromptDismissed",
     "guestSharingEnabled",

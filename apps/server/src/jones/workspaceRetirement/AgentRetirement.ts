@@ -134,15 +134,15 @@ export const make = Effect.gen(function* () {
     let origin: Origin;
     if (live) {
       origin = live.origin;
-      // A message-mode response either steers the proposing run or starts one
-      // server-authored turn named for this exact answered request.
+      // A message-mode response either steers the proposing run or starts one turn named for this
+      // exact answered request, from the owner's client or, as older answers were saved, the server.
       if (
         !(yield* originMatches(callerId, origin)) ||
         (run.id === origin.runId
           ? prompt.id !== origin.messageId ||
             run.rootNodeId !== origin.rootNodeId ||
             prompt.creationSource !== origin.source
-          : prompt.creationSource !== "server" ||
+          : !["server", "web", "mobile"].includes(prompt.creationSource) ||
             prompt.id !== "async-answer:" + Agent.identify(scope, input).requestId)
       )
         return yield* hold("caller_unavailable");

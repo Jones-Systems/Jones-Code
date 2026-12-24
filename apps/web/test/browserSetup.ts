@@ -1,7 +1,6 @@
 import { beforeEach } from "vite-plus/test";
 import { commands } from "vite-plus/test/browser";
 
-import { initializeI18n } from "../src/i18n/initializeI18n";
 import { syntheticDiscoveryLog } from "../src/jones/testing/syntheticDiscoveryLog";
 
 console.log = syntheticDiscoveryLog(console.log.bind(console), window.location.origin);
@@ -45,4 +44,4 @@ beforeEach(async () => {
 });
 
 // The app initializes GT at startup; components using its hooks need the same here.
-initializeI18n();
+await import("../src/i18n/initializeI18n");

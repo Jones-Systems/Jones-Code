@@ -30,7 +30,7 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { toastManager } from "../../components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/messages";
 import { cn } from "../../lib/utils";
 import { useProject, useThreadShell } from "../../state/entities";
 import { useEnvironments, type EnvironmentPresentation } from "../../state/environments";

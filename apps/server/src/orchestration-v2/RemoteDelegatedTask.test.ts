@@ -20,7 +20,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 
-import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -28,7 +28,7 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
-import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 
 // A delegated task whose child runs in a linked environment is recorded on
@@ -41,10 +41,10 @@ const modelSelection = { instanceId, model: "gpt-5.4" };
 const adapter = {
   instanceId,
   driver,
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("No provider process needed for delegated task records"),
-} as ProviderAdapter.ProviderAdapterV2["Service"];
+} as ProviderAdapter.ProviderAdapter["Service"];
 
 /** Every parent wake the orchestrator offers, for the tests to read. */
 class Offers extends Context.Service<
@@ -488,6 +488,74 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
           })
           .pipe(Effect.result);
         assert.equal(conflict._tag, "Failure");
+      }),
+  );
+
+  it.effect.each([
+    { ends: "started", queued: true },
+    { ends: "completed", queued: true },
+    { ends: "cancelled", queued: true },
+    { ends: "bound", queued: undefined },
+  ] as const)(
+    "a reservation bound with queued $queued keeps its task, node and item agreed: $ends",
+    ({ ends, queued }) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const parent = yield* seedLiveParent(`queued-${ends}`);
+        const id = (step: string) => CommandId.make(`command:queued-${ends}:${step}`);
+        yield* orchestrator.dispatch({
+          type: "delegated_task.remote.request",
+          commandId: id("reserve"),
+          parentThreadId: parent.threadId,
+          parentRunId: parent.runId,
+          parentNodeId: parent.rootNodeId,
+          task: "Run after the current work there.",
+          driver: ProviderDriverKind.make("remote"),
+          modelSelection,
+        });
+        const taskId = (yield* orchestrator.getThreadProjection(parent.threadId)).subagents[0]!.id;
+        const states = Effect.map(
+          orchestrator.getThreadProjection(parent.threadId),
+          ({ subagents, nodes, turnItems }) => [
+            subagents.find((task) => task.id === taskId)?.status,
+            nodes.find((node) => node.id === taskId)?.status,
+            turnItems.find((item) => item.type === "subagent" && item.subagentId === taskId)
+              ?.status,
+          ],
+        );
+        yield* orchestrator.dispatch({
+          type: "delegated_task.remote.bind",
+          commandId: id("bind"),
+          parentThreadId: parent.threadId,
+          taskId,
+          remoteChild: { ...remoteChild, runId: RunId.make(`run:queued-${ends}`) },
+          ...(queued === undefined ? {} : { queued }),
+        });
+        const bound = queued ? "pending" : "running";
+        assert.deepEqual(yield* states, [bound, bound, bound]);
+        if (ends === "bound") return;
+        yield* orchestrator.dispatch(
+          ends === "started"
+            ? {
+                type: "delegated_task.remote.start",
+                commandId: id("start"),
+                parentThreadId: parent.threadId,
+                taskId,
+              }
+            : {
+                type: "delegated_task.remote.complete",
+                commandId: id("end"),
+                parentThreadId: parent.threadId,
+                taskId,
+                status: ends,
+                result: "Ended before its start was seen.",
+              },
+        );
+        const status = ends === "started" ? "running" : ends;
+        assert.deepEqual(yield* states, [status, status, status]);
+        const { subagents } = yield* orchestrator.getThreadProjection(parent.threadId);
+        if (ends === "started")
+          assert.equal(subagents[0]?.progress, "Running in the linked environment.");
       }),
   );
 });

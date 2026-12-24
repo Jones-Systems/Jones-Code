@@ -1,5 +1,7 @@
-import { formatPercent, formatTokens, formatUsd } from "@t3tools/shared/usageFormat";
+import { formatPercent, formatTokens } from "@t3tools/shared/usageFormat";
+import { formatCacheSavings } from "@t3tools/shared/usageFormatCopy";
 import type { MergedUsage } from "@t3tools/shared/usageMerge";
+import { useLocale, useMessages } from "gt-react";
 
 import { cn } from "../../lib/utils";
 
@@ -18,13 +20,16 @@ export function UsageTotals({
   readonly usage: MergedUsage;
   readonly loading: boolean;
 }) {
+  const m = useMessages();
+  const locale = useLocale();
   const metrics = [
     ["Processed tokens", formatTokens(usage.totalTokens)],
     ["Cached input", formatTokens(usage.cachedInputTokens)],
     ["Uncached input", formatTokens(usage.uncachedInputTokens)],
     ["Cache write", formatCacheWrite(usage.cacheCreationTokens)],
     ["Output", formatTokens(usage.outputTokens)],
-    ["Cache savings", formatUsd(usage.costQuality.cacheSavingsUsd)],
+    // Unknown savings read "Unavailable", not $0.00.
+    ["Cache savings", formatCacheSavings(usage.costQuality, m, locale)],
     ["Cache %", formatCachePercent(usage.cachedInputTokens, usage.totalTokens)],
   ];
   return (

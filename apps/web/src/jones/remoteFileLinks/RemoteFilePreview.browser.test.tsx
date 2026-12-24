@@ -38,6 +38,8 @@ vi.mock(import("~/components/files/projectFilesQueryState"), async (original) =>
       isFile: true,
       isNotFile: false,
       isPending: false,
+      changedOnDisk: false,
+      isOverwriting: false,
       refresh: () => {},
     };
   },

@@ -1,4 +1,4 @@
-import { CommandId, RunId, ThreadId } from "@t3tools/contracts";
+import { CommandId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -149,6 +149,7 @@ describe("parseClaudeLimitNotice", () => {
     const command = limitRecoveryCommand(
       {
         id: ThreadId.make("thread-fable-limit"),
+        providerInstanceId: ProviderInstanceId.make("claudeAgent"),
         status: "failed",
         lastErrorClass: "usage_limit",
         latestRunId: RunId.make("run-fable-limit"),

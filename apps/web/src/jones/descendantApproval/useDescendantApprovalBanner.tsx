@@ -134,6 +134,7 @@ export function useDescendantApprovalBanner({
               }
             >
               <ComposerPendingApprovalActions
+                environmentId={selected.ref.environmentId}
                 requestId={approval.requestId}
                 options={approval.options}
                 canRespond={view.kind === "actionable"}

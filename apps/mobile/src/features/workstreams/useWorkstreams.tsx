@@ -6,6 +6,7 @@ import {
   type PersonalThreadRef,
   type PersonalResult,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
+import { useMessages } from "gt-react-native";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { personalMobileStorage } from "./personalStorage";
@@ -21,6 +22,7 @@ export function useMobileWorkstreams(
   onOpenThread?: (thread: PersonalThreadRef) => void,
 ) {
   const { environments } = useEnvironments();
+  const resolve = useMessages();
   const [selection, setSelection] = useState<{
     thread?: PersonalThreadRef;
     groupKey?: string;
@@ -91,7 +93,7 @@ export function useMobileWorkstreams(
         "Environment";
       setNotice({
         key: result.failure.dedupeKey,
-        text: personalWorkstreamFailureText(result.failure, label),
+        text: personalWorkstreamFailureText(result.failure, label, resolve),
       });
     }
     return result.ok;

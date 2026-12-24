@@ -128,7 +128,7 @@ function threadRowProps(
     dropVerb: null,
     dragOverPinned: false,
     sweepAction: null,
-    snoozeWakeLabelText: null,
+    snoozedUntil: null,
     wokeAt: null,
     isActive: false,
     isRouteThread: false,

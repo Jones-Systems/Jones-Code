@@ -253,6 +253,7 @@ it.effect("resolves setup scripts through the standalone project service", () =>
     assert.deepEqual(close.mock.calls[0]?.[0], {
       threadId: "thread-1",
       terminalId: observedTerminalId,
+      expectedPid: 123,
     });
 
     // The project's own script never runs for work a link below full access started.

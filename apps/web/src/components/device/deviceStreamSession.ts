@@ -8,9 +8,9 @@ import {
 } from "@t3tools/client-runtime/device/stream";
 import type { DeviceHubAccess } from "@t3tools/client-runtime/state/deviceHubAccess";
 import type { DevicePlatform, EnvironmentId } from "@t3tools/contracts";
+import type { M } from "gt-react";
 import { Atom } from "effect/reactivity";
 
-import { m } from "~/i18n/messages";
 import { refreshDeviceHubAccess } from "~/state/device";
 import { deviceStreamScreenAtom } from "./deviceStreamScreen";
 
@@ -46,6 +46,7 @@ export interface DeviceStreamLifecycle {
 }
 
 export interface DeviceStreamKey {
+  readonly resolve: M;
   readonly environmentId: EnvironmentId;
   readonly hostId: string;
   readonly platform: DevicePlatform;
@@ -133,7 +134,7 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
           update({ input: { connected, ...(detail ? { detail } : {}) } });
         },
       },
-      m,
+      key.resolve,
     );
     session = {
       stream: client,

@@ -68,7 +68,8 @@ export const readLocalHistoryPage = Effect.fn("ProjectionStore.readLocalHistoryP
   const parsed = yield* Effect.try(() => decodeThreadHistoryCursor(cursor)).pipe(Effect.option);
   if (Option.isNone(parsed)) return null;
   const decoded = parsed.value;
-  if (decoded.st !== String(threadId)) return null;
+  // An inclusive cursor also returns its anchor row, which only the upstream pager reads.
+  if (decoded.st !== String(threadId) || decoded.inclusive === true) return null;
   const sql = yield* SqlClient.SqlClient;
   const columns = sql`turn_item_id, ordinal, run_id, node_id, type,
       CASE WHEN type = 'user_message' THEN json_extract(payload_json, '$.inputIntent') END AS input_intent,

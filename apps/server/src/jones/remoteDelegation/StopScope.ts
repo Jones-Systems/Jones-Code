@@ -16,7 +16,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
-import type { ProviderAdapterV2Event } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterEvent } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
@@ -126,7 +126,7 @@ export const makeTaskStopStore = (sql: SqlClient.SqlClient) => {
   return {
     recordHistoricalTerminal: Effect.fnUntraced(function* (
       event: OrchestrationV2DomainEvent,
-      source: Extract<ProviderAdapterV2Event, { type: "provider_turn.updated" }>,
+      source: Extract<ProviderAdapterEvent, { type: "provider_turn.updated" }>,
     ) {
       if (
         event.type !== "provider-turn.updated" ||

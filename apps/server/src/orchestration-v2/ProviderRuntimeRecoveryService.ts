@@ -2,10 +2,12 @@ import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as CommandReceipts from "./CommandReceiptStore.ts";
 import { readPendingRecoveryStartSettlements } from "../jones/provider/RecoveryStartParentStop.ts";
 import {
+  admitsPlannedUserResend,
   commitRecoveryResends,
   makeRecoveryUnsentStartProof,
   makeUnsentStartProof,
   recoveryResendEffect,
+  resendCommandId,
 } from "../jones/provider/UnsentStartProof.ts";
 import {
   type CheckedPreparedCheckout,
@@ -39,6 +41,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import * as DelegateLaunches from "./DelegateLaunches.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -52,7 +55,7 @@ import {
   restartContinuationRun,
   restartStopRequested,
 } from "./RestartContinuation.ts";
-import { isBufferedProviderNotification } from "./NotificationMailbox.ts";
+import { isBufferedProviderNotification, isUnreadSteer } from "./NotificationMailbox.ts";
 import { queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
 import {
   endOrphanedNativeSubagent,
@@ -199,6 +202,7 @@ const cancelledItem = (
 
 export const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
+  const launches = yield* Effect.serviceOption(DelegateLaunches.DelegateLaunches);
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const eventSink = yield* EventSink.EventSinkV2;
   const ids = yield* IdAllocator.IdAllocatorV2;
@@ -561,26 +565,42 @@ export const make = Effect.gen(function* () {
           if (owner !== null) durableRecoverySuccessors.add(run.id);
         }
       }
-      const retryableRuns = yield* Effect.filter(
-        startCandidates.filter(
-          (run) =>
-            retryableMessageIds.has(run.userMessageId) && !durableRecoverySuccessors.has(run.id),
-        ),
-        (run) => certifiedUnsent(projection, run),
-      );
+      const resendsOf = (run: OrchestrationV2ThreadProjection["runs"][number]) =>
+        outbox.listByCommandId(resendCommandId(run)).pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProviderRuntimeRecoveryError({
+                operation: "reconcile",
+                threadId: projection.thread.id,
+                cause,
+              }),
+          ),
+        );
       const resentRuns: Array<OrchestrationV2ThreadProjection["runs"][number]> = [];
       const resends: Array<EffectOutbox.PendingOrchestrationEffectV2> = [];
       for (const run of startCandidates) {
         const message = queuedMessages.find((candidate) => candidate.id === run.userMessageId);
         const durable = durableRecoverySuccessors.has(run.id);
+        const userPrompt = !durable && retryableMessageIds.has(run.userMessageId);
         if (
           (durable && trigger !== "startup") ||
           (!continueAfterRestart && !durable) ||
           message === undefined ||
-          (!durable && retryableMessageIds.has(message.id)) ||
+          (userPrompt &&
+            (pendingRequests.length > 0 ||
+              !admitsPlannedUserResend({
+                run,
+                runs: projection.runs,
+                trigger,
+                now,
+                resends: yield* resendsOf(run),
+              }))) ||
           message.notification !== undefined ||
           message.delegatedCompletion !== undefined ||
-          (!durable && message.scheduledTaskId === undefined && message.creationSource !== "mcp") ||
+          (!durable &&
+            !userPrompt &&
+            message.scheduledTaskId === undefined &&
+            message.creationSource !== "mcp") ||
           restartContinuationBlocked(projection, run, now, false) ||
           !(yield* durable
             ? certifiedUnsent(projection, run)
@@ -609,6 +629,28 @@ export const make = Effect.gen(function* () {
           payload: run,
         });
       }
+      const retryableRuns = yield* Effect.filter(
+        startCandidates.filter(
+          (run) =>
+            retryableMessageIds.has(run.userMessageId) &&
+            !durableRecoverySuccessors.has(run.id) &&
+            !resentRuns.includes(run),
+        ),
+        (run) =>
+          Effect.gen(function* () {
+            if (yield* certifiedUnsent(projection, run)) return true;
+            // A resend prepared at shutdown adds a start row, which ends the original certificate.
+            // The recovery certificate covers that chain, so the message stays held as it was.
+            const message = queuedMessages.find((candidate) => candidate.id === run.userMessageId);
+            return (
+              Option.isSome(existingAdmission) &&
+              message !== undefined &&
+              run.workspacePreparation === undefined &&
+              (yield* resendsOf(run)).length > 0 &&
+              (yield* certifiedUnsent(projection, run, message, checkedCheckouts?.get(run.id)))
+            );
+          }),
+      );
       const keptRuns = [...retryableRuns, ...resentRuns];
       for (const run of keptRuns) {
         for (const attempt of projection.attempts.filter(
@@ -885,12 +927,7 @@ export const make = Effect.gen(function* () {
             // The orchestrator checks pending steers against their delivery evidence.
             candidate.type !== "handoff_request" &&
             // The orchestrator queues a steer the provider never reported reading.
-            !(
-              candidate.type === "user_message" &&
-              candidate.status === "pending" &&
-              (candidate.inputIntent === "steer" ||
-                candidate.inputIntent === "promoted_queued_to_steer")
-            ) &&
+            !isUnreadSteer(candidate) &&
             (candidate.status === "pending" ||
               candidate.status === "running" ||
               candidate.status === "waiting"),
@@ -1239,6 +1276,29 @@ export const make = Effect.gen(function* () {
   const reconcile = Effect.fn("ProviderRuntimeRecoveryService.reconcile")(function* (
     trigger: "startup" | "shutdown",
   ) {
+    if (trigger === "startup" && Option.isSome(launches)) {
+      // Check the current allowance before resending a parked child on this instance.
+      const now = yield* DateTime.now;
+      const limited = yield* projections
+        .getLimitRecoveryCandidates({
+          now,
+          autoResume: false,
+          snooze: false,
+          activeLimitsOnly: true,
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) => new ProviderRuntimeRecoveryError({ operation: "read-projections", cause }),
+          ),
+        );
+      for (const thread of limited) {
+        yield* launches.value.observe(thread.providerInstanceId, {
+          resetAt: thread.usageLimitResetAt ?? null,
+          model: thread.latestRunModel,
+          updatedAt: thread.latestRunCompletedAt ?? thread.updatedAt,
+        });
+      }
+    }
     const continueAfterRestart = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
     const threadIds = yield* projections
       .getRecoveryThreadIds("runtime")

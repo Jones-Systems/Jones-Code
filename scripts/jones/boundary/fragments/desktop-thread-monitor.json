@@ -92,7 +92,7 @@
       "to": "packages/contracts/src/jones/guardedThreadSettlement.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
       "to": "apps/server/src/jones/threadMonitor/codexCommandApprovalOptions.ts"
     },
     {

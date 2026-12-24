@@ -117,7 +117,7 @@ const mocks = vi.hoisted(() => ({
   hideThread: vi.fn(),
   failGesture: vi.fn<(tag: number) => void>(),
   linkedReader: false,
-  flushPendingInput: vi.fn(async () => {}),
+  flushPendingInput: vi.fn(async () => true),
   storeRequest: vi.fn<typeof import("./draftSubmission").storeOrchestratorRequest>(async () => {}),
   create: vi.fn(),
   prepare: vi.fn(),
@@ -755,6 +755,8 @@ vi.mock("../../state/environments", () => ({
 vi.mock("../../state/peerLinks", () => ({
   useLinkedEnvironments: () =>
     mocks.linkedReader ? new Map([[routedTarget.environmentId, "Laptop"]]) : new Map(),
+  useLinkedEnvironmentNameReader: () => (target: string) =>
+    mocks.linkedReader && target === routedTarget.environmentId ? "Laptop" : undefined,
 }));
 vi.mock("../../state/preferences", () => ({
   mobilePreferencesAtom: function useMobilePreferences() {
@@ -3276,8 +3278,8 @@ describe("Dispatcher failure and selection", () => {
     let finishFlush = () => {};
     mocks.flushPendingInput.mockImplementationOnce(
       () =>
-        new Promise<void>((resolve) => {
-          finishFlush = resolve;
+        new Promise<boolean>((resolve) => {
+          finishFlush = () => resolve(true);
         }),
     );
     screen.click("Routing receipt");

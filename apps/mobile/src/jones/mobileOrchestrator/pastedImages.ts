@@ -3,7 +3,7 @@ import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts";
 import { msg } from "gt-react-native";
 
 import * as Dialog from "../../components/ui/Dialog";
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/currentMessages";
 import {
   convertPastedImagesToAttachments,
   removePersistedComposerAttachmentFile,

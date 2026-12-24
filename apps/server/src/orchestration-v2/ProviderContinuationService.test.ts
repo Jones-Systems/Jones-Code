@@ -110,7 +110,9 @@ const makeGuard = Effect.fnUntraced(function* (completed?: Deferred.Deferred<voi
 
 function layerTest(input: {
   readonly dispatched: Queue.Queue<unknown>;
-  readonly getThreadRecords: () => Effect.Effect<OrchestrationV2ThreadProjection>;
+  readonly getThreadRecords: (
+    ...args: ReadonlyArray<unknown>
+  ) => Effect.Effect<OrchestrationV2ThreadProjection>;
   readonly beforeDispatch?: (threadId: ThreadId) => Effect.Effect<void>;
 }) {
   const layerThreads = Layer.mock(ThreadManagementService.ThreadManagementService)({
@@ -223,6 +225,7 @@ describe("ProviderContinuationService", () => {
   it.effect("recovers a proved undelivered steer using the same delivery identity", () =>
     Effect.gen(function* () {
       const dispatched = yield* Queue.unbounded<unknown>();
+      const reads: Array<ReadonlyArray<unknown>> = [];
       const original = delegatedProjection();
       const interruptedRunId = RunId.make("interrupted-mailbox-run");
       const recovered = {
@@ -267,9 +270,26 @@ describe("ProviderContinuationService", () => {
         assert.equal(command.steerFollowUpOfRunId, interruptedRunId);
         assert.equal(command.delegatedCompletion.generation, 1);
         assert.equal(command.delegatedCompletion.taskIds.length, 2);
+        // Jones: upstream bounds this read to the delivery's runs; the store test covers
+        // the rows it returns.
+        assert.deepInclude(reads[0]?.[2], {
+          messageIds: [delegatedMessageId],
+          mailboxDelivery: {
+            parentRunId,
+            generation: 1,
+            messageId: delegatedMessageId,
+            steerRecovery: { type: "redeliver", effectId: "effect:initial-wake" },
+          },
+        });
       }).pipe(
         Effect.provide(
-          layerTest({ dispatched, getThreadRecords: () => Effect.succeed(recovered) }),
+          layerTest({
+            dispatched,
+            getThreadRecords: (...args) => {
+              reads.push(args);
+              return Effect.succeed(recovered);
+            },
+          }),
         ),
         Effect.scoped,
       );

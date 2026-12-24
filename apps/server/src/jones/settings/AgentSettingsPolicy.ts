@@ -21,6 +21,8 @@ export const agentSettingsPolicy = {
   branchNamePrefix: "read_write",
   branchNamingMode: "read_write",
   cloudSpeechCredentials: "excluded",
+  // Agents must not approve their own Codex MCP tool calls.
+  codexMcpToolApprovals: "excluded",
   compactIdleThreads: "read_write",
   continueThreadsAfterServerUpdate: "read_write",
   defaultAppearance: "read_write",
@@ -29,6 +31,9 @@ export const agentSettingsPolicy = {
   defaultModelSelection: "read_write",
   defaultProjectScripts: "read_only",
   defaultRuntimeMode: "read_only",
+  // Upstream setting added by the 8f712c20 sync; agent access awaits an owner decision.
+  defaultSidebarRowLayout: "excluded",
+  defaultSidebarRowLayoutSetAt: "excluded",
   defaultTheme: "read_write",
   defaultThemeSetAt: "excluded",
   defaultThreadEnvMode: "read_write",
@@ -38,6 +43,7 @@ export const agentSettingsPolicy = {
   disabledAgentMcpServers: "read_write",
   disabledSkills: "read_write",
   dismissedMcpSignIns: "read_write",
+  eagerMcpServers: "excluded",
   easDeviceHosts: "read_write",
   enableAgentBrowserAccess: "read_write",
   enableAgentDecisionSnapshotAccess: "read_write",

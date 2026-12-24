@@ -35,7 +35,7 @@ import * as TerminalManager from "../terminal/Manager.ts";
 import * as ProjectService from "./ProjectService.ts";
 import * as WorkspaceDuty from "../jones/workspaceRetirement/Duty.ts";
 import * as ProjectProduction from "../jones/workspaceRetirement/ProjectProduction.ts";
-import { cutGraphemes } from "./WorktreeSetupTracker.ts";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 
 export interface ProjectSetupScriptRunnerResultNoScript {
   readonly status: "no-script";
@@ -264,7 +264,7 @@ function resolveCompletionShell(shell: string): CompletionShell | null {
   if (name === "cmd") return null;
   if (name === "fish") return "fish";
   if (name === "nu") return "nushell";
-  if (name === "pwsh" || name === "powershell") return "powershell";
+  if (name === "pwsh" || name === "pwsh-preview" || name === "powershell") return "powershell";
   return "posix";
 }
 
@@ -375,7 +375,10 @@ export const make = Effect.gen(function* () {
       readonly terminalId: string;
       readonly sentinel: string;
       readonly sentinelPattern: RegExp;
-      /** The shell echoes typed input; lines ending with these are the wrapper, not output. */
+      /**
+       * The shell echoes typed input after its prompt or indent; a line ending with one of these
+       * there is the wrapper. Output that only ends like a script line (`}`, `end`) is not.
+       */
       readonly echoedWrapperLines: () => ReadonlyArray<string>;
       readonly onOutputLine: ((line: string) => Effect.Effect<void>) | undefined;
     }) {
@@ -418,12 +421,17 @@ export const make = Effect.gen(function* () {
           if (
             cleaned.length === 0 ||
             cleaned.includes(input.sentinel) ||
-            input.echoedWrapperLines().some((echoed) => cleaned.endsWith(echoed)) ||
+            input
+              .echoedWrapperLines()
+              .some(
+                (echoed) =>
+                  cleaned.endsWith(echoed) && /(?:^|\s)$/.test(cleaned.slice(0, -echoed.length)),
+              ) ||
             input.onOutputLine === undefined
           ) {
             return Effect.void;
           }
-          return input.onOutputLine(cutGraphemes(cleaned, OUTPUT_LINE_MAX_LENGTH));
+          return input.onOutputLine(graphemePrefix(cleaned, OUTPUT_LINE_MAX_LENGTH));
         });
 
       const unsubscribe = yield* terminalManager.subscribe((event) => {
@@ -898,7 +906,7 @@ export const make = Effect.gen(function* () {
       onStartupPrompt: observed?.flushPartialLine ?? Effect.void,
     });
 
-    yield* open.pipe(
+    const opened = yield* open.pipe(
       Effect.mapError(
         (cause) =>
           new ProjectSetupScriptOperationError({
@@ -925,6 +933,12 @@ export const make = Effect.gen(function* () {
           : Effect.void,
       ),
     );
+    // A shell that exited can be replaced in the same terminal; closing names the one opened here.
+    const openedShell = {
+      threadId: input.threadId,
+      terminalId,
+      ...(opened.pid === null ? {} : { expectedPid: opened.pid }),
+    };
     let terminalExitedBeforeShellLookup = false;
     if (!owned) {
       const shell = yield* terminalManager.getShell({ threadId: input.threadId, terminalId }).pipe(
@@ -946,7 +960,7 @@ export const make = Effect.gen(function* () {
         const actual = resolveCompletionShell(shell);
         if (observe && completionToken !== null) {
           if (actual === null) {
-            yield* terminalManager.closeIdle({ threadId: input.threadId, terminalId });
+            yield* terminalManager.closeIdle(openedShell);
             return yield* new ProjectSetupScriptUnsupportedShellError({ shell });
           }
           selectedCompletionShell = actual;
@@ -1105,7 +1119,7 @@ export const make = Effect.gen(function* () {
           : legacy === undefined
             ? observeRequested && result.exitCode === 0
               ? trigger === "settle" && input.preferredTerminalId === undefined
-                ? terminalManager.close({ threadId: input.threadId, terminalId }).pipe(
+                ? terminalManager.close(openedShell).pipe(
                     Effect.catch((error) =>
                       Effect.logWarning("failed to close settle script terminal", {
                         ...errorContext,
@@ -1114,7 +1128,7 @@ export const make = Effect.gen(function* () {
                       }),
                     ),
                   )
-                : terminalManager.closeIdle({ threadId: input.threadId, terminalId })
+                : terminalManager.closeIdle(openedShell)
               : Effect.void
             : legacy.afterCompletion(result).pipe(
                 Effect.mapError(

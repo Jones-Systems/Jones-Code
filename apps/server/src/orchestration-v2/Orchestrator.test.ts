@@ -1,6 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import {
   CheckpointScopeId,
   CommandId,
@@ -40,7 +40,7 @@ import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ThreadCommands from "./ThreadCommandExecutor.ts";
-import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 
 // These cases need the real serialized decider, SQL receipt, projection and outbox transaction.
 // No provider is opened and the harness owns its scoped synthetic state.
@@ -53,10 +53,10 @@ const instanceId = fixture.thread.providerInstanceId;
 const adapter = {
   instanceId,
   driver: ProviderDriverKind.make("codex"),
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("No provider process needed to record the recovery answer"),
-} as ProviderAdapter.ProviderAdapterV2["Service"];
+} as ProviderAdapter.ProviderAdapter["Service"];
 const runtime = ProviderReplayHarness.layerWithRegistryAndServices(
   { name: "retained-orchestrator-admission" },
   ProviderAdapterRegistry.layerSingle(adapter),
@@ -528,7 +528,7 @@ it.effect.each([
     const answerId = MessageId.make(`async-answer:${requestId}`);
     const answer = answered.messages.find((item) => item.id === answerId);
     assert.equal(answer?.createdBy, "user");
-    assert.equal(answer?.creationSource, "server");
+    assert.equal(answer?.creationSource, marked ? "web" : "server");
     assert.deepEqual(answer?.context?.ownerAnswer, marked ? { requestId } : undefined);
     assert.equal(answer !== undefined && CheckoutRecovery.isOwnerAnswer(answer), marked);
   }).pipe(Effect.provide(layer)),

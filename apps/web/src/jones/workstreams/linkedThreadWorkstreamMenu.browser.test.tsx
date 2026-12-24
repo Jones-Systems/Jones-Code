@@ -94,6 +94,7 @@ vi.mock(import("../../state/environments"), async (original) => ({
   useEnvironmentIdentities: () => [
     { environmentId: EnvironmentId.make(fixture.targetId), label: "Destination" },
   ],
+  useEnvironmentSaved: (environmentId) => environmentId === fixture.targetId,
 }));
 vi.mock("../../state/orchestration", () => ({
   orchestrationEnvironment: {

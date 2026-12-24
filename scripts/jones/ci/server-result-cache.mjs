@@ -17,7 +17,7 @@ export { caseResults };
 
 const root = NodePath.resolve(import.meta.dirname, "../../..");
 const server = NodePath.join(root, "apps/server");
-const transferTest = "integration/transferBudgetV2.integration.test.ts";
+const transferTest = "benchmarks/transferBudgetV2.integration.test.ts";
 const alwaysFresh = [
   transferTest,
   // Automatic input tracing injects variables into the worker environment.

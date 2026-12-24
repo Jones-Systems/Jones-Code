@@ -84,7 +84,12 @@ export class PeerForwarding extends Context.Service<
       scope: Scope,
       environmentId: EnvironmentId,
       input: OrchestratorMcpThreadWaitInput,
-      options?: { readonly namedSettlementOnly: true; readonly expectedGeneration?: string },
+      options?: {
+        readonly namedSettlementOnly?: true;
+        readonly expectedGeneration?: string;
+        /** Upstream: the peer wakes the wait when its pending-question set no longer matches. */
+        readonly questionCursor?: string;
+      },
     ) => Effect.Effect<OrchestratorMcpThreadWaitResult, OrchestratorMcpFailure>;
     /** The environments this one links to, as an agent sees them. */
     readonly links: (
@@ -233,6 +238,9 @@ const make = Effect.gen(function* () {
         },
         true,
         generation,
+        undefined,
+        undefined,
+        options?.questionCursor,
       );
       remaining -= chunk;
       if (!result.timedOut || remaining <= 0) return result;

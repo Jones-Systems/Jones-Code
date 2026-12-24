@@ -3,7 +3,7 @@ import {
   hasUnknownRuntimeBinding,
   ProviderAdapterProtocolError,
   ProviderAdapterTurnStartError,
-  type ProviderAdapterV2TurnInput,
+  type ProviderAdapterTurnInput,
   ProviderRuntimeBindingError,
 } from "@t3tools/provider-core/server/ProviderAdapter";
 import { CodexPreDispatchError } from "@t3tools/provider-core/server/jones/startRefusal";
@@ -92,7 +92,7 @@ const isCodexAppServerProcessExitedError = Schema.is(CodexErrors.CodexAppServerP
 
 // Only the adapter can certify a refusal. A JSON-RPC rejection after enqueue,
 // even a definitive rejection, never supplies this certificate.
-export function codexTurnStartError(input: ProviderAdapterV2TurnInput, cause: unknown) {
+export function codexTurnStartError(input: ProviderAdapterTurnInput, cause: unknown) {
   if (isProviderAdapterTurnStartError(cause)) return cause;
   const deadline = isProviderAdapterProtocolError(cause) && isCodexPreDispatchError(cause.cause);
   return new ProviderAdapterTurnStartError({

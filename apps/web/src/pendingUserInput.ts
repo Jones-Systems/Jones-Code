@@ -17,7 +17,7 @@ import {
   type PendingUserInputDraftAnswer,
 } from "./jones/questionAnswer/pendingAnswers";
 
-import { collectInlineContextIds } from "./lib/composerContextReferences";
+import { collectInlineContextIds } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import {
   previewAnnotationContextRecord,
   reviewCommentContextRecord,

@@ -4,7 +4,8 @@ import {
 } from "@t3tools/client-runtime/jones/remoteAdmission/controller";
 import type { RemoteAdmissionLaunchDiagnosis } from "@t3tools/contracts/jones/remoteAdmissionReview";
 import { msg } from "gt-react";
-import { m, type MessageResolver } from "../../i18n/messages";
+import { type MessageResolver } from "../../i18n/messages";
+import { m } from "../i18n/messages";
 import { admissionStatus } from "./presentation";
 
 function launchOutcomeLabel(item: Item) {

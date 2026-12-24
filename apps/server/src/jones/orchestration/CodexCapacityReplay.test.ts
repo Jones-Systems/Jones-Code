@@ -8,15 +8,15 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import { materializeReplayTranscriptWorkspace } from "@t3tools/provider-testing/replayTranscript";
 
-import { CodexOrchestratorReplayHarness } from "../../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
-import { provideDeterministicTestRuntime } from "../../orchestration-v2/testkit/DeterministicRuntime.ts";
-import { readReplayFixtureTranscript as readTranscript } from "../../orchestration-v2/testkit/ProviderReplayFixtures.ts";
-import { runOrchestratorV2ProviderReplayScenario } from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
-import { queuedTurnInput } from "../../orchestration-v2/testkit/fixtures/queued_turn/input.ts";
+import { CodexOrchestratorReplayHarness } from "../../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
+import { provideDeterministicTestRuntime } from "../../../testkit/DeterministicRuntime.ts";
+import { readReplayFixtureTranscript as readTranscript } from "../../../testkit/ProviderReplayFixtures.ts";
+import { runOrchestratorV2ProviderReplayScenario } from "../../../testkit/ProviderReplayHarness.ts";
+import { queuedTurnInput } from "../../../testkit/fixtures/queued_turn/input.ts";
 import {
   CODEX_MODEL_SELECTION,
   materializeFixtureInput,
-} from "../../orchestration-v2/testkit/fixtures/shared.ts";
+} from "../../../testkit/fixtures/shared.ts";
 
 // Upstream's allocator draws ids from SecureRandom.
 const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
@@ -28,10 +28,7 @@ it.effect("completes a recovered Codex capacity run and dispatches its queued fo
     const fixtureName = "codex_capacity_queued_followup";
     const workspace = yield* checkpointWorkspace(fixtureName);
     const recorded = yield* readTranscript(
-      new URL(
-        "../../orchestration-v2/testkit/fixtures/queued_turn/codex_transcript.ndjson",
-        import.meta.url,
-      ),
+      new URL("../../../testkit/fixtures/queued_turn/codex_transcript.ndjson", import.meta.url),
     );
     const startIndex = recorded.entries.findIndex(
       (entry) => entry.type === "expect_outbound" && entry.label === "turn/start",

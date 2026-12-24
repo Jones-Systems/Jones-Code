@@ -1322,7 +1322,7 @@ require("node:fs").appendFileSync(${JSON.stringify(hookReceipt)}, process.argv[3
         execute: driver.execute,
       }).pipe(Effect.provideService(CheckoutCloner.CheckoutCloner, clone));
       assert.isDefined(cache);
-      yield* cache.build(cwd, 0);
+      yield* cache.build(cwd, 0, "0");
       const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
       const attempts: string[] = [];
       let arrival: string | undefined;

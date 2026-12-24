@@ -17,7 +17,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Sqlite from "../../persistence/Sqlite.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessions from "../../orchestration-v2/ProviderSessionManager.ts";
-import type { ProviderAdapterV2SessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ThreadCommands from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { workModeFixture } from "../workMode/Fixtures.testkit.ts";
@@ -57,7 +57,7 @@ function harness(initial = workModeFixture(), options: { enabled?: boolean; live
   let projection = initial;
   let live = options.live ?? true;
   const session = initial.providerSessions[0]!;
-  const runtime: ProviderAdapterV2SessionRuntime = {
+  const runtime: ProviderAdapterSessionRuntime = {
     instanceId: session.providerInstanceId,
     driver: session.driver,
     providerSessionId: session.id,

@@ -33,11 +33,11 @@ import {
   materializeReplayTranscriptWorkspace,
 } from "@t3tools/provider-testing/replayTranscript";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
-import * as Codex from "../../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
+import * as Codex from "../../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as Worker from "../../orchestration-v2/EffectWorker.ts";
 import * as Sink from "../../orchestration-v2/EventSink.ts";
-import * as Harness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as Harness from "../../../testkit/ProviderReplayHarness.ts";
 import * as Catalog from "../../provider/ProviderRegistry.ts";
 import * as ThreadSearch from "../../orchestration-v2/ThreadSearch.ts";
 import * as Scheduled from "../../scheduledTasks/ScheduledTaskService.ts";
@@ -82,7 +82,7 @@ it.live.each(["save_only", "confirmed", "unsupported", "unconfirmed"] as const)(
           const fs = yield* FileSystem.FileSystem;
           return yield* fs.readFileString(
             new URL(
-              "../../orchestration-v2/testkit/fixtures/queued_turn/codex_transcript.ndjson",
+              "../../../testkit/fixtures/queued_turn/codex_transcript.ndjson",
               import.meta.url,
             ).pathname,
           );
@@ -288,7 +288,8 @@ it.live.each(["save_only", "confirmed", "unsupported", "unconfirmed"] as const)(
         const runtime = Harness.layerWithRegistryAndServices(
           { name: "codex-self-configure", runtimePolicyOverride: { cwd } },
           Codex.layer({ transcript, driver: replay }),
-          { configureMcp: true },
+          // The recorded turn context predates agent feedback, which now defaults on.
+          { configureMcp: true, settings: { agentFeedback: { mode: "off" } } },
         );
         const catalog: ServerProvider = {
           instanceId: initial.instanceId,
@@ -576,9 +577,7 @@ describe("codex selection restart", () => {
                 yield* decodeProviderReplayNdjson(
                   yield* fs.readFileString(
                     new URL(
-                      "../../orchestration-v2/testkit/fixtures/" +
-                        name +
-                        "/codex_transcript.ndjson",
+                      "../../../testkit/fixtures/" + name + "/codex_transcript.ndjson",
                       import.meta.url,
                     ).pathname,
                   ),

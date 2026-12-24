@@ -1,6 +1,5 @@
 import { connectionStatusText } from "@t3tools/client-runtime/connection";
 import { DEFAULT_CLIENT_SETTINGS, resolveEnvironmentMachineKind } from "@t3tools/contracts";
-import { SidebarProjectSortOrder } from "@t3tools/contracts/settings";
 import { EnvironmentMachineIcon } from "../../components/EnvironmentMachineIcon";
 import {
   SettingsRow,
@@ -9,13 +8,6 @@ import {
 } from "../../components/settings/settingsLayout";
 import { useGT } from "gt-react";
 import { useSearchableSetting } from "../../components/settings/settingsSearch";
-import {
-  Select,
-  SelectItem,
-  SelectPopup,
-  SelectTrigger,
-  SelectValue,
-} from "../../components/ui/select";
 import { useSidebarProjectGroups } from "../../hooks/useSidebarProjectGroups";
 import { persistClientSettingsPatch, useClientSettings } from "../../hooks/useSettings";
 import { projectGroupsSpanEnvironments } from "../../sidebarProjectGrouping";
@@ -24,13 +16,8 @@ import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environmen
 import { useUiStateStore } from "../../uiStateStore";
 import { sortEnvironmentOptions } from "./environmentOrder";
 import { groupPreferenceIds, mergeVisibleOrder } from "./projectOrder";
+import { ProjectSortOrderSelect } from "./ProjectSortOrderSelect";
 import { SortableOrderList } from "./SortableOrderList";
-
-const labels: Record<SidebarProjectSortOrder, string> = {
-  updated_at: "Last user message",
-  created_at: "Created at",
-  manual: "Manual",
-};
 
 export function PresentationOrderSettings() {
   const gt = useGT();
@@ -71,26 +58,7 @@ export function PresentationOrderSettings() {
             />
           ) : null
         }
-        control={
-          <Select
-            value={sortOrder}
-            onValueChange={(value) => {
-              if (value === "manual" || value === "created_at" || value === "updated_at")
-                void persistClientSettingsPatch({ sidebarProjectSortOrder: value });
-            }}
-          >
-            <SelectTrigger size="sm" className="w-full sm:w-44" aria-label="Project order">
-              <SelectValue>{labels[sortOrder]}</SelectValue>
-            </SelectTrigger>
-            <SelectPopup align="end" alignItemWithTrigger={false}>
-              {SidebarProjectSortOrder.literals.map((value) => (
-                <SelectItem hideIndicator key={value} value={value}>
-                  {labels[value]}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-        }
+        control={<ProjectSortOrderSelect />}
       >
         {sortOrder === "manual" && (
           <>

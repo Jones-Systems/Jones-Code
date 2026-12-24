@@ -10,7 +10,7 @@ import { useState } from "react";
 
 import { toastManager } from "~/components/ui/toast";
 import { Toggle, ToggleGroup } from "~/components/ui/toggle-group";
-import { m } from "~/i18n/messages";
+import { m } from "~/jones/i18n/messages";
 import { refreshDeviceHubAccess } from "~/state/device";
 
 /** serve-sim's `maxDimension`: 0 encodes the simulator's full size. */

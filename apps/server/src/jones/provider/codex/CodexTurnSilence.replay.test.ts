@@ -16,21 +16,21 @@ import * as Effect from "effect/Effect";
 import {
   CodexOrchestratorReplayHarness,
   makeCodexReplayTurn,
-} from "../../../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
+} from "../../../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
 import type { RuntimePolicyV2Override } from "../../../orchestration-v2/RuntimePolicy.ts";
-import type { OrchestratorV2ScenarioStep } from "../../../orchestration-v2/testkit/OrchestratorScenario.ts";
-import { provideDeterministicTestRuntime } from "../../../orchestration-v2/testkit/DeterministicRuntime.ts";
-import { readReplayFixtureTranscript as readTranscript } from "../../../orchestration-v2/testkit/ProviderReplayFixtures.ts";
-import { runOrchestratorV2ProviderReplayScenario } from "../../../orchestration-v2/testkit/ProviderReplayHarness.ts";
-import { simpleInput } from "../../../orchestration-v2/testkit/fixtures/simple/input.ts";
-import { toolCallReadOnlyOnRequestInput } from "../../../orchestration-v2/testkit/fixtures/tool_call_read_only_on_request/input.ts";
+import type { OrchestratorV2ScenarioStep } from "../../../../testkit/OrchestratorScenario.ts";
+import { provideDeterministicTestRuntime } from "../../../../testkit/DeterministicRuntime.ts";
+import { readReplayFixtureTranscript as readTranscript } from "../../../../testkit/ProviderReplayFixtures.ts";
+import { runOrchestratorV2ProviderReplayScenario } from "../../../../testkit/ProviderReplayHarness.ts";
+import { simpleInput } from "../../../../testkit/fixtures/simple/input.ts";
+import { toolCallReadOnlyOnRequestInput } from "../../../../testkit/fixtures/tool_call_read_only_on_request/input.ts";
 import {
   assertAssistantTextIncludes,
   CODEX_MODEL_SELECTION,
   materializeFixtureInput,
   READ_ONLY_ON_REQUEST_POLICY,
   type OrchestratorFixtureInput,
-} from "../../../orchestration-v2/testkit/fixtures/shared.ts";
+} from "../../../../testkit/fixtures/shared.ts";
 import {
   CODEX_TURN_SILENCE_BUDGET_MS,
   CODEX_TURN_SILENT,
@@ -66,7 +66,7 @@ const runRecipe = (recipe: ReplayRecipe) =>
     const workspace = yield* checkpointWorkspace(recipe.name);
     const recorded = yield* readTranscript(
       new URL(
-        `../../../orchestration-v2/testkit/fixtures/${recipe.fixture}/codex_transcript.ndjson`,
+        `../../../../testkit/fixtures/${recipe.fixture}/codex_transcript.ndjson`,
         import.meta.url,
       ),
     );

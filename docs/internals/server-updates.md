@@ -640,12 +640,15 @@ shell alone does not wake a settled run: most are dev servers nobody waits on, s
 that note waits for the next user message.
 
 A run is marked running before its provider accepts the prompt, so recovery treats a run
-without a provider turn as never started. A user's prompt the provider never received
-joins the held queue. With restart continuation on, a delegated, agent-sent, or scheduled
-prompt has nobody to review it, so recovery starts it again under the same run. The resend
-skips every thread and Stop that a continuation skips, and gives up after three tries so a
-start that crashes the server cannot loop. A crash after the provider received the prompt
-but before its turn was recorded can repeat that prompt.
+without a provider turn as never started. Recovery keeps or sends a prompt again only with
+[retained proof](../../apps/server/src/jones/provider/UnsentStartProof.ts) that no worker
+took its start; without it the run is cancelled, so no prompt is sent twice.
+With restart continuation on, a proven delegated, agent-sent, or scheduled prompt starts
+again under the same run, skipping every thread and Stop that a continuation skips.
+
+A user's prompt starts again only when it is the thread's first message and a planned
+shutdown recorded the resend within the last five minutes, at most three times. A crash, an
+older quit, a Stop, a follow-up run, or turning continuation off leaves it unsent.
 
 Recovery retires effects tied to the lost process and records continuation intent
 in the durable outbox. That intent survives another restart before provider startup.

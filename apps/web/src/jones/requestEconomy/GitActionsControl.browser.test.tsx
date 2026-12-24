@@ -198,7 +198,7 @@ const button = (name: string | RegExp) =>
 
 // The mocked modules read `state`, so every test starts by resetting all of it.
 function setup(): Disposable {
-  const { getDraftSession, getDraftThreadByRef, setDraftThreadContext } =
+  const { getDraftSession, getDraftThread, getDraftThreadByRef, setDraftThreadContext } =
     useComposerDraftStore.getState();
   state.scopes = new Set([AuthSourceControlWriteScope]);
   state.primaryScopes = new Set([AuthSourceControlWriteScope, AuthOrchestrationOperateScope]);
@@ -218,6 +218,7 @@ function setup(): Disposable {
   state.editorOpens = [];
   useComposerDraftStore.setState({
     getDraftSession: () => state.draft as never,
+    getDraftThread: () => state.draft as never,
     getDraftThreadByRef: () => state.draft as never,
     setDraftThreadContext: (_target, input) => {
       if (state.draft && input.branch) state.draft = { ...state.draft, branch: input.branch };
@@ -227,6 +228,7 @@ function setup(): Disposable {
     [Symbol.dispose]() {
       useComposerDraftStore.setState({
         getDraftSession,
+        getDraftThread,
         getDraftThreadByRef,
         setDraftThreadContext,
       });
