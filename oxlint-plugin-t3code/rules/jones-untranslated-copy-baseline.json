@@ -286,16 +286,7 @@
       "Literal/ConditionalExpression:\"Agent stop not confirmed\"": 1
     },
     "apps/web/src/components/ProviderUpdateLaunchNotification.logic.ts": {
-      "Literal/ConditionalExpression:\"Provider update could not be verified\"": 2,
-      "Literal/ConditionalExpression:\"Provider update failed.\"": 1,
-      "Literal/ConditionalExpression:\"Provider updated\"": 1,
-      "Literal/ConditionalExpression:\"Provider updates could not be verified\"": 1,
-      "Literal/ConditionalExpression:\"Provider updates finished\"": 1,
-      "Literal/ConditionalExpression:\"Updating provider\"": 1,
-      "Literal/ConditionalExpression:\"Updating providers\"": 1,
-      "Literal/Property:\"Running provider update command.\"": 1,
-      "Literal/Property:\"Updated\"": 2,
-      "Literal/Property:\"Updating…\"": 2,
+      "Literal/ConditionalExpression:\"Provider update could not be verified\"": 1,
       "TemplateLiteral/ConditionalExpression:`${unchangedProviderName} update could not be verified`": 1,
       "TemplateLiteral/ConditionalExpression:`${unchangedProviders.length} provider updates could not be verified`": 1,
       "TemplateLiteral/ConditionalExpression:`${unverifiedLines.length} of ${settled.length} provider updates could not be verified`": 1
