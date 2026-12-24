@@ -20,6 +20,7 @@ import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as ServerConfig from "../../config.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import Migration from "../persistence/Migrations/139_JonesConversationWorkspace.ts";
+import WorktreeLookupIndex from "../../persistence/Migrations/142_ThreadWorktreeLookupIndex.ts";
 import * as Policy from "./ConversationPolicy.ts";
 
 const git = (cwd: string, ...args: string[]) =>
@@ -42,6 +43,30 @@ const git = (cwd: string, ...args: string[]) =>
       env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
     },
   ).trim();
+
+it.effect("lists registered checkouts from the worktree index without scanning threads", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE TABLE orchestration_v2_projection_threads(
+      thread_id TEXT PRIMARY KEY, project_id TEXT, archived_at TEXT, deleted_at TEXT, payload_json TEXT)`;
+    yield* WorktreeLookupIndex;
+    yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES
+      ('live', 'p', NULL, NULL, '{"worktreePath":"/w/live"}'),
+      ('shared', 'p', NULL, NULL, '{"worktreePath":"/w/live"}'),
+      ('archived', 'p', '2026-01-01', NULL, '{"worktreePath":"/w/archived"}'),
+      ('deleted', 'p', NULL, '2026-01-01', '{"worktreePath":"/w/deleted"}'),
+      ('null-path', 'p', NULL, NULL, '{"worktreePath":null}'),
+      ('no-path', 'p', NULL, NULL, '{}')`;
+    const rows = yield* sql.unsafe<{ root: string }>(Policy.registeredCheckoutsQuery);
+    assert.deepEqual(rows.map((row) => row.root).toSorted(), ["/w/archived", "/w/live"]);
+    const plan = yield* sql.unsafe<{ detail: string }>(
+      `EXPLAIN QUERY PLAN ${Policy.registeredCheckoutsQuery}`,
+    );
+    const details = plan.map((row) => row.detail).join("\n");
+    assert.include(details, "orchestration_v2_projection_threads_worktree_lookup_idx");
+    assert.notInclude(details, "TEMP B-TREE");
+  }).pipe(Effect.provide(NodeSqlite.layer({ filename: ":memory:" }))),
+);
 
 it.effect(
   "records launch, immutable turn commits, shared delegation, replay/unknown phases and exact directory obligations",
@@ -118,6 +143,14 @@ it.effect(
             ),
           );
           assert.lengthOf(yield* sql`SELECT thread_id FROM jones_conversation_bindings`, 0);
+          const reservedCheckout = JSON.stringify({
+            worktreePath: NodePath.join(stateRoot, "registered"),
+          });
+          yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES('registered',${reservedCheckout},NULL)`;
+          const reserved = yield* service.preflight(input).pipe(Effect.flip);
+          assert.equal(reserved.placementRule, "reserved_root_registered");
+          yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at='2026-01-01' WHERE thread_id='registered'`;
+          yield* service.preflight(input);
           yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES('conversation','{"id":"conversation","projectId":"project"}',NULL),('delegate','{"id":"delegate","projectId":"project"}',NULL)`;
           yield* sql`CREATE TRIGGER fixture_binding_failure BEFORE INSERT ON jones_conversation_bindings
             BEGIN SELECT RAISE(ABORT, 'fixture refuses conversation binding'); END`;
