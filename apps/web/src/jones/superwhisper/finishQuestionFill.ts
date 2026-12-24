@@ -1,0 +1,211 @@
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { dismissedNotificationKey } from "@t3tools/client-runtime/jones/attention-notifications";
+import {
+  derivePendingThreadRequests,
+  userInputDraftKey,
+} from "@t3tools/client-runtime/state/thread-requests";
+import { ThreadId, type EnvironmentId, type ScopedThreadRef } from "@t3tools/contracts";
+import type { AnyRouter } from "@tanstack/react-router";
+import { msg, part, plural } from "gt-react";
+import { readPendingUserInputDraft } from "../../components/chat/usePendingThreadRequests";
+import { toastManager } from "../../components/ui/toast";
+import { getActiveLocale, m } from "../../i18n/messages";
+import { isEditableFocused } from "../../lib/editableFocus";
+import {
+  hasActiveVoiceInputForQuestionRequest,
+  usePendingUserInputQuestionIndex,
+} from "../../questionAttachments";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { derivePendingUserInputs, type PendingUserInput } from "../../session-logic";
+import { readEnvironment } from "../../state/environments";
+import { environmentThreadDetails } from "../../state/threads";
+import { waitForAtomValue } from "../../state/waitForAtomValue";
+import { markAnsweredLocally } from "../attentionNotifications/attentionStores";
+import { unansweredQuestionIndexes } from "../questionAnswer/realAnswers";
+import {
+  submitUserInputResponse,
+  type RespondToUserInput,
+} from "../questionAnswer/submitUserInputResponse";
+import { superwhisperTargetToast } from "./SuperwhisperToastLink";
+
+const THREAD_LOAD_TIMEOUT_MS = 8_000;
+const TYPING_PAUSE_MS = 5_000;
+
+export interface QuestionRequestRef {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: string;
+  readonly requestId: string;
+}
+
+/** A recording's text is in these answers, and the request may now be complete. */
+export interface QuestionFill extends QuestionRequestRef {
+  /** Question id to its whole written answer, including what was there before. */
+  readonly answers: Readonly<Record<string, string>>;
+  /** The recording could not be split, so each question has all of it. */
+  readonly shared: boolean;
+}
+
+export interface FinishQuestionFillOptions {
+  readonly router?: AnyRouter | undefined;
+  readonly respondToUserInput: RespondToUserInput;
+  /** False when another window may hold attachments this one cannot see. */
+  readonly maySend?: boolean;
+}
+
+let lastTypedAt = Number.NEGATIVE_INFINITY;
+
+export function trackTyping(): () => void {
+  const typed = () => {
+    lastTypedAt = Date.now();
+  };
+  document.addEventListener("input", typed, true);
+  return () => document.removeEventListener("input", typed, true);
+}
+
+/** Loads a thread that may not be open, and keeps it loaded while `use` runs. */
+export async function withPendingQuestionRequest<A>(
+  { environmentId, threadId, requestId }: QuestionRequestRef,
+  use: (state: {
+    readonly ref: ScopedThreadRef;
+    /** Null once the request is answered, dismissed or gone, or when the thread did not load. */
+    readonly request: PendingUserInput | null;
+    readonly live: boolean;
+    readonly loaded: boolean;
+  }) => Promise<A> | A,
+): Promise<A> {
+  const ref = scopeThreadRef(environmentId, ThreadId.make(threadId));
+  const statusAtom = environmentThreadDetails.statusAtom(ref);
+  const threadAtom = environmentThreadDetails.quietThreadAtom(ref);
+  const unmounts = [appAtomRegistry.mount(statusAtom), appAtomRegistry.mount(threadAtom)];
+  try {
+    await waitForAtomValue({
+      registry: appAtomRegistry,
+      atom: statusAtom,
+      predicate: (status) => status === "live" || status === "deleted",
+      timeoutMs: THREAD_LOAD_TIMEOUT_MS,
+    });
+    const projection = appAtomRegistry.get(threadAtom)?.projection ?? null;
+    const request =
+      projection === null
+        ? undefined
+        : derivePendingUserInputs(derivePendingThreadRequests(projection).userInputs).find(
+            (input) => input.requestId === requestId,
+          );
+    return await use({
+      ref,
+      request: request ?? null,
+      live: appAtomRegistry.get(statusAtom) === "live",
+      loaded: projection !== null || appAtomRegistry.get(statusAtom) === "deleted",
+    });
+  } finally {
+    for (const unmount of unmounts) unmount();
+  }
+}
+
+export function readQuestionAnswers(ref: ScopedThreadRef, request: PendingUserInput) {
+  return readPendingUserInputDraft({
+    environmentId: ref.environmentId,
+    activeThreadId: ref.threadId,
+    activePendingUserInput: request,
+    supportsQuestionAttachments: readEnvironment(ref.environmentId)?.serverConfig != null,
+  });
+}
+
+function filledToastTitle(request: PendingUserInput, fill: QuestionFill, left: number) {
+  const numbers = request.questions.flatMap((question, index) =>
+    question.id in fill.answers ? [String(index + 1)] : [],
+  );
+  const questions = new Intl.ListFormat(getActiveLocale()).format(numbers);
+  const count = numbers.length;
+  if (left > 0) {
+    return m(
+      msg`Added to ${plural(
+        { count },
+        {
+          one: part`question ${{ questions }}`,
+          other: part`questions ${{ questions }}`,
+        },
+      )}. ${plural(
+        { left },
+        { one: part`${{ left }} question left.`, other: part`${{ left }} questions left.` },
+      )}`,
+    );
+  }
+  return m(
+    msg`Added to ${plural(
+      { count },
+      { one: part`question ${{ questions }}`, other: part`questions ${{ questions }}` },
+    )}. Review and send.`,
+  );
+}
+
+/** Sends the request if the recording completed it. Otherwise shows what is left to answer. */
+export async function finishQuestionFill(
+  fill: QuestionFill,
+  { router, respondToUserInput, maySend = true }: FinishQuestionFillOptions,
+): Promise<void> {
+  await withPendingQuestionRequest(fill, async ({ ref, request, live }) => {
+    if (request === null) return;
+    const { environmentId, threadId } = ref;
+    const { requestId } = request;
+    const draft = readQuestionAnswers(ref, request);
+    const unanswered = unansweredQuestionIndexes(request, draft.activePendingDraftAnswers);
+    const toast = (input: {
+      type: "success" | "error";
+      title: string;
+      description?: string | undefined;
+      timeout?: number;
+    }) =>
+      toastManager.add(
+        superwhisperTargetToast({ ...input, router, target: ref, fallbackLabel: undefined }),
+      );
+    if (
+      unanswered.length === 0 &&
+      draft.activePendingResolvedAnswers !== null &&
+      maySend &&
+      live &&
+      !hasActiveVoiceInputForQuestionRequest(environmentId, threadId, requestId, request.questions)
+    ) {
+      let failure: string | null = null;
+      markAnsweredLocally(dismissedNotificationKey(environmentId, requestId));
+      const result = await submitUserInputResponse({
+        environmentId,
+        threadId,
+        request,
+        answers: draft.activePendingResolvedAnswers,
+        composerDraftTarget: ref,
+        respond: respondToUserInput,
+        setThreadError: (_threadId, error) => {
+          failure = error;
+        },
+        fromRecording: true,
+      });
+      if (result?._tag === "Success") {
+        toast({ type: "success", title: m(msg("Sent Superwhisper recording")), timeout: 2_500 });
+        return;
+      }
+      if (result || failure !== null) {
+        toast({
+          type: "error",
+          title: m(msg("Couldn't send your answers. They're still filled in.")),
+          description: failure ?? undefined,
+        });
+        return;
+      }
+    }
+    const next = unanswered[0];
+    const typing = Date.now() - lastTypedAt < TYPING_PAUSE_MS && isEditableFocused();
+    if (next !== undefined && !typing) {
+      usePendingUserInputQuestionIndex.setState({
+        [userInputDraftKey(environmentId, threadId, requestId)]: next,
+      });
+    }
+    toast({
+      type: "success",
+      title: filledToastTitle(request, fill, unanswered.length),
+      description: fill.shared
+        ? m(msg("The recording couldn't be split, so each question has all of it."))
+        : undefined,
+    });
+  });
+}

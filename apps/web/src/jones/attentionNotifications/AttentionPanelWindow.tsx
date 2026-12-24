@@ -4,6 +4,7 @@ import { AttentionNotificationDock } from "./AttentionNotificationDock";
 import { getAttentionPanelBridge } from "./attentionPanelBridge";
 import type { AttentionEntry } from "./attentionStack";
 import { useGuardHoldHandlers } from "./guardHoldActions";
+import { usePopoutQuestionCaptures } from "../superwhisper/usePopoutQuestionCaptures";
 import { useAttentionStack, useAttentionSurface } from "./useAttentionStack";
 
 /**
@@ -16,6 +17,7 @@ export function AttentionPanelWindow() {
   const popout = useAttentionSurface(stack, "popout");
   const { entries, dockBack } = popout;
   const guardHolds = useGuardHoldHandlers();
+  usePopoutQuestionCaptures();
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- returns popped-out requests to the main window when this window goes away
   useEffect(() => {

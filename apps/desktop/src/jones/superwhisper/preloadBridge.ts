@@ -33,12 +33,17 @@ function isSuperwhisperTarget(value: unknown): boolean {
   if (value.kind === "draft") {
     return typeof value.draftId === "string" && value.draftId.trim().length > 0;
   }
-  if (value.kind === "thread") {
+  if (value.kind === "thread" || value.kind === "question") {
     return (
       typeof value.environmentId === "string" &&
       value.environmentId.trim().length > 0 &&
       typeof value.threadId === "string" &&
-      value.threadId.trim().length > 0
+      value.threadId.trim().length > 0 &&
+      (value.kind === "thread" ||
+        (typeof value.requestId === "string" &&
+          value.requestId.length > 0 &&
+          typeof value.questionId === "string" &&
+          value.questionId.length > 0))
     );
   }
   return false;

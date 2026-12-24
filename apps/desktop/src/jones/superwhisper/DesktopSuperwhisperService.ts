@@ -36,6 +36,7 @@ import {
   sameFile,
   trimmedString,
 } from "./metaParser.ts";
+import { recordingTimeline } from "./recordingTimeline.ts";
 import { readSuperwhisperModeHints, resolveSuperwhisperRoot } from "./rootResolver.ts";
 
 export class DesktopSuperwhisperService extends Context.Service<
@@ -476,7 +477,7 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
           modeHints: arm.modeHints,
         });
         if (result.kind === "ready") {
-          const { modeName, languageModelName, duration } = result.metadata;
+          const { modeName, languageModelName, duration, segments } = result.metadata;
           if (
             modeName !== arm.status.modeName ||
             languageModelName !== arm.status.languageModelName
@@ -506,6 +507,13 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
                 modeName,
                 languageModelName,
                 durationMs: duration !== null && duration >= 0 ? Math.round(duration) : null,
+                timeline: recordingTimeline({
+                  segments,
+                  durationMs: duration,
+                  folderBirthtimeMs: observed.folder.stats.birthtimeMs,
+                  wavMtimeMs: result.wavStats?.mtimeMs ?? null,
+                }),
+                recordingEndedAtMs: result.wavStats?.mtimeMs ?? null,
               };
               recordConsumedBinding(arm, binding, "delivered", result.metaSha256);
               deliveredKeys.add(key);
@@ -876,7 +884,12 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
     return DesktopSuperwhisperService.of({
       getStatus: Effect.gen(function* () {
         const root = yield* getRoot;
-        return { supported: platform === "darwin", root, activeArms: yield* listActiveArms };
+        return {
+          supported: platform === "darwin",
+          root,
+          activeArms: yield* listActiveArms,
+          questionTargets: true,
+        };
       }),
       arm: armRecording,
       cancel: Effect.fn("desktop.superwhisper.cancel")(function* ({

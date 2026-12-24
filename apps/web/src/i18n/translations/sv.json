@@ -24355,5 +24355,65 @@
     "Uppdatera från Anslutningar när den bärbara datorn har verifierats: ",
     ["reason"]
   ],
-  "76d72ecebc92e91f": "Om migreringsgränsen för den bärbara datorn"
+  "76d72ecebc92e91f": "Om migreringsgränsen för den bärbara datorn",
+  "73c15f415f738522": [
+    "Fråga ",
+    ["number"],
+    " av ",
+    ["total"],
+    ", besvarad, i den pågående inspelningen"
+  ],
+  "3dda8226af81c220": ["Fråga ", ["number"], " av ", ["total"], ", i den pågående inspelningen"],
+  "108289ab8b1a325f": ["Fråga ", ["number"], " av ", ["total"], ", besvarad"],
+  "3d6576c742724523": ["Fråga ", ["number"], " av ", ["total"], ", obesvarad"],
+  "135e21cde275a0a0": "Frågeförlopp",
+  "97fe947e4172a4b7": "Avbryter Superwhisper-inspelningen",
+  "5d4b16777d8d0444": "Avbryter…",
+  "2659b6822bf48f05": "Lägger till inspelningen…",
+  "af7223debbcb2392": "Väntar på din inspelning…",
+  "de8ff40d58300b94": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Besvarar fråga ", ["questions"], "."],
+        "other": ["Besvarar frågorna ", ["questions"], "."]
+      }
+    ]
+  ],
+  "4df3addcfb501173": ["Kan inte skickas än. Kvar att besvara: ", ["missing"], "."],
+  "0eb6d103f74cc851": "Skickas när inspelningen kommer.",
+  "58f6859506e66583": "Svara med Superwhisper",
+  "d5106e43bc19690f": "Lägger till Superwhisper-inspelningen",
+  "ef193a8995aea897": "Superwhisper besvarar den här frågan. Klicka för att ta bort den.",
+  "f68b9b0820aad278": "Superwhisper besvarar den här frågan. Klicka för att avbryta.",
+  "64dd139de1ad9f2c": "Inspelningen omfattar den här frågan",
+  "cb23575890021440": "Inspelningen är avslutad",
+  "9d717392f4b02dc7": "Inspelningen omfattar den här frågan. Klicka för att fortsätta svara på den härifrån.",
+  "107365c6e40ab1ca": "Besvara den här härifrån",
+  "56550857a6424f45": "Superwhisper-inspelningen sparades i utkastet",
+  "d4a193aef3dbfb3e": "En av frågorna den gällde tar inte emot skriftliga svar.",
+  "42e2757496c04edb": "Frågan väntar inte längre på svar.",
+  "b3a065766396e977": "Frågan kunde inte läsas in.",
+  "c5b19e335cce1ca1": [
+    "Tillagt i ",
+    [
+      "count",
+      "plural",
+      { "one": ["fråga ", ["questions"]], "other": ["frågorna ", ["questions"]] }
+    ],
+    ". ",
+    ["left", "plural", { "one": [["left"], " fråga kvar."], "other": [["left"], " frågor kvar."] }]
+  ],
+  "f05b18dbe0d29166": [
+    "Tillagt i ",
+    [
+      "count",
+      "plural",
+      { "one": ["fråga ", ["questions"]], "other": ["frågorna ", ["questions"]] }
+    ],
+    ". Granska och skicka."
+  ],
+  "9a34dd738b77cebd": "Dina svar kunde inte skickas. De är fortfarande ifyllda.",
+  "28af17939bd1ea03": "Inspelningen kunde inte delas upp, så varje fråga har hela texten."
 }

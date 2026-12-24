@@ -1,4 +1,3 @@
-import { projectPendingUserInputAnswer as projectJonesAnswer } from "../../jones/questionAnswer/threadReferenceAnswer";
 import { DisplacedAnswerLedger } from "../../jones/questionAnswer/displacedAnswer";
 import { derivePendingUserInputProgress } from "../../jones/questionAnswer/answerProgress";
 import { supportsUserResponseAnswerNotes } from "@t3tools/contracts/jones/userResponseRequest";
@@ -10,7 +9,6 @@ import {
   type RuntimeRequestId,
   type ScopedThreadRef,
   type ThreadId,
-  type UserInputAttachments,
 } from "@t3tools/contracts";
 import {
   derivePendingThreadRequests,
@@ -29,12 +27,17 @@ import {
   useComposerDraftStore,
 } from "../../composerDraftStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
+import { useAttachmentUploadStore } from "../../lib/attachmentUploadQueue";
 import {
-  getUploadedAttachments,
-  refreshExpiredAttachmentUploads,
-  useAttachmentUploadStore,
-} from "../../lib/attachmentUploadQueue";
-import { composerDraftContentChanged } from "./composerSend.logic";
+  isSubmittingUserInput,
+  selectSubmittingRequestIds,
+  submitUserInputResponse,
+  useSubmittingUserInputs,
+} from "../../jones/questionAnswer/submitUserInputResponse";
+import {
+  captureCoversQuestion,
+  readQuestionCapture,
+} from "../../jones/superwhisper/questionCaptures";
 import {
   buildPendingUserInputAnswers,
   setPendingUserInputCustomAnswer,
@@ -43,8 +46,6 @@ import {
 } from "../../jones/questionAnswer/pendingAnswers";
 import {
   carryDisplacedCustomAnswerIntoPrompt,
-  answerContextRecords,
-  projectPendingUserInputAnswer,
   threadContextsReferencedByAnswer,
 } from "../../pendingUserInput";
 import {
@@ -226,7 +227,7 @@ export function usePendingUserInputDraft(scope: PendingUserInputDraftScope) {
 }
 
 // Request callbacks read drafts when called, so the chat view never subscribes to them.
-function readPendingUserInputDraft(scope: PendingUserInputDraftScope) {
+export function readPendingUserInputDraft(scope: PendingUserInputDraftScope) {
   const { requestKey, questionKeys: keys } = pendingUserInputDraftKeys(scope);
   const questionComposerDrafts = selectQuestionComposerDrafts(keys)(
     useComposerDraftStore.getState(),
@@ -306,7 +307,6 @@ export function usePendingThreadRequests(input: {
   const dismissThreadUserInput = useAtomCommand(threadEnvironment.dismissUserInput, {
     reportFailure: false,
   });
-  const userInputResponsesInFlight = useRef(new Set<string>());
   // In the order the text went into the thread draft, which is how a copy is found again.
   const displacedAnswers = useRef(new DisplacedAnswerLedger());
   // This hook outlives a thread switch, and each thread has its own draft.
@@ -315,9 +315,16 @@ export function usePendingThreadRequests(input: {
       ? composerDraftTarget
       : `${composerDraftTarget.environmentId}:${composerDraftTarget.threadId}`;
   const [respondingRequestIds, setRespondingRequestIds] = useState<RuntimeRequestId[]>([]);
-  const [respondingUserInputRequestIds, setRespondingUserInputRequestIds] = useState<
+  const [dismissingUserInputRequestIds, setDismissingUserInputRequestIds] = useState<
     RuntimeRequestId[]
   >([]);
+  const submittingUserInputRequestIds = useSubmittingUserInputs(
+    useShallow(selectSubmittingRequestIds(environmentId, activeThreadId)),
+  );
+  const respondingUserInputRequestIds = [
+    ...dismissingUserInputRequestIds,
+    ...submittingUserInputRequestIds,
+  ];
   const setPendingUserInputAnswersByRequestId = usePendingUserInputAnswers.setState;
   const setPendingUserInputQuestionIndexByRequestId = usePendingUserInputQuestionIndex.setState;
   const pendingRequests =
@@ -393,114 +400,24 @@ export function usePendingThreadRequests(input: {
     requestId: RuntimeRequestId,
     answers: Record<string, unknown>,
   ) => {
-    if (!activeThreadId || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope))
-      return;
-    const pendingInput = pendingUserInputs.find((input) => input.requestId === requestId);
-    if (!pendingInput || pendingInput.responseCapability === "not_resumable") return;
-    const responseKey = JSON.stringify([environmentId, activeThreadId, requestId]);
-    if (userInputResponsesInFlight.current.has(responseKey)) return;
-    userInputResponsesInFlight.current.add(responseKey);
-    const answerDraftKey = userInputDraftKey(environmentId, activeThreadId, requestId);
-    const answerDraftBeforePreparation = usePendingUserInputAnswers.getState()[answerDraftKey];
-    setRespondingUserInputRequestIds((existing) =>
-      existing.includes(requestId) ? existing : [...existing, requestId],
-    );
-    const prepareAndRespond = async () => {
-      const attachmentsByQuestionId = new Map<string, UserInputAttachments[string]>();
-      const providerAnswers = { ...answers };
-      const threadDraft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
-      const questionDrafts = pendingInput.questions.map((question) => {
-        const target = questionAttachmentDraftId(
-          environmentId,
-          activeThreadId,
-          requestId,
-          question.id,
-        );
-        const draft = useComposerDraftStore.getState().getComposerDraft(target);
-        return { question, target, draft };
-      });
-      for (const { question, target, draft } of questionDrafts) {
-        if ((useQuestionAttachmentPreparation.getState().counts[target] ?? 0) > 0) return;
-        providerAnswers[question.id] = projectPendingUserInputAnswer(
-          projectJonesAnswer(answers[question.id], draft?.threadContexts ?? [], environmentId),
-          answerContextRecords(draft, threadDraft),
-        );
-        const attachments = draft ? [...draft.images, ...draft.files] : [];
-        if (attachments.length === 0) continue;
-        await refreshExpiredAttachmentUploads({
-          environmentId,
-          images: attachments,
-          draftTarget: target,
-        });
-        if (
-          composerDraftContentChanged(
-            draft,
-            useComposerDraftStore.getState().getComposerDraft(target),
-          )
-        ) {
-          setThreadError(
-            activeThreadId,
-            m(msg("Answer changed while preparing attachments. Review it and send again.")),
-          );
-          return;
-        }
-        const uploaded = getUploadedAttachments({ environmentId, images: attachments });
-        if (!uploaded) {
-          setThreadError(
-            activeThreadId,
-            m(msg("Wait for attachments to finish uploading, or remove failed uploads.")),
-          );
-          return;
-        }
-        attachmentsByQuestionId.set(question.id, uploaded as UserInputAttachments[string]);
-      }
-      if (
-        usePendingUserInputAnswers.getState()[answerDraftKey] !== answerDraftBeforePreparation ||
-        questionDrafts.some(
-          ({ target, draft }) =>
-            (useQuestionAttachmentPreparation.getState().counts[target] ?? 0) > 0 ||
-            composerDraftContentChanged(
-              draft,
-              useComposerDraftStore.getState().getComposerDraft(target),
-            ),
-        )
-      ) {
-        setThreadError(
-          activeThreadId,
-          m(msg("Answer changed while preparing attachments. Review it and send again.")),
-        );
-        return;
-      }
-      const result = await respondToThreadUserInput({
-        environmentId,
-        input: {
-          threadId: activeThreadId,
-          requestId,
-          answers: providerAnswers,
-          ...(attachmentsByQuestionId.size > 0
-            ? { attachmentsByQuestionId: Object.fromEntries(attachmentsByQuestionId) }
-            : {}),
-        },
-      });
-      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-        const error = squashAtomCommandFailure(result);
-        setThreadError(
-          activeThreadId,
-          thrownErrorMessage(error, m) ?? m(msg("Failed to submit user input.")),
-        );
-      }
-      return result;
-    };
-    return prepareAndRespond().finally(() => {
-      userInputResponsesInFlight.current.delete(responseKey);
-      setRespondingUserInputRequestIds((existing) => existing.filter((id) => id !== requestId));
+    if (!activeThreadId) return;
+    const request = pendingUserInputs.find((input) => input.requestId === requestId);
+    if (!request) return;
+    return submitUserInputResponse({
+      environmentId,
+      threadId: activeThreadId,
+      request,
+      answers,
+      composerDraftTarget,
+      respond: respondToThreadUserInput,
+      setThreadError,
     });
   };
 
   const onDismissUserInput = async (requestId: RuntimeRequestId) => {
     if (!activeThreadId) return;
 
-    setRespondingUserInputRequestIds((existing) =>
+    setDismissingUserInputRequestIds((existing) =>
       existing.includes(requestId) ? existing : [...existing, requestId],
     );
     const result = await dismissThreadUserInput({
@@ -514,7 +431,7 @@ export function usePendingThreadRequests(input: {
         thrownErrorMessage(error, m) ?? m(msg("Failed to dismiss the question.")),
       );
     }
-    setRespondingUserInputRequestIds((existing) => existing.filter((id) => id !== requestId));
+    setDismissingUserInputRequestIds((existing) => existing.filter((id) => id !== requestId));
     return result;
   };
   const onDismissUserInputStable = useStableCallback(onDismissUserInput);
@@ -679,9 +596,7 @@ export function usePendingThreadRequests(input: {
       if (
         !activePendingUserInput ||
         activePendingIsResponding ||
-        userInputResponsesInFlight.current.has(
-          JSON.stringify([environmentId, activeThreadId, activePendingUserInput.requestId]),
-        )
+        isSubmittingUserInput(environmentId, activeThreadId, activePendingUserInput.requestId)
       )
         return;
       changeAnswer(questionId, value);
@@ -712,7 +627,18 @@ export function usePendingThreadRequests(input: {
       }
       return;
     }
-    if (!activePendingProgress.canAdvance) return;
+    // A question the current recording answers can be left before its text arrives.
+    const recording =
+      activeThreadId !== null &&
+      captureCoversQuestion(
+        readQuestionCapture({
+          environmentId,
+          threadId: activeThreadId,
+          requestId: activePendingUserInput.requestId,
+        }),
+        activePendingProgress.activeQuestion?.id ?? "",
+      );
+    if (!activePendingProgress.canAdvance && !recording) return;
     setActivePendingUserInputQuestionIndex(activePendingProgress.questionIndex + 1);
   };
   const onAdvanceActivePendingUserInputStable = useStableCallback(onAdvanceActivePendingUserInput);

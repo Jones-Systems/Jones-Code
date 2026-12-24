@@ -24634,5 +24634,75 @@
     "Effectuez la mise à jour depuis Connexions après la vérification de l’ordinateur portable : ",
     ["reason"]
   ],
-  "76d72ecebc92e91f": "À propos de la limite de migration de l’ordinateur portable"
+  "76d72ecebc92e91f": "À propos de la limite de migration de l’ordinateur portable",
+  "73c15f415f738522": [
+    "Question ",
+    ["number"],
+    " sur ",
+    ["total"],
+    ", répondue, dans l’enregistrement en cours"
+  ],
+  "3dda8226af81c220": [
+    "Question ",
+    ["number"],
+    " sur ",
+    ["total"],
+    ", dans l’enregistrement en cours"
+  ],
+  "108289ab8b1a325f": ["Question ", ["number"], " sur ", ["total"], ", répondue"],
+  "3d6576c742724523": ["Question ", ["number"], " sur ", ["total"], ", sans réponse"],
+  "135e21cde275a0a0": "Progression des questions",
+  "97fe947e4172a4b7": "Annulation de la capture Superwhisper",
+  "5d4b16777d8d0444": "Annulation…",
+  "2659b6822bf48f05": "Ajout de l’enregistrement…",
+  "af7223debbcb2392": "En attente de votre enregistrement…",
+  "de8ff40d58300b94": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Répond à la question ", ["questions"], "."],
+        "other": ["Répond aux questions ", ["questions"], "."]
+      }
+    ]
+  ],
+  "4df3addcfb501173": ["Envoi impossible pour l’instant. Reste à répondre : ", ["missing"], "."],
+  "0eb6d103f74cc851": "Envoi à l’arrivée de l’enregistrement.",
+  "58f6859506e66583": "Répondre avec Superwhisper",
+  "d5106e43bc19690f": "Ajout de l’enregistrement Superwhisper",
+  "ef193a8995aea897": "Superwhisper répond à cette question. Cliquez pour la retirer.",
+  "f68b9b0820aad278": "Superwhisper répond à cette question. Cliquez pour annuler.",
+  "64dd139de1ad9f2c": "L’enregistrement couvre cette question",
+  "cb23575890021440": "L’enregistrement est terminé",
+  "9d717392f4b02dc7": "L’enregistrement couvre cette question. Cliquez pour continuer d’y répondre à partir d’ici.",
+  "107365c6e40ab1ca": "Répondre à celle-ci à partir d’ici",
+  "56550857a6424f45": "Enregistrement Superwhisper conservé dans le brouillon",
+  "d4a193aef3dbfb3e": "L’une des questions concernées n’accepte pas de réponse écrite.",
+  "42e2757496c04edb": "La question n’attend plus de réponse.",
+  "b3a065766396e977": "La question n’a pas pu être chargée.",
+  "c5b19e335cce1ca1": [
+    "Ajouté ",
+    [
+      "count",
+      "plural",
+      { "one": ["à la question ", ["questions"]], "other": ["aux questions ", ["questions"]] }
+    ],
+    ". ",
+    [
+      "left",
+      "plural",
+      { "one": [["left"], " question restante."], "other": [["left"], " questions restantes."] }
+    ]
+  ],
+  "f05b18dbe0d29166": [
+    "Ajouté ",
+    [
+      "count",
+      "plural",
+      { "one": ["à la question ", ["questions"]], "other": ["aux questions ", ["questions"]] }
+    ],
+    ". Vérifiez et envoyez."
+  ],
+  "9a34dd738b77cebd": "Impossible d’envoyer vos réponses. Elles sont toujours remplies.",
+  "28af17939bd1ea03": "L’enregistrement n’a pas pu être découpé ; chaque question le contient en entier."
 }

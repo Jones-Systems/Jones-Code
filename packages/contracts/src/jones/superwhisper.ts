@@ -21,6 +21,9 @@ export type SuperwhisperDeliveryId = typeof SuperwhisperDeliveryIdSchema.Type;
 export const SuperwhisperModeProfileSchema = Schema.Literals(["auto", "formatted", "raw"]);
 export type SuperwhisperModeProfile = typeof SuperwhisperModeProfileSchema.Type;
 
+// Some providers use the whole question text as its id, so these are compared exactly, never trimmed.
+const RequestScopedId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
+
 export const SuperwhisperTargetSchema = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("draft"),
@@ -34,13 +37,30 @@ export const SuperwhisperTargetSchema = Schema.Union([
     threadId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
     label: Schema.optional(Schema.String.check(Schema.isMaxLength(256))),
   }),
+  // Send this kind only to a desktop that reports `questionTargets`; an older one rejects it.
+  Schema.Struct({
+    kind: Schema.Literal("question"),
+    environmentId: EnvironmentId,
+    threadId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+    requestId: RequestScopedId,
+    /** The question the capture started on. Later ones are the client's marks. */
+    questionId: RequestScopedId,
+    label: Schema.optional(Schema.String.check(Schema.isMaxLength(256))),
+  }),
 ]);
 export type SuperwhisperTarget = typeof SuperwhisperTargetSchema.Type;
+export type SuperwhisperQuestionTarget = Extract<SuperwhisperTarget, { kind: "question" }>;
 
+/** One capture per key. A question capture belongs to its whole request, not to one question. */
 export function getSuperwhisperTargetKey(target: SuperwhisperTarget): string {
-  return target.kind === "draft"
-    ? `draft:${target.draftId}`
-    : `thread:${target.environmentId}:${target.threadId}`;
+  switch (target.kind) {
+    case "draft":
+      return `draft:${target.draftId}`;
+    case "thread":
+      return `thread:${target.environmentId}:${target.threadId}`;
+    case "question":
+      return `question:${JSON.stringify([target.environmentId, target.threadId, target.requestId])}`;
+  }
 }
 
 export const SuperwhisperArmStateSchema = Schema.Literals([
@@ -91,6 +111,8 @@ export const SuperwhisperStatusSchema = Schema.Struct({
   supported: Schema.Boolean,
   root: SuperwhisperRootResolutionSchema,
   activeArms: Schema.Array(SuperwhisperArmStatusSchema),
+  /** Absent on a desktop that cannot capture for a question. */
+  questionTargets: Schema.optional(Schema.Boolean),
 });
 export type SuperwhisperStatus = typeof SuperwhisperStatusSchema.Type;
 
@@ -128,6 +150,25 @@ export const SuperwhisperSetRootOverrideRequestSchema = Schema.Struct({
 export type SuperwhisperSetRootOverrideRequest =
   typeof SuperwhisperSetRootOverrideRequestSchema.Type;
 
+export const SUPERWHISPER_TIMELINE_MAX_SEGMENTS = 10_000;
+export const SUPERWHISPER_TIMELINE_MAX_SEGMENT_CHARS = 256;
+
+const TimelineMs = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0));
+
+/** The raw words in spoken order, timed from the start of the recording. */
+export const SuperwhisperTimelineSchema = Schema.Struct({
+  /** Estimated wall-clock start of the recording, in epoch milliseconds. */
+  recordingStartedAtMs: TimelineMs,
+  segments: Schema.Array(
+    Schema.Struct({
+      text: Schema.String.check(Schema.isMaxLength(SUPERWHISPER_TIMELINE_MAX_SEGMENT_CHARS)),
+      startMs: TimelineMs,
+      endMs: TimelineMs,
+    }),
+  ).check(Schema.isMaxLength(SUPERWHISPER_TIMELINE_MAX_SEGMENTS)),
+});
+export type SuperwhisperTimeline = typeof SuperwhisperTimelineSchema.Type;
+
 export const SuperwhisperDeliveryPayloadSchema = Schema.Struct({
   armId: SuperwhisperArmIdSchema,
   deliveryId: SuperwhisperDeliveryIdSchema,
@@ -139,6 +180,10 @@ export const SuperwhisperDeliveryPayloadSchema = Schema.Struct({
   modeName: Schema.NullOr(Schema.String),
   languageModelName: Schema.NullOr(Schema.String),
   durationMs: Schema.NullOr(Schema.Number),
+  /** Absent or null when the recording's word timing is missing or cannot be trusted. */
+  timeline: Schema.optional(Schema.NullOr(SuperwhisperTimelineSchema)),
+  /** Wall-clock end of the audio, in epoch milliseconds. */
+  recordingEndedAtMs: Schema.optional(Schema.NullOr(Schema.Finite)),
 });
 export type SuperwhisperDeliveryPayload = typeof SuperwhisperDeliveryPayloadSchema.Type;
 

@@ -42,6 +42,11 @@ const delivery = {
   modeName: arm.modeName,
   languageModelName: null,
   durationMs: 250,
+  timeline: {
+    recordingStartedAtMs: 1_767_225_601_000,
+    segments: [{ text: "test", startMs: 0, endMs: 120 }],
+  },
+  recordingEndedAtMs: 1_767_225_601_250,
 } satisfies SuperwhisperDeliveryPayload;
 
 const root = {
@@ -73,7 +78,12 @@ describe("Superwhisper desktop IPC", () => {
       );
 
       const service = Layer.mock(DesktopSuperwhisperService, {
-        getStatus: Effect.succeed({ supported: true, root, activeArms: [arm] }),
+        getStatus: Effect.succeed({
+          supported: true,
+          root,
+          activeArms: [arm],
+          questionTargets: true,
+        }),
         arm: (input) =>
           Effect.sync(() => {
             seen.push(input);
@@ -117,6 +127,7 @@ describe("Superwhisper desktop IPC", () => {
             supported: true,
             root,
             activeArms: [arm],
+            questionTargets: true,
           });
           const armInput = { target: arm.target, modeProfile: "auto" };
           assert.deepEqual(
@@ -155,6 +166,15 @@ describe("Superwhisper desktop IPC", () => {
             ),
           );
           assert.lengthOf(seen, 4);
+          const question = {
+            kind: "question",
+            environmentId: "env",
+            threadId: "thread",
+            requestId: "request",
+            questionId: "Which one?",
+          };
+          yield* invoke(channels.arm, { target: question });
+          assert.deepEqual(seen.at(-1), { target: question });
 
           const result = yield* Effect.promise(async () => {
             try {
@@ -221,9 +241,22 @@ describe("Superwhisper desktop IPC", () => {
         receive(electronEvent, { type: "arm-updated", arm: { ...arm, state: "invalid" } });
         receive(electronEvent, { type: "arm-updated", arm });
         receive(electronEvent, { type: "delivery-ready", delivery });
-        assert.deepEqual(seen, [
+        const question = {
+          kind: "question",
+          environmentId: "env",
+          threadId: "thread",
+          requestId: "request",
+          questionId: "Which one?",
+        };
+        receive(electronEvent, {
+          type: "arm-updated",
+          arm: { ...arm, target: { ...question, requestId: "" } },
+        });
+        receive(electronEvent, { type: "arm-updated", arm: { ...arm, target: question } });
+        assert.deepEqual(seen as unknown[], [
           { type: "arm-updated", arm },
           { type: "delivery-ready", delivery },
+          { type: "arm-updated", arm: { ...arm, target: question } },
         ]);
         unsubscribe();
         assert.isFalse(listeners.has(channels.event));

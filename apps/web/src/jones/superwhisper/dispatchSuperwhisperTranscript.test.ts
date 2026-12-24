@@ -138,7 +138,13 @@ function createOptions(params: { environmentId?: string; threadId?: string } = {
     await beforeDispatch?.({} as Parameters<NonNullable<typeof beforeDispatch>>[0]);
     return AsyncResult.success({ sequence: 1 });
   });
-  return { bridge, router: router as unknown as AnyRouter, navigate, sendTurn };
+  return {
+    bridge,
+    router: router as unknown as AnyRouter,
+    navigate,
+    sendTurn,
+    respondToUserInput: vi.fn(),
+  };
 }
 
 function newDraft(environmentId = localId) {
