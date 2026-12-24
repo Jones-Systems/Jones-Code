@@ -8,6 +8,17 @@ import { ToastProvider } from "../../components/ui/toast";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { SidebarSlowRequestWarning } from "./SidebarSlowRequestWarning";
 import { acknowledgeRpcRequest, trackRpcRequestSent } from "./requestLatencyState";
+import { RegistryContext } from "@effect/atom-react";
+import type { EnvironmentPresentation } from "@t3tools/client-runtime/connection";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { CALM_HOST_PRESSURE, type HostPressure } from "@t3tools/contracts/resourceTelemetry";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { environmentCatalog } from "../../connection/catalog";
+import { connectionAtomRuntime } from "../../connection/runtime";
+import { environmentHostPressureAtom, environmentPresentations } from "../../state/presentation";
+import { SidebarDatabaseLogWarning } from "./SidebarDatabaseLogWarning";
 
 it("names only the machines with outstanding slow requests in the sidebar footer, never as a toast", async () => {
   await using screen = await render(
@@ -66,4 +77,68 @@ it("names only the machines with outstanding slow requests in the sidebar footer
   } finally {
     for (const id of ["1", "2", "3", "4"]) acknowledgeRpcRequest(id);
   }
+});
+
+const GiB = 1024 ** 3;
+
+const computer = (label: string, phase: "connected" | "offline" = "connected") =>
+  [
+    EnvironmentId.make(label),
+    {
+      connection: { phase, error: null, traceId: null },
+      entry: { target: { label } },
+      serverConfig: null,
+    } as unknown as EnvironmentPresentation,
+  ] as const;
+
+const pressure = (label: string, overrides: Partial<HostPressure>) =>
+  [EnvironmentId.make(label), { ...CALM_HOST_PRESSURE, ...overrides }] as const;
+
+const filling = { disk: "severe", diskFreeBytes: 8 * GiB, databaseLogBytes: 9 * GiB } as const;
+
+const show = (
+  computers: ReadonlyArray<ReturnType<typeof computer>>,
+  pressures: ReadonlyArray<ReturnType<typeof pressure>>,
+) => {
+  const seeded = { skipInitialRun: true };
+  const registry = AtomRegistry.make({
+    initialValues: [
+      [connectionAtomRuntime.layer, Layer.effectContext(Effect.never), seeded],
+      [environmentCatalog.catalogValueAtom, { isReady: true, entries: new Map() }, seeded],
+      [environmentCatalog.networkStatusValueAtom, "online", seeded],
+      [environmentPresentations.presentationsAtom, new Map(computers), seeded],
+      [environmentHostPressureAtom, new Map(pressures), seeded],
+    ],
+  });
+  registry.mount(connectionAtomRuntime);
+  registry.mount(environmentCatalog.catalogValueAtom);
+  registry.mount(environmentCatalog.networkStatusValueAtom);
+  registry.mount(environmentPresentations.presentationsAtom);
+  registry.mount(environmentHostPressureAtom);
+  return render(
+    <RegistryContext.Provider value={registry}>
+      <SidebarProvider>
+        <SidebarMenu>
+          <SidebarDatabaseLogWarning />
+        </SidebarMenu>
+        <span>ready</span>
+      </SidebarProvider>
+    </RegistryContext.Provider>,
+  );
+};
+
+it("names the computer, its log and free space, and says what to do", async () => {
+  await using screen = await show([computer("Studio")], [pressure("Studio", filling)]);
+  await screen.getByRole("button", { name: "Database log is filling the disk on Studio" }).click();
+  await expect.element(page.getByText(/^Studio: log 9.*GB, 8.*GB free$/)).toBeVisible();
+  await expect.element(page.getByText(/Close that program/)).toBeVisible();
+});
+
+it("stays hidden for ordinary disk pressure, an older server and a disconnected computer", async () => {
+  await using screen = await show(
+    [computer("Studio"), computer("Away", "offline")],
+    [pressure("Studio", { disk: "severe", diskFreeBytes: GiB }), pressure("Away", filling)],
+  );
+  await expect.element(screen.getByText("ready")).toBeVisible();
+  await expect.element(page.getByRole("button", { name: /Database log/ })).not.toBeInTheDocument();
 });

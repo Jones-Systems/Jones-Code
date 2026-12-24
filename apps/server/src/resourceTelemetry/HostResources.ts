@@ -36,6 +36,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Config from "../config.ts";
 import * as PressureReading from "../jones/launchAdmission/PressureReading.ts";
 import * as CgroupMemory from "../jones/resourceTelemetry/CgroupMemory.ts";
+import * as DatabaseLog from "../jones/resourceTelemetry/DatabaseLog.ts";
 import { macAgentUsage } from "./Model.ts";
 import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
 import { readWindowsFixedDrivesNative, type WindowsFixedDrive } from "./windowsFixedDrives.ts";
@@ -1221,14 +1222,18 @@ const make = Effect.fn("makeHostResources")(function* () {
       sample.memoryAvailableShare >= SHORT_MEMORY_SHARE &&
       (yield* agentsHaveMemoryHeadroom(`${root}${agents.slice}`));
     // A dead sidecar or a vanished mount must not leave a warning up long after it ended.
-    const next = {
+    const measured = {
       memory:
         cachePressure || unread.memory >= MAX_UNREAD_PRESSURE_SAMPLES ? "none" : graded.memory,
       cpu: unread.cpu >= MAX_UNREAD_PRESSURE_SAMPLES ? "none" : graded.cpu,
       io: unread.io >= MAX_UNREAD_PRESSURE_SAMPLES ? "none" : graded.io,
       disk: unread.disk >= MAX_UNREAD_PRESSURE_SAMPLES ? "none" : graded.disk,
     } satisfies PressureLevels;
-    yield* Ref.set(levels, next);
+    yield* Ref.set(levels, measured);
+    // Jones hook: a database log that cannot shrink needs more free space (DatabaseLog.ts).
+    const databaseLog = yield* DatabaseLog.read(fs, config, readDiskSpace);
+    const next = { ...measured, disk: DatabaseLog.diskLevel(measured.disk, databaseLog) };
+    const diskFree = [disk?.free, databaseLog?.freeBytes].filter((free) => free != null);
     const now = yield* Clock.currentTimeMillis;
     const sampledBefore = yield* Ref.getAndSet(lastSampledAt, now);
     const unwatched = sampledBefore === null || now - sampledBefore > EPISODE_GAP_MS;
@@ -1330,8 +1335,12 @@ const make = Effect.fn("makeHostResources")(function* () {
               : null,
           }
         : {}),
-      diskFreeBytes: next.disk === "none" || disk === null ? null : roundCoarsely(disk.free),
+      diskFreeBytes:
+        next.disk === "none" || diskFree.length === 0 ? null : roundCoarsely(Math.min(...diskFree)),
       severeSince: since,
+      ...(databaseLog !== null && next.disk === "severe"
+        ? { databaseLogBytes: roundCoarsely(databaseLog.bytes) }
+        : {}),
     };
     return {
       ...pressure,

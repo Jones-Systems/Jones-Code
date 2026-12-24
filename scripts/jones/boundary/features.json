@@ -5327,6 +5327,14 @@
       "scope": "Linux HostResources memory bounds the server cgroup by its own memory.max and every capped ancestor below the cgroup root (or the container root cgroup), taking the tightest total and headroom so an uncapped service under a capped slice reports the slice limit its memory PSI already reflects. Reclaimable page cache excludes shmem/tmpfs, file_dirty and file_writeback. Agents in a slice outside the server cgroup keep host memory."
     },
     {
+      "id": "database-log-disk-warning",
+      "tests": [
+        "apps/server/src/resourceTelemetry/HostResources.test.ts",
+        "apps/web/src/jones/hostStatus/slowRequestHosts.browser.test.tsx"
+      ],
+      "scope": "The host-pressure sample also reads the size of the database's write-ahead log. While the log is at least 256 MiB and the disk could not take it back, disk pressure is severe and carries the optional databaseLogBytes. Web and desktop then show one sidebar footer icon naming the computer, the log size, the free space and what to do; it clears with the sample. General host-pressure notices stay unmounted. Older clients ignore the field and older servers omit it. Nothing holds or refuses database work."
+    },
+    {
       "id": "slow-span-log",
       "tests": ["apps/server/src/jones/resourceTelemetry/ProcessAttribution.test.ts"],
       "scope": "The server trace sink also writes spans lasting at least one second, and spans that end in failure, to a separate rotating slow-spans.ndjson (2 MiB, 3 files) beside the server trace, so slow starts and stalls stay attributable after the main trace rotates. The main trace's format, size and rotation are unchanged."

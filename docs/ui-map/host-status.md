@@ -18,6 +18,15 @@ requests**. Completing one Mini request should change only the count. Completing
 the other should leave Laptop alone and the final completion should close the
 warning. The fixture uses synthetic requests and clears them on exit.
 
+## Database log warning
+
+A sidebar footer icon names each connected computer whose database log threatens
+to fill its disk. Its popover gives the log size, the free space and what to do.
+It appears only while that server reports `databaseLogBytes` and disappears when
+the server stops, so it has no dismiss control. The
+[browser fixture](../../apps/web/src/jones/hostStatus/slowRequestHosts.browser.test.tsx)
+also checks that ordinary low disk space does not show it.
+
 ## Journey and focused evidence
 
 Use an isolated app with a configured telemetry gateway or task-owned synthetic
