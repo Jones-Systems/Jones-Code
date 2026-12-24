@@ -153,7 +153,9 @@ an address you trust: the code is sent there.
 An agent can also hand a task to a linked machine with `delegate_task`: it runs
 there as an ordinary thread, in the project with the same repository (or the
 one `target.projectId` names), and this thread wakes with its result when it
-ends, as for any delegated task. It keeps following the task across restarts.
+ends, as for any delegated task. It keeps following the task across restarts
+and after you renew the link. Stopping such a task here no longer reaches a
+machine whose link was renewed since it started; stop its thread there instead.
 If the other machine revokes the link, or the link is removed here, the task
 fails with that reason.
 

@@ -881,7 +881,10 @@ following hold:
 - That exact top is qualified for the complete group's upstream behavior and
   Jones parity, with passing applicable checks and full applicable coverage.
   Skipped, unavailable or unrelated checks do not prove coverage. Refresh
-  qualification if the top, a constituent head or the receiving base changes.
+  qualification if the top or a constituent head changes. If the receiving base
+  moves, refresh qualification only if the stack conflicts with the new base,
+  the stack or the new base commits include a migration, or the new base commits
+  change a file the stack touches.
 - The failure-to-repair ledger maps each lower failure to its repair higher in
   the selected group and the passing check on the composed top that proves
   restoration. No unexplained or unrepaired lower failure remains.
