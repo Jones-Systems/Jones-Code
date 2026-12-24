@@ -678,6 +678,40 @@ it("shows a delegated-from thread's full title in its tooltip even when its envi
   expect(screen.router?.state.location.pathname).toBe("/environment/fork");
 });
 
+it("reads a delegated-from thread through the environment that links to it", async () => {
+  setup();
+  const parentEnvId = EnvironmentId.make("parent-env");
+  state.connectedEnvironments.add(environmentId);
+  state.peerNamesByEnvironment.set(environmentId, new Map([[parentEnvId, "Remote VM"]]));
+  state.projection = {
+    ...(state.projection as Record<string, unknown>),
+    thread: {
+      ...(state.projection as { thread: Record<string, unknown> }).thread,
+      delegatedFrom: {
+        environmentId: parentEnvId,
+        threadId: ThreadId.make("parent-thread"),
+        title: "Remote parent",
+      },
+    },
+  };
+  await using screen = await render(
+    <ThreadRelationshipsPanel
+      environmentId={environmentId}
+      threadId={threadId}
+      showLineage
+      showSideChats={false}
+    />,
+    { router: "/environment/fork" },
+  );
+
+  await screen.getByRole("button", { name: "Parent agent: Remote parent" }).click();
+  await vi.waitFor(() =>
+    expect(screen.router?.state.location.pathname).toBe(
+      "/linked/environment/parent-env/parent-thread",
+    ),
+  );
+});
+
 it("hides a deleted fork and keeps unloaded and archived forks with their current titles", async () => {
   setup();
   const projection = makeThreadProjectionFixture();

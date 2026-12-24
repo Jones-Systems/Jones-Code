@@ -1372,7 +1372,16 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         "feature/deleted-local-branch/child",
       ]);
 
+      // A matching prefix on another remote is not a second copy of the branch.
+      yield* runGit(repoDir, ["remote", "add", "team/fork", remoteDir]);
+      yield* runGit(repoDir, [
+        "update-ref",
+        "refs/remotes/team/fork/feature/deleted-local-branch/child",
+        "HEAD",
+      ]);
+      const gitCommands: string[] = [];
       const { manager, providerCalls } = yield* makeManager({
+        gitCommands,
         providerScenario: {
           prListSequence: [
             [
@@ -1401,6 +1410,9 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         mergedAt: null,
         updatedAt: "2026-04-04T15:00:00.000Z",
       });
+      expect(gitCommands).toContain(
+        "for-each-ref --format=%(refname) refs/remotes/origin/feature/deleted-local-branch refs/remotes/team/fork/feature/deleted-local-branch",
+      );
       expect(listedSelectors(providerCalls).includes("feature/deleted-local-branch")).toBe(true);
     }),
   );
@@ -4712,6 +4724,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           draft: true,
         }),
       ).toMatchObject({ status: "created", number: 8, baseBranch: "develop" });
+      expect(otherBase.providerCalls).not.toContainEqual({ operation: "getDefaultBranch" });
       expect(created(otherBase.providerCalls)).toMatchObject([{ baseRefName: "develop" }]);
       expect(otherBase.providerCalls).toContainEqual({
         operation: "listChangeRequests",
@@ -4886,6 +4899,17 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       expect(yield* remoteHead("feature/unpushed")).toBe(yield* localHead());
       expect(yield* createLimited).toMatchObject({
         message: "feature/unpushed needed no push, but could not open the pull request.",
+      });
+
+      // The upstream still resolves, but it no longer points to a commit Git can compare.
+      yield* runGit(repoDir, [
+        "update-ref",
+        "refs/remotes/origin/feature/unpushed",
+        "HEAD:README.md",
+      ]);
+      expect(yield* createLimited).toMatchObject({
+        _tag: "GitCommandError",
+        detail: "Could not compare feature/unpushed with origin/feature/unpushed.",
       });
     }),
   );
@@ -6100,6 +6124,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
     { localBranch: "settled-head", expectedHead: "local", isOnPullRequestHead: true },
     { localBranch: "settled-moved", expectedHead: "local", isOnPullRequestHead: false },
     { localBranch: "checkout-race", expectedHead: "pull request", isOnPullRequestHead: true },
+    { localBranch: "deleted-worktree", expectedHead: "pull request", isOnPullRequestHead: true },
   ] as const)(
     "moves an existing PR branch into a new worktree only when nothing is lost ($localBranch)",
     ({ localBranch, expectedHead, isOnPullRequestHead }) =>
@@ -6192,13 +6217,19 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           },
         });
 
-        const preparing = yield* Effect.forkChild(
-          preparePullRequestThread(manager, {
-            cwd: repoDir,
-            reference: "88",
-            mode: "worktree",
-          }),
-        );
+        const prepare = preparePullRequestThread(manager, {
+          cwd: repoDir,
+          reference: "88",
+          mode: "worktree",
+        });
+        const unmountedPath = NodePath.join(yield* makeTempDir("t3code-git-manager-"), "unmounted");
+        if (localBranch === "deleted-worktree") {
+          const deleted = yield* prepare;
+          NodeFS.rmSync(deleted.worktreePath as string, { recursive: true });
+          yield* runGit(repoDir, ["worktree", "add", "-b", "unmounted", unmountedPath]);
+          NodeFS.renameSync(unmountedPath, `${unmountedPath}-away`);
+        }
+        const preparing = yield* Effect.forkChild(prepare);
         if (localBranch === "checkout-race") {
           yield* Deferred.await(gate.reached);
           const checkout = yield* runGit(repoDir, ["checkout", "feature/pr-existing"], true);
@@ -6216,6 +6247,12 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           (yield* runGit(result.worktreePath as string, ["rev-parse", "HEAD"])).stdout.trim(),
         ).toBe(head);
         expect(result).toMatchObject({ branch: "feature/pr-existing", isOnPullRequestHead });
+        if (localBranch === "deleted-worktree") {
+          NodeFS.renameSync(`${unmountedPath}-away`, unmountedPath);
+          expect((yield* runGit(unmountedPath, ["branch", "--show-current"])).stdout.trim()).toBe(
+            "unmounted",
+          );
+        }
       }),
   );
 

@@ -66,6 +66,7 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Base64 from "effect/encoding/Base64";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -97,6 +98,7 @@ import {
   ClientConnectionMethod,
   ClientDeviceType,
   ClientOs,
+  CLIENT_LABS_SETTING_KEYS,
   ClientSurface,
   ClientWebDeployment,
   type DiscoveredLocalServerList,
@@ -157,6 +159,7 @@ import {
   type ServerConfigIssue,
   type ServerConfigStreamEvent,
   type ServerDirectEndpoint,
+  type ServerTelemetryStatus,
   type ServerLifecycleStreamEvent,
   type ServerProvider,
   type ServerSettings as ContractServerSettings,
@@ -602,7 +605,12 @@ export const withLateConfigDiscovery = <E, R>(
           case "providerStatuses":
             return [{ ...current, providers: event.payload.providers }, [event]];
           case "settingsUpdatedWithLabel": {
-            const updated = { ...current, settings: event.event.payload.settings };
+            const { settings, settingsIssues: _, ...telemetryStatus } = event.event.payload;
+            const updated = {
+              ...current,
+              settings,
+              observability: { ...current.observability, ...telemetryStatus },
+            };
             if (event.label === current.environment.label) return [updated, [event.event]];
             // Clients read the environment's label from snapshots, so a rename resends one.
             const next = {
@@ -955,7 +963,7 @@ const withCompactServerConfigStream = (options: {
           ];
         }
         case "settingsUpdated": {
-          const nextSettings = event.payload.settings;
+          const { settings: nextSettings, settingsIssues: _, ...telemetryStatus } = event.payload;
           if (!options.sparseSettings || lastSentSettings === undefined) {
             return [nextSettings, [event]];
           }
@@ -965,7 +973,10 @@ const withCompactServerConfigStream = (options: {
               {
                 version: 1,
                 type: "settingsPatched",
-                payload: diffServerSettingsWire(lastSentSettings, nextSettings),
+                payload: {
+                  ...diffServerSettingsWire(lastSentSettings, nextSettings),
+                  ...telemetryStatus,
+                },
               },
             ],
           ];
@@ -1291,6 +1302,7 @@ const SERVER_CONFIG_WS_RPC_TAGS = [
   WS_METHODS.subscribeServerConfig,
   WS_METHODS.serverGetSettings,
   WS_METHODS.serverUpdateSettings,
+  WS_METHODS.serverSetTelemetryTier,
   WS_METHODS.serverUpsertKeybinding,
   WS_METHODS.serverRemoveKeybinding,
   WS_METHODS.serverRefreshProviders,
@@ -1300,6 +1312,7 @@ export const ServerConfigWsRpcGroup = pickServerWsRpcGroup(SERVER_CONFIG_WS_RPC_
 const SERVER_LIFECYCLE_TELEMETRY_WS_RPC_TAGS = [
   WS_METHODS.serverProbe,
   WS_METHODS.serverReportClientActivity,
+  WS_METHODS.serverReportClientError,
   WS_METHODS.subscribeServerLifecycle,
   WS_METHODS.serverGetResourceTelemetryHistory,
   WS_METHODS.serverRetryResourceTelemetry,
@@ -1436,6 +1449,7 @@ function toAuthAccessStreamEvent(
 }
 
 const isClientSurface = Schema.is(ClientSurface);
+const isClientLabsSettingKey = Schema.is(Schema.Literals(CLIENT_LABS_SETTING_KEYS));
 const isClientConnectionMethod = Schema.is(ClientConnectionMethod);
 const isClientDeviceType = Schema.is(ClientDeviceType);
 const isClientOs = Schema.is(ClientOs);
@@ -1481,6 +1495,10 @@ function readClientAnalyticsProps(request: HttpServerRequest.HttpServerRequest) 
   const webDeployment = url.value.searchParams.get("clientWebDeployment");
   const browser = url.value.searchParams.get("clientBrowser")?.trim() ?? "";
   const connectionMethod = url.value.searchParams.get("connectionMethod");
+  // Sent by a client at Full only. Names from the closed list, never a value.
+  const clientLabs = (url.value.searchParams.get("clientLabs") ?? "")
+    .split(",")
+    .filter(isClientLabsSettingKey);
   const rawOsMajorVersion = url.value.searchParams.get("clientOsMajorVersion") ?? "";
   const osMajorVersion = Number(rawOsMajorVersion);
   const deviceModel = url.value.searchParams.get("clientDeviceModel")?.trim() ?? "";
@@ -1509,6 +1527,7 @@ function readClientAnalyticsProps(request: HttpServerRequest.HttpServerRequest) 
     ...(hasOsMajorVersion ? { osMajorVersion, clientOsMajorVersion: osMajorVersion } : {}),
     ...(hasDeviceModel ? { deviceModel, clientDeviceModel: deviceModel } : {}),
     ...(isClientConnectionMethod(connectionMethod) ? { connectionMethod } : {}),
+    ...(clientLabs.length > 0 ? { clientLabs } : {}),
   };
 }
 
@@ -1566,6 +1585,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
     input: {
       readonly threadId: ThreadId;
       readonly afterSequence?: number;
+      readonly eventLogId?: string;
       readonly requestCompletionMarker?: boolean;
       readonly acceptBoundedSnapshot?: boolean;
       readonly acceptDeferredWork?: boolean;
@@ -1686,6 +1706,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           ),
         );
 
+    const { eventLogId } = applicationEvents;
     // The marker shares the initial chunk, so RPC sends it without waiting for an Ack.
     const initialThenLive = (
       items: ReadonlyArray<OrchestrationV2ThreadStreamItem>,
@@ -1693,7 +1714,13 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
     ) =>
       rpcInitialItems(
         input.requestCompletionMarker === true
-          ? [...items, { kind: "synchronized" as const }]
+          ? [
+              ...items,
+              {
+                kind: "synchronized" as const,
+                ...(input.eventLogId === eventLogId ? {} : { eventLogId }),
+              },
+            ]
           : items,
       ).pipe(Stream.concat(eventStreamFrom(liveAfterSequence)), withLiveDedupe);
 
@@ -1756,6 +1783,14 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
 
     // Subscribe before reading persisted events to retain concurrent publishes; clients dedupe overlap by sequence.
     if (input.afterSequence !== undefined) {
+      if (
+        !applicationEvents.holdsCursor({
+          sequence: input.afterSequence,
+          eventLogId: input.eventLogId,
+        })
+      ) {
+        return yield* snapshotThenLive();
+      }
       const highWater = yield* applicationEvents.latestAgentSequence(input.threadId).pipe(
         Effect.mapError(
           (cause) =>
@@ -1874,6 +1909,7 @@ const projectLiveShellEvent = (stored: ApplicationStoredEvent) => {
 export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subscribeShell")(
   function* (input: {
     readonly afterSequence?: number;
+    readonly eventLogId?: string;
     readonly httpSnapshotFallback?: true;
     readonly knownProjectIdentities?: string;
     readonly requestCompletionMarker?: boolean;
@@ -1947,6 +1983,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       return {
         snapshot: {
           ...forSubscriber.snapshot,
+          eventLogId: applicationEvents.eventLogId,
           projects: enriched.projects,
         } as OrchestrationV2ShellSnapshot,
         currentThreads: forSubscriber.currentThreads,
@@ -2092,6 +2129,9 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         ? Stream.make({
             kind: "synchronized" as const,
             ...(throughSequence === undefined ? {} : { throughSequence }),
+            ...(input.eventLogId === applicationEvents.eventLogId
+              ? {}
+              : { eventLogId: applicationEvents.eventLogId }),
           })
         : Stream.empty;
     const initialSnapshotItems = (loaded: {
@@ -2167,6 +2207,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         applicationEvents,
         input.afterSequence,
         yield* applicationEvents.latestApplicationSequence,
+        input.eventLogId,
       );
       yield* Effect.annotateCurrentSpan({
         "orchestration_v2.shell_resume": resume.kind,
@@ -2396,6 +2437,16 @@ export const layerServerConfigWsRpc = (options: {
       // Jones: while settings.json is unreadable, the snapshot carries the last settings and the issue.
       const settingsForClients = serverSettings.getSettingsForClients ?? serverSettings.getSettings;
       const hostEnvironment = yield* HostProcess.Environment;
+      const analytics = yield* AnalyticsService.AnalyticsService;
+      // Relay tracing has additional OTel switches that the client cannot read.
+      const telemetryObservability = (telemetry: ServerTelemetryStatus) => ({
+        telemetry,
+        relayTracingAllowed: RelayTracing.allowedFor(
+          hostEnvironment,
+          serverSettings.managedPolicy,
+          telemetry.configuredTier,
+        ),
+      });
       const secretResolver = yield* SecretResolver.SecretResolver;
       const projectService = yield* ProjectService.ProjectService;
       const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
@@ -2539,10 +2590,7 @@ export const layerServerConfigWsRpc = (options: {
                 }
               : {}),
             otlpLogsEnabled: config.otlpLogsUrl !== undefined,
-            relayTracingAllowed: RelayTracing.allowedFor(
-              hostEnvironment,
-              serverSettings.managedPolicy,
-            ),
+            ...telemetryObservability(yield* analytics.status),
           },
           settings,
           ...(serverSettings.managedPolicy === undefined
@@ -2587,6 +2635,7 @@ export const layerServerConfigWsRpc = (options: {
           Effect.map(serverSettings.getSettings, (settings) =>
             ServerSettings.redactServerSettingsForClient(settings, settingsClient),
           ),
+        [WS_METHODS.serverSetTelemetryTier]: (input) => analytics.setTier(input),
         [WS_METHODS.serverUpdateSettings]:
           /* Request instrumentation already owns the span; keep this helper in that context. */
           Effect.fnUntraced(function* ({
@@ -2886,8 +2935,39 @@ export const layerServerConfigWsRpc = (options: {
                       })),
                     )
                   : Stream.empty;
-              const settingsUpdates = settingsChanges.pipe(
-                Stream.map(({ settings, issues }) => ({
+              // A telemetry status change rides on a settings push, so every client version
+              // reads it. The stream starts with the current status, compared with the snapshot
+              // above: a change between the two, such as a shell that answered, is not lost.
+              const snapshotObservability = telemetryObservability(
+                serverConfig.observability.telemetry,
+              );
+              // Seeded from the snapshot this subscription sent first, so it always has a value.
+              const lastSettings = yield* Ref.make(serverConfig.settings);
+              const telemetryUpdates = analytics.statusChanges.pipe(
+                Stream.map(telemetryObservability),
+                Stream.dropWhile((extra) => Equal.equals(extra, snapshotObservability)),
+                // A status change still reaches the client when the settings read fails: it goes
+                // out with the last settings this subscription saw.
+                Stream.mapEffect((extra) =>
+                  serverSettings.getSettings.pipe(
+                    Effect.tap((settings) => Ref.set(lastSettings, settings)),
+                    Effect.catch(() => Ref.get(lastSettings)),
+                    Effect.map((settings) => ({ settings, extra })),
+                  ),
+                ),
+              );
+              const settingsUpdates = Stream.merge(
+                settingsChanges.pipe(
+                  Stream.tap(({ settings }) => Ref.set(lastSettings, settings)),
+                  // Jones: a telemetry push omits the issues, so the client keeps the ones it has.
+                  Stream.map(({ settings, issues }) => ({
+                    settings,
+                    extra: { settingsIssues: issues },
+                  })),
+                ),
+                telemetryUpdates,
+              ).pipe(
+                Stream.map(({ settings, extra }) => ({
                   version: 1 as const,
                   type: "settingsUpdated" as const,
                   payload: {
@@ -2895,7 +2975,7 @@ export const layerServerConfigWsRpc = (options: {
                       settings,
                       settingsClient,
                     ),
-                    settingsIssues: issues,
+                    ...extra,
                   },
                 })),
               );
@@ -2974,6 +3054,7 @@ export const layerServerConfigWsRpc = (options: {
 export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSessionId) =>
   ServerLifecycleAndTelemetryWsRpcGroup.toLayer(
     Effect.gen(function* () {
+      const analytics = yield* AnalyticsService.AnalyticsService;
       const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
       const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
       const resourceTelemetry = yield* ResourceTelemetry.ResourceTelemetry;
@@ -2991,6 +3072,7 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
         ),
       );
       return ServerLifecycleAndTelemetryWsRpcGroup.of({
+        [WS_METHODS.serverReportClientError]: (input) => analytics.recordError(input),
         [WS_METHODS.serverProbe]: (_input) =>
           Effect.map(DateTime.now, (now) => ({ serverTime: DateTime.formatIso(now) })),
         [WS_METHODS.serverGetResourceTelemetryHistory]: (input) =>
@@ -5491,7 +5573,7 @@ export const makeWsRoute = <E, R>(
           ? {}
           : { appVersion: clientAnalyticsProps.appVersion }),
       };
-      yield* analytics.recordOwners(readClientOwners(request), "client");
+      yield* analytics.watchOwners(readClientOwners(request), "client");
       const ackWindow = parseSocketAckWindow(
         url.value.searchParams.get(SOCKET_ACK_WINDOW_QUERY_PARAM),
       );
@@ -5504,7 +5586,7 @@ export const makeWsRoute = <E, R>(
       if (invalidation === null) return yield* failEnvironmentAuthInvalid("invalid_credential");
       const middleware = Layer.merge(
         RpcAuthorization.layer(session.scopes, (method, payload) => {
-          // Anonymous product signal: the feature and its enum variant,
+          // Usage event with the feature and its enum variant,
           // credited to the connecting client's surface only.
           const usage = featureUsage(method, payload);
           return usage === undefined

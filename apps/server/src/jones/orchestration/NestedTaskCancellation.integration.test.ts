@@ -195,7 +195,7 @@ it.effect(
       const requests = yield* Continuations.ProviderContinuationRequests;
       const nested = yield* f.delegate(f.child, "Nested");
       yield* f.finish(nested.threadId, "completed");
-      const offer = yield* requests.take;
+      const offer = (yield* requests.take).request;
       assert.equal(offer.threadId, f.child);
       const { parentRunId, generation, messageId } = offer.delegatedCompletion!;
       const before = yield* f.read(f.child);

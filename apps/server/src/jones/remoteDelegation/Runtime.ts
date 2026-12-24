@@ -353,16 +353,20 @@ export const make = Effect.gen(function* () {
             : yield* withFailureEvidence(lifecycle.replay(previous.commandId, input));
         if (resumed !== undefined) return { ...resumed, ...lookupKey };
       }
-      const parent = yield* threads.getThreadRecords(scope.thread.threadId, ["runs"]).pipe(
-        Effect.mapError(
-          () =>
-            // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
-            new OrchestratorMcpFailure({
-              code: "thread_not_found",
-              message: "The calling thread was not found.",
-            }),
-        ),
-      );
+      const parent = yield* threads
+        .getThreadRecords(scope.thread.threadId, ["runs"], {
+          runStatuses: ThreadManagement.ACTIVE_RUN_STATUSES,
+        })
+        .pipe(
+          Effect.mapError(
+            () =>
+              // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
+              new OrchestratorMcpFailure({
+                code: "thread_not_found",
+                message: "The calling thread was not found.",
+              }),
+          ),
+        );
       const parentRun = parent.runs
         .filter(ThreadManagement.isActiveRun)
         .toSorted((left, right) => right.ordinal - left.ordinal)[0];

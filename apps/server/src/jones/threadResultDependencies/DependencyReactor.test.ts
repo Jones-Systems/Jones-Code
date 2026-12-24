@@ -76,6 +76,7 @@ const ports = (
     restartContinuationPending: () => Effect.succeed(false),
     awaitRestartContinuation: () => Effect.void,
     delegatedTaskResultPending: () => Effect.succeed(false),
+    recoveredQuestionPending: () => Effect.succeed(false),
     finalizeDelegatedTask: () => Effect.void,
     dispatch: (command) =>
       Effect.gen(function* () {

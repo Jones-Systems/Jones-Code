@@ -435,6 +435,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             message: "Only the owner can answer a checkout retirement question in the app.",
           });
         const answers = yield* required(input.answers, "answers");
+        const answeredBy = McpInvocationContext.callerThread(
+          yield* McpInvocationContext.McpInvocationContext,
+        );
         const { threads, projection, caller, item } = yield* readQuestion(
           {
             threadId: input.threadId,
@@ -455,6 +458,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             createdBy: "agent",
             creationSource: "mcp",
             ...(caller === undefined ? {} : { senderThreadId: caller.id }),
+            ...(answeredBy === undefined ? {} : { answeredBy }),
           })
           .pipe(Effect.mapError(dispatchFailure));
         return { sequence: result.sequence };
@@ -611,13 +615,19 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           });
         }
         const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
-        if (input.action === "settle") {
+        const byOwnAgent = caller?.id === projection.thread.id;
+        if (input.action === "settle" || (input.action === "archive" && byOwnAgent)) {
           const scope = yield* McpInvocationContext.McpInvocationContext;
-          const selfSettlementCaller = SelfSettlementCaller.capture(scope, projection.thread.id);
+          // The durable Jones intent only settles.
+          const selfSettlementCaller =
+            input.action === "settle"
+              ? SelfSettlementCaller.capture(scope, projection.thread.id)
+              : undefined;
           return yield* threads
-            .settleThread({
+            .closeThread({
               ...common,
-              byOwnAgent: caller?.id === projection.thread.id,
+              action: input.action,
+              byOwnAgent,
               ...(selfSettlementCaller === undefined ? {} : { selfSettlementCaller }),
             })
             .pipe(Effect.mapError(dispatchFailure));

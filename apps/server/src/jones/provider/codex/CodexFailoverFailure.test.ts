@@ -1,4 +1,4 @@
-import type { ServerNotification__CodexErrorInfo } from "effect-codex-app-server/schema";
+import type { V2CodexErrorInfo } from "effect-codex-app-server/schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import { classifyCodexFailoverFailure } from "./CodexFailoverFailure.ts";
@@ -9,7 +9,7 @@ describe("Codex failover failure evidence", () => {
     "rateLimitExceeded",
     { responseTooManyFailedAttempts: { httpStatusCode: 429 } },
     { httpConnectionFailed: { httpStatusCode: 429 } },
-  ] satisfies ServerNotification__CodexErrorInfo[])("recognizes exhausted usage: %j", (info) => {
+  ] satisfies V2CodexErrorInfo[])("recognizes exhausted usage: %j", (info) => {
     expect(classifyCodexFailoverFailure(info)).toBe("usage_limit");
   });
 
@@ -24,7 +24,7 @@ describe("Codex failover failure evidence", () => {
     { responseTooManyFailedAttempts: { httpStatusCode: 500 } },
     { httpConnectionFailed: { httpStatusCode: 408 } },
     { responseStreamConnectionFailed: { httpStatusCode: 504 } },
-  ] satisfies ServerNotification__CodexErrorInfo[])(
+  ] satisfies V2CodexErrorInfo[])(
     "recognizes terminal availability: %j",
     (info) => {
       expect(classifyCodexFailoverFailure(info)).toBe("unavailable");
@@ -60,7 +60,7 @@ describe("Codex failover failure evidence", () => {
     "other",
     { responseTooManyFailedAttempts: {} },
     { responseTooManyFailedAttempts: { httpStatusCode: null } },
-  ] satisfies Array<ServerNotification__CodexErrorInfo | null | undefined>)(
+  ] satisfies Array<V2CodexErrorInfo | null | undefined>)(
     "leaves nonavailability or unknown evidence unchanged: %j",
     (info) => {
       expect(classifyCodexFailoverFailure(info)).toBeNull();

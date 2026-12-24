@@ -1131,6 +1131,7 @@ export function layerWithRegistryAndServices<Error>(
           Layer.provide(
             Layer.mergeAll(
               layerContinuationRequests,
+              layerEffectOutboxProvided,
               layerStartRefusals,
               layerThreadManagementProvided,
               layerIdAllocatorWithRandom,

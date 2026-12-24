@@ -506,7 +506,11 @@ export const revalidatePortableHandoffs = Effect.fn(
           ...history,
           messages,
           coverage,
-          omittedItems: changed ? omittedItemIds.length : history.omittedItems,
+          // Tool items covered by `omittedRuns` are counted there without an ID.
+          omittedItems: changed
+            ? omittedItemIds.length +
+              Math.max(0, history.omittedItems - (history.omittedItemIds?.length ?? 0))
+            : history.omittedItems,
           omittedItemIds,
           ...(summaryCurrent ? { authoredSummary } : {}),
         },

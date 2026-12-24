@@ -475,7 +475,10 @@ export const make = Effect.gen(function* () {
         );
         if (outstanding !== undefined) return yield* pending();
         const parent = yield* threads
-          .getThreadRecords(scope.thread!.threadId, ["runs", "subagents"])
+          .getThreadRecords(scope.thread!.threadId, ["runs", "subagents"], {
+            runStatuses: Threads.ACTIVE_RUN_STATUSES,
+            includeLatestExecutedRun: true,
+          })
           .pipe(Effect.mapError(pending));
         const run = followUpOwnerRun(parent.runs);
         const siblings = parent.subagents.filter(isThere);
@@ -615,7 +618,10 @@ export const make = Effect.gen(function* () {
           return false;
         }
         const parent = yield* threads
-          .getThreadRecords(current.envelope.request.parentThreadId, ["runs"])
+          .getThreadRecords(current.envelope.request.parentThreadId, ["runs"], {
+            runStatuses: Threads.ACTIVE_RUN_STATUSES,
+            includeLatestExecutedRun: true,
+          })
           .pipe(Effect.mapError(pending));
         const run = followUpOwnerRun(parent.runs);
         if (

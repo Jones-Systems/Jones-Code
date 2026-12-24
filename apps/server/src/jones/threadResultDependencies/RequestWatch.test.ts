@@ -67,6 +67,7 @@ const observationPorts = (continuation?: {
         restartContinuationPending: continuation?.pending ?? (() => Effect.succeed(false)),
         awaitRestartContinuation: () => continuation?.await ?? Effect.void,
         delegatedTaskResultPending: () => continuation?.resultPending?.() ?? Effect.succeed(false),
+        recoveredQuestionPending: () => Effect.succeed(false),
       });
     }),
   );

@@ -113,6 +113,16 @@ const PROVIDER_FAILURE_REASONS: Record<ProviderAdapterFailureReason, string> = {
 };
 
 /**
+ * Failure codes of a provider process that ended by itself. The Claude SDK names the first two;
+ * `makeProviderFailure` gives the last to an ACP or Codex process exit that has no code.
+ */
+export const PROVIDER_PROCESS_EXIT_CODES: ReadonlySet<string> = new Set([
+  "process_killed_by_signal",
+  "process_exited_nonzero",
+  "process_exited",
+]);
+
+/**
  * Walks a cause chain for curated text without reading arbitrary provider
  * defect text. `known` is the message of a domain error T3 raised itself;
  * `category` is the generic message of the innermost provider wrapper seen.
@@ -120,6 +130,7 @@ const PROVIDER_FAILURE_REASONS: Record<ProviderAdapterFailureReason, string> = {
 function curatedCauseMessages(cause: unknown): {
   readonly known: string | undefined;
   readonly category: string | undefined;
+  readonly processExited?: true;
 } {
   const seen = new Set<unknown>();
   let category: (typeof PROVIDER_FAILURE_CATEGORIES)[string];
@@ -183,6 +194,7 @@ function curatedCauseMessages(cause: unknown): {
         case "ClaudeCodeStartupExitError":
         case "ClaudeConversationNotFoundError":
         case "CursorModelUnavailableError":
+        case "CursorSandboxUnavailableError":
         case "CodexGoalObjectiveTooLongError":
         case "CodexAppServerUnresponsiveError":
         case "CodexAppServerRetiredError":
@@ -261,16 +273,37 @@ function curatedCauseMessages(cause: unknown): {
           return {
             known: `${stage}. ${guidance}`,
             category: categoryMessage(),
+            processExited: true,
           };
         }
         // ACP reserves -32000 for auth_required; the agent's own text is not shown.
-        case "AcpRequestError":
-          if ((cause as Record<string, unknown>).code !== -32000) break;
+        case "AcpRequestError": {
+          const request = cause as Record<string, unknown>;
+          if (
+            request.code === -32603 &&
+            (request.method === "session/new" ||
+              request.method === "session/load" ||
+              request.method === "session/resume" ||
+              request.method === "session/fork")
+          ) {
+            // The server name and diagnostic can contain private configuration.
+            // Recognize the failure without echoing either into the thread.
+            const details = stringField(request.data, "details");
+            if (details && /^MCP .+ initialize failed:/u.test(details)) {
+              return {
+                known:
+                  "The agent could not initialize an MCP server. Check the agent's MCP server settings and reconnect.",
+                category: categoryMessage(),
+              };
+            }
+          }
+          if (request.code !== -32000) break;
           return {
             known:
               "The provider needs you to sign in. Sign in from its provider settings or with its own CLI or app, then retry the turn.",
             category: categoryMessage(),
           };
+        }
         case "ContextHandoffDeliveryUncertainError":
           return {
             known:
@@ -319,7 +352,7 @@ export function knownProviderFailureMessage(cause: unknown): string | undefined 
   return curatedCauseMessages(cause).known;
 }
 
-function stringField(value: unknown, key: "message" | "code"): string | undefined {
+function stringField(value: unknown, key: "message" | "code" | "details"): string | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   try {
     const candidate = (value as Record<string, unknown>)[key];
@@ -414,7 +447,7 @@ export function makeProviderFailure(input: {
     input.code ??
     providerRuntimeBindingFailureCodeFromCause(input.cause) ??
     stringField(input.cause, "code") ??
-    null;
+    (curated.processExited ? "process_exited" : null);
   const code =
     rawCode === null ? null : boundedText(rawCode, MAX_PROVIDER_FAILURE_CODE_LENGTH) || null;
   const verificationUrl = Option.getOrUndefined(decodeVerificationUrl(input.verificationUrl));

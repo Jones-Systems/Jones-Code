@@ -5,7 +5,7 @@ import { threadPullRequestsOf } from "../../sourceControl/threadPullRequests.ts"
 export const usageLimitSettlementBlockerMessage = (reason: string): string =>
   `Provider usage-limit recovery is still open (${reason}).`;
 
-/** Durable Jones intent, with upstream settleAfterRun's later-message and watch guards. */
+/** Durable Jones intent, with upstream closeAfterRun's later-message and watch guards. */
 export const terminalDisposition = (input: {
   readonly projection: Pick<
     OrchestrationV2ThreadProjection,

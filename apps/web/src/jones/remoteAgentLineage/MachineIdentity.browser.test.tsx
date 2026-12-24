@@ -178,12 +178,9 @@ it("shows the saved Mini → VPS route alongside the clickable parent breadcrumb
         activeThreadTitle="Review the deployment"
         isServerThread
         activeProject={null}
-        parentThreadLink={{
-          threadId: ThreadId.make("parent"),
-          title: "Parent task",
-          open: openParent,
-        }}
-        onOpenThread={vi.fn()}
+        originTitle="Parent task"
+        originDescription="Open parent thread: Parent task"
+        onOpenOrigin={openParent}
         rightPanelOpen={false}
         onNewThreadInProject={vi.fn()}
       />,

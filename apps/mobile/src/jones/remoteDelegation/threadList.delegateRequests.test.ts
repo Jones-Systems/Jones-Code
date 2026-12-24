@@ -1,9 +1,10 @@
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { buildThreadListItems } from "@t3tools/client-runtime/state/thread-list";
 import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildThreadListItems, buildThreadListRowItems } from "../../features/threads/threadList";
+import { buildThreadListRowItems } from "../../features/threads/threadList";
 import { makeRawThreadShell } from "../../test-fixtures";
 
 const now = "2026-10-27T12:00:00.000Z";

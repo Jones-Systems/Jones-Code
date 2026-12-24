@@ -334,6 +334,15 @@ export const make = Effect.fn("RemoteTaskObservation.make")(function* <E>(
                 ...(task.runId === null ? {} : { sourceRunId: task.runId }),
                 outcome: "updated",
                 summary,
+                threads: [
+                  {
+                    environmentId: observation.environmentId,
+                    threadId: observation.threadId,
+                    ...(task.remoteChild?.title === undefined
+                      ? {}
+                      : { title: task.remoteChild.title }),
+                  },
+                ],
               },
               attachments: [],
               dispatchMode: { type: "queue_after_active" },

@@ -570,6 +570,7 @@ const layerProviderContinuationWorkerProvided = ProviderContinuationService.laye
       StartRefusal.layer,
       layerThreadManagementProvided,
       IdAllocator.layer,
+      EffectOutbox.layer,
     ),
   ),
 );

@@ -296,7 +296,7 @@ export function JonesLinkedRelationshipsPanel(props: {
     relationshipShells.find((thread) => thread.id === props.threadId) ??
     archivedShells?.find((thread) => thread.id === props.threadId);
   const currentThread = projection?.thread ?? currentShell;
-  const parentLink = useParentLink(props.environmentId, currentThread);
+  const parentLink = useParentLink(props.environmentId, props.threadId, currentThread);
   const linked = useLinkedThreads(
     ref,
     currentShell?.activityRunStatus != null ||

@@ -4,6 +4,7 @@ import { mobileJonesBuildRef, mobileJonesBuildDescription } from "../../jones/up
 import { WorkModeSettings } from "../../jones/workMode/WorkModeSettings";
 import { jonesUpdates } from "../../jones/updates/jonesUpdates";
 import { JonesUpdateControls } from "../../jones/updates/JonesUpdateControls";
+import { isProviderCheckPending } from "@t3tools/client-runtime/state/provider-instance-display";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtom, useAtomValue } from "@effect/atom-react";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
@@ -423,11 +424,17 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                               ? gt`${{
                                   version: provider.installed
                                     ? (provider.version ?? gt`Version unknown`)
-                                    : gt`Not installed`,
+                                    : provider.driver !== "acpRegistry" &&
+                                        isProviderCheckPending(provider)
+                                      ? gt`Checking…`
+                                      : gt`Not installed`,
                                 }} · Latest ${{ latest: provider.versionAdvisory.latestVersion }}`
                               : provider.installed
                                 ? (provider.version ?? gt`Version unknown`)
-                                : gt`Not installed`}
+                                : provider.driver !== "acpRegistry" &&
+                                    isProviderCheckPending(provider)
+                                  ? gt`Checking…`
+                                  : gt`Not installed`}
                           </Text>
                           {provider.updateState && provider.updateState.status !== "idle" ? (
                             <Text

@@ -350,6 +350,7 @@ const history = Effect.fnUntraced(function* (db: Database, seed: number, steps: 
       restartContinuationPending: () => Effect.succeed(false),
       awaitRestartContinuation: () => Effect.void,
       delegatedTaskResultPending: () => Effect.succeed(false),
+      recoveredQuestionPending: () => Effect.succeed(false),
       finalizeDelegatedTask: () => Effect.void,
       dispatch: (command) => deliver(server, command),
     });

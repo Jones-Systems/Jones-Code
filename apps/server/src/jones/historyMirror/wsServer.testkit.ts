@@ -34,7 +34,7 @@ import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRe
 import * as AgentMcpServers from "../../mcp/AgentMcpServers.ts";
 import * as AgentSessionImporter from "../../project/AgentSessionImporter.ts";
 import * as AgentSessionScanner from "../../project/AgentSessionScanner.ts";
-import * as AnalyticsService from "../../telemetry/AnalyticsService.ts";
+import { layerTestAnalytics } from "../../../testkit/AnalyticsFixtures.ts";
 import * as AntigravityInstallation from "../../provider/AntigravityInstallation.ts";
 import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
 import * as BuiltInDrivers from "../../sourceControl/builtInDrivers.ts";
@@ -184,7 +184,7 @@ const layerUnusedWsServices = Layer.mergeAll(
   Layer.mock(AcpRegistrySessions.AcpRegistrySessions)({}),
   Layer.mock(AgentSessionImporter.AgentSessionImporter)({}),
   Layer.mock(AgentSessionScanner.AgentSessionScanner)({}),
-  Layer.mock(AnalyticsService.AnalyticsService)({}),
+  layerTestAnalytics,
   Layer.mock(AntigravityInstallation.AntigravityInstallation)({
     managedDirectory: "/unused",
     supported: true,
@@ -346,10 +346,7 @@ const layerWsServices = (options: {
       markDisconnected: () => Effect.void,
       ...mockSessionInvalidation(),
     }),
-    Layer.mock(AnalyticsService.AnalyticsService)({
-      recordOwners: () => Effect.void,
-      record: () => Effect.succeed(true),
-    }),
+    layerTestAnalytics,
     Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: process.cwd() }),
     Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
     Layer.mock(ProviderRegistry.ProviderRegistry)({}),

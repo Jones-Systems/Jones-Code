@@ -261,6 +261,7 @@ const T3_CLI_COMMANDS: ReadonlyArray<string> = [
   "t3 policy check",
   "t3 policy templates",
   "t3 policy settings",
+  "t3 policy sign",
   "t3 triage",
   "t3 jones",
   "t3 jones updates",

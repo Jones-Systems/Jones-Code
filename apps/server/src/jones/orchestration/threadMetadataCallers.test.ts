@@ -461,6 +461,7 @@ it.live(
       );
       const dependencies = Layer.mergeAll(
         NodeCrypto.layer,
+        ServerConfig.layerTest(process.cwd(), { prefix: "jones-metadata-callers-list-" }),
         settings,
         // Keep the real list and shell reads. Native activity observation is
         // a separate read path outside this marker's scope.
@@ -468,6 +469,7 @@ it.live(
           Effect.gen(function* () {
             const threads = yield* ThreadManagement.ThreadManagementService;
             return Layer.mock(ThreadManagement.ThreadManagementService)({
+              listActiveThreadPage: threads.listActiveThreadPage,
               listProjectThreads: threads.listProjectThreads,
               getShellSnapshot: threads.getShellSnapshot,
             });

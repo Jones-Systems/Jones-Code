@@ -324,6 +324,11 @@ export const claimServerOwnerMachine = Effect.fn("claimServerOwnerMachine")(func
   );
 });
 
+export class ServerOwnership extends Context.Service<
+  ServerOwnership,
+  Effect.Success<ReturnType<typeof acquireServerOwnership>>
+>()("t3/serverOwnership") {}
+
 /** Hold an exclusive lock on the state directory until the scope closes. */
 export const acquireServerOwnership = Effect.fn("acquireServerOwnership")(function* (
   statePath: string,

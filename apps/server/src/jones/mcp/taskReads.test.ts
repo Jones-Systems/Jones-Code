@@ -27,6 +27,7 @@ import * as Stream from "effect/Stream";
 
 import type { McpThreadInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "../../mcp/McpToolAccess.testkit.ts";
+import * as ServerConfig from "../../config.ts";
 import * as OrchestratorMcpService from "../../mcp/OrchestratorMcpService.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import type { ProjectionRecordField } from "../../orchestration-v2/ProjectionStore.ts";
@@ -98,9 +99,15 @@ const serviceLayer = (
 ) =>
   OrchestratorMcpService.layer.pipe(
     Layer.provide(
+      ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-task-reads-" }).pipe(
+        Layer.provide(NodeServices.layer),
+      ),
+    ),
+    Layer.provide(
       Layer.mergeAll(
         Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          recoveredQuestionPending: () => Effect.succeed(false),
           readRemoteTaskObservation: () => Effect.undefined,
           ...management,
         }),

@@ -1,9 +1,10 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { buildThreadListItems } from "@t3tools/client-runtime/state/thread-list";
 import { describe, expect, it } from "vite-plus/test";
 
 import { makeThreadShellFixture } from "../../test-fixtures";
-import { buildThreadListItems, buildThreadListRowItems } from "../threads/threadList";
+import { buildThreadListRowItems } from "../threads/threadList";
 import { projectMobileWorkstreamList } from "./listProjection";
 
 const NOW = "2026-06-02T00:00:00.000Z";

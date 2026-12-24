@@ -76,6 +76,22 @@ const DESKTOP_LAUNCH = [
 ];
 
 const OWN_TEST_JOB = new Set(["t3", "@t3tools/web", "@t3tools/monorepo"]);
+// Packages whose `test` task lives in vite.config.ts (for Vite+ caching) rather than package.json scripts.
+const VITE_TASK_TEST_PACKAGES = new Set([
+  "@t3tools/client-runtime",
+  "@t3tools/contracts",
+  "@t3tools/desktop",
+  "@t3tools/evals",
+  "@t3tools/mobile",
+  "@t3tools/oxlint-plugin-t3code",
+  "@t3tools/provider-core",
+  "@t3tools/provider-cursor",
+  "@t3tools/provider-opencode",
+  "@t3tools/shared",
+  "@t3tools/source-control-github",
+  "@t3tools/source-control-gitlab",
+  "t3code-relay",
+]);
 
 function readWorkspace() {
   const patterns = [];
@@ -105,7 +121,7 @@ function readWorkspace() {
     packages.push({
       name: manifest.name,
       dir,
-      hasTest: Boolean(manifest.scripts?.test),
+      hasTest: Boolean(manifest.scripts?.test) || VITE_TASK_TEST_PACKAGES.has(manifest.name),
       deps: Object.keys(deps).filter(
         (dep) =>
           String(deps[dep]).startsWith("workspace:") &&

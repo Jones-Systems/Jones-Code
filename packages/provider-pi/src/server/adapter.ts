@@ -1,7 +1,12 @@
 import { buildAppIdentityInstructions } from "@t3tools/provider-core/server/jones/AppIdentity";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeUtil from "node:util";
-import { trackAgentProcess, AgentScope } from "@t3tools/shared/AgentScope";
+import {
+  trackAgentProcess,
+  AgentScope,
+  createScopeStopper,
+  exitSignalFromCause,
+} from "@t3tools/shared/AgentScope";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import { commandDescription } from "@t3tools/shared/toolActivity";
 import { readToolOutputImage } from "@t3tools/shared/toolOutput";
@@ -561,11 +566,8 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
           });
           // Finalizers run in reverse order: reap detached work after terminating Pi.
           const scopeUnit = scopedLaunch.unit;
-          const stopScope =
-            scopeUnit === undefined
-              ? Effect.void
-              : yield* Effect.cached(agentScope.stop(scopeUnit));
-          yield* Effect.addFinalizer(() => stopScope);
+          const stopper = createScopeStopper(agentScope, scopeUnit);
+          yield* Effect.addFinalizer(() => stopper.stop());
           const runtimeGeneration = yield* Effect.uninterruptibleMask((restore) =>
             Effect.gen(function* () {
               if (lifecycle === undefined) return undefined;
@@ -592,7 +594,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
           });
           if (runtimeGeneration !== undefined) {
             // Register before spawning so the check runs after the process finalizers.
-            yield* Effect.addFinalizer(() => stopScope.pipe(Effect.andThen(retireIfExited)));
+            yield* Effect.addFinalizer(() => stopper.stop().pipe(Effect.andThen(retireIfExited)));
           }
           const connection = yield* makePiRpcConnection({
             command: scopedLaunch.command,
@@ -619,6 +621,8 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                   ),
             ),
           );
+          // Finalizers run in reverse order: this precedes the connection's own kill.
+          yield* Effect.addFinalizer(() => Effect.sync(stopper.beginTeardown));
           // Its tools carry T3CODE_THREAD_ID, so port discovery must scan while Pi runs.
           const trackAgent = host.trackAgent;
           if (trackAgent !== undefined) {
@@ -630,14 +634,29 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
           if (scopeUnit !== undefined || runtimeGeneration !== undefined) {
             yield* Effect.uninterruptibleMask((restore) =>
               restore(connection.exited).pipe(
-                Effect.tap(() => Effect.sync(() => (exited = true))),
-                Effect.ignore,
-                Effect.andThen(stopScope),
+                Effect.matchEffect({
+                  onFailure: (error) =>
+                    stopper.stop(exitSignalFromCause(error.cause) === "SIGKILL"),
+                  onSuccess: () => {
+                    exited = true;
+                    return stopper.stop(false);
+                  },
+                }),
                 Effect.andThen(retireIfExited),
               ),
             ).pipe(Effect.forkIn(connectionScope));
           }
-          return { connection, scope: connectionScope, runtimeGeneration, hasExited: () => exited };
+          return {
+            connection: {
+              ...connection,
+              terminate: Effect.sync(stopper.beginTeardown).pipe(
+                Effect.andThen(connection.terminate),
+              ),
+            },
+            scope: connectionScope,
+            runtimeGeneration,
+            hasExited: () => exited,
+          };
         }).pipe(
           Effect.provideService(Scope.Scope, connectionScope),
           Effect.onError((cause) => Scope.close(connectionScope, Exit.failCause(cause))),
@@ -1404,21 +1423,44 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
           item: PiStreamItemState,
           streaming: boolean,
         ) {
+          const firstPublication = !item.published;
           item.published = true;
           const emittedAt = yield* DateTime.now;
           const base = baseItemFields(turn, item.nativeItemId, item.startedAt, emittedAt);
-          yield* emitItemNode(
-            turn,
-            item.nativeItemId,
-            item.kind,
-            streaming ? "running" : "completed",
-            item.startedAt,
-            streaming ? null : emittedAt,
-          );
+          // A running node never changes between flushes, and each re-emit costs a stored-node check.
+          if (firstPublication || !streaming) {
+            yield* emitItemNode(
+              turn,
+              item.nativeItemId,
+              item.kind,
+              streaming ? "running" : "completed",
+              item.startedAt,
+              streaming ? null : emittedAt,
+            );
+          }
           if (item.kind === "assistant_message") {
             const messageId = idAllocator.derive.messageFromProviderItem({
               driver: PI_PROVIDER,
               nativeItemId: item.nativeItemId,
+            });
+            // Message before its turn item lets the wire fuse both into one text delta.
+            yield* emit({
+              type: "message.updated",
+              driver: PI_PROVIDER,
+              message: {
+                id: messageId,
+                threadId: turn.turnInput.threadId,
+                runId: turn.turnInput.runId,
+                nodeId: base.nodeId,
+                role: "assistant",
+                text: item.text,
+                attachments: [],
+                streaming,
+                createdBy: "agent",
+                creationSource: "provider",
+                createdAt: item.startedAt,
+                updatedAt: emittedAt,
+              },
             });
             yield* emit({
               type: "turn_item.updated",
@@ -1432,27 +1474,6 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                 messageId,
                 text: item.text,
                 streaming,
-              },
-            });
-            yield* emit({
-              type: "message.updated",
-              driver: PI_PROVIDER,
-              message: {
-                id: messageId,
-                threadId: turn.turnInput.threadId,
-                runId: turn.turnInput.runId,
-                nodeId: idAllocator.derive.nodeFromProviderItem({
-                  driver: PI_PROVIDER,
-                  nativeItemId: item.nativeItemId,
-                }),
-                role: "assistant",
-                text: item.text,
-                attachments: [],
-                streaming,
-                createdBy: "agent",
-                creationSource: "provider",
-                createdAt: item.startedAt,
-                updatedAt: emittedAt,
               },
             });
             return;
@@ -2941,9 +2962,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             addMessageUsage(turn, recordField(message, "usage"));
             // Some providers stream zero usage and report it only on the finished message, whose
             // totalTokens is the context Pi compares to its compaction point.
-            if (yield* backgroundCompactionEnabled) {
-              yield* reportLiveUsage(turn, recordField(message, "usage"));
-            }
+            yield* reportLiveUsage(turn, recordField(message, "usage"));
             return;
           }
           case "tool_execution_start":

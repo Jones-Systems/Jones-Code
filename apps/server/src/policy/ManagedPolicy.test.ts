@@ -1,7 +1,10 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
@@ -23,7 +26,9 @@ import * as ManagedPolicy from "./ManagedPolicy.ts";
 import { disallowedDriverReason, providerHostEnvironment } from "./managedProviders.ts";
 import { listManageableSettings } from "./managedSettings.ts";
 
-it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
+const layerPolicy = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer);
+
+it.layer(layerPolicy)("ManagedPolicy.load", (it) => {
   const loadFrom = (contents: string | undefined) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -51,16 +56,19 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
           settings: {
             "storageCleanup.logsAfterDays": { value: 30, locked: true },
             defaultRuntimeMode: { value: "approval-required", locked: false },
-            // Removed since; locked off, it carries over as the limit.
+            // Removed since; locked off, they carry over as limits.
             linkedEnvironmentsEnabled: { value: false, locked: true },
+            mcpGatewayEnabled: { value: false, locked: true },
+            // Removed since; locked off, it carries over as a locked empty list.
+            simlockDeviceHostsEnabled: { value: false, locked: true },
           },
         }),
       );
       assert.deepEqual(policy.summary, {
         organization: "Example Corp",
         supportUrl: "https://it.example/t3",
-        lockedSettings: ["storageCleanup.logsAfterDays"],
-        limits: { linkedEnvironments: false },
+        lockedSettings: ["storageCleanup.logsAfterDays", "simlockDeviceHosts"],
+        limits: { linkedEnvironments: false, mcpGateway: false },
       });
     }),
   );

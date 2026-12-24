@@ -51,6 +51,7 @@ import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import type { McpInvocationScope } from "../../../mcp/McpInvocationContext.ts";
+import * as ServerConfig from "../../../config.ts";
 import * as OrchestratorMcpService from "../../../mcp/OrchestratorMcpService.ts";
 import {
   selectionWithBooleanOptionValues,
@@ -62,6 +63,11 @@ const decodeTarget = Schema.decodeEffect(OrchestratorMcpTarget);
 const layerOrchestratorService = OrchestratorMcpService.layer.pipe(
   Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
   Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
+  Layer.provide(
+    ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-provider-compat-" }).pipe(
+      Layer.provide(NodeServices.layer),
+    ),
+  ),
 );
 
 describe("Jones MCP provider compatibility", () => {
@@ -191,6 +197,7 @@ describe("Jones MCP provider compatibility", () => {
       const layerDependencies = Layer.mergeAll(
         Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          recoveredQuestionPending: () => Effect.succeed(false),
           getThreadRecords: () => Effect.succeed(parentProjection([])),
         }),
         ServerSettings.layerTest({
@@ -255,6 +262,7 @@ describe("Jones MCP provider compatibility", () => {
         const layerDependencies = Layer.mergeAll(
           Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
+            recoveredQuestionPending: () => Effect.succeed(false),
             getCommandReceipt: () => Effect.succeedNone,
             assertProviderInstanceEnabled: () => Effect.void,
             getThreadRecords: (threadId) =>
@@ -375,6 +383,7 @@ describe("Jones MCP provider compatibility", () => {
         const dependencies = Layer.mergeAll(
           Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
+            recoveredQuestionPending: () => Effect.succeed(false),
             getCommandReceipt: () => Effect.succeedNone,
             assertProviderInstanceEnabled: () => Effect.void,
             getThreadRecords: (threadId) =>
@@ -495,6 +504,7 @@ describe("Jones MCP provider compatibility", () => {
       const layerDependencies = Layer.mergeAll(
         Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          recoveredQuestionPending: () => Effect.succeed(false),
           getCommandReceipt: () => Effect.succeedNone,
           assertProviderInstanceEnabled: () => Effect.void,
           isProviderInstanceEnabledForProject: () => Effect.succeed(true),
@@ -649,6 +659,7 @@ describe("Jones MCP provider compatibility", () => {
         Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
         ServerSettings.layerTest(),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          recoveredQuestionPending: () => Effect.succeed(false),
           getCommandReceipt: (commandId) =>
             accepted
               ? Effect.map(DateTime.now, (acceptedAt) =>
@@ -950,6 +961,7 @@ it.effect(
           Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
           ServerSettings.layerTest(),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
+            recoveredQuestionPending: () => Effect.succeed(false),
             getThreadRecords: (source, _fields, filter) =>
               Effect.succeed({
                 ...projection,
@@ -961,7 +973,7 @@ it.effect(
             getThreadShell: () => Effect.succeed(shell),
             getProjectThreadRecords: () => Effect.succeed(projection),
             getRunCount: () => Effect.succeed(projection.runs.length),
-            listProjectThreads: () => Effect.succeed([shell]),
+            listActiveThreadPage: () => Effect.succeed({ threads: [shell], total: 1 }),
             getShellSnapshot: (options) =>
               Effect.succeed({
                 schemaVersion: 1,

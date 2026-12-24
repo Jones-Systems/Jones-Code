@@ -91,6 +91,19 @@ describe("notification handle registry", () => {
     expect(registry.size()).toBe(1);
   });
 
+  it("forgets a closed notification without closing it, but not once a newer one took its key", () => {
+    const registry = createNotificationHandleRegistry();
+    const first = handle();
+    const second = handle();
+    registry.retain("k", first, undefined);
+    registry.retain("k", second, undefined);
+    expect(registry.forget("k", first)).toBe(false);
+    expect(registry.has("k")).toBe(true);
+    expect(registry.forget("k", second)).toBe(true);
+    expect(registry.has("k")).toBe(false);
+    expect(second.close).not.toHaveBeenCalled();
+  });
+
   it("closes by the metadata it was retained with", () => {
     const registry = createNotificationHandleRegistry<{ close(): void }, { thread: string }>();
     const a = handle();

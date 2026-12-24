@@ -404,7 +404,7 @@ const makeControlToolkit = (
     };
     const commands: OrchestrationV2ServerCommand[] = [];
     const settlements: Array<
-      Parameters<ThreadManagement.ThreadManagementService["Service"]["settleThread"]>[0]
+      Parameters<ThreadManagement.ThreadManagementService["Service"]["closeThread"]>[0]
     > = [];
     const dependencies = Layer.mergeAll(
       NodeCrypto.layer,
@@ -429,7 +429,7 @@ const makeControlToolkit = (
             commands.push(command);
             return { sequence: commands.length, storedEvents: [] };
           }),
-        settleThread: (input) =>
+        closeThread: (input) =>
           Effect.sync(() => {
             settlements.push(input);
             return input.byOwnAgent ? { settlesWhenTurnEnds: true as const } : { sequence: 10 };
@@ -633,6 +633,7 @@ it.effect("settlement forwards the authenticated self caller only for its own ag
     expect(own.encodedResult).toEqual(own.result);
     expect(env.settlements).toEqual([
       {
+        action: "settle",
         threadId: env.threadId,
         commandId: expect.any(String),
         byOwnAgent: true,
@@ -646,6 +647,7 @@ it.effect("settlement forwards the authenticated self caller only for its own ag
     const peer = yield* env.invoke("t3_thread_organize", { action: "settle", threadId: peerId });
     expect(peer.result).toEqual({ sequence: 10 });
     expect(env.settlements[1]).toEqual({
+      action: "settle",
       threadId: peerId,
       commandId: expect.any(String),
       byOwnAgent: false,

@@ -7,26 +7,18 @@
   ],
   "type": "module",
   "exports": {
-    ".": {
-      "types": "./src/index.ts",
-      "import": "./src/index.ts"
-    },
+    ".": "./src/index.ts",
     "./baseSchemas": {
       "types": "./src/baseSchemas.ts",
       "import": "./src/baseSchemas.ts"
     },
+    "./environmentConnectHttp": "./src/environmentConnectHttp.ts",
     "./providerInstance": {
       "types": "./src/providerInstance.ts",
       "import": "./src/providerInstance.ts"
     },
-    "./settings": {
-      "types": "./src/settings.ts",
-      "import": "./src/settings.ts"
-    },
-    "./relay": {
-      "types": "./src/relay.ts",
-      "import": "./src/relay.ts"
-    },
+    "./settings": "./src/settings.ts",
+    "./relay": "./src/relay.ts",
     "./jones/workspaceInspection": {
       "types": "./src/jones/workspaceInspection.ts",
       "import": "./src/jones/workspaceInspection.ts"

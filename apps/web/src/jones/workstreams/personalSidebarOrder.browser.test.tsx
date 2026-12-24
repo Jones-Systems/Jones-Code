@@ -60,8 +60,9 @@ vi.mock("~/components/ChatView", () => ({
           activeThreadTitle={threadId}
           isServerThread
           activeProject={null}
-          parentThreadLink={null}
-          onOpenThread={() => {}}
+          originTitle={null}
+          originDescription={null}
+          onOpenOrigin={() => {}}
           rightPanelOpen={false}
           onNewThreadInProject={() => {}}
         />

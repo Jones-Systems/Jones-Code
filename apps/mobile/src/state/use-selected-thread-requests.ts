@@ -177,7 +177,7 @@ function clearResolvedQuestionAttachments(
 }
 
 /**
- * Stop cancels an open question and a provider timeout expires it; neither sent
+ * A question closed by Stop, a provider timeout or a dismissal never sent
  * its typed answers or attachments, so they move to the thread's own draft before pruning.
  */
 function returnUnsentAnswersToThreadDraft(
@@ -599,7 +599,6 @@ export function useSelectedThreadRequests() {
       requestId,
       m(msg("Failed to dismiss the question.")),
       () => dismissUserInput({ environmentId, input: { threadId, requestId } }),
-      () => collectAnsweredRequestDrafts(environmentId, threadId, requestId),
     );
   };
 

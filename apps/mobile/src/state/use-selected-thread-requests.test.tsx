@@ -70,10 +70,15 @@ vi.mock("./use-thread-detail", () => ({
   useSelectedThreadPendingRequests: () => services.pending,
   useSelectedThreadProjection: () =>
     services.projection === null ? null : { projection: services.projection },
-  useSelectedThreadVisibleTurnItems: () => [],
-  useSelectedQuietThreadStructure: () =>
+  useSelectedThreadOutline: () =>
     services.projection === null ? null : { projection: services.projection },
-  useSelectedQuietVisibleTurnItems: () => [],
+  useQuietThreadStructure: (ref: unknown) =>
+    ref === null || services.projection === null ? null : { projection: services.projection },
+  useQuietVisibleTurnItems: () => [],
+  useThreadStructureValue: <A,>(ref: unknown, select: (structure: unknown) => A) =>
+    select(ref === null ? null : services.projection),
+  useQuietVisibleTurnItemsValue: <A,>(_ref: unknown, select: (rows: ReadonlyArray<never>) => A) =>
+    select([]),
 }));
 vi.mock("./use-atom-command", () => ({ useAtomCommand: (command: unknown) => command }));
 vi.mock("./threads", async () => {

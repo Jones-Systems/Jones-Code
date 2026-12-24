@@ -56,8 +56,9 @@ function ThreadFocusHarness({
         activeThreadTitle="unblock install after cleanup hold"
         isServerThread
         activeProject={null}
-        parentThreadLink={null}
-        onOpenThread={() => {}}
+        originTitle={null}
+        originDescription={null}
+        onOpenOrigin={() => {}}
         rightPanelOpen={false}
         onNewThreadInProject={() => {}}
       />

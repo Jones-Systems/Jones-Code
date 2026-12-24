@@ -1676,7 +1676,7 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
           Layer.mock(WsProviderSessionManager.ProviderSessionManagerV2)({}),
           Layer.mock(WsAnalyticsService.AnalyticsService)({
             record: () => Effect.succeed(false),
-            recordOwners: () => Effect.void,
+            watchOwners: () => Effect.void,
           }),
           Layer.mock(WsThreadLaunchService.ThreadLaunchService)({
             preflightLegacyBootstrap: (binding) =>

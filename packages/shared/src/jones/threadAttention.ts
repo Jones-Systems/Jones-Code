@@ -17,6 +17,7 @@ import type {
 } from "@t3tools/contracts/jones/threadAttention";
 import type { Msg } from "gt-i18n";
 import * as DateTime from "effect/DateTime";
+import { requestOutlivesRun } from "../agentAwareness.ts";
 import {
   backgroundWorkHoldsCompletion as upstreamBackgroundWorkHoldsCompletion,
   backgroundWorkNeedsUserAction,
@@ -296,11 +297,9 @@ export function subagentRequest(thread: OrchestrationV2ThreadShell): PendingSuba
   ) {
     return null;
   }
-  // A link card still asks the user after the run that posted it ends.
   return (
-    (isChildRunLive(thread) || thread.pendingRuntimeRequest?.userOnly === true
-      ? requestOf(thread)
-      : null) ?? (waitsOnUser(thread) ? "user_input" : null)
+    (isChildRunLive(thread) || requestOutlivesRun(thread) ? requestOf(thread) : null) ??
+    (waitsOnUser(thread) ? "user_input" : null)
   );
 }
 

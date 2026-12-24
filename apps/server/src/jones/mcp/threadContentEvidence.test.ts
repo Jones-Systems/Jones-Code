@@ -23,6 +23,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as ServerConfig from "../../config.ts";
 import * as OrchestratorMcpService from "../../mcp/OrchestratorMcpService.ts";
 import { OrchestratorToolkit } from "../../mcp/toolkits/orchestrator/tools.ts";
 import { liveThreadShell } from "../../mcp/McpToolAccess.testkit.ts";
@@ -387,10 +388,16 @@ const serviceLayer = (
 ) =>
   OrchestratorMcpService.layer.pipe(
     Layer.provide(
+      ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-content-evidence-" }).pipe(
+        Layer.provide(NodeServices.layer),
+      ),
+    ),
+    Layer.provide(
       Layer.mergeAll(
         NodeServices.layer,
         NodeCryptoServices.layer,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          recoveredQuestionPending: () => Effect.succeed(false),
           readRemoteTaskObservation: () => Effect.undefined,
           ...management,
         }),

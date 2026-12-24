@@ -81,8 +81,9 @@ function renderFocusHeader(options: {
             activeThreadTitle={options.title}
             isServerThread={options.isServerThread}
             activeProject={PROJECT}
-            parentThreadLink={null}
-            onOpenThread={() => {}}
+            originTitle={null}
+            originDescription={null}
+            onOpenOrigin={() => {}}
             rightPanelOpen={false}
             onNewThreadInProject={() => {}}
           />

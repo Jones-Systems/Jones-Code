@@ -16348,7 +16348,7 @@ describe("CodexAdapter post-settle continuation", () => {
     const nativeThreadId = "file-approval-thread";
     const nativeTurnId = "file-approval-turn";
     const prompt = "Edit the files.";
-    type FileUpdateChange = CodexSchema.V2ItemStartedNotification__FileUpdateChange;
+    type FileUpdateChange = CodexSchema.V2FileUpdateChange;
     const addA: FileUpdateChange = { path: "/w/a.ts", kind: { type: "add" }, diff: "export {};" };
     const updateB: FileUpdateChange = {
       path: "/w/b.ts",
@@ -16648,7 +16648,7 @@ describe("CodexAdapter post-settle continuation", () => {
         const permissionRequest = (
           id: number,
           itemId: string,
-          entries: CodexSchema.PermissionsRequestApprovalParams__AdditionalFileSystemPermissions["entries"],
+          entries: CodexSchema.V2AdditionalFileSystemPermissions["entries"],
         ): Array<CodexReplay.CodexAppServerReplayEntry> => [
           {
             type: "emit_inbound",

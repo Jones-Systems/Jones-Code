@@ -2895,12 +2895,15 @@ describe("ThreadManagementService waits and recovery (597f909c sync)", () => {
             getThreadEventSequence: () => Effect.succeed(0),
             restartContinuationPending: () => Effect.succeed(false),
             delegatedTaskResultPending: () => Effect.succeed(false),
+            recoveredQuestionPending: () => Effect.succeed(false),
             linkedDelegatedTaskState: (_thread, root, options) =>
               Effect.sync(() => {
                 const snapshot = whenSettled();
                 const owned = linkedDelegatedRuns(snapshot, root);
                 return {
-                  resultRun: options.selectResult ? delegatedTaskResultRun(owned) : undefined,
+                  resultRun: options.selectResult
+                    ? delegatedTaskResultRun(owned, snapshot.messages)
+                    : undefined,
                   questions: options.observeBlockingQuestions
                     ? { requests: [], resumeToken: "[]" }
                     : undefined,
@@ -2963,6 +2966,7 @@ describe("ThreadManagementService waits and recovery (597f909c sync)", () => {
             getThreadEventSequence: () => Effect.succeed(0),
             restartContinuationPending: () => Effect.succeed(false),
             delegatedTaskResultPending: () => Effect.succeed(false),
+            recoveredQuestionPending: () => Effect.succeed(false),
             streamStoredEventsFrom: () => Stream.never,
             getThreadRecords: () =>
               Effect.succeed({

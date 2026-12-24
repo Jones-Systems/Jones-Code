@@ -311,7 +311,8 @@ it.layer(TestLayer)("settlement restore", (it) => {
 
         // MCP other-thread settlement goes through the thread management service.
         const threads = yield* ThreadManagement.ThreadManagementService;
-        yield* threads.settleThread({
+        yield* threads.closeThread({
+          action: "settle",
           threadId,
           commandId: CommandId.make("keyed-settle"),
           byOwnAgent: false,
@@ -465,7 +466,8 @@ it.layer(TestLayer)("settlement restore", (it) => {
         // Upstream settle-after-run commands carry the thread event sequence they settle at.
         const settleSequence = yield* orchestrator.getThreadEventSequence(threadId);
         if (mode === "after-run")
-          yield* (yield* ThreadManagement.ThreadManagementService).settleAfterRun({
+          yield* (yield* ThreadManagement.ThreadManagementService).closeAfterRun({
+            action: "settle",
             projectId,
             threadId,
             runId: run.id,

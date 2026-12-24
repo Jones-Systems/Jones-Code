@@ -4,6 +4,7 @@ import "@fontsource-variable/inter";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { answerDraftKey } from "@t3tools/client-runtime/jones/attention-notifications";
+import { derivePendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import {
   getSuperwhisperTargetKey,
   NodeId,
@@ -1287,6 +1288,7 @@ function Card({ threadRef }: { threadRef: QuestionFixture["ref"] }) {
     environmentId,
     activeThreadId: threadId,
     serverProjection: thread?.projection ?? null,
+    pendingRequests: thread ? derivePendingThreadRequests(thread.projection) : null,
     supportsQuestionAttachments: true,
     composerDraftTarget: threadRef,
     setComposerDraftPrompt: (target, prompt) =>

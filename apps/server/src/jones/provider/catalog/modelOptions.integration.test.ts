@@ -32,6 +32,7 @@ import {
 
 import type { McpInvocationScope } from "../../../mcp/McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "../../../mcp/McpToolAccess.testkit.ts";
+import * as ServerConfig from "../../../config.ts";
 import * as OrchestratorMcpService from "../../../mcp/OrchestratorMcpService.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -246,6 +247,7 @@ describe("OpenCode completed option discovery (Audit 4.5 / R5)", () => {
           Layer.mock(SecretRequests.SecretRequests)({}),
           Layer.mock(RemoteDelegation.RemoteDelegation)({}),
           ServerSettings.layerTest(),
+          ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-model-options-" }),
         );
         yield* Effect.gen(function* () {
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;

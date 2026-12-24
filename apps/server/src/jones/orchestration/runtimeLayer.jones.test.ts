@@ -583,7 +583,7 @@ it.effect("delivers sibling results once while an owner correction waits for the
 
     // Both completions committed at the same test-clock instant. Redeliver the first offer
     // before starting the worker so the duplicate must resolve the same live cohort.
-    const offer = yield* requests.take;
+    const offer = (yield* requests.take).request;
     yield* requests.offer(offer);
     yield* requests.offer(offer);
     yield* Layer.build(ProviderContinuationService.layer);

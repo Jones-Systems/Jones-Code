@@ -20,6 +20,7 @@ import * as ServerConfig from "../config.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as DatabaseMaintenance from "./DatabaseMaintenance.ts";
 import * as DatabaseStorage from "./DatabaseStorage.ts";
 import * as Sqlite from "./Sqlite.ts";
@@ -45,6 +46,7 @@ const testConfig = ServerConfig.layerTest(process.cwd(), { prefix: "database-sto
 const fileStorageLayer = (file: boolean) =>
   DatabaseStorage.layer.pipe(
     Layer.provide(projectionMaintenanceLayer),
+    Layer.provide(ServerSettings.layerTest()),
     Layer.provideMerge(file ? Sqlite.layerConfig : Sqlite.layerMemory),
     Layer.provideMerge(testConfig),
     Layer.provide(NodeServices.layer),
@@ -102,6 +104,7 @@ const compactionLayer = (
         purgeDeletedThread: () => Effect.succeed(0),
       }),
     ),
+    Layer.provide(ServerSettings.layerTest()),
     Layer.provide(Sqlite.layerMemory),
   );
 
@@ -166,6 +169,7 @@ const provenCompactionLayer = (
 ) =>
   DatabaseStorage.layer.pipe(
     Layer.provide(Layer.mock(ProjectionMaintenance.ProjectionMaintenanceV2)({ pruneEventStore })),
+    Layer.provide(ServerSettings.layerTest()),
     Layer.provide(Layer.effectDiscard(rewind).pipe(Layer.provideMerge(Sqlite.layerMemory))),
   );
 
@@ -247,6 +251,7 @@ const reclaimLayer = (
   DatabaseStorage.layer.pipe(
     // Jones: the maintenance service also needs the real stores over the same database.
     Layer.provide(projectionMaintenanceLayer),
+    Layer.provide(ServerSettings.layerTest()),
     Layer.provide(Layer.succeed(DatabaseStorage.ServerRestart, restart)),
     Layer.provide(
       Layer.effectDiscard(
@@ -373,6 +378,7 @@ it.effect(
           DatabaseStorage.layer.pipe(
             Layer.provide(ProjectionMaintenance.layer),
             Layer.provide(Layer.merge(EventStore.layer, ProjectionStore.layer)),
+            Layer.provide(ServerSettings.layerTest()),
             Layer.provideMerge(Sqlite.layerMemory),
           ),
         ),

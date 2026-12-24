@@ -1,6 +1,7 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
+import { derivePendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import {
   EnvironmentId,
   NodeId,
@@ -60,50 +61,53 @@ function Questions({
   );
   const environmentId = EnvironmentId.make("quick-response-env");
   const nodeId = NodeId.make(requestId);
+  const serverProjection: Parameters<typeof derivePendingThreadRequests>[0] &
+    Pick<typeof projection, "thread"> = {
+    ...projection,
+    thread: { ...projection.thread, id: threadId },
+    runtimeRequests: [
+      {
+        id: requestId,
+        nodeId,
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind: "user_input",
+        status: "pending",
+        responseCapability:
+          capability === "live"
+            ? { type: "live", providerSessionId: ProviderSessionId.make("synthetic-provider") }
+            : { type: "message" },
+        createdAt: projection.updatedAt,
+        resolvedAt: null,
+      },
+    ],
+    turnItems: [
+      {
+        id: TurnItemId.make(requestId),
+        threadId,
+        runId: null,
+        nodeId,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 0,
+        status: "completed",
+        title: null,
+        startedAt: projection.updatedAt,
+        completedAt: projection.updatedAt,
+        updatedAt: projection.updatedAt,
+        type: "user_input_request",
+        requestId,
+        questions,
+      },
+    ],
+  };
   const state = usePendingThreadRequests({
     environmentId,
     activeThreadId: threadId,
-    serverProjection: {
-      ...projection,
-      thread: { ...projection.thread, id: threadId },
-      runtimeRequests: [
-        {
-          id: requestId,
-          nodeId,
-          providerTurnId: null,
-          nativeRequestRef: null,
-          kind: "user_input",
-          status: "pending",
-          responseCapability:
-            capability === "live"
-              ? { type: "live", providerSessionId: ProviderSessionId.make("synthetic-provider") }
-              : { type: "message" },
-          createdAt: projection.updatedAt,
-          resolvedAt: null,
-        },
-      ],
-      turnItems: [
-        {
-          id: TurnItemId.make(requestId),
-          threadId,
-          runId: null,
-          nodeId,
-          providerThreadId: null,
-          providerTurnId: null,
-          nativeItemRef: null,
-          parentItemId: null,
-          ordinal: 0,
-          status: "completed",
-          title: null,
-          startedAt: projection.updatedAt,
-          completedAt: projection.updatedAt,
-          updatedAt: projection.updatedAt,
-          type: "user_input_request",
-          requestId,
-          questions,
-        },
-      ],
-    },
+    serverProjection,
+    pendingRequests: derivePendingThreadRequests(serverProjection),
     supportsQuestionAttachments: true,
     composerDraftTarget: { environmentId, threadId },
     setComposerDraftPrompt: (target, prompt) =>

@@ -6,6 +6,10 @@ import { assert, describe, it } from "@effect/vitest";
 // its registration from the upstream composition file. These anchors pin the three server.ts
 // hooks; they catch a dropped hook, not a mis-wired one.
 const source = NodeFS.readFileSync(new URL("../../server.ts", import.meta.url), "utf8");
+const startupSource = NodeFS.readFileSync(
+  new URL("../../serverStartup.ts", import.meta.url),
+  "utf8",
+);
 
 describe("server composition retains its Jones hooks", () => {
   it.each([
@@ -27,10 +31,10 @@ describe("server composition retains its Jones hooks", () => {
     assert.equal(source.split("    PreviewTunnel.routeLayer,\n").length - 1, 1);
   });
 
-  it("asserts server process placement before layerMakeServer reads any configuration", () => {
-    const start = source.indexOf("const layerMakeServer = Layer.unwrap(");
+  it("asserts server process placement before layerServer reads any configuration", () => {
+    const start = startupSource.indexOf("const layerServer = Layer.unwrap(");
     assert.isAbove(start, -1);
-    const body = source.slice(start);
+    const body = startupSource.slice(start);
     const placement = body.indexOf("yield* Effect.sync(() => assertServerProcessPlacement());");
     const firstConfigRead = body.indexOf("yield* ServerConfig.ServerConfig");
     assert.isAbove(placement, -1);

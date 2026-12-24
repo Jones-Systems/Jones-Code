@@ -1,5 +1,6 @@
 import { clampFileAttachmentUploadBytes } from "@t3tools/client-runtime/state/attachments";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { derivePendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import { projectScriptCwd } from "@t3tools/shared/projectScripts";
 import { T } from "gt-react";
@@ -66,6 +67,7 @@ export function AttentionInputBody({
     environmentId,
     activeThreadId: threadId,
     serverProjection: projection,
+    pendingRequests: projection === null ? null : derivePendingThreadRequests(projection),
     supportsQuestionAttachments: capabilities.supportsQuestionAttachments,
     composerDraftTarget: threadRef,
     setComposerDraftPrompt,

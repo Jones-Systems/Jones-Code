@@ -9,6 +9,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
+  type RefObject,
   useReducer,
   useRef,
   useState,
@@ -64,6 +65,7 @@ function ProjectScopeRowIcon(props: {
 }
 
 interface SidebarProjectScopePickerProps {
+  readonly triggerRef: RefObject<HTMLButtonElement | null>;
   readonly scopeGroups: readonly SidebarProjectSnapshot[];
   readonly scopedProjectGroups: readonly SidebarProjectSnapshot[];
   readonly hiddenProjects: readonly SidebarProjectSnapshot[];
@@ -84,6 +86,7 @@ interface SidebarProjectScopePickerProps {
  * instead of an Add project row, and the hide, hidden-projects and pinned-drag controls.
  */
 export function SidebarProjectScopePicker({
+  triggerRef,
   scopeGroups,
   scopedProjectGroups,
   hiddenProjects,
@@ -221,6 +224,7 @@ export function SidebarProjectScopePicker({
       }}
     >
       <ComboboxTrigger
+        ref={triggerRef}
         render={
           <SidebarHeaderIconButton
             label={

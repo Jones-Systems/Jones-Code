@@ -80,6 +80,7 @@ import * as TaskFolders from "../src/workspace/TaskFolders.ts";
 import * as TaskFolderStore from "../src/workspace/TaskFolderStore.ts";
 import * as WorkspacePaths from "../src/workspace/WorkspacePaths.ts";
 import * as ProviderReplayHarness from "./ProviderReplayHarness.ts";
+import { makeProviderSession, makeProviderThread } from "./PersistenceFixtures.ts";
 
 const layerTerminalManager = Layer.effect(
   TerminalManager.TerminalManager,
@@ -294,38 +295,30 @@ export const makeScriptedProviderAdapter = (options: {
         instanceId: options.instanceId,
         driver: options.driver,
         providerSessionId: input.providerSessionId,
-        providerSession: {
-          id: input.providerSessionId,
+        providerSession: makeProviderSession(input.providerSessionId, now, {
           driver: options.driver,
           providerInstanceId: options.instanceId,
-          status: "ready",
           cwd: options.cwd,
           model: options.model,
           capabilities: options.capabilities,
-          createdAt: now,
-          updatedAt: now,
-          lastError: null,
-        },
+        }),
         events: Stream.fromQueue(events),
         // Jones admits a native load only for the provider thread it asked to load.
-        ensureThread: ({ threadId, existingProviderThread }) =>
-          Effect.succeed({
-            id: existingProviderThread?.id ?? ProviderThreadId.make(`provider-thread:${threadId}`),
-            driver: options.driver,
-            providerInstanceId: options.instanceId,
-            providerSessionId: input.providerSessionId,
-            appThreadId: threadId,
-            ownerNodeId: existingProviderThread?.ownerNodeId ?? null,
-            nativeThreadRef: existingProviderThread?.nativeThreadRef ?? null,
-            nativeConversationHeadRef: null,
-            status: "idle",
-            firstRunOrdinal: null,
-            lastRunOrdinal: null,
-            handoffIds: [],
-            forkedFrom: null,
-            createdAt: now,
-            updatedAt: now,
-          }),
+        ensureThread: ({ threadId, existingProviderThread }) => {
+          const id =
+            existingProviderThread?.id ?? ProviderThreadId.make(`provider-thread:${threadId}`);
+          return Effect.succeed(
+            makeProviderThread(threadId, id, now, {
+              driver: options.driver,
+              providerInstanceId: options.instanceId,
+              providerSessionId: input.providerSessionId,
+              ownerNodeId: existingProviderThread?.ownerNodeId ?? null,
+              nativeThreadRef: existingProviderThread?.nativeThreadRef ?? null,
+              firstRunOrdinal: null,
+              lastRunOrdinal: null,
+            }),
+          );
+        },
         resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
         startTurn: (turn) =>
           Effect.gen(function* () {

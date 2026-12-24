@@ -30,6 +30,7 @@ import {
   DispatchModeLimit,
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
+import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as ToolFailures from "./ToolFailures.ts";
 import {
@@ -161,16 +162,39 @@ const assertCheckoutAttached = Effect.fn("McpToolAccess.assertCheckoutAttached")
     );
 });
 
-const writingCallerBase = refuseReadOnlyClient.pipe(
-  Effect.andThen(loadCaller()),
-  Effect.tap(assertLiveCaller),
-);
+/**
+ * An agent can start a turn on its own and call a tool before the run that shows the turn is
+ * active, so wait for that run. It needs the thread's lock to start: never wait under one.
+ */
+const callerOnceActive = Effect.fn("McpToolAccess.callerOnceActive")(function* <E, R>(
+  load: Effect.Effect<Caller, E, R>,
+) {
+  const wakes = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+  const { thread } = yield* McpInvocationContext.McpInvocationContext;
+  const loadActive = Effect.gen(function* () {
+    while (true) {
+      // Taken before the read, so a run that starts during it is not missed.
+      const nextRun = thread === undefined ? undefined : wakes.settled?.(thread.threadId);
+      const current = yield* load;
+      if (nextRun === undefined || current.caller?.activeRunId !== null) return current;
+      yield* nextRun;
+    }
+  });
+  return yield* loadActive.pipe(
+    Effect.timeoutOption("60 seconds"),
+    Effect.flatMap(Option.match({ onNone: () => load, onSome: Effect.succeed })),
+  );
+});
+
+const liveCaller = <E, R>(load: Effect.Effect<Caller, E, R>) =>
+  callerOnceActive(load).pipe(Effect.tap(assertLiveCaller));
+
+const writingCallerBase = refuseReadOnlyClient.pipe(Effect.andThen(liveCaller(loadCaller())));
 
 const writingCaller = writingCallerBase.pipe(Effect.tap(assertCheckoutAttached));
 
 const orchestratingCaller = refuseReadOnlyClient.pipe(
-  Effect.andThen(readCaller()),
-  Effect.tap(assertLiveCaller),
+  Effect.andThen(liveCaller(readCaller())),
   Effect.tap(assertCheckoutAttached),
 );
 
@@ -208,7 +232,7 @@ export const actsAsCallerWithReceipt = <P, A, E, R>(
       Effect.gen(function* () {
         yield* requireThreadCaller;
         yield* refuseReadOnlyClient;
-        const caller = yield* readCaller();
+        const caller = yield* callerOnceActive(readCaller());
         const beforeWrite = Effect.gen(function* () {
           const fresh =
             caller.caller === undefined
@@ -534,18 +558,25 @@ export const writesEnvironment = <P, A, E, R>(
     readonly linkedCallers?: "allowed";
   },
 ) => {
-  const check = orchestratingCaller.pipe(
-    Effect.tap((caller) =>
-      options?.linkedCallers === "allowed"
-        ? Effect.void
-        : assertNotLinked(caller, changesEnvironment),
-    ),
-    Effect.tap((caller) =>
-      assertFullAccessNamingLink(caller, fullAccessRequired, changesEnvironment),
-    ),
+  const allow = (caller: Caller) =>
+    (options?.linkedCallers === "allowed"
+      ? Effect.void
+      : assertNotLinked(caller, changesEnvironment)
+    ).pipe(
+      Effect.andThen(assertFullAccessNamingLink(caller, fullAccessRequired, changesEnvironment)),
+    );
+  // Handlers check again under a thread lock, where nothing may wait for a wake's run.
+  const recheck = readCaller().pipe(
+    Effect.tap(assertLiveCaller),
+    Effect.tap(assertCheckoutAttached),
+    Effect.tap(allow),
   );
   return declare(
-    (params: P) => check.pipe(Effect.flatMap(() => handle(params, check))),
+    (params: P) =>
+      orchestratingCaller.pipe(
+        Effect.tap(allow),
+        Effect.flatMap(() => handle(params, recheck)),
+      ),
     // Linked work never reaches a link at all; that is checked as the call goes.
     () =>
       orchestratingCaller.pipe(

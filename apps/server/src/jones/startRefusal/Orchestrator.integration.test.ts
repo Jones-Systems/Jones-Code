@@ -82,6 +82,10 @@ const offerKey = (request: Continuations.ProviderContinuationRequest) => ({
   messageId: request.delegatedCompletion?.messageId,
 });
 
+const layerNoRestarts = Layer.mock(Outbox.EffectOutboxV2)({
+  awaitRestartContinuations: () => Effect.void,
+});
+
 const consumeOffer = Effect.fnUntraced(function* (
   f: Effect.Success<typeof Fixture.seed>,
   request: Continuations.ProviderContinuationRequest,
@@ -103,7 +107,9 @@ const consumeOffer = Effect.fnUntraced(function* (
     offer: () => Effect.die("The selected sibling delivery must not need a retry"),
     take: Effect.suspend(() => {
       const next = pending.shift();
-      return next === undefined ? Effect.never : Effect.succeed(next);
+      return next === undefined
+        ? Effect.never
+        : Effect.succeed({ request: next, release: () => {}, settle: () => {} });
     }),
   });
   const threads = Layer.mock(ThreadManagementService.ThreadManagementService)({
@@ -114,7 +120,9 @@ const consumeOffer = Effect.fnUntraced(function* (
   yield* Deferred.await(drained).pipe(
     Effect.provide(
       ProviderContinuationService.layer.pipe(
-        Layer.provide(Layer.mergeAll(requests, threads, layerIdAllocatorWithRandom)),
+        Layer.provide(
+          Layer.mergeAll(requests, threads, layerIdAllocatorWithRandom, layerNoRestarts),
+        ),
       ),
     ),
     Effect.scoped,

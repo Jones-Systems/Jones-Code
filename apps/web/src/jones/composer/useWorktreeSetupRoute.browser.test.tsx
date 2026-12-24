@@ -55,7 +55,8 @@ function FixtureContent({
       ? { id: routeThreadRef.threadId, worktreePath: snapshot.worktreePath }
       : undefined,
     threadRef: null,
-    serverProjection: null,
+    threadDetailRef: null,
+    runs: [],
     activityRun: null,
     localPreparing: false,
     sendQueuesBehindSetup: false,

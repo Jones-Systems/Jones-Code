@@ -11,24 +11,24 @@ import * as Schema from "effect/Schema";
  */
 export const CODEX_EVENT_UNDECODABLE = "codex_event_undecodable";
 
-const isKnownTurnStatus = Schema.is(CodexSchema.V2TurnCompletedNotification__TurnStatus);
+const isKnownTurnStatus = Schema.is(CodexSchema.V2TurnStatus);
 
 interface TurnErrorGuards {
   readonly codexErrorInfo: (value: unknown) => boolean;
   readonly misalignment: (value: unknown) => boolean;
 }
 
-const isTurnItem = Schema.is(CodexSchema.V2TurnCompletedNotification__ThreadItem);
-const isUserInput = Schema.is(CodexSchema.V2TurnCompletedNotification__UserInput);
-const isItemsView = Schema.is(CodexSchema.V2TurnCompletedNotification__TurnItemsView);
+const isTurnItem = Schema.is(CodexSchema.V2ThreadItem);
+const isUserInput = Schema.is(CodexSchema.V2UserInput);
+const isItemsView = Schema.is(CodexSchema.V2TurnItemsView);
 
 const turnCompletedErrorGuards: TurnErrorGuards = {
-  codexErrorInfo: Schema.is(CodexSchema.V2TurnCompletedNotification__CodexErrorInfo),
-  misalignment: Schema.is(CodexSchema.V2TurnCompletedNotification__MisalignmentErrorDetails),
+  codexErrorInfo: Schema.is(CodexSchema.V2CodexErrorInfo),
+  misalignment: Schema.is(CodexSchema.V2MisalignmentErrorDetails),
 };
 const errorNotificationGuards: TurnErrorGuards = {
-  codexErrorInfo: Schema.is(CodexSchema.V2ErrorNotification__CodexErrorInfo),
-  misalignment: Schema.is(CodexSchema.V2ErrorNotification__MisalignmentErrorDetails),
+  codexErrorInfo: Schema.is(CodexSchema.V2CodexErrorInfo),
+  misalignment: Schema.is(CodexSchema.V2MisalignmentErrorDetails),
 };
 
 const isOptionalInteger = (value: unknown): value is number | null =>
@@ -143,26 +143,26 @@ const orNull =
     value === null || guard(value);
 
 const itemGuards = {
-  phase: Schema.is(CodexSchema.V2ItemCompletedNotification__MessagePhase),
-  delivery: Schema.is(CodexSchema.V2ItemCompletedNotification__AgentMessageDelivery),
-  memoryCitation: Schema.is(CodexSchema.V2ItemCompletedNotification__MemoryCitation),
-  question: Schema.is(CodexSchema.V2ItemCompletedNotification__AsyncUserInputQuestion),
-  userInput: Schema.is(CodexSchema.V2ItemCompletedNotification__UserInput),
-  commandAction: Schema.is(CodexSchema.V2ItemCompletedNotification__CommandAction),
-  commandSource: Schema.is(CodexSchema.V2ItemCompletedNotification__CommandExecutionSource),
-  commandStatus: Schema.is(CodexSchema.V2ItemCompletedNotification__CommandExecutionStatus),
-  fileChange: Schema.is(CodexSchema.V2ItemCompletedNotification__FileUpdateChange),
-  patchStatus: Schema.is(CodexSchema.V2ItemCompletedNotification__PatchApplyStatus),
-  mcpStatus: Schema.is(CodexSchema.V2ItemCompletedNotification__McpToolCallStatus),
-  mcpResult: Schema.is(CodexSchema.V2ItemCompletedNotification__McpToolCallResult),
-  mcpError: Schema.is(CodexSchema.V2ItemCompletedNotification__McpToolCallError),
-  mcpAppUi: Schema.is(CodexSchema.V2ItemCompletedNotification__McpAppUi),
-  mcpAppContext: Schema.is(CodexSchema.V2ItemCompletedNotification__McpToolCallAppContext),
-  dynamicStatus: Schema.is(CodexSchema.V2ItemCompletedNotification__DynamicToolCallStatus),
+  phase: Schema.is(CodexSchema.V2MessagePhase),
+  delivery: Schema.is(CodexSchema.V2AgentMessageDelivery),
+  memoryCitation: Schema.is(CodexSchema.V2MemoryCitation),
+  question: Schema.is(CodexSchema.V2AsyncUserInputQuestion),
+  userInput: Schema.is(CodexSchema.V2UserInput),
+  commandAction: Schema.is(CodexSchema.V2CommandAction),
+  commandSource: Schema.is(CodexSchema.V2CommandExecutionSource),
+  commandStatus: Schema.is(CodexSchema.V2CommandExecutionStatus),
+  fileChange: Schema.is(CodexSchema.V2FileUpdateChange),
+  patchStatus: Schema.is(CodexSchema.V2PatchApplyStatus),
+  mcpStatus: Schema.is(CodexSchema.V2McpToolCallStatus),
+  mcpResult: Schema.is(CodexSchema.V2McpToolCallResult),
+  mcpError: Schema.is(CodexSchema.V2McpToolCallError),
+  mcpAppUi: Schema.is(CodexSchema.V2McpAppUi),
+  mcpAppContext: Schema.is(CodexSchema.V2McpToolCallAppContext),
+  dynamicStatus: Schema.is(CodexSchema.V2DynamicToolCallStatus),
   dynamicContent: Schema.is(
-    CodexSchema.V2ItemCompletedNotification__DynamicToolCallOutputContentItem,
+    CodexSchema.V2DynamicToolCallOutputContentItem,
   ),
-  webSearchAction: Schema.is(CodexSchema.V2ItemCompletedNotification__WebSearchAction),
+  webSearchAction: Schema.is(CodexSchema.V2WebSearchAction),
   json: Schema.is(Schema.Json),
 } satisfies Record<string, Guard>;
 

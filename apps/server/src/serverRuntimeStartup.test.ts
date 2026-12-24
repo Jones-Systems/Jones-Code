@@ -281,6 +281,7 @@ it.effect.each([
         Layer.mock(GitVcsDriver.GitVcsDriver)({}),
         Layer.mock(GitWorkflowService.GitWorkflowService)({}),
         Layer.mock(AnalyticsService.AnalyticsService)({
+          status: Effect.succeed({ effectiveTier: "minimal", configuredTier: "minimal" }),
           record: (event, properties) =>
             event === "server.boot.heartbeat"
               ? Deferred.succeed(heartbeat, {
@@ -509,7 +510,10 @@ it.effect("parks automatic pull until activation without delaying command readin
             }).pipe(Effect.onInterrupt(() => Deferred.succeed(statusInterrupted, undefined))),
         }),
         Layer.mock(GitWorkflowService.GitWorkflowService)({}),
-        Layer.mock(AnalyticsService.AnalyticsService)({ record: () => Effect.succeed(false) }),
+        Layer.mock(AnalyticsService.AnalyticsService)({
+          status: Effect.succeed({ effectiveTier: "minimal", configuredTier: "minimal" }),
+          record: () => Effect.succeed(false),
+        }),
         // No provider logins or Connect link, so startup records no owners.
         FileSystem.layerNoop({}),
         Layer.mock(ServerSecretStore.ServerSecretStore)({ get: () => Effect.succeedNone }),

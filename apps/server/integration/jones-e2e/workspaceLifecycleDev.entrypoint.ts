@@ -32,7 +32,7 @@ import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
 import * as ServerConfig from "../../src/config.ts";
 import { Configuration } from "../../src/jones/workspaceLifecycle/Configuration.ts";
 import { resolveServerParallelismProfile } from "../../src/jones/serverParallelism/config.ts";
-import { runServer } from "../../src/server.ts";
+import { runServer } from "../../src/serverStartup.ts";
 
 const Binding = Schema.Struct({
   schema: Schema.Literal("jones.workspace-lifecycle-dev.instance/v1"),

@@ -25,6 +25,7 @@ import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import { idleThreadProjection, liveThreadShell } from "../../mcp/McpToolAccess.testkit.ts";
+import * as ServerConfig from "../../config.ts";
 import * as OrchestratorMcpService from "../../mcp/OrchestratorMcpService.ts";
 import * as OrchestratorHandlers from "../../mcp/toolkits/orchestrator/handlers.ts";
 import { OrchestratorToolkit } from "../../mcp/toolkits/orchestrator/tools.ts";
@@ -123,10 +124,16 @@ const makeServiceLayer = (
 ) =>
   OrchestratorMcpService.layer.pipe(
     Layer.provide(
+      ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-task-roster-" }).pipe(
+        Layer.provide(NodeServices.layer),
+      ),
+    ),
+    Layer.provide(
       Layer.mergeAll(
         NodeServices.layer,
         NodeCrypto.layer,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          recoveredQuestionPending: () => Effect.succeed(false),
           readRemoteTaskObservation: () => Effect.undefined,
           delegatedTaskResultPending: () => Effect.succeed(false),
           ...management,
@@ -624,6 +631,7 @@ describe("OrchestratorMcpService task_list and unknown liveness", () => {
         Layer.provide(serviceLayer),
         Layer.provide(
           Layer.mock(ThreadManagementService.ThreadManagementService)({
+            recoveredQuestionPending: () => Effect.succeed(false),
             getThreadRecords: () => Effect.succeed(parentProjection),
           }),
         ),

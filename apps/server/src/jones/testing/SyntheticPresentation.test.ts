@@ -757,6 +757,7 @@ it.effect.each([
             }),
             Layer.mock(ThreadMetadata.ThreadMetadataReads)({ count: Effect.succeed(5) }),
             Layer.mock(Analytics.AnalyticsService)({
+              status: Effect.succeed({ effectiveTier: "minimal", configuredTier: "minimal" }),
               record: () => Effect.succeed(false),
               recordOwners: () => Effect.void,
             }),

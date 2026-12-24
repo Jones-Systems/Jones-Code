@@ -73,6 +73,7 @@ import {
   type OrchestrationV2WorkflowOrigin,
   type OrchestrationV2LinkOrigin,
   type OrchestrationV2LinkedSender,
+  type OrchestrationV2ThreadReference,
   type OrchestrationV2ProviderThreadNativeMetadata,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadLaunchInput,
@@ -225,6 +226,8 @@ export interface ThreadLaunchInput {
   readonly linkOrigin?: OrchestrationV2LinkOrigin;
   /** The parent there, when that environment's agent delegated this as a task. */
   readonly delegatedFrom?: OrchestrationV2DelegatedFrom;
+  /** The thread whose agent asked for this launch. */
+  readonly launchedFrom?: OrchestrationV2ThreadReference;
   readonly workflowRun?: OrchestrationV2WorkflowOrigin;
   /** Jones hook: a replay leaves preparation that already recorded durable progress to its owner. */
   readonly holdPreparationAfterProgress?: true;
@@ -2924,6 +2927,7 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
                   ...(input.delegatedFrom === undefined
                     ? {}
                     : { delegatedFrom: input.delegatedFrom }),
+                  ...(input.launchedFrom === undefined ? {} : { launchedFrom: input.launchedFrom }),
                   ...(input.workflowRun === undefined ? {} : { workflowRun: input.workflowRun }),
                   createdBy: input.createdBy,
                   creationSource: input.creationSource,

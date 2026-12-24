@@ -609,33 +609,51 @@ export const layerTest = (
   managedPolicy?: ManagedPolicySummary,
 ) => Layer.effect(ServerSettingsService, makeTest(overrides, managedPolicy));
 
+/** The file may hold choices we cannot read, so opt-in behaviour stays off. */
+const unreadableSettings = (
+  managed: ManagedPolicy.ManagedPolicy["Service"]["settings"],
+): ServerSettings => ({
+  ...managed.defaults,
+  continueThreadsAfterServerUpdate: false,
+  usageHistoryRetentionDays: "unlimited",
+  deleteOldToolCalls: false,
+  requireConnectDeviceApproval: true,
+  enablePreviewTunnel: false,
+  enableAgentBrowserAccess: false,
+  defaultRuntimeMode: "approval-required",
+  sidebarAutoSettleAfterDays: null,
+  sidebarAutoSettleOnMerge: false,
+  promptSuggestionsEnabled: false,
+  telemetryTier: "off",
+});
+
 function decodeSettingsFile(
   raw: string | undefined,
   managed: ManagedPolicy.ManagedPolicy["Service"]["settings"],
 ) {
   const decoded = decodePersistedServerSettings(raw, managed);
   if (decoded.settingsFileTrusted) return decoded;
-  const settings: ServerSettings = {
-    ...decoded.settings,
-    usageHistoryRetentionDays: "unlimited",
-    requireConnectDeviceApproval: true,
-    enablePreviewTunnel: false,
-    enableAgentBrowserAccess: false,
-    defaultRuntimeMode: "approval-required",
-    sidebarAutoSettleAfterDays: null,
-    sidebarAutoSettleOnMerge: false,
-    promptSuggestionsEnabled: false,
-  };
-  return { ...decoded, settings };
+  return { ...decoded, settings: unreadableSettings(managed) };
 }
 
-/** Reads the environment's policy and saved settings without loading or migrating its database. */
+/**
+ * Reads the environment's policy and saved settings without loading or migrating its database.
+ * Only a missing file is a first run and reads as the defaults. A file that exists but cannot be
+ * read or decoded may hold an opt-out, so it reads with opt-in behaviour off.
+ */
 export const readServerSettingsFromDisk = Effect.gen(function* () {
   const { settingsPath } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
   const { settings: managed } = yield* ManagedPolicy.ManagedPolicy;
-  const raw = yield* fs.readFileString(settingsPath).pipe(Effect.option);
-  return managed.applyLocks(decodeSettingsFile(Option.getOrUndefined(raw), managed).settings);
+  const settings = yield* fs.readFileString(settingsPath).pipe(
+    Effect.map((raw) => decodeSettingsFile(raw, managed).settings),
+    Effect.catch((error) =>
+      Effect.succeed(
+        error.reason._tag === "NotFound" ? managed.defaults : unreadableSettings(managed),
+      ),
+    ),
+  );
+  return managed.applyLocks(settings);
 }).pipe(Effect.withSpan("ServerSettings.readServerSettingsFromDisk"));
 
 /** Why the server rejects the settings file on disk and runs on defaults, if it does. */

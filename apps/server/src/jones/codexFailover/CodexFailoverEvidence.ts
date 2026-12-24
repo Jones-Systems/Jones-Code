@@ -7,8 +7,8 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import type {
-  ServerNotification__CodexErrorInfo,
-  ServerNotification__TurnStatus,
+  V2CodexErrorInfo,
+  V2TurnStatus,
 } from "effect-codex-app-server/schema";
 import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
@@ -28,9 +28,9 @@ export interface CodexFailoverEvidenceInput {
   readonly providerInstanceId: ProviderInstanceId;
   /** Terminal occurrence time in ISO 8601 format, supplied by the caller. */
   readonly occurredAt: string;
-  readonly status: ServerNotification__TurnStatus | "cancelled";
+  readonly status: V2TurnStatus | "cancelled";
   readonly evidenceKind?: "provider_result" | "attributed_abort" | "local_failure" | undefined;
-  readonly rawErrorInfo?: ServerNotification__CodexErrorInfo | null | undefined;
+  readonly rawErrorInfo?: V2CodexErrorInfo | null | undefined;
   readonly capacityExhausted: boolean;
 }
 

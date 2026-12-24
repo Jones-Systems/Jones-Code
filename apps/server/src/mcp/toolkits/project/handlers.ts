@@ -382,6 +382,12 @@ const notifyWhenLaunchEnds = Effect.fn("mcp.notifyWhenLaunchEnds")(
       text: `The thread you launched, ${launched.link ?? launched.threadId}, ended: ${status}. Read it with t3_thread_read threadId ${launched.threadId}${where}.`,
       notification: {
         source: { kind: "system", launchedThreadId: launched.threadId },
+        threads: [
+          {
+            threadId: launched.threadId,
+            ...(environmentId === undefined ? {} : { environmentId }),
+          },
+        ],
         outcome:
           status === "completed" || status === "failed"
             ? status
@@ -733,6 +739,7 @@ export const launchThread = Effect.fn("mcp.launchThread")(function* (
     commandId,
     input.delegatedFrom !== undefined,
   );
+  const launchedFrom = McpInvocationContext.callerThread(scope);
   const result = yield* withAccountLaunchBinding(
     ThreadMessageIntake.launchThread({
       commandId,
@@ -770,6 +777,7 @@ export const launchThread = Effect.fn("mcp.launchThread")(function* (
       ...(linkOrigin === undefined ? {} : { linkOrigin }),
       // Kept only alongside linkOrigin: thread.create drops it otherwise.
       ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),
+      ...(launchedFrom === undefined ? {} : { launchedFrom }),
       ...(workflowRun === undefined ? {} : { workflowRun }),
     }),
     commandId,

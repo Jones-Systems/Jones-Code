@@ -86,6 +86,9 @@ const composerDraftFileMocks = vi.hoisted(() => {
     getAutoArchive() {
       return documents.get(AUTO_ARCHIVE_FILE);
     },
+    setAutoArchive(value: unknown) {
+      documents.set(AUTO_ARCHIVE_FILE, JSON.stringify(value));
+    },
     getQueuedMessage(messageId: string) {
       return documents.get(`${encodeURIComponent(messageId)}.json`);
     },
@@ -297,6 +300,7 @@ import {
   type ComposerDraft,
   findNewTaskDraftKeys,
   flushComposerDrafts,
+  getComposerCloudAccountId,
   getComposerDraftSnapshot,
   mergeComposerDraftContentState,
   migrateLegacyNewTaskDraft,
@@ -2010,6 +2014,27 @@ describe("mobile composer drafts", () => {
     });
   });
 
+  it("keeps an unreadable Auto row in its archive without blocking saved drafts", async () => {
+    const load = vi.spyOn(threadOutboxManager, "load").mockResolvedValue(true);
+    onTestFinished(() => load.mockRestore());
+    const key = "environment-1:readable";
+    const row = { schemaVersion: 999, accountRouting: { mode: "auto" }, text: "Another build" };
+    composerDraftFileMocks.setDocument({
+      schemaVersion: 1,
+      drafts: { [key]: DRAFT },
+      cloudAccountId: "owner",
+    });
+    composerDraftFileMocks.setAutoArchive({ schemaVersion: 1, accounts: { owner: [row] } });
+
+    await expect(getComposerCloudAccountId()).resolves.toBe("owner");
+    expect(getComposerDraftSnapshot(key)).toEqual(DRAFT);
+    await restoreCloudComposerDrafts("owner");
+    expect(JSON.parse(composerDraftFileMocks.getAutoArchive()!).accounts).toEqual({ owner: [row] });
+    expect(
+      JSON.parse(composerDraftFileMocks.getDocument()).signedOutDrafts.owner.queuedMessages,
+    ).toEqual([]);
+  });
+
   it("fails sign-out preservation before cleanup if a durable backup cannot be written", async () => {
     const load = vi.spyOn(threadOutboxManager, "load").mockResolvedValue(true);
     onTestFinished(() => load.mockRestore());
@@ -2496,6 +2521,98 @@ describe("mobile composer drafts", () => {
       expect(composerAttachmentCleanupMocks.remove).not.toHaveBeenCalled();
     },
   );
+
+  it("reads the saved cloud account when one saved draft cannot be decoded", async () => {
+    composerDraftFileMocks.setDocument({
+      schemaVersion: 1,
+      drafts: {
+        "environment-1:readable": DRAFT,
+        "environment-1:unreadable": {
+          text: "Saved by another build",
+          attachments: [],
+          workspaceSelection: { mode: "unknown-mode", branch: null, worktreePath: null },
+        },
+      },
+      cloudAccountId: "account-1",
+    });
+    const original = composerDraftFileMocks.getDocument();
+
+    await expect(getComposerCloudAccountId()).resolves.toBe("account-1");
+    expect(composerDraftFileMocks.getDocument()).toBe(original);
+  });
+
+  it("keeps an unreadable draft and its file through edits and sign-out, for its own account only", async () => {
+    const load = vi.spyOn(threadOutboxManager, "load").mockResolvedValue(true);
+    onTestFinished(() => load.mockRestore());
+    const environmentId = EnvironmentId.make("cloud-environment");
+    const key = `${environmentId}:thread-1`;
+    const file = {
+      id: "newer-file",
+      type: "file" as const,
+      name: "plan.pdf",
+      mimeType: "application/pdf",
+      sizeBytes: 42,
+      fileUri: "file:///documents/t3-composer-attachments/plan.pdf",
+    };
+    const unreadable = {
+      text: "Saved by another build",
+      attachments: [file, { id: "malformed", fileUri: null }],
+      workspaceSelection: { mode: "unknown-mode", branch: null, worktreePath: null },
+    };
+    const unreadableMessage = { schemaVersion: 999, text: "Queued by another build" };
+    composerDraftFileMocks.setDocument({
+      schemaVersion: 1,
+      drafts: { [key]: unreadable },
+      cloudAccountId: "account-a",
+      signedOutDrafts: { "account-a": { drafts: {}, queuedMessages: [unreadableMessage] } },
+    });
+    const savedDocument = () => JSON.parse(composerDraftFileMocks.getDocument());
+
+    await waitForComposerDraftsLoaded();
+    setComposerDraftText(key, "Typed over it");
+    await flushComposerDrafts();
+    expect(savedDocument()).toMatchObject({
+      drafts: { [key]: { text: "Typed over it" } },
+      unreadableDrafts: [{ key, draft: unreadable }],
+    });
+
+    await archiveCloudComposerDrafts("account-a", new Set([environmentId]), [environmentId]);
+    await clearComposerDraftsEnvironment(environmentId);
+    await releaseUnusedComposerAttachmentFiles([file]);
+    expect(composerAttachmentCleanupMocks.remove).not.toHaveBeenCalled();
+
+    resetComposerDraftsLoadState();
+    await restoreCloudComposerDrafts("account-b");
+    expect(savedDocument().unreadableDrafts).toBeUndefined();
+    expect(savedDocument().signedOutDrafts["account-a"]).toMatchObject({
+      unreadableDrafts: [{ key, draft: unreadable }],
+      queuedMessages: [unreadableMessage],
+    });
+
+    await restoreCloudComposerDrafts("account-a");
+    expect(savedDocument()).toMatchObject({
+      drafts: { [key]: { text: "Typed over it" } },
+      unreadableDrafts: [{ key, draft: unreadable }],
+      signedOutDrafts: { "account-a": { queuedMessages: [unreadableMessage] } },
+    });
+
+    // A build that can read it merges it into the draft typed since.
+    const { workspaceSelection: _, ...readable } = { ...unreadable, attachments: [file] };
+    composerDraftFileMocks.setDocument({
+      ...savedDocument(),
+      unreadableDrafts: [{ key, draft: readable }],
+    });
+    appAtomRegistry.set(composerDraftsAtom, {});
+    resetComposerDraftsLoadState();
+    await waitForComposerDraftsLoaded();
+    expect(getComposerDraftSnapshot(key)).toMatchObject({
+      text: expect.stringMatching(/^Typed over it\n\nSaved by another build/),
+      attachments: [file],
+    });
+
+    await clearComposerDraftsEnvironment(environmentId);
+    expect(composerAttachmentCleanupMocks.remove).toHaveBeenCalledWith(file.fileUri);
+  });
 
   it("clears sent content without clearing the selected model or workspace", () => {
     const draftKey = "environment-1:thread-1";
