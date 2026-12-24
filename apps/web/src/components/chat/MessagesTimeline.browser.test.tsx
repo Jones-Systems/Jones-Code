@@ -52,6 +52,7 @@ import { OwnerWindowContext } from "../../lib/ownerWindow";
 import { PortalContainerContext } from "../ui/portal-container";
 import { SharedTooltipProvider } from "../ui/shared-tooltip";
 import { ScrollToEndButton } from "./TimelineOverlays";
+import { attachTimelineViewport } from "./timelineViewport";
 import { useTimelineFollow } from "./useTimelineFollow";
 import { resolveTimelineIsAtEnd } from "./MessagesTimeline.logic";
 import { hasThreadProviderActivity } from "@t3tools/client-runtime/jones/thread-activity-label";
@@ -1890,6 +1891,28 @@ describe("MessagesTimeline citations", () => {
       ]),
     ).toEqual([[true, true, false]]);
     await expect.element(screen.getByRole("button", { name: "Scroll to end" })).toBeVisible();
+  });
+
+  it("hears a diagonal wheel's scroll when the page was busy as the wheel arrived", async () => {
+    await using screen = await renderElement(
+      <div className="h-20 overflow-y-auto">
+        <div className="h-96" />
+      </div>,
+    );
+    const scroller = screen.container.querySelector<HTMLElement>(".overflow-y-auto")!;
+    scroller.scrollTop = 200;
+    const viewport = attachTimelineViewport(scroller);
+    using _viewport = { [Symbol.dispose]: viewport.dispose };
+    const navigations: unknown[] = [];
+    viewport.subscribe((navigation) => navigations.push(navigation));
+    const wheel = new WheelEvent("wheel", { bubbles: true, deltaX: 180, deltaY: -100 });
+    // The input waited behind other work for longer than its scroll may take afterwards.
+    Object.defineProperty(wheel, "timeStamp", { value: wheel.timeStamp - 200 });
+
+    scroller.dispatchEvent(wheel);
+    scroller.scrollTop = 100;
+
+    await vi.waitFor(() => expect(navigations).toEqual([{ source: "scroll" }]));
   });
 
   it("keeps an 8px minimap strip clear of the messages when a narrow chat fills its width", async () => {
