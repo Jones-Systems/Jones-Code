@@ -25,9 +25,10 @@ import {
   blockingQuestions,
   questionsChanged,
 } from "../jones/remoteDelegation/BlockingQuestions.ts";
-import type {
-  LinkedDelegatedSend,
-  LinkedDelegatedSendResult,
+import {
+  type LinkedDelegatedSend,
+  type LinkedDelegatedSendResult,
+  readNamedTask,
 } from "../jones/remoteDelegation/SendProof.ts";
 import {
   CommandId,
@@ -1908,13 +1909,25 @@ const make = Effect.gen(function* () {
       const selectResult = current.settled && untilDelegatedWorkSettled;
       const observeBlockingQuestions = input.observeBlockingQuestions === true;
       if (resultForRunId !== undefined) {
-        const { resultRun, questions, acceptedSend } = yield* orchestrator
-          .linkedDelegatedTaskState(input.threadId, resultForRunId, {
-            selectResult,
-            observeBlockingQuestions: true,
+        const { resultRun, questions, acceptedSend } = yield* readNamedTask(
+          {
+            state: (send) =>
+              orchestrator
+                .linkedDelegatedTaskState(input.threadId, resultForRunId, {
+                  selectResult,
+                  observeBlockingQuestions: true,
+                  send,
+                })
+                .pipe(Effect.mapError(loadError)),
+            read: (fields, filter) =>
+              getProjectThreadRecords(input, fields, filter).pipe(Effect.mapError(loadError)),
+          },
+          {
+            run: runs.find(({ id }) => id === resultForRunId) ?? selectedRun,
+            ended: selectResult,
             send: input.delegatedResultForSend,
-          })
-          .pipe(Effect.mapError(loadError));
+          },
+        );
         return {
           ...current,
           settled: current.settled && (!untilDelegatedWorkSettled || resultRun !== undefined),
@@ -2036,6 +2049,8 @@ const make = Effect.gen(function* () {
             ...(untilDelegatedWorkSettled
               ? (["subagent.updated", "provider-thread.updated"] as const)
               : []),
+            // Jones: settling the thread ends what a linked task still awaits.
+            ...(resultForRunId === undefined ? [] : (["thread.settled"] as const)),
           ] as const
         ).map((eventType) =>
           orchestrator.streamStoredEventsFrom({

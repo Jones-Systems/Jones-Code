@@ -523,6 +523,7 @@ const linkedLaunchStates = [
   "pruned-split",
   "replaced-follow-up",
   "in-place-restart-follow-up",
+  "in-place-steer-follow-up",
 ] as const;
 
 it.effect.each(linkedLaunchStates)(
@@ -590,6 +591,7 @@ it.effect.each(linkedLaunchStates)(
         state === "control-failed" ||
         state === "replaced-follow-up" ||
         state === "in-place-restart-follow-up" ||
+        state === "in-place-steer-follow-up" ||
         liveAfterFailure ||
         pruned;
       if (state === "pruned-split") yield* launches.launch(shell);
@@ -773,7 +775,11 @@ it.effect.each(linkedLaunchStates)(
           ),
           { state: "unknown", projectId },
         );
-        if (state === "replaced-follow-up" || state === "in-place-restart-follow-up") {
+        if (
+          state === "replaced-follow-up" ||
+          state === "in-place-restart-follow-up" ||
+          state === "in-place-steer-follow-up"
+        ) {
           const projections = yield* ProjectionStore.ProjectionStoreV2;
           const before = yield* threads.getThreadProjection(threadId);
           const now = yield* DateTime.now;
@@ -790,7 +796,9 @@ it.effect.each(linkedLaunchStates)(
           const commandId = RemoteSendReceipts.commandIdFor(requestNamespace, clientRequestId);
           const requestDigest = "a".repeat(64);
           const threadCreatedAt = DateTime.formatIso(before.thread.createdAt);
-          const inPlace = state === "in-place-restart-follow-up";
+          const inPlace = state !== "replaced-follow-up";
+          // A provider that cannot take a message while it works restarts the turn for a steer.
+          const steered = state === "in-place-steer-follow-up";
           const capture: RemoteSendReceipts.SendCommitContext = {
             commandId,
             originNamespace: requestNamespace,
@@ -799,7 +807,7 @@ it.effect.each(linkedLaunchStates)(
             threadId,
             messageId,
             expectedThreadCreatedAt: threadCreatedAt,
-            mode: inPlace ? "restart" : "separate_turn",
+            mode: steered ? "auto" : inPlace ? "restart" : "separate_turn",
           };
           yield* threads
             .dispatch({
@@ -835,7 +843,7 @@ it.effect.each(linkedLaunchStates)(
                 messageId,
                 runId: run.id,
                 status: run.status,
-                delivery: "restarted",
+                delivery: steered ? "steered" : "restarted",
               }),
             );
             yield* projections.apply({
@@ -945,13 +953,38 @@ it.effect.each(linkedLaunchStates)(
             activeAttemptId: replacement.id,
             rootNodeId: replacement.rootNodeId,
           };
-          yield* projections.apply({
-            id: EventId.make("event:owned-stop:replacement-run"),
-            type: "run.updated",
-            threadId,
-            occurredAt: now,
-            payload: replacedRun,
+          const applyReplaced = (suffix: string, payload: typeof run) =>
+            projections.apply({
+              id: EventId.make(`event:owned-stop:replacement-run${suffix}`),
+              type: "run.updated",
+              threadId,
+              occurredAt: now,
+              payload,
+            });
+          yield* applyReplaced(":ended", {
+            ...replacedRun,
+            status: "completed",
+            completedAt: now,
           });
+          // The owner's restart ends the follow-up it replaced, without giving it an answer.
+          const ending = yield* Effect.forkScoped(
+            threads.waitForThread({
+              projectId: after.thread.projectId,
+              threadId,
+              runId: run.id,
+              timeoutMs: 20,
+              untilDelegatedWorkSettled: true,
+              delegatedResultForRunId: run.id,
+              ...(inPlace ? { delegatedResultForSend: { messageId, origin } } : {}),
+            }),
+          );
+          yield* TestClock.adjust("25 millis");
+          const ended = yield* Fiber.join(ending);
+          assert.isFalse(ended.timedOut);
+          assert.equal(ended.resultRun?.status, "interrupted");
+          assert.equal(ended.acceptedSend?.messageId, inPlace ? messageId : undefined);
+          assert.equal(ended.acceptedSend?.replyItemId, inPlace ? null : undefined);
+          yield* applyReplaced("", replacedRun);
           const input = {
             threadId,
             originalRunId: run.id,

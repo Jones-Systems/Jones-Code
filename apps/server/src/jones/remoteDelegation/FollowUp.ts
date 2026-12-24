@@ -76,7 +76,7 @@ export const invalidResultRequest = () =>
       "Follow-ups to a finished delegated child return a new task handle. Use task_status instead of awaitResult.",
   });
 type SendCapture = Store.FollowUpEnvelope["send"];
-/** A steered message started no delegated task here, so the peer's task id has no local meaning. */
+/** This message has no task here, so the peer's task id has no local meaning. */
 const withoutRemoteTask = ({
   taskId: _remoteTaskId,
   ...steered
@@ -186,21 +186,22 @@ export const make = Effect.gen(function* () {
           return yield* pending();
         const sent = current.launched;
         if (sent.threadId !== current.envelope.send.arguments.threadId) return yield* pending();
-        if (sent.delivery === "steered") {
-          if (current.status === "pending")
-            yield* finishReservation(
-              current,
-              "The message steered an existing run; no new delegated task was started.",
-            );
+        // Earlier versions closed a steered message's reservation, and its task, at once.
+        if (sent.delivery === "steered" && current.status === "denied")
           return withoutRemoteTask(sent);
-        }
-        if (sent.runId === current.envelope.previousRemoteRunId) return yield* pending();
+        // A steer or an in-place restart keeps the run it joined, which another task here may
+        // already follow. Every task on that run ends with its one answer.
+        const joined =
+          sent.delivery === "steered" ||
+          (sent.delivery === "restarted" && sent.status !== "queued");
+        if (!joined && sent.runId === current.envelope.previousRemoteRunId) return yield* pending();
         if (current.status !== "recorded") {
           if (current.status !== "pending") return yield* pending();
           const { subagents } = yield* threads
             .getThreadRecords(current.envelope.request.parentThreadId, ["subagents"])
             .pipe(Effect.mapError(pending));
           if (
+            !joined &&
             subagents.some(
               (task) =>
                 task.id !== current.taskId &&
