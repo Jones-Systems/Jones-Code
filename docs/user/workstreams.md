@@ -4,7 +4,7 @@ Workstreams group related threads across your connected environments. Create a W
 
 On web and desktop, right-click a thread link in a conversation and choose **Assign thread** to move the linked thread without opening it.
 
-On web and desktop, **New Workstream** opens a name field below the sidebar toolbar with an optional **Icon** picker. For an existing Workstream, right-click its header and open **Change icon** under **Workstream state**. The submenu follows the sidebar’s **Filter threads by project** order. Pick a project to apply its icon immediately or choose **None** to clear it. The selected project also becomes the default for threads started from the Workstream. Saving the icon requires a connected environment with write access and Workstream icon support.
+On web and desktop, **New Workstream** opens a form below the sidebar toolbar. Enter a name, and optionally choose an icon with the button before it. If you use [sidebar profiles](./sidebar-profiles.md), the form also shows which profile the Workstream will join, and you can change it. For an existing Workstream, right-click its header and open **Change icon** under **Workstream state**. The submenu follows the sidebar’s **Filter threads by project** order. Pick a project to apply its icon immediately or choose **None** to clear it. The selected project also becomes the default for threads started from the Workstream. Saving the icon requires a connected environment with write access and Workstream icon support.
 
 Right-click a Workstream or open its options and choose **New thread**. The composer preselects that Workstream and its project. If the group has no project selected, the composer opens with **No project**. The thread joins the Workstream when you send your first message.
 
