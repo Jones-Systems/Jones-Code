@@ -66,6 +66,22 @@ panel offers only input there.
 Leases are renewed while tracked and released at the host's age limit; one a
 crashed server left behind ends on its own one TTL later, so there is no ledger.
 
+## Each server's hub has its own serve-sim folder
+
+Two servers can run hubs on one Mac, such as a local app and another server's SSH device host.
+serve-sim keeps its device records in one shared temp folder by default, and a hub that lists
+devices stops every hub recorded there for a simulator that has shut down. Both hosts therefore
+start the hub with [two settings that go together](../../apps/server/src/jones/device/serveSimIsolation.ts):
+
+- `SERVE_SIM_STATE_DIR` gives each hub a private folder.
+- `clipboard: "unmanaged"` turns off the clipboard reader serve-sim injects into every app.
+  Its simulator-wide settings name that folder, so hubs with separate folders would remove each
+  other's injection. T3 does not use the reader, and pasting into a simulator does not need it.
+
+A hub that is already running keeps its old folder until it is replaced for another reason. On a
+foldable iPhone, hubs no longer share the saved hinge pose, so a second server's panel can show a
+missing or outdated pose name or orientation.
+
 ## The hub is never exposed
 
 serve-sim has a shell-exec route whose token is readable from its own
@@ -152,6 +168,21 @@ report this as a disconnect: a direct media route gives up its tunnel on a disco
 Network failures keep the one-second retry. Drag moves are sent at most once per 60 Hz
 frame and wait while the input socket is backed up; begin, end and the last position
 before an end are always sent in order.
+
+Pasting into an iOS simulator sends serve-sim's paste message on the input socket. The hub
+writes the simulator's clipboard and presses Cmd+V inside its ordered input queue, so typing
+around a paste keeps its order, and the paste needs the socket's operate scope and device
+binding on both routes. The hub's `/api/pasteboard` HTTP route stays off both allowlists: its
+`POST` reads the clipboard. The client bounds the message below the direct gateway's 1 MiB
+limit, never repeats a paste on a new socket, and shows a message when the hub refuses it or
+does not answer.
+
+**Video size** changes serve-sim's `maxDimension` for one simulator, so every viewer sees it; the
+hub forgets it when it restarts that capture. The hub's `stream-settings` route also sets frame
+rate, quality and bitrate, so the proxy and the direct gateway each rebuild the body from two
+accepted sizes, and only for `PATCH` with operate scope. Direct admission sees no body, which is
+why the gateway checks it too. Reading the setting needs only read scope. Touches are normalized
+to the picture, so the encoded size does not move them.
 
 **Show stream diagnostics** in the Tools panel overlays frame rates, frame gaps, drops and
 reconnects, counted in memory by this browser only. Reasons are fixed names rather than error

@@ -127,6 +127,10 @@
       "types": "./src/jones/device/streamDiagnostics.ts",
       "default": "./src/jones/device/streamDiagnostics.ts"
     },
+    "./jones/device/simulator-paste": {
+      "types": "./src/jones/device/simulatorPaste.ts",
+      "default": "./src/jones/device/simulatorPaste.ts"
+    },
     "./device/hub-access": {
       "types": "./src/device/hubAccess.ts",
       "default": "./src/device/hubAccess.ts"

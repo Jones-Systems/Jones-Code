@@ -52,11 +52,14 @@ const fixture = (
   const screenshots: Array<Parameters<DeviceService.DeviceService["Service"]["screenshot"]>[0]> =
     [];
   const headers: Array<Readonly<Record<string, string>>> = [];
+  const bodies: unknown[] = [];
   const unexpectedOperation = Effect.die("Unexpected device operation");
   const client = HttpClient.make((request, _url, signal) =>
     Effect.gen(function* () {
       requests.push(request.url);
       headers.push(request.headers);
+      if (request.body._tag === "Uint8Array")
+        bodies.push(new TextDecoder().decode(request.body.body));
       forwardedHeaders.push(request.headers);
       signal.addEventListener("abort", () => {
         finalized++;
@@ -183,6 +186,7 @@ const fixture = (
   disposers.push(dispose);
   return {
     handler,
+    bodies,
     headers,
     requests,
     screenshots,
@@ -370,6 +374,77 @@ describe("device hub proxy", () => {
     ).toBe(404);
     expect(requests).toEqual([]);
   });
+
+  const videoSize = "/vendor/serve-sim/helper/phone/stream-settings";
+  const setVideoSize = (body: unknown, method = "PATCH") =>
+    new Request(`http://t3.test/api/device-hub${videoSize}`, {
+      method,
+      headers: { "content-type": "application/json" },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    });
+
+  it("lets a viewer read the simulator video size but only an operator change it", async () => {
+    const viewer = fixture([AuthOrchestrationReadScope]);
+    const read = await viewer.handler(new Request(`http://t3.test/api/device-hub${videoSize}`));
+    expect(read.status).toBe(200);
+    await read.text();
+    expect((await viewer.handler(setVideoSize({ maxDimension: 1280 }))).status).toBe(403);
+    expect(viewer.requests).toHaveLength(1);
+
+    const operator = fixture([AuthOrchestrationReadScope, AuthOrchestrationOperateScope]);
+    for (const maxDimension of [1280, 0]) {
+      const response = await operator.handler(setVideoSize({ maxDimension }));
+      expect(response.status).toBe(200);
+      await response.text();
+    }
+    expect(operator.requests).toEqual(Array(2).fill(`http://hub.test${videoSize}`));
+    expect(operator.bodies).toEqual(['{"maxDimension":1280}', '{"maxDimension":0}']);
+    expect(operator.headers[0]?.["content-type"]).toBe("application/json");
+    expect(deviceHubRoutePolicy(DEVICE_HUB_POLICY, videoSize, "GET", false)).toBe("read");
+    expect(deviceHubRoutePolicy(DEVICE_HUB_POLICY, videoSize, "PATCH", false)).toBe("operate");
+  });
+
+  it("refuses every other stream setting, value and method", async () => {
+    const { handler, requests } = fixture([
+      AuthOrchestrationReadScope,
+      AuthOrchestrationOperateScope,
+    ]);
+    for (const body of [
+      { maxDimension: 640 },
+      { maxDimension: "1280" },
+      { maxDimension: 1280, h264Bitrate: 1 },
+      { h264Fps: 1 },
+      {},
+      [],
+      "null",
+      "{",
+      `{"maxDimension":1280${" ".repeat(100)}}`,
+    ])
+      expect((await handler(setVideoSize(body))).status).toBe(400);
+    for (const method of ["POST", "PUT", "DELETE"]) {
+      expect((await handler(setVideoSize({ maxDimension: 1280 }, method))).status).toBe(405);
+      expect(deviceHubRoutePolicy(DEVICE_HUB_POLICY, videoSize, method, false)).toBe(405);
+    }
+    expect(requests).toEqual([]);
+  });
+
+  it.each(["GET", "POST", "PUT"])(
+    "keeps the simulator clipboard route closed to %s on both routes",
+    async (method) => {
+      const { handler, requests } = fixture([
+        AuthOrchestrationReadScope,
+        AuthOrchestrationOperateScope,
+      ]);
+      const path = "/vendor/serve-sim/api/pasteboard";
+      const response = await handler(
+        new Request(`http://t3.test/api/device-hub${path}?device=phone`, { method }),
+      );
+      expect(response.status).toBe(404);
+      expect(requests).toEqual([]);
+      expect(deviceHubRoutePolicy(DEVICE_HUB_POLICY, path, method, false)).toBe(404);
+      expect(directDeviceRouteMatches(path, "?device=phone", "phone", "ios")).toBe(false);
+    },
+  );
 
   it.each(["serve-sim"])(
     "captures %s screenshots through hosts with their own stream routing",

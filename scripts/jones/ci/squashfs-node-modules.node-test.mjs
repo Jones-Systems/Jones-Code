@@ -1106,11 +1106,17 @@ NodeTest.describe("workflow contract", () => {
     "the setup action restores an exact image key and keeps PR pnpm fallback restore-only",
     () => {
       const steps = action.split(/^    - /m);
+      const imageKey = steps.find((step) => step.includes("name: Resolve node_modules image key"));
       const imageRestore = steps.find((step) => step.includes("name: Restore node_modules image"));
       const setupVp = steps.find((step) => step.includes("name: Setup Vite+"));
       const pnpmRestore = steps.find((step) => step.includes("name: Restore pnpm store"));
-      const prInstall = steps.find((step) => step.includes("name: Install dependencies"));
-      NodeAssert.ok(imageRestore && setupVp && pnpmRestore && prInstall);
+      const install = steps.find((step) => step.includes("name: Install dependencies"));
+      NodeAssert.ok(imageKey && imageRestore && setupVp && pnpmRestore && install);
+      NodeAssert.match(
+        imageKey,
+        /\n {6}if: inputs\.image == 'true' && inputs\.install-args == ''\n/,
+        "the image holds a full install, so it never replaces a filtered one",
+      );
       NodeAssert.match(imageRestore, /uses: actions\/cache\/restore@/);
       NodeAssert.doesNotMatch(
         imageRestore,
@@ -1122,12 +1128,9 @@ NodeTest.describe("workflow contract", () => {
       NodeAssert.match(action, /continue-on-error: true/);
       NodeAssert.match(
         setupVp,
-        /cache: \$\{\{ steps\.mount\.outputs\.mounted != 'true' && github\.event_name != 'pull_request' && github\.ref == 'refs\/heads\/main' \}\}/,
+        /cache: \$\{\{ steps\.mount\.outputs\.mounted != 'true' && runner\.os != 'macOS' && github\.event_name != 'pull_request' && github\.ref == 'refs\/heads\/main' \}\}/,
       );
-      NodeAssert.match(
-        setupVp,
-        /run-install: \$\{\{ steps\.mount\.outputs\.mounted != 'true' && github\.event_name != 'pull_request' && github\.ref == 'refs\/heads\/main' \}\}/,
-      );
+      NodeAssert.match(setupVp, /run-install: false\n/);
       NodeAssert.match(
         setupVp,
         new RegExp(`uses: ${SETUP_VP.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}`),
@@ -1141,7 +1144,10 @@ NodeTest.describe("workflow contract", () => {
         pnpmRestore,
         /restore-keys: \|\n\s+vite-plus-\$\{\{ runner\.os \}\}-\$\{\{ steps\.pnpm_cache\.outputs\.arch \}\}-pnpm-/,
       );
-      NodeAssert.match(prInstall, /run: vp install\b/);
+      NodeAssert.match(
+        install,
+        /\n {6}if: steps\.mount\.outputs\.mounted != 'true'\n {6}shell: bash\n {6}run: vp install \$\{\{ inputs\.install-args \}\}\n/,
+      );
       NodeAssert.doesNotMatch(action, /uses: actions\/cache(?:\/save)?@/);
     },
   );

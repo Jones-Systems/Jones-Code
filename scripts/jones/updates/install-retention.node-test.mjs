@@ -245,8 +245,11 @@ try: apply_install_retention(plan)
 except RuntimeError: pass
 else: raise AssertionError('same-content warm record replacement was ignored')
 assert (manual / ids['d'] / 'receipt.json').exists()
-assert read(manifest_path.parent / 'jones-install-retention' / (ids['d'] + '.json'))['status'] == 'held'
-assert propose_install_retention()['status'] == 'held'
+# Nothing was removed, so no effect is left to reconcile; the next approval binds the new record.
+durable = original
+assert list((manifest_path.parent / 'jones-install-retention').iterdir()) == []
+fresh = propose_install_retention()
+assert fresh.get('status') != 'held' and fresh['closureGeneration'] != plan['closureGeneration'], fresh
 `),
 );
 
@@ -451,7 +454,7 @@ assert not (manifest_path.parent / 'jones-install-retention' / (ids['d'] + '.jso
 }
 
 NodeTest.test(
-  "JR36: change after intent publication refuses removal and holds unknown effect",
+  "JR36: change after intent publication refuses removal and withdraws the intent",
   () =>
     python(String.raw`
 enable_retire(); plan = install_retention_plan()
@@ -465,9 +468,11 @@ try: apply_install_retention(plan)
 except RuntimeError: pass
 else: raise AssertionError('post-intent generation race was ignored')
 assert (manual / ids['d'] / 'receipt.json').exists()
-marker = manifest_path.parent / 'jones-install-retention' / (ids['d'] + '.json')
-assert read(marker)['status'] == 'held'
-assert propose_install_retention()['status'] == 'held'
+durable = original
+assert list((manifest_path.parent / 'jones-install-retention').iterdir()) == []
+# The install that is now running is never offered.
+fresh = propose_install_retention()
+assert fresh.get('status') != 'held' and ids['d'] not in [value['transactionId'] for value in fresh['candidates']], fresh
 `),
 );
 
@@ -519,12 +524,14 @@ def change_after_first_removal(path, value, exclusive=False):
     if value.get('status') == 'removed' and value['candidate']['transactionId'] == ids['d']:
         original(manifest_path, dict(read(manifest_path), generation=ids['f']))
 durable = change_after_first_removal
-try: apply_install_retention(plan)
-except RuntimeError: pass
-else: raise AssertionError('second candidate used a stale batch closure')
+assert apply_install_retention(plan)['transactions'] == [ids['d']], 'second candidate used a stale batch closure'
+durable = original
 assert (manual / ids['f'] / 'receipt.json').exists()
 assert not (manual / ids['d']).exists()
-assert propose_install_retention()['status'] == 'held'
+audit = manifest_path.parent / 'jones-install-retention'
+assert {path.name: read(path)['status'] for path in audit.iterdir()} == {ids['d'] + '.json': 'removed'}
+fresh = propose_install_retention()
+assert fresh.get('status') != 'held' and fresh['candidates'] == [], fresh
 `),
 );
 
@@ -823,8 +830,10 @@ const databaseCrashes = {
     "if event == 'replace' and str(dst) == str(marker) and '.retiring-' in str(src): crash()",
   marker_rename:
     "if event == 'fsync' and marker.exists() and (pairs[0] / 'state.sqlite').exists(): crash()",
+  quarantine:
+    "if event == 'fsync' and marker.exists() and any(pairs[0].glob('.state.sqlite.retiring-*')): crash()",
   unlink:
-    "if event == 'fsync' and marker.exists() and not (pairs[0] / 'state.sqlite').exists(): crash()",
+    "if event == 'fsync' and marker.exists() and not (pairs[0] / 'state.sqlite').exists() and not any(pairs[0].glob('.state.sqlite.retiring-*')): crash()",
   marker_retired:
     "if event == 'fsync' and marker.exists() and read(marker)['status'] == 'retired': crash()",
   record_retired:
@@ -898,9 +907,9 @@ for (const drift of ["pair", "settings", "target", "live", "live-identity"]) {
     databasePython(String.raw`
 p = ready(); original_unlink = database_unlink
 called = False
-def unlink(pair, identity, target):
+def unlink(pair, identity, target, **options):
     global called
-    original_unlink(pair, identity, target)
+    original_unlink(pair, identity, target, **options)
     if called: return
     called = True
     if '${drift}' == 'pair':
@@ -918,11 +927,310 @@ assert value['status'] == 'uncertain' and value['reason'] in ('plan-changed', 'l
 assert not (pairs[0] / 'state.sqlite').exists() and (pairs[0] / 'state.sqlite-shm').exists() and (pairs[0] / 'state.sqlite-wal').exists()
 assert read(pairs[0] / DATABASE_RETIREMENT_MARKER)['status'] == 'retiring'
 try: install_retention_plan()
-except RuntimeError as error: assert 'Unsettled database retirement' in str(error)
+except RetentionHold as error: assert str(error) == 'database-retirement-pending:' + p and error.details['field'] == 'status'
 else: raise AssertionError('generic retention accepted uncertain state')
 `),
   );
 }
+
+const renumberedPlan = String.raw`
+plan = database_fresh_plan(active, database_selection(selection))
+for snap in plan['snapshots']:
+    for key in ('directoryIdentity', 'pairIdentity'): snap[key][0] += 4
+    for item in [snap['pairFile']] + snap['targets'] + snap['preserved']: item['device'] = str(snap['pairIdentity'][0])
+`;
+const publishIntent = String.raw`
+p = retirement_digest(plan)
+directory = manifest_path.parent / DATABASE_RETIREMENT_STORE
+directory.mkdir()
+(directory / (p + '.json')).write_bytes(database_record(plan, p, 'intent'))
+`;
+
+NodeTest.test("reconciliation rechecks the original retirement after device renumbering", () =>
+  databasePython(String.raw`
+${renumberedPlan}
+${publishIntent}
+assert ready() == p
+complete(p)
+for pair in pairs:
+    for target in read(pair / DATABASE_RETIREMENT_MARKER)['targets']:
+        assert target['sha256'] == hashlib.sha256(b'{}').hexdigest()
+assert install_retention_plan()['mode'] == 'propose'
+`),
+);
+
+NodeTest.test("interrupted retirement requires fresh approval without target digests", () =>
+  databasePython(String.raw`
+${renumberedPlan}
+for snap in plan['snapshots']:
+    for target in snap['targets']: target.pop('sha256', None)
+${publishIntent}
+before = tree()
+for result in (inspect(), retire(p)):
+    assert result.get('reason') == 'target-digest-missing-fresh-approval-required', result
+assert tree() == before
+`),
+);
+
+NodeTest.test("reconciliation and unlink reject same-length edits with restored mtime", () =>
+  databasePython(String.raw`
+${renumberedPlan}
+${publishIntent}
+path = pairs[0] / 'state.sqlite'
+info = path.stat()
+original = database_unlink
+def change_before_unlink(pair, identity, target, **options):
+    path.write_bytes(b'[]')
+    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+    assert path.stat().st_ino == info.st_ino and path.stat().st_size == info.st_size
+    original(pair, identity, target, **options)
+database_unlink = change_before_unlink
+result = retire(p)
+assert result.get('reason') == 'target-content-changed', result
+assert path.read_bytes() == b'[]'
+before = tree()
+assert inspect()['reason'] == 'target-content-changed'
+assert tree() == before
+`),
+);
+
+NodeTest.test("an edit through a writer left open across quarantine holds after hashing", () =>
+  databasePython(String.raw`
+p = ready()
+path = pairs[0] / 'state.sqlite'
+info = path.stat()
+original = database_stream_digest
+with path.open('r+b', buffering=0) as writer:
+    def edit(stream, metadata):
+        result = original(stream, metadata)
+        if metadata['inode'] == str(info.st_ino) and not path.exists():
+            hashed, deadline = os.fstat(writer.fileno()).st_ctime_ns, time.monotonic() + 5
+            writer.write(b'[]')
+            os.utime(writer.fileno(), ns=(info.st_atime_ns, info.st_mtime_ns))
+            # Linux before 6.13 stamps ctime once per tick; wait until this edit is visible.
+            while os.fstat(writer.fileno()).st_ctime_ns == hashed and time.monotonic() < deadline:
+                os.utime(writer.fileno(), ns=(info.st_atime_ns, info.st_mtime_ns))
+        return result
+    database_stream_digest = edit
+    result = retire(p)
+assert result.get('reason') == 'target-changed-after-hash', result
+assert path.read_bytes() == b'[]' and path.stat().st_ino == info.st_ino
+assert inspect()['reason'] == 'target-content-changed'
+`),
+);
+
+NodeTest.test(
+  "a replacement at the public name after stat preserves both files and holds resume",
+  () =>
+    databasePython(String.raw`
+p = ready()
+pair = pairs[0]
+path = pair / 'state.sqlite'
+info = path.stat()
+original = os.stat
+def replace(name, *args, **kwargs):
+    result = original(name, *args, **kwargs)
+    if kwargs.get('dir_fd') is not None and result.st_ino == info.st_ino:
+        with path.open('xb') as replacement: replacement.write(b'new')
+    return result
+os.stat = replace
+try: result = retire(p)
+finally: os.stat = original
+assert result.get('reason') == 'target-quarantine-conflict', result
+private, = pair.glob('.state.sqlite.retiring-*')
+assert private.stat().st_ino == info.st_ino and private.read_bytes() == b'{}'
+assert path.read_bytes() == b'new'
+before = tree()
+assert inspect()['reason'] == retire(p)['reason'] == 'target-quarantine-conflict'
+assert tree() == before
+path.rename(root / 'replacement')
+assert ready() == p
+complete(p)
+assert (root / 'replacement').read_bytes() == b'new'
+`),
+);
+
+NodeTest.test("a substituted target at isolation is restored without deleting either inode", () =>
+  databasePython(String.raw`
+p = ready()
+path = pairs[0] / 'state.sqlite'
+original = database_move_exclusive
+def replace(parent, source, destination):
+    if source == path.name:
+        path.rename(root / 'approved')
+        path.write_bytes(b'{}')
+    original(parent, source, destination)
+database_move_exclusive = replace
+result = retire(p)
+assert result.get('reason') == 'target-identity-changed', result
+assert path.read_bytes() == (root / 'approved').read_bytes() == b'{}'
+assert path.stat().st_ino != (root / 'approved').stat().st_ino
+`),
+);
+
+NodeTest.test("orphan quarantine holds generic cleanup even without pair metadata", () =>
+  databasePython(String.raw`
+p = ready()
+pair = pairs[1]
+private = pair / ('.state.sqlite.retiring-' + p + '.' + '1' * 32)
+(pair / 'state.sqlite').rename(private)
+for missing in (False, True):
+    if missing: (pair / 'pair.json').rename(root / 'saved-pair')
+    before = tree()
+    result = propose_install_retention()
+    assert result['status'] == 'held' and result['field'] == 'targets.quarantine', result
+    assert tree() == before and private.read_bytes() == b'{}'
+`),
+);
+
+NodeTest.test(
+  "approval, preflight and isolated unlink each hash once and reject forged hashes",
+  () =>
+    databasePython(String.raw`
+original = database_stream_digest
+reads = []
+def count(stream, metadata):
+    reads.append(metadata['inode'])
+    return original(stream, metadata)
+database_stream_digest = count
+install_retention_plan()
+assert not reads
+plan = database_fresh_plan(active, database_selection(selection))
+hashes = ''.join(t['sha256'] for s in plan['snapshots'] for t in s['targets'])
+p = retirement_digest(plan)
+before = tree()
+bad = database_retirement_command(True, selection, p, approved_hashes='0' * len(hashes))
+assert bad['status'] == 'refused' and tree() == before, bad
+result = database_retirement_command(True, selection, p, approved_hashes=hashes)
+assert result['status'] == 'retired', result
+assert len(set(reads)) == 9 and all(reads.count(i) == 3 for i in reads), reads
+`),
+);
+
+NodeTest.test("retention cannot skip an unreadable recovery or selection gate", () =>
+  databasePython(String.raw`
+runtime = manifest_path.parent
+updates = runtime / 'jones-updates'
+warm = pairs[2].parent
+receipt = pairs[0].parent
+common = [runtime / DATABASE_RETIREMENT_STORE, runtime / 'jones-maintenance', manual, warm_root,
+          runtime / 'jones-install-retention']
+retention = [live / 'settings.json', pairs[0] / 'pair.json', receipt / MANUAL_BUNDLE_RETIREMENT,
+             manifest_path.with_name(manifest_path.name + '.superseded'), updates / 'staging', updates / 'attempt-selections']
+admission = [receipt / MANUAL_ABORT, warm / 'retirement-intent.json', warm / 'prepare-dispatched.json',
+             warm / 'journal.json', warm / 'intent.json']
+p = ready()
+assert install_retention_plan()['mode'] == 'propose'
+original = os.lstat
+before = tree()
+for failed in common + retention + admission:
+    for code in (errno.EIO, errno.EACCES):
+        def lookup(path, *args, **kwargs):
+            if path == failed: raise OSError(code, 'injected', str(failed))
+            return original(path, *args, **kwargs)
+        os.lstat = lookup
+        try:
+            if failed in common + retention:
+                result = install_retention_summary()
+                assert result['status'] == 'held', (failed, result)
+            if failed in common + admission:
+                result = retire(p)
+                assert result['status'] == 'refused', (failed, result)
+        finally: os.lstat = original
+        assert tree() == before, failed
+`),
+);
+
+for (const resumed of [false, true]) {
+  NodeTest.test(
+    `retirement preflights a changed later WAL before any effect (resumed=${resumed})`,
+    () =>
+      databasePython(String.raw`
+plan = database_fresh_plan(active, database_selection(selection))
+p = retirement_digest(plan)
+hashes = ''.join(t['sha256'] for s in plan['snapshots'] for t in s['targets'])
+if ${resumed ? "True" : "False"}:
+    directory = manifest_path.parent / DATABASE_RETIREMENT_STORE
+    directory.mkdir()
+    (directory / (p + '.json')).write_bytes(database_record(plan, p, 'intent'))
+    (pairs[0] / DATABASE_RETIREMENT_MARKER).write_bytes(database_marker(plan['snapshots'][0], p, 'retiring'))
+    (pairs[0] / 'state.sqlite').unlink()
+for pair in (pairs[0], pairs[-1]):
+    path = pair / 'state.sqlite-wal'
+    info = path.stat()
+    path.write_bytes(b'[]')
+    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+    before = tree()
+    result = database_retirement_command(True, selection, p, approved_hashes=hashes)
+    assert result.get('reason') == 'target-content-changed', result
+    assert tree() == before, result
+    path.write_bytes(b'{}')
+    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+complete(p)
+`),
+  );
+}
+
+NodeTest.test("marker and target lookup errors hold retirement", () =>
+  databasePython(String.raw`
+import errno
+pair = pairs[0]
+marker = pair / DATABASE_RETIREMENT_MARKER
+target = pair / 'state.sqlite'
+raw = (pair / 'pair.json').read_bytes()
+plan = database_fresh_plan(active, database_selection(selection))
+marker.write_bytes(database_marker(plan['snapshots'][0], retirement_digest(plan), 'retired'))
+original = os.lstat
+for failed, field in ((marker, 'marker'), (target, 'targets.state.sqlite')):
+    for code in (errno.EIO, errno.EACCES):
+        def lookup(path, *args, **kwargs):
+            if path == failed: raise OSError(code, 'injected')
+            return original(path, *args, **kwargs)
+        os.lstat = lookup
+        try: database_marker_state(pair, 'manual', pair.parent.name, raw)
+        except RetentionHold as error:
+            assert error.details['field'] == field + '.lookup.' + errno.errorcode[code], error
+        else: raise AssertionError('lookup error treated as absence')
+        finally: os.lstat = original
+`),
+);
+
+NodeTest.test("retired markers survive device renumbering but reject identity drift", () =>
+  databasePython(String.raw`
+complete(ready())
+for pair in pairs:
+    marker = pair / DATABASE_RETIREMENT_MARKER
+    value = read(marker)
+    value['pairIdentity'][0] += 4
+    value['pairFile']['device'] = str(value['pairIdentity'][0])
+    durable(marker, value)
+    assert propose_install_retention()['mode'] == 'propose'
+    def check(field):
+        held = install_retention_summary()
+        assert held['reason'] == 'marker-identity-mismatch:' + value['store'] + ':' + pair.parent.name + ':' + field, held
+        assert held['path'] == str(marker) and held['field'] == field, held
+    durable(marker, dict(value, pairIdentity=[0, value['pairIdentity'][1] + 1]))
+    check('pairIdentity.inode')
+    durable(marker, dict(value, pairFile=dict(value['pairFile'], inode='0')))
+    check('pairFile.inode')
+    durable(marker, dict(value, pairSha256='0' * 64))
+    check('pairSha256')
+    durable(marker, value)
+    path = pair / 'pair.json'
+    raw = path.read_bytes()
+    path.write_bytes(raw + b' ')
+    check('pairSha256')
+    path.write_bytes(raw)
+    os.utime(path, ns=(value['pairFile']['mtimeNs'], value['pairFile']['mtimeNs']))
+    original = retention_identity
+    def changed(path):
+        device, inode = original(path)
+        return [device + int(path == pair), inode]
+    retention_identity = changed
+    try: check('pairIdentity.volume')
+    finally: retention_identity = original
+`),
+);
 
 for (const store of ["manual", "warm"]) {
   for (const state of ["retiring", "scratch", "present", "hash", "retired"]) {
@@ -952,7 +1260,9 @@ if '${state}' == 'retired':
 else:
     for reader in ([warm_retention_inventory] if '${store}' == 'warm' else []) + [install_retention_plan, lambda: retirement_context(active, 'c' * 64)]:
         try: reader()
-        except RuntimeError as error: assert 'Unsettled database retirement' in str(error), str(error)
+        except RuntimeError as error:
+            field = {'retiring': 'status', 'scratch': 'publication', 'present': 'targets.present', 'hash': 'pairSha256'}['${state}']
+            assert str(error) == 'marker-identity-mismatch:${store}:' + pair.parent.name + ':' + field, str(error)
         else: raise AssertionError('generic reader accepted unsettled marker')
 `),
     );
@@ -967,7 +1277,7 @@ p = ready(); plan = database_fresh_plan(active, database_selection(selection))
 directory = manifest_path.parent / DATABASE_RETIREMENT_STORE; directory.mkdir()
 rec = directory / (p + '.json'); rec.write_bytes(database_record(plan, p, 'intent'))
 try: install_retention_plan()
-except RuntimeError as error: assert 'Unsettled database retirement' in str(error)
+except RetentionHold as error: assert str(error) == 'database-retirement-pending:' + p and error.details['field'] == 'status'
 else: raise AssertionError('pending record accepted')
 rec.unlink(); directory.rmdir()
 make_backup('warm', 'e' * 64, dict(active, generation='f' * 64, transactionId='f' * 64))
@@ -1133,6 +1443,58 @@ async function lineagePython(body) {
     });
   });
 }
+
+NodeTest.test("device renumbering leaves closure digests and bundle approvals unchanged", () =>
+  lineagePython(String.raw`
+plan = install_retention_plan()
+class Renumbered:
+    def __init__(self, info):
+        self.info = info
+        self.st_dev = info.st_dev + 4
+    def __getattr__(self, key): return getattr(self.info, key)
+def renumber(fn):
+    return lambda *args, **kwargs: Renumbered(fn(*args, **kwargs))
+os.stat, os.lstat, os.fstat = map(renumber, (os.stat, os.lstat, os.fstat))
+if hasattr(pathlib, '_NormalAccessor'):  # Python 3.9 (macOS) paths keep their own references.
+    pathlib._NormalAccessor.stat, pathlib._NormalAccessor.lstat = staticmethod(os.stat), staticmethod(os.lstat)
+assert install_retention_plan() == plan
+`),
+);
+
+NodeTest.test(
+  "a damaged marker excludes its pair from the estimate and still reports stale pins",
+  () =>
+    lineagePython(String.raw`
+retire_database('w1')
+marker = manual / W['w1'] / 'previous-pair' / DATABASE_RETIREMENT_MARKER
+durable(marker, dict(read(marker), pairSha256='0' * 64))
+durable(manifest_path.parent / 'jones-updates' / 'attempt-selections' / 'one.json', {'transactionId': 'a' * 64})
+before = tree()
+held = propose_install_retention()
+assert held['status'] == 'held' and held['reclaimableBytes'] == 2 * (1001 + 6), held
+assert [item['reason'] for item in held['issues']] == [
+    'marker-identity-mismatch:manual:' + W['w1'] + ':pairSha256', 'stale-attempt-selection:one->missing:' + 'a' * 64], held
+assert tree() == before
+`),
+);
+
+NodeTest.test(
+  "stale attempt selections hold cleanup and account for eligible bytes without mutation",
+  () =>
+    lineagePython(String.raw`
+directory = manifest_path.parent / 'jones-updates' / 'attempt-selections'
+for letter in 'ab': durable(directory / (letter + '.json'), {'transactionId': letter * 64})
+since = '2026-12-01T00:00:00Z'
+durable(manifest_path.parent / 'jones-install-retention-status.json', {'operation': 'install-retention-gc', 'status': 'held', 'heldSince': since})
+before = tree()
+held = propose_install_retention()
+assert held['heldSince'] == since, held
+assert held['status'] == 'held' and held['reclaimableBytes'] == 3003 + 3 * 6, held
+assert held['issues'] == [{'reason': 'stale-attempt-selection:' + letter + '->missing:' + letter * 64,
+        'field': 'transactionId', 'path': str(directory / (letter + '.json'))} for letter in 'ab'], held
+assert tree() == before
+`),
+);
 
 NodeTest.test(
   "R1: superseded legacy and runtime bundles retire with markers; the newest rollback pair stays",
@@ -1327,6 +1689,191 @@ async function automaticRetentionFixture(root, setup = "") {
   return { manifestPath, calls, run };
 }
 
+// Four manual installs, then two automatic updates with the selection and attempt records they leave behind.
+const mixedSeed = String.raw`
+updates = manifest_path.parent / 'jones-updates'
+transactions = updates / 'transactions'
+def journal(digit, at, **fields):
+    path = transactions / (digit * 64) / 'journal.json'
+    durable(path, dict(read(path) if path.exists() else {}, **fields))
+    os.utime(path, ns=(at, at))
+def automatic(digit, prior, at):
+    identifier, handle = digit * 64, 'abcdef'[int(digit) % 6] * 64
+    directory = transactions / identifier
+    directory.mkdir(parents=True)
+    pair_state(prior, directory / 'previous-pair')
+    selection = updates / 'staging' / (digit + '.json')
+    durable(selection, {'active': prior, 'app': {'handle': handle}})
+    sha = digest(selection)
+    key = hashlib.sha256((str(selection) + '\n' + sha).encode()).hexdigest()
+    durable(updates / 'attempt-selections' / (key + '.json'),
+            {'protocol': 1, 'transactionId': identifier, 'stagedHandle': handle, 'selectionPath': str(selection), 'selectionSha256': sha, 'expected': prior})
+    claim = preparation_claim(prior, handle, identifier, selection, sha)
+    for name, value in (('prepare-intent.json', claim), ('prepare-dispatched.json', claim), ('continuation.json', dict(claim, prepared=True))):
+        durable(directory / name, value)
+    intent = {'protocol': 1, 'transactionId': identifier, 'expected': prior, 'staged': {'handle': handle},
+              'continuationReceipt': str(directory / 'continuation.json'), 'processes': [{'pid': 1, 'identity': 'synthetic'}], 'listener': 'synthetic'}
+    durable(directory / 'intent.json', intent)
+    journal(digit, at, intent=intent, phase='resumed', pairedState=str(directory / 'previous-pair'))
+    return dict(base, generation=identifier, transactionId=identifier)
+fifth = automatic('5', manifest_for('x'), 5 * 10 ** 18)
+sixth = automatic('6', fifth, 6 * 10 ** 18)
+durable(manifest_path, sixth)
+older = ['manual:' + W[name] for name in chain] + ['warm:' + '5' * 64]
+running = 'warm:' + '6' * 64
+def offered(): return install_retention_plan()['databaseCandidates']
+def kept(): return {value['snapshot']: value['reason'] for value in install_retention_plan()['preservedDatabases']}
+def copy(snapshot): return database_directory(*snapshot.split(':')) / 'previous-pair' / 'state.sqlite'
+`;
+const mixedPython = (body) => lineagePython(`${mixedSeed}\n${body}`);
+
+NodeTest.test("R2: only the running version's database copy stays across mixed installs", () =>
+  mixedPython(String.raw`
+plan = install_retention_plan()
+assert plan['mode'] == 'propose' and plan['databaseCandidates'] == older and plan['preservedDatabases'] == [], plan
+assert plan['databaseBytes'] == 6 * len(older), plan['databaseBytes']
+assert install_retention_summary()['databaseBytes'] == plan['databaseBytes']
+# The proposal never widens what startup retires without the setting.
+assert plan['snapshot']['warmKeep'] == ['5' * 64, '6' * 64] and plan['candidates'] == []
+result = retirement_command('inspect-retirement', sixth, '5' * 64)
+assert result['reason'] == 'protected-recovery-parent', result
+# A manual install over automatic updates moves the kept copy to that install.
+W['y'] = '7' * 64
+earlier = manifest_for
+prior_of = lambda name: 'sixth'
+manifest_for = lambda name: sixth if name == 'sixth' else earlier(name)
+install('y', 7 * 10 ** 18)
+durable(manifest_path, manifest_for('y'))
+assert offered() == older + [running] and kept() == {}, (offered(), kept())
+assert copy('manual:' + W['y']).exists()
+`),
+);
+
+NodeTest.test("R2: nothing is offered unless the running version's own copy is intact", () =>
+  mixedPython(String.raw`
+pair = copy(running).parent
+unproved = {running: 'running-version-copy-unproved'}
+for name in ('state.sqlite', 'state.sqlite-wal', 'environment-id'):
+    (pair / name).rename(root / 'saved')
+    assert offered() == [] and kept() == unproved, name
+    (root / 'saved').rename(pair / name)
+os.link(copy(running), root / 'second-link')
+assert offered() == [] and kept() == unproved
+(root / 'second-link').unlink()
+assert offered() == older
+journal('6', 6 * 10 ** 18, recoveryReserveCleanup='held')
+assert offered() == []
+journal('6', 6 * 10 ** 18, recoveryReserveCleanup='released')
+assert offered() == older
+ready = database_retirement_command(False, [running])
+assert database_retirement_command(True, [running], ready['planSha256'])['status'] == 'retired'
+assert offered() == [] and kept() == unproved
+durable(manifest_path, dict(sixth, generation='bootstrap', transactionId='bootstrap'))
+assert offered() == []
+`),
+);
+
+NodeTest.test("R2: a missing or damaged install record keeps every copy", () =>
+  mixedPython(String.raw`
+previous = transactions / ('5' * 64)
+for path in (manual / W['w2'] / 'receipt.json', previous / 'journal.json', previous / 'previous-pair' / 'pair.json'):
+    raw, info = path.read_bytes(), path.stat()
+    for damage in (None, b'{', b'{}'):
+        path.unlink(missing_ok=True)
+        if damage is not None: path.write_bytes(damage)
+        before = tree()
+        held = propose_install_retention()
+        assert held['status'] == 'held' and 'databaseCandidates' not in held, (path, damage, held)
+        assert tree() == before
+    path.write_bytes(raw)
+    os.utime(path, ns=(info.st_mtime_ns, info.st_mtime_ns))
+assert offered() == older
+# Damage confined to one copy keeps that copy without holding the others.
+(copy(older[0]).parent / 'state.sqlite-shm').unlink()
+(copy(older[4]).parent / 'state.sqlite-wal').rename(root / 'saved')
+assert offered() == older[1:4] and kept() == {older[0]: 'unproved', older[4]: 'unproved'}, (offered(), kept())
+`),
+);
+
+NodeTest.test("R2: unresolved installs, live selections and newer copies stay pinned", () =>
+  mixedPython(String.raw`
+def without(name): return [value for value in older if value != 'manual:' + W[name]]
+journal('5', 5 * 10 ** 18, recoveryReserveCleanup='held')
+assert offered() == older[:3] and kept() == {'manual:' + W['x']: 'pinned'}, (offered(), kept())
+journal('5', 5 * 10 ** 18, recoveryReserveCleanup='released')
+assert offered() == older
+# A selection for a version no finished install replaced can still be acted on.
+pending = updates / 'staging' / 'pending.json'
+durable(pending, {'active': dict(manifest_for('w2'), generation='unreplaced')})
+assert offered() == without('w2') and kept() == {'manual:' + W['w2']: 'pinned'}, (offered(), kept())
+pending.unlink()
+saved = manifest_path.with_name(manifest_path.name + '.superseded')
+durable(saved, manifest_for('w3')); os.utime(saved, ns=(7 * 10 ** 18,) * 2)
+assert offered() == without('w3') and kept() == {'manual:' + W['w3']: 'pinned'}, (offered(), kept())
+# A later finished install over the saved version ends its use.
+os.utime(saved, ns=(5 * 10 ** 18,) * 2)
+assert offered() == older and kept() == {}, (offered(), kept())
+durable(saved, dict(manifest_for('w3'), generation='unreplaced')); os.utime(saved, ns=(5 * 10 ** 18,) * 2)
+assert offered() == without('w3'), offered()
+saved.unlink()
+for at in (6 * 10 ** 18, 8 * 10 ** 18):
+    stamp('w1', at)
+    assert offered() == older[1:], at
+`),
+);
+
+NodeTest.test("R2: after a rollback the version running again keeps its own copy", () =>
+  mixedPython(String.raw`
+journal('6', 6 * 10 ** 18, phase='rolled-back')
+durable(manifest_path, fifth)
+assert offered() == older[:4] and kept() == {}, (offered(), kept())
+`),
+);
+
+NodeTest.test("R2: approved cleanup removes automatic and manual copies one at a time", () =>
+  fixture(async (root) => {
+    const { manifestPath, calls, run } = await automaticRetentionFixture(root, mixedSeed);
+    const runtime = NodePath.dirname(manifestPath);
+    const files = async (snapshot) => {
+      const [store, id] = snapshot.split(":");
+      const parent = store === "manual" ? "jones-manual-installs" : "jones-updates/transactions";
+      return (await NodeFSP.readdir(NodePath.join(runtime, parent, id, "previous-pair"))).sort();
+    };
+    const older = ["1", "2", "3", "4"].map((digit) => `manual:${digit.repeat(64)}`);
+    older.push(`warm:${"5".repeat(64)}`);
+    const running = `warm:${"6".repeat(64)}`;
+    const complete = await files(running);
+    NodeAssert.strict.ok(complete.includes("state.sqlite"));
+
+    const proposed = await runBoundedInstallRetention({ manifestPath, helper: run });
+    NodeAssert.strict.equal(proposed.status, "proposed", JSON.stringify(proposed));
+    NodeAssert.strict.equal(proposed.pending.databaseSnapshots, older.length);
+    for (const snapshot of older)
+      NodeAssert.strict.deepEqual(await files(snapshot), complete, snapshot);
+
+    await NodeFSP.writeFile(
+      NodePath.join(root, "userdata", "settings.json"),
+      JSON.stringify({ storageCleanup: { installRetention: "retire" } }),
+      { mode: 0o600 },
+    );
+    calls.length = 0;
+    const retired = await runBoundedInstallRetention({ manifestPath, helper: run });
+    NodeAssert.strict.equal(retired.status, "retired", JSON.stringify(retired));
+    NodeAssert.strict.deepEqual(retired.retiredDatabaseSnapshots, older);
+    const removals = calls.filter((call) => call === "--retire-database-snapshots");
+    NodeAssert.strict.equal(removals.length, older.length);
+    for (const snapshot of older)
+      NodeAssert.strict.deepEqual(
+        await files(snapshot),
+        ["database-retirement.json", "environment-id", "pair.json"],
+        snapshot,
+      );
+    NodeAssert.strict.deepEqual(await files(running), complete);
+    const again = await runBoundedInstallRetention({ manifestPath, helper: run });
+    NodeAssert.strict.equal(again.status, "clean", JSON.stringify(again));
+  }),
+);
+
 for (const drift of ["active rollback", "new pin", "proposal mode"]) {
   NodeTest.test(`R1: automatic database retirement holds on ${drift}`, () =>
     fixture(async (root) => {
@@ -1340,7 +1887,8 @@ for name in chain[:-1]: previous_of(name).rename(root / name)
       const runtime = NodePath.dirname(manifestPath);
       const manual = NodePath.join(runtime, "jones-manual-installs");
       const active = JSON.parse(await NodeFSP.readFile(manifestPath, "utf8"));
-      const id = "3".repeat(64);
+      // Copies retire oldest first, so the drift names the first one.
+      const id = "1".repeat(64);
       const rollback = { ...active, generation: id, transactionId: `manual-${id}` };
       const beforeInspect = drift === "proposal mode";
       const helper = async (args) => {
@@ -1352,6 +1900,7 @@ for name in chain[:-1]: previous_of(name).rename(root / name)
             await NodeFSP.writeFile(manifestPath, JSON.stringify(rollback));
           } else if (drift === "new pin") {
             await NodeFSP.writeFile(`${manifestPath}.superseded`, JSON.stringify(rollback));
+            await NodeFSP.utimes(`${manifestPath}.superseded`, 5e9, 5e9);
           }
         }
         return run(args);
@@ -1386,7 +1935,12 @@ for name in chain[:-1]: previous_of(name).rename(root / name)
 NodeTest.test("R1: automatic bounded GC retires through the real helper, then is a no-op", () =>
   fixture(async (root) => {
     const { manifestPath, calls, run } = await automaticRetentionFixture(root);
-    const gc = () => runBoundedInstallRetention({ manifestPath, helper: run });
+    const helper = (args) => {
+      if (args[0] === "--retire-database-snapshots")
+        NodeAssert.strict.ok(args.includes("--target-hashes"));
+      return run(args);
+    };
+    const gc = () => runBoundedInstallRetention({ manifestPath, helper });
     const rollbackRoot = NodePath.join(root, "runtime", "jones-rollbacks");
     const previous = (id) =>
       id === "bootstrap"
@@ -1466,3 +2020,696 @@ NodeTest.test("R1: automatic bounded GC retires through the real helper, then is
     NodeAssert.strict.ok(await exists(previous(ids[2])));
   }),
 );
+
+const renumberSeed = String.raw`
+class Renumbered:
+    def __init__(self, info): self.info, self.st_dev = info, info.st_dev + 4
+    def __getattr__(self, key): return getattr(self.info, key)
+def renumber():
+    # macOS can give the same volume another device number after a restart.
+    def moved(call): return lambda *args, **kwargs: Renumbered(call(*args, **kwargs))
+    os.stat, os.lstat, os.fstat = map(moved, (os.stat, os.lstat, os.fstat))
+    if hasattr(pathlib, '_NormalAccessor'):  # Python 3.9 (macOS) paths keep their own references.
+        pathlib._NormalAccessor.stat, pathlib._NormalAccessor.lstat = staticmethod(os.stat), staticmethod(os.lstat)
+def stopped_during(work, reached):
+    # Run work in a child that dies at the first moment reached() holds, like a quit or power loss.
+    pid = os.fork()
+    if pid == 0:
+        for name in ('fsync', 'unlink', 'rmdir', 'replace'):
+            def patched(call):
+                def run(*args, **kwargs):
+                    if reached(): os._exit(91)
+                    return call(*args, **kwargs)
+                return run
+            setattr(os, name, patched(getattr(os, name)))
+        work()
+        os._exit(92)
+    assert os.WEXITSTATUS(os.waitpid(pid, 0)[1]) == 91, 'the stop point was never reached'
+`;
+const backlogSeed = `${mixedSeed}${renumberSeed}`;
+const backlogPython = (body) => lineagePython(`${backlogSeed}\n${body}`);
+
+const historySeed = String.raw`
+gone = dict(base, generation='manual-lost', transactionId='manual-' + 'e' * 64)
+def attempt(expected=gone, at=2 * 10 ** 18, selection=None, target='d' * 64, **fields):
+    selection = selection or updates / 'staging' / 'spent.json'
+    key = hashlib.sha256((str(selection) + '\n' + 'c' * 64).encode()).hexdigest()
+    path = updates / 'attempt-selections' / (key + '.json')
+    durable(path, dict({'protocol': 1, 'transactionId': target, 'stagedHandle': 'b' * 64, 'selectionPath': str(selection),
+                        'selectionSha256': 'c' * 64, 'expected': expected}, **fields))
+    os.utime(path, ns=(at, at))
+    return path
+def replaces(name, expected):
+    # The install stays finished; only the version it replaced left the store.
+    pair = manual / W[name] / 'previous-pair' / 'pair.json'
+    durable(pair, dict(read(pair), expected=expected))
+    rewrite(name, originalManifest=json.dumps(expected))
+def held(reason):
+    value = propose_install_retention()
+    assert value['status'] == 'held' and reason in value['reason'], value
+`;
+
+NodeTest.test(
+  "B1: finished records that name vanished installs stop blocking and stay on disk",
+  () =>
+    backlogPython(String.raw`
+${historySeed}
+keep = install_retention_plan()['snapshot']['warmKeep']
+spent = [attempt(), attempt(target='5' * 64, selection=updates / 'staging' / 'second.json')]
+replaces('w1', gone)
+before = tree()
+plan = install_retention_plan()
+assert plan['databaseCandidates'] == older and plan['preservedDatabases'] == [], plan
+assert plan['snapshot']['warmKeep'] == keep and plan['candidates'] == []
+result = retirement_command('inspect-retirement', sixth, '5' * 64)
+assert result['reason'] == 'protected-recovery-parent', result
+assert install_retention_summary()['status'] == 'proposed'
+assert tree() == before and all(path.exists() for path in spent)
+for path in spent: path.unlink()
+replaces('w1', dict(base, generation='f' * 64, transactionId='f' * 64))
+assert offered() == older
+`),
+);
+
+NodeTest.test("B1: a vanished install still blocks while anything current could use it", () =>
+  backlogPython(String.raw`
+${historySeed}
+stale, manual_gone = 'stale-attempt-selection:', 'Missing manual recovery generation'
+staged = updates / 'staging' / 'spent.json'
+for variant in (dict(at=6 * 10 ** 18), dict(at=9 * 10 ** 18), dict(expected=sixth), dict(extra=True), dict(protocol=2),
+                dict(stagedHandle='short'), dict(selection=root / 'elsewhere.json'),
+                dict(expected=dict(gone, environmentId='other'))):
+    path = attempt(**variant); held(stale); path.unlink()
+path = attempt(); durable(staged, {'active': manifest_for('x')}); held(stale)
+staged.unlink(); assert offered() == older
+renamed = path.rename(path.with_name('0' * 64 + '.json')); held(stale); renamed.unlink()
+# Unreadable is never proof.
+path = attempt(); path.write_bytes(b'{'); assert propose_install_retention()['status'] == 'held'; path.unlink()
+# Something current names it: the running manifest, a live selection or an unresolved install.
+attempt()
+durable(manifest_path, dict(sixth, previous=gone)); held(manual_gone); durable(manifest_path, sixth)
+durable(staged.with_name('live.json'), {'active': gone}); held(manual_gone); staged.with_name('live.json').unlink()
+replaces('w1', gone); rewrite('w1', phase='held'); held(manual_gone); rewrite('w1', phase='launched')
+# The record is not older than the running install, or that install is not proved.
+stamp('w1', 6 * 10 ** 18); held(manual_gone); stamp('w1', 10 ** 18)
+assert offered() == older
+durable(manifest_path, dict(sixth, generation='bootstrap', transactionId='bootstrap')); held('missing')
+`),
+);
+
+NodeTest.test("B2: a retirement marker must describe every file it says was removed", () =>
+  backlogPython(String.raw`
+retire_database('w1')
+marker = manual / W['w1'] / 'previous-pair' / DATABASE_RETIREMENT_MARKER
+complete = read(marker)
+def targets(change): durable(marker, dict(complete, targets=[change(dict(item)) for item in complete['targets']]))
+# Released markers without content digests stay accepted.
+targets(lambda item: {key: value for key, value in item.items() if key != 'sha256'})
+assert offered() == older[1:]
+for change in ([lambda item, key=key: {name: value for name, value in item.items() if name != key} for key in ('device', 'inode', 'bytes', 'mode', 'mtimeNs')]
+               + [lambda item: dict(item, bytes='2'), lambda item: dict(item, inode=1), lambda item: dict(item, sha256='x'), lambda item: dict(item, note=1)]):
+    targets(change)
+    before = tree(); value = propose_install_retention()
+    assert value['reason'] == 'marker-identity-mismatch:manual:' + W['w1'] + ':targets.state.sqlite', value
+    assert tree() == before
+durable(marker, complete)
+assert offered() == older[1:]
+`),
+);
+
+const stopPoints = {
+  "the plan was published":
+    "store.exists() and any(path.suffix == '.json' for path in store.iterdir())",
+  "the copy was marked": "(pair / DATABASE_RETIREMENT_MARKER).exists()",
+  "the file was isolated": "any(pair.glob('.state.sqlite.retiring-*'))",
+  "the file was removed":
+    "(pair / DATABASE_RETIREMENT_MARKER).exists() and not (pair / 'state.sqlite').exists() and not any(pair.glob('.state.sqlite.retiring-*'))",
+};
+for (const [name, reached] of Object.entries(stopPoints)) {
+  NodeTest.test(`B3: a cleanup stopped after ${name} finishes at the next approved start`, () =>
+    backlogPython(String.raw`
+enable_retire()
+snapshot, store = older[4], manifest_path.parent / DATABASE_RETIREMENT_STORE
+pair = copy(snapshot).parent
+ready = database_retirement_command(False, [snapshot], automatic=True)
+def work(): database_retirement_command(True, [snapshot], ready['planSha256'], automatic=True, approved_hashes=ready['targetHashes'])
+stopped_during(work, lambda: ${reached})
+renumber()
+value = propose_install_retention()
+assert value['status'] == 'held' and value['resumable'] and value['mode'] == 'retire', value
+# Without the standing approval nothing more happens.
+durable(live / 'settings.json', {})
+before = tree()
+try: resume_install_retention()
+except RuntimeError as error: assert 'Propose mode' in str(error), str(error)
+else: raise AssertionError('cleanup resumed without approval')
+assert tree() == before and propose_install_retention()['mode'] == 'propose'
+enable_retire()
+result = resume_install_retention()
+assert result['status'] == 'resumed' and result['effects'] == [snapshot] and result['databaseBytes'] == 6, result
+assert sorted(child.name for child in pair.iterdir()) == [DATABASE_RETIREMENT_MARKER, 'environment-id', 'pair.json']
+assert offered() == older[:4] and copy(running).exists()
+assert resume_install_retention()['effects'] == []
+`),
+  );
+}
+
+NodeTest.test("B3: an interrupted copy that is needed again is kept", () =>
+  backlogPython(String.raw`
+enable_retire()
+snapshot = older[4]
+ready = database_retirement_command(False, [snapshot], automatic=True)
+def work(): database_retirement_command(True, [snapshot], ready['planSha256'], automatic=True, approved_hashes=ready['targetHashes'])
+stopped_during(work, lambda: (copy(snapshot).parent / DATABASE_RETIREMENT_MARKER).exists())
+durable(manifest_path, fifth)
+before = tree()
+try: resume_install_retention()
+except RuntimeError as error: assert 'no longer matches the running install' in str(error), str(error)
+else: raise AssertionError('the running copy was removed')
+assert tree() == before and copy(snapshot).exists()
+`),
+);
+
+for (const [size, keep] of [
+  ["none", 0],
+  ["part", 60],
+  ["all", undefined],
+]) {
+  NodeTest.test(`B3: a plan that was never published (${size} written) does not block`, () =>
+    backlogPython(String.raw`
+enable_retire()
+snapshot, store = older[0], manifest_path.parent / DATABASE_RETIREMENT_STORE
+plan = database_fresh_plan(sixth, database_selection([snapshot]))
+for item in [plan['snapshots'][0]['pairFile']] + plan['snapshots'][0]['targets']: item['device'] = '1'
+key = retirement_digest(plan)
+store.mkdir()
+scratch = database_scratch(store / (key + '.json'), key, 'intent')
+scratch.write_bytes(database_record(plan, key, 'intent')[:${keep ?? "None"}])
+assert offered() == older
+ready = database_retirement_command(False, [snapshot], automatic=True)
+assert ready['status'] == 'ready' and ready['planSha256'] != key and scratch.exists(), ready
+done = database_retirement_command(True, [snapshot], ready['planSha256'], automatic=True, approved_hashes=ready['targetHashes'])
+assert done['status'] == 'retired' and not scratch.exists() and offered() == older[1:], done
+for name, raw in (('.' + key + '.json.intent-' + key + '.pending', b'foreign'), ('.' + key + '.json.retired-' + key + '.pending', b'')):
+    (store / name).write_bytes(raw)
+    assert propose_install_retention()['reason'] == 'database-retirement-pending:' + key, name
+    (store / name).unlink()
+`),
+  );
+}
+
+for (const [effect, reached] of [
+  [
+    "bundle",
+    "marker.exists() and not (previous_of('w1') / 'Contents' / 'MacOS' / 'Jones').exists()",
+  ],
+  ["bundle-gone", "marker.exists() and not previous_of('w1').exists()"],
+  ["receipt", "marker.exists() and not (lone / 'receipt.json').exists()"],
+  ["receipt-gone", "marker.exists() and not lone.exists()"],
+]) {
+  NodeTest.test(`B4: a stopped ${effect} removal finishes, a failed one never repeats`, () =>
+    backlogPython(String.raw`
+enable_retire()
+lone, audit = manual / ('a' * 64), manifest_path.parent / 'jones-install-retention'
+if '${effect}'.startswith('receipt'):
+    shutil.copytree(manual / W['w1'], lone)
+    durable(lone / 'receipt.json', {'protocol': 1, 'operation': 'manual-install', 'transactionId': 'a' * 64, 'phase': 'launched',
+                                    'originalManifest': json.dumps(manifest_for(None)), 'pairedState': str(lone / 'previous-pair')})
+    os.utime(lone / 'receipt.json', ns=(5 * 10 ** 17,) * 2)
+    marker = audit / ('a' * 64 + '.json')
+    for name in chain: shutil.rmtree(previous_of(name))
+else: marker = audit / (W['w1'] + '.previous-bundle.json')
+plan = install_retention_plan()
+assert len(plan['candidates']) == ('${effect}'.startswith('receipt')), plan['candidates']
+stopped_during(lambda: apply_install_retention(plan), lambda: ${reached})
+renumber()
+assert read(marker)['status'] == 'intent'
+value = propose_install_retention()
+assert value['status'] == 'held' and value['resumable'], value
+intent = read(marker)
+durable(marker, dict(intent, status='held'))
+assert 'resumable' not in propose_install_retention()
+before = tree()
+assert resume_install_retention()['effects'] == [] and tree() == before
+durable(marker, intent)
+(audit / (marker.name + '.' + '0' * 32)).write_bytes(b'{')
+assert resume_install_retention()['effects'] == [marker.stem]
+assert read(marker)['status'] == 'removed' and not previous_of('w1').exists() and not lone.exists()
+assert (manual / W['w1'] / 'receipt.json').exists() and offered() == older
+if '${effect}'.startswith('bundle'): assert read(manual / W['w1'] / MANUAL_BUNDLE_RETIREMENT)['path'] == str(previous_of('w1'))
+assert app.exists() and copy(running).exists()
+`),
+  );
+}
+
+const rolledBackSeed = String.raw`
+def roll_back(digit, prior, at, marked=True, content=b'failed version'):
+    # Shapes follow restore_pair: live files move into advanced-state and the saved pair moves back.
+    automatic(digit, prior, at)
+    directory = transactions / (digit * 64)
+    advanced = directory / 'advanced-state'; advanced.mkdir(mode=0o700)
+    for name in ('state.sqlite', 'state.sqlite-wal', 'settings.json'): (advanced / name).write_bytes(content)
+    durable(advanced / 'retained.json', {'protocol': 1, 'previous': prior})
+    for suffix in DATABASE_SUFFIXES: (directory / 'previous-pair' / ('state.sqlite' + suffix)).unlink()
+    journal(digit, at, phase='rolled-back', message='Update rolled back: synthetic', **(set_aside(directory, prior) if marked else {}))
+    return advanced
+`;
+
+NodeTest.test(
+  "B5: a failed version's set-aside database goes only after a later install, under approval",
+  () =>
+    backlogPython(String.raw`
+${rolledBackSeed}
+old = roll_back('7', sixth, 7 * 10 ** 18, marked=False)
+new = roll_back('8', sixth, 8 * 10 ** 18)
+recoveries = manifest_path.parent / 'jones-update-recoveries' / 'earlier' / 'trial'
+recoveries.mkdir(parents=True); (recoveries / 'state.sqlite').write_bytes(b'recovered')
+plan = install_retention_plan()
+assert plan['databaseCandidates'] == older and plan['setAsideCandidates'] == [], plan['setAsideCandidates']
+assert plan['uncovered'] == {'copies': 3, 'bytes': 4 * 14 + 9}, plan['uncovered']
+ninth = automatic('9', sixth, 9 * 10 ** 18)
+durable(manifest_path, ninth)
+plan = install_retention_plan()
+assert plan['databaseCandidates'] == older + [running], plan['databaseCandidates']
+assert [(item['transactionId'], item['bytes']) for item in plan['setAsideCandidates']] == [('8' * 64, 28)], plan['setAsideCandidates']
+assert plan['uncovered'] == {'copies': 2, 'bytes': 2 * 14 + 9}, plan['uncovered']
+summary = install_retention_summary()
+assert summary['setAside'] == 1 and summary['setAsideBytes'] == 28 and summary['keptBytes'] == 6, summary
+before = tree()
+try: apply_install_retention(plan)
+except RuntimeError: pass
+else: raise AssertionError('propose mode removed set-aside state')
+assert tree() == before
+# Anything that no longer matches what the rollback recorded stays.
+path = new / 'state.sqlite'; info = path.stat()
+path.write_bytes(b'edited version'); assert install_retention_plan()['setAsideCandidates'] == []
+path.write_bytes(b'failed version'); os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+enable_retire()
+for name in chain:
+    if previous_of(name).exists(): shutil.rmtree(previous_of(name))
+result = apply_install_retention(install_retention_plan())
+assert result['setAside'] == ['8' * 64] and result['reclaimedSetAsideBytes'] == 28, result
+assert sorted(child.name for child in new.iterdir()) == ['retained.json', 'settings.json']
+assert (old / 'state.sqlite').exists() and (recoveries / 'state.sqlite').exists()
+assert install_retention_plan()['setAsideCandidates'] == [] and offered() == older + [running]
+`),
+);
+
+NodeTest.test(
+  "B5: a stopped set-aside removal finishes and an unproved running copy keeps it",
+  () =>
+    backlogPython(String.raw`
+${rolledBackSeed}
+new = roll_back('8', sixth, 8 * 10 ** 18)
+durable(manifest_path, automatic('9', sixth, 9 * 10 ** 18))
+enable_retire()
+for name in chain: shutil.rmtree(previous_of(name))
+own = copy('warm:' + '9' * 64)
+own.rename(root / 'saved'); assert install_retention_plan()['setAsideCandidates'] == []
+(root / 'saved').rename(own)
+plan = install_retention_plan()
+stopped_during(lambda: apply_install_retention(plan), lambda: not (new / 'state.sqlite').exists())
+assert (new / 'state.sqlite-wal').exists() and propose_install_retention()['resumable']
+assert resume_install_retention()['effects'] == ['8' * 64 + '.set-aside']
+assert not (new / 'state.sqlite-wal').exists() and own.exists() and install_retention_plan()['setAsideCandidates'] == []
+`),
+);
+
+NodeTest.test("B6: an update that failed before its swap never blocks later cleanup", () =>
+  backlogPython(String.raw`
+automatic('7', sixth, 7 * 10 ** 18)
+directory = transactions / ('7' * 64)
+(directory / 'previous-pair' / 'pair.json').unlink()
+value = read(directory / 'journal.json'); value.pop('pairedState'); durable(directory / 'journal.json', value)
+journal('7', 7 * 10 ** 18, phase='rolled-back')
+assert 'Incomplete warm recovery pair' in propose_install_retention()['reason']
+journal('7', 7 * 10 ** 18, preEffect={'phase': 'quiescent', 'step': 'pair', 'reason': 'preparation-failed', 'relaunch': 'skipped'}, **set_aside(directory, sixth))
+assert offered() == older and install_retention_plan()['setAsideCandidates'] == []
+durable(manifest_path, automatic('8', sixth, 8 * 10 ** 18))
+plan = install_retention_plan()
+assert plan['databaseCandidates'] == older + [running] and [item['bytes'] for item in plan['setAsideCandidates']] == [6], plan
+`),
+);
+
+NodeTest.test("B7: an interrupted app and state retirement finishes after device renumbering", () =>
+  python(String.raw`
+${renumberSeed}
+active, identifier, pair, previous = unreferenced_warm()
+reserve = pair.parent / 'recovery-reserve.bin'; reserve.write_bytes(b'reserve'); info = reserve.stat()
+durable(pair.parent / 'journal.json', dict(read(pair.parent / 'journal.json'),
+        recoveryReserves=[{'path': str(reserve), 'bytes': 7, 'device': str(info.st_dev), 'inode': str(info.st_ino)}]))
+approved = retirement_command('inspect-retirement', active, identifier)
+assert approved['status'] == 'ready', approved
+stopped_during(lambda: retirement_command('retire-transaction', active, identifier, approved['planSha256']),
+               lambda: (pair.parent / 'retirement-intent.json').exists() and not (pair / 'state.sqlite').exists())
+renumber()
+again = retirement_command('inspect-retirement', active, identifier)
+assert again['status'] == 'ready' and again['reconciliation'] and again['planSha256'] == approved['planSha256'], again
+result = retirement_command('retire-transaction', active, identifier, approved['planSha256'])
+assert result['status'] == 'retired' and not previous.exists() and not reserve.exists(), result
+`),
+);
+
+NodeTest.test("B7: a settled aborted install stays settled after device renumbering", () =>
+  backlogPython(String.raw`
+directory = manual / ('a' * 64); directory.mkdir(mode=0o700)
+durable(directory / 'receipt.json', {'protocol': 1, 'operation': 'manual-install', 'transactionId': 'a' * 64, 'phase': 'preparing',
+        'planSha256': 'c' * 64, 'originalManifest': json.dumps(sixth)})
+raw = (directory / 'receipt.json').read_bytes()
+retained = {'transactionId': 'a' * 64, 'stoppedAt': 'preparing', 'directoryIdentity': retention_identity(directory), 'receipt': database_file(directory / 'receipt.json'),
+            'receiptSha256': hashlib.sha256(raw).hexdigest(), 'reserves': [], 'pair': None, 'incoming': None}
+_, record = manual_proof_record(directory, {'retained': retained, 'requestSha256': 'c' * 64})
+publish_manual_abort(directory, record)
+assert manual_settled(directory) and offered() == older
+ready = database_retirement_command(False, [older[0]], automatic=False)
+assert ready['status'] == 'ready', ready
+renumber()
+assert manual_settled(directory)
+assert database_retirement_command(False, [older[0]])['status'] == 'ready'
+durable(directory / 'receipt.json', dict(json.loads(raw), note=1))
+try: assert not manual_settled(directory)
+except RuntimeError: pass
+`),
+);
+
+NodeTest.test(
+  "B8: after installs, updates, a rollback and a stopped cleanup, one cleanup leaves one copy",
+  () =>
+    fixture(async (root) => {
+      // Four manual installs, automatic updates 5 and 6, an update that rolled back, then update 9.
+      const { manifestPath, calls, run } = await automaticRetentionFixture(
+        root,
+        `${backlogSeed}${historySeed}${rolledBackSeed}${String.raw`
+attempt(); replaces('w1', gone)
+roll_back('7', sixth, 7 * 10 ** 18, marked=False)
+roll_back('8', sixth, 8 * 10 ** 18)
+durable(manifest_path, automatic('9', sixth, 9 * 10 ** 18))
+enable_retire()
+snapshot = older[4]
+ready = database_retirement_command(False, [snapshot], automatic=True)
+stopped_during(lambda: database_retirement_command(True, [snapshot], ready['planSha256'], automatic=True, approved_hashes=ready['targetHashes']),
+               lambda: (copy(snapshot).parent / DATABASE_RETIREMENT_MARKER).exists())
+assert copy(snapshot).exists()
+`}`,
+      );
+      const runtime = NodePath.dirname(manifestPath);
+      const databases = async () =>
+        (await NodeFSP.readdir(runtime, { recursive: true }))
+          .filter((name) => name.endsWith("state.sqlite"))
+          .sort();
+      const warm = (digit) => `jones-updates/transactions/${digit.repeat(64)}`;
+      const settings = NodePath.join(root, "userdata", "settings.json");
+      const mode = (installRetention) =>
+        NodeFSP.writeFile(settings, JSON.stringify({ storageCleanup: { installRetention } }));
+
+      await mode("propose");
+      const before = await databases();
+      const waiting = await runBoundedInstallRetention({ manifestPath, helper: run });
+      NodeAssert.strict.equal(waiting.status, "held", JSON.stringify(waiting));
+      NodeAssert.strict.equal(waiting.resumable, true);
+      NodeAssert.strict.deepEqual(await databases(), before);
+
+      await mode("retire");
+      calls.length = 0;
+      const cleaned = await runBoundedInstallRetention({ manifestPath, helper: run });
+      NodeAssert.strict.equal(cleaned.status, "retired", JSON.stringify(cleaned));
+      NodeAssert.strict.deepEqual(cleaned.retiredDatabaseSnapshots, [
+        `warm:${"5".repeat(64)}`,
+        ...["1", "2", "3", "4"].map((digit) => `manual:${digit.repeat(64)}`),
+        `warm:${"6".repeat(64)}`,
+        `set-aside:${"8".repeat(64)}`,
+      ]);
+      NodeAssert.strict.equal(calls[1], "--resume-install-retention");
+      // The running version's copy stays, and so does the state no rollback vouched for.
+      NodeAssert.strict.deepEqual(await databases(), [
+        `${warm("7")}/advanced-state/state.sqlite`,
+        `${warm("9")}/previous-pair/state.sqlite`,
+      ]);
+      NodeAssert.strict.equal(cleaned.copies.offered, 0);
+      NodeAssert.strict.equal(cleaned.copies.uncovered, 1);
+
+      const again = await runBoundedInstallRetention({ manifestPath, helper: run });
+      NodeAssert.strict.equal(again.status, "clean", JSON.stringify(again));
+    }),
+);
+
+// A removed receipt takes its copy with it, so it needs the same proof as the copy.
+const wholeReceiptSeed = String.raw`
+${historySeed}
+def copies(): return sorted(path.parent.parent.name[0] for path in manifest_path.parent.rglob('state.sqlite'))
+def cleanup():
+    for _ in range(4):
+        plan = propose_install_retention()
+        if plan.get('status') == 'held' or not (plan['candidates'] or plan['bundleCandidates'] or plan['setAsideCandidates']): return
+        apply_install_retention(plan)
+enable_retire()
+`;
+for (const [name, arrange] of Object.entries({
+  "the running copy is damaged": `
+replaces('x', gone)
+(copy(running).parent / 'state.sqlite-wal').rename(root / 'saved')`,
+  "the running install is unresolved": `
+shutil.rmtree(updates)
+durable(manifest_path, manifest_for('x')); rewrite('x', phase='held', stoppedAt='launch-intent')
+replaces('w3', gone)`,
+  "the app was replaced by hand twice": `
+shutil.rmtree(updates)
+adopted = lambda digit: dict(base, generation=digit * 64, transactionId='bootstrap')
+durable(manifest_path.with_name(manifest_path.name + '.superseded'), adopted('e'))
+durable(manifest_path, adopted('f'))`,
+  "a finished install is newer": `
+W['y'] = '7' * 64
+earlier = manifest_for
+prior_of = lambda name: 'sixth'
+manifest_for = lambda name: sixth if name == 'sixth' else earlier(name)
+install('y', 7 * 10 ** 18)
+durable(manifest_path, sixth)`,
+}))
+  NodeTest.test(`B9: whole receipts keep every copy while ${name}`, () =>
+    backlogPython(String.raw`
+${wholeReceiptSeed}${arrange}
+before = copies()
+cleanup()
+assert len(before) >= 4 and copies() == before, (before, copies())
+`),
+  );
+
+NodeTest.test("B9: a gap in the lineage never lets startup retire a copy under Propose", () =>
+  backlogPython(String.raw`
+${historySeed}
+W['y'] = '7' * 64
+earlier = manifest_for
+prior_of = lambda name: 'sixth' if name == 'y' else chain[chain.index(name) - 1] if chain.index(name) else None
+manifest_for = lambda name: sixth if name == 'sixth' else earlier(name)
+install('y', 7 * 10 ** 18)
+ninth = automatic('9', manifest_for('y'), 9 * 10 ** 18)
+durable(manifest_path, ninth)
+replaces('y', gone)
+for path in (updates / 'attempt-selections').iterdir():
+    if read(path)['transactionId'][0] in '56': path.unlink()
+assert install_retention_plan()['mode'] == 'propose'
+assert install_retention_plan()['snapshot']['warmKeep'] == [digit * 64 for digit in '569']
+for digit in '56':
+    result = retirement_command('inspect-retirement', ninth, digit * 64)
+    assert result['status'] != 'ready', result
+`),
+);
+
+for (const [resumed, reader] of [
+  [false, "database_target_digest"],
+  [true, "database_target_digest"],
+  [false, "database_stream_digest"],
+  [true, "database_stream_digest"],
+])
+  NodeTest.test(
+    `B9: choosing Propose during ${reader} stops ${resumed ? "a resumed" : "a fresh"} removal`,
+    () =>
+      backlogPython(String.raw`
+enable_retire()
+snapshot = older[4]
+pair = copy(snapshot).parent
+ready = database_retirement_command(False, [snapshot], automatic=True)
+def work(): return database_retirement_command(True, [snapshot], ready['planSha256'], automatic=True, approved_hashes=ready['targetHashes'])
+if ${resumed ? "True" : "False"}: stopped_during(work, lambda: (pair / DATABASE_RETIREMENT_MARKER).exists())
+real = ${reader}
+def withdrawn(path, metadata):
+    if '${reader}' == 'database_stream_digest' and not any(pair.glob('.state.sqlite.retiring-*')): return real(path, metadata)
+    durable(live / 'settings.json', {'storageCleanup': {'installRetention': 'propose'}})
+    return real(path, metadata)
+${reader} = withdrawn
+if ${resumed ? "True" : "False"}:
+    try: resume_install_retention()
+    except RuntimeError as error: assert 'retirement-approval-withdrawn' in str(error), str(error)
+    else: raise AssertionError('the removal ignored the withdrawn approval')
+else:
+    result = work()
+    assert result['reason'] == 'retirement-approval-withdrawn', result
+assert copy(snapshot).exists()
+${reader} = real
+# Settings that cannot be read are not an approval either.
+enable_retire()
+def unreadable(path, metadata):
+    if '${reader}' == 'database_stream_digest' and not any(pair.glob('.state.sqlite.retiring-*')): return real(path, metadata)
+    (live / 'settings.json').write_bytes(b'{')
+    return real(path, metadata)
+${reader} = unreadable
+try: resume_install_retention()
+except RuntimeError as error: assert 'retirement-approval-withdrawn' in str(error), str(error)
+else: raise AssertionError('the removal ignored unreadable settings')
+assert copy(snapshot).exists()
+${reader} = real
+durable(live / 'settings.json', {'storageCleanup': {'installRetention': 'propose'}})
+value = propose_install_retention()
+assert value['status'] == 'held' and value['resumable'] and value['mode'] == 'propose', value
+enable_retire()
+assert resume_install_retention()['effects'] == [snapshot] and not copy(snapshot).exists()
+`),
+  );
+
+NodeTest.test("B9: the size of a copy left alone never stops an approved removal", () =>
+  backlogPython(String.raw`
+enable_retire()
+recovery = manifest_path.parent / 'jones-update-recoveries' / 'one'; recovery.mkdir(parents=True)
+(recovery / 'statev2.sqlite').write_bytes(b'a')
+plan, publish = install_retention_plan(), durable
+def growing(path, value, exclusive=False):
+    publish(path, value, exclusive)
+    with open(recovery / 'statev2.sqlite', 'ab') as stream: stream.write(b'b')
+durable = growing
+assert len(apply_install_retention(plan)['bundles']) == len(plan['bundleCandidates']) > 0
+durable = publish
+assert propose_install_retention().get('status') != 'held' and (recovery / 'statev2.sqlite').exists()
+`),
+);
+
+for (const [name, target, linked] of [
+  ["a removal record", "status", true],
+  ["a bundle marker", "effect", true],
+  ["a bundle marker before its name", "effect", false],
+])
+  NodeTest.test(`B9: a stop while publishing ${name} finishes at the next start`, () =>
+    backlogPython(String.raw`
+enable_retire()
+plan = install_retention_plan()
+pid = os.fork()
+if pid == 0:
+    publish = durable
+    def stopping(path, value, exclusive=False):
+        if exclusive and value.get('effect') == ('previous-bundle' if '${target}' == 'status' else 'previous-bundle-retired'):
+            scratch = path.with_name(path.name + '.' + 'a' * 32)
+            publish(scratch, value)
+            if ${linked ? "True" : "False"}: os.link(scratch, path)
+            os._exit(91)
+        publish(path, value, exclusive)
+    durable = stopping
+    apply_install_retention(plan)
+    os._exit(92)
+assert os.WEXITSTATUS(os.waitpid(pid, 0)[1]) == 91
+value = propose_install_retention()
+assert value['status'] == 'held' and value['resumable'], value
+before = tree(); durable(live / 'settings.json', {})
+try: resume_install_retention()
+except (RuntimeError, SelectionRefused): pass
+assert {key: item for key, item in tree().items() if 'userdata' not in key} == {key: item for key, item in before.items() if 'userdata' not in key}
+enable_retire()
+first = plan['bundleCandidates'][0]
+assert resume_install_retention()['effects'] == [first['transactionId'] + '.previous-bundle']
+assert not pathlib.Path(first['path']).exists() and propose_install_retention().get('status') != 'held'
+assert not any(durable_scratch(path) for path in manifest_path.parent.rglob('*')) and offered() == older
+`),
+  );
+
+const loneSeed = String.raw`
+def lone(letter, at, change=lambda pair: None, expected=None):
+    directory = manual / (letter * 64); directory.mkdir()
+    expected = expected or manifest_for(None)
+    pair_state(expected, directory / 'previous-pair')
+    durable(directory / 'receipt.json', {'protocol': 1, 'operation': 'manual-install', 'transactionId': letter * 64, 'phase': 'launched',
+                                         'originalManifest': json.dumps(expected), 'pairedState': str(directory / 'previous-pair')})
+    change(directory / 'previous-pair')
+    os.utime(directory / 'receipt.json', ns=(at, at))
+    return directory
+`;
+
+NodeTest.test("B9: a whole receipt goes only when its own copy is proved too", () =>
+  backlogPython(String.raw`
+${wholeReceiptSeed}${loneSeed}
+unproved = [
+    lone('a', 5 * 10 ** 17, expected=dict(manifest_for(None), environmentId='before-reset')),
+    lone('b', 6 * 10 ** 17, lambda pair: (pair / 'state.sqlite-wal').unlink()),
+    lone('c', 7 * 10 ** 17, lambda pair: (pair / 'state.sqlite').rename(pair / 'state.sqlite.saved-by-hand')),
+]
+proved = lone('d', 8 * 10 ** 17)
+assert [value['transactionId'] for value in install_retention_plan()['candidates']] == ['d' * 64]
+cleanup()
+assert all(path.exists() for path in unproved) and not proved.exists()
+`),
+);
+
+NodeTest.test("B9: a receipt removal stopped after its copy still finishes", () =>
+  backlogPython(
+    String.raw`
+${wholeReceiptSeed}${loneSeed}
+directory = lone('d', 5 * 10 ** 17)
+for name in chain: shutil.rmtree(previous_of(name))
+plan = install_retention_plan()
+remove_retention_tree = lambda path, identity, links=False: ((path / 'previous-pair' / 'state.sqlite').unlink(), os._exit(91))
+pid = os.fork()
+if pid == 0: apply_install_retention(plan); os._exit(92)
+assert os.WEXITSTATUS(os.waitpid(pid, 0)[1]) == 91 and (directory / 'receipt.json').exists()
+remove_retention_tree = finish_tree
+value = propose_install_retention()
+assert value['status'] == 'held' and value['resumable'], value
+assert resume_install_retention()['effects'] == ['d' * 64] and not directory.exists()
+assert offered() == older
+`.replace(
+      "remove_retention_tree = lambda",
+      "finish_tree = remove_retention_tree\nremove_retention_tree = lambda",
+    ),
+  ),
+);
+
+for (const effect of ["bundle", "receipt"])
+  for (const [name, change] of Object.entries({
+    "a setting is saved":
+      "durable(live / 'settings.json', {'storageCleanup': {'installRetention': 'retire'}, 'theme': 'dark'})",
+    "a download finishes":
+      "durable(updates / 'staging' / 'fresh.json', {'active': read(manifest_path), 'app': {'handle': 'f' * 64}})",
+    "Propose is chosen": "durable(live / 'settings.json', {})",
+    "a recovery check runs": "(transactions / '.jones-recovery-probe-x').mkdir(exist_ok=True)",
+  }))
+    for (const [moment, seam] of [
+      ["before", "retention_effects"],
+      ["during", "remove_retention_tree"],
+    ])
+      NodeTest.test(`B9: cleanup never sticks when ${name} ${moment} a ${effect} removal`, () =>
+        backlogPython(String.raw`
+${wholeReceiptSeed}${loneSeed}
+target = previous_of('w1')
+if '${effect}' == 'receipt':
+    target = lone('d', 5 * 10 ** 17)
+    for name in chain: shutil.rmtree(previous_of(name))
+plan, real, busy = install_retention_plan(), ${seam}, []
+audit = manifest_path.parent / 'jones-install-retention'
+def during(*args, **kwargs):
+    # The first comparison after the intent is published, or the removal itself.
+    if not busy and audit.exists() and any(read(path)['status'] == 'intent' for path in audit.iterdir()):
+        busy.append(True)
+        ${change}
+        if '${moment}' == 'before': raise RuntimeError('changed')
+    return real(*args, **kwargs)
+${seam} = during
+try: result = apply_install_retention(plan)
+except RuntimeError as error: assert '${moment}' == 'before' and str(error) == 'changed', str(error)
+else: assert '${moment}' == 'during' and len(result['bundles'] + result['transactions']) == 1, result
+${seam} = real
+assert busy and target.exists() == ('${moment}' == 'before')
+probe = transactions / '.jones-recovery-probe-x'
+if probe.exists(): probe.rmdir()
+enable_retire()
+value = propose_install_retention()
+assert value.get('status') != 'held', value
+cleanup()
+assert not target.exists() and offered() == older
+`),
+      );

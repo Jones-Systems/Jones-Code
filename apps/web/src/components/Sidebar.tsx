@@ -37,6 +37,7 @@ import {
   runThreadPopoutMenuAction,
   showThreadContextMenu,
 } from "../jones/popoutThreads/popoutThreadMenu";
+import { tryStepHoveredGutterThread } from "../jones/popoutThreads/gutterThreadTraversal";
 import { SETTLEMENT_RESTORE_MENU_ID } from "../jones/settlementRestore/menu";
 import {
   undoSettleFromMenu,
@@ -4600,6 +4601,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       if (blockConfirmationShortcut(event)) return;
       if (traversalDirection !== null) {
         if (tryHandleFocusedQuestionTraversal(event, traversalDirection)) return;
+        const listedThreads = () =>
+          traversalRowKeys.flatMap((key) => {
+            const thread = threadByKey.get(key);
+            return thread ? [scopeThreadRef(thread.environmentId, thread.id)] : [];
+          });
+        if (tryStepHoveredGutterThread(traversalDirection, listedThreads, routeThreadRef)) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
         navigateToRowKey(
           resolveAdjacentThreadId({
             threadIds: traversalRowKeys,

@@ -327,7 +327,17 @@ it("opens the Workstream's own sidebar beside the live chat of its top thread", 
   expect(sidebar.querySelector('[data-jones-board-section="workstream"]')).not.toBeNull();
   expect(sidebar.querySelector('[data-workstream-group-slot="ws-gutter"]')).not.toBeNull();
   expect(sidebar.querySelector("[data-workstream-header]")?.textContent).toContain("Gutter Work");
-  expect(sidebar.querySelector('[data-status-pill="option-c"]')).not.toBeNull();
+  // The status pill sits above the card, so the header is one row: name, then count or actions.
+  const pill = sidebar.querySelector('[data-status-pill="option-c"]')!;
+  const card = sidebar.querySelector("[data-native-workstream]")!;
+  expect(card.contains(pill)).toBe(false);
+  expect(pill.getBoundingClientRect().bottom).toBeLessThanOrEqual(card.getBoundingClientRect().top);
+  const middle = (selector: string) => {
+    const box = card.querySelector(selector)!.getBoundingClientRect();
+    return (box.top + box.bottom) / 2;
+  };
+  const titleMiddle = middle('[data-testid="personal-workstream-title"]');
+  expect(Math.abs(middle("[data-personal-group-count]") - titleMiddle)).toBeLessThan(3);
   expect(sidebar.textContent).not.toContain("Other Work");
   expect(railRow("elsewhere")).toBeNull();
   expect(railRow("alpha")).toBeNull();
@@ -433,6 +443,78 @@ it("keeps an explicit pick when the filter hides its row, and the sidebar's own 
   // Clearing the choice brings every thread back.
   await act(() => setWorkstreamGutterFilter("left", WORKSTREAM, null));
   await expect.poll(() => railRows()).toEqual(["beta", "gamma", "delta"]);
+});
+
+it("switches the gutter's Workstream from the button beside the filter", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  await using _gutter = await renderGutter();
+  await expect.poll(() => railRows()).toEqual(["beta", "gamma", "delta"]);
+
+  await userEvent.click(page.getByRole("button", { name: "Switch Workstream: Gutter Work" }));
+  await userEvent.click(page.getByRole("menuitemradio", { name: "Other Work" }));
+
+  await expect.poll(() => railRows()).toEqual(["elsewhere"]);
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("elsewhere");
+  // Only this gutter moved: no thread was reassigned and the main chat stayed put.
+  expect(mainChat()?.dataset.threadId).toBe("alpha");
+  expect(rail()?.querySelector("[data-jones-gutter-workstream-picker]")?.textContent).toBe(
+    "Other Work",
+  );
+});
+
+it("wraps a long thread title onto a second line and keeps a short one at one", async () => {
+  const long = make("long", {
+    title: "Diagnose the TestFlight install failures on every device we still support",
+    activeOrderKey: "b",
+  });
+  using _environment = installFakeEnvironment([main, beta, long, elsewhere]);
+  await using _gutter = await renderGutter({ assigned: ["beta", "long"] });
+  await expect.poll(() => railRows()).toEqual(["beta", "long"]);
+
+  const titleHeight = (id: string) =>
+    railRow(id)!.querySelector("[data-jones-thread-title]")!.getBoundingClientRect().height;
+  expect(titleHeight("long")).toBeCloseTo(titleHeight("beta") * 2, 0);
+});
+
+const pressNextThread = () => userEvent.keyboard("{Control>}{Shift>}]{/Shift}{/Control}");
+
+it("steps the Workstream gutter under the mouse, and leaves it alone once the mouse is elsewhere", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+  await using gutter = await renderGutter();
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("beta");
+  const mainPath = gutter.router.history.location.pathname;
+
+  await userEvent.hover(page.elementLocator(paneChat()!));
+  await pressNextThread();
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("gamma");
+  await pressNextThread();
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("delta");
+  // The last row is the end: the main chat does not move in its place.
+  await pressNextThread();
+  expect(selectedThread()).toBe("delta");
+  expect(gutter.router.history.location.pathname).toBe(mainPath);
+
+  await userEvent.hover(page.elementLocator(mainChat()!));
+  await pressNextThread();
+  expect(selectedThread()).toBe("delta");
+});
+
+it("steps a thread gutter through the sidebar's threads when the mouse is over it", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+  await using _gutter = await renderGutter({
+    slots: { left: threadSlot(ref("beta")), right: threadSlot(ref("gamma")) },
+  });
+  await expect.poll(() => paneChat("left")?.dataset.threadId).toBe("beta");
+  await expect.poll(() => paneChat("right")?.dataset.threadId).toBe("gamma");
+
+  await userEvent.hover(page.elementLocator(paneChat("left")!));
+  await pressNextThread();
+  // The other gutter already shows gamma, so the step passes over it.
+  await expect.poll(() => paneChat("left")?.dataset.threadId).toBe("delta");
+  expect(paneChat("right")?.dataset.threadId).toBe("gamma");
+  expect(mainChat()?.dataset.threadId).toBe("alpha");
 });
 
 it("falls back to the top thread when the picked thread leaves the Workstream", async () => {

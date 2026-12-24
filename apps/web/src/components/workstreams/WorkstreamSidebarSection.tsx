@@ -315,8 +315,8 @@ export function WorkstreamCreateForm({
 /**
  * A Workstream card shown outside the sidebar, such as in a Focus Mode gutter that holds one
  * Workstream. It keeps its own status filter and collapsed state instead of the sidebar's, lists
- * every member it is given instead of a window of them, always shows the status pill, and leaves
- * the actions that need the whole sidebar (reordering, deleting, visible-thread limits) to it.
+ * every member it is given instead of a window of them, leaves the status pill to its host, and
+ * leaves the actions that need the whole sidebar (reordering, deleting, visible-thread limits) to it.
  */
 export interface WorkstreamGroupGutter {
   readonly statusFilter: PersonalStatusFilter | null;
@@ -546,7 +546,7 @@ export function WorkstreamGroup<T extends PersonalThreadRef>({
           onToggle={toggleCollapsed}
           summary={summary}
           rosterTotal={rosterTotal}
-          forceFilterButtons={gutter !== undefined}
+          filterButtonsElsewhere={gutter !== undefined}
           statusFilter={statusFilter}
           onStatusFilterChange={setStatusFilter}
           recent={onShowRecent && personalRecentAction(item.id, onShowRecent)}

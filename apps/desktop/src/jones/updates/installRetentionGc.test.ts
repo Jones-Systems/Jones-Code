@@ -101,17 +101,18 @@ function scripted(root: string, plans: unknown[], overrides: Record<string, unkn
 }
 
 describe("runBoundedInstallRetention", () => {
-  it("retires the exact published plan, then the superseded database copies, then reports clean work", async () => {
+  it("retires the superseded database copies, then the exact published plan, then reports clean work", async () => {
     const { root, manifestPath } = await runtime();
     const { calls, helper } = scripted(root, [
       plan({ bundles: [id("1"), id("2")], databases: [id("1")] }),
+      plan({ bundles: [id("1"), id("2")] }),
       plan({}),
     ]);
     const report = await runBoundedInstallRetention({ manifestPath, helper });
     expect(report).toMatchObject({
       status: "retired",
       mode: "retire",
-      passes: 2,
+      passes: 3,
       retiredBundles: [id("1"), id("2")],
       retiredReceipts: [],
       retiredDatabaseSnapshots: [`manual:${id("1")}`],
@@ -121,14 +122,15 @@ describe("runBoundedInstallRetention", () => {
     });
     expect(calls.map((call) => call[0])).toEqual([
       "--inspect-install-retention",
-      "--retire-install-retention",
       "--inspect-database-retirement",
       "--retire-database-snapshots",
       "--inspect-install-retention",
+      "--retire-install-retention",
+      "--inspect-install-retention",
     ]);
-    expect(calls[1]).toContain("timeout=600000");
-    expect(calls[2]).toContain("--automatic-install-retention");
-    expect(calls[3]).toEqual([
+    expect(calls[4]).toContain("timeout=600000");
+    expect(calls[1]).toContain("--automatic-install-retention");
+    expect(calls[2]).toEqual([
       "--retire-database-snapshots",
       "--automatic-install-retention",
       "--snapshot",
@@ -137,6 +139,176 @@ describe("runBoundedInstallRetention", () => {
       "f".repeat(64),
       "timeout=600000",
     ]);
+  });
+
+  it("removes manual and automatic copies separately and keeps the count when a later one holds", async () => {
+    const { root, manifestPath } = await runtime();
+    const copies = [`manual:${id("1")}`, `warm:${id("2")}`, `warm:${id("3")}`];
+    const { calls, helper } = scripted(root, [{ ...plan({}), databaseCandidates: copies }]);
+    const report = await runBoundedInstallRetention({
+      manifestPath,
+      helper: async (args, options) =>
+        args[0] === "--retire-database-snapshots" && args.includes(copies[2]!)
+          ? JSON.stringify({ status: "refused", reason: "target-content-changed" })
+          : helper(args, options),
+    });
+    expect(report).toMatchObject({
+      status: "held",
+      reason: "target-content-changed",
+      retiredDatabaseSnapshots: copies.slice(0, 2),
+      reclaimedDatabaseBytes: 8192,
+    });
+    expect(
+      calls
+        .filter((call) => call.includes("--snapshot"))
+        .map((call) => [call[0], call.filter((item) => copies.includes(item))]),
+    ).toEqual([
+      ["--inspect-database-retirement", [copies[0]]],
+      ["--retire-database-snapshots", [copies[0]]],
+      ["--inspect-database-retirement", [copies[1]]],
+      ["--retire-database-snapshots", [copies[1]]],
+      ["--inspect-database-retirement", [copies[2]]],
+    ]);
+  });
+
+  it("still removes old copies when removing an old app would hold", async () => {
+    const { root, manifestPath } = await runtime();
+    const { helper } = scripted(
+      root,
+      [plan({ bundles: [id("1")], databases: [id("1")] }), plan({ bundles: [id("1")] })],
+      { "--retire-install-retention": { status: "held", reason: "Operation not permitted" } },
+    );
+    expect(await runBoundedInstallRetention({ manifestPath, helper })).toMatchObject({
+      status: "held",
+      reason: "Operation not permitted",
+      retiredDatabaseSnapshots: [`manual:${id("1")}`],
+      reclaimedDatabaseBytes: 4096,
+    });
+  });
+
+  it("reports what can go, what stays and what is outside this cleanup", async () => {
+    const { root, manifestPath } = await runtime();
+    const { helper } = scripted(root, [
+      {
+        ...plan({ mode: "propose", databases: [id("1"), id("2")] }),
+        databaseBytes: 5000,
+        keptBytes: 2500,
+        setAsideCandidates: [{ transactionId: id("3"), bytes: 700 }],
+        uncovered: { copies: 3, bytes: 9000 },
+      },
+    ]);
+    expect(await runBoundedInstallRetention({ manifestPath, helper })).toMatchObject({
+      status: "proposed",
+      copies: {
+        offered: 3,
+        offeredBytes: 5700,
+        keptBytes: 2500,
+        uncovered: 3,
+        uncoveredBytes: 9000,
+      },
+    });
+  });
+
+  it("removes set-aside state through the approved plan, not as a saved copy", async () => {
+    const { root, manifestPath } = await runtime();
+    const { calls, helper } = scripted(
+      root,
+      [{ ...plan({}), setAsideCandidates: [{ transactionId: id("3"), bytes: 700 }] }, plan({})],
+      {
+        "--retire-install-retention": {
+          status: "removed",
+          transactions: [],
+          bundles: [],
+          reclaimedBundleBytes: 0,
+          setAside: [id("3")],
+          reclaimedSetAsideBytes: 700,
+        },
+      },
+    );
+    expect(await runBoundedInstallRetention({ manifestPath, helper })).toMatchObject({
+      status: "retired",
+      retiredDatabaseSnapshots: [`set-aside:${id("3")}`],
+      reclaimedDatabaseBytes: 700,
+      copies: { offered: 0, offeredBytes: 0 },
+    });
+    expect(calls.map((call) => call[0])).toEqual([
+      "--inspect-install-retention",
+      "--retire-install-retention",
+      "--inspect-install-retention",
+    ]);
+  });
+
+  const interrupted = (mode: "propose" | "retire") => ({
+    protocol: 1,
+    operation: "install-retention",
+    status: "held",
+    reason: "database-retirement-pending:" + id("9"),
+    resumable: true,
+    mode,
+    reclaimableBytes: 5000,
+  });
+
+  it("finishes a stopped cleanup once under Retire, then continues", async () => {
+    const { root, manifestPath } = await runtime();
+    const { calls, helper } = scripted(root, [interrupted("retire"), plan({})], {
+      "--resume-install-retention": {
+        status: "resumed",
+        effects: [`warm:${id("2")}`, `${id("1")}.previous-bundle`],
+        databaseBytes: 4096,
+      },
+    });
+    expect(await runBoundedInstallRetention({ manifestPath, helper })).toMatchObject({
+      status: "retired",
+      retiredDatabaseSnapshots: [`warm:${id("2")}`],
+      reclaimedDatabaseBytes: 4096,
+    });
+    expect(calls.map((call) => call[0])).toEqual([
+      "--inspect-install-retention",
+      "--resume-install-retention",
+      "--inspect-install-retention",
+    ]);
+    // It is tried once; a hold that returns stays a hold.
+    const again = scripted(root, [interrupted("retire")], {
+      "--resume-install-retention": { status: "resumed", effects: [], databaseBytes: 0 },
+    });
+    expect(await runBoundedInstallRetention({ manifestPath, helper: again.helper })).toMatchObject({
+      status: "held",
+      reason: "database-retirement-pending:" + id("9"),
+      heldBytes: 5000,
+      resumable: true,
+    });
+    expect(again.calls.filter((call) => call[0] === "--resume-install-retention")).toHaveLength(1);
+  });
+
+  it("only reports a stopped cleanup under Propose", async () => {
+    const { root, manifestPath } = await runtime();
+    const { calls, helper } = scripted(root, [interrupted("propose")]);
+    expect(await runBoundedInstallRetention({ manifestPath, helper })).toMatchObject({
+      status: "held",
+      mode: "propose",
+      resumable: true,
+    });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("starts no further command once an install begins and reports what is left", async () => {
+    const { root, manifestPath } = await runtime();
+    const { calls, helper } = scripted(root, [
+      { ...plan({ databases: [id("1"), id("2")] }), databaseBytes: 8192, keptBytes: 4096 },
+    ]);
+    const report = await runBoundedInstallRetention({
+      manifestPath,
+      helper,
+      shouldStop: () => calls.length === 3,
+    });
+    expect(report).toMatchObject({
+      status: "held",
+      reason: "An update is being installed; cleanup continues at the next start.",
+      retiredDatabaseSnapshots: [`manual:${id("1")}`],
+      pending: { databaseSnapshots: 1 },
+      copies: { offered: 1, offeredBytes: 4096, keptBytes: 4096 },
+    });
+    expect(calls).toHaveLength(3);
   });
 
   it("is a no-op on a clean second pass", async () => {
@@ -255,6 +427,22 @@ describe("runBoundedInstallRetention", () => {
 });
 
 describe("recordInstallRetentionReport", () => {
+  it("keeps the first consecutive hold timestamp until cleanup recovers", async () => {
+    const { root, manifestPath } = await runtime();
+    const { helper } = scripted(root, [plan({})]);
+    const clean = await runBoundedInstallRetention({ manifestPath, helper });
+    const held = { ...clean, status: "held" as const };
+    const target = NodePath.join(root, INSTALL_RETENTION_STATUS_FILE);
+    const first = "2026-12-05T00:00:00.000Z";
+    const later = "2026-12-09T00:00:00.000Z";
+    await recordInstallRetentionReport(manifestPath, held, first);
+    await recordInstallRetentionReport(manifestPath, held, later);
+    expect(JSON.parse(await NodeFSP.readFile(target, "utf8")).heldSince).toBe(first);
+    await recordInstallRetentionReport(manifestPath, clean, later);
+    await recordInstallRetentionReport(manifestPath, held, later);
+    expect(JSON.parse(await NodeFSP.readFile(target, "utf8")).heldSince).toBe(later);
+  });
+
   it("replaces the private diagnostic beside the manifest", async () => {
     const { root, manifestPath } = await runtime();
     const { helper } = scripted(root, [plan({})]);

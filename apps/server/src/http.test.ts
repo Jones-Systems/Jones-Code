@@ -216,6 +216,36 @@ describe("browser API CORS", () => {
     }
   });
 
+  it("allows the packaged renderer to change a simulator's video size", async () => {
+    const layerApp = ServerHttp.layerBrowserApiCors.pipe(
+      Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "http-cors-video-size-" })),
+      Layer.provide(NodeServices.layer),
+    );
+    const { handler, dispose } = HttpRouter.toWebHandler(layerApp, { disableLogger: true });
+    const methods = async (helperPath: string) => {
+      const response = await handler(
+        new Request(
+          `https://backend.example/api/device-hub/vendor/serve-sim/helper/phone/${helperPath}`,
+          {
+            method: "OPTIONS",
+            headers: {
+              origin: "t3code://app",
+              "access-control-request-method": "PATCH",
+              "access-control-request-headers": "content-type",
+            },
+          },
+        ),
+      );
+      return response.headers.get("access-control-allow-methods");
+    };
+    try {
+      expect(await methods("stream-settings")).toContain("PATCH");
+      expect(await methods("config")).not.toContain("PATCH");
+    } finally {
+      await dispose();
+    }
+  });
+
   it("allows the packaged renderer's evaluator policy PUT preflight on that route", async () => {
     const layerApp = ServerHttp.layerBrowserApiCors.pipe(
       Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "http-cors-policy-test-" })),

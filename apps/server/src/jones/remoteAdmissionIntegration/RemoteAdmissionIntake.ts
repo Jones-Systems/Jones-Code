@@ -87,6 +87,7 @@ export class RemoteAdmissionIntake extends Context.Service<
     ) => Effect.Effect<unknown, OrchestratorMcpFailure>;
     readonly attention: () => Effect.Effect<{ readonly count: number }, RemoteAdmissionIntakeError>;
     readonly snapshot: () => Effect.Effect<RemoteAdmissionSnapshot, RemoteAdmissionIntakeError>;
+    readonly screeningEnabled: () => Effect.Effect<boolean, RemoteAdmissionIntakeError>;
     readonly updatePolicy: (
       input: RemoteAdmissionPolicyUpdate,
     ) => Effect.Effect<RemoteAdmissionSnapshot, RemoteAdmissionIntakeError>;
@@ -1033,6 +1034,9 @@ const make = Effect.gen(function* () {
       ),
     ),
     snapshot,
+    screeningEnabled: Effect.fn("RemoteAdmissionIntake.screeningEnabled")(function* () {
+      return (yield* policy()).enabled;
+    }, Effect.mapError(intakeError)),
     attention: Effect.fn("RemoteAdmissionIntake.attention")(() =>
       sql<{
         count: number;

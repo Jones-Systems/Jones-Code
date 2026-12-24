@@ -24,6 +24,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import * as NodeTimers from "node:timers";
 import * as NodeUtil from "node:util";
 import {
   JonesActionsClient,
@@ -583,6 +584,9 @@ type ExitedActivation = {
   readonly intent: object;
 };
 
+/** Leaves the first minute after startup to the window and the backend. */
+const INSTALL_CLEANUP_DELAY_MS = 60_000;
+
 /** One host-owned checker. Downloads retain a fixed candidate; later checks cannot replace Install. */
 const compiledDecodeUnknownSync2 = Schema.decodeUnknownSync(
   Schema.Struct({
@@ -672,6 +676,9 @@ export class JonesDesktopUpdateController {
   #download: DesktopDownloadWork | undefined;
   #heldDownload: { readonly pid: number; readonly processGroup: number } | undefined;
   #heldCopy = false;
+  #helperTurn: Promise<void> = Promise.resolve();
+  #cleanup: Promise<void> | undefined;
+  #cleanupTimer: ReturnType<typeof NodeTimers.setTimeout> | undefined;
   readonly #options: JonesDesktopUpdateOptions;
   readonly #nativeStaging: JonesControllerNativeStaging;
   readonly #client: NonNullable<JonesDesktopUpdateOptions["client"]>;
@@ -885,8 +892,7 @@ export class JonesDesktopUpdateController {
     }
 
     const manifestSha256 = hash(manifestRaw);
-    const settled = await runNativeCommand(
-      "/usr/bin/python3",
+    const settled = await this.#runHelper(
       [
         inspection.helper,
         "--manifest",
@@ -1349,7 +1355,7 @@ export class JonesDesktopUpdateController {
         return false;
       const inspection = decodeNativePreparationResult(
         JSON.parse(
-          await runNativeCommand("/usr/bin/python3", [
+          await this.#runHelper([
             helper,
             "--manifest",
             this.manifestPath,
@@ -1802,7 +1808,7 @@ export class JonesDesktopUpdateController {
     }
     const result = compiledDecodeUnknownSync2(
       JSON.parse(
-        await runNativeCommand("/usr/bin/python3", [
+        await this.#runHelper([
           await this.#helperPath(),
           "--manifest",
           this.manifestPath,
@@ -2118,31 +2124,7 @@ export class JonesDesktopUpdateController {
           .filter(Boolean)
           .join(" ");
       }
-      // Each native command acquires the same exclusion as install admission and
-      // startup reconciliation. Bounded retention retires only under the owner's
-      // Retire setting; a hold or failure is recorded and never blocks startup.
-      try {
-        await NodeFSP.lstat(
-          NodePath.join(NodePath.dirname(this.manifestPath), "jones-manual-installs"),
-        );
-        const retentionHelper = await this.#helperPath();
-        const report = await runBoundedInstallRetention({
-          manifestPath: this.manifestPath,
-          helper: (args, options) =>
-            runNativeCommand(
-              "/usr/bin/python3",
-              [retentionHelper, "--manifest", this.manifestPath, ...args],
-              options?.timeoutMs,
-            ),
-        });
-        await recordInstallRetentionReport(
-          this.manifestPath,
-          report,
-          await this.#options.timestamp(),
-        ).catch(() => undefined);
-      } catch {
-        // Missing or unknown manual material grants no cleanup effect.
-      }
+      this.#scheduleInstallCleanup();
     } catch (cause) {
       this.#activeCommittedTransaction = undefined;
       if (boundManifest) this.#nativeActivationBlocked = true;
@@ -2557,6 +2539,67 @@ export class JonesDesktopUpdateController {
     }
   }
 
+  /** Native helper commands share one lock file, so this process runs them one at a time. */
+  #runHelper(args: readonly string[], timeoutMs?: number): Promise<string> {
+    const run = this.#helperTurn.then(() => runNativeCommand("/usr/bin/python3", args, timeoutMs));
+    this.#helperTurn = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  /**
+   * Startup awaits this configuration before the first window, and approving a cleanup reads every
+   * old copy in full, which takes minutes. It therefore runs once the app is up.
+   */
+  #scheduleInstallCleanup(): void {
+    NodeTimers.clearTimeout(this.#cleanupTimer);
+    // oxlint-disable-next-line effecttsgo/global-timers -- A one-shot, unreferenced start delay in the native owner, which has no Effect runtime.
+    this.#cleanupTimer = NodeTimers.setTimeout(
+      () => void this.cleanUpInstalls(),
+      INSTALL_CLEANUP_DELAY_MS,
+    );
+    this.#cleanupTimer.unref();
+  }
+
+  /**
+   * Bounded retention retires only under the owner's Retire setting. A hold or failure is recorded
+   * and never affects the app; an install waits for at most the one command already running.
+   */
+  cleanUpInstalls(): Promise<void> {
+    this.#cleanup ??= this.#cleanUpInstalls().finally(() => {
+      this.#cleanup = undefined;
+    });
+    return this.#cleanup;
+  }
+
+  async #cleanUpInstalls(): Promise<void> {
+    try {
+      // Automatic updates and manual installs each save a recovery copy; either store is enough.
+      await Promise.any(
+        [
+          NodePath.join(NodePath.dirname(this.manifestPath), "jones-manual-installs"),
+          NodePath.join(this.updaterRoot, "transactions"),
+        ].map((store) => NodeFSP.lstat(store)),
+      );
+      const helper = await this.#helperPath();
+      const report = await runBoundedInstallRetention({
+        manifestPath: this.manifestPath,
+        helper: (args, options) =>
+          this.#runHelper([helper, "--manifest", this.manifestPath, ...args], options?.timeoutMs),
+        shouldStop: () => this.#busy === "install",
+      });
+      await recordInstallRetentionReport(
+        this.manifestPath,
+        report,
+        await this.#options.timestamp(),
+      );
+    } catch {
+      // Missing or unknown recovery material grants no cleanup effect.
+    }
+  }
+
   async #helperPath(): Promise<string> {
     const helperHash = NodeCrypto.createHash("sha256")
       .update(jonesNativeHelperSource)
@@ -2596,7 +2639,7 @@ export class JonesDesktopUpdateController {
         ) => {
           const result = decodeNativeRetirementResult(
             JSON.parse(
-              await runNativeCommand("/usr/bin/python3", [
+              await this.#runHelper([
                 helper,
                 "--manifest",
                 this.manifestPath,
@@ -2650,7 +2693,7 @@ export class JonesDesktopUpdateController {
       ) => {
         const result = decodeNativePreparationResult(
           JSON.parse(
-            await runNativeCommand("/usr/bin/python3", [
+            await this.#runHelper([
               helper,
               "--manifest",
               this.manifestPath,
@@ -2706,7 +2749,7 @@ export class JonesDesktopUpdateController {
     const claimSha256 = NodeCrypto.createHash("sha256").update(claim.raw).digest("hex");
     const result = decodeNativeWithdrawalResult(
       JSON.parse(
-        await runNativeCommand("/usr/bin/python3", [
+        await this.#runHelper([
           helper,
           "--manifest",
           this.manifestPath,
@@ -2901,7 +2944,7 @@ export class JonesDesktopUpdateController {
     dispatch.dispatched = true;
     const result = decodeNativeSelectionResult(
       JSON.parse(
-        await runNativeCommand("/usr/bin/python3", [
+        await this.#runHelper([
           helper,
           "--manifest",
           this.manifestPath,
@@ -3121,6 +3164,7 @@ export class JonesDesktopUpdateController {
         "Native recovery inspection helper is unavailable. Stop; restart after the current update work settles.",
       );
     const raw: unknown = JSON.parse(
+      // This inspection takes no lock, so it never waits behind a running cleanup.
       await runNativeCommand("/usr/bin/python3", [
         helper,
         "--manifest",
@@ -3281,7 +3325,7 @@ export class JonesDesktopUpdateController {
       this.#nativeActivationBlocked = true;
       const preparation = decodeNativeSelectionResult(
         JSON.parse(
-          await runNativeCommand("/usr/bin/python3", [
+          await this.#runHelper([
             helper,
             "--manifest",
             this.manifestPath,
@@ -3409,7 +3453,7 @@ export class JonesDesktopUpdateController {
       this.#nativeActivationBlocked = true;
       const claim = decodeNativeSelectionResult(
         JSON.parse(
-          await runNativeCommand("/usr/bin/python3", [
+          await this.#runHelper([
             helper,
             "--manifest",
             this.manifestPath,
