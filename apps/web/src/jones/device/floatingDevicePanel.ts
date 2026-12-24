@@ -1,0 +1,82 @@
+import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+
+import { usePreviewMiniPlayerStore } from "~/previewMiniPlayerStore";
+import {
+  type DeviceTabTarget,
+  isConversationSurface,
+  rightPanelHostRef,
+  selectThreadRightPanelState,
+  useRightPanelStore,
+} from "~/rightPanelStore";
+import { isThreadPoppedOut } from "~/threadPopoutStore";
+
+import { withFloatingDeviceInOpenedPanel, withoutEndedDeviceTabs } from "./automaticDeviceTabs";
+
+/** The device floating over the chat that owns `threadRef`'s panel. */
+function floatingDevice(threadRef: ScopedThreadRef): DeviceTabTarget | null {
+  const source =
+    usePreviewMiniPlayerStore.getState().byThreadKey[scopedThreadKey(rightPanelHostRef(threadRef))]
+      ?.source;
+  if (source?.kind !== "device") return null;
+  const { kind: _kind, ...target } = source;
+  return target;
+}
+
+/** Gives a device an agent opened a tab, without opening the panel or changing its active tab. */
+export function addAgentDeviceTab(threadRef: ScopedThreadRef, target: DeviceTabTarget): void {
+  const { byThreadKey, openDevice } = useRightPanelStore.getState();
+  const { activeSurfaceId, surfaces } = selectThreadRightPanelState(byThreadKey, threadRef);
+  // A pop-out hides conversation tabs, so its panel looks closed while it has no other tab. A new
+  // tab would open it; opening the panel there adds the floating device instead.
+  if (
+    activeSurfaceId !== null &&
+    surfaces.every(isConversationSurface) &&
+    isThreadPoppedOut(threadRef)
+  )
+    return;
+  openDevice(threadRef, target, true);
+}
+
+/** Runs right after the user opens the panel, so the floating device is always reachable there. */
+export function showFloatingDeviceInOpenedPanel(
+  threadRef: ScopedThreadRef,
+  inPopout: boolean,
+): void {
+  const target = floatingDevice(threadRef);
+  if (!target) return;
+  useRightPanelStore
+    .getState()
+    .updateDeviceTabs(rightPanelHostRef(threadRef), (current) =>
+      withFloatingDeviceInOpenedPanel(
+        current,
+        target,
+        (surface) => !inPopout || !isConversationSurface(surface),
+      ),
+    );
+}
+
+/** Moves the floating device into the panel. False when no device floats, so the picker opens. */
+export function openFloatingDeviceInPanel(threadRef: ScopedThreadRef): boolean {
+  const target = floatingDevice(threadRef);
+  if (!target) return false;
+  useRightPanelStore.getState().openDevice(threadRef, target);
+  usePreviewMiniPlayerStore.getState().close(rightPanelHostRef(threadRef));
+  return true;
+}
+
+/** Drops ended automatic device tabs, and returns the threads whose panel changed. */
+export function closeEndedDeviceTabs(
+  environmentId: EnvironmentId,
+  isLive: (threadRef: ScopedThreadRef, target: DeviceTabTarget) => boolean,
+): ReadonlyArray<ScopedThreadRef> {
+  const { byThreadKey, updateDeviceTabs } = useRightPanelStore.getState();
+  return Object.entries(byThreadKey).flatMap(([threadKey, panel]) => {
+    const threadRef = parseScopedThreadKey(threadKey);
+    if (threadRef?.environmentId !== environmentId) return [];
+    const live = (target: DeviceTabTarget) => isLive(threadRef, target);
+    if (withoutEndedDeviceTabs(panel, live) === panel) return [];
+    updateDeviceTabs(threadRef, (current) => withoutEndedDeviceTabs(current, live));
+    return [threadRef];
+  });
+}

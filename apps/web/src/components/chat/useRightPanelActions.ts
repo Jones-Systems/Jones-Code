@@ -47,6 +47,10 @@ import {
   panelBrowserTabId,
   panelSurfaceMiniPlayerSource,
 } from "../preview/agentOpenedPreviews";
+import {
+  openFloatingDeviceInPanel,
+  showFloatingDeviceInOpenedPanel,
+} from "../../jones/device/floatingDevicePanel";
 import { getClientSettings } from "../../hooks/useSettings";
 import type { threadPullRequestPanelTarget } from "../pullRequest/pullRequestDetail.logic";
 import { readLoadedDeviceState } from "../../state/device";
@@ -203,7 +207,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
   };
   const addChecklistSurfaceStable = useStableCallback(addChecklistSurface);
   const addDeviceSurface = () => {
-    if (!activeThreadRef) return;
+    if (!activeThreadRef || openFloatingDeviceInPanel(activeThreadRef)) return;
     if (needsDeviceSetup(readLoadedDeviceState(activeThreadRef.environmentId), serverSettings)) {
       openDeviceSetupDialog(scopedThreadKey(activeThreadRef));
       return;
@@ -296,6 +300,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
       return;
     }
     useRightPanelStore.getState().toggleVisibility(activeThreadRef, view !== window);
+    showFloatingDeviceInOpenedPanel(activeThreadRef, view !== window);
     dockFloatingPreviewInPanel(activeThreadRef);
     focusActivePanelTerminal(activeThreadRef);
   };
