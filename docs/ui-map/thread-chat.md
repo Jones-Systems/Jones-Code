@@ -276,7 +276,7 @@ recordings remain unverified.
 The same waveform sits beside the paperclip in each
 [question's answer box](../../apps/web/src/jones/questionAnswer/QuestionAnswerFooter.tsx)
 when the desktop reports `questionTargets`. In the
-[question fixture](../../apps/web/src/jones/superwhisper/QuestionSuperwhisper.browser.test.tsx),
+[question fixture](../../apps/web/src/jones/superwhisper/ComposerSuperwhisper.browser.test.tsx),
 press it on question 1, move to question 2 and press it there. One capture stays
 active, both progress marks turn into waveforms, and the line under the box names
 the covered questions and those still missing. Neither a choice, Enter nor Send
