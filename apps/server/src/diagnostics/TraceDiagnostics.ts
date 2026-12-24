@@ -29,6 +29,8 @@ interface TraceEventLike {
 export interface TraceDiagnosticsOptions {
   readonly traceFilePath: string;
   readonly maxFiles: number;
+  /** Jones: the longer-lived log of failed spans, which repeats failures still in the main trace. */
+  readonly failedSpanLog?: { readonly filePath: string; readonly maxFiles: number };
   readonly slowSpanThresholdMs?: number;
   readonly readAt?: DateTime.Utc;
 }
@@ -222,8 +224,9 @@ export function makeTraceDiagnosticsAggregator(
   const slowestSpans: ServerTraceDiagnosticsSpanOccurrence[] = [];
   const latestWarningAndErrorLogs: ServerTraceDiagnosticsLogEvent[] = [];
   const logLevelCounts: Record<string, number> = {};
+  const failedSpans = new Set<string>();
 
-  const addLine = (line: string) => {
+  const readLine = (line: string, fromFailedSpanLog: boolean) => {
     if (line.trim().length === 0) return;
 
     let parsed: unknown;
@@ -250,6 +253,14 @@ export function makeTraceDiagnosticsAggregator(
       return;
     }
 
+    const exitTag = readExitTag(parsed.exit);
+    const status = isRecordObject(parsed.status) ? parsed.status : {};
+    const isFailure = exitTag === "Failure" || status.code === "2";
+    // Jones: the failed-span log only adds failures that the main trace no longer holds.
+    const failedSpanKey = `${traceId}:${spanId}`;
+    if (fromFailedSpanLog && (!isFailure || failedSpans.has(failedSpanKey))) return;
+    if (isFailure) failedSpans.add(failedSpanKey);
+
     recordCount += 1;
     const startedAtMs = unixNanoToEpochMillis(parsed.startTimeUnixNano);
     if (startedAtMs !== null && (firstSpanAtMs === null || startedAtMs < firstSpanAtMs)) {
@@ -261,10 +272,7 @@ export function makeTraceDiagnosticsAggregator(
     // Most rows only feed counters, so their end date is built on first use.
     let endedAt: DateTime.Utc | null = null;
 
-    const exitTag = readExitTag(parsed.exit);
-    const status = isRecordObject(parsed.status) ? parsed.status : {};
     const attributes = isRecordObject(parsed.attributes) ? parsed.attributes : {};
-    const isFailure = exitTag === "Failure" || status.code === "2";
     const isInterrupted =
       exitTag === "Interrupted" ||
       attributes["effect.fiber.interrupted"] === true ||
@@ -417,7 +425,12 @@ export function makeTraceDiagnosticsAggregator(
     };
   };
 
-  return { addLine, finish };
+  return {
+    addLine: (line: string) => readLine(line, false),
+    /** Jones: adds a failed-span log line. Call after every main trace line. */
+    addFailedSpanLine: (line: string) => readLine(line, true),
+    finish,
+  };
 }
 
 /** Succeeds with false if the file is absent. */
@@ -454,12 +467,22 @@ export const make = Effect.gen(function* () {
     function* (options) {
       const readAt = options.readAt ?? (yield* DateTime.now);
       const slowSpanThresholdMs = options.slowSpanThresholdMs ?? DEFAULT_SLOW_SPAN_THRESHOLD_MS;
-      const paths = toRotatedTracePaths(options.traceFilePath, options.maxFiles);
+      const mainPaths = toRotatedTracePaths(options.traceFilePath, options.maxFiles);
+      const failedPaths =
+        options.failedSpanLog === undefined
+          ? []
+          : toRotatedTracePaths(options.failedSpanLog.filePath, options.failedSpanLog.maxFiles);
+      // The main trace comes first, so that a failure in both files is counted once.
+      const paths = [...mainPaths, ...failedPaths];
       const aggregator = makeTraceDiagnosticsAggregator(slowSpanThresholdMs);
       const results = yield* Effect.forEach(
         paths,
-        (path) =>
-          streamTraceFileLines(fileSystem, path, aggregator.addLine).pipe(
+        (path, index) =>
+          streamTraceFileLines(
+            fileSystem,
+            path,
+            index < mainPaths.length ? aggregator.addLine : aggregator.addFailedSpanLine,
+          ).pipe(
             Effect.tapError((cause) =>
               Effect.logWarning("Failed to read local trace file.").pipe(
                 Effect.annotateLogs({

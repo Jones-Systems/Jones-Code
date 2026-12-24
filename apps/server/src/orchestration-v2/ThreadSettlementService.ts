@@ -1093,12 +1093,12 @@ export const make = Effect.gen(function* () {
     sweep(mergedPullRequest, threadId).pipe(
       Effect.provideService(GitVcsDriver.BackgroundGitWork, true),
       Effect.provideService(VcsProcess.Background, true),
-      Effect.catchCauseIf(
-        (cause) => !Cause.hasInterruptsOnly(cause),
-        (cause) =>
-          Effect.logWarning("automatic thread settlement sweep failed", {
-            cause: Cause.pretty(cause),
-          }),
+      // A handler does not run in a fiber that is itself being stopped, so an interrupt here came
+      // from shared work and must not end the stream of merges.
+      Effect.catchCause((cause) =>
+        Effect.logWarning("automatic thread settlement sweep failed", {
+          cause: Cause.pretty(cause),
+        }),
       ),
     );
   let fullSweepPending = false;

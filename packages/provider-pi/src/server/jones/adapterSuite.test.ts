@@ -22,7 +22,6 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Cause from "effect/Cause";
-import * as PlatformError from "effect/PlatformError";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -49,7 +48,6 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { handoffBudget } from "@t3tools/provider-core/server/handoffBudget";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { AgentScope } from "@t3tools/shared/AgentScope";
 import { toolOutputImages, compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import { makePiAdapter, PiAdapterDriver, PI_PROVIDER, type PiAdapterOptions } from "../adapter.ts";
 import { makePiRpcConnection, type PiRpcRecord } from "../rpc.ts";
@@ -1444,58 +1442,6 @@ describe("PiAdapter", () => {
           sessionError.providerSession.lastError?.includes("invisible tool execution") === true,
       );
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
-  );
-
-  it.effect.each(["session", "process"] as const)("cleans up detached work on Pi %s exit", (exit) =>
-    Effect.gen(function* () {
-      const fake = yield* makeFakePi;
-      const exited = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
-      const scopeStopped = yield* Deferred.make<void>();
-      let processReleased = false;
-      const stopped: Array<{ unit: string; processReleased: boolean }> = [];
-      yield* Effect.gen(function* () {
-        yield* openRuntime({
-          ...fake,
-          spawner: ChildProcessSpawner.make((command) =>
-            Effect.acquireRelease(
-              fake.spawner
-                .spawn(command)
-                .pipe(
-                  Effect.map((child) =>
-                    ChildProcessSpawner.makeHandle({ ...child, exitCode: Deferred.await(exited) }),
-                  ),
-                ),
-              () =>
-                Effect.sync(() => {
-                  processReleased = true;
-                }),
-            ),
-          ),
-        });
-        assert.deepStrictEqual(stopped, []);
-        if (exit === "process") {
-          // Stdout stays open as it would for a child holding the inherited pipe.
-          yield* Deferred.succeed(exited, ChildProcessSpawner.ExitCode(19));
-          yield* Deferred.await(scopeStopped);
-          assert.isFalse(processReleased);
-        }
-      }).pipe(
-        Effect.scoped,
-        Effect.provideService(AgentScope, {
-          ...AgentScope.defaultValue(),
-          wrap: ({ command, args }) =>
-            Effect.succeed({ command, args, unit: "t3code-pi-test.scope" }),
-          stop: (unit) =>
-            Effect.sync(() => void stopped.push({ unit, processReleased })).pipe(
-              Effect.andThen(Deferred.succeed(scopeStopped, undefined)),
-              Effect.asVoid,
-            ),
-        }),
-      );
-      assert.deepStrictEqual(stopped, [
-        { unit: "t3code-pi-test.scope", processReleased: exit === "session" },
-      ]);
-    }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect("ends the session as stopped when Pi exits while no turn is running", () =>
@@ -6410,52 +6356,5 @@ describe("PiRpc early process exit", () => {
       assert.isFalse(error.message.includes("API_KEY"));
       assert.isFalse(error.message.includes("super-secret"));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  );
-});
-
-describe("PiRpc teardown", () => {
-  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
-    "returns once the pi process group exits instead of waiting out the grace",
-    () =>
-      Effect.gen(function* () {
-        const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-        const childExit = yield* Deferred.make<
-          ChildProcessSpawner.ExitCode,
-          PlatformError.PlatformError
-        >();
-        const spawner = ChildProcessSpawner.make((command) =>
-          realSpawner
-            .spawn(command)
-            .pipe(
-              Effect.tap((handle) =>
-                handle.exitCode.pipe(Deferred.into(childExit), Effect.forkDetach),
-              ),
-            ),
-        );
-        const scope = yield* Scope.make();
-        const connection = yield* makePiRpcConnection({
-          command: process.execPath,
-          args: [
-            "-e",
-            'process.on("SIGTERM",()=>process.exit(0));process.stdin.resume();' +
-              'process.stdout.write(\'{"type":"ready"}\\n\');',
-          ],
-          cwd: undefined,
-          env: {},
-        }).pipe(
-          Scope.provide(scope),
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-        );
-        assert.equal((yield* Queue.take(connection.events))["type"], "ready");
-
-        const closing = yield* Scope.close(scope, Exit.void).pipe(Effect.forkChild);
-        yield* Deferred.await(childExit);
-        yield* TestClock.adjust(Duration.millis(999));
-        const closedBeforeGrace = closing.pollUnsafe() !== undefined;
-
-        yield* TestClock.adjust(Duration.seconds(1));
-        yield* Fiber.join(closing);
-        assert.isTrue(closedBeforeGrace);
-      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

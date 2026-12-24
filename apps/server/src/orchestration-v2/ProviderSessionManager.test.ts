@@ -6161,6 +6161,53 @@ it.effect.each(["failed", "timed out", "rebound"] as const)(
     }),
 );
 
+// Jones: late proof settles everything its failed close held, not only the writer fence.
+it.effect("a failed close settles sign-out and background work once its exit is proved late", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const exited = yield* Deferred.make<void>();
+    yield* Effect.gen(function* () {
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const fixture = yield* openSessionWithBackgroundCommand("native-close-proved-late");
+      const { threadId, providerSessionId, toolCalls, nativeSubagentStatus } = fixture;
+      yield* seedBackgroundRuns(threadId, fixture.providerThreads[0]!.id);
+      const signOut = manager
+        .closeInstance(modelSelection.instanceId, { awaitRetirement: true })
+        .pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(yield* manager.close(providerSessionId).pipe(Effect.exit)));
+      assert.isTrue(Exit.isFailure(yield* signOut), "the process may still use the credentials");
+      yield* TestClock.adjust("1 hour");
+      assert.isTrue(Exit.isFailure(yield* signOut), "elapsed time is not proof");
+      assert.equal((yield* toolCalls).cutOff, "running");
+      assert.equal(yield* nativeSubagentStatus, "running");
+
+      const afterSequence = yield* sink.latestSequence({ threadId });
+      yield* Deferred.succeed(exited, undefined);
+      yield* sink.stream({ threadId, afterSequence }).pipe(
+        Stream.filter(
+          ({ event }) =>
+            event.type === "subagent.updated" && event.payload.status === "interrupted",
+        ),
+        Stream.runHead,
+      );
+      assert.equal((yield* toolCalls).cutOff, "interrupted");
+      assert.equal(yield* nativeSubagentStatus, "interrupted");
+      assert.isTrue(Exit.isSuccess(yield* signOut));
+      assert.equal((yield* Ref.get(state)).closeCount, 1);
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 60_000,
+          runtime: { awaitLateRetirement: Deferred.await(exited) },
+          beforeOpen: () => Effect.addFinalizer(() => Effect.die("unconfirmed close")),
+        }),
+      ),
+    );
+  }),
+);
+
 it.effect.each(["missing", "on another session"] as const)(
   "keeps an itemless native subagent when its owning run is %s",
   (owner) =>

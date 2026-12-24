@@ -23,6 +23,7 @@ import { workBlockers } from "../updates/followerPolicy.ts";
 import { readHostWork } from "../updates/hostWork.ts";
 import { isUpdateAdmissionRefusal, UpdateAdmissionFence } from "../updates/UpdateAdmissionFence.ts";
 import { bootWorkerStarted } from "../composition/BootWorkers.ts";
+import { keepRunning } from "../liveness/keepRunning.ts";
 
 function eligibleLatest(provider: ServerProvider): string | undefined {
   const advisory = provider.versionAdvisory;
@@ -67,14 +68,15 @@ export const layer = Layer.effectDiscard(
       return workBlockers({ ...work, activeProviderUpdates }, running.length).length === 0;
     });
 
-    yield* forkParked(
+    // A high-water mark also prevents another install if an advisory temporarily goes backwards.
+    const attempted = new Map<string, string>();
+    yield* keepRunning(
+      "provider-auto-updater",
       Effect.gen(function* () {
         const wakeups = yield* Queue.sliding<void>(1);
         const wake = Queue.offer(wakeups, undefined);
         // Sleep in the single consumer so registry churn cannot multiply timers or probes.
         const retryDelay = Effect.sleep("5 minutes");
-        // A high-water mark also prevents another install if an advisory temporarily goes backwards.
-        const attempted = new Map<string, string>();
         const enabled = settings.getSettings.pipe(
           Effect.map((value) => value.enableProviderUpdateChecks && value.autoUpdateProviders),
           Effect.orElseSucceed(() => false),
@@ -128,7 +130,12 @@ export const layer = Layer.effectDiscard(
             .pipe(
               Effect.tap(() => Effect.sync(() => attempted.set(key, latest))),
               Effect.catchCause((cause) => {
-                if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
+                // An interrupt here came from the update's own work and says nothing about the release.
+                if (Cause.hasInterruptsOnly(cause)) {
+                  return Effect.logWarning("Automatic provider update was interrupted", {
+                    driver: candidate.driver,
+                  }).pipe(Effect.andThen(retryDelay));
+                }
                 if (isUpdateAdmissionRefusal(Cause.squash(cause))) return retryDelay;
                 attempted.set(key, latest);
                 return Effect.logWarning("Automatic provider update failed", {
@@ -140,6 +147,7 @@ export const layer = Layer.effectDiscard(
         });
         return yield* Queue.take(wakeups).pipe(Effect.andThen(reconcile), Effect.forever);
       }).pipe(Effect.scoped),
+      forkParked,
     );
   }),
 );
