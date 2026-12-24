@@ -8,6 +8,7 @@ import {
   captureDeviceScreenshot,
   DeviceScreenshotError,
 } from "@t3tools/client-runtime/device/screenshot";
+import { SimulatorVideoSize } from "~/jones/device/SimulatorVideoSize";
 import { refreshDeviceHubAccess, useDeviceHubAccess } from "~/state/device";
 import { DeviceControlsRail } from "./DeviceControlsRail";
 import { DeviceStreamView } from "./DeviceStreamView";
@@ -125,6 +126,15 @@ export function DeviceWorkspace(props: {
           access={access}
           axOverlay={axOverlay}
           onAxOverlayChange={setAxOverlay}
+          videoSize={
+            access && props.device.platform === "ios" && props.hostKind !== "simlock" ? (
+              <SimulatorVideoSize
+                environmentId={props.environmentId}
+                access={access}
+                deviceId={props.device.id}
+              />
+            ) : null
+          }
           onClose={() => setToolsOpen(false)}
           className="absolute inset-y-0 right-0 z-10 w-full max-w-72 border-l shadow-lg @[700px]:static @[700px]:w-72 @[700px]:shrink-0 @[700px]:shadow-none"
         />

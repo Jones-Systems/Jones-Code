@@ -14,6 +14,7 @@ import {
   RecordedLifecycleEvent,
 } from "../../orchestration-v2/RecordedTypes.ts";
 import * as LegacyIntegrity from "../legacyBootstrap/Integrity.ts";
+import { hasQueuedOwnerMessage } from "./QueuedOwnerMessage.ts";
 import * as LegacyMetadata from "../legacyBootstrap/RecordedMetadata.ts";
 import {
   LegacyStorageError,
@@ -1204,7 +1205,7 @@ export const makeMemoryLayer = (
             const projections = (yield* Ref.get(replayState)).projections;
             return [...projections.values()]
               .filter(
-                ({ thread, runs, runtimeRequests }) =>
+                ({ thread, runs, messages, runtimeRequests }) =>
                   (threadId === undefined || thread.id === threadId) &&
                   thread.deletedAt === null &&
                   thread.archivedAt === null &&
@@ -1212,6 +1213,7 @@ export const makeMemoryLayer = (
                   thread.pinnedAt == null &&
                   thread.autoSettleDisabledAt == null &&
                   !runs.some(isActivityRunForShell) &&
+                  !hasQueuedOwnerMessage(runs, messages) &&
                   !runtimeRequests.some((request) => request.status === "pending"),
               )
               .map((projection) => {

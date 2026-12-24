@@ -108,8 +108,8 @@ export function predictMigrations(
         samples: 0,
       };
     }
-    // The migration template benchmark is ~0.5s for >200 fresh steps.
-    // For unclassified upgrades use a coarse one-second placeholder only.
+    // The migration template benchmark is ~0.5s for >200 fresh steps. An unclassified upgrade
+    // has no forecast: 1_000 only fills the stored field, and forecastMs reports it as unknown.
     return {
       ...base,
       predictedMs: databaseSize === "new" ? 2 : 1_000,
@@ -123,7 +123,28 @@ export function predictMigrations(
     ...plan.pendingUpstream.map((id) => predict("upstream", id, false)),
     ...plan.pendingJones.map((id) => predict("jones", id, false)),
   ];
-  return { steps, predictedMs: steps.reduce((total, step) => total + step.predictedMs, 0) };
+  return { steps };
+}
+
+/** Null when any step is unclassified: one such step can outlast every known one together. */
+export function forecastMs(steps: readonly Step[]): number | null {
+  return steps.some((step) => step.source === "unclassified")
+    ? null
+    : steps.reduce((total, step) => total + step.predictedMs, 0);
+}
+
+/**
+ * A run as shown to the owner. The file keeps numeric placeholders because released builds
+ * reject a null there, and would then neither show nor extend this history after a rollback.
+ */
+export function reportRun(run: Run) {
+  return {
+    ...run,
+    predictedMs: forecastMs(run.steps),
+    steps: run.steps.map((step) =>
+      step.source === "unclassified" ? { ...step, predictedMs: null, errorMs: null } : step,
+    ),
+  };
 }
 
 interface Observer {
@@ -209,7 +230,8 @@ export const layer = (home: string, dbPath?: string) =>
               transactionId,
               "trial-descriptor.json",
             );
-        const { steps, predictedMs } = predictMigrations(plan, databaseSize, history.runs);
+        const { steps } = predictMigrations(plan, databaseSize, history.runs);
+        const predictedMs = steps.reduce((total, step) => total + step.predictedMs, 0);
         const save = (outcome: Run["outcome"], actualMs: number | null) =>
           Effect.tryPromise({
             try: async () => {

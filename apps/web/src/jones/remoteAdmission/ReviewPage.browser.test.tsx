@@ -144,9 +144,13 @@ it("reports a verified empty V2 inbox separately from a receiver requiring owner
   f.client.capabilities = async () => ({ canDecide: false, features: new Set(["reviewV2"]) });
   await act(() => reviewControllerFor(f.environmentId)!.load());
   await expect
-    .element(screen.getByText("Owner access is required to review requests."))
+    .element(screen.getByText("Review requests on Laptop in its app or signed-in browser."))
     .toBeVisible();
+  // Nothing here leads anywhere for this session: no views, no Refresh and no warning.
   expect(screen.getByText("No requests need review.").query()).toBeNull();
+  expect(screen.container.querySelector('[aria-label="Request views"]')).toBeNull();
+  expect(screen.container.querySelector('[role="alert"]')).toBeNull();
+  expect(screen.container.querySelector("button")).toBeNull();
   expect(f.client.mutate).not.toHaveBeenCalled();
 });
 

@@ -7653,7 +7653,6 @@
   "f87190afbed03e8a": "Enhetsströmmen slutade ta emot video. Återansluter…",
   "734a300760368b8c": ["Den här webbläsaren kan inte avkoda enhetens ", ["codec"], "-ström."],
   "385b362d0b1d06ed": ["Den här webbläsaren kan inte avkoda Duo-panelens ", ["codec"], "-ström."],
-  "657347e47cac502f": "Videoavkodaren hängde inte med. Återansluter…",
   "3701c1824a7a9640": "Enhetsströmmen stannade. Återansluter…",
   "8c5e9c0debffcc50": "Anslutningen för enhetsströmmen misslyckades. Återansluter…",
   "b0dca0cc483e966f": "Enhetsströmmen har inte hittat några nätverkskandidater än. Försöker igen…",

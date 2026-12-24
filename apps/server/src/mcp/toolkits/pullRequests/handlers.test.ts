@@ -167,6 +167,7 @@ interface HarnessOptions {
   readonly projects?: ReadonlyArray<OrchestrationProjectShell>;
   readonly pullRequests?: Partial<PullRequestService.PullRequestService["Service"]>;
   readonly git?: Partial<GitManager.GitManager["Service"]>;
+  readonly watches?: Partial<PullRequestWatchService.PullRequestWatchService["Service"]>;
   readonly managedPolicy?: Parameters<typeof ServerSettings.layerTest>[1];
 }
 
@@ -225,6 +226,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       PullRequestWatchService.PullRequestWatchService,
       PullRequestWatchService.PullRequestWatchService.of({
         setWatching: () => Effect.die("unused"),
+        ...options.watches,
       }),
     ),
     Layer.succeed(
@@ -1650,6 +1652,29 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
           .pipe(Effect.flip);
         expect(unpinned._tag).toBe("PullRequestForgeError");
         expect(actions).toHaveLength(2);
+      }),
+    );
+
+    it.effect("gives a passing start summary as provisional, not as finished CI", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness({
+          watches: {
+            setWatching: () =>
+              Effect.succeed({
+                host: "github.com",
+                repository: "t3tools/t3code",
+                number: 42,
+                url: "https://github.com/t3tools/t3code/pull/42",
+                watching: true,
+                wasWatching: false,
+                checksState: "passing" as const,
+              }),
+          },
+        });
+        const { next } = yield* harness.call("watch_pull_request", { number: 42 });
+        expect(next).toContain("does not prove CI finished");
+        expect(next).toContain("Verify the required results on the current head");
+        expect(next).not.toContain("Act on that now");
       }),
     );
 

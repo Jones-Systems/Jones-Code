@@ -2,6 +2,7 @@ import * as Redacted from "effect/Redacted";
 import { expect, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { SshCommandError } from "@t3tools/ssh/errors";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import * as Effect from "effect/Effect";
@@ -14,6 +15,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
 import * as ServerConfig from "../../config.ts";
+import * as DeviceHost from "../../device/DeviceHost.ts";
 import * as DeviceService from "../../device/DeviceService.ts";
 import * as LocalDeviceHost from "../../device/LocalDeviceHost.ts";
 import { DEVICE_HUB_VERSION } from "../../device/DeviceToolchain.ts";
@@ -228,4 +230,66 @@ it.effect("replaces stale ready status with the setup reason and recovers after 
     expect((yield* f.provideHost(service.list)).hostStatuses[f.host.id]?.status).toBe("ready");
     expect(f.state.lists).toBe(2);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect.each([{ kind: "local" }, { kind: "ssh" }] as const)(
+  "names the Xcode setup command when a $kind host cannot start",
+  ({ kind }) =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      f.state.code = 69;
+      const summary = yield* f.provideHost(f.host.summary);
+      const setup = summary.platforms.find((platform) => platform.platform === "ios")?.reason;
+      const failStart = (step: string) =>
+        Effect.fail(
+          new DeviceHost.DeviceHostError({
+            hostId: "mini",
+            step,
+            // The start script prints every platform's reason on one line.
+            cause: new SshCommandError({
+              command: ["ssh"],
+              exitCode: 1,
+              stderr: `private diagnostics\n${setup} Android SDK was not found.\n`,
+              message: "SSH command failed (exit code 1)",
+            }),
+          }),
+        );
+      const host: DeviceHost.DeviceHost["Service"] =
+        kind === "local"
+          ? f.host
+          : {
+              ...f.host,
+              id: "mini",
+              summary: Effect.succeed({ ...summary, id: "mini", kind: "ssh" }),
+              ensureReady: () => failStart("start"),
+              ensureAgentReady: () => failStart("agent-start"),
+            };
+      const service = yield* f
+        .provideHost(DeviceService.makeWithHosts(new Map([[host.id, host]])))
+        .pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              NodeCrypto.layer,
+              ServerSettings.layerTest({
+                enableDeviceSupport: true,
+                enableAgentDeviceAccess: true,
+              }),
+            ),
+          ),
+        );
+      const errors = [yield* f.provideHost(service.readiness(host.id)).pipe(Effect.flip)];
+      if (kind === "ssh") {
+        errors.push(
+          yield* f.provideHost(service.agentReadinessIfSupported(host.id)).pipe(Effect.flip),
+        );
+      }
+      for (const error of errors) {
+        const reason = error._tag === "DeviceHostUnavailableError" ? error.reason : error.message;
+        expect(reason).toMatch(/^Xcode setup is incomplete\..*`sudo xcodebuild -runFirstLaunch`/);
+        expect(reason).not.toContain("private diagnostics");
+      }
+      expect((yield* service.state).hostStatuses[host.id]?.detail).toMatch(
+        /^Xcode setup is incomplete\..*`sudo xcodebuild -runFirstLaunch`/,
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

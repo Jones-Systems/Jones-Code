@@ -1,5 +1,12 @@
 import { encodeJson } from "./json.ts";
 import { expect, it } from "@effect/vitest";
+import {
+  AuthAccessWriteScope,
+  AuthOrchestrationReadScope,
+  AuthSessionId,
+  AuthStandardClientScopes,
+  type EnvironmentSessionPrincipalShape,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -332,3 +339,69 @@ it("a denial carrying a dispatch claim cannot be projected as no-effect refusal"
     stages: { creation: "unknown", initialMessage: "unconfirmed", providerProgress: "unknown" },
   });
 });
+
+const session = (
+  subject: string,
+  method: EnvironmentSessionPrincipalShape["method"] = "bearer-access-token",
+  scopes: ReadonlyArray<string> = AuthStandardClientScopes,
+) =>
+  ({
+    sessionId: AuthSessionId.make(subject),
+    subject,
+    method,
+    scopes: new Set(scopes),
+  }) as EnvironmentSessionPrincipalShape;
+
+it.effect("a paired app reads whether screening is on, and still cannot decide or change it", () =>
+  Effect.gen(function* () {
+    const { sql, intake, review } = yield* p1Services;
+    const paired = [
+      session("one-time-token"),
+      session("one-time-token", "dpop-access-token"),
+      session("cloud-connect", "dpop-access-token"),
+      // The link a headless server prints at startup.
+      session("administrative-bootstrap"),
+    ];
+    for (const principal of paired)
+      expect(yield* review.capabilities(principal)).toMatchObject({
+        principal: { canDecide: false },
+        screeningEnabled: true,
+      });
+    expect(yield* review.capabilities(p1Owner)).toMatchObject({
+      principal: { canDecide: true },
+      screeningEnabled: true,
+    });
+    yield* intake.updatePolicy({
+      enabled: false,
+      expectedRevision: (yield* intake.snapshot()).policy.revision,
+      modelSelection: null,
+    });
+    expect((yield* review.capabilities(paired[0]!)).screeningEnabled).toBe(false);
+    const refused = yield* review
+      .decide({ id: "any", bindingDigest: "a".repeat(64), decision: "approve" }, paired[0]!)
+      .pipe(Effect.flip);
+    expect(refused).toMatchObject({ code: "owner_required" });
+    // An unreadable policy is unreported, never "off", and discovery still answers.
+    yield* sql`UPDATE jones_remote_admission_policy SET policy_json='{}'`;
+    const unreadable = yield* review.capabilities(paired[0]!);
+    expect(unreadable.features.reviewV2).toBe(true);
+    expect(unreadable).not.toHaveProperty("screeningEnabled");
+  }).pipe(Effect.provide(receiverP1Layer)),
+);
+
+it.effect("agents, CLI tokens and narrow or unknown sessions learn nothing about screening", () =>
+  Effect.gen(function* () {
+    const { review } = yield* p1Services;
+    for (const principal of [
+      session("mcp-client"),
+      session("mcp-client", "browser-session-cookie"),
+      session("mcp-approval:full-access"),
+      session("cli-issued-session"),
+      session("voice-capture"),
+      session("brand-new-credential"),
+      session("one-time-token", "bearer-access-token", [AuthOrchestrationReadScope]),
+      session("administrative-bootstrap", "bearer-access-token", [AuthAccessWriteScope]),
+    ])
+      expect(yield* review.capabilities(principal)).not.toHaveProperty("screeningEnabled");
+  }).pipe(Effect.provide(receiverP1Layer)),
+);

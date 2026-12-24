@@ -24,6 +24,7 @@ const target = {
 };
 const configPath = "/nonexistent-test-config.json";
 const agentUdid = "remote-udid";
+const keepClaims = () => Effect.void;
 
 const fixture = Effect.fn("AgentDeviceInteraction.test.fixture")(function* (
   bind: DeviceService.AgentDeviceLaunchers["bind"],
@@ -79,7 +80,7 @@ const fixture = Effect.fn("AgentDeviceInteraction.test.fixture")(function* (
     undefined,
     () => Effect.succeed(configPath),
     undefined,
-    { bind, prune: () => Effect.void },
+    { prepare: Effect.void, bind, prune: () => Effect.void },
   );
 });
 
@@ -142,9 +143,11 @@ it.effect(
         "",
         "  'quoted' \"double\" $HOME `literal` %PATH% & | 🐈\n",
       ]) {
-        yield* Interaction.mutate(session, { kind: "fill", ref: "@e7-s3", text: value }).pipe(
-          Effect.provideService(DeviceService.DeviceService, devices),
-        );
+        yield* Interaction.mutate(
+          session,
+          { kind: "fill", ref: "@e7-s3", text: value },
+          keepClaims,
+        ).pipe(Effect.provideService(DeviceService.DeviceService, devices));
         expect(JSON.parse(yield* fs.readFileString(argvPath))).toEqual([
           "fill",
           "--json",
@@ -194,20 +197,20 @@ it.effect("requires a valid fresh snapshot after a timed-out input, including af
         }),
     });
     yield* Effect.gen(function* () {
-      const press = () => Interaction.mutate(live, { kind: "press", ref: "@e7-s3" });
+      const press = () => Interaction.mutate(live, { kind: "press", ref: "@e7-s3" }, keepClaims);
       expect((yield* Effect.flip(press())).message).toMatch(/timed out.*unknown.*device_snapshot/);
       live = yield* devices.open(target);
       expect((yield* Effect.flip(press())).message).toMatch(/prior device action.*unknown/);
       expect(launches).toBe(1);
-      expect((yield* Effect.flip(Interaction.snapshot(live))).message).toContain(
+      expect((yield* Effect.flip(Interaction.snapshot(live, keepClaims))).message).toContain(
         "prior action remains unconfirmed",
       );
       expect((yield* Effect.flip(press())).message).toContain("device_snapshot");
-      expect((yield* Effect.flip(Interaction.snapshot(live))).message).toMatch(
+      expect((yield* Effect.flip(Interaction.snapshot(live, keepClaims))).message).toMatch(
         /invalid accessibility snapshot/,
       );
       expect((yield* Effect.flip(press())).message).toContain("device_snapshot");
-      expect(yield* Interaction.snapshot(live)).toEqual({
+      expect(yield* Interaction.snapshot(live, keepClaims)).toEqual({
         hostId: target.hostId,
         deviceId: target.deviceId,
         text: '@e7-s3 Button "Save"',
@@ -229,10 +232,10 @@ it.effect("allows another app launch when a timed-out launch left no app session
     const session = yield* devices.open(target);
     let launches = 0;
     yield* Effect.gen(function* () {
-      const open = Interaction.mutate(session, { kind: "open", appId: "test.app" });
+      const open = Interaction.mutate(session, { kind: "open", appId: "test.app" }, keepClaims);
       expect((yield* Effect.flip(open)).message).toContain("timed out");
       expect((yield* Effect.flip(open)).message).toContain("unknown effect");
-      expect((yield* Effect.flip(Interaction.snapshot(session))).message).toContain(
+      expect((yield* Effect.flip(Interaction.snapshot(session, keepClaims))).message).toContain(
         "No app session is open. Start one with device_open_app.",
       );
       yield* open;
@@ -258,12 +261,12 @@ it.effect("clears the input fence when the thread closes and reopens the device"
     let launches = 0;
     yield* Effect.gen(function* () {
       const session = yield* devices.open(target);
-      const press = Interaction.mutate(session, { kind: "press", ref: "@e7-s3" });
+      const press = Interaction.mutate(session, { kind: "press", ref: "@e7-s3" }, keepClaims);
       expect((yield* Effect.flip(press)).message).toContain("timed out");
       expect((yield* Effect.flip(press)).message).toContain("unknown effect");
       yield* Interaction.close({ threadId: target.threadId, hostId: target.hostId });
       const reopened = yield* devices.open(target);
-      yield* Interaction.mutate(reopened, { kind: "open", appId: "test.app" });
+      yield* Interaction.mutate(reopened, { kind: "open", appId: "test.app" }, keepClaims);
       expect(launches).toBe(2);
     }).pipe(
       Effect.provideService(DeviceService.DeviceService, devices),
@@ -282,7 +285,7 @@ it.effect("includes bounded launcher stderr when the launcher returns an invalid
   Effect.gen(function* () {
     const devices = yield* fixture(() => Effect.succeed("/bound/agent-device"));
     const session = yield* devices.open(target);
-    const error = yield* Effect.flip(Interaction.snapshot(session)).pipe(
+    const error = yield* Effect.flip(Interaction.snapshot(session, keepClaims)).pipe(
       Effect.provideService(DeviceService.DeviceService, devices),
       Effect.provideService(ProcessRunner.ProcessRunner, {
         run: () =>
@@ -307,10 +310,10 @@ it.effect("rejects stale or closed sessions and other thread claims before spawn
     const beforeClose = yield* devices.open(target);
     yield* devices.close(target);
     yield* Effect.gen(function* () {
-      const closed = yield* Effect.flip(Interaction.snapshot(beforeClose));
+      const closed = yield* Effect.flip(Interaction.snapshot(beforeClose, keepClaims));
       expect(closed.message).toMatch(/session closed or changed/);
       const reopened = yield* devices.open(target);
-      const stale = yield* Effect.flip(Interaction.snapshot(beforeClose));
+      const stale = yield* Effect.flip(Interaction.snapshot(beforeClose, keepClaims));
       expect(stale.message).toMatch(/session closed or changed/);
       const otherThread = { ...target, threadId: ThreadId.make("other-thread") };
       yield* devices.open(otherThread);
@@ -319,7 +322,7 @@ it.effect("rejects stale or closed sessions and other thread claims before spawn
         ...otherThread,
         targetArgs: ["--session", agent.session],
       });
-      const claimed = yield* Effect.flip(Interaction.snapshot(reopened));
+      const claimed = yield* Effect.flip(Interaction.snapshot(reopened, keepClaims));
       expect(claimed.message).toMatch(/Another thread has a claim/);
       expect(yield* devices.agentClaims(otherThread)).toEqual([]);
     }).pipe(

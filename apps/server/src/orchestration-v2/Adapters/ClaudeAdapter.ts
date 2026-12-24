@@ -110,6 +110,10 @@ import {
   mcpElicitationOffersSessionApproval,
   toMcpElicitationResponse,
 } from "../../provider/CodexMcpElicitation.ts";
+import {
+  type ClaudeHistoryWorkerInput,
+  launchClaudeHistoryWorker,
+} from "../../jones/provider/claudeHistoryWorkerLaunch.ts";
 import { accountIdentityDigest } from "../../jones/accountRouting/accountBinding.ts";
 import {
   claudeAutoAllowanceRefusal,
@@ -130,7 +134,6 @@ import {
   type EffortLevel,
   type ForkSessionOptions,
   getSubagentMessages,
-  type GetSubagentMessagesOptions,
   type HookCallback,
   type McpServerStatus as ClaudeMcpServerStatus,
   query,
@@ -254,7 +257,6 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
-import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
@@ -291,7 +293,6 @@ import * as PortScanner from "../../preview/PortScanner.ts";
 import * as ProcessRunner from "../../processRunner.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
-import { spawnAndCollect } from "@t3tools/provider-core/server/snapshotProbe";
 import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
 import {
   claudeLocalSettingsDirectory,
@@ -1641,44 +1642,8 @@ const sharesServerClaudeHome = Effect.fnUntraced(function* (
   );
 });
 
-const runClaudeWorker = Effect.fn("runClaudeWorker")(function* (input: {
-  readonly method: "forkSession" | "getSessionMessages" | "getSubagentMessages";
-  readonly sessionId: string;
-  readonly options?:
-    | ForkSessionOptions
-    | (GetSubagentMessagesOptions & { readonly agentId: string });
-  readonly environment: NodeJS.ProcessEnv;
-}) {
-  const path = yield* Path.Path;
-  const fromSource = import.meta.url.endsWith(".ts");
-  // A single executable hosts the worker itself; it has no sibling script.
-  const workerArguments = (yield* HostProcess.IsExecutable)
-    ? ["__claude-history"]
-    : [
-        ...(fromSource ? ["--experimental-strip-types"] : []),
-        yield* path.fromFileUrl(
-          new URL(
-            fromSource ? "../../claude-history-worker.ts" : "./claude-history-worker.mjs",
-            import.meta.url,
-          ),
-        ),
-      ];
-  const executablePath = yield* HostProcess.ExecutablePath;
-  const result = yield* spawnAndCollect(
-    executablePath,
-    ChildProcess.make(
-      executablePath,
-      [...workerArguments, input.method, input.sessionId, encodeClaudeJson(input.options ?? {})],
-      {
-        env: {
-          ...input.environment,
-          ELECTRON_RUN_AS_NODE: "1",
-        },
-      },
-    ),
-    // Complete session histories have no status-probe size limit; stderr stays bounded.
-    input.method === "forkSession" ? undefined : { maxStdoutBytes: Number.POSITIVE_INFINITY },
-  ).pipe(Effect.timeout("30 seconds"));
+const runClaudeWorker = Effect.fn("runClaudeWorker")(function* (input: ClaudeHistoryWorkerInput) {
+  const result = yield* launchClaudeHistoryWorker(input);
   if (result.code !== 0) {
     return yield* new ClaudeAgentSdkQueryRunnerError({
       method: input.method,

@@ -181,7 +181,11 @@ owned backend, snapshot the database, and trial-start before committing.
 - Use one recovery snapshot of the database, WAL/SHM, and required settings.
   Release the task's snapshot after commit or durably recorded rollback;
   do not copy browser caches or retain a second failed database indefinitely.
-  Existing historical backups are outside routine update cleanup.
+  Install retention keeps only the database copy that undoes the running
+  version, for automatic updates and manual installs alike. It proposes older
+  copies and removes them only while **Install retention** is set to Retire. A
+  copy with a missing, damaged or unresolved record stays. Backup folders that
+  no install record names are outside this cleanup.
 - Restart recovery must not guess. Restore the snapshot over live state only
   when the launcher recorded that the trial child was the last writer. When
   another writer, such as the desktop app, changed that state, hold with an
@@ -626,7 +630,8 @@ producer's report digest. Each shard with hits reruns one fresh as an audit.
 The transfer-budget and service-control tests always run fresh. Shards using
 the cache path do not contribute timings.
 
-Main pushes always run the full fresh command and never download test results.
+Main pushes run the full fresh command and never download test results, unless
+[main tree replay](#replaying-a-qualified-tree-on-main) selects those suites out.
 Canonical main runs the existing eight shards through the hosted parallel lanes
 pull requests use (four pure, three isolated and two stateful workers), so it no
 longer supplies serial shard weights: Server Timings records parallel evidence
@@ -794,6 +799,14 @@ their own installs. The image holds no Electron binary; `ensure:electron` writes
 into the overlay. Jobs register no post step, because the hosted VM is discarded.
 Each image is about 1.3 GiB. They live in `main`'s scope, outside the PR cache
 capacity cleanup.
+
+A pnpm store takes about 2 GB of the repository's 10 GB cache, so only runs on
+`main` save one. Pull requests and manual branch runs restore `main`'s store
+read-only. Set up a new Linux job through `jones-setup-vp`, which follows this
+rule; pass `image: "false"` to install without the image, or `install-args` for
+a filtered install.
+[`pnpm-store-writers.node-test.mjs`](../../scripts/jones/ci/pnpm-store-writers.node-test.mjs)
+fails when any other run can save a store.
 
 ### Standing delivery and merge contract
 

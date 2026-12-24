@@ -2,6 +2,7 @@ import { guardHoldBatchView } from "@t3tools/client-runtime/jones/attention-noti
 import {
   EnvironmentId,
   ProjectId,
+  RunId,
   RuntimeRequestId,
   ThreadId,
   type AttentionInboxItem,
@@ -14,6 +15,7 @@ import {
   deriveAttentionEntries,
   deriveInboxEntries,
   deriveInputEntries,
+  inboxIsAwaited,
   orderAttentionEntries,
   selectAttentionEntry,
   visibleAttentionEntries,
@@ -312,6 +314,21 @@ function inboxHold(id: string, revision = 1, env = envId): AttentionInboxItem {
   };
 }
 
+function startFailure(id: string, createdAt = "2026-12-06T10:00:00.000Z"): AttentionInboxItem {
+  return {
+    environmentId: envId,
+    kind: "start_failure",
+    itemId: `run-${id}`,
+    threadId: ThreadId.make(`thread-${id}`),
+    threadTitle: `Server title ${id}`,
+    projectId: project,
+    createdAt,
+    runId: RunId.make(`run-${id}`),
+    delivery: "not_sent",
+    reason: "Codex is not signed in.",
+  };
+}
+
 const envId = env;
 
 function context(overrides: Partial<InboxEntryContext> = {}): InboxEntryContext {
@@ -390,6 +407,42 @@ describe("deriveInboxEntries", () => {
     expect(entry?.kind === "destructive" ? entry.hold?.revision : null).toBe(4);
   });
 
+  it("lists an answer that did not start until it is dismissed, away from its own open thread", () => {
+    const entries = deriveInboxEntries([startFailure("a")], context());
+    expect(entries).toMatchObject([
+      {
+        kind: "start_failure",
+        key: "env-1:run-a",
+        requestId: "run-a",
+        threadId: "thread-a",
+        title: "Server title a",
+        waitingSince: "2026-12-06T10:00:00.000Z",
+        delivery: "not_sent",
+        reason: "Codex is not signed in.",
+      },
+    ]);
+    const visible = (dismissed: ReadonlyArray<string>, openThread: string | null) =>
+      visibleAttentionEntries({
+        entries,
+        dismissedKeys: new Set(dismissed),
+        activeThread: openThread === null ? null : { environmentId: "env-1", threadId: openThread },
+        leaseOf: () => undefined,
+        surface: "dock",
+      });
+    expect(visible([], "another")).toEqual(entries);
+    expect(visible([], "thread-a")).toEqual([]);
+    expect(visible(["env-1:run-a"], null)).toEqual([]);
+  });
+
+  it("leaves out an answer that did not start while its thread is snoozed or archived", () => {
+    for (const state of [{ snoozed: true }, { archived: true }]) {
+      const thread = { title: "T", projectId: project, archived: false, snoozed: false, ...state };
+      expect(deriveInboxEntries([startFailure("a")], context({ threadOf: () => thread }))).toEqual(
+        [],
+      );
+    }
+  });
+
   it("leaves tool approvals and secret requests to their own surfaces", () => {
     const approval = {
       ...inboxQuestion("a1", "2026-12-06T09:00:00.000Z"),
@@ -438,6 +491,26 @@ describe("deriveAttentionEntries", () => {
     expect(threadIds(entries)).toEqual(["a"]);
   });
 
+  it("orders an answer that did not start among the questions by how long it has waited", () => {
+    const entries = orderAttentionEntries(
+      deriveInboxEntries(
+        [
+          inboxQuestion("late", "2026-12-06T11:00:00.000Z"),
+          startFailure("a"),
+          inboxQuestion("early", "2026-12-06T09:00:00.000Z"),
+          inboxHold("h1"),
+        ],
+        context(),
+      ),
+    );
+    expect(entries.map((entry) => entry.key)).toEqual([
+      "env-1:h1",
+      "env-1:early",
+      "env-1:run-a",
+      "env-1:late",
+    ]);
+  });
+
   it("orders guard holds first alongside the questions of every environment", () => {
     const entries = orderAttentionEntries(
       deriveAttentionEntries({
@@ -460,5 +533,18 @@ describe("deriveAttentionEntries", () => {
       ["input", "env-2:old"],
       ["input", "env-1:q1"],
     ]);
+  });
+});
+
+describe("inboxIsAwaited", () => {
+  const environment = { connected: true, offersInbox: true, hasInbox: false };
+
+  it("waits for a missing inbox until the server is known not to offer one", () => {
+    expect(inboxIsAwaited(environment)).toBe(true);
+    expect(inboxIsAwaited({ ...environment, offersInbox: undefined })).toBe(true);
+    expect(inboxIsAwaited({ ...environment, connected: false })).toBe(true);
+    expect(inboxIsAwaited({ ...environment, connected: false, offersInbox: false })).toBe(true);
+    expect(inboxIsAwaited({ ...environment, hasInbox: true })).toBe(false);
+    expect(inboxIsAwaited({ ...environment, offersInbox: false })).toBe(false);
   });
 });

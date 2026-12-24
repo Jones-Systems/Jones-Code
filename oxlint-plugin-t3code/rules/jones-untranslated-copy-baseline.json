@@ -1545,7 +1545,6 @@
       "JSXText/JSXElement:\n                      Save model\n                    ": 1,
       "JSXText/JSXElement:\n                  Availability unknown\n                ": 1,
       "JSXText/JSXElement:\n              Requests\n            ": 1,
-      "JSXText/JSXElement:\n              Unknown\n            ": 1,
       "JSXText/JSXElement:No supported providers": 1,
       "JSXText/JSXFragment:\n            Screens incoming tasks on ": 1,
       "JSXText/JSXFragment: before they start. Held tasks wait in": 1,
@@ -1699,7 +1698,6 @@
       "TemplateLiteral/JSXExpressionContainer:`Requests on ${label}`": 1
     },
     "apps/web/src/jones/remoteAdmission/availability.ts": {
-      "TemplateLiteral/ReturnStatement:`Owner access is unavailable for this session. Manage evaluation and held requests from ${receiver}'s own Jones Code app or signed-in browser, using Requests or Settings → Connections. Refresh here to recheck owner access.`": 1,
       "TemplateLiteral/ReturnStatement:`Owner request review is unsupported on ${receiver}. Check the receiving environment's version for support, then Refresh to recheck.`": 1,
       "TemplateLiteral/ReturnStatement:`Owner review is unavailable on ${receiver}. Current state is unknown. Retrying automatically while this page is visible, with delays up to five minutes. Refresh to retry now.`": 1
     },

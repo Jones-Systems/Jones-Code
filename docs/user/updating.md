@@ -256,7 +256,9 @@ Check the target and use the returned `environmentId`, `transactionId` and
 When available, `migrationEstimate` shows the original forecast for this
 attempt's database work in milliseconds, including the count of steps with
 unknown confidence. It is a total estimate, so avoid treating it as time
-remaining. A null value means there is no matching forecast yet.
+remaining. A null `predictedMs` means the time is unknown: at least one step
+has never been measured on a database of this size, and it could take many
+minutes. A null `migrationEstimate` means there is no matching forecast yet.
 To add two minutes to the **same** attempt before its deadline, run
 
 ```sh

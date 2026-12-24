@@ -266,6 +266,7 @@ const defaultDeviceOverrides: Partial<DeviceService.DeviceService["Service"]> = 
   state: Effect.succeed(state),
   list: Effect.succeed(state),
   agentReadinessIfSupported: () => Effect.succeed(readiness),
+  prepareAgentLauncher: Effect.void,
   open: (input) =>
     Effect.succeed({
       threadId: input.threadId,
@@ -570,6 +571,7 @@ describe("device targeting across hosts", () => {
       state: Effect.succeed(multiHostState),
       list: Effect.succeed({ ...multiHostState, sessions }),
       agentReadinessIfSupported: () => Effect.succeed(readiness),
+      prepareAgentLauncher: Effect.void,
       open: (input) =>
         Effect.sync(() => {
           opened.push({ hostId: input.hostId ?? "local", deviceId: input.deviceId });
@@ -720,6 +722,79 @@ describe("device targeting across hosts", () => {
         }),
       );
     },
+  );
+
+  it.effect.each([
+    { holder: "finished", activeRunId: null, joins: false, refused: false },
+    { holder: "is running", activeRunId: undefined, joins: false, refused: true },
+    { holder: "starts during launcher setup", activeRunId: undefined, joins: true, refused: true },
+  ])(
+    "lets a thread with the device open use it only when the holder $holder (refused: $refused)",
+    ({ activeRunId, joins, refused }) => {
+      const claim = {
+        ...session("mac-mini", "MAC-UDID", "ios"),
+        threadId: ThreadId.make("holder"),
+      };
+      let claims = joins ? [] : [claim];
+      let launchers = 0;
+      return run(
+        [session("mac-mini", "MAC-UDID", "ios")],
+        ({ call }) =>
+          Effect.gen(function* () {
+            const result = yield* call("device_press", { ref: "@e1" });
+            expect(text(result)).toContain(
+              refused ? "Another thread has a claim" : "The device session closed or changed",
+            );
+            expect(launchers).toBe(joins || !refused ? 1 : 0);
+            expect(claims).toEqual(refused ? [claim] : []);
+          }),
+        {
+          agentClaims: () => Effect.sync(() => claims),
+          releaseIdleClaim: (_claim, idle) =>
+            idle.pipe(
+              Effect.tap((isIdle) =>
+                Effect.sync(() => {
+                  if (isIdle) claims = [];
+                }),
+              ),
+            ),
+          // No launcher ends the call before it could spawn agent-device.
+          agentLauncher: () =>
+            Effect.sync(() => {
+              launchers++;
+              if (!joins) return Option.none();
+              claims = [claim];
+              return Option.some("/state/device/targets/thread-device/agent-device");
+            }),
+        },
+        (id) =>
+          McpToolAccessTestkit.liveThreadShell(
+            id,
+            id === claim.threadId && activeRunId === null ? { activeRunId } : {},
+          ),
+      );
+    },
+  );
+
+  it.effect("does not boot or open a device when the agent-device client cannot be installed", () =>
+    run(
+      [],
+      ({ opened, call }) =>
+        Effect.gen(function* () {
+          const result = yield* call("device_open", { deviceId: "MAC-UDID" });
+          expect(result.isError).toBe(true);
+          expect(opened).toEqual([]);
+        }),
+      {
+        prepareAgentLauncher: Effect.fail(
+          new DeviceOperationError({
+            operation: "install agent CLI",
+            reason: "command_failed",
+            cause: new Error("npm failed"),
+          }),
+        ),
+      },
+    ),
   );
 
   it.effect("writes a Windows launcher path as a PowerShell command", () =>

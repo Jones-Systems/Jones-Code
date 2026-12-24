@@ -6,6 +6,7 @@ import {
 import type { DestructiveBatchView } from "@t3tools/client-runtime/jones/attention-notifications";
 import type {
   AttentionInboxItem,
+  AttentionInboxStartFailureItem,
   DestructiveGuardHold,
   EnvironmentId,
   ProjectId,
@@ -37,6 +38,20 @@ export type AttentionEntry =
       readonly batch: DestructiveBatchView;
       /** The server's hold the batch shows, which an answer names by id and revision. */
       readonly hold?: DestructiveGuardHold | undefined;
+    }
+  | {
+      /** The user's saved answer, whose run failed before the agent began. */
+      readonly kind: "start_failure";
+      readonly key: string;
+      readonly environmentId: EnvironmentId;
+      readonly threadId: ThreadId;
+      /** The run that failed, so a later failure in the same thread is a new entry. */
+      readonly requestId: string;
+      readonly title: string;
+      readonly projectId: ProjectId | null;
+      readonly waitingSince: string | null;
+      readonly delivery: AttentionInboxStartFailureItem["delivery"];
+      readonly reason?: string | undefined;
     };
 
 /** The slice of a thread shell the stack reads, already resolved for pending requests. */
@@ -75,6 +90,19 @@ export function deriveInputEntries(
   return entries;
 }
 
+/**
+ * Whether an environment's inbox may still bring entries this client cannot see yet, such as right
+ * after a reload or while reconnecting. An entry missing from it then has not been resolved.
+ */
+export function inboxIsAwaited(environment: {
+  readonly connected: boolean;
+  /** Undefined until the server's capabilities arrive. */
+  readonly offersInbox: boolean | undefined;
+  readonly hasInbox: boolean;
+}): boolean {
+  return !environment.hasInbox && !(environment.connected && environment.offersInbox === false);
+}
+
 /** What the inbox mapping reads about an item's thread, when this client has its shell. */
 export interface InboxThreadContext {
   readonly title: string;
@@ -95,9 +123,9 @@ export interface InboxEntryContext {
 
 /**
  * A server inbox's items as stack entries: questions as input entries, guard holds as destructive
- * entries. Tool approvals and secret requests keep their own surfaces in the thread. A snoozed
- * thread's question is left out as it is from shells; its guard hold is not, since the hold
- * blocks destructive work until someone answers it.
+ * entries, answers whose agent did not start as their own. Tool approvals and secret requests keep
+ * their own surfaces in the thread. A snoozed thread's items are left out as they are from shells;
+ * its guard hold is not, since the hold blocks destructive work until someone answers it.
  */
 export function deriveInboxEntries(
   items: ReadonlyArray<AttentionInboxItem>,
@@ -125,6 +153,22 @@ export function deriveInboxEntries(
         title,
         projectId,
         waitingSince: item.createdAt,
+      });
+      continue;
+    }
+    if (item.kind === "start_failure") {
+      if (thread?.snoozed === true) continue;
+      entries.push({
+        kind: "start_failure",
+        key: dismissedNotificationKey(item.environmentId, item.runId),
+        environmentId: item.environmentId,
+        threadId: item.threadId,
+        requestId: item.runId,
+        title,
+        projectId,
+        waitingSince: item.createdAt,
+        delivery: item.delivery,
+        reason: item.reason,
       });
       continue;
     }
@@ -169,7 +213,8 @@ export function deriveAttentionEntries(input: {
 }
 
 function compareAttentionEntryPriority(left: AttentionEntry, right: AttentionEntry): number {
-  if (left.kind !== right.kind) return left.kind === "destructive" ? -1 : 1;
+  const byKind = Number(right.kind === "destructive") - Number(left.kind === "destructive");
+  if (byKind !== 0) return byKind;
   const leftAt = left.waitingSince ?? "";
   const rightAt = right.waitingSince ?? "";
   return leftAt === rightAt ? 0 : leftAt < rightAt ? -1 : 1;
@@ -201,8 +246,8 @@ export interface AttentionVisibilityInput {
 
 /**
  * What one surface shows. The dock leaves out requests the user hid, requests popped out to the
- * panel, and the open thread's own question (its inline composer already asks it); a guard hold
- * has no inline form, so it stays. The pop-out panel shows exactly the requests popped out to it,
+ * panel, and the open thread's own question or failed start (the thread itself shows it); a guard
+ * hold has no inline form, so it stays. The pop-out panel shows exactly the requests popped out to it,
  * even for the open thread.
  */
 export function visibleAttentionEntries(
@@ -213,7 +258,7 @@ export function visibleAttentionEntries(
     if (input.surface === "popout") return poppedOut;
     if (poppedOut || input.dismissedKeys.has(entry.key)) return false;
     return !(
-      entry.kind === "input" &&
+      entry.kind !== "destructive" &&
       input.activeThread !== null &&
       entry.threadId !== null &&
       input.activeThread.environmentId === entry.environmentId &&

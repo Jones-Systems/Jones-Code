@@ -26,12 +26,15 @@ export interface HeldQueuedRunRow {
   readonly has_sender_thread: number | null;
   readonly has_scheduled_task: number | null;
   readonly has_idle_compaction: number | null;
+  readonly has_checkout_recovery: number | null;
 }
 
+/** The server gives the message that answers a deferred question this id prefix. */
+const DEFERRED_ANSWER_MESSAGE_PREFIX = "async-answer:";
+
 /**
- * A person typed this message into a client. Anything without that evidence, including a
- * missing message row, counts as human so the sweep never discards words it cannot classify;
- * only positive machine markers make a message automatic.
+ * Unclassifiable rows count as human; only positive machine markers make a message automatic.
+ * Older owner answers look the same as agent-relayed ones, so every deferred answer is kept.
  */
 export function isHumanTypedHeldMessage(row: HeldQueuedRunRow): boolean {
   if (row.message_id === null) return true;
@@ -44,7 +47,10 @@ export function isHumanTypedHeldMessage(row: HeldQueuedRunRow): boolean {
     row.has_idle_compaction === 1 ||
     row.message_role !== "user" ||
     row.created_by !== "user" ||
-    (row.creation_source !== "web" && row.creation_source !== "mobile");
+    (row.creation_source !== "web" &&
+      row.creation_source !== "mobile" &&
+      !row.message_id.startsWith(DEFERRED_ANSWER_MESSAGE_PREFIX) &&
+      row.has_checkout_recovery !== 1);
   return !automatic;
 }
 
@@ -94,7 +100,9 @@ export const readHeldQueuedRuns = Effect.fnUntraced(function* (
         AS has_delegated_completion,
       json_type(message.payload_json, '$.senderThreadId') IS NOT NULL AS has_sender_thread,
       json_type(message.payload_json, '$.scheduledTaskId') IS NOT NULL AS has_scheduled_task,
-      json_type(message.payload_json, '$.idleCompaction') IS NOT NULL AS has_idle_compaction
+      json_type(message.payload_json, '$.idleCompaction') IS NOT NULL AS has_idle_compaction,
+      json_type(message.payload_json, '$.context.checkoutRecovery') IS NOT NULL
+        AS has_checkout_recovery
     FROM orchestration_v2_projection_runs AS run
     LEFT JOIN orchestration_v2_projection_messages AS message
       ON message.message_id = json_extract(run.payload_json, '$.userMessageId')
@@ -172,7 +180,7 @@ const sameHold = (left: QueueHold | undefined, right: QueueHold | undefined) =>
 
 /**
  * Runs inside the transaction that would append the cancellation. A resume, a newer hold, an
- * unexpired hold or a typed message keeps the run; the sweep's earlier read is not enough.
+ * unexpired hold or a person's message keeps the run; the sweep's earlier read is not enough.
  */
 export const acceptanceRejection = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
@@ -194,7 +202,7 @@ export const acceptanceRejection = Effect.fnUntraced(function* (
     );
   if (isHumanTypedHeldMessage(current))
     return new HeldQueueExpiryStale(
-      `Run ${precondition.runId} delivers a typed message, which never expires.`,
+      `Run ${precondition.runId} delivers a person's message, which never expires.`,
     );
   if (!heldLongEnough(current, DateTime.toEpochMillis(yield* DateTime.now), precondition.expiryMs))
     return new HeldQueueExpiryStale(`Run ${precondition.runId} has not been held long enough.`);

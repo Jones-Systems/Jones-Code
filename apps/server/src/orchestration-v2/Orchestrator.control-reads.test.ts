@@ -3631,6 +3631,154 @@ it.effect("refuses a live question answer keyed by an unknown question id", () =
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect(
+  "refuses a deferred answer keyed by an unknown question id, then sends every answer",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const threadId = ThreadId.make("thread:unknown-deferred-key");
+      const requestId = RuntimeRequestId.make("request:unknown-deferred-key");
+      const nodeId = NodeId.make("node:unknown-deferred-key");
+      const now = yield* DateTime.now;
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-unknown-deferred-key"),
+        threadId,
+        projectId: ProjectId.make("project:unknown-deferred-key"),
+        title: "Unknown deferred key",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* projections.apply({
+        id: EventId.make("unknown-deferred-key:request"),
+        type: "runtime-request.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: requestId,
+          nodeId,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: { type: "message" },
+          createdAt: now,
+          resolvedAt: null,
+        },
+      });
+      yield* projections.apply({
+        id: EventId.make("unknown-deferred-key:node"),
+        type: "node.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: nodeId,
+          threadId,
+          runId: null,
+          parentNodeId: null,
+          rootNodeId: nodeId,
+          kind: "user_input_request",
+          status: "waiting",
+          countsForRun: false,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          runtimeRequestId: requestId,
+          checkpointScopeId: null,
+          startedAt: now,
+          completedAt: null,
+        },
+      });
+      yield* projections.apply({
+        id: EventId.make("unknown-deferred-key:item"),
+        type: "turn-item.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: TurnItemId.make("item:unknown-deferred-key"),
+          threadId,
+          runId: null,
+          nodeId,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "waiting",
+          title: null,
+          startedAt: now,
+          completedAt: null,
+          updatedAt: now,
+          type: "user_input_request",
+          requestId,
+          questions: [
+            {
+              id: "decision",
+              header: "Release",
+              question: "Approve the release?",
+              options: [{ label: "Approve", description: "Approve" }],
+              required: true,
+            },
+            ...["restriction", "note"].map((id) => ({
+              id,
+              header: id,
+              question: `Any ${id}?`,
+              options: [],
+              required: false,
+            })),
+            {
+              id: "evidence",
+              header: "Evidence",
+              question: "Attach the evidence.",
+              options: [],
+              required: true,
+            },
+          ],
+        },
+      });
+      const evidence = {
+        type: "file" as const,
+        id: "evidence-file",
+        name: "evidence.pdf",
+        mimeType: "application/pdf",
+        sizeBytes: 12,
+      };
+      // Clients send "" for a skipped optional question and for an attachment-only answer.
+      const respond = (key: string) =>
+        orchestrator.dispatch({
+          type: "runtime-request.respond",
+          commandId: CommandId.make(`respond:${key}`),
+          threadId,
+          requestId,
+          answers: { decision: "Approve", [key]: "Staging only", note: "", evidence: "" },
+          attachmentsByQuestionId: { evidence: [evidence] },
+          createdBy: "user",
+          creationSource: "web",
+        });
+      // Sending the approval alone would drop the restriction, so the question stays open.
+      assert.isTrue(Result.isFailure(yield* respond("restrictions").pipe(Effect.result)));
+      assert.equal((yield* projections.getRuntimeRequest(threadId, requestId))?.status, "pending");
+      assert.deepEqual((yield* projections.getThreadProjection(threadId)).messages, []);
+      assert.deepEqual(yield* outbox.listByCommandId(CommandId.make("respond:restrictions")), []);
+
+      yield* respond("restriction");
+      assert.equal((yield* projections.getRuntimeRequest(threadId, requestId))?.status, "resolved");
+      const [answer] = (yield* projections.getThreadProjection(threadId)).messages;
+      assert.equal(
+        answer?.text,
+        "Approve the release?\nApprove\n\nAny restriction?\nStaging only\n\nAttach the evidence.",
+      );
+      assert.deepEqual(answer?.attachments, [evidence]);
+    }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("keeps a live question's answer after the provider reports it resolved", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

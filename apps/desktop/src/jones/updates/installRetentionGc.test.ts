@@ -139,6 +139,36 @@ describe("runBoundedInstallRetention", () => {
     ]);
   });
 
+  it("removes manual and automatic copies separately and keeps the count when a later one holds", async () => {
+    const { root, manifestPath } = await runtime();
+    const copies = [`manual:${id("1")}`, `warm:${id("2")}`, `warm:${id("3")}`];
+    const { calls, helper } = scripted(root, [{ ...plan({}), databaseCandidates: copies }]);
+    const report = await runBoundedInstallRetention({
+      manifestPath,
+      helper: async (args, options) =>
+        args[0] === "--retire-database-snapshots" && args.includes(copies[2]!)
+          ? JSON.stringify({ status: "refused", reason: "target-content-changed" })
+          : helper(args, options),
+    });
+    expect(report).toMatchObject({
+      status: "held",
+      reason: "target-content-changed",
+      retiredDatabaseSnapshots: copies.slice(0, 2),
+      reclaimedDatabaseBytes: 8192,
+    });
+    expect(
+      calls
+        .filter((call) => call.includes("--snapshot"))
+        .map((call) => [call[0], call.filter((item) => copies.includes(item))]),
+    ).toEqual([
+      ["--inspect-database-retirement", [copies[0]]],
+      ["--retire-database-snapshots", [copies[0]]],
+      ["--inspect-database-retirement", [copies[1]]],
+      ["--retire-database-snapshots", [copies[1]]],
+      ["--inspect-database-retirement", [copies[2]]],
+    ]);
+  });
+
   it("is a no-op on a clean second pass", async () => {
     const { root, manifestPath } = await runtime();
     const { calls, helper } = scripted(root, [plan({})]);
@@ -255,6 +285,22 @@ describe("runBoundedInstallRetention", () => {
 });
 
 describe("recordInstallRetentionReport", () => {
+  it("keeps the first consecutive hold timestamp until cleanup recovers", async () => {
+    const { root, manifestPath } = await runtime();
+    const { helper } = scripted(root, [plan({})]);
+    const clean = await runBoundedInstallRetention({ manifestPath, helper });
+    const held = { ...clean, status: "held" as const };
+    const target = NodePath.join(root, INSTALL_RETENTION_STATUS_FILE);
+    const first = "2026-12-05T00:00:00.000Z";
+    const later = "2026-12-09T00:00:00.000Z";
+    await recordInstallRetentionReport(manifestPath, held, first);
+    await recordInstallRetentionReport(manifestPath, held, later);
+    expect(JSON.parse(await NodeFSP.readFile(target, "utf8")).heldSince).toBe(first);
+    await recordInstallRetentionReport(manifestPath, clean, later);
+    await recordInstallRetentionReport(manifestPath, held, later);
+    expect(JSON.parse(await NodeFSP.readFile(target, "utf8")).heldSince).toBe(later);
+  });
+
   it("replaces the private diagnostic beside the manifest", async () => {
     const { root, manifestPath } = await runtime();
     const { helper } = scripted(root, [plan({})]);

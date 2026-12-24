@@ -639,6 +639,7 @@ const fakeHost = (
 // exports detect the newer API; makeWithHosts ignores a fifth argument it does not take.
 type BoundTarget = { readonly session: string; readonly targetArgs: ReadonlyArray<string> };
 type Launchers = {
+  readonly prepare: Effect.Effect<void, DeviceError>;
   readonly bind: (input: BoundTarget) => Effect.Effect<string, DeviceError>;
   readonly prune: (live: ReadonlySet<string>) => Effect.Effect<void>;
 };
@@ -754,6 +755,8 @@ export const makeDeviceTools = Effect.fn("evaluateMcpToolUse.makeDeviceTools")(f
       const launchers: Launchers | undefined =
         bind && prune
           ? {
+              // The fake hosts name an agent-device CLI that needs no install; older refs ignore this.
+              prepare: Effect.void,
               bind: (input) =>
                 AgentDeviceShim.ensureAgentDeviceShim({ entryPath: agentEntry, stateDir }).pipe(
                   Effect.andThen(bind({ entryPath: agentEntry, stateDir, ...input })),

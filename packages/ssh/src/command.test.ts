@@ -128,6 +128,38 @@ describe("ssh command", () => {
     }).pipe(Effect.provide(layerProcess));
   });
 
+  it.effect("redacts a device hub token from failed output, even one cut off mid-value", () => {
+    const spawner = ChildProcessSpawner.make(() =>
+      Effect.succeed(
+        makeFailedProcess({
+          stdout: '{"hubToken":"hub-secret","token":"daemon"}{"hubToken":"hub-se',
+        }),
+      ),
+    );
+    return Effect.gen(function* () {
+      const failure = yield* runSshCommand({
+        alias: "devbox",
+        hostname: "devbox.example.com",
+        username: null,
+        port: null,
+      }).pipe(Effect.flip);
+      assert.instanceOf(failure, SshCommandError);
+      assert.equal(
+        failure.stdout,
+        '{"hubToken":"[redacted]","token":"[redacted]"}{"hubToken":"[redacted]',
+      );
+      assert.notInclude(failure.message, "hub-se");
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        ),
+      ),
+    );
+  });
+
   it.effect("keeps redacted output the command emitted before timing out", () => {
     const spawner = ChildProcessSpawner.make(() =>
       Effect.succeed(

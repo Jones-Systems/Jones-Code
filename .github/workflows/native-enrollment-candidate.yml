@@ -79,11 +79,9 @@ jobs:
           test "$(git rev-parse HEAD)" = "$JONES_CHECKOUT_SHA"
 
       - name: Install on the supported development runtime
-        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
+        uses: ./.github/actions/jones-setup-vp
         with:
-          node-version: 26.15.1
-          cache: ${{ runner.os != 'macOS' }}
-          run-install: true
+          image: "false"
 
       - name: Select the exact candidate runtime
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6

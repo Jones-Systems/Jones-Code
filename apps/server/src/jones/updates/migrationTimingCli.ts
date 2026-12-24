@@ -22,7 +22,7 @@ export const migrationTimingCommand = Command.make("history", {
   json: Flag.Boolean("json").pipe(Flag.withDefault(false)),
 }).pipe(
   Command.withDescription(
-    "Read local migration forecasts and actual times offline. Error in ms is actual minus predicted.",
+    "Read local migration forecasts and actual times offline. Error in ms is actual minus predicted. A null forecast means the time is unknown.",
   ),
   Command.withHandler((flags) =>
     Effect.gen(function* () {
@@ -38,7 +38,7 @@ export const migrationTimingCommand = Command.make("history", {
       const encode = Schema.encodeEffect(
         Schema.fromJsonString(Schema.Unknown, flags.json ? {} : { space: 2 }),
       );
-      yield* Console.log(yield* encode(history));
+      yield* Console.log(yield* encode({ ...history, runs: history.runs.map(Timing.reportRun) }));
     }),
   ),
 );

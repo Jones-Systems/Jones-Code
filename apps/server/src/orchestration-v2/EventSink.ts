@@ -459,6 +459,8 @@ export interface EventSinkV2Shape {
       readonly cancelUnsettledEffects?: EffectCancellation;
       /** Like writeWithEffects' keepStoredContextUsage. */
       readonly keepStoredContextUsage?: boolean;
+      /** Jones: why this write holds queued runs. */
+      readonly queueHold?: QueueHoldIntent;
     },
   ) => Effect.Effect<
     {
@@ -2026,7 +2028,7 @@ const layerBase: Layer.Layer<
                     : normalized,
               })
               .pipe(Effect.map((stored) => stored.filter(isPublicStoredOrchestrationEvent)));
-            const outcomes = yield* applyStoredEvents(storedEvents);
+            const outcomes = yield* applyStoredEvents(storedEvents, { queueHold: input.queueHold });
             if (input.backgroundShellRosterClosedFor === input.activeAttemptId)
               yield* taskStops.recordClosedShellRoster(
                 input.backgroundShellRosterClosedFor,

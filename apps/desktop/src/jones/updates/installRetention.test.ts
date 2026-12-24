@@ -13,6 +13,7 @@ const execFile = NodeUtil.promisify(NodeChildProcess.execFile);
 const namedGroups = [
   { group: "database admission", pattern: "^DBR T[134]:" },
   { group: "database retirement and rollback retention", pattern: "^(?:DBR T1/T2|R1):" },
+  { group: "newest database copy", pattern: "^R2:" },
   { group: "interrupted database retirement", pattern: "^DBR T5n?:" },
   { group: "database recovery closure", pattern: "^DBR T[6-8]:" },
   { group: "database retirement CLI", pattern: "^DBR T2/T9:" },

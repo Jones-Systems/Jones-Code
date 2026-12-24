@@ -1,4 +1,6 @@
 import { remoteXcodeReadinessSource } from "../jones/device/xcodeReadiness.ts";
+import { remoteRecordedProcessSource } from "../jones/device/recordedProcess.ts";
+import { remoteServeSimIsolationSource } from "../jones/device/serveSimIsolation.ts";
 import { directDeviceGatewaySource } from "../jones/device/directDeviceGateway.ts";
 import { deviceToolMaintenanceScript } from "./deviceToolMaintenance.ts";
 import { AGENT_DEVICE_VERSION, DEVICE_HUB_VERSION } from "./DeviceToolchain.ts";
@@ -40,4 +42,6 @@ const gatewaySource = ${JSON.stringify(directDeviceGatewaySource)};
   deviceToolMaintenanceScript +
   // Jones: the raw script calls this helper.
   remoteXcodeReadinessSource +
+  remoteRecordedProcessSource +
+  remoteServeSimIsolationSource +
   sshDeviceSource;

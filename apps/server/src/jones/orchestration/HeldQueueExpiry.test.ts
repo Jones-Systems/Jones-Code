@@ -7,11 +7,13 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   type OrchestrationV2Run,
   NodeId,
   RunAttemptId,
   TurnItemId,
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
@@ -280,6 +282,113 @@ describe("held queue expiry", () => {
       }).pipe(Effect.provide(testLayer)),
   );
 
+  it.effect(
+    "keeps the owner's held answers past the expiry, marked or recorded before markers",
+    () =>
+      Effect.gen(function* () {
+        const f = yield* fixture;
+        const active = yield* f.run("active");
+        const rewrite = (message: OrchestrationV2ConversationMessage) =>
+          f.store.apply({
+            id: EventId.make(`rewrite:${message.id}`),
+            type: "message.updated",
+            threadId: f.threadId,
+            occurredAt: message.updatedAt,
+            payload: message,
+          });
+        /** Answers a deferred question as the owner, then holds the run that delivers the answer. */
+        const holdAnswer = (key: string) =>
+          Effect.gen(function* () {
+            const requestId = RuntimeRequestId.make(`user-response-${key}`);
+            yield* f.orchestrator.dispatch({
+              type: "user_input_request.record",
+              commandId: CommandId.make(`record:${key}`),
+              threadId: f.threadId,
+              runId: active.id,
+              rootNodeId: active.rootNodeId!,
+              providerInstanceId: instanceId,
+              requestId,
+              requestNodeId: NodeId.make(`node:${key}`),
+              turnItemId: TurnItemId.make(`item:${key}`),
+              question: {
+                id: "response",
+                header: "Release",
+                question: "Approve the release?",
+                options: [],
+                required: true,
+                allowCustomAnswer: true,
+              },
+            });
+            yield* f.orchestrator.dispatch({
+              type: "runtime-request.respond",
+              commandId: CommandId.make(`respond:${key}`),
+              threadId: f.threadId,
+              requestId,
+              answers: { response: ["Only after the backup finishes"] },
+              createdBy: "user",
+              creationSource: "web",
+            });
+            const { messages, runs } = yield* f.projection();
+            const message = messages.find(({ id }) => id === `async-answer:${requestId}`)!;
+            const run = runs.find(({ userMessageId }) => userMessageId === message.id)!;
+            assert.equal(message.creationSource, "server");
+            assert.deepEqual(message.context?.ownerAnswer, { requestId });
+            yield* f.putRestartHold(run);
+            return { message, run };
+          });
+        const marked = yield* holdAnswer("marked");
+        const unmarked = yield* holdAnswer("unmarked");
+        const { context: _marker, ...beforeMarkers } = unmarked.message;
+        yield* rewrite(beforeMarkers);
+        assert.isUndefined(
+          (yield* f.projection()).messages.find(({ id }) => id === beforeMarkers.id)?.context,
+        );
+        // Choosing how to recover a missing checkout delivers the typed message again as the server.
+        yield* f.holdNew("recovered", "user");
+        yield* rewrite({
+          ...(yield* f.message("recovered")),
+          creationSource: "server",
+          context: {
+            version: 1,
+            records: [],
+            checkoutRecovery: {
+              requestId: RuntimeRequestId.make("checkout-recovery:run"),
+              choice: "conversation",
+            },
+          },
+        });
+        yield* f.holdNew("server-old", "server");
+        yield* TestClock.adjust("25 hours");
+
+        const result = yield* sweepHeldQueue({ expiryMs });
+        assert.deepEqual(
+          result.cancelled.map((entry) => entry.runId),
+          [(yield* f.run("server-old")).id],
+        );
+        const kept = [marked.run, unmarked.run, yield* f.run("recovered")];
+        for (const { id } of kept) {
+          // The check at commit protects the answer even when a sweep names its exact expired hold.
+          const commandId = heldQueueExpiryCommandId(id);
+          const stale = yield* f.orchestrator
+            .dispatch({ type: "queued-run.cancel", commandId, threadId: f.threadId, runId: id })
+            .pipe(
+              Effect.provideService(HeldQueueExpiryCancel, {
+                commandId,
+                threadId: f.threadId,
+                runId: id,
+                hold: (yield* f.holds.get([id])).get(id),
+                expiryMs,
+              }),
+              Effect.flip,
+            );
+          assert.instanceOf(staleHeldQueueExpiry(stale), HeldQueueExpiryStale);
+          const run = (yield* f.projection()).runs.find((candidate) => candidate.id === id);
+          assert.equal(run?.status, "queued");
+          assert.isTrue(run?.queueHeld);
+        }
+      }).pipe(Effect.provide(testLayer)),
+  );
+
   it.effect("an expired delegated-completion delivery disposes its cohort", () =>
     Effect.gen(function* () {
       const f = yield* fixture;
@@ -540,14 +649,22 @@ describe("held message classification", () => {
     has_sender_thread: 0,
     has_scheduled_task: 0,
     has_idle_compaction: 0,
+    has_checkout_recovery: 0,
     ...overrides,
   });
 
-  it("treats only client-typed user messages, or unknown messages, as human", () => {
+  it("treats only a person's own words, or unknown messages, as human", () => {
+    const answer = { message_id: "async-answer:request", creation_source: "server" };
     assert.isTrue(isHumanTypedHeldMessage(row()));
     assert.isTrue(isHumanTypedHeldMessage(row({ creation_source: "mobile" })));
     assert.isTrue(isHumanTypedHeldMessage(row({ message_id: null })));
+    assert.isTrue(isHumanTypedHeldMessage(row(answer)));
+    assert.isTrue(
+      isHumanTypedHeldMessage(row({ creation_source: "server", has_checkout_recovery: 1 })),
+    );
     for (const automatic of [
+      row({ ...answer, created_by: "agent" }),
+      row({ ...answer, has_sender_thread: 1 }),
       row({ message_id: "message:restart-continuation:run" }),
       row({ has_notification: 1 }),
       row({ has_delegated_completion: 1 }),

@@ -452,6 +452,10 @@ describe("AgentDevice startup", () => {
       expect(hub.spawnedEnvironments[0]?.EXPO_DEVICE_HUB_STATE_DIR).toBe(
         path.join(baseDir, "userdata", "device", "hub"),
       );
+      expect(hub.spawnedEnvironments[0]).toMatchObject({
+        SERVE_SIM_STATE_DIR: path.join(baseDir, "userdata", "device", "hub", "serve-sim"),
+        EXPO_DEVICE_HUB_SERVE_SIM_OPTIONS: '{"clipboard":"unmanaged"}',
+      });
       expect((yield* host.current)?.hub.token).toBe("hub-token");
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );

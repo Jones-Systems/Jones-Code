@@ -49,7 +49,7 @@ const NO_TOMBSTONES: ReadonlyArray<never> = [];
  */
 function useAttentionEntries(): {
   readonly entries: ReadonlyArray<AttentionEntry>;
-  /** Environments that have reported threads, so a missing request there means it resolved. */
+  /** Environments that have reported everything, so a missing request there means it resolved. */
   readonly loadedEnvironmentIds: ReadonlySet<string>;
   /** Threads that exist, as `environment:thread`. */
   readonly threadKeys: ReadonlySet<string>;
@@ -85,7 +85,8 @@ function useAttentionEntries(): {
     }
   }
   for (const shell of shells) {
-    loadedEnvironmentIds.add(shell.environmentId);
+    if (!inboxes.awaitedEnvironments.has(shell.environmentId))
+      loadedEnvironmentIds.add(shell.environmentId);
     const key = `${shell.environmentId}:${shell.id}`;
     threadKeys.add(key);
     if (threads.has(key)) {

@@ -1,5 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Native updater retention runs beside the helper's runtime files.
 import * as NodeCrypto from "node:crypto";
+import { readPrivateJson } from "@t3tools/shared/jones/privateJournal";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
@@ -66,7 +67,7 @@ const reasonOf = (value: Record<string, unknown>, fallback: string) =>
   );
 
 const HEX = /^[a-f0-9]{64}$/;
-const SNAPSHOT = /^manual:[a-f0-9]{64}$/;
+const SNAPSHOT = /^(?:manual|warm):[a-f0-9]{64}$/;
 
 function decodePlan(value: Record<string, unknown>): Plan {
   if (value.protocol !== 1 || value.operation !== "install-retention")
@@ -184,20 +185,20 @@ export async function runBoundedInstallRetention(input: {
         if (typeof result.reclaimedBundleBytes === "number")
           reclaimedBundleBytes += result.reclaimedBundleBytes;
       }
-      if (plan.databaseCandidates.length > 0) {
-        const selection = [
-          "--automatic-install-retention",
-          ...plan.databaseCandidates.flatMap((snapshot) => ["--snapshot", snapshot]),
-        ];
-        const inspected = await call(["--inspect-database-retirement", ...selection]);
+      // One copy per command: each is read in full for its digests, so a batch could outlast
+      // the timeout mid-removal, and one changed copy must not decide for the others.
+      for (const snapshot of plan.databaseCandidates) {
+        const selection = ["--automatic-install-retention", "--snapshot", snapshot];
+        const inspected = await call(["--inspect-database-retirement", ...selection], 600_000);
         if (inspected.status === "ready" && typeof inspected.planSha256 === "string") {
-          const retired = await call(
-            ["--retire-database-snapshots", ...selection, "--plan-sha256", inspected.planSha256],
-            600_000,
-          );
+          const args = ["--retire-database-snapshots", ...selection];
+          args.push("--plan-sha256", inspected.planSha256);
+          if (typeof inspected.targetHashes === "string")
+            args.push("--target-hashes", inspected.targetHashes);
+          const retired = await call(args, 600_000);
           if (retired.status !== "retired")
             throw new Held(reasonOf(retired, "Database snapshot retirement did not complete."));
-          retiredDatabaseSnapshots.push(...plan.databaseCandidates);
+          retiredDatabaseSnapshots.push(snapshot);
           if (typeof retired.logicalBytes === "number")
             reclaimedDatabaseBytes += retired.logicalBytes;
         } else if (inspected.status !== "retired") {
@@ -219,6 +220,23 @@ export async function runBoundedInstallRetention(input: {
   }
 }
 
+async function firstHeldCheck(target: string, checkedAt: string): Promise<string> {
+  try {
+    const prior = record(await readPrivateJson(target, 1024 * 1024));
+    const since = prior.heldSince ?? prior.checkedAt;
+    if (
+      prior.operation === "install-retention-gc" &&
+      prior.status === "held" &&
+      typeof since === "string" &&
+      Date.parse(since) <= Date.parse(checkedAt)
+    )
+      return since;
+  } catch {
+    // Missing or unreadable history starts a new observation window.
+  }
+  return checkedAt;
+}
+
 /** Durable, private diagnostic beside the active manifest for doctor and status readers. */
 export async function recordInstallRetentionReport(
   manifestPath: string,
@@ -226,10 +244,11 @@ export async function recordInstallRetentionReport(
   checkedAt: string,
 ): Promise<void> {
   const target = NodePath.join(NodePath.dirname(manifestPath), INSTALL_RETENTION_STATUS_FILE);
+  const heldSince = report.status === "held" ? await firstHeldCheck(target, checkedAt) : undefined;
   const scratch = `${target}.${NodeCrypto.randomUUID()}`;
   const handle = await NodeFSP.open(scratch, "wx", 0o600);
   try {
-    await handle.writeFile(`${JSON.stringify({ ...report, checkedAt })}\n`, "utf8");
+    await handle.writeFile(`${JSON.stringify({ ...report, checkedAt, heldSince })}\n`, "utf8");
     await handle.sync();
   } finally {
     await handle.close();

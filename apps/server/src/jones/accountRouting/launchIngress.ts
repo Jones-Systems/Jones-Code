@@ -7,7 +7,9 @@ import {
   initialMessageCommandId,
   type LaunchDeliveryEvidence,
 } from "@t3tools/contracts/jones/deliveryEvidence";
+import { findSqliteReaderAdmissionFailure } from "@t3tools/shared/jones/sqliteReaders/admissionFailure";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -72,6 +74,32 @@ export function autoLaunchDeliveryEvidence(
           },
   };
 }
+
+/**
+ * A launch that failed waiting for a database reader could wait as long again for its receipt.
+ * Give that lookup one second. Running out of time proves nothing, so delivery stays unknown.
+ */
+export const boundLaunchEvidenceLookup = (
+  input: Parameters<typeof autoLaunchDeliveryEvidence>[0],
+  failure: unknown,
+  lookup: Effect.Effect<LaunchDeliveryEvidence>,
+): Effect.Effect<LaunchDeliveryEvidence> =>
+  findSqliteReaderAdmissionFailure(failure) === undefined
+    ? lookup
+    : Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          // A query already running on a stuck reader ignores interruption, so never await its exit.
+          const reading = yield* Effect.forkDetach(lookup);
+          return yield* restore(
+            Fiber.join(reading).pipe(
+              Effect.timeoutOrElse({
+                duration: "1 second",
+                orElse: () => Effect.succeed(autoLaunchDeliveryEvidence(input, "unknown")),
+              }),
+            ),
+          ).pipe(Effect.ensuring(Effect.forkDetach(Fiber.interrupt(reading))));
+        }),
+      );
 
 const resolveWorkspace = Effect.fn("AccountRouting.resolveLaunchWorkspace")(function* (
   input: OrchestrationV2ThreadLaunchInput,

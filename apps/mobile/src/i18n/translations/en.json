@@ -7570,7 +7570,6 @@
   "f87190afbed03e8a": "Device stream stopped receiving video. Reconnecting…",
   "734a300760368b8c": ["This browser cannot decode this device's ", ["codec"], " stream."],
   "385b362d0b1d06ed": ["This browser cannot decode the Duo panel's ", ["codec"], " stream."],
-  "657347e47cac502f": "Video decoder fell behind. Reconnecting…",
   "3701c1824a7a9640": "Device stream stalled. Reconnecting…",
   "8c5e9c0debffcc50": "Device stream connection failed. Reconnecting…",
   "b0dca0cc483e966f": "Device stream found no network candidates yet. Retrying…",

@@ -107,6 +107,24 @@ function holdEntry(): AttentionEntry {
   };
 }
 
+function startFailureEntry(
+  overrides: Partial<Extract<AttentionEntry, { kind: "start_failure" }>> = {},
+): AttentionEntry {
+  return {
+    kind: "start_failure",
+    key: `${env}:run-1`,
+    environmentId: env,
+    threadId: ThreadId.make("b"),
+    requestId: "run-1",
+    title: "Thread b",
+    projectId: ProjectId.make("project-1"),
+    waitingSince: "2026-12-01T10:00:00.000Z",
+    delivery: "not_sent",
+    reason: "Codex is not signed in.",
+    ...overrides,
+  };
+}
+
 /** Each test builds its dock first, which also starts it from clean spies. */
 function dock(overrides: Partial<Parameters<typeof AttentionNotificationDock>[0]> = {}) {
   focusWorkstream.mockClear();
@@ -414,6 +432,39 @@ it("shows a destructive hold's own card, with the shared header", async () => {
   ).not.toBeNull();
   expect(screen.container.querySelector('[data-testid="input-body"]')).toBeNull();
   await expect.element(screen.getByRole("button", { name: "Approve 1 of 1" })).toBeDisabled();
+});
+
+it("says a saved answer did not start the agent, and offers the thread and Dismiss but no resend", async () => {
+  const onOpenThread = vi.fn();
+  const onHide = vi.fn();
+  const entry = startFailureEntry();
+  await using screen = await render(dock({ entries: [entry], onOpenThread, onHide }));
+  const card = screen.container.querySelector<HTMLElement>('[data-kind="start_failure"]')!;
+  expect(card.textContent).toContain("Your answer was saved, but the agent did not start.");
+  expect(card.textContent).toContain("Codex is not signed in.");
+  expect(
+    Array.from(card.querySelectorAll("button"), (button) => button.ariaLabel ?? button.textContent),
+  ).toEqual(["Thread b", "Dismiss", "Minimize", "Open thread"]);
+  await screen.getByRole("button", { name: "Open thread" }).click();
+  expect(onOpenThread).toHaveBeenCalledWith(entry);
+  await screen.getByRole("button", { name: "Dismiss" }).click();
+  expect(onHide).toHaveBeenCalledWith(entry);
+});
+
+it("asks the user to check the thread when the agent may already have the answer", async () => {
+  await using screen = await render(
+    dock({
+      entries: [startFailureEntry({ delivery: "unconfirmed", reason: undefined }), inputEntry("a")],
+    }),
+  );
+  await expect
+    .element(screen.getByRole("status"))
+    .toHaveTextContent(
+      "Your answer was saved, but the agent did not confirm that it started. Check the thread before sending it again.",
+    );
+  expect(
+    screen.container.querySelector('[data-slot="attention-pill-hide"]')?.getAttribute("aria-label"),
+  ).toBe("Dismiss Thread b");
 });
 
 it("does not swap the card when a new request arrives, even one that sorts first", async () => {

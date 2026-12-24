@@ -171,6 +171,30 @@ it.effect(
     }),
 );
 
+it.effect("changes the video size only for the granted simulator and an operator", () =>
+  Effect.gen(function* () {
+    const f = yield* setup;
+    const path = "/vendor/serve-sim/helper/phone/stream-settings";
+    const operator = yield* f.issue;
+    const admit = (grant: string, overrides: Record<string, unknown>) =>
+      f.grants
+        .admit(f.request(grant, { path, ...overrides }), f.binding)
+        .pipe(Effect.map((admission) => admission._tag));
+    expect(yield* admit(operator!.grant, { method: "GET" })).toBe("Allowed");
+    expect(yield* admit(operator!.grant, { method: "PATCH" })).toBe("Allowed");
+    expect(yield* admit(operator!.grant, { method: "POST" })).toBe("Denied");
+    expect(
+      yield* admit(operator!.grant, { method: "PATCH", path: path.replace("phone", "another") }),
+    ).toBe("Denied");
+    f.scopes.splice(f.scopes.indexOf(AuthOrchestrationOperateScope), 1);
+    expect(yield* admit(operator!.grant, { method: "PATCH" })).toBe("Denied");
+    const reader = yield* f.issue;
+    f.scopes.push(AuthOrchestrationOperateScope);
+    expect(yield* admit(reader!.grant, { method: "PATCH" })).toBe("Denied");
+    expect(yield* admit(reader!.grant, { method: "GET" })).toBe("Allowed");
+  }),
+);
+
 it.effect("distinguishes typed credential denial from verifier outage and bounds issuance", () =>
   Effect.gen(function* () {
     const f = yield* setup;

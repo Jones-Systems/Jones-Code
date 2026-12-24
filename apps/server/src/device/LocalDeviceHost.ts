@@ -4,6 +4,7 @@ import {
   unavailablePlatformReason,
 } from "../jones/device/xcodeReadiness.ts";
 import { ensureDeviceDirectory } from "./DeviceDirectory.ts";
+import { serveSimIsolation } from "../jones/device/serveSimIsolation.ts";
 import { pruneLocalDeviceTools } from "./deviceToolMaintenance.ts";
 import { deviceToolInstallMessage } from "@t3tools/contracts";
 // The hub runs at origin root; T3 strips its prefix and the Device panel derives stream URLs from it.
@@ -501,7 +502,14 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
               shell: false,
               stdout: "pipe",
               stderr: "pipe",
-              env: { ...env, EXPO_DEVICE_HUB_STATE_DIR: hubStateDir },
+              env: {
+                ...env,
+                ...serveSimIsolation(
+                  env.EXPO_DEVICE_HUB_SERVE_SIM_OPTIONS,
+                  path.join(hubStateDir, "serve-sim"),
+                ),
+                EXPO_DEVICE_HUB_STATE_DIR: hubStateDir,
+              },
             },
           ),
         )

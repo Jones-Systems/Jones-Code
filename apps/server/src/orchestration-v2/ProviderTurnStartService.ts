@@ -23,6 +23,7 @@ import { findSteerFailure } from "../jones/orchestration/LateSteer.ts";
 import * as PreSessionFailure from "../jones/workspaceRecreation/PreSessionFailure.ts";
 import * as CheckoutRecreation from "../jones/workspaceRecreation/Runtime.ts";
 import * as CheckoutRecovery from "../jones/workspaceRecreation/Recovery.ts";
+import * as WaitingWake from "../jones/workspaceRecreation/WaitingWake.ts";
 import * as ProjectRootRecovery from "../jones/projectRootRecovery/ProjectRootRecovery.ts";
 import { buildUserInputRequestRecord } from "../jones/orchestration/userInputRequestRecord.ts";
 import * as WorkspaceDuty from "../jones/workspaceRetirement/Duty.ts";
@@ -101,7 +102,6 @@ import {
   RunAttemptId,
   type ProviderTurnId,
   NodeId,
-  RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -2277,6 +2277,9 @@ export const layer: Layer.Layer<
         (answer === checkoutAnswer.choice ||
           (Array.isArray(answer) && answer.length === 1 && answer[0] === checkoutAnswer.choice));
       const { worktreePath, branch: savedBranch } = projection.thread;
+      // Jones: an automatic wake waits in the queue for the owner's choice instead of failing.
+      const waitingWake =
+        run.startedAt === null && WaitingWake.waitsForCheckout(message, projection.thread);
       const appliedRecovery =
         acceptedOffer &&
         offer.applied?.runId === runId &&
@@ -2344,7 +2347,6 @@ export const layer: Layer.Layer<
             classifyManagedWorktreePath(worktreePath),
           );
           const managed = worktreeLayout !== null;
-          const recovery = appliedRecovery ? undefined : checkoutAnswer;
           const paths = {
             cwd: project.workspaceRoot,
             worktreePath,
@@ -2352,6 +2354,12 @@ export const layer: Layer.Layer<
             branch: savedBranch,
           };
           const missing = managed && !(yield* fileSystem.exists(worktreePath));
+          const recovery =
+            appliedRecovery ||
+            // The checkout came back or moved while the wake waited, so the choice no longer applies.
+            (waitingWake && !WaitingWake.choiceStillFits(offer, projection.thread, missing))
+              ? undefined
+              : checkoutAnswer;
           const provider =
             missing && Option.isSome(instanceRegistry)
               ? yield* instanceRegistry.value.getInstance(run.modelSelection.instanceId)
@@ -2362,18 +2370,39 @@ export const layer: Layer.Layer<
           const canOfferRecovery =
             missing &&
             input.nativeCreationGuard === undefined &&
-            message.createdBy === "user" &&
-            (checkoutAnswer !== undefined ||
-              message.creationSource === "web" ||
-              message.creationSource === "mobile" ||
-              // Jones: the owner's answer to a deferred question is a server message.
-              CheckoutRecovery.isOwnerAnswer(message)) &&
-            message.scheduledTaskId === undefined &&
-            message.senderThreadId === undefined;
+            (waitingWake ||
+              (message.createdBy === "user" &&
+                (checkoutAnswer !== undefined ||
+                  message.creationSource === "web" ||
+                  message.creationSource === "mobile" ||
+                  // Jones: the owner's answer to a deferred question is a server message.
+                  CheckoutRecovery.isOwnerAnswer(message)) &&
+                message.scheduledTaskId === undefined &&
+                message.senderThreadId === undefined));
           const offerRecovery = Effect.fn("CheckoutRecovery.offer")(function* (
             failure?: string,
             failedChoice?: typeof recovery,
           ) {
+            // Jones: one open question covers every wake waiting for this checkout.
+            const asked = waitingWake
+              ? (yield* projectionStore.getThreadRecords(input.threadId, ["runtimeRequests"]))
+                  .runtimeRequests
+              : [];
+            const park = (question?: WaitingWake.ParkQuestion) =>
+              Effect.flatMap(DateTime.now, (now) =>
+                WaitingWake.park({
+                  eventSink,
+                  idAllocator,
+                  run,
+                  attemptId: attempt.id,
+                  turnItems: projection.turnItems,
+                  now,
+                  ...(question === undefined ? {} : { question }),
+                }),
+              );
+            if (WaitingWake.openQuestion(asked, projection.thread) !== undefined && (yield* park()))
+              return;
+            const questionId = WaitingWake.nextQuestionId(runId, asked);
             const source =
               failedChoice?.choice === "branch"
                 ? null
@@ -2403,16 +2432,16 @@ export const layer: Layer.Layer<
             const record = buildUserInputRequestRecord({
               command: {
                 type: "user_input_request.record",
-                commandId: CommandId.make(`checkout-recovery:${runId}`),
+                commandId: CommandId.make(questionId),
                 threadId: input.threadId,
                 runId,
                 rootNodeId: rootNode.id,
                 providerInstanceId: run.providerInstanceId,
-                requestId: RuntimeRequestId.make(`checkout-recovery:${runId}`),
-                requestNodeId: NodeId.make(`checkout-recovery:${runId}`),
+                requestId: questionId,
+                requestNodeId: NodeId.make(questionId),
                 turnItemId: idAllocator.derive.runSignalTurnItem({
                   runId,
-                  signal: "checkout-recovery-request",
+                  signal: `checkout-recovery-request${WaitingWake.askSuffix(runId, questionId)}`,
                 }),
                 question,
               },
@@ -2428,6 +2457,24 @@ export const layer: Layer.Layer<
               providerTurnId: null,
             });
             if ("error" in record) return yield* admissionError(record.error);
+            const recoveryQuestion = {
+              ...record,
+              request: {
+                ...record.request,
+                responseCapability: {
+                  type: "message" as const,
+                  checkoutRecovery: {
+                    worktreePath,
+                    branch: savedBranch,
+                    messageId: message.id,
+                    ...(rememberedBranch === null ? {} : { resumeBranch: rememberedBranch }),
+                    ...(source?.head === undefined ? {} : { previousHead: source.head }),
+                  },
+                },
+              },
+            };
+            // A Stop that reached the wake first ends it below, as it would any start.
+            if (waitingWake && (yield* park(recoveryQuestion))) return;
             yield* writeBeforeStart({
               run,
               rootNode,
@@ -2449,22 +2496,7 @@ export const layer: Layer.Layer<
                   retryable: false,
                 },
               },
-              checkoutRecovery: {
-                ...record,
-                request: {
-                  ...record.request,
-                  responseCapability: {
-                    type: "message",
-                    checkoutRecovery: {
-                      worktreePath,
-                      branch: savedBranch,
-                      messageId: message.id,
-                      ...(rememberedBranch === null ? {} : { resumeBranch: rememberedBranch }),
-                      ...(source?.head === undefined ? {} : { previousHead: source.head }),
-                    },
-                  },
-                },
-              },
+              ...(waitingWake ? {} : { checkoutRecovery: recoveryQuestion }),
             });
           });
           let recoveryBinding: {

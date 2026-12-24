@@ -126,11 +126,9 @@ jobs:
 
       - name: Setup Vite+
         if: steps.nightly.outputs.duplicate != 'true'
-        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
+        uses: ./.github/actions/jones-setup-vp
         with:
-          node-version-file: package.json
-          cache: true
-          run-install: true
+          image: "false"
       - name: Locate producer within a finite budget
         id: producer
         if: steps.nightly.outputs.duplicate != 'true'

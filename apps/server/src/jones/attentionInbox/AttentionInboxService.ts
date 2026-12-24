@@ -37,6 +37,7 @@ import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
 import { GuardHoldService } from "../destructiveGuardHold/GuardHoldService.ts";
 import { IngressProvenanceService } from "../ingressProvenance/IngressProvenanceService.ts";
 import { backgroundRead } from "../serverParallelism/readClassification.ts";
+import { readStartFailures } from "./startFailures.ts";
 
 export class AttentionInbox extends Context.Service<
   AttentionInbox,
@@ -297,7 +298,9 @@ const make = Effect.gen(function* () {
     const candidateRows = yield* sql
       .unsafe<{ readonly thread_id: string }>(PENDING_ATTENTION_THREAD_IDS_SQL)
       .pipe(NodeSqliteClient.readOnly);
-    const items: Array<AttentionInboxItem> = [];
+    const items: Array<AttentionInboxItem> = [
+      ...(yield* readStartFailures(sql, environmentId, boundedAttentionInboxItemId)),
+    ];
     for (const row of candidateRows) {
       const thread = yield* projections.getThreadShell(ThreadId.make(row.thread_id));
       if (thread === null || !active(thread) || thread.pendingRuntimeRequest === null) continue;

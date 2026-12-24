@@ -363,7 +363,7 @@ export const snoozedUnwatchNext = (snoozedUntil: string) =>
   `This thread stays snoozed until ${snoozedUntil}, so it is not back in the user's inbox. If you hand the work back, say the thread is snoozed rather than in their inbox.`;
 
 export const CHECKS_ALREADY_PASSED_WATCH_NEXT =
-  "Checks already pass on this head, so no wake will come for them. Act on that now; the watch still wakes you on later changes.";
+  "The host's check summary was passing when this watch started. That does not prove CI finished: the watcher has not read every check yet. Verify the required results on the current head now, since results already in may not wake you. The watch still wakes you on later changes.";
 
 export const ThreadPullRequestEntry = Schema.Struct({
   ...PullRequestIdentity,

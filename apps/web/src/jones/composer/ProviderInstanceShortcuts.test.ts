@@ -316,6 +316,18 @@ function limits(...usedPercent: number[]): ServerProviderUsageLimits {
 }
 
 describe("provider shortcut capacity colors", () => {
+  const codex = ProviderDriverKind.make("codex");
+  const antigravity = ProviderDriverKind.make("antigravity");
+  const antigravityLimits = (gemini: number, thirdParty: number): ServerProviderUsageLimits => ({
+    checkedAt: "2026-12-23T21:00:00.000Z",
+    windows: [
+      { id: "gemini-5h", kind: "session", label: "Session", usedPercent: 1 },
+      { id: "gemini-weekly", kind: "weekly", label: "Weekly", usedPercent: gemini },
+      { id: "3p-5h", kind: "session", label: "Claude and GPT session", usedPercent: 0 },
+      { id: "3p-weekly", kind: "weekly", label: "Claude and GPT weekly", usedPercent: thirdParty },
+    ],
+  });
+
   it.each([
     [100, "#72df9c"],
     [50, "#72df9c"],
@@ -327,19 +339,29 @@ describe("provider shortcut capacity colors", () => {
     [5, "#ff747d"],
     [0, "#ff747d"],
   ])("shows %s percent remaining as %s without rounding", (remaining, color) => {
-    expect(providerShortcutLabelColor(limits(100 - remaining))).toBe(color);
+    expect(providerShortcutLabelColor(codex, limits(100 - remaining))).toBe(color);
   });
 
   it("uses the tightest quota rather than averaging or taking the first window", () => {
-    expect(providerShortcutLabelColor(limits(5, 96, 40))).toBe("#ff747d");
-    expect(providerShortcutLabelColor(limits(96, 40, 5))).toBe("#ff747d");
+    expect(providerShortcutLabelColor(codex, limits(5, 96, 40))).toBe("#ff747d");
+    expect(providerShortcutLabelColor(codex, limits(96, 40, 5))).toBe("#ff747d");
+  });
+
+  it("colors Antigravity by its Gemini quota, not its Claude and GPT quota", () => {
+    expect(providerShortcutLabelColor(antigravity, antigravityLimits(5, 66))).toBe("#72df9c");
+    expect(providerShortcutLabelColor(antigravity, antigravityLimits(96, 0))).toBe("#ff747d");
+    const { windows, ...rest } = antigravityLimits(5, 66);
+    const thirdPartyOnly = { ...rest, windows: windows.slice(2) };
+    expect(providerShortcutLabelColor(antigravity, thirdPartyOnly)).toBe("white");
   });
 
   it("keeps unknown and unavailable usage neutral", () => {
-    expect(providerShortcutLabelColor(undefined)).toBe("white");
-    expect(providerShortcutLabelColor(limits())).toBe("white");
+    expect(providerShortcutLabelColor(codex, undefined)).toBe("white");
+    expect(providerShortcutLabelColor(codex, limits())).toBe("white");
     for (const reason of ["unsupported", "probeFailed"] as const) {
-      expect(providerShortcutLabelColor({ ...limits(0), unavailable: { reason } })).toBe("white");
+      expect(providerShortcutLabelColor(codex, { ...limits(0), unavailable: { reason } })).toBe(
+        "white",
+      );
     }
   });
 });
@@ -382,8 +404,9 @@ describe("model effort shortcuts", () => {
       model("gpt-6-astra"),
       model("openai.gpt-6.2-sol"),
       model("gpt-6.2-astra"),
+      model("gpt-6.3-astra"),
     ]);
-    expect(result?.map((row) => row.model)).toEqual(["openai.gpt-6.2-sol", "gpt-6.2-astra"]);
+    expect(result?.map((row) => row.model)).toEqual(["openai.gpt-6.2-sol", "gpt-6.3-astra"]);
     expect(result?.flatMap((row) => row.cells).every((cell) => cell.disabledReason === null)).toBe(
       true,
     );

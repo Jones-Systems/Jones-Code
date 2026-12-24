@@ -224,6 +224,7 @@ describe("PullRequestWatchService", () => {
           [{ readChecksState: "pending" }, true],
           [{ readChecksState: "failing" }, false],
           [{}, false],
+          [{ readChecksState: null }, true],
           [
             {
               readFailure: new PullRequestProviderError({
@@ -272,6 +273,32 @@ describe("PullRequestWatchService", () => {
           url: "https://github.com/t3tools/t3code/pull/9",
         });
         expect(result).toMatchObject({ wasWatching: false, checksState: "passing" });
+      }),
+    ),
+  );
+
+  it.effect("does not wait on an empty summary for checks an earlier watch already read", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const endedWatch = {
+          startedAt: "2026-08-20T00:00:00.000Z",
+          headSha: "abc123",
+          failedChecks: ["lint"],
+          passed: false,
+          passedChecks: [],
+          remarksThrough: "2026-08-20T00:00:00.000Z",
+          remarkIds: [],
+          conflicting: false,
+          wakes: 0,
+        };
+        const harness = yield* makeHarness({
+          readChecksState: null,
+          thread: makeThread([makeLink(9, { headBranch: "again", endedWatch })]),
+        });
+        yield* harness.setWatching(true, { url: "https://github.com/t3tools/t3code/pull/9" });
+        expect(yield* Ref.get(harness.commands)).toMatchObject([
+          { type: "thread.pull-request.watch", number: 9, checksPending: false },
+        ]);
       }),
     ),
   );

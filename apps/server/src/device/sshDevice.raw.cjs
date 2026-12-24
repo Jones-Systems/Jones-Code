@@ -87,10 +87,8 @@ const running = (pid) => {
 };
 // Callers delete or replace the hub's record next, so a hub still running after stop could never be found again.
 // One that ignores or outlasts SIGTERM is killed; one that outlasts SIGKILL fails the stop and keeps its record.
-const stopHub = async (hub) => {
-  if (!hub || hub.owner !== owner) return;
-  const command = run("ps", ["-p", String(hub.pid), "-o", "command="]).stdout || "";
-  if (!command.includes(hub.entryPath) || !command.includes(String(hub.port))) return;
+const stopHub = async (hub, file) => {
+  if (!hub || hub.owner !== owner || !isRecordedHub(hub, file)) return;
   for (const signal of ["SIGTERM", "SIGKILL"]) {
     try {
       process.kill(hub.pid, signal);
@@ -145,6 +143,7 @@ const stopGateway = async (gateway) => {
     if (captured?.owner !== gateway.owner || captured?.generation !== gateway.generation)
       throw Error("Unconfirmed direct gateway script.");
   }
+  const file = path.join(state, "direct-gateway.json");
   const inspect = () => {
     const result = run("ps", ["-ww", "-p", String(gateway.pid), "-o", "stat=", "-o", "command="]);
     if (result.error || (result.status !== 0 && result.status !== 1))
@@ -158,11 +157,16 @@ const stopGateway = async (gateway) => {
     if (!source || !command.endsWith(" " + gateway.entryPath)) {
       // ps can read stat before exit and command after it. Confirm this exact PID is gone
       // before retiring its record; a still-live mismatch never authorizes a signal.
-      const current = run("ps", ["-p", String(gateway.pid), "-o", "stat="]);
+      const current = run("ps", ["-p", String(gateway.pid), "-o", "stat=", "-o", "lstart="], {
+        env: processTimeEnv,
+      });
       if (current.error || (current.status !== 0 && current.status !== 1))
         throw Error("Cannot inspect direct gateway PID.");
       const currentState = (current.stdout || "").trim();
-      if (!currentState || /^Z\S*$/.test(currentState)) return false;
+      if (!currentState || /^Z\S*(?: .*)?$/.test(currentState)) return false;
+      // A process that started after the record took over the PID, so the gateway is gone.
+      const startTime = /^\S+ +(.*)$/.exec(currentState)?.[1];
+      if (startTime && startedAfterRecord(startTime, file)) return false;
       throw Error("Direct gateway PID identity changed.");
     }
     return true;
@@ -179,7 +183,6 @@ const stopGateway = async (gateway) => {
       await sleep(25);
     }
   }
-  const file = path.join(state, "direct-gateway.json");
   const current = readGateway(file);
   if (
     current &&
@@ -401,7 +404,7 @@ const inspectPlatforms = () => {
             await stopGateway(gateway);
         }
         if (mode === "stop" && hub && hub.owner === owner) {
-          await stopHub(hub);
+          await stopHub(hub, hubFile);
           fs.rmSync(hubFile, { force: true });
         }
       } finally {
@@ -450,9 +453,10 @@ const inspectPlatforms = () => {
       hub.entryPath !== hubEntry ||
       hub.platform !== hubPlatform ||
       hub.emulatorExtraArgs !== emulatorExtraArgs ||
+      !isRecordedHub(hub, hubFile) ||
       !(await healthy(hub.port, "/readyz"))
     ) {
-      await stopHub(hub);
+      await stopHub(hub, hubFile);
       for (let attempt = 0; attempt < 5; attempt++) {
         const hubPort = await port();
         // The hub prints the session token it generates, so its log is private and read from here on.
@@ -485,6 +489,10 @@ const inspectPlatforms = () => {
             stdio: ["ignore", log, log],
             env: {
               ...process.env,
+              ...serveSimIsolation(
+                process.env.EXPO_DEVICE_HUB_SERVE_SIM_OPTIONS,
+                path.join(state, "serve-sim"),
+              ),
               EXPO_DEVICE_HUB_STATE_DIR: state,
               EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS: emulatorExtraArgs,
               FORCE_COLOR: "0",
@@ -519,7 +527,7 @@ const inspectPlatforms = () => {
             break;
           }
           if (Date.now() > deadline) {
-            await stopHub(hub);
+            await stopHub(hub, hubFile);
             throw Error("Device hub did not become ready. See " + path.join(state, "hub.log"));
           }
           await sleep(200);
@@ -548,6 +556,7 @@ const inspectPlatforms = () => {
         owner,
         generation: direct.generation,
         hubPort: hub.port,
+        hubToken: hub.token,
         hubEntry,
         admissionPort,
       };
@@ -609,9 +618,14 @@ const inspectPlatforms = () => {
       const agentEntry = await install("agent-device", agentVersion, "bin/agent-device.mjs");
       const previousAgent = read(agentFile)?.entryPath;
       let daemon = read(daemonFile);
+      const daemonCommand = daemon ? recordedCommand(daemon.pid, daemonFile) : null;
+      // Nothing is left to stop once the recorded process is gone, whatever answers on its port.
+      if (daemonCommand === null) daemon = null;
       if (
         daemon &&
-        (previousAgent !== agentEntry || !(await healthy(daemon.httpPort, "/health")))
+        (previousAgent !== agentEntry ||
+          !isAgentDaemon(daemonCommand, agentEntry) ||
+          !(await healthy(daemon.httpPort, "/health")))
       ) {
         const stopped = run(process.execPath, [
           previousAgent || agentEntry,
@@ -660,6 +674,7 @@ const inspectPlatforms = () => {
         platforms,
         tools: versions(),
         hubPort: hub.port,
+        hubToken: hub.token,
         ...agentResult,
         ...directResult,
         helpers: {

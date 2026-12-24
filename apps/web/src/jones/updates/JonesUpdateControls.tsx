@@ -339,34 +339,33 @@ export function JonesUpdateControls({
             ? undefined
             : { ...status.operation, headline: status.headline }
         }
-        extraAction={
-          showMatch || extraAction !== undefined ? (
-            <>
-              {extraAction}
-              {showMatch ? (
-                <ProductionExactSourceUpdateAction
-                  environmentId={environmentId}
-                  label="this host"
-                  targetSource={laptopSource?.sha ?? ""}
-                  matchRunningGeneration={laptop?.generation}
-                  readTargetSource={() => {
-                    const latest = runningLaptop(installStatusStore.get(), Date.now());
-                    return latest !== undefined &&
-                      laptop !== undefined &&
-                      latest.environmentId === laptop.environmentId &&
-                      latest.generation === laptop.generation
-                      ? latest.target.sourceSha
-                      : undefined;
-                  }}
-                  subject="this laptop"
-                  allowInstall={false}
-                  buttonLabel="Match laptop"
-                  compact
-                />
-              ) : null}
-            </>
-          ) : undefined
-        }
+        renderExtraAction={(onAttempt) => (
+          <>
+            {extraAction}
+            {showMatch ? (
+              <ProductionExactSourceUpdateAction
+                environmentId={environmentId}
+                label="this host"
+                targetSource={laptopSource?.sha ?? ""}
+                matchRunningGeneration={laptop?.generation}
+                readTargetSource={() => {
+                  const latest = runningLaptop(installStatusStore.get(), Date.now());
+                  return latest !== undefined &&
+                    laptop !== undefined &&
+                    latest.environmentId === laptop.environmentId &&
+                    latest.generation === laptop.generation
+                    ? latest.target.sourceSha
+                    : undefined;
+                }}
+                subject="this laptop"
+                allowInstall={false}
+                buttonLabel="Match laptop"
+                compact
+                onAttempt={onAttempt}
+              />
+            ) : null}
+          </>
+        )}
         onRequest={(request) => void run(request)}
       />
       <div className="flex flex-wrap justify-end gap-1.5 empty:hidden">

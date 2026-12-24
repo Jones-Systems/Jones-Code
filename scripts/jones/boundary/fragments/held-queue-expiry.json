@@ -18,6 +18,10 @@
       "to": "apps/server/src/jones/orchestration/QueueHoldStore.ts"
     },
     {
+      "from": "apps/server/src/orchestration-v2/ProjectionStore.ts",
+      "to": "apps/server/src/jones/orchestration/QueuedOwnerMessage.ts"
+    },
+    {
       "from": "apps/server/src/server.ts",
       "to": "apps/server/src/jones/orchestration/HeldQueueExpiry.ts"
     }

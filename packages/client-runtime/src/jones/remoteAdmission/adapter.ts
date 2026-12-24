@@ -88,6 +88,9 @@ export function createCanonicalReviewClient(transport: ReviewTransport): ReviewC
         features: new Set(
           (Object.keys(c.features) as (keyof typeof c.features)[]).filter((key) => c.features[key]),
         ),
+        ...(c.screeningEnabled === undefined
+          ? {}
+          : { screening: c.screeningEnabled ? ("on" as const) : ("off" as const) }),
       };
     },
     async page(view, cursor) {
