@@ -40,6 +40,7 @@ import {
   makeReaderPool,
   type CheckpointReaderAdmission,
 } from "./jones/sqliteReaders/admission.ts";
+import { makeOutsideReaderMonitor } from "./jones/sqliteReaders/outsideReader.ts";
 
 const ATTR_DB_SYSTEM_NAME = "db.system.name";
 
@@ -64,6 +65,8 @@ export interface SqliteClientConfig {
    */
   readonly checkpointWorker?: boolean | undefined;
   readonly writerWorker?: boolean | undefined;
+  /** Jones: WAL size at which coordinated writes wait for an outside reader. Default 2 GiB. */
+  readonly outsideReaderWalLimitBytes?: number | undefined;
 }
 
 // SqlClient masks transaction acquisition, so readOnly carries the caller's interruption policy.
@@ -1866,10 +1869,12 @@ const startJonesCheckpointWorker = Effect.fnUntraced(function* (
             : "open",
     });
   };
-  const gated = () =>
+  const pressured = () =>
     !stopped &&
     !writer.isTransaction &&
     (unknown || blocked || truncate !== undefined || log >= CHECKPOINT_BACKPRESSURE_FRAMES);
+  const gated = () =>
+    pressured() && (unknown || truncate !== undefined || !readers.outside.admitsWrites());
   const wake = () => {
     if (!gated() && elected === undefined) {
       elected = waiters.shift();
@@ -1943,7 +1948,7 @@ const startJonesCheckpointWorker = Effect.fnUntraced(function* (
       checkAgain = true;
       return;
     }
-    if (!force && !gated() && log - checkpointed < JONES_CHECKPOINT_FRAMES) return;
+    if (!force && !pressured() && log - checkpointed < JONES_CHECKPOINT_FRAMES) return;
     inFlight = ++nextId;
     try {
       send({
@@ -1951,7 +1956,7 @@ const startJonesCheckpointWorker = Effect.fnUntraced(function* (
         id: inFlight,
         generation,
         journalSizeLimit: readSafeSqliteInteger(sizeLimit.get()?.journal_size_limit),
-        force: force || gated(),
+        force: force || pressured(),
       });
     } catch (cause) {
       handBack(String(cause));
@@ -1998,6 +2003,16 @@ const startJonesCheckpointWorker = Effect.fnUntraced(function* (
       checkpointed = message.checkpointed;
       blocked = message.blocked;
       unknown = false;
+    }
+    if (truncate === undefined) {
+      readers.outside.sample({
+        logFrames: Number("log" in message ? message.log : 0),
+        checkpointedFrames: Number("checkpointed" in message ? message.checkpointed : 0),
+        blocked: "blocked" in message && message.blocked === true,
+        writerIdle:
+          !writer.isTransaction &&
+          (completedTruncate || ("generation" in message && message.generation === generation)),
+      });
     }
     // Even a stale snapshot must retire its request so a newer check can run.
     if ("id" in message && message.id === inFlight) inFlight = undefined;
@@ -2283,6 +2298,15 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
         }
       }
       if (state.id === inFlight) inFlight = undefined;
+      // A reply sent while a reset is pending repeats an older attempt.
+      if (truncate === undefined) {
+        readers.outside.sample({
+          logFrames: Number(state.log),
+          checkpointedFrames: Number(state.checkpointed),
+          blocked: state.blocked === true,
+          writerIdle: (completed || state.generation === generation) && !active && !inTransaction(),
+        });
+      }
       publish();
       if (!completed && state.generation !== generation) request(true);
     }
@@ -2308,7 +2332,9 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
       }
       if (
         inTransaction() ||
-        (stopped ? fallbackReady : !uncertain && !pressure && truncate === undefined)
+        (stopped
+          ? fallbackReady
+          : !uncertain && truncate === undefined && (!pressure || readers.outside.admitsWrites()))
       ) {
         listeners.delete(ready);
         worker.unref();
@@ -2360,7 +2386,9 @@ const make = Effect.fn("makeWithDatabase")(function* (
   const compiler = Statement.makeCompilerSqlite();
   const isFileDatabase = options.filename !== ":memory:" && options.filename !== "";
 
-  const readerAdmission = makeCheckpointReaderAdmission();
+  const readerAdmission = makeCheckpointReaderAdmission(
+    yield* makeOutsideReaderMonitor(options.filename, options.outsideReaderWalLimitBytes),
+  );
   // Pooled workers leave this set when late termination proves their exit; legacy readers stay sticky.
   const unprovedReaderWorkers = new Set<NodeWorkerThreads.Worker>();
   let legacyReaderRetirementUncertain = false;
@@ -2741,6 +2769,12 @@ const make = Effect.fn("makeWithDatabase")(function* (
           ),
         )
       : [];
+  let legacyClaims = 0;
+  readerAdmission.outside.trackOwnReaders(() => ({
+    active:
+      readers.filter((reader) => reader.claimed).length + (isReaderRetirementUncertain() ? 1 : 0),
+    granted: legacyClaims,
+  }));
   // One permit per slot, so a queued read waits for any reader, not one it picked while all were busy.
   const legacyReaderAdmission = yield* Semaphore.make(readers.length);
 
@@ -2783,6 +2817,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
           // Holding a permit leaves a slot idle; the lowest wins, so idle slots never start a worker.
           const reader = readers.find((slot) => !slot.claimed)!;
           reader.claimed = true;
+          legacyClaims++;
           const release = Effect.andThen(
             Effect.sync(() => {
               reader.claimed = false;
