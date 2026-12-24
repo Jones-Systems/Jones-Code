@@ -519,6 +519,10 @@ describe("bounded binary previews", () => {
         await expect
           .element(page.getByRole("option", { name: "zzInventory (1 row)" }))
           .toBeVisible();
+        // The arrow moves from the highlighted row, which is set after the list appears.
+        await expect
+          .element(page.getByRole("option", { name: "sqliteData (1 row)" }))
+          .toHaveAttribute("data-highlighted");
         await userEvent.keyboard("{ArrowDown}{Enter}");
         await vi.waitFor(() =>
           expect([...screen.container.querySelectorAll("td")].map((x) => x.textContent)).toEqual([

@@ -34,16 +34,13 @@ type BuildHandler = (config: {
 >;
 const handlers = vi.hoisted(() => new Map<string, BuildHandler>());
 vi.mock("@effect/platform-node/NodeRuntime", () => ({ runMain: () => undefined }));
-vi.mock("effect/cli", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("effect/cli")>();
+vi.mock("effect/cli/Command", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("effect/cli/Command")>();
   return {
     ...actual,
-    Command: {
-      ...actual.Command,
-      make: (...args: Parameters<typeof actual.Command.make>) => {
-        if (args[2]) handlers.set(args[0], args[2] as BuildHandler);
-        return Reflect.apply(actual.Command.make, actual.Command, args);
-      },
+    make: (...args: Parameters<typeof actual.make>) => {
+      if (args[2]) handlers.set(args[0], args[2] as BuildHandler);
+      return Reflect.apply(actual.make, actual, args);
     },
   };
 });
