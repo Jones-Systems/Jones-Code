@@ -3,6 +3,7 @@ import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
 import {
   ProviderControlOutcomeUnknown,
   confirmProviderControlTerminalIngested,
@@ -62,4 +63,19 @@ it.effect(
       yield* drain.awaitIngested;
       assert.isTrue(yield* Deferred.isDone(completed));
     }),
+);
+
+it.effect("a lost consumer holds an exited producer only until its retirement is due", () =>
+  Effect.gen(function* () {
+    const drain = makeProviderControlTerminalDrain();
+    drain.capture({ type: "turn.terminal" });
+    const waiting = yield* drain.awaitIngestedUntil(10_000).pipe(Effect.forkChild);
+    yield* TestClock.adjust("7999 millis");
+    assert.isUndefined(waiting.pollUnsafe());
+    yield* TestClock.adjust("1 millis");
+    yield* Fiber.join(waiting);
+    // An exit proven after the deadline does not wait again.
+    yield* TestClock.adjust("1 minute");
+    yield* drain.awaitIngestedUntil(10_000);
+  }),
 );

@@ -3260,7 +3260,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                   Effect.andThen(
                     captured === null ? Effect.void : Deferred.await(captured.completed),
                   ),
-                  Effect.andThen(agent.terminalDrain.awaitIngested),
+                  Effect.andThen(agent.terminalDrain.awaitIngestedUntil(deadline)),
                   Effect.andThen(
                     Effect.gen(function* () {
                       const lostShellThreads = new Set<OrchestrationV2ProviderThread["id"]>();

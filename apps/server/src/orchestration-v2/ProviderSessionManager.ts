@@ -386,8 +386,17 @@ export interface ProviderSessionManagerV2Shape {
     ProviderAdapter.CapturedRuntimeRetirement | null,
     ProviderSessionManagerV2Error
   >;
+  /** Jones: true while the live session's shared process cannot take a new conversation. */
+  readonly refusesNewConversations?: (
+    providerSessionId: ProviderSessionId,
+  ) => Effect.Effect<boolean>;
   /** Jones: true only when this process provably holds no writer for the recorded binding. */
   readonly proveThreadWriterAbsent?: (input: {
+    /**
+     * The replacement shares no native conversation with the writer, so a shared process that
+     * already detached this thread may stay up for its other threads.
+     */
+    readonly startsNewConversation?: true;
     readonly threadId: ThreadId;
     readonly providerSessionId: ProviderSessionId;
     readonly runtimeGeneration: string | undefined;
@@ -824,7 +833,10 @@ export const layerWithOptions = (
             }
           | undefined;
       };
-      const lifecycleOwners = new WeakMap<Scope.Closeable, { active: boolean }>();
+      const lifecycleOwners = new WeakMap<
+        Scope.Closeable,
+        { active: boolean; readonly runtime: ProviderAdapterSessionRuntime | undefined }
+      >();
       // Jones: what each runtime of this process ever bound, for proving a lost writer absent.
       const writerPresence = makeWriterPresence();
       const originalThreadLoads = new WeakMap<
@@ -3027,10 +3039,19 @@ export const layerWithOptions = (
         Effect.suspend(() => {
           const owner = lifecycleOwners.get(scope);
           if (owner !== undefined) owner.active = false;
+          // Late successful native completion drains the captured handles only.
+          const retired = retirements
+            .completeScope(scope)
+            .pipe(Effect.andThen(dutyRelease.drained([scope])));
           return Scope.close(scope, Exit.void).pipe(
-            Effect.tap(() => retirements.completeScope(scope)),
-            // Late successful native completion drains the captured handles only.
-            Effect.tap(() => dutyRelease.drained([scope])),
+            Effect.tap(() => retired),
+            // Jones: a failed close keeps the writer fence until its processes provably exited.
+            Effect.onError(() => {
+              const lateRetirement = owner?.runtime?.awaitLateRetirement;
+              return lateRetirement === undefined
+                ? Effect.sync(() => retirements.markUnprovable(scope))
+                : lateRetirement.pipe(Effect.andThen(retired), Effect.forkDetach);
+            }),
           );
         });
       const closeScopeWithin = Effect.fn("ProviderSessionManager.closeScopeWithin")(function* (
@@ -7224,23 +7245,36 @@ export const layerWithOptions = (
           function* (input) {
             const destinationKey = yield* readDestinationKey(input.instanceId);
             yield* RetirementAdmission.awaitWriterRetirements(
-              retirements.pendingConversation(input.threadId, destinationKey),
+              [
+                ...retirements.pendingClosures(input.threadId),
+                ...retirements.pendingConversation(input.threadId, destinationKey),
+              ],
               UNLOAD_THREAD_TIMEOUT_MS,
             );
           },
         ),
+        refusesNewConversations: Effect.fnUntraced(function* (providerSessionId) {
+          const entry = (yield* Ref.get(sessions)).get(sessionKey(providerSessionId));
+          return yield* entry?.runtime.refusesNewConversations ?? Effect.succeed(false);
+        }),
         captureThreadRetirement: (binding) =>
           Effect.sync(() => recoveryRetirements.capture(binding)),
         proveThreadWriterAbsent: (input) =>
           Ref.get(sessions).pipe(
-            Effect.map((entries) =>
-              writerPresence.provablyAbsent({
+            Effect.map((entries) => {
+              const entry = entries.get(sessionKey(input.providerSessionId));
+              if (input.startsNewConversation === true)
+                return (
+                  !retirements.pendingForThread(input.threadId) &&
+                  entry?.attachedThreadIds.has(input.threadId) !== true
+                );
+              return writerPresence.provablyAbsent({
                 threadId: input.threadId,
                 runtimeGeneration: input.runtimeGeneration,
                 retirementPending: retirements.pendingFor(input),
-                runtime: entries.get(sessionKey(input.providerSessionId))?.runtime,
-              }),
-            ),
+                runtime: entry?.runtime,
+              });
+            }),
           ),
         captureCurrentThreadRuntimeStop,
         reconcileThreadBindingPublication,

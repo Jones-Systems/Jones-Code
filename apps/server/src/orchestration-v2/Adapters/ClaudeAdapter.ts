@@ -7517,6 +7517,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         const retirementPermit = yield* Semaphore.make(1);
         let queryBindingUnknown = false;
         let queryControlUnknown: ProviderControlOutcomeUnknown | undefined;
+        // Jones: retirements that can still prove an exit after teardown gave up on it.
+        const queryRetirements = new Set<ClaudeQueryRetirement>();
         let sourceOwnerClosed = false;
         const sessionTeardown = yield* Deferred.make<void>();
         let sourceRegistration: SourceQueryRegistration | undefined;
@@ -17353,6 +17355,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 queryBindingUnknown = true;
               },
             });
+            queryRetirements.add(unboundRetirement);
             yield* unboundRetirement.start;
             yield* unboundRetirement.join.pipe(
               Effect.ignore,
@@ -18821,9 +18824,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
 
         const closeSession = Effect.fnUntraced(function* () {
           const capturedQueries = [...boundQueriesByNativeThread.values()];
-          for (const existing of capturedQueries) {
-            yield* closeCapturedQuery(existing).pipe(Effect.orDie);
-          }
+          // One unconfirmed query must not leave the others running.
+          const closed = yield* Effect.forEach(capturedQueries, (existing) =>
+            closeCapturedQuery(existing).pipe(Effect.orDie, Effect.exit),
+          );
+          yield* Exit.asVoidAll(closed);
           if (queryBindingUnknown) {
             return yield* Effect.die(
               queryControlUnknown ??
@@ -18886,7 +18891,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 close: existing.query.close,
                 termination: existing.query.termination,
                 drain: Deferred.await(existing.closed).pipe(
-                  Effect.andThen(existing.terminalDrain.awaitIngested),
+                  Effect.andThen(existing.terminalDrain.awaitIngestedUntil(deadline)),
                 ),
                 retire: Effect.gen(function* () {
                   // No producer/retirement permit is held while native exit or drain awaits.
@@ -18911,8 +18916,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 },
               });
             }
-            yield* existing.retirement.start;
-            yield* existing.retirement.join.pipe(
+            const retirement = existing.retirement;
+            queryRetirements.add(retirement);
+            yield* retirement.start;
+            yield* retirement.join.pipe(
+              Effect.tap(() => Effect.sync(() => queryRetirements.delete(retirement))),
               Effect.mapError(
                 (cause) =>
                   new ProviderAdapter.ProviderAdapterProtocolError({
@@ -19531,6 +19539,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           getModelContextWindow: (selection) => claudeContextWindow(selection) ?? undefined,
           eventOriginMode: "captured",
           events: Stream.fromEffectRepeat(Queue.take(events)),
+          awaitLateRetirement: Effect.suspend(() =>
+            Effect.forEach([...queryRetirements], (query) => query.retired, { discard: true }),
+          ).pipe(
+            // A launch with no retirement of its own, such as an interrupted open, proves nothing.
+            Effect.flatMap(() => (launchedGenerations.size === 0 ? Effect.void : Effect.never)),
+          ),
           backgroundTasksEndWithProcess: true,
           hasPendingBackgroundWork: Effect.gen(function* () {
             // A wakeup can be up to an hour out, past the idle timeout, and dies with the process.

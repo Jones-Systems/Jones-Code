@@ -296,6 +296,14 @@ export const prepareExecutionSession = Effect.fn("jones.prepareExecutionSession"
       }) ?? Effect.succeed(false)
     ));
   const retiredWriter = retiredSession && !unboundDestination;
+  // Another conversation's unconfirmed start closes a shared process to every new conversation.
+  // A process of its own replays nothing: this thread's own unconfirmed start stays held by thread.
+  const refusedByPool =
+    unboundDestination &&
+    provider.providerSessionId !== null &&
+    (yield* (
+      sessions.refusesNewConversations?.(provider.providerSessionId) ?? Effect.succeed(false)
+    ));
   const generation = provider.runtimeIdentity?.runtimeGeneration;
   const hasNativeIdentity =
     provider.appThreadId === run.threadId &&
@@ -334,12 +342,26 @@ export const prepareExecutionSession = Effect.fn("jones.prepareExecutionSession"
         candidate.driver === provider.driver &&
         candidate.providerInstanceId !== provider.providerInstanceId &&
         candidate.nativeThreadRef !== null &&
-        provider.nativeThreadRef !== null &&
-        sameNativeRef(candidate.nativeThreadRef, provider.nativeThreadRef),
+        // A provider selected in between can fail before it starts. The destination then opens
+        // a new conversation from the transcript, which shares no native reference to match.
+        (unboundDestination ||
+          (provider.nativeThreadRef !== null &&
+            sameNativeRef(candidate.nativeThreadRef, provider.nativeThreadRef))),
     );
     if (priorWriter === undefined)
       return yield* new WriterRetirementProofMissingError({ runId: run.id });
-    yield* awaitWriterRetirement(sessions, run.id, priorWriter);
+    const alreadyDetached =
+      unboundDestination &&
+      priorWriter.providerSessionId !== null &&
+      (yield* (
+        sessions.proveThreadWriterAbsent?.({
+          threadId: run.threadId,
+          providerSessionId: priorWriter.providerSessionId,
+          runtimeGeneration: priorWriter.runtimeIdentity?.runtimeGeneration,
+          startsNewConversation: true,
+        }) ?? Effect.succeed(false)
+      ));
+    if (!alreadyDetached) yield* awaitWriterRetirement(sessions, run.id, priorWriter);
   }
   const revalidation = yield* Effect.result(revalidateReplacement);
   if (revalidation._tag === "Failure") {
@@ -364,6 +386,7 @@ export const prepareExecutionSession = Effect.fn("jones.prepareExecutionSession"
   // A new session key prevents a pooled sibling's resident runtime from being reused.
   const replacement =
     retiredSession ||
+    refusedByPool ||
     stoppedRuntime ||
     previousWorkspaceSession !== undefined ||
     plan.transition.type === "restart_and_resume" ||
@@ -389,7 +412,8 @@ export const prepareExecutionSession = Effect.fn("jones.prepareExecutionSession"
     });
   }
   if (events.length === 0) return provider;
-  const replacingFreshReservation = activeReservation && unboundDestination && retiredSession;
+  const replacingFreshReservation =
+    activeReservation && unboundDestination && (retiredSession || refusedByPool);
   const result = yield* sink.writeIfRunCurrent({
     threadId: run.threadId,
     runId: run.id,
