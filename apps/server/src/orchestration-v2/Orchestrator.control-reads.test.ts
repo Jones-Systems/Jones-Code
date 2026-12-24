@@ -4911,10 +4911,10 @@ it.effect.each<{
                 };
                 return yield* lifecycle.bind({
                   providerThread,
-                  runtimeGeneration,
                   ...ProviderAdapter.identityForRequest(
                     ProviderAdapter.requestedRuntimeIdentity(modelSelection, adapter.driver),
                   ),
+                  runtimeGeneration,
                 });
               }),
             startTurn: (turn) =>

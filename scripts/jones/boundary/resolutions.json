@@ -171,7 +171,7 @@
         },
         {
           "path": "pnpm-workspace.yaml",
-          "sha256": "b861fc22db9485d22297513927b46a8fd387d2061474f069fb9c8eec80547cb0"
+          "sha256": "2abf1c842a0dc210e1094477b8da9104e81390544d73c23982cfab6da28f7dd9"
         }
       ],
       "targets": []
@@ -184,7 +184,7 @@
       "anchors": [
         {
           "path": "apps/server/vite.config.ts",
-          "sha256": "fadcf4fad2189eb8437672db7128fcdec289b800625f2618dde4697b19eaeb5b"
+          "sha256": "30d851d59fdce7db0fcec150bc880d8a09642e1cfff84f1a3acd0e8cda7f85c1"
         },
         {
           "path": "apps/server/src/binCli.ts",
@@ -220,7 +220,7 @@
       "anchors": [
         {
           "path": "apps/server/vite.config.ts",
-          "sha256": "fadcf4fad2189eb8437672db7128fcdec289b800625f2618dde4697b19eaeb5b"
+          "sha256": "30d851d59fdce7db0fcec150bc880d8a09642e1cfff84f1a3acd0e8cda7f85c1"
         },
         {
           "path": "apps/server/src/server.ts",
@@ -241,7 +241,7 @@
       "anchors": [
         {
           "path": "apps/server/vite.config.ts",
-          "sha256": "fadcf4fad2189eb8437672db7128fcdec289b800625f2618dde4697b19eaeb5b"
+          "sha256": "30d851d59fdce7db0fcec150bc880d8a09642e1cfff84f1a3acd0e8cda7f85c1"
         },
         {
           "path": "apps/server/scripts/cli.ts",

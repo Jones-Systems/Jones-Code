@@ -36,7 +36,6 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
-import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as Schema from "effect/Schema";
 
@@ -1189,14 +1188,17 @@ describe("orchestration v2 provider switching", () => {
           yield* dispatch(3, "Continue after compact", CLAUDE_MODEL_SELECTION);
           yield* wait(3);
           // The delivery record settles after the provider accepts the start, which can outlast the run.
-          const afterCompact = yield* orchestrator.getThreadProjection(threadId).pipe(
-            Effect.repeat({
-              until: (projection) =>
-                projection.contextHandoffs.at(-1)?.delivery?.status !== "pending",
-              schedule: Schedule.spaced("10 millis").pipe(Schedule.upTo({ times: 200 })),
-            }),
-            Effect.andThen(orchestrator.getThreadProjection(threadId)),
+          yield* orchestrator.streamStoredEvents.pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "context-handoff.updated" &&
+                event.payload.id !== handoff.id &&
+                event.payload.delivery !== undefined &&
+                event.payload.delivery.status !== "pending",
+            ),
+            Stream.runHead,
           );
+          const afterCompact = yield* orchestrator.getThreadProjection(threadId);
           assert.equal(afterCompact.runs.at(-1)?.status, "completed");
           assert.include(
             (yield* Ref.get(capturedTurns)).at(-1)!.text,
