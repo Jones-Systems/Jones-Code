@@ -1829,15 +1829,6 @@ describe("a Codex goal whose account hits its usage limit", () => {
   const goalOf = (projection: Projection) =>
     projection.providerThreads.find((row) => row.id === projection.thread.activeProviderThreadId)
       ?.goal?.status;
-  const continued = (projection: Projection) =>
-    Failover.isIdle(projection) &&
-    projection.messages.some(
-      (message) =>
-        message.text === Failover.CONTINUATION &&
-        projection.runs.some(
-          (run) => run.userMessageId === message.id && run.status === "completed",
-        ),
-    );
   /** Jones's continuity guard stopping the goal's own turn. */
   const continuityHolds = (projection: Projection) =>
     projection.turnItems.filter((item) =>
@@ -1875,13 +1866,15 @@ describe("a Codex goal whose account hits its usage limit", () => {
           const { nativeTurnId } = yield* Failover.awaitHeldOn("A");
           yield* server.release(nativeTurnId);
           yield* Failover.awaitThread(
-            (projection) => continued(projection) && goalOf(projection) === "complete",
+            (projection) => Failover.isIdle(projection) && goalOf(projection) === "complete",
           );
         }),
       );
       // A restart has nothing left to continue.
       const after = yield* server.run(Failover.awaitThread(Failover.isIdle));
       expect(goalOf(after)).toBe("complete");
+      expect(after.thread.modelSelection).toEqual(Failover.selectionOn("B"));
+      expect(Failover.describeRuns(after)).toEqual(["ORIGINAL@A failed", "CONTINUE@B completed"]);
       expect(continuityHolds(after)).toEqual([]);
       expect(yield* goalTurns(server)).toEqual(["B"]);
       expect(yield* server.startedOn("SYNTHETIC_CONTINUATION")).toEqual(["B"]);

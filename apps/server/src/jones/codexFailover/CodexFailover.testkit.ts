@@ -40,8 +40,7 @@ import * as Evidence from "./CodexFailoverEvidence.ts";
 /** A reaches its usage limit, B is unavailable, C and D work, so a failed turn on A continues on C. */
 const accounts = ["A", "B", "C", "D"] as const;
 export type Account = (typeof accounts)[number];
-export const instanceId = (account: Account) =>
-  ProviderInstanceId.make(`synthetic-codex-${account}`);
+const instanceId = (account: Account) => ProviderInstanceId.make(`synthetic-codex-${account}`);
 export const selectionOn = (account: Account): ModelSelection => ({
   instanceId: instanceId(account),
   model: "synthetic-codex-model",
@@ -51,7 +50,7 @@ export const selectionOn = (account: Account): ModelSelection => ({
   ],
 });
 export const threadId = ThreadId.make("synthetic-failover-thread");
-export const CONTINUATION = "Continue where you left off.";
+const CONTINUATION = "Continue where you left off.";
 
 const peerPath = NodeURL.fileURLToPath(
   new URL("../../../../../scripts/jones/e2e/codex-failover/peer.mjs", import.meta.url),
