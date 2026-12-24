@@ -180,7 +180,9 @@ const beforeSettlementProofs = Effect.gen(function* () {
   yield* sql`DELETE FROM jones_sql_migrations WHERE migration_id = 107`;
 });
 
-const onlineCompactionWith = (rewind: Effect.Effect<void, SqlError.SqlError, SqlClient.SqlClient>) =>
+const onlineCompactionWith = (
+  rewind: Effect.Effect<void, SqlError.SqlError, SqlClient.SqlClient>,
+) =>
   Effect.gen(function* () {
     // The clock is set before the layer starts the passes, so its wake-ups stay near the epoch.
     yield* TestClock.setTime(startupTime);
@@ -281,7 +283,8 @@ it.effect("stops shrinking while the WAL is over its limit, then carries on", ()
       Effect.provide(
         DatabaseStorage.layer.pipe(
           Layer.provide(Layer.succeed(FileSystem.FileSystem, pinned)),
-          Layer.provide(ProjectionMaintenance.layer),
+          // Jones: the maintenance service also needs the real stores over the same database.
+          Layer.provide(projectionMaintenanceLayer),
           Layer.provide(ServerSettings.layerTest()),
           Layer.provideMerge(Sqlite.layerConfig),
           Layer.provideMerge(testConfig),

@@ -196,7 +196,6 @@ export const layerAppServerClientFactory: Layer.Layer<
   | PortScanner.PortDiscovery
   | ProviderEventLoggers.ProviderEventLoggers
   | ProcessAttribution.ProcessAttribution
-  | FileSystem.FileSystem
 > = Layer.effect(
   CodexAppServerClientFactory,
   Effect.gen(function* () {
@@ -206,7 +205,6 @@ export const layerAppServerClientFactory: Layer.Layer<
     const agentScope = yield* AgentScope;
     const portDiscovery = yield* PortScanner.PortDiscovery;
     const processAttribution = yield* ProcessAttribution.ProcessAttribution;
-    const fileSystem = yield* FileSystem.FileSystem;
 
     return CodexAppServerClientFactory.of({
       // `openCodexAppServerClient` owns the `CodexAdapter.open` span.

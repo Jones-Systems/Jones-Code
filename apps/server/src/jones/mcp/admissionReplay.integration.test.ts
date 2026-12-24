@@ -29,9 +29,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
-import {
-  ThreadAttachmentForwardingUpload,
-} from "@t3tools/contracts/jones/threadAttachmentForwarding";
+import { ThreadAttachmentForwardingUpload } from "@t3tools/contracts/jones/threadAttachmentForwarding";
 import { OrchestratorMcpThreadSendReceiptLookupInput } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";

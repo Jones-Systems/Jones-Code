@@ -6,9 +6,7 @@ import {
 } from "@t3tools/contracts/auth";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type {
-  ActiveThreadExpectedPosition,
-} from "@t3tools/contracts/jones/activeThreadExpectedPosition";
+import type { ActiveThreadExpectedPosition } from "@t3tools/contracts/jones/activeThreadExpectedPosition";
 import {
   gitCommandErrorDetail,
   markedTextEnglish,

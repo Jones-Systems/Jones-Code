@@ -1,8 +1,6 @@
 import { assert, it, describe } from "@effect/vitest";
 import { EventId, ThreadId, ProviderThreadId, RunId } from "@t3tools/contracts/baseSchemas";
-import type {
-  ProviderRuntimeEvidenceCapture,
-} from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import type { ProviderRuntimeEvidenceCapture } from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import {
   OrchestrationV2AppThread,
   OrchestrationV2ProviderThread,

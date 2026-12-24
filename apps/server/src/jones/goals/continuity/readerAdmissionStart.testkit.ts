@@ -42,7 +42,9 @@ const encodeEventJson = Schema.encodeEffect(OrchestrationV2DomainEventJson);
 const decodeEventJson = Schema.decodeEffect(OrchestrationV2DomainEventJson);
 
 const admission = (reason: "queue-timeout" | "checkpoint-held") =>
-  new SqlError.SqlError({ reason: SqlError.classifySqliteError(new SqliteReaderAdmissionError({ reason })) });
+  new SqlError.SqlError({
+    reason: SqlError.classifySqliteError(new SqliteReaderAdmissionError({ reason })),
+  });
 const unavailable = (reason: "queue-timeout" | "checkpoint-held") =>
   Object.defineProperty(new GoalContinuityError({ reason: "unavailable" }), "cause", {
     value: admission(reason),

@@ -2600,7 +2600,9 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     }).pipe(
       Effect.ensuring(
         cleanupTempIndex(true).pipe(
-          Effect.ensuring(Effect.sync(() => tempIndexFiles.forEach((f) => activeScratch.delete(f)))),
+          Effect.ensuring(
+            Effect.sync(() => tempIndexFiles.forEach((f) => activeScratch.delete(f))),
+          ),
         ),
       ),
     );

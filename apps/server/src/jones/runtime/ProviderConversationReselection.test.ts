@@ -17,9 +17,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentAuthenticatedPrincipal } from "@t3tools/contracts/environmentHttp";
-import type {
-  ReselectProviderConversationInput,
-} from "@t3tools/contracts/jones/providerConversationReselection";
+import type { ReselectProviderConversationInput } from "@t3tools/contracts/jones/providerConversationReselection";
 import type {
   OrchestrationV2ProviderThread,
   OrchestrationV2Run,

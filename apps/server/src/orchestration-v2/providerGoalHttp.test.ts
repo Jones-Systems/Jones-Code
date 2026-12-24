@@ -128,7 +128,10 @@ function fixture(
         Layer.mock(ThreadManagement.ThreadManagementService)({}),
         Layer.mock(ProjectStore.ProjectStoreV2)({}),
         Layer.mock(ProjectEnrichment.ProjectEnrichmentService)({}),
-        Layer.mock(ApplicationEvents.OrchestrationEventStore)({}),
+        Layer.mock(ApplicationEvents.OrchestrationEventStore)({
+          eventLogId: "test",
+          holdsCursor: () => true,
+        }),
       ),
     ),
   );

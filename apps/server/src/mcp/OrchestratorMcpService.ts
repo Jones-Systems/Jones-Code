@@ -20,9 +20,7 @@ import type {
   OrchestratorMcpTaskListInput,
   OrchestratorMcpTaskListResult,
 } from "@t3tools/contracts/jones/taskRoster";
-import {
-  THREAD_ATTACHMENT_FORWARDING_VERSION,
-} from "@t3tools/contracts/jones/threadAttachmentForwarding";
+import { THREAD_ATTACHMENT_FORWARDING_VERSION } from "@t3tools/contracts/jones/threadAttachmentForwarding";
 import { THREAD_CONTENT_EVIDENCE_CAPABILITY } from "@t3tools/contracts/jones/threadContentEvidence";
 import {
   WORKSPACE_FETCH_VERSION,
@@ -2952,9 +2950,7 @@ const make = Effect.gen(function* () {
     const observedAt = remoteRunStatus !== null ? yield* DateTime.now : null;
     const status: OrchestratorMcpDelegateTaskResult["status"] =
       task.result === null
-        ? workingTaskStatus(
-            remoteRunStatus ?? (task.status === "pending" ? "queued" : "running"),
-          )
+        ? workingTaskStatus(remoteRunStatus ?? (task.status === "pending" ? "queued" : "running"))
         : task.status === "completed" ||
             task.status === "failed" ||
             task.status === "cancelled" ||

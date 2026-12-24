@@ -3433,12 +3433,10 @@ export const packWindowsServerAsar = Effect.fn("packWindowsServerAsar")(function
     .split(path.sep)
     .join("/")
     .replace(/[\\*?[\]{}(),]/g, "\\$&");
-  // Native addons are unpacked only when they are Windows PE ("MZ") binaries.
-  // Signed builds Authenticode-sign every unpacked .node file, which fails on
-  // the darwin and linux prebuilds some packages (node-pty) ship alongside
-  // their win32 ones. The Windows primary never loads those, so they stay packed.
-  // Large unchanged web assets stay loose too: inside the archive, any earlier change shifts them and
-  // the updater downloads them again.
+  // Unpack native addons only when they are Windows PE ("MZ") binaries: signing fails on the
+  // darwin and linux prebuilds packages such as node-pty ship beside them.
+  // Large unchanged web assets stay loose too: inside the archive, any earlier change shifts them
+  // and the updater downloads them again.
   const unpackGlobs: string[] = [...WINDOWS_SERVER_ASAR_UNPACK_GLOBS];
   for (const entry of yield* fs.readDirectory(sourceDir, { recursive: true })) {
     const posixPath = entry.split(path.sep).join("/");

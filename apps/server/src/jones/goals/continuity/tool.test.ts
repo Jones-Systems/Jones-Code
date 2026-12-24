@@ -63,7 +63,10 @@ const decode = Schema.decodeUnknownEffect(
   ),
 );
 function harness(refuse = false) {
-  const seen: { target?: BaseSchemasContract.ThreadId; request?: GoalContinuityContract.ContinuityRequest }[] = [];
+  const seen: {
+    target?: BaseSchemasContract.ThreadId;
+    request?: GoalContinuityContract.ContinuityRequest;
+  }[] = [];
   const caller = {} as Continuity.ContinuityCaller;
   const domain = Layer.mock(Continuity.GoalContinuity)({
     context: () => {
@@ -80,7 +83,9 @@ function harness(refuse = false) {
       }).pipe(
         Effect.andThen(
           refuse
-            ? Effect.fail(new GoalContinuityContract.GoalContinuityError({ reason: "binding_mismatch" }))
+            ? Effect.fail(
+                new GoalContinuityContract.GoalContinuityError({ reason: "binding_mismatch" }),
+              )
             : Effect.succeed({ outcome: "absent" } as const),
         ),
       ),
@@ -97,7 +102,10 @@ function harness(refuse = false) {
       }),
     ),
   );
-  const call = (invocation: Invocation.McpInvocationScope, request: GoalContinuityContract.ContinuityRequest) =>
+  const call = (
+    invocation: Invocation.McpInvocationScope,
+    request: GoalContinuityContract.ContinuityRequest,
+  ) =>
     McpServer.McpServer.pipe(
       Effect.flatMap((server) =>
         server.callTool({ name: "t3_thread_continuity", arguments: { threadId, request } }),

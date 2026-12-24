@@ -156,7 +156,9 @@ export const layer = Layer.effect(
               return yield* write;
             }).pipe(Effect.provideService(SqlClient.SqlClient, sql)),
           )
-          .pipe(Effect.mapError((cause) => (SqlError.isSqlError(cause) ? storageError(cause) : cause)));
+          .pipe(
+            Effect.mapError((cause) => (SqlError.isSqlError(cause) ? storageError(cause) : cause)),
+          );
       }),
       validate: Effect.fn("CommonLocalBridge.validate")(function* (certificate) {
         yield* outside;
@@ -205,7 +207,9 @@ export const layer = Layer.effect(
               return yield* write;
             }).pipe(Effect.provideService(SqlClient.SqlClient, sql)),
           )
-          .pipe(Effect.mapError((cause) => (SqlError.isSqlError(cause) ? storageError(cause) : cause)));
+          .pipe(
+            Effect.mapError((cause) => (SqlError.isSqlError(cause) ? storageError(cause) : cause)),
+          );
       }),
       validateRecreationBinding: Effect.fn("CommonLocalBridge.validateRecreationBinding")(
         function* (certificate) {

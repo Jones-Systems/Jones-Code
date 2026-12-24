@@ -24,6 +24,7 @@ import * as Watch from "./RequestWatch.ts";
 import { makeDependencyStore } from "./DependencyStore.ts";
 import { DependencyWakeCommit } from "./DependencyCommit.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
+import { layerMcpServerConfig } from "../mcp/mcpServerConfig.testkit.ts";
 import { notification } from "./Wake.ts";
 import * as Fixture from "../startRefusal/integration.testkit.ts";
 
@@ -34,7 +35,9 @@ const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
 
 const layer = Fixture.runtime.pipe(
   Layer.provideMerge(Changes.layer),
-  Layer.provideMerge(Handoff.layer.pipe(Layer.provide(layerIdAllocatorWithRandom))),
+  Layer.provideMerge(
+    Handoff.layer.pipe(Layer.provide([layerIdAllocatorWithRandom, layerMcpServerConfig])),
+  ),
 );
 const prepare = Effect.gen(function* () {
   const f = yield* Fixture.seed;

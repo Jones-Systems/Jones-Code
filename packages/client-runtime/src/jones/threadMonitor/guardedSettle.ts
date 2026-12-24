@@ -1,6 +1,4 @@
-import {
-  THREAD_MONITOR_GUARDED_SETTLE_CAPABILITY,
-} from "@t3tools/contracts/jones/guardedThreadSettlement";
+import { THREAD_MONITOR_GUARDED_SETTLE_CAPABILITY } from "@t3tools/contracts/jones/guardedThreadSettlement";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { getInitialServerConfig } from "../../rpc/client.ts";

@@ -1,6 +1,4 @@
-import type {
-  DelegatedTaskNativeSession,
-} from "@t3tools/contracts/jones/delegatedTaskNativeSession";
+import type { DelegatedTaskNativeSession } from "@t3tools/contracts/jones/delegatedTaskNativeSession";
 import type {
   OrchestrationV2Subagent,
   OrchestrationV2ThreadProjection,

@@ -16,7 +16,9 @@ export default Effect.gen(function* () {
   }>`SELECT sql FROM sqlite_master WHERE type='trigger' AND name='jones_ordinary_checkout_owner_identity'`;
   if (prior.length !== 1 || prior[0]!.sql !== releasedOwnerTrigger) {
     return yield* new SqlError.SqlError({
-      reason: new SqlError.UnknownError({ cause: "Unexpected ordinary checkout owner trigger definition" }),
+      reason: new SqlError.UnknownError({
+        cause: "Unexpected ordinary checkout owner trigger definition",
+      }),
     });
   }
   yield* sql.unsafe(

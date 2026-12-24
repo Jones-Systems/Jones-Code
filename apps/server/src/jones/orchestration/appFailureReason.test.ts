@@ -82,7 +82,9 @@ describe("reader admission failure messages", () => {
   });
 
   it("keeps the private unknown-SQL fallback unchanged", () => {
-    const error = new SqlError.SqlError({ reason: SqlError.classifySqliteError(new Error("SELECT private-secret")) });
+    const error = new SqlError.SqlError({
+      reason: SqlError.classifySqliteError(new Error("SELECT private-secret")),
+    });
     expect(userFacingDispatchErrorMessage({ cause: error })).toBe(
       "The T3 Code server could not complete this database request. Retry once; if it still fails, check the server logs for the database error.",
     );

@@ -690,7 +690,8 @@ describe("ProviderContinuationService with the replay runtime", () => {
     driver,
     getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
-    openSession: () => Effect.die("ProviderContinuationService tests do not run provider sessions."),
+    openSession: () =>
+      Effect.die("ProviderContinuationService tests do not run provider sessions."),
   };
   const harnessLayer = (name: string) =>
     ProviderReplayHarness.layerWithRegistryAndServices(

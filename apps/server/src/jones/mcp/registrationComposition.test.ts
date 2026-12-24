@@ -79,6 +79,9 @@ const adapter = {
   openSession: () => Effect.die("Registration tests never start a provider"),
 } as ProviderAdapterShape;
 const adapters = Registry.layerFromAdapters([adapter]);
+const serverConfig = ServerConfig.layerTest(process.cwd(), {
+  prefix: "mcp-registration-composition-",
+}).pipe(Layer.provide(NodeServices.layer), Layer.orDie);
 const runtime = Replay.layerWithRegistryAndServices(
   { name: "mcp-registration-composition" },
   adapters,
@@ -86,9 +89,7 @@ const runtime = Replay.layerWithRegistryAndServices(
     databaseLayer: database,
     runEffectWorker: false,
     configureMcp: false,
-    serverConfigLayer: ServerConfig.layerTest(process.cwd(), {
-      prefix: "mcp-registration-composition-",
-    }).pipe(Layer.provide(NodeServices.layer), Layer.orDie),
+    serverConfigLayer: serverConfig,
   },
 );
 
@@ -116,6 +117,7 @@ const registration = McpHttpServer.layerOrchestratorToolkit.pipe(
   Layer.provide(unrelatedServices),
   Layer.provideMerge(runtime),
   Layer.provide(database),
+  Layer.provide(serverConfig),
   Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 

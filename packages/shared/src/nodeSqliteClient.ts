@@ -1573,7 +1573,10 @@ parentPort.on("message", () => run(false));
 `;
 
 // Returns the writer's per-statement notification, or undefined when the writer checkpoints alone.
-const startCheckpointWorker = Effect.fnUntraced(function* (filename: string, writer: SqlConnection.Connection) {
+const startCheckpointWorker = Effect.fnUntraced(function* (
+  filename: string,
+  writer: SqlConnection.Connection,
+) {
   const warn = (reason: string) =>
     Effect.logWarning("SQLite checkpoint worker unavailable; the writer checkpoints its own WAL", {
       reason,
@@ -2941,7 +2944,11 @@ const make = Effect.fn("makeWithDatabase")(function* (
     Effect.flatMap(wantsPool, (enabled) =>
       enabled ? Effect.scoped(Effect.flatMap(poolAcquire, use)) : legacyBorrower(use),
     );
-  const transactionAcquirer: Effect.Effect<SqlConnection.Connection, SqlError.SqlError, Scope.Scope> = Effect.suspend(() =>
+  const transactionAcquirer: Effect.Effect<
+    SqlConnection.Connection,
+    SqlError.SqlError,
+    Scope.Scope
+  > = Effect.suspend(() =>
     Effect.flatMap(Effect.serviceOption(client.transactionService), (transaction) =>
       Option.isSome(transaction)
         ? Effect.succeed(transaction.value[0])

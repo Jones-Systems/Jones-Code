@@ -14,9 +14,7 @@ import {
   type LinkedThreadLink,
   type ThreadHandoffToolInput,
 } from "@t3tools/contracts/jones/linkedThreads";
-import {
-  REMOTE_ADMISSION_OBSERVATION_VERSION,
-} from "@t3tools/contracts/jones/remoteAdmissionReview";
+import { REMOTE_ADMISSION_OBSERVATION_VERSION } from "@t3tools/contracts/jones/remoteAdmissionReview";
 import {
   OrchestratorMcpFailure,
   OrchestratorMcpThreadSendInput,
@@ -84,6 +82,7 @@ import {
   ThreadLinkTool,
   threadLinkHandler,
 } from "./tools.ts";
+import { layerMcpServerConfig } from "../mcp/mcpServerConfig.testkit.ts";
 
 const here = EnvironmentId.make("here"),
   origin = ThreadId.make("origin"),
@@ -739,6 +738,7 @@ it.effect("preserves production blocked-send refusal locally and through forward
     const mcp = Orchestrator.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
+          layerMcpServerConfig,
           Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
           threads,
           ServerSettings.layerTest(),
@@ -1295,6 +1295,7 @@ it.effect("S3: a handoff to an existing thread keeps one send identity across cr
     ),
   );
   const mcp = Orchestrator.layer.pipe(
+    Layer.provide(layerMcpServerConfig),
     Layer.provide(
       Layer.mergeAll(
         Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),

@@ -593,8 +593,7 @@ const cleanupFixture = (
                   },
                 ],
           );
-        if (text.includes("orchestration_v2_effect_outbox"))
-          return Effect.succeed([]);
+        if (text.includes("orchestration_v2_effect_outbox")) return Effect.succeed([]);
         if (text.includes("WHERE t.deleted_at IS NOT NULL"))
           return sqlOverride !== undefined
             ? Reflect.apply(sqlOverride, thisArg, argumentsList)

@@ -1049,10 +1049,7 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
                   : Deferred.await(runState.promptReady).pipe(
                       Effect.andThen(onPromptReady),
                       Effect.andThen(
-                        worker.request(
-                          (id) => ({ id, type: "confirmPrompt", sendId }),
-                          sendMethod,
-                        ),
+                        worker.request((id) => ({ id, type: "confirmPrompt", sendId }), sendMethod),
                       ),
                       Effect.mapError((cause) => toRunnerError(sendMethod, cause)),
                       Effect.andThen(Effect.never),

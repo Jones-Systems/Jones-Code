@@ -183,7 +183,9 @@ function fixture(
         payload: { ...sourceAttempt, startedAt: null },
       },
     },
-  ] as unknown as ReadonlyArray<import("@t3tools/contracts/orchestrationV2").OrchestrationV2StoredEvent>;
+  ] as unknown as ReadonlyArray<
+    import("@t3tools/contracts/orchestrationV2").OrchestrationV2StoredEvent
+  >;
   const parentThreadId = ThreadId.make("thread:delegating-parent");
   const taskId = "node:delegated-start";
   let delegationPruned = false;
@@ -230,7 +232,9 @@ function fixture(
       sequence: index + 1,
       commandId: effect.commandId,
       event,
-    })) as unknown as ReadonlyArray<import("@t3tools/contracts/orchestrationV2").OrchestrationV2StoredEvent>;
+    })) as unknown as ReadonlyArray<
+    import("@t3tools/contracts/orchestrationV2").OrchestrationV2StoredEvent
+  >;
   const check = Effect.suspend(() =>
     lost ? Effect.fail(new EffectClaimLost({ effectId: effect.id })) : Effect.void,
   );

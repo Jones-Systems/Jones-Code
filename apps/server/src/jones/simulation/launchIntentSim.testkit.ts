@@ -223,10 +223,15 @@ const history = Effect.fnUntraced(function* (database: string, seed: number, ste
     log(`owner ${approve ? "approved" : "denied"} ${remote.admission.id}`);
     if (approve) yield* createThread(remote);
   });
-  const refusal = (code: OrchestratorMcpContract.OrchestratorMcpFailure["code"], remote?: Remote) => {
+  const refusal = (
+    code: OrchestratorMcpContract.OrchestratorMcpFailure["code"],
+    remote?: Remote,
+  ) => {
     // A reply carries the admission as it was when the receiver answered.
     const admission = remote?.admission && { remoteAdmission: { ...remote.admission } as never };
-    return Exit.fail(new OrchestratorMcpContract.OrchestratorMcpFailure({ code, message: code, ...admission }));
+    return Exit.fail(
+      new OrchestratorMcpContract.OrchestratorMcpFailure({ code, message: code, ...admission }),
+    );
   };
   const receive = Effect.fnUntraced(function* (namespace: string, tool: string, input: WireInput) {
     if (tool === "orchestrator_capabilities") return Exit.succeed({ features: FEATURES });
@@ -275,7 +280,10 @@ const history = Effect.fnUntraced(function* (database: string, seed: number, ste
 
   // The network: seeded pre-send failures, lost replies and delays in both directions.
   const unreachable = () =>
-    new OrchestratorMcpContract.OrchestratorMcpFailure({ code: "orchestration_error", message: "Simulated network." });
+    new OrchestratorMcpContract.OrchestratorMcpFailure({
+      code: "orchestration_error",
+      message: "Simulated network.",
+    });
   const delay = () =>
     healed ? 1 : prng.next() < profile.slow ? prng.between(1_000, 90_000) : prng.between(1, 40);
   const call = Effect.fnUntraced(function* (...[scope, tool, , input]: Wire) {
@@ -462,7 +470,9 @@ const history = Effect.fnUntraced(function* (database: string, seed: number, ste
     const request = requestOf(key, variant);
     const launchKey = launchKeyOf(key);
     const [namespace, name] = [scope.requestNamespace, key].map(encodeURIComponent);
-    const commandId = BaseSchemasContract.CommandId.make(`command:mcp:${namespace}:remote-delegate:${name}`);
+    const commandId = BaseSchemasContract.CommandId.make(
+      `command:mcp:${namespace}:remote-delegate:${name}`,
+    );
     const bound = rowFor(key);
     const same = bound?.request_json === canonicalJson(request);
     const expected = bound === undefined ? "new" : same ? "same" : "mismatch";
@@ -505,12 +515,18 @@ const history = Effect.fnUntraced(function* (database: string, seed: number, ste
     // Runtime.cancel takes this path only while the task has no bound remote child.
     if (task === undefined || task.remoteChild !== undefined) return;
     const id = count("clientCalls");
-    const commandId = BaseSchemasContract.CommandId.make(`command:remote-cancel:${task.id}:cancel:${id}`);
+    const commandId = BaseSchemasContract.CommandId.make(
+      `command:remote-cancel:${task.id}:cancel:${id}`,
+    );
     const cancelling = server.lifecycle.cancelPending(task, commandId, "simulated");
     log(`call ${id} ${how} ${key} ${(yield* Effect.result(cancelling))._tag}`);
   });
   const noEffectClaims = new Set<string>();
-  const judge = (key: string, result: OrchestratorMcpContract.OrchestratorMcpDelegateTaskLookupResult, via: string) => {
+  const judge = (
+    key: string,
+    result: OrchestratorMcpContract.OrchestratorMcpDelegateTaskLookupResult,
+    via: string,
+  ) => {
     const created = launches.get(launchKeyOf(key)) ?? [];
     const { outcome, receiverThreadId: thread, receiverRunId: run } = result;
     if (outcome === "known_no_effect") noEffectClaims.add(launchKeyOf(key));

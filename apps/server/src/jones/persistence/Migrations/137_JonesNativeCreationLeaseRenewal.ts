@@ -19,7 +19,7 @@ export default Effect.gen(function* () {
     prior[0]!.sql !== releasedSql
   ) {
     return yield* new SqlError.SqlError({
-      reason: new SqlError.SqlError.ConstraintError({
+      reason: new SqlError.ConstraintError({
         cause: undefined,
         operation: "Jones migration 137 prerequisite",
         message: "Native lease renewal requires the released immutable start trigger.",

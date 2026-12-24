@@ -645,11 +645,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           )
           .pipe(
             Effect.flatMap(
-              Effect.fnUntraced(function* ({
-                entries,
-                incomplete,
-                excludedByQuery,
-              }: OpenedItems) {
+              Effect.fnUntraced(function* ({ entries, incomplete, excludedByQuery }: OpenedItems) {
                 // From the mark on, not after it: two items can share a moment. As times, since a
                 // host writes them in its own format and the mark is ours.
                 const fresh = entries

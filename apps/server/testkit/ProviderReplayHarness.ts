@@ -991,7 +991,6 @@ export function layerWithRegistryAndServices<Error>(
         }),
         layerRunExecutionServiceProvided,
         layerRuntime,
-        layerServerConfig,
         layerServerSettings,
         Layer.mock(ThreadWorktreeRestore)({
           markSetupPending: () => Effect.void,
@@ -999,7 +998,7 @@ export function layerWithRegistryAndServices<Error>(
           setupDone: () => Effect.void,
           runSetupOnce: (_worktreePath, setup) => setup,
         }),
-      ),
+      ).pipe(Layer.provideMerge(layerServerConfig)),
     ),
   );
   const layerProviderTurnControlServiceProvided = ProviderTurnControlService.layer.pipe(
@@ -1244,6 +1243,7 @@ export function layerWithRegistryAndServices<Error>(
     ),
   ).pipe(
     Layer.provide(ProviderTurnStartServiceTestkit.layerWorkspace),
+    Layer.provide(layerServerConfig),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
 

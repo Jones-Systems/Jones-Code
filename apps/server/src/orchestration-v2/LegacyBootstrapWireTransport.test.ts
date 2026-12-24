@@ -681,7 +681,10 @@ it("rejects unauthenticated and query-token WebSocket ingress at the actual prod
     }),
     WsTokenAccountingService.layer,
     Layer.mock(Threads.ThreadManagementService)({ getThreadSnapshot: denyRpcWork }),
-    Layer.mock(WsApplicationEventStore.OrchestrationEventStore)({}),
+    Layer.mock(WsApplicationEventStore.OrchestrationEventStore)({
+      eventLogId: "test",
+      holdsCursor: () => true,
+    }),
     Layer.mock(ProjectStore.ProjectStoreV2)({}),
     Layer.mock(WsProjectService.ProjectService)({}),
     Layer.mock(WsManagedProjectFolders.ManagedProjectFolders)({
@@ -1644,7 +1647,10 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
             // Launch checks the provider instance before writing; the fixture's instance is enabled.
             assertProviderInstanceEnabled: () => Effect.void,
           }),
-          Layer.mock(WsApplicationEventStore.OrchestrationEventStore)({}),
+          Layer.mock(WsApplicationEventStore.OrchestrationEventStore)({
+            eventLogId: "test",
+            holdsCursor: () => true,
+          }),
           Layer.mock(ProjectStore.ProjectStoreV2)({}),
           Layer.mock(WsProjectService.ProjectService)({
             getById: () =>

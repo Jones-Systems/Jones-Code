@@ -1,8 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import { CommandId, EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import {
-  THREAD_MONITOR_GUARDED_SETTLE_CAPABILITY,
-} from "@t3tools/contracts/jones/guardedThreadSettlement";
+import { THREAD_MONITOR_GUARDED_SETTLE_CAPABILITY } from "@t3tools/contracts/jones/guardedThreadSettlement";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2Command,

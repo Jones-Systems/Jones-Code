@@ -196,17 +196,23 @@ const layer = Continuity.layer.pipe(
   Layer.provideMerge(storeLayer),
   Layer.provideMerge(threadsLayer),
 );
-const expected = (snapshot: GoalContinuityContract.ContinuitySnapshot): GoalContinuityContract.ExpectedContinuity => ({
+const expected = (
+  snapshot: GoalContinuityContract.ContinuitySnapshot,
+): GoalContinuityContract.ExpectedContinuity => ({
   ...snapshotRef(snapshot),
   owner: snapshot.owner,
 });
-const target = (snapshot: GoalContinuityContract.ContinuitySnapshot): GoalContinuityContract.ContinuityTarget => ({
+const target = (
+  snapshot: GoalContinuityContract.ContinuitySnapshot,
+): GoalContinuityContract.ContinuityTarget => ({
   goalId: snapshot.intent.goalId,
   revision: snapshot.intent.revision,
   generation: snapshot.generation,
   owner: snapshot.owner,
 });
-function applied(result: GoalContinuityContract.ContinuityResult): GoalContinuityContract.ContinuitySnapshot {
+function applied(
+  result: GoalContinuityContract.ContinuityResult,
+): GoalContinuityContract.ContinuitySnapshot {
   if (result.outcome !== "receipt" || result.receipt.result.outcome !== "applied")
     throw new Error("Expected applied receipt");
   return result.receipt.result.snapshot;
@@ -350,7 +356,10 @@ it.effect(
         key: permit.identity.deliveryId,
       };
       const originalRow = yield* store.row(originalKey);
-      const fixture = (id: string, other: Partial<GoalContinuityContract.ContinuityDeliveryIdentity> = {}) => ({
+      const fixture = (
+        id: string,
+        other: Partial<GoalContinuityContract.ContinuityDeliveryIdentity> = {},
+      ) => ({
         ...settled.receipt,
         identity: { ...settled.receipt.identity, ...other, deliveryId: id },
       });

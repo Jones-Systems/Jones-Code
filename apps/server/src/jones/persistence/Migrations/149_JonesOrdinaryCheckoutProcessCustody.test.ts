@@ -76,7 +76,9 @@ it.effect(
       const failAfterReplacement = upgrade.pipe(
         Effect.andThen(
           Effect.fail(
-            new SqlError.SqlError({ reason: new SqlError.UnknownError({ cause: "injected after replacement" }) }),
+            new SqlError.SqlError({
+              reason: new SqlError.UnknownError({ cause: "injected after replacement" }),
+            }),
           ),
         ),
       );

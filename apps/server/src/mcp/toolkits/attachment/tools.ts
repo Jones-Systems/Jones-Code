@@ -5,9 +5,7 @@ import {
   AttachmentDeleteInput,
 } from "@t3tools/contracts/assets";
 import { MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import {
-  ThreadAttachmentForwardingUpload,
-} from "@t3tools/contracts/jones/threadAttachmentForwarding";
+import { ThreadAttachmentForwardingUpload } from "@t3tools/contracts/jones/threadAttachmentForwarding";
 import { OrchestrationV2RunStatus } from "@t3tools/contracts/orchestrationV2";
 import {
   OrchestratorMcpClientRequestId,

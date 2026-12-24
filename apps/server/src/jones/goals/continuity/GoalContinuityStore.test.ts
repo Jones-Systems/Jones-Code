@@ -63,7 +63,9 @@ it.effect(
     Effect.gen(function* () {
       const store = yield* Store.GoalContinuityStore;
       const sql = new SqlError.SqlError({
-        reason: SqlError.classifySqliteError(new SqliteReaderAdmissionError({ reason: "checkpoint-held" })),
+        reason: SqlError.classifySqliteError(
+          new SqliteReaderAdmissionError({ reason: "checkpoint-held" }),
+        ),
       });
       for (const operation of [store.readOnly, store.transaction]) {
         const error = yield* operation(Effect.fail(sql)).pipe(Effect.flip);

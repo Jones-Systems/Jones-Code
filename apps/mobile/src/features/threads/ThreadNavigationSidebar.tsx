@@ -110,11 +110,7 @@ import { useThreadRowProviderInstanceResolver } from "./thread-provider-instance
 import type { ThreadPrPresentation } from "../../state/thread-pr-presentation";
 import { ThreadPrDemandProvider } from "../../state/thread-pr-demand";
 import { showMoreOlderSettled } from "../../state/olderSettledShelf";
-import {
-  isThreadListRowItem,
-  threadListRowsAreEqual,
-  type ThreadListRowItem,
-} from "./threadList";
+import { isThreadListRowItem, threadListRowsAreEqual, type ThreadListRowItem } from "./threadList";
 import {
   insertThreadListShelfSpacer,
   ThreadListShelfSpacer,

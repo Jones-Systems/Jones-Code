@@ -938,8 +938,7 @@ function QueuedMessage(props: {
             onToggle={() => setExpanded((value) => !value)}
             onOpenLabel={
               senderRef === null ||
-              (expanded &&
-                agentMessageHeaderLinksTo(props.message?.text ?? "", senderRef.threadId))
+              (expanded && agentMessageHeaderLinksTo(props.message?.text ?? "", senderRef.threadId))
                 ? undefined
                 : () => props.onOpenThread(senderRef.threadId, senderRef.environmentId)
             }

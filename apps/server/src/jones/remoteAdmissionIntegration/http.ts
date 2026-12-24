@@ -3,9 +3,7 @@ import {
   EnvironmentHttpApi,
   EnvironmentAuthenticatedPrincipal,
 } from "@t3tools/contracts/environmentHttp";
-import type {
-  RemoteAdmissionReviewForbidden,
-} from "@t3tools/contracts/jones/remoteAdmissionReview";
+import type { RemoteAdmissionReviewForbidden } from "@t3tools/contracts/jones/remoteAdmissionReview";
 import * as Effect from "effect/Effect";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpEffect from "effect/http/HttpEffect";

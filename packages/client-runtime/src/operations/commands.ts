@@ -17,9 +17,7 @@ import {
 import type { ChatAttachment, UploadChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { ThreadEnvMode } from "@t3tools/contracts/environment";
 import type { AccountRouting } from "@t3tools/contracts/jones/accountRouting";
-import type {
-  ActiveThreadExpectedPosition,
-} from "@t3tools/contracts/jones/activeThreadExpectedPosition";
+import type { ActiveThreadExpectedPosition } from "@t3tools/contracts/jones/activeThreadExpectedPosition";
 import type { GuardedThreadSettlement } from "@t3tools/contracts/jones/guardedThreadSettlement";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { OrchestrationDispatchCommandError } from "@t3tools/contracts/orchestrationDispatch";

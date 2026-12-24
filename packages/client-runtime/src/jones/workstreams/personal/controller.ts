@@ -27,9 +27,7 @@ import {
   type PersonalWorkstreamRoutedArrival,
   type RequestPersonalWorkstreamOperation,
 } from "@t3tools/contracts/jones/workstreamsPersonal";
-import type {
-  ManagePersonalWorkstreamFleetInput,
-} from "@t3tools/contracts/jones/workstreamsPersonalRpc";
+import type { ManagePersonalWorkstreamFleetInput } from "@t3tools/contracts/jones/workstreamsPersonalRpc";
 import { pinOrderKeyBetween } from "@t3tools/shared/jones/pinOrder";
 import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";

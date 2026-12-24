@@ -1118,7 +1118,8 @@
       "tests": [
         "apps/web/src/jones/settings/DefaultModelPicker.browser.test.tsx",
         "apps/web/src/jones/settings/modelSelectionCorrespondence.test.ts",
-        "apps/web/src/jones/settings/modelSelectionCorrespondence.plan.test.ts"
+        "apps/web/src/jones/settings/modelSelectionCorrespondence.plan.test.ts",
+        "apps/web/src/jones/settings/scopedModelSave.test.ts"
       ],
       "scope": "Scoped web model settings use one Jones resolver for full-catalog configured-label correspondence, destination readiness, all four selection keys and semantic Mixed display. New-thread defaults use the same provider correspondence for both saved and effective selections. Generic planner hooks resolve every environment or project member before dispatch. The Settings default shows the selected effort unless mixed and reuses the Composer picker, with an accepted shared footer action slot for Done and a Jones-owned draft. Same-environment and no-resolver behavior, null inheritance and existing RPC failure reporting are preserved. Narrow accepted-shared SettingsPanels hooks retain literal text-generation reset and restore defaults; settingsLayout routes row inheritance indicators through the same semantic comparator. No server fallback, registration, migration, native mobile, MCP or installed-runtime changes."
     },
@@ -1159,7 +1160,8 @@
       "id": "agent-message-header",
       "tests": [
         "apps/server/src/jones/mcp/agentMessageHeader.test.ts",
-        "apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts"
+        "apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts",
+        "apps/web/src/jones/agentMessages/header.test.ts"
       ],
       "scope": "Native t3_thread_send composes a Jones-owned sender-title link and server acceptance timestamp into stored text. The small service hook and tool description stay in their accepted shared files. The existing MCP integration harness retains the Jones send/replay case because it owns the real toolkit, durable command receipts, trusted sender attribution and deterministic provider delivery. Pure tests cover title escaping, absent sender/title, Eastern DST, full body preservation and unchanged leading-slash commands. No CLI, launch, delegate, attachment, provider or schema changes."
     },
@@ -2247,7 +2249,8 @@
         "apps/server/src/jones/updates/nativeAuthorityTransition.test.ts",
         "apps/server/src/jones/updates/trialGate.test.ts",
         "apps/server/src/jones/updates/trialStartup.test.ts",
-        "scripts/jones/updates/interrupted-staging-fixture.node-test.mjs"
+        "scripts/jones/updates/interrupted-staging-fixture.node-test.mjs",
+        "apps/server/src/jones/cloud/qualifiedRollback.test.ts"
       ],
       "scope": "The warm desktop helper allows time for migrations before readiness and invokes the candidate’s private CLI to fence and advance native store authority during rollback. The standalone launcher shares the server lifetime SQLite ownership lock before snapshot and restore, releases it before spawning, and retains captured-child exit and commit uncertainty barriers. Current-attempt recovery payload and transient advanced state are removed after a durable terminal result; the directory, resume guard and timing receipts remain compatible with existing candidates. Cleanup failure preserves the durable result and remaining files. Captured process transport remains shared with the system adoption worker. Desktop cold custody retains captured candidate and backend process handles, preserves one packaged private runtime instance, and holds incomplete closure and replacement admission. Configuration and Manager integration cases remain in upstream test files because they exercise real configuration, scoped process lifetime, descriptor consumers, and two-instance admission; packaged boot tests cover the shared runtime artifact. DesktopBackendManager remains a shared hook. These source checks do not qualify production cold admission, native identity, installation, or activation; those paths remain held. Owned extraction scratch uses the Electron-aware raw bundle filesystem; cleanup diagnostics preserve successful durable staging and primary failures. Native Electron ASAR coverage complements plain Node lifecycle tests. Connections independently labels installed and candidate sources relative to the same verified laptop receipt; equality and exact-pair ancestry order commits rather than artifact display suffixes, with unknown/stale comparisons kept explicit. The read-scoped fixed-repository relation endpoint is additive, binds full commit pairs, bounds GitHub lookup lifetime/cache/concurrency, and degrades to an unknown ordering on old servers or lookup failure; no install action is used to establish ancestry. Desktop manual preparation uses explicitly withdrawable claims, with helper-locked withdrawal proof before retry; legacy uncertain claims remain held. Successful activation releases only its owned recovery reserves. Failed Mac app attempts are reclaimed only after owned mount and copier exit proof; uncertain attempts block allocation. Darwin preparation cancellation has independent bounded detach cleanup. The hosted Mac artifact job exercises the packaged desktop worker separately from the server worker; it does not qualify automatic activation, signing trust or the held supervisor cancellation behavior. Every full runtime digest emits bounded process-local timing evidence without changing its hash or integrity decision. A read-only benchmark reports idle and synthetic-load throughput; these measurements do not consolidate or skip verification. The headless fleet rehearsal drives the real desktop coordinator and plan store, the shared client runner and three loopback follower HTTP stacks behind fault proxies with synthetic native boundaries; it does not exercise native launchers, packaged apps or live state. Restart recovery of an interrupted trial-ready update restores the pre-update snapshot only over state the launcher recorded as the trial child left it; state changed by another writer, such as the desktop app, is left in place with an explicit intervening-writer outcome, and unproven state is moved aside and kept through every later cleanup. Restart settlement of an interrupted snapshot copy discards its incomplete staging directory instead of holding on it. A server that another server's ownership refuses (exit 78) never parks the launcher whatever update record is retained: it polls for the owner to leave and resumes the selected version, repeating the read-only compatibility check first for an intervening-writer hold. An Install's trial child refused that way is recorded as a failed `state-dir-owned` attempt that keeps its snapshot, and Reconcile settles it as no effect only when no trial, retained-state, trial-end or restore marker sits beside it."
     },
@@ -3928,7 +3931,8 @@
         "apps/web/src/jones/threadResultDependencies/bannerTasks.test.ts",
         "apps/web/src/jones/threadResultDependencies/ChatView.integration.test.ts",
         "apps/mobile/src/jones/threadResultDependencies/presentation.test.ts",
-        "packages/client-runtime/src/state/threads-sync.test.ts"
+        "packages/client-runtime/src/state/threads-sync.test.ts",
+        "apps/web/src/jones/threadResultDependencies/pendingBackgroundTasksSelector.test.ts"
       ],
       "scope": "Explicit correlated cross-thread result requests persist sender waiting and receiver answer duties independently of foreground completion. Jones-owned storage, transaction fences and event-driven local/remote observation preserve multiple dependencies and release semantics. Additive opt-in shell refreshes retain replay ordering, persistence and producer isolation for shared web, desktop and mobile consumers; no ordinary message or navigation link creates a wait. The existing shell-sync test harness is the upstream-test exception for actual subscription and persistence behavior. MCP registration and production reuse one memoized request watcher and dependency bus; existing core and peer fixtures add only their missing Orchestrator port. New Jones composition regressions cover standalone durable fences and EventSink/MCP bus identity and publication. Production acquires the scoped dependency worker, fences observation eagerly and parks reconciliation until recovery activation, then resumes saved replies and follows new local or remote answers. Startup regressions verify no wake admission or peer calls before activation, survival through real runtime recovery, monitor clearance, unanswered waits and no duplicate delivery after reacquisition. Web/desktop banners include all same-thread shell work, with applied global detail sequence metadata protecting freshness-aware terminal precedence."
     },
@@ -5076,7 +5080,6 @@
       "tests": [
         "apps/web/src/jones/navigation/navigationEntries.test.ts",
         "apps/web/src/components/sidebar/mainAppLocation.test.ts",
-        "apps/web/src/jones/settings/mcpToolsAvailability.test.ts",
         "apps/web/src/jones/workstreams/sendAndAdvance.test.ts",
         "apps/web/src/jones/sidebarAppearance/boardAppearanceRestore.browser.test.tsx",
         "apps/desktop/src/jones/sshRunner.test.ts"

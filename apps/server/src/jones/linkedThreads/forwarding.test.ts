@@ -1,9 +1,7 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { expect, it } from "@effect/vitest";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import {
-  REMOTE_ADMISSION_OBSERVATION_VERSION,
-} from "@t3tools/contracts/jones/remoteAdmissionReview";
+import { REMOTE_ADMISSION_OBSERVATION_VERSION } from "@t3tools/contracts/jones/remoteAdmissionReview";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";

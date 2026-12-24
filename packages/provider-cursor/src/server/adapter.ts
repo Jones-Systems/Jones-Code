@@ -15,9 +15,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { mcpServerVariableRecord } from "@t3tools/contracts/agentTools";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
-import type {
-  ProviderRuntimeEvidenceCapture,
-} from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import type { ProviderRuntimeEvidenceCapture } from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   isOrchestrationV2WorkActive,
@@ -3527,7 +3525,10 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                         return yield* captureAgent(opened.value, runtimeGeneration);
                       }
                       const cause = Cause.squash(opened.cause);
-                      if (isCursorModelUnavailableError(cause) || isCursorSandboxUnavailableError(cause)) {
+                      if (
+                        isCursorModelUnavailableError(cause) ||
+                        isCursorSandboxUnavailableError(cause)
+                      ) {
                         yield* lifecycle.abandon(runtimeGeneration);
                         return yield* cause;
                       }

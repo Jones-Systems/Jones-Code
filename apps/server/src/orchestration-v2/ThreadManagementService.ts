@@ -2246,11 +2246,7 @@ const make = Effect.gen(function* () {
   const closeThread: ThreadManagementServiceShape["closeThread"] = Effect.fn(
     "orchestrationV2.threadManagement.closeThread",
   )(function* (input) {
-    if (
-      input.action === "settle" &&
-      input.byOwnAgent &&
-      input.selfSettlementCaller !== undefined
-    ) {
+    if (input.action === "settle" && input.byOwnAgent && input.selfSettlementCaller !== undefined) {
       // Core persists intent and owns terminal/checkpoint/wake/watch settlement.
       // Never call its private consume method or schedule an ephemeral competitor.
       yield* SelfSettlementCaller.request(remoteHooks, {

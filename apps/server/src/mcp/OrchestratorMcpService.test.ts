@@ -92,6 +92,7 @@ import type {
   ProjectionRecordField,
 } from "../orchestration-v2/ProjectionStore.ts";
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
+import { layerMcpServerConfig } from "../jones/mcp/mcpServerConfig.testkit.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderEventOrigin from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
@@ -101,11 +102,7 @@ const decodeTarget = Schema.decodeUnknownEffect(OrchestratorMcpTarget);
 const layerOrchestratorService = OrchestratorMcpService.layer.pipe(
   Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
   Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
-  Layer.provide(
-    ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-service-" }).pipe(
-      Layer.provide(NodeServices.layer),
-    ),
-  ),
+  Layer.provide(layerMcpServerConfig),
 );
 
 const activePage =
@@ -2937,6 +2934,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           detail: "fatal: not a git repository (or any of the parent directories): .git",
         });
       const layerService = OrchestratorMcpService.layer.pipe(
+        Layer.provide(layerMcpServerConfig),
         Layer.provide(
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({
             isNonGitProject: () => Effect.succeed(true),
@@ -3049,6 +3047,7 @@ describe("OrchestratorMcpService provider resolution", () => {
             detail: "fatal: not a git repository (or any of the parent directories): .git",
           });
         const layerService = OrchestratorMcpService.layer.pipe(
+          Layer.provide(layerMcpServerConfig),
           Layer.provide(
             Layer.mock(ThreadLaunchService.ThreadLaunchService)({
               isNonGitProject: () => Effect.succeed(true),
@@ -5021,6 +5020,7 @@ describe("OrchestratorMcpService provider resolution", () => {
       created?: Ref.Ref<ReadonlyArray<ScheduledTask>>,
     ) =>
       OrchestratorMcpService.layer.pipe(
+        Layer.provide(layerMcpServerConfig),
         Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
         Layer.provide(
           Layer.mock(GitVcsDriver.GitVcsDriver)({
@@ -5250,6 +5250,7 @@ describe("OrchestratorMcpService provider resolution", () => {
       } = { project: existing.modelSelection },
     ) =>
       OrchestratorMcpService.layer.pipe(
+        Layer.provide(layerMcpServerConfig),
         Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
         Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)(git)),
         Layer.provide(
@@ -7066,6 +7067,7 @@ describe("OrchestratorMcpService thread list", () => {
     }).pipe(
       Effect.provide(
         OrchestratorMcpService.layer.pipe(
+          Layer.provide(layerMcpServerConfig),
           Layer.provideMerge(
             McpToolkitSupport.makeMcpTestBaseLayer({
               prefix: "t3-mcp-workflow-listing-",
@@ -7734,6 +7736,7 @@ describe("OrchestratorMcpService thread stop", () => {
           onInterrupt: () => Effect.suspend(() => onInterrupt),
         });
         const layerTest = OrchestratorMcpService.layer.pipe(
+          Layer.provide(layerMcpServerConfig),
           Layer.provideMerge(
             McpToolkitSupport.makeMcpTestBaseLayer({
               prefix: "t3-task-cancel-and-list-",

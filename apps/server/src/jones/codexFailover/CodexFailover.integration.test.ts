@@ -100,9 +100,7 @@ const Trace = Schema.Struct({
 });
 const decodeSettings = Schema.decodeEffect(CodexSettings);
 const decodeTrace = Schema.decodeUnknownEffect(Schema.fromJsonString(Trace));
-const decodeHistory = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(CodexSchema.V2Thread),
-);
+const decodeHistory = Schema.decodeUnknownEffect(Schema.fromJsonString(CodexSchema.V2Thread));
 
 const catalogs: ReadonlyArray<ServerProvider> = accounts.map((account): ServerProvider => ({
   instanceId: instanceId(account),

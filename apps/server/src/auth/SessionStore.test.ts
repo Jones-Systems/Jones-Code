@@ -777,6 +777,7 @@ it("reserved auth session matching rejects changed identity, scope, dates and cl
   };
   const record: AuthSessions.AuthSessionRecord = {
     ...expected,
+    proofKeyThumbprint: null,
     lastConnectedAt: null,
     revokedAt: null,
   };

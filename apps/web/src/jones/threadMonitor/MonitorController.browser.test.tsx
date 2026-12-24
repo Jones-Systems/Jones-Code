@@ -14,9 +14,7 @@ import {
   type ThreadMonitorPublisherFrame,
   type ThreadMonitorViewChunk,
 } from "@t3tools/contracts/jones/desktopThreadMonitor";
-import {
-  THREAD_MONITOR_GUARDED_SETTLE_CAPABILITY,
-} from "@t3tools/contracts/jones/guardedThreadSettlement";
+import { THREAD_MONITOR_GUARDED_SETTLE_CAPABILITY } from "@t3tools/contracts/jones/guardedThreadSettlement";
 import type { MonitorEnvironmentInput } from "@t3tools/client-runtime/jones/thread-monitor";
 import { buildMonitorCohort, monitorThreadKey } from "@t3tools/client-runtime/jones/thread-monitor";
 import * as AsyncResult from "effect/reactivity/AsyncResult";

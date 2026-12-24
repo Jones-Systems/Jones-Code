@@ -683,6 +683,30 @@ export const makeMemoryLayer = (
                 .sort((left, right) => left.threadId.localeCompare(right.threadId));
             }),
           ),
+        listActiveThreadPage: ({ projectId, cursor, limit }) =>
+          Ref.get(replayState).pipe(
+            Effect.map((state) => {
+              const active = [...state.projections.values()]
+                .map(({ thread }) => thread)
+                .filter(
+                  (thread) =>
+                    thread.deletedAt === null &&
+                    thread.archivedAt === null &&
+                    thread.lineage.sideChat !== true &&
+                    thread.lineage.workflowStep !== true &&
+                    (projectId === null || thread.projectId === projectId),
+                )
+                .toSorted(
+                  (a, b) =>
+                    DateTime.toEpochMillis(b.updatedAt) - DateTime.toEpochMillis(a.updatedAt) ||
+                    b.id.localeCompare(a.id),
+                );
+              return {
+                total: active.length,
+                threads: active.slice(cursor, cursor + limit).map(({ id }) => ({ id })),
+              };
+            }),
+          ),
         listActiveThreads: (projectId) =>
           Ref.get(replayState).pipe(
             Effect.map((state) =>
@@ -1048,6 +1072,7 @@ export const makeMemoryLayer = (
               history: visibleTurnItems.flatMap(({ item, visibility }) =>
                 visibility === "synthetic" ? [] : [item],
               ),
+              unreadItems: 0,
             })),
           ),
         getRestoreIsolationThreads: (threadId, worktreePath) =>
@@ -1541,6 +1566,34 @@ export const makeMemoryLayer = (
               .map((projection) => projection.thread.id);
           },
         ),
+        endDeletedThreadProviderWork: Ref.update(replayState, (state) => ({
+          ...state,
+          projections: new Map(
+            [...state.projections].map(([threadId, projection]) => {
+              const deletedAt = projection.thread.deletedAt;
+              if (deletedAt === null) return [threadId, projection] as const;
+              return [
+                threadId,
+                {
+                  ...projection,
+                  providerTurns: projection.providerTurns.map((turn) =>
+                    turn.status === "pending" || turn.status === "running"
+                      ? { ...turn, status: "cancelled" as const, completedAt: deletedAt }
+                      : turn,
+                  ),
+                  providerThreads: projection.providerThreads.map((thread) =>
+                    thread.status === "active" ? { ...thread, status: "idle" as const } : thread,
+                  ),
+                  providerSessions: projection.providerSessions.map((session) =>
+                    session.status === "stopped" || session.status === "error"
+                      ? session
+                      : { ...session, status: "stopped" as const },
+                  ),
+                },
+              ] as const;
+            }),
+          ),
+        })),
         getUnreadableThreadIds: () => Effect.succeed([]),
         getPendingNativeRequests: Effect.fn("ProjectionStore.getPendingNativeRequests")(
           function* (threadId, providerTurnId, retained) {
@@ -2259,6 +2312,8 @@ export const makeMemoryLayer = (
                 ),
               ),
             ),
+        // Rows here are already decoded, so none is too large or unreadable to hand off.
+        getBoundedHandoffItems: (threadId, runIds) => service.getHandoffItems(threadId, runIds),
         sumTurnStartHistory: (threadId, cost) =>
           service
             .getTurnStartHistory(threadId)

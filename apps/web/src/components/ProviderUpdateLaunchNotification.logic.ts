@@ -33,7 +33,6 @@ export {
   canOneClickUpdateProviderCandidate,
   collectProviderUpdateCandidates,
   hasOneClickUpdateProviderCandidate,
-  isProviderUpdateActive,
   isProviderUpdateCandidate,
   providerUpdateNotificationKey,
   type ProviderUpdateCandidate,

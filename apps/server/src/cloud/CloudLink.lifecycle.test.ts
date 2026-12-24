@@ -434,9 +434,7 @@ describe("releaseManagedTunnelOnShutdown", () => {
   });
 
   it.effect("still releases a pending update when the launcher is stopping", () => {
-    const { store, values } = makeMemorySecretStore(managedLinkSecrets);
-    const applyConfigCalls: Array<unknown> = [];
-    const requests: Array<HttpClientRequest.HttpClientRequest> = [];
+    const { values, requests, run } = makeReleaseHarness(managedLinkSecrets);
 
     return Effect.gen(function* () {
       const link = yield* CloudLink.CloudLink;
@@ -459,14 +457,12 @@ describe("releaseManagedTunnelOnShutdown", () => {
       expect(released).toBe(true);
       expect(requests).toHaveLength(1);
       expect(values.has(CLOUD_ENDPOINT_RUNTIME_CONFIG)).toBe(false);
-    }).pipe(provideReleaseHarness({ store, applyConfigCalls, requests }));
+    }).pipe(run);
   });
 
   // regression: 808d6853555 keep the managed tunnel across remote update restarts
   it.effect("still releases when the recorded update already settled", () => {
-    const { store, values } = makeMemorySecretStore(managedLinkSecrets);
-    const applyConfigCalls: Array<unknown> = [];
-    const requests: Array<HttpClientRequest.HttpClientRequest> = [];
+    const { values, requests, run } = makeReleaseHarness(managedLinkSecrets);
 
     return Effect.gen(function* () {
       const link = yield* CloudLink.CloudLink;
@@ -482,14 +478,19 @@ describe("releaseManagedTunnelOnShutdown", () => {
       expect(released).toBe(true);
       expect(requests).toHaveLength(1);
       expect(values.has(CLOUD_ENDPOINT_RUNTIME_CONFIG)).toBe(false);
-    }).pipe(provideReleaseHarness({ store, applyConfigCalls, requests }));
+    }).pipe(run);
   });
 
   it.effect("keeps a runtime config that a fast restart replaced mid-release", () => {
-    const { store, values } = makeMemorySecretStore(managedLinkSecrets);
-    const applyConfigCalls: Array<unknown> = [];
-    const requests: Array<HttpClientRequest.HttpClientRequest> = [];
     const freshConfig = new TextEncoder().encode("fresh-runtime-config");
+    const replaced: Array<() => void> = [];
+    const { values, run } = makeReleaseHarness(managedLinkSecrets, {
+      respond: () => {
+        for (const replace of replaced) replace();
+        return Response.json({ ok: true });
+      },
+    });
+    replaced.push(() => values.set(CLOUD_ENDPOINT_RUNTIME_CONFIG, freshConfig));
 
     return Effect.gen(function* () {
       const link = yield* CloudLink.CloudLink;
@@ -498,23 +499,13 @@ describe("releaseManagedTunnelOnShutdown", () => {
       expect(released).toBe(true);
 
       expect(values.get(CLOUD_ENDPOINT_RUNTIME_CONFIG)).toBe(freshConfig);
-    }).pipe(
-      provideReleaseHarness({
-        store,
-        applyConfigCalls,
-        requests,
-        respond: () => {
-          values.set(CLOUD_ENDPOINT_RUNTIME_CONFIG, freshConfig);
-          return Response.json({ ok: true });
-        },
-      }),
-    );
+    }).pipe(run);
   });
 
   it.effect("keeps the stored connector token when the relay skipped the release", () => {
-    const { store, values } = makeMemorySecretStore(managedLinkSecrets);
-    const applyConfigCalls: Array<unknown> = [];
-    const requests: Array<HttpClientRequest.HttpClientRequest> = [];
+    const { values, requests, run } = makeReleaseHarness(managedLinkSecrets, {
+      respond: () => Response.json({ ok: false }),
+    });
 
     return Effect.gen(function* () {
       const link = yield* CloudLink.CloudLink;
@@ -523,14 +514,7 @@ describe("releaseManagedTunnelOnShutdown", () => {
       expect(released).toBe(false);
       expect(requests).toHaveLength(1);
       expect(values.has(CLOUD_ENDPOINT_RUNTIME_CONFIG)).toBe(true);
-    }).pipe(
-      provideReleaseHarness({
-        store,
-        applyConfigCalls,
-        requests,
-        respond: () => Response.json({ ok: false }),
-      }),
-    );
+    }).pipe(run);
   });
 
   it.effect("registers an existing tunnel and starts the confirmed connector", () => {

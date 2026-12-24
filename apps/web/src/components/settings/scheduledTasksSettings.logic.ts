@@ -2,9 +2,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { EnvironmentId, ScheduledTaskId, type ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type {
-  OrchestrationV2ThreadLaunchWorkspaceStrategy,
-} from "@t3tools/contracts/orchestrationV2";
+import type { OrchestrationV2ThreadLaunchWorkspaceStrategy } from "@t3tools/contracts/orchestrationV2";
 import type { RuntimeMode, ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 import {
   isWebhookDedupeTemplate,

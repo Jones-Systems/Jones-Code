@@ -73,7 +73,7 @@ export default Effect.gen(function* () {
             Effect.mapError(
               (cause) =>
                 new SqlError.SqlError({
-                  reason: new SqlError.SqlError.ConstraintError({
+                  reason: new SqlError.ConstraintError({
                     cause,
                     operation: "Jones migration 107 proof encoding",
                     message: "Jones migration 107 could not encode verified settlement metadata.",

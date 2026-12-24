@@ -7,9 +7,7 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ClientLaunchSuccess } from "@t3tools/contracts/jones/clientLaunch";
 import type { LinkedSendReceiptInput } from "@t3tools/contracts/jones/linkedSendReceipt";
 import { LinkedThreadOriginLink } from "@t3tools/contracts/jones/linkedThreads";
-import {
-  REMOTE_ADMISSION_OBSERVATION_VERSION,
-} from "@t3tools/contracts/jones/remoteAdmissionReview";
+import { REMOTE_ADMISSION_OBSERVATION_VERSION } from "@t3tools/contracts/jones/remoteAdmissionReview";
 import { ThreadRequestObservation } from "@t3tools/contracts/jones/threadResultDependency";
 import {
   OrchestratorMcpThreadSendResult,

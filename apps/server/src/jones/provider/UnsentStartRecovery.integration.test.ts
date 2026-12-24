@@ -100,6 +100,7 @@ import * as RecoveryStartDenial from "./RecoveryStartDenial.ts";
 import { CurrentRevalidation, StartAdmission } from "./StartAdmission.ts";
 import * as UnattendedStartAdmission from "./UnattendedStartAdmission.ts";
 import { recoveryResendEffect } from "./UnsentStartProof.ts";
+import { layerMcpServerConfig } from "../mcp/mcpServerConfig.testkit.ts";
 
 // Upstream's allocator draws ids from SecureRandom.
 const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
@@ -283,6 +284,7 @@ const delegatePrepared = Effect.fnUntraced(function* (fixture: {
   const dependencies = OrchestratorMcp.layer.pipe(
     Layer.provide(ThreadLaunch.layerProduction),
     Layer.provide(local),
+    Layer.provide(layerMcpServerConfig),
   );
   const context = yield* Layer.build(
     HandlersLayer.layer(OrchestratorHandlers.layer).pipe(Layer.provideMerge(dependencies)),

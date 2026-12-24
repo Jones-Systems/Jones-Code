@@ -1,6 +1,4 @@
-import type {
-  PullRequestCheckObservation,
-} from "@t3tools/contracts/jones/pullRequestCheckObservation";
+import type { PullRequestCheckObservation } from "@t3tools/contracts/jones/pullRequestCheckObservation";
 import type { PullRequestCheck } from "@t3tools/contracts/pullRequest";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";

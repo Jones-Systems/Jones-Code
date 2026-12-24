@@ -1,7 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import type {
-  PullRequestCheckObservation,
-} from "@t3tools/contracts/jones/pullRequestCheckObservation";
+import type { PullRequestCheckObservation } from "@t3tools/contracts/jones/pullRequestCheckObservation";
 import type { PullRequestCheck } from "@t3tools/contracts/pullRequest";
 import {
   baselineIsNews,

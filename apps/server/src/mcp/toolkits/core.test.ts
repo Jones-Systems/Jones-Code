@@ -32,6 +32,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
@@ -571,10 +572,15 @@ it.effect("records only failed calls of tools that hand off no work", () => {
       layerThreadServer({
         seedThreads: [McpToolAccessTestkit.liveThreadShell(threadId)],
         analytics: AnalyticsService.AnalyticsService.of({
+          status: Effect.succeed({ effectiveTier: "minimal", configuredTier: "minimal" }),
+          statusChanges: Stream.empty,
           record: (event, properties) =>
             Deferred.succeed(recorded, { event, properties: properties ?? {} }),
+          recordError: () => Effect.succeed(false),
+          setTier: () => Effect.succeed({ effectiveTier: "minimal", configuredTier: "minimal" }),
           flush: Effect.void,
           recordOwners: () => Effect.void,
+          watchOwners: () => Effect.void,
         }),
       }),
     ),

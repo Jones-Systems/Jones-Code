@@ -3,9 +3,9 @@
   "upstream": {
     "repository": "pingdotgg/t3code",
     "ref": "refs/heads/main",
-    "commit": "e5de24868934f335f1857b00bcbe1cf544199680"
+    "commit": "ba148309d809c967c8050bbec9b152bcfac0a32c"
   },
-  "baseline": "e5de24868934f335f1857b00bcbe1cf544199680",
+  "baseline": "ba148309d809c967c8050bbec9b152bcfac0a32c",
   "paths": {
     "apps/server/src/jones/accountRouting/claudeLaunch.testkit.ts": "jones-owned",
     "packages/provider-core/src/server/usageLimits.ts": "accepted-shared",
@@ -1764,7 +1764,6 @@
     "apps/web/src/components/ChatView.logic.browser.test.ts": "jones-tests-in-upstream",
     "apps/web/src/components/ChatView.logic.test.ts": "jones-tests-in-upstream",
     "apps/web/src/components/ChatView.logic.ts": "accepted-shared",
-    "apps/web/src/components/ChatView.modelPick.browser.test.tsx": "jones-tests-in-upstream",
     "apps/web/src/components/ChatView.tsx": "accepted-shared",
     "apps/web/src/components/CommandPalette.browser.test.tsx": "accepted-shared",
     "apps/web/src/components/CommandPalette.tsx": "hook",
@@ -4459,7 +4458,47 @@
     "apps/server/src/sourceControl/ServerSourceControlHost.ts": "hook",
     "apps/server/src/peer/remoteQuestion.ts": "hook",
     "apps/web/src/jones/navigation/sidebarServerCapabilities.ts": "jones-owned",
-    "packages/provider-pi/src/server/mcpExtension.ts": "hook"
+    "packages/provider-pi/src/server/mcpExtension.ts": "hook",
+    ".github/workflows/sign-audio-cpp.yml": "upstream-deleted",
+    "apps/mobile-nitro/android/app/src/main/java/com/t3tools/nitrotrial/MainActivity.kt": "accepted-shared",
+    "apps/mobile-nitro/src/features/appStore/reviewPrompt.ts": "accepted-shared",
+    "apps/mobile-nitro/src/features/appStore/storeUpdate.ts": "accepted-shared",
+    "apps/mobile-nitro/src/features/home/PendingTaskRow.tsx": "accepted-shared",
+    "apps/mobile-nitro/src/features/keyboard/ThreadJumpHintBadge.tsx": "upstream-deleted",
+    "apps/mobile-nitro/src/features/settings/AboutScreens.tsx": "accepted-shared",
+    "apps/mobile/modules/t3-native-controls/android/src/main/java/expo/modules/t3nativecontrols/T3KeyboardCommandsModule.kt": "accepted-shared",
+    "apps/mobile/src/features/app-store/reviewPrompt.ts": "accepted-shared",
+    "apps/mobile/src/features/app-store/storeUpdate.ts": "accepted-shared",
+    "apps/mobile/src/features/development/behavior-probe.ts": "accepted-shared",
+    "apps/mobile/src/features/keyboard/ThreadJumpHintBadge.tsx": "upstream-deleted",
+    "apps/mobile/src/features/settings/ProviderAccount.tsx": "accepted-shared",
+    "apps/mobile/src/features/settings/ProviderProgram.tsx": "accepted-shared",
+    "apps/mobile/src/features/settings/SettingsAboutRouteScreen.tsx": "accepted-shared",
+    "apps/mobile/src/features/threads/useThreadList.test.tsx": "jones-tests-in-upstream",
+    "apps/mobile/src/jones/threadList/rows.ts": "jones-owned",
+    "apps/server/scripts/acpMockCancellationState.ts": "accepted-shared",
+    "apps/server/src/jones/cloud/qualifiedRollback.test.ts": "jones-owned",
+    "apps/server/src/jones/cloud/qualifiedRollback.ts": "jones-owned",
+    "apps/server/src/serverStartup.ts": "accepted-shared",
+    "apps/server/testkit/PersistenceLayers.ts": "accepted-shared",
+    "apps/web/src/jones/agentMessages/header.test.ts": "jones-owned",
+    "apps/web/src/jones/agentMessages/header.ts": "jones-owned",
+    "apps/web/src/jones/settings/scopedModelSave.test.ts": "jones-owned",
+    "docs/user/diffs.md": "accepted-shared",
+    "evals/tsconfig.json": "accepted-shared",
+    "infra/relay/src/agentActivity/AgentActivityRows.ts": "accepted-shared",
+    "infra/relay/src/agentActivity/LiveActivities.ts": "accepted-shared",
+    "packages/client-runtime/src/appStore.ts": "accepted-shared",
+    "packages/client-runtime/src/jones/storeOffers.ts": "jones-owned",
+    "packages/client-runtime/src/relay/discovery.ts": "accepted-shared",
+    "packages/client-runtime/src/state/threadListLayout.ts": "accepted-shared",
+    "packages/provider-acp/src/server/posixProcessTree.ts": "accepted-shared",
+    "packages/provider-acp/src/server/runtimeModel.test.ts": "jones-tests-in-upstream",
+    "packages/provider-acp/src/server/runtimeModel.ts": "accepted-shared",
+    "patches/@cursor__sdk@1.7.0.patch": "accepted-shared",
+    "apps/server/src/jones/mcp/mcpServerConfig.testkit.ts": "jones-owned",
+    "evals/globals.d.ts": "jones-owned",
+    "apps/web/src/components/chat/threadSelections.ts": "accepted-shared"
   },
   "jonesOwnedPaths": [
     "apps/desktop/scripts/ui-evidence/",
@@ -5637,6 +5676,306 @@
     {
       "from": "apps/web/src/components/Sidebar.browser.test.tsx",
       "to": "apps/web/src/jones/navigation/sidebarServerCapabilities.ts"
+    },
+    {
+      "from": "apps/desktop/src/window/DesktopWindow.test.ts",
+      "to": "packages/contracts/src/jones/superwhisper.ts"
+    },
+    {
+      "from": "apps/desktop/src/window/DesktopWindow.ts",
+      "to": "packages/contracts/src/jones/superwhisper.ts"
+    },
+    {
+      "from": "apps/mobile/src/features/threads/ThreadFeed.tsx",
+      "to": "packages/contracts/src/jones/ingressProvenance.ts"
+    },
+    {
+      "from": "apps/mobile/src/persistence/mobile-preferences.ts",
+      "to": "packages/contracts/src/jones/dispatcher.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/thread-outbox-model.ts",
+      "to": "packages/contracts/src/jones/accountRouting.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts",
+      "to": "packages/contracts/src/jones/dispatcher.ts"
+    },
+    {
+      "from": "apps/server/src/auth/RpcAuthorization.ts",
+      "to": "packages/contracts/src/jones/accountRouting.ts"
+    },
+    {
+      "from": "apps/server/src/cli/thread.ts",
+      "to": "packages/contracts/src/jones/accountRouting.ts"
+    },
+    {
+      "from": "apps/server/src/environment/ServerEnvironment.ts",
+      "to": "packages/contracts/src/jones/dispatcher.ts"
+    },
+    {
+      "from": "apps/server/src/environment/ServerEnvironment.ts",
+      "to": "packages/contracts/src/jones/queuedSteerBatch.ts"
+    },
+    {
+      "from": "apps/server/src/environment/ServerEnvironment.ts",
+      "to": "packages/contracts/src/jones/settlementOrigins.ts"
+    },
+    {
+      "from": "apps/server/src/environment/ServerEnvironment.ts",
+      "to": "packages/contracts/src/jones/settlementRestore.ts"
+    },
+    {
+      "from": "apps/server/src/environment/ServerEnvironment.ts",
+      "to": "packages/contracts/src/queueProtocol.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/OrchestratorMcpService.test.ts",
+      "to": "packages/contracts/src/jones/remoteTaskObservation.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
+      "to": "packages/contracts/src/jones/accountRouting.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
+      "to": "packages/contracts/src/jones/dispatcher.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
+      "to": "packages/contracts/src/jones/remoteTaskObservation.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
+      "to": "packages/contracts/src/jones/scheduledTaskDiagnostics.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
+      "to": "packages/contracts/src/jones/taskRoster.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
+      "to": "packages/contracts/src/jones/threadAttachmentForwarding.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
+      "to": "packages/contracts/src/jones/threadContentEvidence.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/attachment/tools.ts",
+      "to": "packages/contracts/src/jones/threadAttachmentForwarding.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/environment/handlers.test.ts",
+      "to": "packages/contracts/src/jones/jonesUpdateDiagnostics.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/environment/tools.ts",
+      "to": "packages/contracts/src/jones/jonesUpdateDiagnostics.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/project/tools.ts",
+      "to": "packages/contracts/src/jones/accountRouting.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/thread/handlers.test.ts",
+      "to": "packages/contracts/src/jones/threadSelfConfiguration.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/thread/tools.ts",
+      "to": "packages/contracts/src/jones/threadSelfConfiguration.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
+      "to": "packages/contracts/src/jones/goalContinuity.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
+      "to": "packages/contracts/src/jones/providerRuntimeIdentity.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/EventSink.ts",
+      "to": "packages/contracts/src/jones/providerRuntimeIdentity.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/EventSink.ts",
+      "to": "packages/contracts/src/jones/importedHistory.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/EventSink.ts",
+      "to": "packages/contracts/src/jones/runtimeStop.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "to": "packages/contracts/src/jones/importedHistory.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "to": "packages/contracts/src/jones/remoteTaskObservation.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "to": "packages/contracts/src/jones/threadSelfConfiguration.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "to": "packages/contracts/src/jones/runtimeStop.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderSessionManager.ts",
+      "to": "packages/contracts/src/jones/providerRuntimeIdentity.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
+      "to": "packages/contracts/src/jones/providerRuntimeIdentity.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ThreadManagementService.ts",
+      "to": "packages/contracts/src/jones/remoteTaskObservation.ts"
+    },
+    {
+      "from": "apps/server/src/peer/PeerForwarding.ts",
+      "to": "packages/contracts/src/jones/dispatcher.ts"
+    },
+    {
+      "from": "apps/server/src/peer/PeerForwarding.ts",
+      "to": "packages/contracts/src/jones/jonesUpdateDiagnostics.ts"
+    },
+    {
+      "from": "apps/server/src/peer/PeerForwarding.ts",
+      "to": "packages/contracts/src/jones/linkedSendReceipt.ts"
+    },
+    {
+      "from": "apps/server/src/peer/PeerForwarding.ts",
+      "to": "packages/contracts/src/jones/remoteTaskObservation.ts"
+    },
+    {
+      "from": "apps/server/src/peer/PeerMcpClient.ts",
+      "to": "packages/contracts/src/jones/remoteAdmission.ts"
+    },
+    {
+      "from": "apps/server/src/peer/RemoteDelegation.ts",
+      "to": "packages/contracts/src/jones/remoteTaskObservation.ts"
+    },
+    {
+      "from": "apps/server/src/provider/CodexProvider.ts",
+      "to": "packages/contracts/src/providerQueue.ts"
+    },
+    {
+      "from": "apps/server/src/relay/AgentAwarenessRelay.ts",
+      "to": "packages/contracts/src/jones/dispatcher.ts"
+    },
+    {
+      "from": "apps/server/src/serverStartup.ts",
+      "to": "apps/server/src/jones/processPlacement/processPlacement.ts"
+    },
+    {
+      "from": "apps/server/src/storageCleanup.ts",
+      "to": "packages/contracts/src/jones/workspaceRetirement.ts"
+    },
+    {
+      "from": "apps/server/src/ws.ts",
+      "to": "packages/contracts/src/queueDispatch.ts"
+    },
+    {
+      "from": "apps/server/testkit/ProviderReplayHarness.ts",
+      "to": "packages/contracts/src/jones/providerRuntimeIdentity.ts"
+    },
+    {
+      "from": "apps/web/src/components/ChatView.browser.test.tsx",
+      "to": "packages/contracts/src/hostStatus.ts"
+    },
+    {
+      "from": "apps/web/src/components/ChatView.tsx",
+      "to": "apps/web/src/jones/threadResultDependencies/pendingBackgroundTasksSelector.ts"
+    },
+    {
+      "from": "apps/web/src/components/chat/useComposerSend.ts",
+      "to": "apps/web/src/jones/pendingSends/launchedThreadShell.ts"
+    },
+    {
+      "from": "apps/web/src/components/sidebar/SidebarChrome.tsx",
+      "to": "packages/contracts/src/jones/jarvisStatus.ts"
+    },
+    {
+      "from": "apps/web/src/components/sidebar/SidebarUpdatePill.browser.test.tsx",
+      "to": "apps/web/src/jones/navigation/JonesSidebarUtilityMenu.tsx"
+    },
+    {
+      "from": "apps/web/src/composerDraftStore.ts",
+      "to": "packages/contracts/src/jones/accountRouting.ts"
+    },
+    {
+      "from": "packages/client-runtime/src/operations/commands.ts",
+      "to": "packages/contracts/src/jones/accountRouting.ts"
+    },
+    {
+      "from": "packages/client-runtime/src/operations/commands.ts",
+      "to": "packages/contracts/src/jones/ingressProvenance.ts"
+    },
+    {
+      "from": "packages/provider-core/src/server/ProviderAdapter.ts",
+      "to": "packages/contracts/src/jones/providerRuntimeIdentity.ts"
+    },
+    {
+      "from": "packages/provider-core/src/server/snapshotProbe.ts",
+      "to": "packages/contracts/src/providerQueue.ts"
+    },
+    {
+      "from": "packages/provider-cursor/src/server/adapter.ts",
+      "to": "packages/contracts/src/jones/providerRuntimeIdentity.ts"
+    },
+    {
+      "from": "packages/provider-pi/src/server/adapter.ts",
+      "to": "packages/contracts/src/jones/providerRuntimeIdentity.ts"
+    },
+    {
+      "from": "packages/shared/src/agentAwareness.test.ts",
+      "to": "packages/contracts/src/jones/dispatcher.ts"
+    },
+    {
+      "from": "packages/shared/src/agentAwareness.ts",
+      "to": "packages/contracts/src/jones/dispatcher.ts"
+    },
+    {
+      "from": "packages/shared/src/toolOutput.ts",
+      "to": "packages/contracts/src/jones/dispatcher.ts"
+    },
+    {
+      "from": "packages/source-control-core/src/server/PullRequestProvider.ts",
+      "to": "packages/contracts/src/jones/pullRequestCheckObservation.ts"
+    },
+    {
+      "from": "packages/source-control-github/src/server/GitHubPullRequestProvider.ts",
+      "to": "packages/contracts/src/jones/pullRequestCheckObservation.ts"
+    },
+    {
+      "from": "apps/mobile/src/features/threads/threadList.ts",
+      "to": "apps/mobile/src/jones/threadList/rows.ts"
+    },
+    {
+      "from": "apps/server/src/cli/servicePreflight.ts",
+      "to": "apps/server/src/jones/cloud/qualifiedRollback.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/OrchestratorMcpService.test.ts",
+      "to": "apps/server/src/jones/mcp/mcpServerConfig.testkit.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts",
+      "to": "apps/server/src/jones/mcp/mcpServerConfig.testkit.ts"
+    },
+    {
+      "from": "apps/web/src/components/chat/QueuedRunsControl.tsx",
+      "to": "apps/web/src/jones/agentMessages/header.ts"
+    },
+    {
+      "from": "apps/web/src/components/chat/TimelineUserMessageRow.tsx",
+      "to": "apps/web/src/jones/agentMessages/header.ts"
+    },
+    {
+      "from": "packages/client-runtime/src/appStore.ts",
+      "to": "packages/client-runtime/src/jones/storeOffers.ts"
     }
   ]
 }

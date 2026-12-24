@@ -9,9 +9,7 @@ import {
   SecretRef,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
-import type {
-  JonesInstallDiagnosticsReport,
-} from "@t3tools/contracts/jones/jonesUpdateDiagnostics";
+import type { JonesInstallDiagnosticsReport } from "@t3tools/contracts/jones/jonesUpdateDiagnostics";
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {

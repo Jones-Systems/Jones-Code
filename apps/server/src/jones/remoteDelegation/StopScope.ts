@@ -8,9 +8,7 @@ import {
   RunId,
   type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
-import type {
-  ProviderRuntimeEvidenceCapture,
-} from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import type { ProviderRuntimeEvidenceCapture } from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2ProviderTurn,

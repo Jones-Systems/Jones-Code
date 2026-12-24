@@ -25,10 +25,12 @@ import * as Scheduler from "../../scheduling/Scheduler.ts";
 import * as Secrets from "../../secrets/SecretRequests.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as Git from "../../vcs/GitVcsDriver.ts";
+import { layerMcpServerConfig } from "../mcp/mcpServerConfig.testkit.ts";
 
 const dependencies = Layer.mergeAll(
   NodeCrypto.layer,
   NodeServices.layer,
+  layerMcpServerConfig,
   Sqlite.layerMemory,
   ServerSettings.layerTest(),
   ManagedPolicy.layerTest(),

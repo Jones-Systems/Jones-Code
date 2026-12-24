@@ -194,7 +194,11 @@ export const createRuntimeUseInstallation = Effect.gen(function* () {
   yield* decodeInstallation(basis);
   yield* sql`INSERT INTO jones_workspace_runtime_installation (id,basis_json,basis_sha256)
     VALUES (1,${canonical(basis)},${digest(basis)})`;
-}).pipe(Effect.mapError((cause) => new SqlError.SqlError({ reason: new SqlError.UnknownError({ cause }) })));
+}).pipe(
+  Effect.mapError(
+    (cause) => new SqlError.SqlError({ reason: new SqlError.UnknownError({ cause }) }),
+  ),
+);
 
 /** Missing installation evidence stays missing, including a database whose old
  * candidate139 ran without it. Never read today's MAX to repair that absence. */

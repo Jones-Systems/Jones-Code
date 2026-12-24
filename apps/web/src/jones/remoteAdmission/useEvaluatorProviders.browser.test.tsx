@@ -38,7 +38,8 @@ vi.mock("../../hooks/useSettings", async () => {
 vi.mock("../../state/server", async () => {
   const { Atom } = await import("effect/reactivity");
   const Stream = await import("effect/Stream");
-  const { ProviderDriverKind, ProviderInstanceId } = await import("@t3tools/contracts/providerInstance");
+  const { ProviderDriverKind, ProviderInstanceId } =
+    await import("@t3tools/contracts/providerInstance");
   const { DEFAULT_RESOLVED_KEYBINDINGS } = await import("@t3tools/shared/keybindings");
   const providers = [
     {

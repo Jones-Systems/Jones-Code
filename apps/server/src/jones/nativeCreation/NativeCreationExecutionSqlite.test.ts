@@ -299,6 +299,7 @@ const fixture = Effect.gen(function* () {
     expiresAt: deadline,
     revokedAt: null,
     lastConnectedAt: null,
+    proofKeyThumbprint: null,
   });
   const grant: Authority.NativeCreationGrant = {
     grantId: "sql-grant",

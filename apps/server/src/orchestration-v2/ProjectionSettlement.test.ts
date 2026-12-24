@@ -16,6 +16,7 @@ import type {
   OrchestrationV2AppThread,
   OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -414,7 +415,7 @@ it.effect("a shared branch lookup settles only threads that linked the PR before
       pullRequestServiceTestLayer({
         summary: ({ projectId, number }) =>
           Effect.succeed({
-            provider: "github" as const,
+            provider: SourceControlProviderKind.make("github"),
             projectId,
             repository: link.repository,
             number,

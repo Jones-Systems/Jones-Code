@@ -74,7 +74,9 @@ export const makeReviewProjection = (sql: SqlClient.SqlClient) => {
     cursor?: string;
     limit?: number;
     now: string;
-    validLeaseIds: (grants: ReadonlyArray<Grant>) => Effect.Effect<ReadonlyArray<string>, SqlError.SqlError>;
+    validLeaseIds: (
+      grants: ReadonlyArray<Grant>,
+    ) => Effect.Effect<ReadonlyArray<string>, SqlError.SqlError>;
     projectItem: (id: string) => Effect.Effect<RemoteAdmissionReviewItem, ReviewHistoryUnavailable>;
     // Reads receiver-owned shell projections in this same transaction; never assumes liveness.
     liveDestinations: (
@@ -249,7 +251,10 @@ export const makeReviewProjection = (sql: SqlClient.SqlClient) => {
     cursor?: string;
     limit?: number;
     now: string;
-    projectGrant: (row: Grant, now: string) => Effect.Effect<RemoteAdmissionGrant, SqlError.SqlError>;
+    projectGrant: (
+      row: Grant,
+      now: string,
+    ) => Effect.Effect<RemoteAdmissionGrant, SqlError.SqlError>;
   }) {
     const snapshot = yield* revision();
     const cursor = input.cursor ? yield* decodeCursor(input.cursor) : undefined;

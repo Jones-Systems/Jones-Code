@@ -73,7 +73,9 @@ const decodeAccessBindingJson = Schema.decodeEffect(
 );
 const decodeStoredBinding = Effect.fn("ReceiverAccess.decodeStoredBinding")((json: string) =>
   decodeAccessBindingJson(json).pipe(
-    Effect.mapError((cause) => new SqlError.SqlError({ reason: new SqlError.UnknownError({ cause }) })),
+    Effect.mapError(
+      (cause) => new SqlError.SqlError({ reason: new SqlError.UnknownError({ cause }) }),
+    ),
   ),
 );
 

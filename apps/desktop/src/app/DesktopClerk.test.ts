@@ -439,6 +439,7 @@ describe("DesktopClerk", () => {
           "requestSingleInstanceLock",
           "on:second-instance",
           "on:open-url",
+          "on:open-file",
           "createClerkBridge",
         ]);
         assert.deepEqual(storageMock.mock.calls, [

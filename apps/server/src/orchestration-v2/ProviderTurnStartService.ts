@@ -5719,20 +5719,22 @@ export const layer: Layer.Layer<
                   Effect.uninterruptible,
                 ),
           );
-          const onPromptOffer = inlineDeliveryLock.withPermits(1)(recordOffer).pipe(
-            // Sent without this mark, a lost acceptance would send the history twice.
-            Effect.mapError(
-              (cause) =>
-                new ProviderAdapter.ProviderAdapterTurnStartError({
-                  driver: session.driver,
-                  threadId: projection.thread.id,
-                  providerThreadId: targetThread.id,
-                  runId: run.id,
-                  cause,
-                  refusedBeforePrompt: true,
-                }),
-            ),
-          );
+          const onPromptOffer = inlineDeliveryLock
+            .withPermits(1)(recordOffer)
+            .pipe(
+              // Sent without this mark, a lost acceptance would send the history twice.
+              Effect.mapError(
+                (cause) =>
+                  new ProviderAdapter.ProviderAdapterTurnStartError({
+                    driver: session.driver,
+                    threadId: projection.thread.id,
+                    providerThreadId: targetThread.id,
+                    runId: run.id,
+                    cause,
+                    refusedBeforePrompt: true,
+                  }),
+              ),
+            );
           // Serialize acceptance writes against dropped-terminal restoration so neither overwrites the other.
           const recordDelivered = inlineDeliveryLock.withPermits(1)(
             Effect.gen(function* () {
@@ -5742,7 +5744,10 @@ export const layer: Layer.Layer<
               yield* Effect.forEach(
                 [
                   // The inline record builds on the mark, also when an accepted start made no offer.
-                  recordOffer.pipe(Effect.ignore({ log: true }), Effect.andThen(delivery.delivered)),
+                  recordOffer.pipe(
+                    Effect.ignore({ log: true }),
+                    Effect.andThen(delivery.delivered),
+                  ),
                   ...(deferSideChatContext && redeliveredSideChatHandoff !== undefined
                     ? [persistHandoff(redeliveredSideChatHandoff)]
                     : sideChatContext === "" ||

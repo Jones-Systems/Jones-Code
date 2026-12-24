@@ -268,10 +268,14 @@ const history = Effect.fnUntraced(function* (db: Database, seed: number, steps: 
       if (command.type !== "message.dispatch" || command.notification === undefined)
         return Effect.die(`Unexpected dispatch ${command.type}`);
       const { text, notification } = command;
-      const id = BaseSchemasContract.MessageId.make(again ? `${wake.messageId}:again` : wake.messageId);
+      const id = BaseSchemasContract.MessageId.make(
+        again ? `${wake.messageId}:again` : wake.messageId,
+      );
       const run = { ...f.run(`run:${id}`, WAITER, "queued", ++ordinal), userMessageId: id };
       const message = { ...f.message(id, run), text, notification };
-      const commandId = BaseSchemasContract.CommandId.make(again ? `${command.commandId}:again` : command.commandId);
+      const commandId = BaseSchemasContract.CommandId.make(
+        again ? `${command.commandId}:again` : command.commandId,
+      );
       return server.sink.commitCommand({
         commandId,
         commandType: command.type,

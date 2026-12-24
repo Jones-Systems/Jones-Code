@@ -510,10 +510,13 @@ const POOL_TOKEN = "synthetic-mirror-token";
 
 const poolAdmissionFailure = () =>
   new SqlError.SqlError({
-    reason: SqlError.classifySqliteError(new SqliteReaderAdmissionError({ reason: "queue-timeout" }), {
-      message: "SQLite reader admission failed",
-      operation: "acquire",
-    }),
+    reason: SqlError.classifySqliteError(
+      new SqliteReaderAdmissionError({ reason: "queue-timeout" }),
+      {
+        message: "SQLite reader admission failed",
+        operation: "acquire",
+      },
+    ),
   });
 
 /**
@@ -528,7 +531,10 @@ type PoolHook = (
 const poolHookedSql = (sql: SqlClient.SqlClient, hooks: { current: PoolHook | undefined }) =>
   new Proxy(sql, {
     apply(target, thisArg, args: Array<unknown>) {
-      const statement = Reflect.apply(target, thisArg, args) as Effect.Effect<unknown, SqlError.SqlError>;
+      const statement = Reflect.apply(target, thisArg, args) as Effect.Effect<
+        unknown,
+        SqlError.SqlError
+      >;
       const strings = args[0];
       const hook = hooks.current;
       if (hook === undefined || !Array.isArray(strings)) return statement;

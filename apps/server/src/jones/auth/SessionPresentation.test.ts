@@ -29,6 +29,7 @@ const fixture = Effect.gen(function* () {
     expiresAt: "2026-11-03T11:00:00.000Z",
     revokedAt: null,
     lastConnectedAt: null,
+    proofKeyThumbprint: null,
     client: {
       label: "Synthetic",
       ipAddress: null,
@@ -38,10 +39,11 @@ const fixture = Effect.gen(function* () {
       browser: null,
     },
   });
-  yield* sessions.create(record);
+  const { proofKeyThumbprint: _, ...clientRecord } = record;
+  yield* sessions.create(clientRecord);
   const presentation = yield* makeSessionPresentation;
   const authorized: AuthClientSession = {
-    ...record,
+    ...clientRecord,
     current: false,
     connected: true,
     client: { label: "Synthetic", userAgent: "Synthetic test client", deviceType: "desktop" },

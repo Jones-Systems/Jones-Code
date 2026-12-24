@@ -60,7 +60,9 @@ export function idleCompactionWindow(
     contextTransfers,
   }: IdleCompactionRecords,
   nowMs: number,
-  dependencies?: ReadonlyArray<import("@t3tools/contracts/orchestrationV2").OrchestrationV2PendingBackgroundTask>,
+  dependencies?: ReadonlyArray<
+    import("@t3tools/contracts/orchestrationV2").OrchestrationV2PendingBackgroundTask
+  >,
 ): {
   readonly runId: (typeof runs)[number]["id"];
   readonly startMs: number;

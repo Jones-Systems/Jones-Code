@@ -672,10 +672,7 @@ function UserMessagePendingSend({ row }: { row: Extract<TimelineRow, { kind: "me
   const deliveryThread = parseScopedThreadKey(ctx.routeThreadKey);
   const status = row.projectedItem?.item.status;
   const settled =
-    status !== undefined &&
-    status !== "completed" &&
-    status !== "pending" &&
-    status !== "waiting";
+    status !== undefined && status !== "completed" && status !== "pending" && status !== "waiting";
   if (deliveryThread === null || settled) return null;
   return (
     <PendingSendStatus

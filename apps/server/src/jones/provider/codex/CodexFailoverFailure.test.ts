@@ -24,12 +24,9 @@ describe("Codex failover failure evidence", () => {
     { responseTooManyFailedAttempts: { httpStatusCode: 500 } },
     { httpConnectionFailed: { httpStatusCode: 408 } },
     { responseStreamConnectionFailed: { httpStatusCode: 504 } },
-  ] satisfies V2CodexErrorInfo[])(
-    "recognizes terminal availability: %j",
-    (info) => {
-      expect(classifyCodexFailoverFailure(info)).toBe("unavailable");
-    },
-  );
+  ] satisfies V2CodexErrorInfo[])("recognizes terminal availability: %j", (info) => {
+    expect(classifyCodexFailoverFailure(info)).toBe("unavailable");
+  });
 
   it.each([400, 401, 403, 404, 409, 422, 501])(
     "does not route an HTTP %i rejection to another account",

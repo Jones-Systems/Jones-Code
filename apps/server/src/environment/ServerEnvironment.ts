@@ -12,9 +12,7 @@ import {
   readJonesBuildSource,
   readJonesBuildStartedAt,
 } from "@t3tools/contracts/jones/fleet-updates";
-import {
-  THREAD_MONITOR_GUARDED_SETTLE_CAPABILITY,
-} from "@t3tools/contracts/jones/guardedThreadSettlement";
+import { THREAD_MONITOR_GUARDED_SETTLE_CAPABILITY } from "@t3tools/contracts/jones/guardedThreadSettlement";
 import { THREAD_HISTORY_MIRROR_VERSION } from "@t3tools/contracts/jones/historyMirror";
 import { LINKED_THREADS_CAPABILITY } from "@t3tools/contracts/jones/linkedThreadsCapability";
 import { QUEUED_STEER_BATCH_CAPABILITY } from "@t3tools/contracts/jones/queuedSteerBatch";

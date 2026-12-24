@@ -1,9 +1,7 @@
 import { decodePreparedThreadTurn } from "@t3tools/client-runtime/jones/preparedThreadTurn";
 import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { initialMessageCommandId } from "@t3tools/contracts/jones/deliveryEvidence";
-import type {
-  OrchestrationCommandObservation,
-} from "@t3tools/contracts/legacyOrchestrationCompatibility";
+import type { OrchestrationCommandObservation } from "@t3tools/contracts/legacyOrchestrationCompatibility";
 import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import { expect, it } from "vite-plus/test";
 

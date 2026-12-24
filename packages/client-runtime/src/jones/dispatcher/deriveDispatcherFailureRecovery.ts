@@ -45,7 +45,10 @@ export function dispatcherSlotFailure(
   return "needs_reset";
 }
 
-export { mobileDispatcherRequestPrefix, readMobileDispatcherEnvelope } from "@t3tools/contracts/jones/dispatcher";
+export {
+  mobileDispatcherRequestPrefix,
+  readMobileDispatcherEnvelope,
+} from "@t3tools/contracts/jones/dispatcher";
 
 const agentMessageHeader = /^\*\*T3M\*\* · From (.+) · Sent: [^\n]+\n\n/u;
 

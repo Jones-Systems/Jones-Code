@@ -59,6 +59,7 @@ import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
 import { makeRuntimeStopMethods } from "../jones/runtime/RuntimeStopSqlite.ts";
 import { makeUsageLimitRecoveryTransaction } from "../jones/usageLimitRecovery/Transaction.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { limitRecoveryCommand } from "./UsageLimitRecoveryWorker.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";

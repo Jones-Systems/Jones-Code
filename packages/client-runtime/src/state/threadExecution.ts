@@ -948,7 +948,7 @@ const LIVE_RUN_STATUSES = new Set(["queued", "preparing", "starting", "running"]
  * The shell's background work, or null while only the loaded detail can tell: the shell tracks
  * work outside the history window but suppresses the roster during a live run.
  */
-export function shellPendingBackgroundTasks(
+function shellPendingBackgroundTasks(
   shell: Pick<EnvironmentThreadShell, "pendingBackgroundTasks" | "runtime"> | null,
 ) {
   return shell !== null && shell.runtime?.activeRunId == null && shell.runtime?.status !== "queued"

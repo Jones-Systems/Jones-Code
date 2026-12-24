@@ -323,16 +323,25 @@ export interface EventSinkV2Shape {
   ) => Effect.Effect<void, EventSinkV2Error>;
   readonly reviewImportedHistory?: (
     input: Parameters<typeof ImportedChoice.reviewImportedHistory>[0],
-  ) => Effect.Effect<import("@t3tools/contracts/jones/importedHistory").ImportedHistoryReview, EventSinkV2Error>;
+  ) => Effect.Effect<
+    import("@t3tools/contracts/jones/importedHistory").ImportedHistoryReview,
+    EventSinkV2Error
+  >;
   readonly readImportedHistoryChoice?: (
     input: Parameters<typeof ImportedChoice.readImportedHistoryChoice>[0],
-  ) => Effect.Effect<import("@t3tools/contracts/jones/importedHistory").ImportedHistoryOutcome | null, EventSinkV2Error>;
+  ) => Effect.Effect<
+    import("@t3tools/contracts/jones/importedHistory").ImportedHistoryOutcome | null,
+    EventSinkV2Error
+  >;
   readonly assertImportedHistoryStartAllowed?: (
     input: Parameters<typeof ImportedChoice.claimImportedHistoryStart>[0],
   ) => Effect.Effect<void, EventSinkV2Error>;
   readonly readStoppedRuntime: (
     provider: OrchestrationV2ProviderThread,
-  ) => Effect.Effect<import("@t3tools/contracts/jones/providerRuntimeIdentity").ProviderRuntimeBinding | null, EventSinkV2Error>;
+  ) => Effect.Effect<
+    import("@t3tools/contracts/jones/providerRuntimeIdentity").ProviderRuntimeBinding | null,
+    EventSinkV2Error
+  >;
   readonly hasStoppedRuntime: (
     binding: import("@t3tools/contracts/jones/providerRuntimeIdentity").ProviderRuntimeBinding,
   ) => Effect.Effect<boolean, EventSinkV2Error>;

@@ -1,6 +1,4 @@
-import type {
-  PullRequestCheckObservation,
-} from "@t3tools/contracts/jones/pullRequestCheckObservation";
+import type { PullRequestCheckObservation } from "@t3tools/contracts/jones/pullRequestCheckObservation";
 import type {
   PullRequestActor,
   PullRequestCapabilities,

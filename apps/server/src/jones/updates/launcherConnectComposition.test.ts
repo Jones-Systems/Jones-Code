@@ -132,12 +132,14 @@ describe("Connect caller composition", () => {
             hostname: "env.example.test",
             origin: null,
             protocol: "quic",
+            connectedOrConfiguredAt: Effect.succeed(0),
           },
           endpoint: null,
           // The undefined case omits local evidence, as callers without it do.
           ...(local === undefined ? {} : { local }),
           edgeReachable: true,
           exitNode: null,
+          connectorStalled: false,
         },
         "2026-11-17T00:00:00.000Z",
       );
@@ -167,6 +169,7 @@ describe("Connect caller composition", () => {
                     hostname: "env.example.test",
                     origin: null,
                     protocol: "quic",
+                    connectedOrConfiguredAt: Effect.succeed(0),
                   }),
                   readinessChanged: Stream.never,
                   restartConnector: () =>

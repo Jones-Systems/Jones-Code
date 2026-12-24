@@ -294,6 +294,9 @@ const decodeScheduleJson = Schema.decodeUnknownEffect(
 const decodeWorkspaceStrategyJson = Schema.decodeUnknownEffect(
   Schema.fromJsonString(ScheduledTask.fields.workspaceStrategy),
 );
+const encodeCreatedFromJson = Schema.encodeEffect(
+  Schema.fromJsonString(OrchestrationV2ThreadReference),
+);
 const decodeCreatedFromJson = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2ThreadReference),
 );
@@ -946,7 +949,7 @@ export const layer = Layer.effect(
           ${task.interactionMode},
           ${task.createdBy},
           ${task.creationSource},
-          ${task.createdFrom === undefined ? null : JSON.stringify(task.createdFrom)},
+          ${task.createdFrom === undefined ? null : yield* encodeCreatedFromJson(task.createdFrom)},
           ${task.createdAt},
           ${task.updatedAt},
           ${task.nextRunAt},

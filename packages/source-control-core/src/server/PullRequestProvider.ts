@@ -1,9 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as Stream from "effect/Stream";
-import type {
-  PullRequestCheckObservation,
-} from "@t3tools/contracts/jones/pullRequestCheckObservation";
+import type { PullRequestCheckObservation } from "@t3tools/contracts/jones/pullRequestCheckObservation";
 import type {
   PullRequestStackMembership,
   PullRequestAction,

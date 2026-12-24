@@ -19,7 +19,11 @@ import {
 import { matchingLimit, type ReactiveLimit } from "./reactiveAccountLimits.ts";
 
 export { FamilyRoutingPolicy } from "@t3tools/contracts/jones/accountRouting";
-export type { AccountKey, AccountRoutingPhase, AccountRoutingRule } from "@t3tools/contracts/jones/accountRouting";
+export type {
+  AccountKey,
+  AccountRoutingPhase,
+  AccountRoutingRule,
+} from "@t3tools/contracts/jones/accountRouting";
 
 type BillingSafetyAttestation = NonNullable<
   FamilyRoutingPolicy["billingSafetyAttestations"]

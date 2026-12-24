@@ -155,6 +155,8 @@ function fixture(scopes: AuthEnvironmentScope[] = [AuthOrchestrationReadScope]) 
         Layer.mock(ProjectStore.ProjectStoreV2)({}),
         Layer.mock(ProjectEnrichment.ProjectEnrichmentService)({}),
         Layer.mock(ApplicationEvents.OrchestrationEventStore)({
+          eventLogId: "test",
+          holdsCursor: () => true,
           latestApplicationSequence: Effect.succeed(42),
         }),
       ),

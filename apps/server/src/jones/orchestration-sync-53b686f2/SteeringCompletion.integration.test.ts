@@ -1558,7 +1558,7 @@ it.effect.each([
       const terminalQueueCheck = yield* trackTerminalQueueCheck();
       const offers: ProviderContinuationRequests.ProviderContinuationRequest[] = [];
       const recoveryRequests =
-        yield* Queue.unbounded<ProviderContinuationRequests.ProviderContinuationRequest>();
+        yield* Queue.unbounded<ProviderContinuationRequests.TrackedProviderContinuationRequest>();
       const recoveryDrained = yield* Deferred.make<void>();
       let recoveryTaken = false;
       const continuationRequestsLayer = Layer.succeed(
@@ -1762,7 +1762,11 @@ it.effect.each([
             offers.some(matchesWake),
             "Replaying the eventless receipt stranded the stopped wake.",
           );
-          yield* Queue.offer(recoveryRequests, startupOffer);
+          yield* Queue.offer(recoveryRequests, {
+            request: startupOffer,
+            release: () => {},
+            settle: () => {},
+          });
           yield* Deferred.await(recoveryDrained);
           offers.length = 0;
           const replay = yield* orchestrator.dispatch(settle);

@@ -1,6 +1,4 @@
-import type {
-  ActiveThreadExpectedPosition,
-} from "@t3tools/contracts/jones/activeThreadExpectedPosition";
+import type { ActiveThreadExpectedPosition } from "@t3tools/contracts/jones/activeThreadExpectedPosition";
 import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 

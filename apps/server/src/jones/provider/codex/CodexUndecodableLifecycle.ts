@@ -159,9 +159,7 @@ const itemGuards = {
   mcpAppUi: Schema.is(CodexSchema.V2McpAppUi),
   mcpAppContext: Schema.is(CodexSchema.V2McpToolCallAppContext),
   dynamicStatus: Schema.is(CodexSchema.V2DynamicToolCallStatus),
-  dynamicContent: Schema.is(
-    CodexSchema.V2DynamicToolCallOutputContentItem,
-  ),
+  dynamicContent: Schema.is(CodexSchema.V2DynamicToolCallOutputContentItem),
   webSearchAction: Schema.is(CodexSchema.V2WebSearchAction),
   json: Schema.is(Schema.Json),
 } satisfies Record<string, Guard>;

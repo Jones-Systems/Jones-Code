@@ -62,8 +62,8 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
-// oxlint-disable-next-line t3code/no-raw-mcp-registration -- The harness reads the server McpHttpServer registered; it registers nothing itself.
 import * as McpSchema from "effect/ai/McpSchema";
+// oxlint-disable-next-line t3code/no-raw-mcp-registration -- The harness reads the server McpHttpServer registered; it registers nothing itself.
 import * as McpServer from "effect/ai/McpServer";
 import type * as Tool from "effect/ai/Tool";
 import * as ServerConfig from "../../config.ts";
@@ -105,6 +105,7 @@ import {
 } from "../../peer/PeerLinks.testkit.ts";
 import * as RemoteDelegation from "../../peer/RemoteDelegation.ts";
 import * as PeerLinkRequests from "../../peer/PeerLinkRequests.ts";
+import { layerMcpServerConfig } from "../mcp/mcpServerConfig.testkit.ts";
 import { vi } from "@effect/vitest";
 
 // A suite on this harness fails a wedged case after 30s rather than the server's 120s default,
@@ -1272,6 +1273,7 @@ export const makeLaptop = (
             }),
           ).pipe(Layer.provide(PeerForwarding.layer));
     const layerHere = McpHttpServer.layerOrchestratorToolkit.pipe(
+      Layer.provide(layerMcpServerConfig),
       // Its continuity, task, goal and dependency stores read this orchestrator's threads.
       Layer.provide(layerDatabase),
       Layer.provideMerge(InProcessMcp.layerInProcessMcpServer),

@@ -106,7 +106,7 @@ export default Effect.gen(function* () {
       )
     ) {
       return yield* new SqlError.SqlError({
-        reason: new SqlError.SqlError.ConstraintError({
+        reason: new SqlError.ConstraintError({
           cause: undefined,
           operation: "Jones migration 105 self-check",
           message: "Jones migration 105 did not preserve rows or isolate upstream references.",

@@ -5,9 +5,7 @@ import type {
   ThreadContextRecord,
 } from "@t3tools/contracts/composerContext";
 import type { PreviewAnnotationPayload } from "@t3tools/contracts/ipc";
-import type {
-  OrchestrationV2UserInputQuestion as UserInputQuestion,
-} from "@t3tools/contracts/orchestrationV2";
+import type { OrchestrationV2UserInputQuestion as UserInputQuestion } from "@t3tools/contracts/orchestrationV2";
 import {
   projectComposerContextForProvider,
   replaceComposerContextReferences,

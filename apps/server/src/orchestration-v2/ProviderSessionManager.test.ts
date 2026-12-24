@@ -16983,7 +16983,10 @@ it.effect.each([
         if (mode === "changed-runtime")
           mutate = fixture.manager
             .close(fixture.providerSessionId)
-            .pipe(Effect.andThen(fixture.manager.open(fixture.input)), Effect.asVoid);
+            .pipe(
+              Effect.andThen(Effect.scoped(fixture.manager.open(fixture.input))),
+              Effect.asVoid,
+            );
         if (mode === "changed-attachment")
           mutate = fixture.manager.detach({
             providerSessionId: fixture.providerSessionId,

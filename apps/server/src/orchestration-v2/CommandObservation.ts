@@ -5,9 +5,7 @@ import {
   type ThreadId,
   TurnId,
 } from "@t3tools/contracts/baseSchemas";
-import type {
-  OrchestrationCommandObservation,
-} from "@t3tools/contracts/legacyOrchestrationCompatibility";
+import type { OrchestrationCommandObservation } from "@t3tools/contracts/legacyOrchestrationCompatibility";
 import type { OrchestrationDispatchTarget } from "@t3tools/contracts/providerQueue";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

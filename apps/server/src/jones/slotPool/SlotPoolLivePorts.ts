@@ -7,9 +7,7 @@ import {
 import type { SlotPoolTemplate } from "@t3tools/contracts/jones/slotPool";
 import type { ProviderOptionSelection } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type {
-  OrchestrationV2ThreadLaunchWorkspaceStrategy,
-} from "@t3tools/contracts/orchestrationV2";
+import type { OrchestrationV2ThreadLaunchWorkspaceStrategy } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { ProviderRequestKind } from "@t3tools/contracts/providerPolicy";
 import { type ServerProvider, isProviderAvailable } from "@t3tools/contracts/server";

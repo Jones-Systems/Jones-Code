@@ -6,10 +6,7 @@ import type {
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import type {
-  V2CodexErrorInfo,
-  V2TurnStatus,
-} from "effect-codex-app-server/schema";
+import type { V2CodexErrorInfo, V2TurnStatus } from "effect-codex-app-server/schema";
 import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";

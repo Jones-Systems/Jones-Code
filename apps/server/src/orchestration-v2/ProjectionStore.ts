@@ -9321,7 +9321,10 @@ export const layer = Layer.effect(
                     AND origin = 'provider_native'
                 )
                 AND (
-                  provider_thread.provider_thread_id = ${thread.activeProviderThreadId}
+                  provider_thread.provider_thread_id = (
+                    SELECT active_provider_thread_id FROM orchestration_v2_projection_threads
+                    WHERE thread_id = ${threadId}
+                  )
                   OR provider_thread.status = 'active'
                   OR CASE WHEN json_valid(provider_thread.payload_json)
                     THEN json_array_length(provider_thread.payload_json, '$.pendingBackgroundTasks') > 0

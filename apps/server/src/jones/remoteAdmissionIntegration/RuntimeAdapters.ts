@@ -27,7 +27,8 @@ import { makeLaunchEvidenceReader } from "./EvidenceReader.ts";
 import { findGrantSourceAdmission, withGrantDestination } from "./grantSource.ts";
 import { makeReturnBindingReader } from "./returnBinding.ts";
 
-const sqlFailure = (cause: unknown) => new SqlError.SqlError({ reason: new SqlError.UnknownError({ cause }) });
+const sqlFailure = (cause: unknown) =>
+  new SqlError.SqlError({ reason: new SqlError.UnknownError({ cause }) });
 const StoredInvocation = Schema.Struct({
   environmentId: Schema.String,
   requestNamespace: Schema.String,

@@ -9,9 +9,7 @@ import {
   ProviderTurnId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
-import type {
-  ProviderRuntimeEvidenceCapture,
-} from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import type { ProviderRuntimeEvidenceCapture } from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";

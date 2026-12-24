@@ -87,6 +87,7 @@ import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
+import { layerMcpServerConfig } from "../jones/mcp/mcpServerConfig.testkit.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { CodexOrchestratorReplayHarness } from "../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
 import * as ControlAdmission from "../jones/orchestration/ControlAdmission.ts";
@@ -1646,6 +1647,7 @@ describe("orchestrator MCP toolkit", () => {
                 ),
               ),
               Layer.provide(Layer.mock(RemoteDelegation.RemoteDelegation)({})),
+              Layer.provide(layerMcpServerConfig),
               Layer.provide(SqlitePersistence.layerMemory),
               Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
             );

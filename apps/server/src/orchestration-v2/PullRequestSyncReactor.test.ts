@@ -893,8 +893,8 @@ describe("PullRequestSyncReactor", () => {
       yield* TestClock.setTime(Date.parse(NOW));
       const fixture = yield* makeHarness({
         threads: [
-          makeThread("interrupted", { pullRequests: [makeLink(7)] }),
-          makeThread("fine", { pullRequests: [makeLink(8)] }),
+          makeSyncThread("interrupted", { pullRequests: [makeLink(7)] }),
+          makeSyncThread("fine", { pullRequests: [makeLink(8)] }),
         ],
         summary: (input) =>
           input.number === 7
@@ -918,7 +918,7 @@ describe("PullRequestSyncReactor", () => {
       yield* TestClock.setTime(Date.parse(NOW));
       const interrupted = yield* Deferred.make<void>();
       const fixture = yield* makeHarness({
-        threads: [makeThread("one", { pullRequests: [makeLink(7)] })],
+        threads: [makeSyncThread("one", { pullRequests: [makeLink(7)] })],
         // A link the host could not find makes the reactor read the thread before it asks again.
         summary: (input) =>
           input.number === 7

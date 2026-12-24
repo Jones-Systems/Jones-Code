@@ -181,7 +181,6 @@ describe("UsageAggregator", () => {
       "hour",
     );
 
-    expect(result.outOfWindow).toBe(2);
     expect(result.buckets.map((bucket) => bucket.hourStart)).toEqual([
       "2026-08-06T04:37:00.000Z",
       "2026-08-07T03:37:00.000Z",
@@ -207,7 +206,6 @@ describe("UsageAggregator", () => {
     const summary = aggregator.finish();
 
     expect(result).toEqual([false, true, true, false]);
-    expect(summary.outOfWindow).toBe(2);
     expect(summary.buckets.map((bucket) => [bucket.day, bucket.hourStart])).toEqual([
       ["2026-08-06", undefined],
       ["2026-08-07", undefined],

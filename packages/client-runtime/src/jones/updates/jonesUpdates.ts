@@ -445,18 +445,22 @@ export function createJonesUpdateAtoms<R, E>(
         ),
       ),
   });
-  const observation = Atom.family((environmentId: import("@t3tools/contracts/baseSchemas").EnvironmentId) =>
-    Atom.make((get): JonesUpdateObservation =>
-      // The status stream stays open, so the latest delivered observation is current; after a
-      // failure the last one it delivered stands, as before.
-      Option.getOrElse(
-        latestLiveSubscriptionValue(get(subscription({ environmentId, input: { environmentId } }))),
-        () => ({ state: null, freshness: "loading" }) as const,
+  const observation = Atom.family(
+    (environmentId: import("@t3tools/contracts/baseSchemas").EnvironmentId) =>
+      Atom.make((get): JonesUpdateObservation =>
+        // The status stream stays open, so the latest delivered observation is current; after a
+        // failure the last one it delivered stands, as before.
+        Option.getOrElse(
+          latestLiveSubscriptionValue(
+            get(subscription({ environmentId, input: { environmentId } })),
+          ),
+          () => ({ state: null, freshness: "loading" }) as const,
+        ),
       ),
-    ),
   );
-  const value = Atom.family((environmentId: import("@t3tools/contracts/baseSchemas").EnvironmentId) =>
-    Atom.make((get) => get(observation(environmentId)).state),
+  const value = Atom.family(
+    (environmentId: import("@t3tools/contracts/baseSchemas").EnvironmentId) =>
+      Atom.make((get) => get(observation(environmentId)).state),
   );
   const readStatus = createEnvironmentCommand(runtime, {
     label: "environment:jones-update-status-read",

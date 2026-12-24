@@ -9,9 +9,7 @@ import type {
   PersonalWorkstreamOperationResult,
   PersonalWorkstreamRoutedArrival,
 } from "@t3tools/contracts/jones/workstreamsPersonal";
-import type {
-  ManagePersonalWorkstreamFleetInput,
-} from "@t3tools/contracts/jones/workstreamsPersonalRpc";
+import type { ManagePersonalWorkstreamFleetInput } from "@t3tools/contracts/jones/workstreamsPersonalRpc";
 import type * as Atom from "effect/reactivity/Atom";
 
 export type PersonalThreadRef = { readonly environmentId: EnvironmentId; readonly id: ThreadId };

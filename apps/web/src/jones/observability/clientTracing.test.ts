@@ -39,10 +39,10 @@ vi.mock("../../state/browserTraceUpload", async () => {
 });
 vi.mock("../../env", () => ({ isElectron: false }));
 vi.mock("../../branding", () => ({ APP_VERSION: "0.0.0-test" }));
-vi.mock("effect/observability", async (importOriginal) => {
-  const original = await importOriginal<typeof import("effect/observability")>();
+vi.mock("effect/observability/OtlpTracer", async (importOriginal) => {
+  const original = await importOriginal<typeof import("effect/observability/OtlpTracer")>();
   // The browser trace exporter drains through the real Flusher; only the OTLP tracer is faked.
-  return { ...original, OtlpTracer: { ...original.OtlpTracer, make: vi.fn() } };
+  return { ...original, make: vi.fn() };
 });
 
 describe("client tracing recovery", () => {

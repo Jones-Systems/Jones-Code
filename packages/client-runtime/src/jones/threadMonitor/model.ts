@@ -7,9 +7,7 @@ import {
   type ThreadMonitorRow,
   type ThreadMonitorStatus,
 } from "@t3tools/contracts/jones/desktopThreadMonitor";
-import {
-  THREAD_MONITOR_GUARDED_SETTLE_CAPABILITY,
-} from "@t3tools/contracts/jones/guardedThreadSettlement";
+import { THREAD_MONITOR_GUARDED_SETTLE_CAPABILITY } from "@t3tools/contracts/jones/guardedThreadSettlement";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import {

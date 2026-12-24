@@ -30,6 +30,7 @@ import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import * as ScheduledTasks from "../../scheduledTasks/ScheduledTaskService.ts";
 import * as SecretRequests from "../../secrets/SecretRequests.ts";
 import * as Git from "../../vcs/GitVcsDriver.ts";
+import { layerMcpServerConfig } from "../mcp/mcpServerConfig.testkit.ts";
 
 const instanceId = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.1-codex" };
@@ -52,6 +53,7 @@ const layer = Mcp.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
       registry,
+      layerMcpServerConfig,
       NodeServices.layer,
       NodeCrypto.layer,
       Layer.mock(ThreadLaunch.ThreadLaunchService)({}),

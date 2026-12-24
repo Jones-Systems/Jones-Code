@@ -161,7 +161,8 @@ const fixture = <A, E>(
       drift: "target" | "claim" | "none" | "owner" | "directory",
     ) => Effect.Effect<
       { readonly refused: boolean; readonly clears: number; readonly bindings: number },
-      RuntimeUseError
+      RuntimeUseError,
+      Scope.Scope
     >;
     readonly calls: () => number;
     readonly nativeCalls: () => number;
@@ -186,7 +187,7 @@ const fixture = <A, E>(
       status: "pending" | "resolved" | "expired",
       responseSession?: ProviderSessionId,
     ) => Effect.Effect<void, EventSink.EventSinkV2Error>;
-  }) => Effect.Effect<A, E, SqlClient.SqlClient | EffectOutbox.EffectOutboxV2>,
+  }) => Effect.Effect<A, E, SqlClient.SqlClient | EffectOutbox.EffectOutboxV2 | Scope.Scope>,
   openSucceeds = false,
   rootWorkspace = false,
   conversationWorkspace = false,

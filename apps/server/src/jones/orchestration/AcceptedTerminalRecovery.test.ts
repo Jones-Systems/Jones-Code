@@ -633,7 +633,9 @@ it.effect(
   "provider-owner terminal publication reconciles the exact batch after a lost commit reply",
   () => {
     let writes = 0;
-    let retained: ReadonlyArray<import("@t3tools/contracts/orchestrationV2").OrchestrationV2StoredEvent> = [];
+    let retained: ReadonlyArray<
+      import("@t3tools/contracts/orchestrationV2").OrchestrationV2StoredEvent
+    > = [];
     const sink = Layer.mock(EventSink.EventSinkV2)({
       supersededTerminalTrace: SupersededTerminalTrace.make(),
       writeIfProviderThreadOwner: (input) =>

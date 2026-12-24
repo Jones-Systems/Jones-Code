@@ -110,7 +110,9 @@ it.effect("151 schema and ledger insertion share the actual migration runner tra
       Effect.andThen(
         Effect.fail(
           new SqlError.SqlError({
-            reason: new SqlError.UnknownError({ cause: "synthetic failure after complete journal DDL" }),
+            reason: new SqlError.UnknownError({
+              cause: "synthetic failure after complete journal DDL",
+            }),
           }),
         ),
       ),

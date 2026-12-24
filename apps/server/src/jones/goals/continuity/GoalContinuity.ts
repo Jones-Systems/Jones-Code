@@ -74,13 +74,18 @@ export class GoalContinuity extends Context.Service<
     readonly execute: (
       caller: ContinuityCaller,
       request: GoalContinuityContract.ContinuityRequest,
-    ) => Effect.Effect<GoalContinuityContract.ContinuityResult, GoalContinuityContract.GoalContinuityError>;
+    ) => Effect.Effect<
+      GoalContinuityContract.ContinuityResult,
+      GoalContinuityContract.GoalContinuityError
+    >;
     readonly requirementFor: (
       environmentId: BaseSchemasContract.EnvironmentId,
       threadId: BaseSchemasContract.ThreadId,
       mode?: "probe",
     ) => Effect.Effect<ContinuityRequirement, GoalContinuityContract.GoalContinuityError>;
-    readonly context: (capability: GoalContinuityContract.ContinuityRecoveryCapability) => GoalContinuityContext;
+    readonly context: (
+      capability: GoalContinuityContract.ContinuityRecoveryCapability,
+    ) => GoalContinuityContext;
     readonly recordRecoveryTransition: GoalContinuityContext["recordRecoveryTransition"];
     readonly prepareRecovery: GoalContinuityContext["prepareRecovery"];
     readonly beginDelivery: GoalContinuityContext["beginDelivery"];
@@ -90,7 +95,8 @@ export class GoalContinuity extends Context.Service<
   }
 >()("t3/jones/goals/continuity/GoalContinuity") {}
 
-const fail = (reason: GoalContinuityContract.ContinuityRefusalReason) => new GoalContinuityContract.GoalContinuityError({ reason });
+const fail = (reason: GoalContinuityContract.ContinuityRefusalReason) =>
+  new GoalContinuityContract.GoalContinuityError({ reason });
 const authError = () => fail("forbidden");
 const counter = (value: string) => {
   const next = incrementCounter(value);
@@ -109,12 +115,16 @@ const capability: GoalContinuityContract.ContinuityRecoveryCapability = {
   compaction: "fresh_context_injection",
   strictPreResumptionBarrier: "unsupported",
 };
-const serialBoundary = (boundary: RecoveryBoundary): GoalContinuityContract.ContinuityRecoveryBoundary => ({
+const serialBoundary = (
+  boundary: RecoveryBoundary,
+): GoalContinuityContract.ContinuityRecoveryBoundary => ({
   witness: boundary.witness,
   producer: boundary.producer,
   point: boundary.point,
 });
-const ownerOf = (witness: GoalContinuityContract.ContinuityWitness): GoalContinuityContract.ContinuityOwner => ({
+const ownerOf = (
+  witness: GoalContinuityContract.ContinuityWitness,
+): GoalContinuityContract.ContinuityOwner => ({
   environmentId: witness.environmentId,
   threadId: witness.threadId,
   providerInstanceId: witness.providerInstanceId,
@@ -122,7 +132,9 @@ const ownerOf = (witness: GoalContinuityContract.ContinuityWitness): GoalContinu
   driver: witness.driver,
   nativeThreadId: witness.nativeThreadId,
 });
-const expectedOf = (snapshot: GoalContinuityContract.ContinuitySnapshot): GoalContinuityContract.ExpectedContinuity => ({
+const expectedOf = (
+  snapshot: GoalContinuityContract.ContinuitySnapshot,
+): GoalContinuityContract.ExpectedContinuity => ({
   ...snapshotRef(snapshot),
   owner: snapshot.owner,
 });
@@ -213,7 +225,8 @@ const make = Effect.gen(function* () {
                 const open = yield* store.openDeliveries(scope.environmentId, threadId);
                 return open[0] === undefined
                   ? null
-                  : (yield* decode(GoalContinuityContract.ContinuityDeliveryReceipt, open[0])).identity.originalOwner;
+                  : (yield* decode(GoalContinuityContract.ContinuityDeliveryReceipt, open[0]))
+                      .identity.originalOwner;
               }),
             )
           : null;
@@ -396,7 +409,10 @@ const make = Effect.gen(function* () {
     } satisfies GoalContinuityContract.DeliveryGate;
   });
   const appendPhase = Effect.fn("GoalContinuity.appendPhase")(function* (
-    previous: { row: Store.ContinuityStoredRow; receipt: GoalContinuityContract.ContinuityDeliveryReceipt } | null,
+    previous: {
+      row: Store.ContinuityStoredRow;
+      receipt: GoalContinuityContract.ContinuityDeliveryReceipt;
+    } | null,
     receipt: GoalContinuityContract.ContinuityDeliveryReceipt,
     event: GoalContinuityContract.ContinuityDeliveryPhaseEvent,
     open: boolean,
@@ -784,8 +800,9 @@ const make = Effect.gen(function* () {
               else if (
                 request.intent.initializationMode !== "confirm_first" ||
                 (existing !== null &&
-                  canonicalJson(yield* decode(GoalContinuityContract.ContinuityProposal, existing)) !==
-                    canonicalJson(proposal))
+                  canonicalJson(
+                    yield* decode(GoalContinuityContract.ContinuityProposal, existing),
+                  ) !== canonicalJson(proposal))
               )
                 result = refused("proposal_mismatch");
               else {
@@ -794,7 +811,10 @@ const make = Effect.gen(function* () {
               }
             } else {
               let confirmation:
-                | { proposal: GoalContinuityContract.ContinuityProposal; confirmation: GoalContinuityContract.ContinuityOwnerConfirmation }
+                | {
+                    proposal: GoalContinuityContract.ContinuityProposal;
+                    confirmation: GoalContinuityContract.ContinuityOwnerConfirmation;
+                  }
                 | undefined;
               if (request.initialization.type === "confirm") {
                 if (caller.kind !== "owner") return yield* authError();
@@ -819,8 +839,9 @@ const make = Effect.gen(function* () {
                 const old = yield* store.row(key);
                 if (
                   old !== null &&
-                  canonicalJson(yield* decode(GoalContinuityContract.ContinuityOwnerConfirmation, old)) !==
-                    canonicalJson(proof)
+                  canonicalJson(
+                    yield* decode(GoalContinuityContract.ContinuityOwnerConfirmation, old),
+                  ) !== canonicalJson(proof)
                 )
                   return refused("confirmation_mismatch");
                 if (old === null) yield* store.writeRow(key, null, proof);

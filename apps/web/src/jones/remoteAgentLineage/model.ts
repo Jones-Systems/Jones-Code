@@ -1,8 +1,6 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentMachineKind, ScopedThreadRef } from "@t3tools/contracts/environment";
-import {
-  resolveMachineIdentity as resolveDeviceIdentity,
-} from "@t3tools/contracts/jones/devicePresentation";
+import { resolveMachineIdentity as resolveDeviceIdentity } from "@t3tools/contracts/jones/devicePresentation";
 import type {
   OrchestrationV2Subagent,
   OrchestrationV2RemoteTaskChild,

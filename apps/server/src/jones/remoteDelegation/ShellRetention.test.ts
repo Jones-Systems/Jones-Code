@@ -281,7 +281,9 @@ it.effect(
 it.effect("retained lookup errors stay typed and decoding follows successful raw reads", () =>
   Effect.gen(function* () {
     const harness = yield* createRetentionHarness();
-    const failure = new SqlError.SqlError({ reason: new SqlError.LockTimeoutError({ cause: null }) });
+    const failure = new SqlError.SqlError({
+      reason: new SqlError.LockTimeoutError({ cause: null }),
+    });
     let decoded = false;
     const result = yield* loadShellSnapshotParts({
       sql: harness.sql,

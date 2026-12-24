@@ -147,6 +147,7 @@ const testLayerWithTimeline = Layer.mergeAll(
   OrchestratorMcp.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
+        config,
         database,
         threadManagement,
         NodeServices.layer,
