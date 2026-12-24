@@ -331,14 +331,16 @@ describe("held queue expiry", () => {
             const { messages, runs } = yield* f.projection();
             const message = messages.find(({ id }) => id === `async-answer:${requestId}`)!;
             const run = runs.find(({ userMessageId }) => userMessageId === message.id)!;
-            assert.equal(message.creationSource, "server");
+            assert.equal(message.creationSource, "web");
             assert.deepEqual(message.context?.ownerAnswer, { requestId });
             yield* f.putRestartHold(run);
             return { message, run };
           });
         const marked = yield* holdAnswer("marked");
         const unmarked = yield* holdAnswer("unmarked");
-        const { context: _marker, ...beforeMarkers } = unmarked.message;
+        // Before markers, the server also saved the owner's answer under its own name.
+        const { context: _marker, ...answer } = unmarked.message;
+        const beforeMarkers = { ...answer, creationSource: "server" as const };
         yield* rewrite(beforeMarkers);
         assert.isUndefined(
           (yield* f.projection()).messages.find(({ id }) => id === beforeMarkers.id)?.context,
