@@ -269,6 +269,13 @@ An empty retained draft should remain in the sidebar after cancellation.
 The fixture resets its own draft and bridge. Packaged macOS capture and real
 recordings remain unverified.
 
+While Superwhisper is recording or transcribing, plain Enter does the same as the
+idle button when the composer is empty, or when focus is on the page rather than
+a control. It never cancels a capture. Without a recording, Enter keeps its usual
+action, including **Resume thread**. The
+[Enter fixture](../../apps/web/src/jones/superwhisper/SuperwhisperEnterShortcut.browser.test.tsx)
+covers both, and two threads open side by side.
+
 ### Queued-message batch steering
 
 The active thread composer exposes
