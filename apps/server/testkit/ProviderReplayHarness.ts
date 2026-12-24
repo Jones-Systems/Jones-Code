@@ -1229,6 +1229,7 @@ export function layerWithRegistryAndServices<Error>(
     layerEffectWorkerProvided,
     layerEventSinkProvided,
     layerContinuationWorkerProvided,
+    layerContinuationRequests,
     layerCommandOutputHubProvided,
     ThreadCommandExecutor.layer,
     // Upstream's runtime exposes these to the suites that build on the replay harness.

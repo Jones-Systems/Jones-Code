@@ -48,7 +48,12 @@ interface CommandBuilderBase {
   readonly bindAlias?: (
     stored: ReadonlyArray<OrchestrationV2StoredEvent>,
   ) => { readonly alias: ThreadId; readonly threadId: ThreadId } | undefined;
+  /** Jones: dispatches as the owner's app does, where a model pick applies to the next message. */
+  readonly asOwner?: true;
 }
+
+/** Jones: sends a command the way the owner's app does. */
+export const asOwner = (builder: CommandBuilder): CommandBuilder => ({ ...builder, asOwner: true });
 
 /**
  * The runner resolves story aliases for `threadId` (and `peerId`) before calling `build`, so

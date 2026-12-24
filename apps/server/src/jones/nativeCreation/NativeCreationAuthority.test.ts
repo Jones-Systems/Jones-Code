@@ -111,6 +111,7 @@ const fixture = Effect.gen(function* () {
     expiresAt: "2099-01-01T00:00:00Z",
     revokedAt: null,
     lastConnectedAt: null,
+    proofKeyThumbprint: null,
   });
   const grant: Authority.NativeCreationGrant = {
     grantId: guard.grantId,

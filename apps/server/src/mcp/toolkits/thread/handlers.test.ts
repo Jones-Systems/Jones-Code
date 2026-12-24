@@ -664,6 +664,7 @@ it.effect("settlement forwards the authenticated self caller only for its own ag
     );
     expect(client.result).toEqual({ sequence: 10 });
     expect(env.settlements[2]).toEqual({
+      action: "settle",
       threadId: env.threadId,
       commandId: expect.any(String),
       byOwnAgent: false,

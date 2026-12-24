@@ -176,6 +176,8 @@ const boxThreadsWith = (
         Effect.as({ items: [], totalItems: 0, hasMore: false, hasEarlier: false }),
       ),
     listProjectThreads: () => linked.pipe(Effect.map((shell) => [shell] as never)),
+    listActiveThreadPage: () =>
+      linked.pipe(Effect.map((shell) => ({ threads: [shell], total: 1 }) as never)),
     getShellSnapshot: () => linked.pipe(Effect.map((shell) => ({ threads: [shell] }) as never)),
     sendToThread: (input) =>
       Effect.gen(function* () {

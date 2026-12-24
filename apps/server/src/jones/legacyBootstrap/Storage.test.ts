@@ -161,7 +161,7 @@ const setup = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`PRAGMA foreign_keys = ON`;
   // Minimal upstream-owned fixture, matching the production row layout used by this adapter.
-  yield* sql`CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY, payload_json TEXT NOT NULL)`;
+  yield* sql`CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY, payload_json TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT '')`;
   yield* sql`CREATE TABLE orchestration_v2_projection_runs(run_id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,ordinal INTEGER,payload_json TEXT NOT NULL)`;
   yield* sql`CREATE TABLE orchestration_events(sequence INTEGER PRIMARY KEY AUTOINCREMENT,event_id TEXT UNIQUE,command_id TEXT,stream_id TEXT,aggregate_kind TEXT,event_type TEXT,occurred_at TEXT,payload_json TEXT,metadata_json TEXT,application_event_version INTEGER)`;
   yield* sql`CREATE INDEX idx_orch_events_command_id ON orchestration_events(command_id)`;
@@ -184,7 +184,7 @@ const setup = Effect.gen(function* () {
   });
   const publicThreadJson = yield* encodePublicThreadJson(thread);
   const publicRunJson = yield* encodePublicRunJson(run);
-  yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES (${threadId},${publicThreadJson})`;
+  yield* sql`INSERT INTO orchestration_v2_projection_threads(thread_id,payload_json) VALUES (${threadId},${publicThreadJson})`;
   yield* sql`INSERT INTO orchestration_v2_projection_runs VALUES (${runId},${threadId},1,${publicRunJson})`;
   yield* append(claim);
   yield* append(birth);
@@ -369,8 +369,8 @@ it.effect(
       assert.isUndefined(yield* f.store.readRun(runId));
       assert.deepStrictEqual(yield* f.store.readLifecycleByCommandId(birthId), []);
       yield* f.sql`DROP TABLE orchestration_v2_projection_threads`;
-      yield* f.sql`CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY,payload_json TEXT)`;
-      yield* f.sql`INSERT INTO orchestration_v2_projection_threads VALUES (${threadId},${f.publicThreadJson})`;
+      yield* f.sql`CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY,payload_json TEXT, updated_at TEXT NOT NULL DEFAULT '')`;
+      yield* f.sql`INSERT INTO orchestration_v2_projection_threads(thread_id,payload_json) VALUES (${threadId},${f.publicThreadJson})`;
       assert.equal((yield* f.store.readRun(runId))?.run.workspaceRunSetupScript, true);
       assert.deepStrictEqual(yield* f.sql`SELECT * FROM jones_legacy_bootstrap_runs`, before);
       yield* f.sql`DELETE FROM orchestration_v2_projection_runs`;

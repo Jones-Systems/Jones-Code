@@ -255,6 +255,7 @@ function scenario(clients: number, ending: "complete" | "cancel" | "failure", hi
     const applicationEvents = boundedService<
       OrchestrationEventStore.OrchestrationEventStore["Service"]
     >({
+      eventLogId: "test-event-log",
       latestApplicationSequence: Effect.sync(() => committedSequence),
       streamProjectedApplicationEvents: ({ project }) =>
         Stream.unwrap(

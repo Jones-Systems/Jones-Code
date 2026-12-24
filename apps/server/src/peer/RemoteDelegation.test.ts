@@ -1168,6 +1168,7 @@ it.effect("a follow-up is still a task when an old run of its parent cannot be r
         environmentId: box.environmentId,
         threadId: delegated.remoteChild.threadId,
         message: "Now run the slow suite too.",
+        clientRequestId: "follow-up-with-unreadable-old-run",
       });
       expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
       expect(sent.structuredContent).toHaveProperty("taskId");

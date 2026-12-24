@@ -32,7 +32,10 @@ vi.mock("../jones/updates/migrationPlan.ts", () => ({
 vi.mock("../jones/updates/trialStartup.ts", () => ({
   readJonesStartupGateProtocol: candidate.readJonesStartupGateProtocol,
 }));
-vi.mock("../jones/cloud/qualifiedRuntime.ts", () => ({ QUALIFIED_RECOVERY_PROTOCOL: 1 }));
+vi.mock("../jones/cloud/qualifiedRuntime.ts", () => ({
+  QUALIFIED_RECOVERY_PROTOCOL: 1,
+  qualifiedRuntimeSelectionPath: () => "/candidate-fixture/selection.json",
+}));
 vi.mock("../cloud/servicePreflight.ts", () => ({
   runServicePreflight: candidate.runServicePreflight,
 }));

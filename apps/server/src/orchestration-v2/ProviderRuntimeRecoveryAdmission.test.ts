@@ -154,6 +154,7 @@ it.effect.each([
         Layer.mock(Worker.OrchestrationEffectWorkerV2)({ runRecoveryOnce: Effect.succeed(false) }),
         Layer.mock(Projections.ProjectionStoreV2)({
           getRecoveryThreadIds: () => Effect.succeed([threadId]),
+          endDeletedThreadProviderWork: Effect.void,
           getRuntimeRecoveryProjection: () => Effect.succeed(projection),
           getThreadRecords: () =>
             Effect.succeed(

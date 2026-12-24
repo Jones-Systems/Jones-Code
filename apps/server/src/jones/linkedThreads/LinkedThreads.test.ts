@@ -58,14 +58,14 @@ const insertThread = (id: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const payload = encodeThread(idleThreadProjection(liveThreadShell(ThreadId.make(id))).thread);
-    yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES (${id}, NULL, ${payload})`;
+    yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES (${id}, NULL, ${payload}, NULL)`;
   });
 const setup = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`PRAGMA journal_mode = WAL`;
   yield* migration;
   yield* mirrorRevision;
-  yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, payload_json TEXT NOT NULL)`;
+  yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, payload_json TEXT NOT NULL, updated_at TEXT)`;
   for (const id of ["a", "b", "c"]) yield* insertThread(id);
 });
 const shell = (id: ThreadId) =>

@@ -249,13 +249,13 @@ it.effect.each(["retry", "link first", "unlink first", "handoff first"] as const
                 yield* migration;
                 yield* mirrorRevision;
                 const sql = yield* SqlClient.SqlClient;
-                yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, payload_json TEXT NOT NULL)`;
+                yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, payload_json TEXT NOT NULL, updated_at TEXT)`;
                 const encodeThread = encodeEffectFromJsonStringRecordedAppThreadJson;
                 for (const id of [origin, target]) {
                   const payload = yield* encodeThread(
                     idleThreadProjection(liveThreadShell(id)).thread,
                   );
-                  yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES (${id}, NULL, ${payload})`;
+                  yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES (${id}, NULL, ${payload}, NULL)`;
                 }
               }),
             ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" }))),
@@ -1030,11 +1030,11 @@ it.effect(
         yield* migration;
         yield* mirrorRevision;
         const sql = yield* SqlClient.SqlClient;
-        yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, payload_json TEXT NOT NULL)`;
+        yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, payload_json TEXT NOT NULL, updated_at TEXT)`;
         const payload = yield* encodeEffectFromJsonStringRecordedAppThreadJson(
           idleThreadProjection(liveThreadShell(origin)).thread,
         );
-        yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES (${origin}, NULL, ${payload})`;
+        yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES (${origin}, NULL, ${payload}, NULL)`;
       }),
     ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })));
     const links = Links.layer.pipe(

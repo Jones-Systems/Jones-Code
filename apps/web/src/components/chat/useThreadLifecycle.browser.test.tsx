@@ -272,8 +272,11 @@ it("renders the actual descendant approval card from the lifecycle footer and op
     },
   });
   await screen.getByRole("button", { name: "Open", exact: true }).click();
+  // This client has not paired the child's environment, so it opens through the parent's.
   await vi.waitFor(() =>
-    expect(screen.router?.state.location.pathname).toBe("/approval-remote/approval-child"),
+    expect(screen.router?.state.location.pathname).toBe(
+      "/linked/environment%3Atest/approval-remote/approval-child",
+    ),
   );
 });
 

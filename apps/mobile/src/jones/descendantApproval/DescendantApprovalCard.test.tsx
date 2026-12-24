@@ -217,7 +217,7 @@ describe("DescendantApprovalCard", () => {
     const response = Promise.withResolvers<AtomCommandResult<unknown, unknown>>();
     harness.dispatch.mockReturnValue(response.promise);
     screen.render();
-    expect(screen.container.textContent).toContain("Approval needed");
+    expect(screen.container.textContent).toContain("APPROVAL NEEDED");
     expect(screen.container.textContent).toContain(approval.detail);
     expect(screen.container.textContent).not.toContain("Allow session");
     await act(async () => {
@@ -301,7 +301,7 @@ describe("DescendantApprovalCard", () => {
       expect(screen.container.textContent).not.toContain(
         "The provider process for this request is no longer available",
       );
-      expect(screen.container.textContent).not.toContain("Approval needed");
+      expect(screen.container.textContent).not.toContain("APPROVAL NEEDED");
       if (reason !== "resolved") {
         expect(screen.container.textContent).toContain(approval.detail);
         expect(screen.button("Run once").disabled).toBe(true);

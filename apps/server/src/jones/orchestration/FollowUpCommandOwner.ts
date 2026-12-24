@@ -89,7 +89,11 @@ export const make = Effect.fn("CoreFollowUpCommandOwner.make")(function* <E>(
     )
       return yield* denied();
     const parent = yield* projections
-      .getThreadRecords(captured.thread.threadId, ["runs", "providerThreads"])
+      .getThreadRecords(captured.thread.threadId, ["runs", "providerThreads"], {
+        // Every run followUpOwnerRun can pick, so an unreadable older run cannot hold this one.
+        runStatuses: ["preparing", "starting", "running", "waiting"],
+        includeLatestExecutedRun: true,
+      })
       .pipe(Effect.mapError(failed));
     const run = parent.runs.find((run) => run.id === runId);
     if (

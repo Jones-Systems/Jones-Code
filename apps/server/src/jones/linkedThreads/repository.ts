@@ -51,7 +51,7 @@ export const sideChats = Effect.fn("LinkedThreadsRepository.sideChats")(function
       AND deleted_at IS NULL
       AND json_extract(payload_json, '$.lineage.sideChat') = 1
       AND json_extract(payload_json, '$.lineage.parentThreadId') = ${parent.threadId}
-    ORDER BY json_extract(payload_json, '$.updatedAt') DESC, thread_id DESC
+    ORDER BY updated_at DESC, thread_id DESC
     LIMIT ${limit}`;
   return rows.map((row) => {
     const threadId = ThreadId.make(row.thread_id);

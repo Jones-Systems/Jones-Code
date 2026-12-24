@@ -198,7 +198,8 @@ export function scanPickerSourceGraph(entry: string) {
         const exports = JSON.parse(
           NodeFS.readFileSync(NodePath.join(workspace, "package.json"), "utf8"),
         ).exports;
-        const target = exports[subpath]?.import ?? exports[subpath]?.default;
+        const entry = exports[subpath];
+        const target = typeof entry === "string" ? entry : (entry?.import ?? entry?.default);
         proof(
           typeof target === "string" && target.startsWith("./src/"),
           `Unknown workspace source export: ${name}`,

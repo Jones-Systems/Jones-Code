@@ -760,7 +760,10 @@ it.layer(layer)("direct history-page metadata selection", (it) => {
           assert.strictEqual(JSON.stringify(actual), JSON.stringify(expected));
           assert.isTrue(
             selectionMetadata(observation.queries).some(
-              ({ rows }) => rows !== null && rows >= 1000,
+              ({ query, rows }) =>
+                (rows ?? 0) >= 1000 ||
+                // The full timeline index arrives as one packed row.
+                (rows === 1 && query.includes("json_group_array")),
             ),
             JSON.stringify({
               shape,

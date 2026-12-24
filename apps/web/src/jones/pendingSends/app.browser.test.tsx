@@ -45,7 +45,7 @@ import { pendingSends } from "./store";
 import { pendingNewThread } from "./newThread";
 import { sendPendingTurn } from "./send";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
-import { readThreadShell } from "../../state/entities";
+import { readThreadShell, waitForThreadShell } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
 // Load the lazy chat UI during collection so module loading doesn't consume the recovery deadline.
 import "../../components/ChatView";
@@ -266,7 +266,10 @@ it("opens an uncreated pending target, keeps Retry, then replaces it with one au
   const messageId = MessageId.make("pending-fanout-message");
   const text = "Unique uncreated target message";
   const createdAt = "2026-03-17T19:12:28.000Z";
-  const template = readThreadShell(scopeThreadRef(ENVIRONMENT_ID, thread.id))!;
+  const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  // The thread's detail can open the composer before the shell list arrives.
+  await waitForThreadShell(threadRef);
+  const template = readThreadShell(threadRef)!;
   const input = {
     threadId: targetThreadId,
     message: { messageId, role: "user" as const, text, attachments: [] },

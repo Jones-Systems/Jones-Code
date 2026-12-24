@@ -840,7 +840,12 @@ export const make = Effect.gen(function* () {
         // A run this pass cuts ends its own cards below. A background subagent's belong to no run.
         const inCutRun = (runId: RunId | null) => runs.some((run) => run.id === runId);
         const node = projection.nodes.find((candidate) => candidate.id === request.nodeId);
-        if (node !== undefined && !inCutRun(node.runId)) {
+        if (
+          node !== undefined &&
+          !inCutRun(node.runId) &&
+          // Jones: a kept question still waits on its node.
+          !questions.some((question) => question.nodeId === node.id)
+        ) {
           events.push({
             id: yield* allocateEventId(),
             type: "node.updated",

@@ -40,6 +40,8 @@ interface Hold {
   readonly ownerAttempt?: OrchestrationV2Run["activeAttemptId"];
   readonly failureSequence?: number | undefined;
   readonly preparationInterrupt?: string;
+  /** Sent while a worktree setup that no one stopped still needed Retry. */
+  readonly behindPreparation?: OrchestrationV2Run["status"];
 }
 interface Trace {
   run: OrchestrationV2Run;
@@ -126,6 +128,22 @@ export function classifyAutomaticQueueHolds(input: {
     if (trace === undefined) {
       const blockers = [...traces.values()].filter((candidate) => active(candidate.run));
       const receipt = stored.commandId === null ? undefined : receipts.get(stored.commandId);
+      const lastExecuted = [...traces.values()]
+        .filter((candidate) => candidate.executed !== undefined)
+        .sort((left, right) => right.executed! - left.executed!)[0];
+      const behindPreparation =
+        run.status === "queued" &&
+        run.queueHeld === true &&
+        receipt?.command_type === "message.dispatch" &&
+        receipt.result_sequence >= sequence &&
+        blockers.length === 0 &&
+        lastExecuted !== undefined &&
+        (lastExecuted.run.status === "interrupted" || lastExecuted.run.status === "failed") &&
+        lastExecuted.run.startedAt === null &&
+        lastExecuted.run.workspacePreparation?.type === "worktree" &&
+        !stopped.has(lastExecuted.run.id)
+          ? lastExecuted
+          : undefined;
       trace = {
         run,
         birth: sequence,
@@ -144,7 +162,20 @@ export function classifyAutomaticQueueHolds(input: {
           ),
         ...(blockers.length === 1 ? { blocker: blockers[0]!.run.id } : {}),
         ...(active(run) ? { executed: sequence } : {}),
-        ...(run.queueHeld === true ? { hold: { sequence } } : {}),
+        ...(run.queueHeld === true
+          ? {
+              hold:
+                behindPreparation === undefined
+                  ? { sequence }
+                  : {
+                      sequence,
+                      ownerId: behindPreparation.run.id,
+                      ownerAttempt: behindPreparation.run.activeAttemptId,
+                      failureSequence: behindPreparation.failure,
+                      behindPreparation: behindPreparation.run.status,
+                    },
+            }
+          : {}),
       };
       traces.set(run.id, trace);
     } else {
@@ -261,7 +292,9 @@ export function classifyAutomaticQueueHolds(input: {
     if (
       trace === undefined ||
       hold?.ownerId === undefined ||
-      (hold.failureSequence === undefined && hold.preparationInterrupt === undefined) ||
+      (hold.failureSequence === undefined &&
+        hold.preparationInterrupt === undefined &&
+        hold.behindPreparation === undefined) ||
       !sameIdentity(trace.run, current) ||
       trace.run.status !== "queued" ||
       trace.run.queueHeld !== true ||
@@ -295,13 +328,15 @@ export function classifyAutomaticQueueHolds(input: {
       if (
         recovery.current.id !== hold.ownerId ||
         recovery.current.status !==
-          (hold.preparationInterrupt === undefined ? "failed" : "interrupted") ||
+          (hold.behindPreparation ??
+            (hold.preparationInterrupt === undefined ? "failed" : "interrupted")) ||
         recovery.current.workspacePreparation === undefined ||
         recovery.current.activeAttemptId !== hold.ownerAttempt
       )
         continue;
     } else if (
       hold.preparationInterrupt !== undefined ||
+      hold.behindPreparation !== undefined ||
       recovered.executed === undefined ||
       recovered.executed <= hold.sequence ||
       recovery.stored.sequence <= hold.sequence

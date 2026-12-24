@@ -156,7 +156,7 @@ it("leaves a non-Latin key to a shortcut configured on it", async () => {
     write: async () => {},
   });
   const keybindings = compileResolvedKeybindingsConfig([
-    { key: "j", command: "thread.jump.1", when: "rightPanelOpen" },
+    { key: "j", command: "rightPanel.toggle", when: "rightPanelOpen" },
   ]);
   const get = appAtomRegistry.get.bind(appAtomRegistry);
   using _keybindings = vi

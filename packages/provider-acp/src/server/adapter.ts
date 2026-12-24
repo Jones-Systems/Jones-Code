@@ -191,6 +191,7 @@ import {
 } from "@t3tools/provider-core/server/notification";
 import {
   makeProviderFailure,
+  PROVIDER_PROCESS_EXIT_CODES,
   makeProviderRetryTurnItem,
 } from "@t3tools/provider-core/server/failure";
 import { acpSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
@@ -4397,7 +4398,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           yield* finalizeTurn(
             context,
             "failed",
-            recognized !== undefined && recognized.code !== null
+            recognized !== undefined &&
+              recognized.code !== null &&
+              !PROVIDER_PROCESS_EXIT_CODES.has(recognized.code)
               ? recognized
               : makeProviderFailure({ class: "transport_error", cause: error }),
           );

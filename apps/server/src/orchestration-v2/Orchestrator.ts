@@ -20342,20 +20342,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     // A failed start has no provider turn. Background work still belongs
     // to the provider thread, so Stop reaches its latest accepted turn.
-    const providerTurn =
-      providerTurns.findLast(
-        (candidate) =>
-          candidate.runAttemptId === run.activeAttemptId &&
-          (run.status === "running" ||
-            candidate.status === "running" ||
-            hasBackgroundWork ||
-            retainedGoalStop),
-      ) ??
-      (hasBackgroundWork || retainedGoalStop
+    const ownProviderTurn = providerTurns.findLast(
+      (candidate) =>
+        candidate.runAttemptId === run.activeAttemptId &&
+        (run.status === "running" ||
+          candidate.status === "running" ||
+          hasBackgroundWork ||
+          retainedGoalStop),
+    );
+    const retainedProviderTurn =
+      ownProviderTurn === undefined && (hasBackgroundWork || retainedGoalStop)
         ? (yield* loadProjectionForCommand(command, ["providerTurns"], {
             providerTurnThreadIds: [providerThread.id],
             latestProviderTurnOnly: true,
           })).providerTurns[0]
+        : undefined;
+    // A running run without its own turn is still starting. An ended turn of an earlier run cannot
+    // answer its Stop, so cancel the start instead of waiting on that turn.
+    const providerTurn =
+      ownProviderTurn ??
+      (hasBackgroundWork || run.status !== "running" || retainedProviderTurn?.status === "running"
+        ? retainedProviderTurn
         : undefined);
     if (options?.requireLiveSession === true) {
       if (

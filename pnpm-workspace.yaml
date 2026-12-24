@@ -555,7 +555,6 @@ minimumReleaseAgeExclude:
   - "ai@7.0.187"
   - "alchemy@2.0.0-beta.88"
   - "effect@4.2.0"
-  - "electron@44.12.2"
   - "enhanced-resolve@5.27.2"
   - "generaltranslation@12.0.0"
   - "globster@1.0.1"

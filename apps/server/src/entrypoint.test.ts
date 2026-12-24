@@ -11,6 +11,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { renderBootServiceUnit } from "./cloud/bootService.ts";
+import { JONES_BOOT_SERVICE_IDENTITY } from "./jones/hostService/identity.ts";
 import { isEntrypoint } from "./entrypoint.ts";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 
@@ -113,7 +114,13 @@ describe("t3 CLI", () => {
       const baseDir = NodePath.join(dir, "t3-home");
       const stateDir = NodePath.join(baseDir, "userdata");
       const binDir = NodePath.join(dir, "bin");
-      const unitPath = NodePath.join(dir, ".config", "systemd", "user", "t3code.service");
+      const unitPath = NodePath.join(
+        dir,
+        ".config",
+        "systemd",
+        "user",
+        JONES_BOOT_SERVICE_IDENTITY.systemdUnitFile,
+      );
       const calls = NodePath.join(dir, "calls.log");
       for (const path of [stateDir, binDir, NodePath.dirname(unitPath)]) {
         NodeFS.mkdirSync(path, { recursive: true });
@@ -123,12 +130,15 @@ describe("t3 CLI", () => {
       database.close();
       NodeFS.writeFileSync(
         unitPath,
-        renderBootServiceUnit({
-          program: ["/usr/bin/t3", "__service-launcher"],
-          baseDir,
-          logPath: NodePath.join(dir, "boot-service.log"),
-          unitPath,
-        }),
+        renderBootServiceUnit(
+          {
+            program: ["/usr/bin/t3", "__service-launcher"],
+            baseDir,
+            logPath: NodePath.join(dir, "boot-service.log"),
+            unitPath,
+          },
+          JONES_BOOT_SERVICE_IDENTITY,
+        ),
       );
       // Closing an SSH session sends SIGHUP; sending it from the stop step needs no timing.
       NodeFS.writeFileSync(

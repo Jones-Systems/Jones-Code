@@ -248,8 +248,8 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
       });
       // Three thin Shell lookups revalidate the caller; one payload lookup validates this delivery.
       // Reviewed raw-SQL hashes are independent of the builder. The shell hash follows upstream's
-      // Shell query, re-pinned at 8f712c20, which binds one fewer idle /compact filter.
-      const shellDigest = "ebd59306bf70fe637cc1d296be69d28323bd36a97858287ede019b605148cd93";
+      // Shell query, re-pinned at ba148309.
+      const shellDigest = "437b266e6cdacab6a058377bea0f45ef74d32322902e46cb4c9455d1035cba05";
       const payloadDigest = "d4a13a6526b48adeb6863f36f7d3cb010b032dd94f39902d9b063bc60a03ded8";
       const shellParameters = [
         "/compact",
@@ -267,7 +267,12 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
         {
           digest: shellDigest,
           parameters: shellParameters,
-          ancestry: ["sql.transaction", "OrchestratorV2.getThreadShell", "mcp.loadCaller"],
+          ancestry: [
+            "sql.transaction",
+            "OrchestratorV2.getThreadShell",
+            "mcp.loadCaller",
+            "McpToolAccess.callerOnceActive",
+          ],
         },
         {
           digest: shellDigest,

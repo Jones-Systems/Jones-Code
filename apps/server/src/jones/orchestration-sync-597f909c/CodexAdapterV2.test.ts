@@ -22704,11 +22704,18 @@ describe("CodexAdapter post-settle continuation (Jones retained)", () => {
             prompt: "€review do it",
             sentPrompt: "$review do it",
           }),
+          // Neither mention names an enabled skill, so the steer still goes out.
+          {
+            type: "expect_outbound",
+            label: "skills/list",
+            frame: { id: 4, method: "skills/list", params: { cwds: ["/workspace"] } },
+          },
+          { type: "emit_inbound", label: "skills/list", frame: { id: 4, result: { data: [] } } },
           {
             type: "expect_outbound",
             label: "turn/steer",
             frame: {
-              id: 4,
+              id: 5,
               method: "turn/steer",
               params: {
                 clientUserMessageId: "message-skill-sigil-steer",
@@ -22721,7 +22728,7 @@ describe("CodexAdapter post-settle continuation (Jones retained)", () => {
           {
             type: "emit_inbound",
             label: "turn/steer",
-            frame: { id: 4, result: { turnId: nativeTurnId } },
+            frame: { id: 5, result: { turnId: nativeTurnId } },
           },
         ],
       });

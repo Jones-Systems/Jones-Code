@@ -629,15 +629,15 @@ describe("ThreadPullRequestServiceV2 reads", () => {
       // non-refresh request ahead of them must still become a refresh when they join it.
       const turnEnd = [
         { type: "thread.metadata-updated", threadId: thread.id, payload: thread },
-        { type: "checkpoint.captured", threadId: thread.id },
-        { type: "checkpoint.captured", threadId: thread.id },
-        { type: "run.updated", threadId: thread.id, payload: { status: "completed" } },
-        { type: "checkpoint.captured", threadId: otherThread.id },
-        { type: "run.updated", threadId: otherThread.id, payload: { status: "completed" } },
+        checkpointCapturedEvent(thread.id),
+        checkpointCapturedEvent(thread.id),
+        runCompletedEvent(thread),
+        checkpointCapturedEvent(otherThread.id),
+        runCompletedEvent(otherThread),
       ] as Array<OrchestrationV2DomainEvent>;
       // Arrives during the thread's own lookup, which may already have read the old host state.
       const duringLookup = [
-        { type: "checkpoint.captured", threadId: thread.id },
+        checkpointCapturedEvent(thread.id, "stale"),
         { type: "thread.metadata-updated", threadId: thread.id, payload: thread },
       ] as unknown as Array<OrchestrationV2DomainEvent>;
       const activation = yield* Deferred.make<void>();
@@ -1048,10 +1048,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
         const sweepLookups = lookups.map((lookup) => lookup.branch).toSorted();
 
         // The child's own turn still discovers its pull request.
-        yield* Queue.offer(domainEvents, {
-          type: "checkpoint.captured",
-          threadId: child.id,
-        } as OrchestrationV2DomainEvent);
+        yield* Queue.offer(domainEvents, runCompletedEvent(child));
         yield* Deferred.await(childLookup);
         yield* service.drain;
 
@@ -1861,7 +1858,10 @@ describe("ThreadPullRequestServiceV2 reads", () => {
           updatedAt: "2026-08-01T00:00:00.000Z",
         };
         const runId = RunId.make("run:turn-thread");
-        const checkpointCaptured = (key: string): OrchestrationV2DomainEvent => ({
+        const checkpointCaptured = (
+          key: string,
+          status: "ready" | "stale" = "ready",
+        ): OrchestrationV2DomainEvent => ({
           type: "checkpoint.captured",
           id: EventId.make(`event:checkpoint:${key}`),
           threadId: thread.id,
@@ -1876,7 +1876,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
             ordinalWithinScope: 0,
             appRunOrdinal: null,
             ref: CheckpointRef.make(`checkpoint-ref:${key}`),
-            status: "ready",
+            status,
             files: [],
             capturedAt: NOW,
           },
@@ -1962,7 +1962,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
           Stream.concat(Stream.fromEffectDrain(Deferred.await(startFollowUp))),
           Stream.concat(Stream.make(metadataUpdated("follow-up"))),
           Stream.concat(Stream.fromEffectDrain(Deferred.await(lookupStarted))),
-          Stream.concat(Stream.make(checkpointCaptured("follow-up"))),
+          Stream.concat(Stream.make(checkpointCaptured("follow-up", "stale"))),
           Stream.concat(Stream.fromEffectDrain(Deferred.succeed(queuedDuringLookup, undefined))),
           Stream.concat(Stream.never),
         );
@@ -2077,11 +2077,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
       createdAt: "2026-08-01T00:00:00.000Z",
       updatedAt: "2026-08-01T00:00:00.000Z",
     };
-    const turnEnd = {
-      type: "run.updated",
-      threadId: backoffThread.id,
-      payload: { status: "completed" },
-    } as unknown as OrchestrationV2DomainEvent;
+    const turnEnd = runCompletedEvent(backoffThread);
     const providerError = (
       reason: SourceControlProviderError["reason"],
       detail: string,

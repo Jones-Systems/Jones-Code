@@ -53,7 +53,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
-import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 
 declare module "node:sqlite" {
@@ -1672,6 +1672,7 @@ it.effect("Stop ends a stuck native subagent that shares the parent's live sessi
     });
     yield* providerSessions.open({
       threadId,
+      revalidateStartAdmission: Effect.void,
       providerSessionId: sessionId,
       modelSelection,
       runtimePolicy: {
@@ -4888,22 +4889,33 @@ it.effect.each<{
           Effect.map((session) => ({
             ...session,
             forkThread: (fork) =>
-              Effect.sync(() => {
+              Effect.gen(function* () {
                 providerCalls.push({
                   forkedFromTurnId: fork.providerTurnId,
                   sourceTurnIds: fork.sourceProviderTurns?.map((turn) => turn.id),
                 });
-                return {
-                  ...fork.sourceProviderThread,
-                  id: ProviderThreadId.make("provider-thread:forked"),
+                const lifecycle = input.runtimeLifecycle!;
+                const runtimeGeneration = yield* lifecycle.reserve(fork.targetThreadId);
+                const providerThread = {
+                  ...fork.targetProviderThread!,
                   appThreadId: fork.targetThreadId,
-                  providerSessionId: input.providerSessionId,
+                  forkedFrom: {
+                    providerThreadId: fork.sourceProviderThread.id,
+                    providerTurnId: fork.providerTurnId!,
+                  },
                   nativeThreadRef: {
                     driver: adapter.driver,
                     nativeId: "native:forked",
                     strength: "strong" as const,
                   },
                 };
+                return yield* lifecycle.bind({
+                  providerThread,
+                  runtimeGeneration,
+                  ...ProviderAdapter.identityForRequest(
+                    ProviderAdapter.requestedRuntimeIdentity(modelSelection, adapter.driver),
+                  ),
+                });
               }),
             startTurn: (turn) =>
               Effect.sync(() => {

@@ -2190,6 +2190,8 @@ it("a model picked for an existing thread reaches the server before any message 
     dispatchedCommands().filter((command) => command.type === "thread.model-selection.set");
 
   await page.getByRole("button", { name: "GPT-5.4", exact: true }).click();
+  // The picker opens on favorites, which are empty here, until you search.
+  await userEvent.type(page.getByPlaceholder("Search models..."), "GPT-5.5");
   await page.getByRole("option", { name: /GPT-5\.5/ }).click();
   await vi.waitFor(() =>
     expect(modelSets()).toEqual([
@@ -2205,6 +2207,7 @@ it("a model picked for an existing thread reaches the server before any message 
   await app.router.navigate({ href: `/${ENVIRONMENT_ID}/${aliasThread.id}` });
   await expect.element(page.getByText("Answer 0 for thread-model-alias.")).toBeVisible();
   await page.getByRole("button", { name: "GPT-5.4", exact: true }).click();
+  await userEvent.type(page.getByPlaceholder("Search models..."), "GPT-5.4");
   await page.getByRole("option", { name: /GPT-5\.4/ }).click();
   await vi.waitFor(() =>
     expect(modelSets().at(-1)).toEqual(
@@ -2295,6 +2298,7 @@ async function openBootstrapThread(codex: Record<string, unknown>) {
 
 // `t3` in a folder makes one empty thread there on Codex, whether or not Codex is installed.
 it("the empty thread the server made on Codex uses the agent that is set up", async () => {
+  await using _viewport = await chatViewport();
   await using _app = await openBootstrapThread({
     ...CODEX_PROVIDER,
     installed: false,
@@ -2305,7 +2309,9 @@ it("the empty thread the server made on Codex uses the agent that is set up", as
     setup: { canAuthenticate: true, canInstall: true },
   });
 
-  await expect.element(page.getByRole("button", { name: /Opus 4\.6/ })).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Claude Opus 4.6", exact: true }))
+    .toBeVisible();
   await expect
     .element(page.getByRole("button", { name: "GPT-5.4", exact: true }))
     .not.toBeInTheDocument();

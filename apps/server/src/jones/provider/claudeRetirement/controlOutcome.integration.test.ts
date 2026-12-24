@@ -300,7 +300,14 @@ it.effect.each(["rejected", "silent"] as const)(
         const admissionRun = createdAdmission.event.payload;
         assert.notEqual(admissionRun.id, run.id);
         assert.ok(admissionRun.activeAttemptId);
-        const failedReceipt = Option.getOrThrow(yield* Fiber.join(failedAdmission));
+        // The start waits a bounded time for the old process to exit before it is refused.
+        const passTime = TestClock.adjust("5 seconds").pipe(
+          Effect.andThen(TestClock.withLive(Effect.sleep("20 millis"))),
+          Effect.forever,
+        );
+        const failedReceipt = Option.getOrThrow(
+          yield* Fiber.join(failedAdmission).pipe(Effect.raceFirst(passTime)),
+        );
         assert.ok(failedReceipt.event.type === "run.updated");
         assert.equal(failedReceipt.event.runId, admissionRun.id);
         assert.equal(failedReceipt.event.payload.id, admissionRun.id);

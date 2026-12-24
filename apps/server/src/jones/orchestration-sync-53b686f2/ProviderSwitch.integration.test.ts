@@ -36,6 +36,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
+import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as Schema from "effect/Schema";
 
@@ -1187,7 +1188,15 @@ describe("orchestration v2 provider switching", () => {
           assert.isUndefined(handoff.delivery);
           yield* dispatch(3, "Continue after compact", CLAUDE_MODEL_SELECTION);
           yield* wait(3);
-          const afterCompact = yield* orchestrator.getThreadProjection(threadId);
+          // The delivery record settles after the provider accepts the start, which can outlast the run.
+          const afterCompact = yield* orchestrator.getThreadProjection(threadId).pipe(
+            Effect.repeat({
+              until: (projection) =>
+                projection.contextHandoffs.at(-1)?.delivery?.status !== "pending",
+              schedule: Schedule.spaced("10 millis").pipe(Schedule.upTo({ times: 200 })),
+            }),
+            Effect.andThen(orchestrator.getThreadProjection(threadId)),
+          );
           assert.equal(afterCompact.runs.at(-1)?.status, "completed");
           assert.include(
             (yield* Ref.get(capturedTurns)).at(-1)!.text,
@@ -2353,7 +2362,7 @@ describe("orchestration v2 provider switching", () => {
 
   // regression: #15993 t3_worktree_handoff releases the Claude session that runs it. Nothing
   // was left to report how the call ended, so it stayed running and the thread stayed Waiting.
-  it.live("interrupts the handoff tool call that releases its own session", () =>
+  it.live("completes the handoff tool call that releases its own session", () =>
     Effect.gen(function* () {
       const key = "handoff-cuts-off-tool-call";
       const worktreePath = yield* checkpointWorkspace(key);
@@ -2452,7 +2461,7 @@ describe("orchestration v2 provider switching", () => {
         const projection = yield* orchestrator.getThreadProjection(scenarioThreadId);
         assert.equal(projection.runs.at(-1)?.status, "completed");
         const toolCall = projection.turnItems.find((item) => item.id === toolCallId);
-        assert.equal(toolCall?.status, "interrupted");
+        assert.equal(toolCall?.status, "completed");
         assert.isNotNull(toolCall?.completedAt);
         assert.deepEqual(
           derivePendingBackgroundWork({

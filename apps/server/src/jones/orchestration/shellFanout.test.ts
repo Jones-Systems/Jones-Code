@@ -73,6 +73,7 @@ const composedPair = Effect.fn("shellFanout.composedPair")(function* (input: {
   const applicationEvents = boundedService<
     OrchestrationEventStore.OrchestrationEventStore["Service"]
   >({
+    eventLogId: "test-event-log",
     latestApplicationSequence: Effect.sync(input.version),
     streamProjectedApplicationEvents: ({ project }) =>
       Stream.unwrap(
@@ -337,6 +338,7 @@ for (const clients of [1, 2, 8, 32]) {
         const applicationEvents = boundedService<
           OrchestrationEventStore.OrchestrationEventStore["Service"]
         >({
+          eventLogId: "test-event-log",
           latestApplicationSequence: Effect.sync(() => committedSequence),
           streamProjectedApplicationEvents: ({ project }) => live.pipe(Stream.map(project)),
         });

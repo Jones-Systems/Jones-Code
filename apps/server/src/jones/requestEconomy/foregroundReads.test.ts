@@ -421,6 +421,7 @@ it.layer(layerSuite, { excludeTestServices: true })("foreground reads", (it) => 
         Effect.provideService(
           OrchestrationEventStore.OrchestrationEventStore,
           boundedService<OrchestrationEventStore.OrchestrationEventStore["Service"]>({
+            eventLogId: "test-event-log",
             latestApplicationSequence: Effect.sync(() => applicationSequence),
             streamProjectedApplicationEvents: ({ project }) => live.pipe(Stream.map(project)),
           }),

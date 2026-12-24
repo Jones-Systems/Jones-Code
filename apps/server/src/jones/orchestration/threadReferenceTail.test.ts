@@ -167,8 +167,7 @@ const tracePayloadStatements = () => {
   const isMetadata = (query: string) =>
     query
       .replace(/\s+/g, " ")
-      .trim()
-      .startsWith(
+      .includes(
         "SELECT item.rowid AS rowid, item.turn_item_id, item.run_id, item.node_id, item.type, item.status, item.ordinal,",
       ) && query.includes("FROM orchestration_v2_projection_turn_items AS item");
   const capture: Statement.Transformer = (statement, _sql, _fiber, span) => {

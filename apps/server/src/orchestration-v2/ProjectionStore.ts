@@ -6,6 +6,7 @@ import {
   readMissingInterruptRequests,
 } from "../jones/orchestration/historyPaging.ts";
 import { makeMemoryLayer } from "../jones/orchestration/MemoryProjectionStore.ts";
+import { overlayThreadUpdatedAt } from "../jones/orchestration/threadUpdatedAt.ts";
 import { rollbackProviderInstance } from "../jones/threadConfiguration/executionSelection.ts";
 import { queuedOwnerMessageSql } from "../jones/orchestration/QueuedOwnerMessage.ts";
 import {
@@ -2214,16 +2215,6 @@ const encodeForkRunIds = Schema.encodeEffect(forkRunIdsJson);
 const decodeThreadPayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2AppThreadJsonSchema),
 );
-
-const overlayThreadUpdatedAt = <T extends { readonly updatedAt: DateTime.Utc }>(
-  thread: T,
-  updatedAtColumn: string,
-): T => {
-  const updatedAt = Option.getOrElse(DateTime.make(updatedAtColumn), () => thread.updatedAt);
-  return DateTime.toEpochMillis(thread.updatedAt) === DateTime.toEpochMillis(updatedAt)
-    ? thread
-    : { ...thread, updatedAt };
-};
 
 const decodeThreadRow = (row: ThreadPayloadRow) =>
   decodeThreadPayload(row.payload_json).pipe(

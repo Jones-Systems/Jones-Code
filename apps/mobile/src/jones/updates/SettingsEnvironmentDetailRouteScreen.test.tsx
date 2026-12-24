@@ -43,6 +43,7 @@ vi.mock("../../components/ui/ListActionRow", () => ({
     </button>
   ),
 }));
+vi.mock("../../components/ui/ListRow", () => ({ ListRow: Children }));
 vi.mock("../../components/ProviderIcon", () => ({ ProviderIcon: () => null }));
 vi.mock("../../lib/openExternalUrl", () => ({ tryOpenExternalUrl: vi.fn() }));
 vi.mock("../../features/connection/ConnectionEnvironmentRow", () => ({

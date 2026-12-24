@@ -3,7 +3,7 @@ import { ScheduledTaskId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ChatAttachmentId, ChatFileAttachment } from "@t3tools/contracts/chatAttachment";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ProviderEventBuilder } from "../testkit/story/ProviderEvents.ts";
-import { Provider, Story, Thread } from "../testkit/story/Story.ts";
+import { asOwner, Provider, Story, Thread } from "../testkit/story/Story.ts";
 import * as Effect from "effect/Effect";
 
 describe("Spec: Provider Switch & Context Handoff", () => {
@@ -289,8 +289,10 @@ describe("Spec: Provider Switch & Context Handoff", () => {
         ]),
         Story.when(Thread.send(t1, "active request")),
         Story.turnStarts(t1, /active request/),
+        // Jones: a Steer changes the model only after the owner picked it.
+        Story.when(asOwner(Thread.setModel(t1, claudeModel))),
         Story.when(Thread.queue(t1, "continue on Claude", { modelSelection: claudeModel })),
-        Story.when(Thread.promoteQueued(t1)),
+        Story.when(asOwner(Thread.promoteQueued(t1))),
         Story.turnInterrupts(t1),
         Story.call(codex.unloadThread, { threadId: t1 }),
         Story.succeed(codex.unloadThread),
@@ -525,7 +527,8 @@ describe("Spec: Provider Switch & Context Handoff", () => {
             written.map(({ delivery, history }) => [delivery?.status, history !== undefined]),
             [
               [undefined, true],
-              ["pending", false],
+              // Jones checks the handoff again before delivery and stores the body it rebuilds.
+              ["pending", true],
               ["inline", false],
             ],
           );

@@ -122,6 +122,12 @@ const sessionInfo = {
   location: { directory: WORK },
 };
 
+const automationRules = ["create", "update", "pause", "resume", "delete"].map((name) => ({
+  action: `automation_${name}`,
+  resource: "*",
+  effect: "deny",
+}));
+
 // A turn starts, the event stream ends, and the reconnect backfills the turn's end from history.
 const entries: ReadonlyArray<ProviderReplayEntry> = [
   out("event.subscribe"),
@@ -133,9 +139,15 @@ const entries: ReadonlyArray<ProviderReplayEntry> = [
   replyData("permission.list", []),
   out("session.form.list", { sessionID: SESSION }),
   replyData("session.form.list", []),
+  out("session.active"),
+  replyData("session.active", {}),
   out("session.update", {
     sessionID: SESSION,
-    permissions: [...sessionInfo.permissions, { action: "t3u-*", resource: "*", effect: "deny" }],
+    permissions: [
+      ...sessionInfo.permissions,
+      { action: "t3u-*", resource: "*", effect: "deny" },
+      ...automationRules,
+    ],
   }),
   reply("session.update", null),
   out("session.instructions.entry.put", { sessionID: SESSION, key: "t3-code", value: "<any>" }),
@@ -385,11 +397,13 @@ describe("OpenCode2 adapter legacy session runtime", () => {
   });
   const durable = { durable: { aggregateID: SESSION, seq: 1, version: 1 } };
 
-  const mcpRules = [
+  const externalMcpRules = [
     { action: "t3-code-*", resource: "*", effect: "deny" },
     { action: "t3-code-c26f2f1fb6fbbcc2_*", resource: "*", effect: "allow" },
     { action: "t3u-*", resource: "*", effect: "deny" },
   ];
+  const mcpRules = [...externalMcpRules, ...automationRules];
+  const externalT3Rules = [{ action: "*", resource: "*", effect: "allow" }, ...externalMcpRules];
   const t3Rules = [{ action: "*", resource: "*", effect: "allow" }, ...mcpRules];
   const TITLE = "Prime check";
   const sessionInfo = (overrides: Record<string, unknown> = {}) => ({
@@ -673,6 +687,7 @@ describe("OpenCode2 adapter legacy session runtime", () => {
           out("session.get", { sessionID: SESSION }),
           replyData("session.get", sessionInfo()),
           ...noOpenRequests,
+          ...(options?.external ? [] : [out("session.active"), replyData("session.active", {})]),
           ...(options?.version === "2.2.5" || options?.version === "2.2.6"
             ? [out("rpc.call", "<any>"), reply("rpc.call", { output: null })]
             : []),
@@ -1482,7 +1497,7 @@ describe("OpenCode2 adapter legacy session runtime", () => {
       out("session.update", {
         sessionID: SESSION,
         permissions: [
-          ...t3Rules,
+          ...externalT3Rules,
           ...[
             ...servers.map((name) => ({
               action: `${userMcpName(name)}_*`,
@@ -1923,6 +1938,8 @@ describe("OpenCode2 adapter legacy session runtime", () => {
             out("session.get", { sessionID: SESSION }),
             replyData("session.get", sessionInfo()),
             ...noOpenRequests,
+            out("session.active"),
+            replyData("session.active", {}),
             out("session.fork", { sessionID: SESSION }),
             replyData("session.fork", sessionInfo({ id: FORK })),
             out("session.update", {
@@ -1932,6 +1949,7 @@ describe("OpenCode2 adapter legacy session runtime", () => {
                 { action: "t3-code-*", resource: "*", effect: "deny" },
                 { action: "t3-code-7c81f4ba96860743_*", resource: "*", effect: "allow" },
                 { action: "t3u-*", resource: "*", effect: "deny" },
+                ...automationRules,
               ],
             }),
             reply("session.update", null),

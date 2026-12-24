@@ -539,7 +539,7 @@ describe("providerMaintenanceRunner", () => {
   it.effect("a release's one-day wait survives a server restart", () => {
     const installed: string[] = [];
     return Effect.gen(function* () {
-      const { registry } = yield* makeRegistry({
+      const { registry: pinnedRegistry } = yield* makeRegistry({
         ...baseNativeCliProvider,
         versionAdvisory: createProviderVersionAdvisory({
           driver: NATIVE_CLI_DRIVER,
@@ -548,6 +548,15 @@ describe("providerMaintenanceRunner", () => {
           maintenanceCapabilities: lifecycleFor(NATIVE_CLI_DRIVER),
         }),
       });
+      const registry: ProviderRegistry.ProviderRegistry["Service"] = {
+        ...pinnedRegistry,
+        // This installer names no version before it installs.
+        getProviderMaintenanceCapabilitiesForInstance: (instanceId, provider) =>
+          Effect.map(
+            pinnedRegistry.getProviderMaintenanceCapabilitiesForInstance(instanceId, provider),
+            ({ latestVersion: _pinned, ...capabilities }) => capabilities,
+          ),
+      };
       const runner = yield* makeTestRunner(registry);
       // A sweep keeps nothing in memory, so each one stands for a newly started server's first.
       const firstSweepAfterStart = ProviderAutoUpdate.sweep(Effect.succeed(false)).pipe(

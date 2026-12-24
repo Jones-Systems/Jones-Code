@@ -434,6 +434,15 @@ it.live(
             Layer.mock(CommandReceiptStore.CommandReceiptStoreV2)({}),
             Layer.mock(Orchestrator.OrchestratorV2)({
               ...unusedCorePorts(),
+              listActiveThreadPage: (query) =>
+                projections
+                  .listActiveThreadPage(query)
+                  .pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new Orchestrator.OrchestratorProjectionError({ threadId: first.id, cause }),
+                    ),
+                  ),
               listActiveThreads: (projectId) =>
                 projections
                   .listActiveThreads(projectId)

@@ -2821,7 +2821,7 @@ process.send({ type: "request-update", targetVersion: "1.1.0", dbPath: paths.dat
       const path = yield* Path.Path;
       const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-online-stop-" });
       const statePath = path.join(root, "runtime", "service-state.json");
-      const databasePath = path.join(root, "userdata", "state.sqlite");
+      const databasePath = path.join(root, "userdata", "statev2.sqlite");
       yield* fs.makeDirectory(path.dirname(databasePath), { recursive: true });
       const childSource = `
 const { DatabaseSync } = require("node:sqlite");

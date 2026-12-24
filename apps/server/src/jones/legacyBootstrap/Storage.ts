@@ -26,6 +26,7 @@ import {
   makeJonesTablePresence,
   type JonesTablePresence,
 } from "../persistence/JonesTablePresence.ts";
+import { overlayThreadUpdatedAt } from "../orchestration/threadUpdatedAt.ts";
 import * as M from "./RecordedMetadata.ts";
 import * as S from "./StorageSchema.ts";
 
@@ -156,9 +157,11 @@ export const make = (
   ) {
     const [row] = yield* sql<{
       payload_json: string;
-    }>`SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}`;
+      updated_at: string;
+    }>`SELECT payload_json, updated_at FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}`;
     if (row === undefined) return undefined;
-    const thread = yield* decodeThread(row.payload_json);
+    // Activity touches write only the column, so the payload's time can be stale.
+    const thread = overlayThreadUpdatedAt(yield* decodeThread(row.payload_json), row.updated_at);
     if (thread.id !== threadId) return yield* error("thread_row_identity_conflict");
     return thread;
   }, Effect.mapError(normalize));

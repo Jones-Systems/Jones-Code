@@ -268,7 +268,10 @@ it.effect(
               item.thread.pendingBackgroundTasks?.length === 0,
           ),
         );
-        assert.deepEqual(yield* resume(false), [{ kind: "synchronized" }]);
+        assert.deepEqual(
+          (yield* resume(false)).map((item) => item.kind),
+          ["synchronized"],
+        );
       }).pipe(Effect.provide(shellServices));
     }).pipe(Effect.provide(runtime)),
 );

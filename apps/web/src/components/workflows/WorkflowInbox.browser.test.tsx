@@ -299,7 +299,7 @@ describe("WorkflowInbox", () => {
     // Caps Lock types another character, which is not the list's key.
     expect(press("О", "KeyJ")).toBe(false);
 
-    const keybindings = compileResolvedKeybindingsConfig([{ key: "j", command: "thread.jump.1" }]);
+    const keybindings = compileResolvedKeybindingsConfig([{ key: "j", command: "sidebar.toggle" }]);
     const get = appAtomRegistry.get.bind(appAtomRegistry);
     using _keybindings = vi
       .spyOn(appAtomRegistry, "get")

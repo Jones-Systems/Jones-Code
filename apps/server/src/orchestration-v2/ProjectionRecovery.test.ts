@@ -1735,6 +1735,7 @@ const makeStartupWakeLayer = (
     ProviderAdapterRegistry.layerFromAdapters([adapter]),
     {
       runEffectWorker: false,
+      runContinuationWorker: true,
       databaseLayer: Layer.succeed(SqlClient.SqlClient, sql),
       continuationRequests: Layer.effect(
         ProviderContinuationRequests.ProviderContinuationRequests,
@@ -2048,7 +2049,11 @@ it.effect("a parent resumes its cut turn before it gets a delegated result after
       ProviderReplayHarness.layerWithRegistry(
         { name: "restart-resume-order" },
         ProviderAdapterRegistry.layerFromAdapters([adapter]),
-        { runEffectWorker: false, continueThreadsAfterServerUpdate: true },
+        {
+          runEffectWorker: false,
+          runContinuationWorker: true,
+          continueThreadsAfterServerUpdate: true,
+        },
       ).pipe(Layer.provide(Layer.succeed(ServerActivation, Deferred.await(activated)))),
     ),
   );

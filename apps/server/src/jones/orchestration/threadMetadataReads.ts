@@ -8,6 +8,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { RecordedAppThreadJson } from "../../orchestration-v2/RecordedTypes.ts";
+import { overlayThreadUpdatedAt } from "./threadUpdatedAt.ts";
 
 export class ThreadMetadataReadError extends Schema.TaggedError<ThreadMetadataReadError>()(
   "ThreadMetadataReadError",
@@ -138,8 +139,8 @@ const make = Effect.gen(function* () {
     function* (query: ThreadMetadataQuery = {}) {
       const snapshot = yield* sql.withTransaction(
         Effect.gen(function* () {
-          const rows = yield* sql<{ readonly payload_json: string }>`
-            SELECT t.payload_json FROM orchestration_v2_projection_threads t
+          const rows = yield* sql<{ readonly payload_json: string; readonly updated_at: string }>`
+            SELECT t.payload_json, t.updated_at FROM orchestration_v2_projection_threads t
             WHERE ${predicates(query)} ORDER BY ${ordering(query)}
           `;
           const snapshotSequence = yield* readWatermark;
@@ -150,6 +151,7 @@ const make = Effect.gen(function* () {
       // writer transaction still retains its connection and read-your-writes.
       const threads = yield* Effect.forEach(snapshot.rows, (row) =>
         decodeThread(row.payload_json).pipe(
+          Effect.map((thread) => overlayThreadUpdatedAt(thread, row.updated_at)),
           Effect.map((thread): ThreadMetadata => ({
             id: thread.id,
             lineage: thread.lineage,

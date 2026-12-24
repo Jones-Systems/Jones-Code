@@ -458,9 +458,9 @@ describe("CloudManagedEndpointRuntime", () => {
         // The relay client resolves on disk before the replacement spawns.
         expect(yield* Queue.take(fixture.started)).toBe(0);
         expect(yield* Queue.take(fixture.started)).toBe(1);
-        expect(Option.getOrNull(yield* Stream.runHead(runtime.recoveryRequests))).toEqual(
-          tunnelConfig,
-        );
+        expect(Option.getOrNull(yield* Stream.runHead(runtime.recoveryRequests))).toMatchObject({
+          config: tunnelConfig,
+        });
       }),
   );
 
@@ -898,9 +898,21 @@ describe("CloudManagedEndpointRuntime", () => {
   it.effect("wakes a backed-off recovery and preserves rejection across queued exits", () =>
     Effect.gen(function* () {
       const fixture = yield* makeTransportSpawner();
-      const runtime = yield* buildCloudManagedEndpointRuntime(fixture.spawner);
+      // Jones readiness restarts a connector whose metrics stay unhealthy, and this waits an hour.
+      const ready = HttpClient.make((request) =>
+        Effect.succeed(HttpClientResponse.fromWeb(request, new Response(null))),
+      );
+      const runtime = yield* buildCloudManagedEndpointRuntime(
+        fixture.spawner,
+        layerRelayClientAvailable,
+        ready,
+      );
       yield* runtime.applyConfig(tunnelConfig);
-      yield* fixture.observe(runtime, 0);
+      yield* fixture.observe(
+        runtime,
+        0,
+        "2026-10-06T00:00:01Z INF Starting metrics server on 127.0.0.1:20241/metrics\n",
+      );
       let calls = 0;
       const recover = yield* makeManagedTunnelRecovery({
         recover: () =>

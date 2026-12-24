@@ -9,6 +9,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
+import * as Queue from "effect/Queue";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -437,13 +438,14 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
     }),
   );
 
-  it.effect("fails at once when the release host cannot be reached", () =>
+  it.effect("fails after the bounded retries when the release host stays unreachable", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pinned-offline-" });
       let requests = 0;
-      const error = yield* ensurePinnedRuntimeInstalled({
+      const requested = yield* Queue.unbounded<void>();
+      const installing = yield* ensurePinnedRuntimeInstalled({
         baseDir,
         version,
         fs,
@@ -453,17 +455,26 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
         releaseBaseUrl: "https://releases.example/download",
         httpClient: HttpClient.make((request) => {
           requests += 1;
-          return Effect.fail(
-            new HttpClientError.HttpClientError({
-              reason: new HttpClientError.TransportError({ request }),
-            }),
+          return Queue.offer(requested, undefined).pipe(
+            Effect.andThen(
+              Effect.fail(
+                new HttpClientError.HttpClientError({
+                  reason: new HttpClientError.TransportError({ request }),
+                }),
+              ),
+            ),
           );
         }),
         runner: extractingRunner(fs, path),
         validate: () => Effect.die("must not validate without a download"),
-      }).pipe(Effect.flip);
+      }).pipe(Effect.flip, Effect.forkChild);
+      for (const seconds of [2, 4, 8]) {
+        yield* Queue.take(requested);
+        yield* TestClock.adjust(Duration.seconds(seconds));
+      }
+      const error = yield* Fiber.join(installing);
       assert.instanceOf(error, PinnedRuntimeInstallError);
-      assert.equal(requests, 1);
+      assert.equal(requests, 4);
     }),
   );
 

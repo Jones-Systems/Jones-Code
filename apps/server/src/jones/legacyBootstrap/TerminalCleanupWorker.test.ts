@@ -119,12 +119,12 @@ type BoundClose = (
 
 const fixture = Effect.fn("TerminalCleanupWorkerFixture.make")(function* () {
   const sql = yield* SqlClient.SqlClient;
-  yield* sql`CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY,payload_json TEXT NOT NULL)`;
+  yield* sql`CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY,payload_json TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT '')`;
   yield* sql`CREATE TABLE orchestration_command_receipts(command_id TEXT PRIMARY KEY,aggregate_kind TEXT,aggregate_id TEXT,command_type TEXT,accepted_at TEXT,result_sequence INTEGER,status TEXT,error TEXT)`;
   yield* sql`CREATE TABLE orchestration_events(sequence INTEGER PRIMARY KEY,event_id TEXT UNIQUE,command_id TEXT,stream_id TEXT,aggregate_kind TEXT,event_type TEXT,occurred_at TEXT,payload_json TEXT,metadata_json TEXT,application_event_version INTEGER)`;
   yield* sql`CREATE INDEX idx_terminal_worker_command ON orchestration_events(command_id)`;
   yield* migration;
-  yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES (${threadId},${yield* encodeThread(thread)})`;
+  yield* sql`INSERT INTO orchestration_v2_projection_threads(thread_id,payload_json) VALUES (${threadId},${yield* encodeThread(thread)})`;
   const event = yield* encodeEvent(deleted.event);
   yield* sql`INSERT INTO orchestration_events VALUES (3,${event.id},${commandId},${threadId},'thread',${event.type},${stamp},${yield* encodeJson(event.payload)},'{}',2)`;
   const storage = Storage.make(sql);

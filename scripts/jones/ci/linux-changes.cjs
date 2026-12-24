@@ -55,8 +55,16 @@ const UNDECLARED_READS = {
   // tests import client-runtime state reducers and fixtures.
   t3: ["@t3tools/desktop", "@t3tools/client-runtime"],
   // The MCP tool-use, workflow-authoring and voice-cleanup graders import
-  // server, client-runtime and provider-testing sources.
-  "@t3tools/evals": ["t3", "@t3tools/client-runtime", "@t3tools/provider-testing"],
+  // server, client-runtime and provider-testing sources. The thread search
+  // eval runs each client's own palette ordering.
+  "@t3tools/evals": [
+    "t3",
+    "@t3tools/client-runtime",
+    "@t3tools/provider-testing",
+    "@t3tools/web",
+    "@t3tools/mobile",
+    "@t3tools/mobile-nitro",
+  ],
 };
 
 // Narrower reads, where a whole-workspace dependency would select far more.

@@ -217,6 +217,7 @@ export const nativeStartFixture = (f: Effect.Success<typeof fixture>) =>
       expiresAt: deadline,
       revokedAt: null,
       lastConnectedAt: null,
+      proofKeyThumbprint: null,
     });
     const grant: Authority.NativeCreationGrant = {
       grantId: "sql-grant",

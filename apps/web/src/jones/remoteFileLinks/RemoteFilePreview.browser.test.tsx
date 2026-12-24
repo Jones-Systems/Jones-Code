@@ -12,6 +12,7 @@ import { FileLinkOpenerContext } from "~/components/files/fileLinkOpener";
 import { FilePreviewDialogHost, openFileLinkFromChat } from "~/components/files/FilePreviewDialog";
 import { __setClientSettingsForTests, getClientSettings } from "~/hooks/useSettings";
 import { selectActiveRightPanelSurface, useRightPanelStore } from "~/rightPanelStore";
+import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
 import { parseRemoteFileHref } from "./remoteFileLink";
 import RemoteFilePreview from "./RemoteFilePreview";
 
@@ -73,22 +74,24 @@ function OpenReference() {
 // The chat, which hosts the file dialog. The thread has no project, so no local file could open.
 function ChatWithFileDialog() {
   return (
-    <FileLinkOpenerContext value={openFileLinkFromChat}>
-      <OpenReference />
-      <FilePreviewDialogHost
-        threadRef={origin}
-        panelOnThreadPage={false}
-        workspaceRoot={undefined}
-        projectName={null}
-        projectId={undefined}
-        composerDraftTarget={origin}
-        keybindings={[]}
-        availableEditors={[]}
-        pendingSurfaceIds={new Set()}
-        onPendingChange={() => {}}
-        workspaceMutationId={null}
-      />
-    </FileLinkOpenerContext>
+    <AppAtomRegistryProvider>
+      <FileLinkOpenerContext value={openFileLinkFromChat}>
+        <OpenReference />
+        <FilePreviewDialogHost
+          threadRef={origin}
+          panelOnThreadPage={false}
+          workspaceRoot={undefined}
+          projectName={null}
+          projectId={undefined}
+          composerDraftTarget={origin}
+          keybindings={[]}
+          availableEditors={[]}
+          pendingSurfaceIds={new Set()}
+          onPendingChange={() => {}}
+          workspaceMutationId={null}
+        />
+      </FileLinkOpenerContext>
+    </AppAtomRegistryProvider>
   );
 }
 

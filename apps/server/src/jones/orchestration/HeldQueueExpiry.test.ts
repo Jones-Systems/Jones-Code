@@ -981,6 +981,7 @@ describe("queue hold reasons", () => {
           Layer.mergeAll(
             Layer.mock(ProjectionStore.ProjectionStoreV2)({
               getRecoveryThreadIds: () => Effect.succeed([threadId]),
+              endDeletedThreadProviderWork: Effect.void,
               getRuntimeRecoveryProjection: () => Effect.succeed(projection),
               getThreadRecords: () => Effect.succeed(projection),
               // Upstream recovery reads queued messages by ID; the fixture has none.

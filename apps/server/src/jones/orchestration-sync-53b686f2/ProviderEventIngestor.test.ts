@@ -455,6 +455,8 @@ it.effect("records accepted billed turn usage once without billing the context w
       driver: CODEX_DRIVER,
       providerTurn,
       context: input.analyticsContext,
+      toolCounts: {},
+      toolNameCounts: {},
     });
   }).pipe(Effect.provide(layerTest.pipe(Layer.provide(layerAnalytics))));
 });

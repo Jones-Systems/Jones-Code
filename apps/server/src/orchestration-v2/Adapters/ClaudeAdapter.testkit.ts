@@ -218,6 +218,16 @@ interface ClaudePermissionResponseFrame {
   readonly result: PermissionResult;
 }
 
+interface ClaudeSessionForkFrame {
+  readonly type: "session.fork";
+  readonly sessionId: string;
+  readonly options: {
+    readonly dir?: string;
+    readonly upToMessageId?: string;
+    readonly title?: string;
+  };
+}
+
 interface ClaudeSubagentLookupFrame {
   readonly type: "subagent.lookup";
   readonly sessionId: string;
@@ -239,12 +249,17 @@ type ClaudeOutboundFrame =
   | ClaudeQuerySetPermissionModeFrame
   | ClaudeQueryInterruptFrame
   | ClaudePermissionResponseFrame
+  | ClaudeSessionForkFrame
   | ClaudeSubagentLookupFrame;
 
 interface ClaudeQueryRunner {
   readonly open: (
     input: ClaudeAdapter.ClaudeAgentSdkQueryOpenInput,
   ) => ClaudeAdapter.ClaudeAgentSdkQuerySession;
+  /** Jones: thread_fork_native replays the session fork of a new thread's first turn. */
+  readonly forkSession: (input: ClaudeAdapter.ClaudeAgentSdkSessionForkInput) => {
+    readonly sessionId: string;
+  };
   readonly subagentLaunchToolUseId: (
     input: ClaudeAdapter.ClaudeAgentSdkSubagentLookupInput,
   ) => string | null;
@@ -726,8 +741,10 @@ function makeReplayQueryRunner(
     advance();
   };
 
-  const nextSubagentFoundToolUseId = (): string | null => {
-    const type = "subagent.found";
+  const nextReplyField = (
+    type: "subagent.found" | "session.forked",
+    field: "toolUseId" | "sessionId",
+  ): string | null => {
     const entry = transcript.entries[cursor];
     if (entry === undefined) {
       return fail(
@@ -749,11 +766,11 @@ function makeReplayQueryRunner(
       );
     }
     const { frame } = entry;
-    const toolUseId: unknown =
+    const value: unknown =
       typeof frame === "object" && frame !== null && Reflect.get(frame, "type") === type
-        ? Reflect.get(frame, "toolUseId")
+        ? Reflect.get(frame, field)
         : undefined;
-    if (toolUseId !== null && typeof toolUseId !== "string") {
+    if (value !== null && typeof value !== "string") {
       return fail(
         new ClaudeReplayFrameMismatchError({
           scenario: transcript.scenario,
@@ -765,7 +782,7 @@ function makeReplayQueryRunner(
     }
 
     advance();
-    return toolUseId;
+    return value;
   };
 
   const replayEffect = (tryEffect: () => void) =>
@@ -845,13 +862,26 @@ function makeReplayQueryRunner(
         ),
       };
     },
+    forkSession: (input) => {
+      const { dir, upToMessageId, title } = input.options;
+      assertNextOutboundFrame({
+        type: "session.fork",
+        sessionId: input.sessionId,
+        options: {
+          ...(dir === undefined ? {} : { dir: sanitizedReplayCwd(transcript.scenario) }),
+          ...(upToMessageId === undefined ? {} : { upToMessageId }),
+          ...(title === undefined ? {} : { title }),
+        },
+      });
+      return { sessionId: nextReplyField("session.forked", "sessionId") ?? "" };
+    },
     subagentLaunchToolUseId: (input) => {
       assertNextOutboundFrame({
         type: "subagent.lookup",
         sessionId: input.sessionId,
         agentId: input.agentId,
       });
-      return nextSubagentFoundToolUseId();
+      return nextReplyField("subagent.found", "toolUseId");
     },
     assertComplete: () => {
       if (failure !== null) {
@@ -919,7 +949,7 @@ function replayQueryRunnerService(
   return ClaudeAdapter.ClaudeAgentSdkQueryRunner.of({
     allocateSessionId: Effect.succeed(nativeSessionIdFor(transcript)),
     open: (input) => replay(() => queryRunner.open(input)),
-    forkSession: () => Effect.die("unexpected session fork in replay"),
+    forkSession: (input) => replay(() => queryRunner.forkSession(input)),
     subagentLaunchToolUseId: (input) => replay(() => queryRunner.subagentLaunchToolUseId(input)),
     subagentModel: () => Effect.succeed(null),
     assertComplete: replay(() => queryRunner.assertComplete()),

@@ -27,6 +27,8 @@ const foreignUpstream = 56;
 const latestJones = jonesMigrationEntries.at(-1)!;
 const maintenanceLayer = ProjectionMaintenance.layer.pipe(
   Layer.provide(Layer.merge(EventStore.layer, ProjectionStore.layer)),
+  // The event store records its run when it is built, so its tables must exist first.
+  Layer.provide(Layer.effectDiscard(runMigrations({ toMigrationInclusive: foreignUpstream }))),
 );
 
 // Released Jones 1-6 as those databases hold them. 002 then added this column;

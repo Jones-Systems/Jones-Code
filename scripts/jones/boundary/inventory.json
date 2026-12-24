@@ -4474,7 +4474,7 @@
     "apps/mobile/src/features/settings/ProviderAccount.tsx": "accepted-shared",
     "apps/mobile/src/features/settings/ProviderProgram.tsx": "accepted-shared",
     "apps/mobile/src/features/settings/SettingsAboutRouteScreen.tsx": "accepted-shared",
-    "apps/mobile/src/features/threads/useThreadList.test.tsx": "jones-tests-in-upstream",
+    "apps/mobile/src/features/threads/useThreadList.test.tsx": "accepted-shared",
     "apps/mobile/src/jones/threadList/rows.ts": "jones-owned",
     "apps/server/scripts/acpMockCancellationState.ts": "accepted-shared",
     "apps/server/src/jones/cloud/qualifiedRollback.test.ts": "jones-owned",
@@ -4498,7 +4498,9 @@
     "patches/@cursor__sdk@1.7.0.patch": "accepted-shared",
     "apps/server/src/jones/mcp/mcpServerConfig.testkit.ts": "jones-owned",
     "evals/globals.d.ts": "jones-owned",
-    "apps/web/src/components/chat/threadSelections.ts": "accepted-shared"
+    "apps/web/src/components/chat/threadSelections.ts": "accepted-shared",
+    "apps/server/testkit/story/Story.ts": "accepted-shared",
+    "apps/web/src/components/pullRequest/PullRequestGuideTab.browser.test.tsx": "jones-tests-in-upstream"
   },
   "jonesOwnedPaths": [
     "apps/desktop/scripts/ui-evidence/",
@@ -5976,6 +5978,18 @@
     {
       "from": "packages/client-runtime/src/appStore.ts",
       "to": "packages/client-runtime/src/jones/storeOffers.ts"
+    },
+    {
+      "from": "apps/server/src/entrypoint.test.ts",
+      "to": "apps/server/src/jones/hostService/identity.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ProjectionStore.ts",
+      "to": "apps/server/src/jones/orchestration/threadUpdatedAt.ts"
+    },
+    {
+      "from": "apps/server/testkit/story/Runner.ts",
+      "to": "apps/server/src/jones/threadConfiguration/ownerIngress.ts"
     }
   ]
 }

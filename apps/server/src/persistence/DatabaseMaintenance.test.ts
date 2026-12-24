@@ -337,7 +337,15 @@ it.layer(DatabaseMaintenance.layer.pipe(Layer.provideMerge(NodeServices.layer)))
             "statev2.sqlite",
           );
           const connection = NodeSqliteClient.layer({ filename: dbPath });
-          const offline = EventStore.layer.pipe(Layer.provideMerge(connection));
+          // The event store records its run when it is built, so its tables must exist first.
+          const offline = EventStore.layer.pipe(
+            Layer.provide(
+              Layer.effectDiscard(
+                runMigrations({ toMigrationInclusive: migrationManifest.at(-1)![0] }),
+              ),
+            ),
+            Layer.provideMerge(connection),
+          );
           const readEvidence = Effect.gen(function* () {
             const sql = yield* SqlClient.SqlClient;
             return {

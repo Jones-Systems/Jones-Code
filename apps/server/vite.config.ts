@@ -151,7 +151,8 @@ export default mergeConfig(
             }),
           },
           buildEnd() {
-            if (!packBootstrap && bundledOfficeEngines.size !== 3)
+            // The compute worker reads no documents.
+            if (!packBootstrap && !packCompute && bundledOfficeEngines.size !== 3)
               this.error("BetterOffice changed how it locates its engines.");
           },
         },

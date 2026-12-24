@@ -534,7 +534,7 @@ export function createServerInputs(options) {
     // reviewed `.pipe(Effect.orDie)` only unwraps the conversion error.
     const workerPipeHash = {
       "src/vcs/worktreeRemoval.ts":
-        "ecd76ce094cd81c2d269105b4613edf7f766051b25d1ad31fb83bb362c23d59f",
+        "4582623380efb137e034cd70e3596adaf12db3d55a01e582980cb841a0493962",
       "src/provider/ProviderOrchestrationAdapterInfrastructure.ts":
         "2b4e37a4cd7656aba5f4889a32c44188610d337faa4fc6a93a5026fec04285b6",
     }[posix(NodePath.relative(server, file))];
@@ -976,7 +976,7 @@ export function createServerInputs(options) {
     // The static-client resolver returns one of the two fixed build locations.
     const vettedStaticClient =
       fileName === relative(NodePath.join(server, "src/config.ts")) &&
-      info.hash === "55f74ba48eaca225c29a37ff0b4e4def61e30a2f0c8befc2b3a82962b0e3970b";
+      info.hash === "1c003f0999a842f28db2bebef5ac173496d485614d117bff52770ba3a538c631";
 
     // The replay agent selects one of ten reviewed transcripts by scenario ID.
     // Pi loads this extension from a generated copy and compares its own launch folder with an
@@ -1012,7 +1012,7 @@ export function createServerInputs(options) {
     // Track the source, bundled and single-executable paths the reviewed calls select.
     const vettedWorkers = {
       "src/speech/native.ts": [
-        "370a66763f968250896e6f4f9403234121d13f3655f0ac5932252c87da7e460f",
+        "9f852934e9f97a23d35a9406658760e6fcc0e16c344bd5dbe1967b982d1c2869",
         ["run", "stringify"],
       ],
       "src/speech/localSynthesisWorker.ts": [
@@ -1020,7 +1020,7 @@ export function createServerInputs(options) {
         ["run", "stringify"],
       ],
       "src/provider/DocumentText.ts": [
-        "a1d7abbe1b9078849045150d565d69f3be9e85db3cf12ac4d89f1a053d84aba2",
+        "c28288e80d15edf023c086e13460d7e804f843aa79fbfe0e08af279baec75fa4",
         ["execFile"],
         ["../bin.ts", "./bin.mjs"],
       ],
@@ -1044,7 +1044,7 @@ export function createServerInputs(options) {
         ],
       ],
       "src/provider/ProviderInstanceRegistryHydration.ts": [
-        "5af374baaf0203a72d31015d63ef1021a0328477d009e323c5490b5f1faf5a7d",
+        "9030470c3129253d9552de1b24df9f477726ac1f5667d84fa444bf21e3feedc8",
         ["updateProviderInstance"],
         ["../../scripts/dev-replay-agent.ts"],
       ],
@@ -1222,13 +1222,13 @@ export function createServerInputs(options) {
       const vettedCliCwd =
         name === "expandHomePath" &&
         fileName === relative(NodePath.join(server, "src/cli/config.ts")) &&
-        info.hash === "47b9534f85280f0605c255c59bfc4da49a424485e55ea957e482325c5911c3b7" &&
+        info.hash === "9216fb16923ee1387a705737183186ec17565c06c778f904c762c7aed027fe7b" &&
         rawFile(NodePath.join(server, "src/os-jank.ts")).hash ===
-          "531273e7d37cb22c7aaffa51642406a061e4c80c4ef07b0e0e91ec16b88118ed";
+          "aa593f216d61f7073a936a6eeaec934e6d450fe78cfdd7c5185ae2e2d7252143";
       const vettedCleanupLoader =
         name === "loadCleanupTagger" &&
         fileName === relative(NodePath.join(server, "src/speech/cleanup/CleanupTagger.ts")) &&
-        info.hash === "afc34ff5ed72b565b707afdf46f393abef2c45105ab3c2c4f7cc2ac73040900d" &&
+        info.hash === "7dcb0ba263178ff33395456121bb6d6d07c66411dd3a48164328800699450a04" &&
         rawFile(NodePath.join(dir, "runtime.ts")).hash ===
           "94759ec16c5e1e2c75dfffa29ea7a4a4dd1e2e296f03f09a76f1e342470061dd";
       // The ACP terminal's default cwd goes to the child process. The executable
@@ -1236,7 +1236,7 @@ export function createServerInputs(options) {
       const vettedTerminalCwd =
         name === "makeAcpClientTerminals" &&
         fileName === "packages/provider-acp/src/server/adapter.ts" &&
-        info.hash === "a7e8630ef2cb4f4174d45b1c9480034d236657edf178dc4f05f204a9aa820137" &&
+        info.hash === "cbcfc3f79334a05e2c3e85fb70a9b2bb0c4fb124d33ddd70af40b0e626da97de" &&
         rawFile(NodePath.join(dir, "clientTerminals.ts")).hash ===
           "00ca0f494721f441af774979def5ec3ece7f48a00d86b8c5db637bf8c975cf37";
       // The standalone pairing client builds a descriptor with automatic
@@ -1244,9 +1244,9 @@ export function createServerInputs(options) {
       const vettedPairCwd =
         name === "make" &&
         fileName === relative(NodePath.join(server, "src/cli/pair.ts")) &&
-        info.hash === "1f3a8f7492de0c76f525a0bf2b7ae6630a87c67742d6ea5f8f1174eff1c3ac90" &&
+        info.hash === "bbb53eba27c2e18bfac89b1b3d2dc775d7c85511795e7cc7e36020cd8f1fa683" &&
         rawFile(NodePath.join(server, "src/config.ts")).hash ===
-          "55f74ba48eaca225c29a37ff0b4e4def61e30a2f0c8befc2b3a82962b0e3970b";
+          "1c003f0999a842f28db2bebef5ac173496d485614d117bff52770ba3a538c631";
       // The verified test config uses this ambient cwd as a setting and provisions its
       // own scratch directory. Explicit checkout-derived path arguments still escape.
       const vettedTestConfig =
@@ -1258,7 +1258,7 @@ export function createServerInputs(options) {
         first.callee.object?.name === "process" &&
         anchor(node.arguments[1]) === undefined &&
         rawFile(NodePath.join(server, "src/config.ts")).hash ===
-          "55f74ba48eaca225c29a37ff0b4e4def61e30a2f0c8befc2b3a82962b0e3970b";
+          "1c003f0999a842f28db2bebef5ac173496d485614d117bff52770ba3a538c631";
       if (
         vettedPiExtension ||
         vettedCliCwd ||
@@ -1307,7 +1307,7 @@ export function createServerInputs(options) {
         name === "withCodexAppServerClient" &&
         imported.includes(codexProvider) &&
         rawFile(codexProvider).hash ===
-          "9bf3f669005a6970299d18624f4d97f8ec7ec50c08cdafc4734f200a706f4d98";
+          "caf04bf3c72c7b7d5ddf5d0c80a9d91b7b84646b0ca1340de53714b5d3e4de6e";
       const checkoutArgument = (arg) =>
         vettedCodexCwd && arg.type === "ObjectExpression"
           ? arg.properties.some(

@@ -3663,7 +3663,10 @@ it.effect.each(["session metadata", "session status changes", "provider work"] a
           assert.deepEqual(
             (yield* projectionStore.getThreadProjection(threadId)).providerSessions.at(-1)
               ?.extensionStatuses,
-            statuses,
+            // Metadata alone is written at most once a second, so the first text still stands.
+            activity === "session metadata"
+              ? [{ key: "watch", text: "Watching 1 file" }]
+              : statuses,
           );
         }
         const afterSequence = yield* eventSink.latestSequence({ threadId });
