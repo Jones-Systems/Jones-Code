@@ -9,6 +9,7 @@ import { settingsAppearance } from "./settingsAppearance";
 import { settingsStorage } from "./settingsStorage";
 import { sidebarWorkspace } from "./sidebarWorkspace";
 import { threadDetailsSideChat } from "./threadDetailsSideChat";
+import { workstreamCreate } from "./workstreamCreate";
 
 export const SCENE_IDS = [
   "threadDetailsSideChat",
@@ -18,6 +19,7 @@ export const SCENE_IDS = [
   "commandPalette",
   "settingsAppearance",
   "settingsStorage",
+  "workstreamCreate",
 ] as const;
 
 export type SceneId = (typeof SCENE_IDS)[number];
@@ -30,6 +32,7 @@ export const SCENES = {
   commandPalette,
   settingsAppearance,
   settingsStorage,
+  workstreamCreate,
 } satisfies Record<SceneId, VisualScene>;
 
 export function isSceneId(value: string): value is SceneId {
