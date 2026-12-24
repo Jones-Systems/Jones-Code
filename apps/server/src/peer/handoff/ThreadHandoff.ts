@@ -785,6 +785,7 @@ const make = Effect.gen(function* () {
       const saved = replaceBundle || recovery.upload ? undefined : handoff.sentBundle;
       const confirmOnly = saved !== undefined;
       let scratch = handoff.sentScratch;
+      let scratchNotice = scratch === undefined ? "" : HandoffScratch.leftNotice(null);
       const uploadScratch = Effect.gen(function* () {
         if (!project) {
           return yield* new ThreadHandoffError({
@@ -800,6 +801,7 @@ const make = Effect.gen(function* () {
           Effect.provideService(FileSystem.FileSystem, fileSystem),
           Effect.provideService(Path.Path, path),
         );
+        scratchNotice = HandoffScratch.leftNotice(archive.left);
         // Remember a replacement before POST. Shutdown can lose the reply to a stored archive.
         return yield* upload(
           scope,
@@ -884,6 +886,7 @@ const make = Effect.gen(function* () {
           : extras.some((extra) => extra.commit !== null && extra.lfs)
             ? ` Some moved subagent branches contain Git LFS pointers. ${LFS_DOWNLOAD_GUIDANCE}`
             : "";
+      const notices = scratchNotice + lfsNotice;
       const importArgs = {
         source: {
           environmentId: hereId,
@@ -896,7 +899,7 @@ const make = Effect.gen(function* () {
         runtimeMode: yield* modeWithinLink(handoff.environmentId, thread.runtimeMode),
         interactionMode: thread.interactionMode,
         messages: yield* conversation(threadId, subagentReports(subagents, extras)),
-        continuationPrompt: continuation.slice(0, 120_000 - lfsNotice.length) + lfsNotice,
+        continuationPrompt: continuation.slice(0, 120_000 - notices.length) + notices,
         ...(subagentBranches.length === 0 ? {} : { subagentBranches }),
         ...(bundle === undefined ? {} : { bundle }),
       };
