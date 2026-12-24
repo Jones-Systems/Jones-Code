@@ -5408,6 +5408,15 @@
         "apps/web/src/jones/device/DeviceStreamView.touch.browser.test.tsx"
       ],
       "scope": "Adds a Full or Smaller video size for an iOS simulator to the device Tools panel. The server proxy, direct media policy and standalone gateway accept only PATCH with maxDimension 0 or 1280 and operate scope, and let read scope see the current value. The upstream proxy, its test, the CORS test, the workspace and the Tools panel keep small hooks."
+    },
+    {
+      "id": "preview-tab-handoff",
+      "tests": [
+        "apps/server/src/jones/previewHandoff/TabHandoff.test.ts",
+        "apps/server/src/preview/ServerBrowser.test.ts",
+        "apps/server/src/mcp/PreviewAutomationBroker.test.ts"
+      ],
+      "scope": "After a person releases a server browser tab, or closes or disconnects their viewer, the thread's current agent continues in that tab once it has taken a new snapshot, and a later agent session of the same thread inherits a tab whose session's MCP credential was revoked. TabHandoff owns these rules; ServerBrowser and SessionControl carry the hooks because tab ownership and its queue live there. Blocked actions say who has control and what frees the tab. A status call never picks the tab the next action uses: this ports upstream #64484 and is stricter than it for status. The ServerBrowser cases stay in the upstream test because its fake browser is not exported. No other thread's tab, stored data, wire schema, client or installed runtime changes."
     }
   ]
 }
