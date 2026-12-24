@@ -43,6 +43,7 @@ import {
   makeClaudeQueryRetirement,
   type ClaudeQueryRetirement,
 } from "../../jones/provider/claudeRetirement/retirement.ts";
+import { failingUntilProved } from "@t3tools/provider-core/server/jones/lateRetirementProof";
 
 import {
   compactDynamicToolOutput,
@@ -7515,6 +7516,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         // bindings until an explicit close barrier, never abandon on raw exit.
         const boundQueriesByNativeThread = new Map<string, ClaudeLiveQueryContext>();
         const retirementPermit = yield* Semaphore.make(1);
+        const queryRetirements = new Set<ClaudeQueryRetirement>();
         let queryBindingUnknown = false;
         let queryControlUnknown: ProviderControlOutcomeUnknown | undefined;
         let sourceOwnerClosed = false;
@@ -17353,6 +17355,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 queryBindingUnknown = true;
               },
             });
+            queryRetirements.add(unboundRetirement);
             yield* unboundRetirement.start;
             yield* unboundRetirement.join.pipe(
               Effect.ignore,
@@ -18846,6 +18849,16 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           );
         });
 
+        // A failed teardown is settled later only by proof for every query this session launched.
+        // An open whose outcome is unknown has no retirement, so its generation is never cleared.
+        const sessionRetirementProved = Effect.gen(function* () {
+          for (const bound of boundQueriesByNativeThread.values())
+            yield* closeCapturedQuery(bound).pipe(Effect.ignore);
+          for (const retirement of queryRetirements) yield* retirement.proved;
+          if (launchedGenerations.size > 0 || boundQueriesByNativeThread.size > 0)
+            return yield* Effect.never;
+        });
+
         // Session teardown closes the query itself, so it ends Stop's interrupt window. An
         // interrupt that tears the session down must not hold that close behind itself.
         // The native call keeps running detached; only its observer is awaited.
@@ -18886,7 +18899,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 close: existing.query.close,
                 termination: existing.query.termination,
                 drain: Deferred.await(existing.closed).pipe(
-                  Effect.andThen(existing.terminalDrain.awaitIngested),
+                  Effect.andThen(
+                    Effect.raceFirst(
+                      existing.terminalDrain.awaitIngested,
+                      input.runtimeLifecycle?.ingestionEnded ?? Effect.never,
+                    ),
+                  ),
                 ),
                 retire: Effect.gen(function* () {
                   // No producer/retirement permit is held while native exit or drain awaits.
@@ -18911,6 +18929,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 },
               });
             }
+            queryRetirements.add(existing.retirement);
             yield* existing.retirement.start;
             yield* existing.retirement.join.pipe(
               Effect.mapError(
@@ -18922,6 +18941,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   }),
               ),
             );
+            queryRetirements.delete(existing.retirement);
           },
           (effect) => Effect.uninterruptible(effect),
         );
@@ -18936,7 +18956,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             sourceOwnerClosed = true;
           }).pipe(
             Effect.andThen(Deferred.succeed(sessionTeardown, undefined)),
-            Effect.andThen(closeSession()),
+            Effect.andThen(failingUntilProved(closeSession(), sessionRetirementProved)),
             // Failed or interrupted abandonment has an unknown effect. Scope
             // cleanup closes the query but must not repeat that lifecycle request.
             Effect.ensuring(

@@ -41,6 +41,7 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Exit from "effect/Exit";
 import * as ProviderEventOrigin from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
+import { failingUntilProved } from "@t3tools/provider-core/server/jones/lateRetirementProof";
 import {
   ProviderControlOutcomeUnknown,
   ProviderControlDeadline,
@@ -1070,6 +1071,8 @@ interface CursorLiveAgent {
   retirement?: {
     readonly deadline: number;
     readonly completion: Deferred.Deferred<void, ProviderControlOutcomeUnknown>;
+    /** Succeeds only once this agent's exit and drain are confirmed, even after a failed join. */
+    readonly proved: Deferred.Deferred<void>;
     readonly close: Effect.Effect<void>;
   };
 }
@@ -1212,6 +1215,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
         let retirementUnknown: ProviderControlOutcomeUnknown | undefined;
         let openUnknown: ProviderAdapter.ProviderRuntimeBindingError | undefined;
         const retiredGenerations = new Set<string>();
+        const agentRetirements = new Set<NonNullable<CursorLiveAgent["retirement"]>>();
         const releaseRetiredGenerations = Effect.gen(function* () {
           if (lifecycle === undefined) return;
           for (const generation of retiredGenerations) {
@@ -3210,6 +3214,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               const pendingSend = agent.pendingSend;
               const missingRunWitness = pendingSend || (captured === null && agent.openedForResume);
               const completion = Deferred.makeUnsafe<void, ProviderControlOutcomeUnknown>();
+              const proved = Deferred.makeUnsafe<void>();
               let closeStarted = false;
               const fail = (cause?: unknown) =>
                 Effect.suspend(() => {
@@ -3260,7 +3265,12 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                   Effect.andThen(
                     captured === null ? Effect.void : Deferred.await(captured.completed),
                   ),
-                  Effect.andThen(agent.terminalDrain.awaitIngested),
+                  Effect.andThen(
+                    Effect.raceFirst(
+                      agent.terminalDrain.awaitIngested,
+                      lifecycle?.ingestionEnded ?? Effect.never,
+                    ),
+                  ),
                   Effect.andThen(
                     Effect.gen(function* () {
                       const lostShellThreads = new Set<OrchestrationV2ProviderThread["id"]>();
@@ -3285,7 +3295,10 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                   Effect.exit,
                   Effect.flatMap((exit) =>
                     Exit.isSuccess(exit)
-                      ? Deferred.succeed(completion, undefined).pipe(Effect.asVoid)
+                      ? Deferred.succeed(proved, undefined).pipe(
+                          Effect.andThen(Deferred.succeed(completion, undefined)),
+                          Effect.asVoid,
+                        )
                       : fail(Cause.squash(exit.cause)),
                   ),
                   Effect.forkDetach({ startImmediately: true }),
@@ -3293,7 +3306,8 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                 );
               });
               // Install the capture before starting any async native operation.
-              agent.retirement = { deadline, completion, close };
+              agent.retirement = { deadline, completion, proved, close };
+              agentRetirements.add(agent.retirement);
               yield* Effect.gen(function* () {
                 if (cancel && captured !== null && !pendingSend) {
                   const cancelled = Deferred.makeUnsafe<void>();
@@ -3343,6 +3357,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               Effect.interruptible,
               Effect.onInterrupt(() => failJoin.pipe(Effect.andThen(retirement.close))),
             );
+            agentRetirements.delete(retirement);
           },
           (effect) =>
             effect.pipe(
@@ -4162,8 +4177,18 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             ),
           );
         });
+        // A failed teardown is settled later only by proof for every agent this session ran.
+        const sessionRetirementProved = Effect.gen(function* () {
+          for (const retirement of agentRetirements) yield* Deferred.await(retirement.proved);
+          if (openUnknown !== undefined || (yield* Ref.get(liveAgent)) !== null)
+            return yield* Effect.never;
+          yield* releaseRetiredGenerations.pipe(Effect.orDie);
+          sessionEventProducer.drain();
+        });
         yield* Effect.addFinalizer((exit) =>
-          closeSession().pipe(Effect.ensuring(Scope.close(turnScope, exit))),
+          failingUntilProved(closeSession(), sessionRetirementProved).pipe(
+            Effect.ensuring(Scope.close(turnScope, exit)),
+          ),
         );
 
         const runtime: ProviderAdapter.ProviderAdapterSessionRuntime = {

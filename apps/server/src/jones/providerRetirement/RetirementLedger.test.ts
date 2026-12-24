@@ -232,3 +232,38 @@ it.effect(
       assert.isFalse(ledger.pendingFor({ providerSessionId: sessionId, threadId }));
     }),
 );
+
+it.effect("a close without possible proof stops waiters but keeps refusing the thread", () =>
+  Effect.gen(function* () {
+    const ledger = makeRetirementLedger();
+    const scope = yield* Scope.make();
+    const close = ledger.retain({
+      source: {},
+      scope,
+      providerSessionId: sessionId,
+      threadIds: new Set([threadId]),
+      kind: "session",
+      sessionWide: true,
+      bindings: [binding],
+    });
+    const transfer = ledger.retain({
+      source: {},
+      scope,
+      providerSessionId: sessionId,
+      threadIds: new Set([threadId]),
+      kind: "transfer",
+      sessionWide: false,
+      bindings: [binding],
+    });
+    assert.deepEqual(ledger.pendingClose(threadId), [close]);
+    assert.deepEqual(ledger.pendingClose(ThreadId.make("sibling")), []);
+    yield* ledger.failScope(scope, new Error("unknown"));
+    assert.instanceOf(
+      yield* Deferred.await(close.completion).pipe(Effect.flip),
+      WriterRetirementError,
+    );
+    assert.isFalse(yield* Deferred.isDone(transfer.completion), "a transfer has its own observer");
+    assert.isTrue(ledger.blocks({ providerSessionId: sessionId, threadId }));
+    assert.deepEqual(ledger.pendingClose(threadId), [close]);
+  }),
+);

@@ -116,6 +116,10 @@ uses its own exact closure proof without stopping healthy sibling conversations.
 That proof can arrive minutes after a Codex turn ends. Run admission waits
 up to 110 seconds on the same observer. If the wait expires, a later send
 can rejoin the observer without repeating the retirement request.
+A session close that misses its deadline still fails for its caller and keeps
+refusing new opens. If the captured process later proves its exit and drain,
+that proof alone clears the refusal, and admission waits on it in the same way.
+A close with no possible proof fails admission at once and stays refused.
 
 ## Setup must not happen as a health-check side effect
 

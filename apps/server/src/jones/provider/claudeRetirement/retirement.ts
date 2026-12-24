@@ -8,6 +8,11 @@ import { ProviderControlOutcomeUnknown } from "@t3tools/provider-core/server/jon
 export interface ClaudeQueryRetirement {
   readonly start: Effect.Effect<void>;
   readonly join: Effect.Effect<void, ProviderControlOutcomeUnknown>;
+  /**
+   * Completes when close, native exit, drain and generation retirement have all succeeded, even
+   * after `join` failed. It never completes for an outcome that stays unknown.
+   */
+  readonly proved: Effect.Effect<void>;
 }
 
 // One record belongs to one captured query. Raw SDK observers outlive a released caller.
@@ -27,6 +32,7 @@ export function makeClaudeQueryRetirement<
   readonly fence: () => void;
 }): ClaudeQueryRetirement {
   const completion = Deferred.makeUnsafe<void, ProviderControlOutcomeUnknown>();
+  const proof = Deferred.makeUnsafe<void>();
   let started = false;
   let closeStarted = false;
   let failure: ProviderControlOutcomeUnknown | undefined;
@@ -48,7 +54,10 @@ export function makeClaudeQueryRetirement<
       Effect.exit,
       Effect.flatMap((exit) =>
         Exit.isSuccess(exit)
-          ? Deferred.succeed(completion, undefined).pipe(Effect.asVoid)
+          ? Deferred.succeed(proof, undefined).pipe(
+              Effect.andThen(Deferred.succeed(completion, undefined)),
+              Effect.asVoid,
+            )
           : fail(Cause.squash(exit.cause)),
       ),
       Effect.forkDetach({ startImmediately: true }),
@@ -97,5 +106,6 @@ export function makeClaudeQueryRetirement<
       Effect.interruptible,
       Effect.onInterrupt(() => fail().pipe(Effect.andThen(startClose))),
     ),
+    proved: Deferred.await(proof),
   };
 }

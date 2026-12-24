@@ -278,3 +278,49 @@ it.effect("the cancellation sub-budget cannot extend the remaining whole-call bu
     assert.isTrue(fenced);
   }),
 );
+
+it.effect("late proof completes separately from the failure its caller already received", () =>
+  Effect.gen(function* () {
+    const nativeExit = yield* Deferred.make<void>();
+    const drain = yield* Deferred.make<void>();
+    const retirement = makeClaudeQueryRetirement({
+      deadline: (yield* Clock.currentTimeMillis) + 10_000,
+      close: Effect.void,
+      termination: Deferred.await(nativeExit),
+      drain: Deferred.await(drain),
+      retire: Effect.void,
+      failure,
+      fence: () => undefined,
+    });
+    yield* retirement.start;
+    const caller = yield* retirement.join.pipe(Effect.exit, Effect.forkChild);
+    const proved = yield* retirement.proved.pipe(Effect.forkChild({ startImmediately: true }));
+    yield* TestClock.adjust("10 seconds");
+    assert.isTrue(Exit.isFailure(yield* Fiber.join(caller)));
+    yield* Deferred.succeed(nativeExit, undefined);
+    yield* TestClock.adjust("1 hour");
+    assert.isUndefined(proved.pollUnsafe(), "native exit alone is not proof");
+    yield* Deferred.succeed(drain, undefined);
+    yield* Fiber.join(proved);
+    assert.isTrue(Exit.isFailure(yield* Effect.exit(retirement.join)));
+  }),
+);
+
+it.effect("a rejected close never becomes proof", () =>
+  Effect.gen(function* () {
+    const retirement = makeClaudeQueryRetirement({
+      deadline: (yield* Clock.currentTimeMillis) + 10_000,
+      close: Effect.fail(new SyntheticCloseFailure({ message: "close failed" })),
+      termination: Effect.void,
+      drain: Effect.void,
+      retire: Effect.void,
+      failure,
+      fence: () => undefined,
+    });
+    yield* retirement.start;
+    const proved = yield* retirement.proved.pipe(Effect.forkChild({ startImmediately: true }));
+    assert.isTrue(Exit.isFailure(yield* Effect.exit(retirement.join)));
+    yield* TestClock.adjust("1 day");
+    assert.isUndefined(proved.pollUnsafe());
+  }),
+);

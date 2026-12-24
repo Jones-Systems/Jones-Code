@@ -14,6 +14,8 @@ import type {
 } from "@t3tools/contracts";
 import type { IdAllocatorV2Derive } from "@t3tools/provider-core/server/IdAllocator";
 import type { ProviderAuthController } from "@t3tools/provider-core/server/auth";
+import { lateRetirementProof } from "@t3tools/provider-core/server/jones/lateRetirementProof";
+import type * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -810,6 +812,8 @@ interface Registration extends ProviderSessionClosureMatch {
 interface Closure {
   /** Done after the close exits and, for a registered scope, after its finalizers have run. */
   readonly completion: Deferred.Deferred<void>;
+  /** Whether the finalizers are known to have worked. A failed close can still prove it late. */
+  readonly proved: Deferred.Deferred<boolean>;
   readonly registration: Registration | undefined;
   started: boolean;
   clearedGenerations?: Map<ProviderThreadId, { generation: string; revision: number }>;
@@ -830,9 +834,13 @@ export const matchesProviderSessionCredentials = (
  */
 export const makeProviderSessionClosures = Effect.fnUntraced(function* (
   beforeWait: Effect.Effect<void>,
+  retirement?: {
+    readonly proved: (scope: Scope.Closeable) => Effect.Effect<void>;
+    readonly unproved: (scope: Scope.Closeable, cause: Cause.Cause<never>) => Effect.Effect<void>;
+  },
 ) {
   const closures = yield* Effect.sync(() => new WeakMap<Scope.Closeable, Closure>());
-  // Keep failures for subsequent sign-outs. A failed finalizer cannot prove retirement.
+  // Keep failures for subsequent sign-outs. A failed finalizer cannot prove retirement by itself.
   const registered = new Map<Scope.Closeable, Closure>();
   let closingAll = false;
   const getClosure = (scope: Scope.Closeable) => {
@@ -840,6 +848,7 @@ export const makeProviderSessionClosures = Effect.fnUntraced(function* (
     if (existing !== undefined) return existing;
     const closure: Closure = {
       completion: Deferred.makeUnsafe<void>(),
+      proved: Deferred.makeUnsafe<boolean>(),
       registration: undefined,
       started: false,
     };
@@ -851,6 +860,34 @@ export const makeProviderSessionClosures = Effect.fnUntraced(function* (
     const startup = closure.registration?.startup;
     if (startup !== undefined) Deferred.doneUnsafe(startup, Exit.void);
   };
+  const settle = (scope: Scope.Closeable, closure: Closure, exit: Exit.Exit<void>) => {
+    const prove = Effect.suspend(() => retirement?.proved(scope) ?? Effect.void).pipe(
+      Effect.andThen(
+        Effect.sync(() => {
+          registered.delete(scope);
+          Deferred.doneUnsafe(closure.proved, Exit.succeed(true));
+        }),
+      ),
+    );
+    if (Exit.isSuccess(exit)) return prove;
+    const proof = lateRetirementProof(exit.cause);
+    if (proof === undefined)
+      return Effect.suspend(() => retirement?.unproved(scope, exit.cause) ?? Effect.void).pipe(
+        Effect.andThen(Deferred.succeed(closure.proved, false)),
+        Effect.asVoid,
+      );
+    // The close keeps its failure. Only its own finalizers' original work can settle it now.
+    return proof.pipe(
+      Effect.andThen(prove),
+      Effect.andThen(
+        Effect.logInfo("orchestration-v2.provider-session-retirement-proved-late", {
+          providerSessionId: closure.registration?.providerSessionId,
+        }),
+      ),
+      Effect.forkDetach({ startImmediately: true }),
+      Effect.asVoid,
+    );
+  };
   const start = (scope: Scope.Closeable, close: Effect.Effect<void>) =>
     Effect.uninterruptible(
       Effect.gen(function* () {
@@ -859,12 +896,13 @@ export const makeProviderSessionClosures = Effect.fnUntraced(function* (
           begin(closure);
           yield* close.pipe(
             Effect.exit,
-            Effect.tap((exit) =>
-              Effect.sync(() => {
-                if (Exit.isSuccess(exit)) registered.delete(scope);
-                Deferred.doneUnsafe(closure.completion, exit);
-              }),
+            Effect.flatMap((exit) =>
+              settle(scope, closure, exit).pipe(
+                Effect.exit,
+                Effect.map((settled) => (Exit.isSuccess(exit) ? settled : exit)),
+              ),
             ),
+            Effect.tap((exit) => Effect.sync(() => Deferred.doneUnsafe(closure.completion, exit))),
             Effect.forkDetach({ startImmediately: true }),
           );
         }
@@ -882,6 +920,7 @@ export const makeProviderSessionClosures = Effect.fnUntraced(function* (
         if (closingAll) return Effect.interrupt;
         const closure: Closure = {
           completion: Deferred.makeUnsafe<void>(),
+          proved: Deferred.makeUnsafe<boolean>(),
           registration: {
             instanceId: owner.instanceId,
             credentialBinding: owner.credentialBinding,
@@ -919,7 +958,7 @@ export const makeProviderSessionClosures = Effect.fnUntraced(function* (
       const closure = closures.get(scope);
       if (
         !closure?.started ||
-        Deferred.isDoneUnsafe(closure.completion) ||
+        Deferred.isDoneUnsafe(closure.proved) ||
         event?.type !== "provider-thread.updated"
       )
         return;
@@ -944,17 +983,17 @@ export const makeProviderSessionClosures = Effect.fnUntraced(function* (
         cleared.revision === current.runtimeIdentity?.evidenceRevision
       );
     },
-    // Subscriber drains can finish before close even starts. Only a timed-out
-    // releaser needs to wait for the original finalizers, without starting another close.
+    // Subscriber drains can finish before close even starts. Only a releaser whose close timed
+    // out or failed needs to wait for the original finalizers, without starting another close.
     closedSuccessfully: Effect.fnUntraced(function* (
       scope: Scope.Closeable,
       options?: { readonly wait: true },
     ) {
       const closure = closures.get(scope);
-      if (!closure?.started || (!options?.wait && !Deferred.isDoneUnsafe(closure.completion))) {
+      if (!closure?.started || (!options?.wait && !Deferred.isDoneUnsafe(closure.proved))) {
         return false;
       }
-      return Exit.isSuccess(yield* Effect.exit(Deferred.await(closure.completion)));
+      return yield* Deferred.await(closure.proved);
     }),
     /** Parent shutdown starts the same joinable close for children that still need a closer. */
     closeAll: Effect.fnUntraced(function* (close: (scope: Scope.Closeable) => Effect.Effect<void>) {

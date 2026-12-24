@@ -78,6 +78,9 @@ export function makeRetirementLedger() {
           record.threadIds.has(threadId) &&
           (destinationKey === undefined || destinationKey === record.conversationKey),
       ),
+    /** Closes of this thread's earlier sessions, whichever account opened them. */
+    pendingClose: (threadId: ThreadId) =>
+      [...pending].filter((record) => record.kind !== "transfer" && record.threadIds.has(threadId)),
     /** Any unfinished retirement of this session's runtime or of this thread's writer. */
     pendingFor: (input: {
       readonly providerSessionId: ProviderSessionId;
@@ -92,6 +95,17 @@ export function makeRetirementLedger() {
       Effect.forEach(
         [...pending].filter((record) => record.scope === scope),
         complete,
+        { discard: true },
+      ),
+    /** No proof can follow, so waiting is pointless. The records stay pending and keep refusing. */
+    failScope: (scope: Scope.Closeable, cause: unknown) =>
+      Effect.forEach(
+        [...pending].filter((record) => record.scope === scope && record.kind !== "transfer"),
+        (record) =>
+          Deferred.fail(
+            record.completion,
+            new WriterRetirementError({ providerSessionId: record.providerSessionId, cause }),
+          ),
         { discard: true },
       ),
     find: (providerSessionId: ProviderSessionId, threadId?: ThreadId, kind?: Retirement["kind"]) =>

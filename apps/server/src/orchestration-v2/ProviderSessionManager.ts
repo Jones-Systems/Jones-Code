@@ -36,6 +36,7 @@ import {
 import { makeProviderRecoveryRetirements } from "../jones/providerRetirement/providerRecoveryRetirement.ts";
 import { makeWriterPresence } from "../jones/providerRetirement/writerAbsence.ts";
 import * as RetirementLedger from "../jones/providerRetirement/RetirementLedger.ts";
+import { makeRuntimeIngestion } from "../jones/providerRetirement/runtimeIngestion.ts";
 import * as AccountTransfer from "../jones/providerRetirement/accountTransferRetirement.ts";
 import * as PhysicalRuntimeEvidence from "../jones/runtime/PhysicalRuntimeEvidence.ts";
 import * as NativeProvider from "../jones/nativeCreation/NativeCreationProviderGuard.ts";
@@ -824,7 +825,11 @@ export const layerWithOptions = (
             }
           | undefined;
       };
-      const lifecycleOwners = new WeakMap<Scope.Closeable, { active: boolean }>();
+      const lifecycleOwners = new WeakMap<
+        Scope.Closeable,
+        { active: boolean; readonly ingestionEnded: Deferred.Deferred<void> }
+      >();
+      const runtimeIngestion = makeRuntimeIngestion();
       // Jones: what each runtime of this process ever bound, for proving a lost writer absent.
       const writerPresence = makeWriterPresence();
       const originalThreadLoads = new WeakMap<
@@ -836,7 +841,11 @@ export const layerWithOptions = (
         instanceId: ProviderInstanceId,
         driver: ProviderAdapterSessionRuntime["driver"],
         sessionScope: Scope.Closeable,
-        owner: { runtime: ProviderAdapterSessionRuntime | undefined; active: boolean },
+        owner: {
+          runtime: ProviderAdapterSessionRuntime | undefined;
+          active: boolean;
+          readonly ingestionEnded: Deferred.Deferred<void>;
+        },
         dutyHandle: Effect.Success<ReturnType<typeof workspaceDuty.hold>>,
       ): ProviderRuntimeLifecycle => {
         const reservations = new Map<
@@ -1256,6 +1265,7 @@ export const layerWithOptions = (
               );
             }).pipe(Effect.mapError(protocolError)),
           ),
+          ingestionEnded: Deferred.await(owner.ingestionEnded),
         };
       };
 
@@ -3022,16 +3032,17 @@ export const layerWithOptions = (
 
       // Scope close can wedge on a misbehaving adapter finalizer (e.g. a
       // provider process that never yields its message stream).
-      const scopeClosures = yield* makeProviderSessionClosures(dutyRelease.retry);
+      const scopeClosures = yield* makeProviderSessionClosures(dutyRelease.retry, {
+        // Late successful native completion drains the captured handles only.
+        proved: (scope) =>
+          retirements.completeScope(scope).pipe(Effect.andThen(dutyRelease.drained([scope]))),
+        unproved: retirements.failScope,
+      });
       const closeManagedScope = (scope: Scope.Closeable) =>
         Effect.suspend(() => {
           const owner = lifecycleOwners.get(scope);
           if (owner !== undefined) owner.active = false;
-          return Scope.close(scope, Exit.void).pipe(
-            Effect.tap(() => retirements.completeScope(scope)),
-            // Late successful native completion drains the captured handles only.
-            Effect.tap(() => dutyRelease.drained([scope])),
-          );
+          return Scope.close(scope, Exit.void);
         });
       const closeScopeWithin = Effect.fn("ProviderSessionManager.closeScopeWithin")(function* (
         scope: Scope.Closeable,
@@ -3082,6 +3093,7 @@ export const layerWithOptions = (
                   retirements.find(input.providerSessionId, undefined, "opening");
                 if (pending !== undefined)
                   yield* Deferred.await(pending.completion).pipe(
+                    Effect.exit,
                     Effect.timeoutOption(PROVIDER_SCOPE_CLOSE_TIMEOUT_MS),
                     Effect.asVoid,
                   );
@@ -3157,7 +3169,7 @@ export const layerWithOptions = (
                           "release",
                         ),
                       );
-                      if (Option.isNone(closeExit)) {
+                      if (Option.isNone(closeExit) || Exit.isFailure(closeExit.value)) {
                         yield* Effect.gen(function* () {
                           if (
                             yield* scopeClosures.closedSuccessfully(entry.scope, { wait: true })
@@ -3168,7 +3180,7 @@ export const layerWithOptions = (
                           logReleaseFailure(input.providerSessionId),
                           FiberSet.run(releaseRecordRetries),
                         );
-                      } else if (Exit.isSuccess(closeExit.value)) {
+                      } else {
                         yield* reconcile;
                       }
                     }
@@ -4428,6 +4440,7 @@ export const layerWithOptions = (
                 yield* Ref.update(subscribers, (current) =>
                   new Map(current).set(subscriberId, { queue, settled, accept }),
                 );
+                const readerSettled = runtimeIngestion.subscribed(runtime, settled);
                 const close = Ref.update(subscribers, (current) => {
                   const next = new Map(current);
                   next.delete(subscriberId);
@@ -4435,7 +4448,7 @@ export const layerWithOptions = (
                 }).pipe(
                   Effect.andThen(Queue.clear(queue)),
                   Effect.andThen(Queue.end(queue)),
-                  Effect.asVoid,
+                  Effect.andThen(readerSettled),
                   Effect.ensuring(Deferred.succeed(settled, undefined)),
                   Effect.andThen(
                     Effect.suspend(() => {
@@ -6194,6 +6207,14 @@ export const layerWithOptions = (
             }),
           ),
           Effect.ensuring(Deferred.succeed(entry.eventPumpSettled, undefined)),
+          Effect.exit,
+          Effect.andThen(runtimeIngestion.awaitReaders(entry.runtime)),
+          Effect.andThen(
+            Effect.sync(() => {
+              const owner = lifecycleOwners.get(entry.scope);
+              if (owner !== undefined) Deferred.doneUnsafe(owner.ingestionEnded, Exit.void);
+            }),
+          ),
           Effect.forkIn(layerScope),
         );
       };
@@ -7224,7 +7245,11 @@ export const layerWithOptions = (
           function* (input) {
             const destinationKey = yield* readDestinationKey(input.instanceId);
             yield* RetirementAdmission.awaitWriterRetirements(
-              retirements.pendingConversation(input.threadId, destinationKey),
+              [
+                // Jones: a wake during an ordinary close waits for its proof like a transfer does.
+                ...retirements.pendingClose(input.threadId),
+                ...retirements.pendingConversation(input.threadId, destinationKey),
+              ],
               UNLOAD_THREAD_TIMEOUT_MS,
             );
           },
@@ -7498,9 +7523,11 @@ export const layerWithOptions = (
                 const runtimeOwner: {
                   runtime: ProviderAdapterSessionRuntime | undefined;
                   active: boolean;
+                  readonly ingestionEnded: Deferred.Deferred<void>;
                 } = {
                   runtime: undefined,
                   active: true,
+                  ingestionEnded: Deferred.makeUnsafe<void>(),
                 };
                 lifecycleOwners.set(sessionScope, runtimeOwner);
                 const viewedIdlePolicy = adapter.viewedIdlePolicy?.();

@@ -4112,6 +4112,8 @@
         "apps/server/replays/Cursor.replay.test.ts",
         "apps/server/replays/Recovery.replay.test.ts",
         "apps/server/src/jones/provider/claudeRetirement/controlOutcome.integration.test.ts",
+        "apps/server/src/jones/provider/claudeRetirement/lateProof.integration.test.ts",
+        "packages/provider-core/src/server/jones/lateRetirementProof.test.ts",
         "apps/server/src/jones/providerRetirement/providerRecoveryPublication.test.ts",
         "apps/server/src/jones/providerRetirement/providerRecoveryRetirement.test.ts",
         "apps/server/src/jones/providerRetirement/writerAbsence.test.ts",

@@ -29,6 +29,7 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as Origin from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
+import { lateRetirementProof } from "@t3tools/provider-core/server/jones/lateRetirementProof";
 import {
   confirmProviderControlTerminalIngested,
   findProviderControlOutcomeUnknown,
@@ -61,6 +62,7 @@ const makeHarness = Effect.fnUntraced(function* (
       | "missing handle"
       | "unwitnessed resume";
     readonly persistence?: boolean;
+    readonly ingestionEnded?: Effect.Effect<void>;
   } = {},
 ) {
   const workspace = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({
@@ -91,7 +93,7 @@ const makeHarness = Effect.fnUntraced(function* (
   const emitted: ProviderAdapter.ProviderAdapterEvent[] = [];
   const callbacks: NonNullable<CursorAgentSdk.CursorAgentSdkSendInput<never>["onDelta"]>[] = [];
   const messages: CursorAgentSdk.CursorAgentSdkSendInput<never>["message"][] = [];
-  const counts = { opens: 0, sends: 0, closes: 0, cancels: 0 };
+  const counts = { opens: 0, sends: 0, closes: 0, cancels: 0, abandons: 0 };
   const adapter = yield* Effect.gen(function* () {
     const host = yield* ProviderHost.ProviderHost;
     return yield* makeCursorAdapter({ instanceId, environment: { HOME: workspace } }).pipe(
@@ -214,8 +216,14 @@ const makeHarness = Effect.fnUntraced(function* (
                     runtimeIdentity: { runtimeGeneration, requested, observed },
                   };
                 }),
-              abandon: () => Effect.void,
+              abandon: () =>
+                Effect.sync(() => {
+                  counts.abandons++;
+                }),
               invalidate: () => Effect.void,
+              ...(options.ingestionEnded === undefined
+                ? {}
+                : { ingestionEnded: options.ingestionEnded }),
             },
           }
         : {}),
@@ -284,6 +292,7 @@ const makeHarness = Effect.fnUntraced(function* (
   });
   return {
     runtime,
+    runtimeScope,
     providerThread,
     turn,
     providerTurnId,
@@ -346,6 +355,41 @@ describe("Cursor adapter origin composition", () => {
       assert.equal(h.counts.sends, 1);
       assert.equal(h.counts.closes, 1);
       assert.equal(h.counts.cancels, mode === "missing handle" ? 0 : 1);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.effect("a teardown past its deadline is settled only by late exit and drain proof", () =>
+    Effect.gen(function* () {
+      const ingestionEnded = yield* Deferred.make<void>();
+      const h = yield* makeHarness({
+        persistence: true,
+        ingestionEnded: Deferred.await(ingestionEnded),
+      });
+      yield* h.runtime.startTurn(h.turn);
+      yield* Deferred.succeed(h.resultGate, undefined);
+      yield* Deferred.await(h.terminal);
+      const closing = yield* Scope.close(h.runtimeScope, Exit.void).pipe(
+        Effect.exit,
+        Effect.forkChild({ startImmediately: true }),
+      );
+      yield* Deferred.await(h.closed);
+      yield* TestClock.adjust("10 seconds");
+      const exit = yield* Fiber.join(closing);
+      if (Exit.isSuccess(exit)) return assert.fail("the caller keeps its bounded failure");
+      assert.isDefined(findProviderControlOutcomeUnknown(exit.cause));
+      const proof = lateRetirementProof(exit.cause);
+      if (proof === undefined) return assert.fail("the captured agent can still be proved");
+      const proved = yield* proof.pipe(Effect.forkChild({ startImmediately: true }));
+      yield* TestClock.adjust("6 hours");
+      assert.isUndefined(proved.pollUnsafe(), "elapsed time is not proof");
+      yield* Deferred.succeed(h.nativeGate, undefined);
+      yield* TestClock.adjust("1 second");
+      assert.isUndefined(proved.pollUnsafe(), "the terminal can still be ingested");
+      assert.equal(h.counts.abandons, 0);
+      yield* Deferred.succeed(ingestionEnded, undefined);
+      yield* Fiber.join(proved);
+      assert.equal(h.counts.abandons, 1);
+      assert.equal(h.counts.closes, 1);
     }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 

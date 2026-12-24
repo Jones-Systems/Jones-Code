@@ -6,6 +6,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Scope from "effect/Scope";
 
+import { failingUntilProved } from "@t3tools/provider-core/server/jones/lateRetirementProof";
 import { makeProviderSessionClosures } from "./providerSessionClosures.ts";
 
 const providerA = ProviderInstanceId.make("provider-a");
@@ -87,5 +88,65 @@ it.effect("a parent close settles a registered startup that sign-out is waiting 
       // A finished closure leaves nothing for a later sign-out to wait on.
       yield* closures.retire({ instanceId: providerA }, Effect.void, () => Effect.succeed(false));
     }).pipe(Effect.ensuring(Deferred.succeed(finishTeardown, undefined)));
+  }),
+);
+
+it.effect("a failed close settles from its own late proof, once, and keeps its failure", () =>
+  Effect.gen(function* () {
+    const late = yield* Deferred.make<void>();
+    const settled: Array<string> = [];
+    const closures = yield* makeProviderSessionClosures(Effect.void, {
+      proved: () => Effect.sync(() => settled.push("proved")),
+      unproved: () => Effect.sync(() => settled.push("unproved")),
+    });
+    const scope = yield* Scope.make();
+    yield* closures.register(scope, { instanceId: providerA });
+    yield* closures.beginStartup(scope);
+    yield* Scope.addFinalizer(
+      scope,
+      failingUntilProved(Effect.die(new Error("deadline")), Deferred.await(late)),
+    );
+    const completion = yield* closures.start(scope, Scope.close(scope, Exit.void));
+    assert.isTrue(Exit.isFailure(yield* Effect.exit(Deferred.await(completion))));
+    assert.isFalse(yield* closures.closedSuccessfully(scope));
+    const reconciling = yield* closures
+      .closedSuccessfully(scope, { wait: true })
+      .pipe(Effect.forkChild({ startImmediately: true }));
+    const signOut = closures.retire({ instanceId: providerA }, Effect.void, () =>
+      Effect.succeed(false),
+    );
+    assert.isTrue(Exit.isFailure(yield* Effect.exit(signOut)));
+    assert.deepEqual(settled, []);
+
+    yield* Deferred.succeed(late, undefined);
+    assert.isTrue(yield* Fiber.join(reconciling));
+    assert.isTrue(Exit.isFailure(yield* Effect.exit(Deferred.await(completion))));
+    yield* signOut;
+    assert.deepEqual(settled, ["proved"]);
+  }),
+);
+
+it.effect("a failed close that nothing can prove is reported unproved and stays registered", () =>
+  Effect.gen(function* () {
+    const settled: Array<string> = [];
+    const closures = yield* makeProviderSessionClosures(Effect.void, {
+      proved: () => Effect.sync(() => settled.push("proved")),
+      unproved: () => Effect.sync(() => settled.push("unproved")),
+    });
+    const scope = yield* Scope.make();
+    yield* closures.register(scope, { instanceId: providerA });
+    yield* closures.beginStartup(scope);
+    yield* Scope.addFinalizer(scope, Effect.die(new Error("unknown")));
+    const completion = yield* closures.start(scope, Scope.close(scope, Exit.void));
+    assert.isTrue(Exit.isFailure(yield* Effect.exit(Deferred.await(completion))));
+    assert.isFalse(yield* closures.closedSuccessfully(scope, { wait: true }));
+    assert.isTrue(
+      Exit.isFailure(
+        yield* closures
+          .retire({ instanceId: providerA }, Effect.void, () => Effect.succeed(false))
+          .pipe(Effect.exit),
+      ),
+    );
+    assert.deepEqual(settled, ["unproved"]);
   }),
 );

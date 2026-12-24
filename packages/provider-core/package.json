@@ -235,6 +235,10 @@
       "types": "./src/server/jones/providerControlOutcome.ts",
       "import": "./src/server/jones/providerControlOutcome.ts"
     },
+    "./server/jones/lateRetirementProof": {
+      "types": "./src/server/jones/lateRetirementProof.ts",
+      "import": "./src/server/jones/lateRetirementProof.ts"
+    },
     "./server/jones/startRefusal": {
       "types": "./src/server/jones/startRefusal.ts",
       "import": "./src/server/jones/startRefusal.ts"

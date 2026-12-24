@@ -760,6 +760,11 @@ export interface ProviderRuntimeLifecycle {
   readonly invalidate: (
     binding: ProviderRuntimeBinding,
   ) => Effect.Effect<void, ProviderAdapterError>;
+  /**
+   * Completes once the released runtime's event pump and every subscriber have stopped. Nothing
+   * can ingest an event from it afterwards, so a terminal still queued has no write to wait for.
+   */
+  readonly ingestionEnded?: Effect.Effect<void>;
 }
 
 export type RuntimeBindingPublicationInput = Parameters<ProviderRuntimeLifecycle["bind"]>[0];
