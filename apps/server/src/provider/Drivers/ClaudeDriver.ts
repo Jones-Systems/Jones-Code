@@ -32,6 +32,7 @@ import {
 import { ProviderDriverError } from "../Errors.ts";
 import { claudeUsageReader } from "./claudeUsage.ts";
 import { makeClaudeAuthReadiness } from "../../jones/provider/claudeAuthReadiness.ts";
+import { makeClaudeCompanionUsage } from "../../jones/provider/claudeCompanionUsage.ts";
 import { checkClaudeUsageLimits } from "../../jones/provider/claudeUsageProbe.ts";
 import { makeClaudeFullCapabilitiesProbe } from "../../jones/provider/claudeUsageProbe.full.ts";
 import { makeClaudeScopedLimitNames } from "../claudeUsageLimits.ts";
@@ -42,6 +43,7 @@ import {
   makePendingClaudeProvider,
   probeClaudeCapabilities,
   probeClaudeWorkspaceSnapshot,
+  type ClaudeCapabilitiesProbe,
 } from "../ClaudeProvider.ts";
 import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
@@ -246,7 +248,16 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         Effect.provideService(Path.Path, path),
       );
 
+    const companionUsage = yield* makeClaudeCompanionUsage({
+      settings: effectiveConfig,
+      environment: processEnv,
+      cwd: stateDir,
+      configDir,
+      usageAccess,
+    });
     const probeIdentity = {
+      readCompanionUsage: (capabilities: ClaudeCapabilitiesProbe) =>
+        withProbeServices(companionUsage(capabilities)),
       oauthTokenOverridesSavedSignIn: [
         processEnv.CLAUDE_CODE_OAUTH_TOKEN,
         processEnv.CLAUDE_CODE_OAUTH_TOKEN_FILE,
