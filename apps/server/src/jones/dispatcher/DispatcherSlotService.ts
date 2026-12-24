@@ -588,7 +588,10 @@ const make = Effect.gen(function* () {
     },
     (effect) =>
       effect.pipe(
-        Effect.catch(() => Effect.logWarning("Dispatcher run observer disconnected")),
+        // Any cause: an interrupt inherited from shared work must not end the observer.
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Dispatcher run observer disconnected", { cause }),
+        ),
         Effect.repeat(Schedule.spaced(CHECK_INTERVAL)),
         Effect.asVoid,
       ),
@@ -724,7 +727,9 @@ const make = Effect.gen(function* () {
           }
         }).pipe(withSql),
       ),
-      Effect.catch(() => Effect.logWarning("Could not observe Dispatcher slot degradation")),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Could not observe Dispatcher slot degradation", { cause }),
+      ),
       Effect.repeat(Schedule.spaced("30 seconds")),
       Effect.asVoid,
     );

@@ -10164,6 +10164,16 @@
   "acceecbca182eb36": "Pesquisar checkouts",
   "5e169fb3b957638c": "Escopo de projeto",
   "3a062e698b951ddc": "Projeto indisponível",
+  "54d460870b1e99f7": "Nome do Workstream",
+  "cc580deec4e2bcd4": "Sem perfil",
+  "963bc8635bed1180": ["Perfil do novo Workstream: ", ["name"]],
+  "ff45421155abc119": [["name"], " foi criado sem perfil"],
+  "47e2d1769b1baa13": [["name"], " foi criado em ", ["profile"]],
+  "7090b827e5b16e8f": "Mostrar Todos",
+  "fa2e4e274db46b39": ["Mostrar ", ["profile"]],
+  "b647f53a6b1b9128": "Ícone",
+  "017d5aa3312d41f0": ["Ícone: ", ["name"]],
+  "deb26e2d9211f2f9": "Adicionar um ícone",
   "4621c679ba854397": [
     {
       "t": "span",

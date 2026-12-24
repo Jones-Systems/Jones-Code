@@ -2,11 +2,18 @@
   "schema": "jones.boundary-fragment/v1",
   "feature": "slow-span-log",
   "jonesOwnedPaths": ["apps/server/src/jones/resourceTelemetry/SlowSpanLog.ts"],
-  "hookPaths": ["apps/server/src/observability/Observability.ts"],
+  "hookPaths": [
+    "apps/server/src/diagnostics/TraceDiagnostics.ts",
+    "apps/server/src/observability/Observability.ts"
+  ],
   "tombstones": [],
   "allowedImports": [
     {
       "from": "apps/server/src/observability/Observability.ts",
+      "to": "apps/server/src/jones/resourceTelemetry/SlowSpanLog.ts"
+    },
+    {
+      "from": "apps/server/src/ws.ts",
       "to": "apps/server/src/jones/resourceTelemetry/SlowSpanLog.ts"
     }
   ]

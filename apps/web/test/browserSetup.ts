@@ -11,10 +11,6 @@ declare module "vite-plus/test/browser" {
     resetPointer: () => Promise<void>;
     pointerDown: () => Promise<void>;
     pointerUp: () => Promise<void>;
-    wordCiTrace: (
-      action: "start" | "finish",
-      evidence?: import("../src/jones/wordCiTrace").WordWorkerEvidence,
-    ) => Promise<import("../src/jones/wordCiTrace").WordTracePacket | null>;
   }
 }
 

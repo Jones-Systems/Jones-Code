@@ -59,7 +59,7 @@ still works.
 ## Provider process attribution
 
 Codex root ownership belongs to each provider-session scope and is registered by
-the [V2 app-server factory](../../apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts).
+the [V2 app-server factory](../../apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts).
 Live snapshots classify a matching process as `provider-root` and attach its opaque
 T3 thread ID and provider kind. Descendants remain identifiable through the process
 tree; ownership is not copied onto each child or into historical summaries.

@@ -1,5 +1,5 @@
 import { useGT } from "gt-react";
-import { ImageIcon } from "lucide-react";
+import { ImageIcon, ImageOffIcon, ImagePlusIcon } from "lucide-react";
 import { useId } from "react";
 import { ProjectFavicon, type ProjectFaviconProject } from "../../components/ProjectFavicon";
 import {
@@ -11,13 +11,8 @@ import {
   MenuSubPopup,
   MenuSubTrigger,
 } from "../../components/ui/menu";
-import {
-  Select,
-  SelectItem,
-  SelectPopup,
-  SelectTrigger,
-  SelectValue,
-} from "../../components/ui/select";
+import { Select, SelectItem, SelectPopup, SelectTrigger } from "../../components/ui/select";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import {
   dedupeWorkstreamNameIconProjects,
   partitionWorkstreamNameIconProjects,
@@ -115,6 +110,7 @@ export function WorkstreamNameIconMenu({
   );
 }
 
+/** The square button before the name in the "New Workstream" form. Its parent sets its size. */
 export function WorkstreamNameIconPicker({
   projects,
   value,
@@ -126,56 +122,57 @@ export function WorkstreamNameIconPicker({
   onChange: (value: string | null) => void;
   disabled?: boolean;
 }) {
-  const labelId = useId();
+  const gt = useGT();
+  const valueId = useId();
   const dedupedProjects = dedupeWorkstreamNameIconProjects(projects, value);
   const selection = dedupedProjects.find(({ projectKey }) => projectKey === value);
+  const current = selection?.displayName ?? (value ? gt`Unavailable project` : gt`None`);
   return (
-    <div className="@container/name-icon flex min-w-0 items-center justify-between gap-2">
-      <span
-        id={labelId}
-        className="shrink-0 text-xs text-muted-foreground @max-[8rem]/name-icon:sr-only"
-      >
-        Icon
-      </span>
-      <Select
-        value={value ?? ""}
-        onValueChange={(key) => onChange(key || null)}
-        disabled={disabled}
-      >
-        <SelectTrigger
-          aria-labelledby={labelId}
-          size="compact"
-          valueSizing
-          className="ms-auto min-w-0"
+    <Select value={value ?? ""} onValueChange={(key) => onChange(key || null)} disabled={disabled}>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <SelectTrigger
+              aria-label={gt`Icon`}
+              aria-describedby={valueId}
+              size="compact"
+              valueSizing
+              icon={
+                <span className="grid">
+                  {selection ? (
+                    <ProjectFavicon project={selection} className="size-3.5" />
+                  ) : value ? (
+                    <ImageOffIcon aria-hidden />
+                  ) : (
+                    <ImagePlusIcon aria-hidden />
+                  )}
+                </span>
+              }
+            />
+          }
         >
-          <SelectValue className="min-w-0 !flex-auto">
-            {selection ? (
-              <ProjectLabel project={selection} />
-            ) : value ? (
-              "Unavailable project"
-            ) : (
-              <>
-                <span className="@max-[8rem]/name-icon:hidden">None</span>
-                <span className="hidden @max-[8rem]/name-icon:inline">Icon</span>
-              </>
-            )}
-          </SelectValue>
-        </SelectTrigger>
-        <SelectPopup align="end" alignItemWithTrigger={false} className="max-w-[min(20rem,90vw)]">
-          <SelectItem value="" label="None">
-            None
+          <span id={valueId} className="sr-only">
+            {current}
+          </span>
+        </TooltipTrigger>
+        <TooltipPopup side="bottom">
+          {value ? gt`Icon: ${{ name: current }}` : gt`Add an icon`}
+        </TooltipPopup>
+      </Tooltip>
+      <SelectPopup align="start" alignItemWithTrigger={false} className="max-w-[min(20rem,90vw)]">
+        <SelectItem value="" label={gt`None`}>
+          {gt`None`}
+        </SelectItem>
+        {dedupedProjects.map((project) => (
+          <SelectItem
+            key={project.projectKey}
+            value={project.projectKey}
+            label={project.displayName}
+          >
+            <ProjectLabel project={project} />
           </SelectItem>
-          {dedupedProjects.map((project) => (
-            <SelectItem
-              key={project.projectKey}
-              value={project.projectKey}
-              label={project.displayName}
-            >
-              <ProjectLabel project={project} />
-            </SelectItem>
-          ))}
-        </SelectPopup>
-      </Select>
-    </div>
+        ))}
+      </SelectPopup>
+    </Select>
   );
 }
