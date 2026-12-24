@@ -66,6 +66,8 @@ export const makeOutsideReaderMonitor = Effect.gen(function* () {
   let quiet: { readonly since: number; readonly granted: number } | undefined;
   let blocking = false;
   let fullyCopied = false;
+  /** When copying last started to move after standing still. */
+  let movingSince: number | undefined;
   /** Grants so far when a write first left frames uncopied: only those leases can have taken over. */
   let takeover: { readonly since: number; readonly granted: ReadonlyArray<number> } | undefined;
 
@@ -76,28 +78,37 @@ export const makeOutsideReaderMonitor = Effect.gen(function* () {
       logFrames: next.logFrames,
       checkpointedFrames: next.checkpointedFrames,
     });
+    const own = ownReaders.map((read) => read());
+    const checkForTakeover = () => {
+      takeover = { since: time, granted: own.map((readers) => readers.granted) };
+    };
     if (!next.blocked || next.checkpointedFrames !== checkpointedFrames) {
-      if (blocking) {
+      movingSince ??= time;
+      if (blocking && next.blocked && time - movingSince < OUTSIDE_READER_STALL_MS) {
+        // Often the next outside reader is already there. Unless copying keeps moving or one of
+        // our own readers is what stops it now, writes need not pause for a second diagnosis.
+        checkForTakeover();
+        stalledSince = time;
+      } else if (blocking) {
         log(
           Effect.logInfo("SQLite checkpoints are moving again after an outside reader", fields()),
         );
+        blocking = false;
       }
-      blocking = false;
-      stalledSince = time;
-      quiet = undefined;
-      takeover = undefined;
-    }
+      if (!blocking) {
+        stalledSince = time;
+        quiet = undefined;
+        takeover = undefined;
+      }
+    } else if (next.attempted) movingSince = undefined;
     checkpointedFrames = next.checkpointedFrames;
     const wasFullyCopied = fullyCopied;
     fullyCopied = next.logFrames === next.checkpointedFrames;
     if (!next.blocked) return;
 
-    const own = ownReaders.map((read) => read());
     if (blocking) {
       // From a fully copied WAL our reader can take over from the outside one without any copying.
-      if (wasFullyCopied && !fullyCopied) {
-        takeover = { since: time, granted: own.map((readers) => readers.granted) };
-      }
+      if (wasFullyCopied && !fullyCopied) checkForTakeover();
       const candidates = takeover;
       if (candidates === undefined) return;
       const open = own.some(
