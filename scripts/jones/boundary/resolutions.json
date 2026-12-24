@@ -224,7 +224,7 @@
         },
         {
           "path": "apps/server/src/server.ts",
-          "sha256": "38281d98610063f8fc29cac72dc3992bee94c0e04594747597f592306865e01b"
+          "sha256": "08605b219d7c618c5006ba23ba25521c284d6aed7e4c3e8e7cb320a1e4e75982"
         },
         {
           "path": "scripts/prepare-server-compile-cache.cjs",

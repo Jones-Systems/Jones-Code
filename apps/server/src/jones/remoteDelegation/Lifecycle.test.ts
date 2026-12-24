@@ -57,6 +57,7 @@ const makeFixture = Effect.gen(function* () {
   let probes = 0;
   let observations = 0;
   let blockProbe = false;
+  let holdRecovery = false;
   let blockReservationIndex = false;
   const reservationVisible = yield* Deferred.make<void>();
   const releaseReservation = yield* Deferred.make<void>();
@@ -302,6 +303,7 @@ const makeFixture = Effect.gen(function* () {
             task?.status,
           );
           launches++;
+          if (holdRecovery) blockProbe = true;
           keys.push((input as { clientRequestId?: string }).clientRequestId);
           namespaces.push(scope.requestNamespace);
           activeLaunches++;
@@ -402,6 +404,14 @@ const makeFixture = Effect.gen(function* () {
     probeRelease,
     blockProbe: () => {
       blockProbe = true;
+    },
+    /**
+     * A submit whose launch is held or unacknowledged starts recovery, which retries at once and
+     * races the test's next step. This stops every attempt after the first launch at its probe,
+     * before it can launch, until the test completes `probeRelease`.
+     */
+    holdRecovery: () => {
+      holdRecovery = true;
     },
     getObservations: () => observations,
     getCounts: () => ({
@@ -1088,9 +1098,12 @@ it.effect.each(["dispatching", "denied"] as const)(
     Effect.gen(function* () {
       const fixture = yield* makeFixture;
       fixture.held(true);
+      fixture.holdRecovery();
       const first = yield* fixture.create();
       yield* first.lifecycle.submit(commandId, { task: "Inspect fixture" }, envelope);
+      yield* Deferred.await(fixture.probeEntered);
       yield* first.close;
+      yield* Deferred.succeed(fixture.probeRelease, undefined);
       fixture.held(false);
       fixture.dispatchRacedCancel(status);
       const active = yield* fixture.create();
@@ -1242,8 +1255,13 @@ it.effect("binds an already recorded remote run after its original link has been
     const fixture = yield* makeFixture;
     const first = yield* fixture.create();
     fixture.lostAcknowledgement();
+    fixture.holdRecovery();
     yield* first.lifecycle.submit(commandId, {}, envelope);
+    yield* Deferred.await(fixture.probeEntered);
     yield* first.close;
+    // Later attempts pass the probe again, so a relaunch would be counted.
+    yield* Deferred.succeed(fixture.probeRelease, undefined);
+    assert.equal(fixture.getCounts().launches, 1);
     const threadId = ThreadId.make("original:thread");
     const runId = RunId.make("original:run");
     yield* fixture.store.launched(commandId, {
@@ -1264,9 +1282,10 @@ it.effect("binds an already recorded remote run after its original link has been
       runId,
       title: envelope.launch.title,
     });
-    assert.equal(fixture.getCounts().launches, 1);
-    assert.equal((yield* fixture.store.get(commandId))?.status, "recorded");
     yield* after.close;
+    assert.equal(fixture.getCounts().launches, 1);
+    assert.equal(fixture.getCounts().remoteExecutions, 1);
+    assert.equal((yield* fixture.store.get(commandId))?.status, "recorded");
   }).pipe(Effect.provide(layer)),
 );
 
@@ -1465,6 +1484,7 @@ it.effect(
     Effect.gen(function* () {
       const fixture = yield* makeFixture;
       fixture.held(true);
+      fixture.holdRecovery();
       const scope: McpThreadInvocationScope = {
         ...envelope.scope,
         capabilities: new Set(["orchestration"]),
@@ -1486,8 +1506,10 @@ it.effect(
       yield* lifecycle.submit(commandId, {}, exactEnvelope);
       assert.equal((yield* fixture.store.get(commandId))?.admission?.firstExactHold, true);
       // The owner denies the hold. The poll that will report it waits on the wire.
+      yield* Deferred.await(fixture.probeEntered);
       fixture.denied();
       fixture.blockLaunch();
+      yield* Deferred.succeed(fixture.probeRelease, undefined);
       yield* TestClock.adjust("1 second");
       assert.equal(fixture.getCounts().launches, 2);
       yield* lifecycle.cancelPending(fixture.getTask(), cancelId, "Owner cancelled");

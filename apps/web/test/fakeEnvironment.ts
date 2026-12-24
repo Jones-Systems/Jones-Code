@@ -254,6 +254,7 @@ export interface FakeThread {
   readonly latestUserAuthoredMessageAt?: OrchestrationV2ThreadShell["latestUserAuthoredMessageAt"];
   readonly lastSnoozeWakeAt?: OrchestrationV2ThreadShell["lastSnoozeWakeAt"];
   readonly handoff?: OrchestrationV2ThreadShell["handoff"];
+  readonly pendingRuntimeRequest?: OrchestrationV2ThreadShell["pendingRuntimeRequest"];
   readonly settled?: true;
   /** Makes this a side chat of that thread. */
   readonly sideChatOf?: ThreadId;
@@ -394,7 +395,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     activeRunId: latest?.status === "running" ? latest.id : null,
     // Idle reads as waiting on the user, which shows a per-second duration in the sidebar.
     status: latest?.status ?? "idle",
-    pendingRuntimeRequest: null,
+    pendingRuntimeRequest: thread.pendingRuntimeRequest ?? null,
     latestVisibleMessage: null,
     latestUserMessageAt: AT,
     hasActionableProposedPlan: false,

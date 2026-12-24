@@ -58,6 +58,7 @@ import * as Schema from "effect/Schema";
 import { useAtomValue } from "@effect/atom-react";
 import { defaultProjectFallbackReadyAtom } from "../state/projects";
 import { useThreadRouteTarget } from "./useThreadRouteTarget";
+import { seedDraftProfile } from "../jones/sidebarProfiles/draftProfile";
 import { readUnloadedThreadCount } from "../state/olderSettledShelf";
 import { resolveProjectDefaultProviderModelSelection } from "../providerInstances";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
@@ -148,6 +149,7 @@ export function createNewThreadHandler(router: AnyRouter) {
       if (options?.workstreamId !== undefined) {
         setNewThreadWorkstream(draftId, options.workstreamId);
       }
+      seedDraftProfile(draftId, options?.workstreamId);
       // Never over text the user wrote: a draft can gain some while this awaits.
       if (options?.prompt !== undefined && !hasContent(draftId)) {
         setPrompt(draftId, options.prompt);

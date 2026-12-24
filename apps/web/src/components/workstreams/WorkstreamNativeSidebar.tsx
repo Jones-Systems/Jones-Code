@@ -82,6 +82,7 @@ export function WorkstreamNativeSidebar({
   summaryThreads = threads,
   rosterThreads = summaryThreads,
   snoozedWorkstreams = [],
+  hiddenWorkstreamIds = [],
   renderThread,
   onOpenHistoryThread,
   externalDropRef,
@@ -106,6 +107,8 @@ export function WorkstreamNativeSidebar({
   summaryThreads?: readonly EnvironmentThreadShell[];
   rosterThreads?: readonly EnvironmentThreadShell[];
   snoozedWorkstreams?: readonly PersonalWorkstreamView[];
+  /** Workstreams outside the selected sidebar profile. */
+  hiddenWorkstreamIds?: Iterable<string>;
   onOpenHistoryThread?: (thread: PersonalThreadRef) => void;
   renderThread: (thread: EnvironmentThreadShell) => ReactNode;
   externalDropRef?: RefObject<NativeThreadExternalDrop | null>;
@@ -138,7 +141,10 @@ export function WorkstreamNativeSidebar({
   onShowRecent?: () => void;
 }) {
   const allWorkstreams = useAtomValue(controller.state);
-  const snoozedIds = new Set(snoozedWorkstreams.map((item) => item.id));
+  const snoozedIds = new Set([
+    ...snoozedWorkstreams.map((item) => item.id),
+    ...hiddenWorkstreamIds,
+  ]);
   const state =
     snoozedIds.size === 0
       ? allWorkstreams

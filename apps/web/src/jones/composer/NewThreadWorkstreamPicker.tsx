@@ -29,6 +29,7 @@ import { Separator } from "../../components/ui/separator";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { cn } from "../../lib/utils";
 import { usePersonalWorkstreams } from "../../state/workstreamsPersonal";
+import { createWorkstreamsIn } from "../sidebarProfiles/workstreamMembership";
 import { togglePersonalThreadAlwaysShow } from "../workstreams/personalAlwaysShowAction";
 import { assignPersonalThread } from "../workstreams/personalThreadAssignmentMenu";
 import { DraftWorkstreamPicker, WorkstreamPicker } from "../workstreams/WorkstreamPicker";
@@ -52,6 +53,7 @@ export function NewThreadWorkstreamPicker({
   onChange,
   alwaysShow,
   onAlwaysShowChange,
+  readProfileId,
   disabled,
 }: {
   environmentId: EnvironmentId;
@@ -59,6 +61,8 @@ export function NewThreadWorkstreamPicker({
   onChange: (value: string | null) => void;
   alwaysShow: boolean;
   onAlwaysShowChange: (alwaysShow: boolean) => void;
+  /** The draft's sidebar profile, which a Workstream created here joins. */
+  readProfileId?: () => string | null;
   disabled: boolean;
 }) {
   const gt = useGT();
@@ -73,7 +77,7 @@ export function NewThreadWorkstreamPicker({
   return (
     <WorkstreamPickerPill
       state={state}
-      controller={controller}
+      controller={readProfileId ? createWorkstreamsIn(controller, readProfileId) : controller}
       value={value}
       radioValue={value ?? NO_WORKSTREAM}
       onChange={onChange}

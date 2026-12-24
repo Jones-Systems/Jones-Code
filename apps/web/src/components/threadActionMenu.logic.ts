@@ -3,6 +3,7 @@ import type { SnoozePreset } from "@t3tools/client-runtime/state/thread-settled"
 import { mSource, msg } from "gt-react";
 
 import type { MessageResolver } from "../i18n/messages";
+import type { ProfileMenuId } from "../jones/sidebarProfiles/threadProfileMenu";
 import type { EnvironmentScopeAccess } from "../state/session";
 
 export type ThreadActionMenuId =
@@ -28,6 +29,7 @@ export type ThreadActionMenuId =
   | "unsnooze"
   | "assign-thread"
   | `assign-workstream:${string}`
+  | ProfileMenuId
   | GroupMenuId
   | "rename"
   | "regenerate-title"
@@ -112,6 +114,8 @@ export function buildDraftActionMenuItems(
 export interface ThreadActionMenuState {
   /** Jones Workstreams: the "Assign thread" submenu's entries. */
   readonly assignmentItems?: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> | undefined;
+  /** Jones sidebar profiles: the "Move to profile" entry. */
+  readonly profileItems?: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>;
   readonly canOperate: boolean;
   /** Settle, snooze and their undo stay available until the host denies the operate scope. */
   readonly canTriage?: boolean;
@@ -335,21 +339,24 @@ function stopThreadItem(
   };
 }
 
-/** Jones Workstreams: the "Assign thread" submenu. */
+/** Jones: the "Assign thread" (Workstream) and "Move to profile" submenus. */
 function assignThreadItems(
-  state: Pick<ThreadActionMenuState, "assignmentItems">,
+  state: Pick<ThreadActionMenuState, "assignmentItems" | "profileItems">,
   icon?: string,
 ): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
-  return state.assignmentItems
-    ? [
-        {
-          id: "assign-thread",
-          label: "Assign thread",
-          ...(icon ? { icon } : {}),
-          children: state.assignmentItems,
-        },
-      ]
-    : [];
+  return [
+    ...(state.assignmentItems
+      ? [
+          {
+            id: "assign-thread" as const,
+            label: "Assign thread",
+            ...(icon ? { icon } : {}),
+            children: state.assignmentItems,
+          },
+        ]
+      : []),
+    ...(state.profileItems ?? []),
+  ];
 }
 
 function projectFilterItems(

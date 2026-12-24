@@ -22,6 +22,8 @@ Each Workstream initially shows five threads. In its options menu, choose **5**,
 
 Threads can be reordered within Workstreams and Unassigned when their servers support active-thread reordering and the Working section is off. With the Working section enabled, automatic ordering applies; dragging into another group still changes the assignment. A drop is refused with **Thread can't be placed here** when tied positions leave no safe way to save it, or when saving it would change the relative order of other threads, including snoozed, pinned, or filtered-out threads. A client that hasn't been updated can show, and undo, a placement made on a newer client until it is updated.
 
+Use [sidebar profiles](./sidebar-profiles.md) to show only one group of Workstreams and threads at a time.
+
 Click a Workstream’s Working, Needs input or Done count to show that status. Click the selected count again to use the global status filter, or double-click a count to exclude that status. A local choice overrides the global status filter while keeping project, environment and search scope. These choices are saved on this client.
 
 The **Workstreams** row above the groups totals the Working, Needs input and Done counts of all Workstreams, without Unassigned. Its counts work the same way but apply to every Workstream at once. The most recent choice wins: pick a status on one group after using the Workstreams row and that group keeps its own; use the Workstreams row again and it replaces every group’s choice. Clearing a group’s status selection returns that group to the global status filter even while the Workstreams row has a status selected. Clearing the Workstreams row returns every group to the global status filter, and earlier group choices do not come back.

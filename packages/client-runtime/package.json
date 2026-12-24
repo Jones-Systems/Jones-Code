@@ -956,6 +956,10 @@
       "types": "./src/jones/threadActivityLabel.ts",
       "default": "./src/jones/threadActivityLabel.ts"
     },
+    "./jones/sidebarProfiles": {
+      "types": "./src/jones/sidebarProfiles/index.ts",
+      "default": "./src/jones/sidebarProfiles/index.ts"
+    },
     "./jones/workstreams/personal": {
       "types": "./src/jones/workstreams/personal/index.ts",
       "default": "./src/jones/workstreams/personal/index.ts"

@@ -17,6 +17,7 @@ import { environmentAtomList, environmentIdsKey } from "../../state/environmentA
 import { useEnvironments } from "../../state/environments";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { bindPersonalWorkstreams } from "../../state/workstreamsPersonal";
+import { bindSidebarProfiles } from "../sidebarProfiles/state";
 import { PersonalWorkstreamsNotifications } from "./personalNotifications";
 
 const sessionGenerations = new WeakMap<RpcSession, number>();
@@ -80,15 +81,35 @@ function usePersonalWorkstreamsEnvironmentBinding() {
         writable: writableEnvironments.has(entry.environmentId),
       };
     });
-    bindPersonalWorkstreams(connections, (connection) => {
+    const resolveClient = (
+      connection: Pick<PersonalConnection, "environmentId" | "generation">,
+    ) => {
       const current = appAtomRegistry.get(capturedSessionAtom(connection.environmentId));
       // oxlint-disable-next-line t3code/no-rpc-permission-bypass -- Resolve only the captured session generation; execution remains in the C1 transport.
       return current?.generation === connection.generation ? current.client : undefined;
-    });
+    };
+    bindPersonalWorkstreams(connections, resolveClient);
+    bindSidebarProfiles(
+      connections.map(({ environmentId, generation, connected, writable }, index) => ({
+        environmentId,
+        generation,
+        connected,
+        writable,
+        capable:
+          environments[index]?.serverConfig?.environment.capabilities.sidebarProfiles !== undefined,
+      })),
+      resolveClient,
+    );
   }, [environments, capturedSessions, writableEnvironments]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Release the external controller subscriptions when the app coordinator unmounts.
-  useEffect(() => () => bindPersonalWorkstreams([], () => undefined), []);
+  useEffect(
+    () => () => {
+      bindPersonalWorkstreams([], () => undefined);
+      bindSidebarProfiles([], () => undefined);
+    },
+    [],
+  );
 }
 
 export function PersonalWorkstreamsCoordinator() {

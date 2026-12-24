@@ -270,6 +270,7 @@ export const make = Effect.gen(function* () {
       workstreamsPersonal: { version: 1 },
       workstreamsPersonalFleet: { version: 1 },
       workstreamsPersonalHttp: { version: 1 },
+      sidebarProfiles: { version: 1 },
       // Version 2 adds the review-time settings routes.
       voiceReview: { version: 2 },
       settlementOrigins: SETTLEMENT_ORIGINS_CAPABILITY,

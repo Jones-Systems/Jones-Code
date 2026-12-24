@@ -31,6 +31,13 @@ import {
   NewThreadWorkstreamPicker,
   ThreadWorkstreamPicker,
 } from "../jones/composer/NewThreadWorkstreamPicker";
+import { NewThreadProfilePicker } from "../jones/sidebarProfiles/NewThreadProfilePicker";
+import {
+  chooseDraftWorkstream,
+  readDraftProfileId,
+  startedThreadProfileId,
+} from "../jones/sidebarProfiles/draftProfile";
+import { assignNewThreadProfile } from "../jones/sidebarProfiles/newThreadProfile";
 import {
   applyNewThreadAlwaysShow,
   assignNewThreadWorkstream,
@@ -3879,7 +3886,11 @@ export default function ChatView(props: ChatViewProps) {
     anchorNewTurn,
     acknowledgeActiveThreadWoke,
     onNewThreadAccepted:
-      !embedded && isLocalDraftThread && (newThreadWorkstreamId !== null || newThreadAlwaysShow)
+      !embedded &&
+      isLocalDraftThread &&
+      (newThreadWorkstreamId !== null ||
+        newThreadAlwaysShow ||
+        draftThread?.newThreadProfileId !== undefined)
         ? (thread) => {
             const personalThread = { environmentId: thread.environmentId, id: thread.threadId };
             const openThread = () =>
@@ -3890,6 +3901,8 @@ export default function ChatView(props: ChatViewProps) {
             if (newThreadWorkstreamId !== null) {
               void assignNewThreadWorkstream(personalThread, newThreadWorkstreamId, openThread);
             }
+            const profileId = draftThread ? startedThreadProfileId(draftThread) : null;
+            if (profileId !== null) void assignNewThreadProfile(personalThread, profileId);
             if (newThreadAlwaysShow) {
               void applyNewThreadAlwaysShow(personalThread, openThread);
             }
@@ -4740,22 +4753,26 @@ export default function ChatView(props: ChatViewProps) {
                                     draftId &&
                                     isLocalDraftThread &&
                                     !draftThread?.promotedTo ? (
-                                    <NewThreadWorkstreamPicker
-                                      environmentId={environmentId}
-                                      value={newThreadWorkstreamId}
-                                      onChange={(id) =>
-                                        useComposerDraftStore
-                                          .getState()
-                                          .setNewThreadWorkstream(draftId, id)
-                                      }
-                                      alwaysShow={newThreadAlwaysShow}
-                                      onAlwaysShowChange={(alwaysShow) =>
-                                        useComposerDraftStore
-                                          .getState()
-                                          .setNewThreadAlwaysShow(draftId, alwaysShow)
-                                      }
-                                      disabled={isSendBusy || isEnvironmentChanging}
-                                    />
+                                    <>
+                                      <NewThreadProfilePicker
+                                        draftId={draftId}
+                                        environmentId={environmentId}
+                                        disabled={isSendBusy || isEnvironmentChanging}
+                                      />
+                                      <NewThreadWorkstreamPicker
+                                        environmentId={environmentId}
+                                        value={newThreadWorkstreamId}
+                                        readProfileId={() => readDraftProfileId(draftId)}
+                                        onChange={(id) => chooseDraftWorkstream(draftId, id)}
+                                        alwaysShow={newThreadAlwaysShow}
+                                        onAlwaysShowChange={(alwaysShow) =>
+                                          useComposerDraftStore
+                                            .getState()
+                                            .setNewThreadAlwaysShow(draftId, alwaysShow)
+                                        }
+                                        disabled={isSendBusy || isEnvironmentChanging}
+                                      />
+                                    </>
                                   ) : null
                                 }
                                 freshAccountRoutingCapability={
