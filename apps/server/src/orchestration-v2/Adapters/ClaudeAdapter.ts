@@ -19343,7 +19343,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               restore(send).pipe(Effect.tap(() => Effect.sync(commitOffer))),
             ).pipe(
               Effect.onError(() =>
-                currentTurn.pendingSteers.delete(steerUuid)
+                currentTurn.pendingSteers.delete(steerUuid) &&
+                // A steer that never entered Claude's input stays pending, so a failed run requeues it.
+                !(turnInput.pendingIfRefused === true && !offerCommitted)
                   ? // A steer Claude did not take was not read; a person's steer shows the failure.
                     emitSteerStatus(
                       currentTurn,

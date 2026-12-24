@@ -34,7 +34,11 @@ import {
   availableRoutingPolicyStore,
   type RoutingPolicyStore,
 } from "../../jones/accountRouting/routingPolicyStore.ts";
-import { boundedSteer, verifyCodexProcessExit } from "../../jones/orchestration/LateSteer.ts";
+import {
+  boundedSteer,
+  isNonApplyingRejection,
+  verifyCodexProcessExit,
+} from "../../jones/orchestration/LateSteer.ts";
 import {
   rootStartWaitMs,
   STOP_CHILD_BUDGET_MS,
@@ -14862,8 +14866,15 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                               ),
                               // A steer Codex did not take is not waiting to be read; the caller handles the
                               // failure. One the orchestrator requeues is reported unread instead.
-                              Effect.onError(() =>
-                                pendingSteers.delete(clientUserMessageId)
+                              Effect.onError((cause) =>
+                                pendingSteers.delete(clientUserMessageId) &&
+                                !(
+                                  turnInput.pendingIfRefused === true &&
+                                  Option.exists(
+                                    Cause.findErrorOption(cause),
+                                    isNonApplyingRejection,
+                                  )
+                                )
                                   ? emitProviderEvent(
                                       {
                                         ...pendingSteer,

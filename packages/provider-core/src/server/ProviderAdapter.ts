@@ -978,6 +978,11 @@ export interface ProviderAdapterSteerInput {
    * that could not be submitted as `cancelled`, and tell nobody to resend one dropped unread.
    */
   readonly requeuedIfUnread?: boolean;
+  /**
+   * Leave this steer `pending` when the provider explicitly refuses it. A run that fails next cancels
+   * the caller's retry, and the orchestrator requeues only a steer that is still pending.
+   */
+  readonly pendingIfRefused?: boolean;
 }
 
 export interface ProviderAdapterInterruptInput {

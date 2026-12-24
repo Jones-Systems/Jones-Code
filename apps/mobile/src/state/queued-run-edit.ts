@@ -18,7 +18,9 @@ import { markdownMathRanges } from "@t3tools/shared/markdownMath";
 import { collectComposerModelMentions } from "@t3tools/client-runtime/composer-model-mentions";
 import {
   makeQueuedRunEditStore,
+  movedQueuedEditSelection,
   resolveQueuedEditExit,
+  type QueuedRunStatus,
   type QueuedRunsAtom,
 } from "@t3tools/client-runtime/queued-run-edit";
 
@@ -150,6 +152,20 @@ function exitQueuedRunEdit(threadKey: string, edit: QueuedRunEdit): void {
   );
 }
 
+/** The server moved the message to another account; the draft goes along unless the user chose one. */
+function followMovedRun(threadKey: string, edit: QueuedRunEdit, run: QueuedRunStatus): void {
+  if (edit.followsThreadSelection) return;
+  const draftKey = queuedEditDraftKey(threadKey, edit.runId);
+  const moved = movedQueuedEditSelection({
+    original: edit.modelSelection,
+    drafted: getComposerDraftSnapshot(draftKey).modelSelection,
+    current: run.modelSelection,
+  });
+  if (moved === null) return;
+  if (moved.draftFollows) updateComposerDraftSettings(draftKey, { modelSelection: moved.original });
+  queuedRunEdits.update(threadKey, (current) => ({ ...current, modelSelection: moved.original }));
+}
+
 /** `runs` is the thread's runs; the edit ends when its run leaves the queue. */
 export function beginQueuedRunEdit(
   threadKey: string,
@@ -183,7 +199,7 @@ export function beginQueuedRunEdit(
   queuedRunEdits.begin(
     threadKey,
     { ...edit, originalText },
-    { runs, onRunLeftQueue: exitQueuedRunEdit },
+    { runs, onRunLeftQueue: exitQueuedRunEdit, onRunQueued: followMovedRun },
   );
 }
 

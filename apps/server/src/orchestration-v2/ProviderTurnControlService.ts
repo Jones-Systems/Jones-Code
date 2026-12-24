@@ -776,6 +776,12 @@ export const layer: Layer.Layer<
                 ? { onNativeSteerOutcome: input.onNativeSteerOutcome }
                 : {}),
               ...(isLaunchCompletion(storedMessage) ? { requeuedIfUnread: true } : {}),
+              // A batch restores itself; wakes and notifications have their own redelivery.
+              ...(input.messageIds === undefined &&
+              storedMessage.notification === undefined &&
+              storedMessage.delegatedCompletion === undefined
+                ? { pendingIfRefused: true }
+                : {}),
               message: {
                 messageId: message.id,
                 text: steerText,

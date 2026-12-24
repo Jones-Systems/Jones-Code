@@ -241,6 +241,12 @@ Saving a different model or option for the same account keeps **Steer all** avai
 running turn. For Codex, **Steer** also uses the running turn's settings. The saved settings
 apply to a subsequent turn.
 
+If a turn fails before the agent reads your steer, the message returns to the queue.
+
+When Codex automatically continues a thread on another account, waiting messages move with it and
+show the new account. A message you pointed at a specific account stays there. To send a waiting
+message to a different account, edit it and pick that account.
+
 If you stop the agent or the server restarts, queued messages keep their order and are held.
 Press **Resume** in an empty composer on web and desktop, or **Resume queue** on mobile, to
 continue. Sending a new message does not release messages held by Stop. A new

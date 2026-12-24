@@ -760,3 +760,31 @@ it.each([false, true])(
       );
   },
 );
+
+it.each([false, true])(
+  "an open edit follows its message to a new account unless another was picked: %s",
+  async (picked) => {
+    const { hook } = setup();
+    await using _screen = await render(view(THREAD_A, "queued", hook));
+    await beginChangedEdit(hook);
+    const on = (account: string) => ({
+      instanceId: ProviderInstanceId.make(account),
+      model: "gpt-5.4",
+    });
+    const target = requireHook(hook).draftTarget;
+    if (picked)
+      await act(() =>
+        useComposerDraftStore.getState().setModelSelection(target, on("picked"), {
+          explicit: true,
+        }),
+      );
+    await act(() =>
+      appAtomRegistry.set(mocks.threadRuns(runsKey(THREAD_A)), [
+        { id: RUN, status: "queued", modelSelection: on("next") },
+      ]),
+    );
+    const draft = useComposerDraftStore.getState().getComposerDraft(target);
+    expect(draft?.activeProvider).toBe(picked ? "picked" : "next");
+    expect(draft?.prompt).toBe("changed");
+  },
+);

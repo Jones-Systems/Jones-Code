@@ -8,6 +8,8 @@ import {
   type OrchestrationMessageContext,
 } from "@t3tools/contracts/composerContext";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { QueuedRunStatus } from "@t3tools/client-runtime/queued-run-edit";
 import { appAtomRegistry } from "./atom-registry";
 import {
   beginQueuedRunEdit,
@@ -21,6 +23,7 @@ import {
   flushComposerDrafts,
   getComposerDraftSnapshot,
   setComposerDraftText,
+  updateComposerDraftSettings,
   waitForComposerDraftsLoaded,
 } from "./use-composer-drafts";
 
@@ -132,6 +135,28 @@ describe("resolveQueuedEditPayload", () => {
 });
 
 describe("beginQueuedRunEdit", () => {
+  it.each([false, true])("follows its message to a new account (user picked one: %s)", (picked) => {
+    const threadKey = `env-move:thread-${picked}`;
+    const runId = RunId.make("run-1");
+    const on = (account: string) => ({
+      instanceId: ProviderInstanceId.make(account),
+      model: "gpt-5.4",
+    });
+    const runs = Atom.make<ReadonlyArray<QueuedRunStatus> | null>([
+      { id: runId, status: "queued", modelSelection: on("limited") },
+    ]);
+    beginQueuedRunEdit(threadKey, { ...edit([]), modelSelection: on("limited") }, runs);
+    const draftKey = queuedEditDraftKey(threadKey, runId);
+    if (picked) updateComposerDraftSettings(draftKey, { modelSelection: on("picked") });
+
+    appAtomRegistry.set(runs, [{ id: runId, status: "queued", modelSelection: on("next") }]);
+
+    expect(getComposerDraftSnapshot(draftKey).modelSelection).toEqual(
+      on(picked ? "picked" : "next"),
+    );
+    expect(getQueuedRunEdit(threadKey)?.modelSelection).toEqual(on("next"));
+  });
+
   it("silently drops an untouched edit when its run starts", () => {
     const threadKey = "env-exit:thread-untouched";
     const runId = RunId.make("run-1");

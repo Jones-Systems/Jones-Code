@@ -1,4 +1,5 @@
 import { RunId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it } from "vite-plus/test";
@@ -47,6 +48,24 @@ describe("makeQueuedRunEditStore", () => {
     registry.set(runs, queued("running"));
     registry.set(runs, []);
     expect(exits).toEqual([{ threadKey: "env:thread", text: "changed" }]);
+  });
+
+  it("reports the run while it waits, and never after it left", () => {
+    const { registry, runs, store } = setup();
+    const seen: Array<string | undefined> = [];
+    const on = (account: string) => ({ instanceId: ProviderInstanceId.make(account), model: "m" });
+    store.begin(
+      "env:thread",
+      { runId: RUN, text: "draft" },
+      {
+        runs,
+        onRunLeftQueue: () => {},
+        onRunQueued: (_, __, run) => seen.push(run.modelSelection?.instanceId),
+      },
+    );
+    registry.set(runs, [{ id: RUN, status: "queued", modelSelection: on("next") }]);
+    registry.set(runs, [{ id: RUN, status: "running", modelSelection: on("next") }]);
+    expect(seen).toEqual([undefined, "next"]);
   });
 
   it("waits while the runs are unknown and treats a vanished run as left", () => {

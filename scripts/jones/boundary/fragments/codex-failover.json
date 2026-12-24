@@ -14,13 +14,18 @@
     "apps/mobile/src/jones/threadConfiguration/queuedFollowUp.ts"
   ],
   "hookPaths": [
+    "apps/mobile/src/state/queued-run-edit.ts",
+    "apps/mobile/src/state/queued-run-edit.test.ts",
     "apps/mobile/src/state/thread-outbox-model.ts",
     "apps/mobile/src/state/thread-outbox.test.ts",
     "apps/mobile/src/state/threadOutboxDelivery.ts",
     "apps/mobile/src/state/threadOutboxDelivery.test.ts",
     "apps/mobile/src/state/use-composer-drafts.test.ts",
+    "apps/web/src/components/chat/useQueuedRunEdit.browser.test.tsx",
     "packages/client-runtime/src/operations/commands.ts",
-    "packages/client-runtime/src/operations/commands.test.ts"
+    "packages/client-runtime/src/operations/commands.test.ts",
+    "packages/client-runtime/src/queuedRunEdit.ts",
+    "packages/client-runtime/src/queuedRunEdit.test.ts"
   ],
   "tombstones": [],
   "allowedImports": [

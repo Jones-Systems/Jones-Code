@@ -70,6 +70,10 @@ The durable evidence and switch step bridge crashes between the failure, saved-s
 change and continuation. The continuation's transaction revalidates selection revision and
 live admission before committing queue overrides. Only queued sends with recorded proof of
 inherited intent follow the switch; explicit selections and older unmarked runs remain fixed.
+The transaction rewrites each following run's selection, so clients show the account it will
+use. A steer the failed run never read follows too, unless it carries a different selection.
+Editing a queued message to another account removes its marker; changing only the model or
+options keeps the new account.
 A refused continuation leaves the saved target visible and applies the existing failure hold.
 
 Account runtimes keep separate provider-thread records while sharing the native conversation,

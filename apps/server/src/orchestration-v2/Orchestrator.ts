@@ -11318,6 +11318,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ownerPreparationRebound = true;
     }
     let modelSelection = resolveMessageModelSelection(command, projection.thread.modelSelection);
+    if (command.steerFollowUpOfRunId !== undefined)
+      modelSelection = yield* codexFailover
+        .followUpSelection(command.steerFollowUpOfRunId, projection, modelSelection)
+        .pipe(mapDispatchError(command));
     if (
       remembersSelection &&
       !ownerPreparationRebound &&
