@@ -1054,3 +1054,31 @@ describe("HostStartAdmissionBroker live mode switching", () => {
       ),
   );
 });
+
+describe("HostStartAdmissionBroker swap sampler", () => {
+  it.effect("keeps sampling after a sample inherits an interrupt, until shutdown", () =>
+    Effect.gen(function* () {
+      let samples = 0;
+      const brokerLayer = layerWithOptions({
+        policy: resolveHostAdmissionPolicy({ os: "darwin", machineKind: "mac-mini" }),
+        sampleSwapMiBPerSec: Effect.suspend(() =>
+          ++samples === 1
+            ? Effect.interrupt
+            : Effect.succeed(HOST_ADMISSION_MACOS_SWAP_HOLD_THRESHOLD_MIB_PER_SEC * 2),
+        ),
+        swapSampleIntervalMs: 5_000,
+      });
+      yield* Effect.gen(function* () {
+        const broker = yield* HostStartAdmissionBroker;
+        yield* TestClock.adjust("0 millis");
+        assert.equal(samples, 1);
+        yield* TestClock.adjust("5 seconds");
+        assert.equal(samples, 2);
+        assert.isFalse((yield* broker.tryAdmit(makeRunRequest(1))).admitted);
+      }).pipe(Effect.provide(brokerLayer));
+      const stopped = samples;
+      yield* TestClock.adjust("10 minutes");
+      assert.equal(samples, stopped);
+    }),
+  );
+});
