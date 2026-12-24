@@ -166,7 +166,8 @@ describe("host start admission MCP contracts", () => {
         usableCpus: 14,
       },
     };
-    expect(Schema.decodeUnknownSync(HostStartAdmissionStatus)(loadHold)).toEqual(loadHold);
+    const decodeStatus = Schema.decodeUnknownSync(HostStartAdmissionStatus);
+    expect(decodeStatus(loadHold)).toEqual(loadHold);
 
     // The released shape: the same closed reasons, without `hostLoad`.
     const { hostLoad: _hostLoad, ...releasedFields } = HostStartAdmissionStatus.fields;

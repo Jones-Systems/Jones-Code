@@ -74,8 +74,8 @@ export const sampleLinuxHostLoad: Effect.Effect<HostLoadSample | null> = Effect.
   const load1 = NodeOS.loadavg()[0];
   const usableCpus = NodeOS.availableParallelism();
   if (load1 === undefined || !Number.isFinite(load1) || usableCpus < 1) return null;
-  const pressure = yield* Effect.tryPromise(() =>
-    NodeFSP.readFile("/proc/pressure/cpu", "utf8"),
-  ).pipe(Effect.orElseSucceed(() => ""));
-  return { usableCpus, load1, cpuPressurePercent: parseCpuPressure(pressure) };
+  const cpuPressurePercent = yield* Effect.promise(() =>
+    NodeFSP.readFile("/proc/pressure/cpu", "utf8").then(parseCpuPressure, () => null),
+  );
+  return { usableCpus, load1, cpuPressurePercent };
 });

@@ -1067,7 +1067,8 @@ describe("HostStartAdmissionBroker Linux load hold", () => {
           .awaitAdmit(makeRunRequest(1))
           .pipe(Effect.forkChild({ startImmediately: true }));
         yield* TestClock.adjust("30 seconds");
-        yield* Fiber.join(waiter);
+        const release = yield* Fiber.join(waiter);
+        yield* release;
         assert.equal((yield* broker.snapshot)?.queueDepth, 0);
       }),
     ),
@@ -1151,7 +1152,8 @@ describe("HostStartAdmissionBroker Linux load hold", () => {
         const off = yield* broker.setMode({ mode: "custom", custom: { loadHoldEnabled: false } });
         assert.equal(off.state, "open");
         assert.isFalse(off.hostLoad?.enabled);
-        yield* Fiber.join(waiter);
+        const release = yield* Fiber.join(waiter);
+        yield* release;
 
         const invalid = yield* broker
           .setMode({ mode: "custom", custom: { loadThresholdPercent: 20 } })
