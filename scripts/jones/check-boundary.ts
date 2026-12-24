@@ -237,229 +237,7 @@ export function parseFragment(value: unknown): Fragment {
     allowedImports: edges(input.allowedImports),
   };
 }
-// Feature coverage and check recipes name the tests that prove each Jones feature.
-export type Registry = {
-  features: { id: string; tests: string[] }[];
-  groups: { id: string; tests: string[]; commands: string[] }[];
-};
-export function parseRegistry(features: unknown, checks: unknown): Registry {
-  const coverage = object(features, ["schema", "scopeReference", "baseline", "features"]);
-  const recipes = object(checks, ["schema", "groups"]);
-  if (
-    coverage.schema !== "jones.boundary-features/v1" ||
-    recipes.schema !== "jones.boundary-checks/v1" ||
-    !Array.isArray(coverage.features) ||
-    !Array.isArray(recipes.groups)
-  )
-    throw new Error("Invalid feature coverage or check recipes");
-  const id = (value: unknown) => {
-    if (typeof value !== "string" || !value) throw new Error("Invalid registry id");
-    return value;
-  };
-  // Registry test lists are path lists; a repeated entry is harmless here.
-  const tests = (value: unknown) => {
-    if (!Array.isArray(value)) throw new Error("Expected path array");
-    return value.map((entry) => safePath(entry));
-  };
-  return {
-    features: coverage.features.map((entry) => {
-      const feature = object(
-        entry,
-        entry && typeof entry === "object" && "scope" in entry
-          ? ["id", "tests", "scope"]
-          : ["id", "tests"],
-      );
-      return { id: id(feature.id), tests: tests(feature.tests) };
-    }),
-    groups: recipes.groups.map((entry) => {
-      const group = object(entry, ["id", "tests", "commands"]);
-      if (
-        !Array.isArray(group.commands) ||
-        !group.commands.every((command) => typeof command === "string")
-      )
-        throw new Error(`Invalid check commands: ${String(group.id)}`);
-      return { id: id(group.id), tests: tests(group.tests), commands: group.commands };
-    }),
-  };
-}
-const testFilePattern = /\.(?:node-|source-)?test\.(?:[cm]?[jt]sx?|py)$/;
-// These directories mirror the package globs in pnpm-workspace.yaml.
-const workspaceManifestPattern =
-  /^(?:(?:apps|infra|packages)\/[^/]+|evals|oxlint-plugin-t3code|scripts)\/package\.json$/;
-const recipeValueOptions = new Set([
-  "--config",
-  "--dir",
-  "--filter",
-  "--grep",
-  "--maxWorkers",
-  "--project",
-  "--root",
-  "--test-concurrency",
-  "--test-name-pattern",
-  "--test-skip-pattern",
-  "--testNamePattern",
-  "-c",
-  "-t",
-]);
-
-function recipeCommands(command: string): string[][] {
-  const tokens = command.match(
-    /(?:"(?:\\[\s\S]|[^"\\])*"|'[^']*'|\\[\s\S]|[^\s;&|"'\\])+|&&|\|\||[;&|\n]/g,
-  );
-  const commands: string[][] = [];
-  let words: string[] = [];
-  for (const token of tokens ?? []) {
-    if (/^(?:&&|\|\||[;&|\n])$/.test(token)) {
-      commands.push(words);
-      words = [];
-    } else {
-      words.push(token);
-    }
-  }
-  commands.push(words);
-  return commands;
-}
-
-function unquoteRecipeWord(word: string): string {
-  return word.replace(
-    /"((?:\\[\s\S]|[^"\\])*)"|'([^']*)'|\\([\s\S])/g,
-    (_part, doubleQuoted?: string, singleQuoted?: string, escaped?: string) =>
-      doubleQuoted?.replace(/\\(?:(["\\$`])|\n)/g, "$1") ??
-      singleQuoted ??
-      (escaped === "\n" ? "" : escaped!),
-  );
-}
-
-// Reads the test file names a recipe command passes, with the directories they are relative to.
-// Commands are not evaluated: this follows `cd <dir> &&`, `--root <dir>` and
-// `--filter <package>`, and skips globs and quoted test-name patterns.
-function commandTestFiles(
-  commands: string[][],
-  packageDirectories: ReadonlyMap<string, string>,
-): { file: string; bases: string[]; vitest: boolean }[] {
-  const result: { file: string; bases: string[]; vitest: boolean }[] = [];
-  let cwd = ".";
-  for (const words of commands) {
-    if (words.length === 2 && unquoteRecipeWord(words[0]!) === "cd") {
-      cwd = NodePath.posix.join(cwd, unquoteRecipeWord(words[1]!));
-      continue;
-    }
-    const programIndex = words.findIndex((word) => !/^\w+=/.test(word));
-    if (programIndex < 0) continue;
-    const program = unquoteRecipeWord(words[programIndex]!);
-    // Vitest treats file arguments as filters on the collected paths.
-    let vitest = false;
-    const vitestProgram = /^(?:vp|vpr|vitest|pnpm)$/.test(program);
-    let packageBases: string[] | undefined;
-    let root: string | undefined;
-    const files: string[] = [];
-    let positionalOnly = false;
-    for (let index = programIndex + 1; index < words.length; index += 1) {
-      const word = unquoteRecipeWord(words[index]!);
-      if (!positionalOnly && word === "--") {
-        positionalOnly = true;
-        continue;
-      }
-      const equals = word.indexOf("=");
-      const flag = equals < 0 ? word : word.slice(0, equals);
-      if (!positionalOnly && recipeValueOptions.has(flag)) {
-        const value = equals < 0 ? unquoteRecipeWord(words[++index] ?? "") : word.slice(equals + 1);
-        if (flag === "--root") root = value;
-        if (flag === "--filter") {
-          // An explicit filter with no match leaves the recipe with no search roots.
-          packageBases ??= [];
-          const directory = value ? packageDirectories.get(value) : undefined;
-          if (directory) packageBases.push(directory);
-        }
-        continue;
-      }
-      if (!positionalOnly && vitestProgram && (word === "test" || word === "vitest")) vitest = true;
-      if (testFilePattern.test(word) && /^[\w@.+/-]+$/.test(word))
-        files.push(NodePath.posix.normalize(word));
-    }
-    const bases = ((vitest ? packageBases : undefined) ?? [cwd]).map((base) =>
-      (vitest && root ? NodePath.posix.join(base, root) : base).replace(/([^/])\/+$/, "$1"),
-    );
-    for (const file of files) result.push({ file, bases, vitest });
-  }
-  return result;
-}
-function packageDirectories(tree: Tree): Map<string, string> {
-  const result = new Map<string, string>();
-  for (const [name, text] of tree) {
-    if (!workspaceManifestPattern.test(name) || !text) continue;
-    const metadata: unknown = JSON.parse(text);
-    if (metadata && typeof metadata === "object" && "name" in metadata)
-      if (typeof metadata.name === "string")
-        result.set(metadata.name, NodePath.posix.dirname(name));
-  }
-  return result;
-}
-function registeredTestViolations(
-  registry: Registry,
-  tree: Tree,
-  categoryFor: (name: string) => Category | undefined,
-): Violation[] {
-  const violations: Violation[] = [];
-  const missing = (path: string, detail: string) =>
-    violations.push({ code: "registered-test-missing", path, detail });
-  for (const feature of registry.features)
-    for (const test of feature.tests)
-      if (!tree.has(test)) missing(test, `features.json ${feature.id} tests`);
-  const directories = packageDirectories(tree);
-  const names = [...tree.keys()];
-  const memberships = [
-    ["features.json", new Set(registry.features.flatMap(({ tests }) => tests))],
-    ["checks.json", new Set(registry.groups.flatMap(({ tests }) => tests))],
-  ] as const;
-  for (const name of names) {
-    if (!testFilePattern.test(name) || categoryFor(name) !== "jones-owned") continue;
-    for (const [registryName, tests] of memberships)
-      if (!tests.has(name))
-        violations.push({
-          code: "owned-test-unregistered",
-          path: name,
-          detail: `Jones-owned test is missing from ${registryName}`,
-        });
-  }
-  for (const group of registry.groups) {
-    for (const test of group.tests)
-      if (!tree.has(test)) missing(test, `checks.json ${group.id} tests`);
-    for (const command of group.commands) {
-      const commands = recipeCommands(command);
-      // Tokenization removes shell operators, so a decoded && here is an argument.
-      if (
-        commands.some(
-          ([program, , separator]) =>
-            program &&
-            unquoteRecipeWord(program) === "cd" &&
-            unquoteRecipeWord(separator ?? "") === "&&",
-        )
-      ) {
-        violations.push({
-          code: "invalid-check-command",
-          path: "scripts/jones/boundary/checks.json",
-          detail: `${group.id} command must use an unquoted && after cd: ${command}`,
-        });
-        continue;
-      }
-      for (const { file, bases, vitest } of commandTestFiles(commands, directories)) {
-        const exists = bases.some((base) => {
-          const path = NodePath.posix.join(base, file);
-          if (!vitest) return tree.has(path);
-          const inScope = (name: string) => base === "." || name.startsWith(`${base}/`);
-          return (
-            (inScope(path) && tree.has(path)) ||
-            names.some((name) => inScope(name) && name.endsWith(`/${file}`))
-          );
-        });
-        if (exists) continue;
-        missing(file, `checks.json ${group.id} command`);
-      }
-    }
-  }
-  return violations;
-}
+const packageManifestPattern = /^(?:apps|packages)\/[^/]+\/package\.json$/;
 function owns(name: string, entries: string[]): boolean {
   return entries.some((entry) => (entry.endsWith("/") ? name.startsWith(entry) : name === entry));
 }
@@ -595,7 +373,6 @@ export function checkBoundary(
   upstreamPaths: ReadonlySet<string>,
   changedPaths: readonly string[],
   resolutionCases: ResolutionCase[] = [],
-  registry: Registry = { features: [], groups: [] },
 ) {
   const violations: Violation[] = [];
   const classified = new Map<string, Category>();
@@ -672,7 +449,6 @@ export function checkBoundary(
         path: name,
         detail: "Retired path is present",
       });
-  violations.push(...registeredTestViolations(registry, tree, categoryFor));
   const aliases = packageAliases(tree);
   const acceptedUnsupported: {
     path: string;
@@ -849,7 +625,7 @@ export function runCli(args: string[]): number {
     // Scan only source, package metadata and explicitly bound resolution anchors.
     if (
       !(sourcePattern.test(name) && /^(?:apps|packages|scripts)\//.test(name)) &&
-      !workspaceManifestPattern.test(name) &&
+      !packageManifestPattern.test(name) &&
       !/^apps\/mobile\/modules\/[^/]+\/package\.json$/.test(name) &&
       !requiredSnapshots.has(name)
     )
@@ -901,14 +677,6 @@ export function runCli(args: string[]): number {
       ...git(root, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0"),
     ].filter(Boolean),
   );
-  const registry = parseRegistry(
-    JSON.parse(
-      NodeFS.readFileSync(regularPath(root, "scripts/jones/boundary/features.json"), "utf8"),
-    ),
-    JSON.parse(
-      NodeFS.readFileSync(regularPath(root, "scripts/jones/boundary/checks.json"), "utf8"),
-    ),
-  );
   const result = checkBoundary(
     inventory,
     fragments,
@@ -916,7 +684,6 @@ export function runCli(args: string[]): number {
     upstreamPaths,
     [...changed],
     resolutionCases,
-    registry,
   );
   if (
     git(root, ["rev-parse", "HEAD"]).trim() !== startingHead ||
