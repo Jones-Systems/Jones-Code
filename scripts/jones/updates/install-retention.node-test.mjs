@@ -2445,3 +2445,150 @@ assert copy(snapshot).exists()
       NodeAssert.strict.equal(again.status, "clean", JSON.stringify(again));
     }),
 );
+
+// A removed receipt takes its copy with it, so it needs the same proof as the copy.
+const wholeReceiptSeed = String.raw`
+${historySeed}
+def copies(): return sorted(path.parent.parent.name[0] for path in manifest_path.parent.rglob('state.sqlite'))
+def cleanup():
+    for _ in range(4):
+        plan = propose_install_retention()
+        if plan.get('status') == 'held' or not (plan['candidates'] or plan['bundleCandidates'] or plan['setAsideCandidates']): return
+        apply_install_retention(plan)
+enable_retire()
+`;
+for (const [name, arrange] of Object.entries({
+  "the running copy is damaged": `
+replaces('x', gone)
+(copy(running).parent / 'state.sqlite-wal').rename(root / 'saved')`,
+  "the running install is unresolved": `
+shutil.rmtree(updates)
+durable(manifest_path, manifest_for('x')); rewrite('x', phase='held', stoppedAt='launch-intent')
+replaces('w3', gone)`,
+  "the app was replaced by hand twice": `
+shutil.rmtree(updates)
+adopted = lambda digit: dict(base, generation=digit * 64, transactionId='bootstrap')
+durable(manifest_path.with_name(manifest_path.name + '.superseded'), adopted('e'))
+durable(manifest_path, adopted('f'))`,
+  "a finished install is newer": `
+W['y'] = '7' * 64
+earlier = manifest_for
+prior_of = lambda name: 'sixth'
+manifest_for = lambda name: sixth if name == 'sixth' else earlier(name)
+install('y', 7 * 10 ** 18)
+durable(manifest_path, sixth)`,
+}))
+  NodeTest.test(`B9: whole receipts keep every copy while ${name}`, () =>
+    backlogPython(String.raw`
+${wholeReceiptSeed}${arrange}
+before = copies()
+cleanup()
+assert len(before) >= 4 and copies() == before, (before, copies())
+`),
+  );
+
+NodeTest.test("B9: a gap in the lineage never lets startup retire a copy under Propose", () =>
+  backlogPython(String.raw`
+${historySeed}
+W['y'] = '7' * 64
+earlier = manifest_for
+prior_of = lambda name: 'sixth' if name == 'y' else chain[chain.index(name) - 1] if chain.index(name) else None
+manifest_for = lambda name: sixth if name == 'sixth' else earlier(name)
+install('y', 7 * 10 ** 18)
+ninth = automatic('9', manifest_for('y'), 9 * 10 ** 18)
+durable(manifest_path, ninth)
+replaces('y', gone)
+for path in (updates / 'attempt-selections').iterdir():
+    if read(path)['transactionId'][0] in '56': path.unlink()
+assert install_retention_plan()['mode'] == 'propose'
+assert install_retention_plan()['snapshot']['warmKeep'] == [digit * 64 for digit in '569']
+for digit in '56':
+    result = retirement_command('inspect-retirement', ninth, digit * 64)
+    assert result['status'] != 'ready', result
+`),
+);
+
+for (const resumed of [false, true])
+  NodeTest.test(
+    `B9: choosing Propose while a copy is read stops ${resumed ? "a resumed" : "a fresh"} removal`,
+    () =>
+      backlogPython(String.raw`
+enable_retire()
+snapshot = older[4]
+pair = copy(snapshot).parent
+ready = database_retirement_command(False, [snapshot], automatic=True)
+def work(): return database_retirement_command(True, [snapshot], ready['planSha256'], automatic=True, approved_hashes=ready['targetHashes'])
+if ${resumed ? "True" : "False"}: stopped_during(work, lambda: (pair / DATABASE_RETIREMENT_MARKER).exists())
+real = database_target_digest
+def withdrawn(path, metadata):
+    durable(live / 'settings.json', {'storageCleanup': {'installRetention': 'propose'}})
+    return real(path, metadata)
+database_target_digest = withdrawn
+if ${resumed ? "True" : "False"}:
+    try: resume_install_retention()
+    except RuntimeError as error: assert 'retirement-approval-withdrawn' in str(error), str(error)
+    else: raise AssertionError('the removal ignored the withdrawn approval')
+else:
+    result = work()
+    assert result['reason'] == 'retirement-approval-withdrawn', result
+assert copy(snapshot).exists()
+database_target_digest = real
+value = propose_install_retention()
+assert value['status'] == 'held' and value['resumable'] and value['mode'] == 'propose', value
+enable_retire()
+assert resume_install_retention()['effects'] == [snapshot] and not copy(snapshot).exists()
+`),
+  );
+
+NodeTest.test("B9: the size of a copy left alone never stops an approved removal", () =>
+  backlogPython(String.raw`
+enable_retire()
+recovery = manifest_path.parent / 'jones-update-recoveries' / 'one'; recovery.mkdir(parents=True)
+(recovery / 'statev2.sqlite').write_bytes(b'a')
+plan, publish = install_retention_plan(), durable
+def growing(path, value, exclusive=False):
+    publish(path, value, exclusive)
+    with open(recovery / 'statev2.sqlite', 'ab') as stream: stream.write(b'b')
+durable = growing
+assert len(apply_install_retention(plan)['bundles']) == len(plan['bundleCandidates']) > 0
+durable = publish
+assert propose_install_retention().get('status') != 'held' and (recovery / 'statev2.sqlite').exists()
+`),
+);
+
+for (const [name, target, linked] of [
+  ["a removal record", "status", true],
+  ["a bundle marker", "effect", true],
+  ["a bundle marker before its name", "effect", false],
+])
+  NodeTest.test(`B9: a stop while publishing ${name} finishes at the next start`, () =>
+    backlogPython(String.raw`
+enable_retire()
+plan = install_retention_plan()
+pid = os.fork()
+if pid == 0:
+    publish = durable
+    def stopping(path, value, exclusive=False):
+        if exclusive and value.get('effect') == ('previous-bundle' if '${target}' == 'status' else 'previous-bundle-retired'):
+            scratch = path.with_name(path.name + '.' + 'a' * 32)
+            publish(scratch, value)
+            if ${linked ? "True" : "False"}: os.link(scratch, path)
+            os._exit(91)
+        publish(path, value, exclusive)
+    durable = stopping
+    apply_install_retention(plan)
+    os._exit(92)
+assert os.WEXITSTATUS(os.waitpid(pid, 0)[1]) == 91
+value = propose_install_retention()
+assert value['status'] == 'held' and value['resumable'], value
+before = tree(); durable(live / 'settings.json', {})
+try: resume_install_retention()
+except (RuntimeError, SelectionRefused): pass
+assert {key: item for key, item in tree().items() if 'userdata' not in key} == {key: item for key, item in before.items() if 'userdata' not in key}
+enable_retire()
+first = plan['bundleCandidates'][0]
+assert resume_install_retention()['effects'] == [first['transactionId'] + '.previous-bundle']
+assert not pathlib.Path(first['path']).exists() and propose_install_retention().get('status') != 'held'
+assert not any(durable_scratch(path) for path in manifest_path.parent.rglob('*')) and offered() == older
+`),
+  );

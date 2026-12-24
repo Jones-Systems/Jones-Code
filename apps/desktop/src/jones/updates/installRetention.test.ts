@@ -18,6 +18,7 @@ const namedGroups = [
   { group: "database recovery closure", pattern: "^DBR T[6-8]:" },
   { group: "stopped and stale cleanup", pattern: "^B[1-4]:" },
   { group: "undone updates and full history", pattern: "^B[5-8]:" },
+  { group: "cleanup safety", pattern: "^B9:" },
   { group: "database retirement CLI", pattern: "^DBR T2/T9:" },
 ];
 

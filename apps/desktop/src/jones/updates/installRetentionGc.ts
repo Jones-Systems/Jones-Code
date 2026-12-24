@@ -210,7 +210,7 @@ export async function runBoundedInstallRetention(input: {
         if (reply.resumable === true && mode === "retire" && !resumed) {
           // Quitting or losing power mid-removal must not hold every later cleanup.
           resumed = true;
-          const result = await call(["--resume-install-retention"], 1_800_000);
+          const result = await call(["--resume-install-retention"], 600_000);
           if (result.status !== "resumed")
             throw new Held(reasonOf(result, "An interrupted cleanup could not finish."));
           retiredDatabaseSnapshots.push(

@@ -3164,7 +3164,8 @@ export class JonesDesktopUpdateController {
         "Native recovery inspection helper is unavailable. Stop; restart after the current update work settles.",
       );
     const raw: unknown = JSON.parse(
-      await this.#runHelper([
+      // This inspection takes no lock, so it never waits behind a running cleanup.
+      await runNativeCommand("/usr/bin/python3", [
         helper,
         "--manifest",
         this.manifestPath,

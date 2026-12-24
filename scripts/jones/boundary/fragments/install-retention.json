@@ -23,6 +23,18 @@
       "to": "apps/web/src/jones/settings/OldDatabaseCopies.tsx"
     },
     {
+      "from": "apps/web/src/components/settings/StorageSettings.browser.test.tsx",
+      "to": "packages/contracts/src/jones/installCopies.ts"
+    },
+    {
+      "from": "apps/web/src/components/settings/StorageSettings.browser.test.tsx",
+      "to": "apps/web/src/jones/settings/OldDatabaseCopies.tsx"
+    },
+    {
+      "from": "apps/web/src/components/settings/StorageSettings.browser.test.tsx",
+      "to": "apps/web/src/jones/settings/oldDatabaseCopiesText.ts"
+    },
+    {
       "from": "packages/contracts/src/rpc.ts",
       "to": "packages/contracts/src/jones/installCopies.ts"
     }

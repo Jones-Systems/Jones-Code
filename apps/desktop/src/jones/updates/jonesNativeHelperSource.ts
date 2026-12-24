@@ -2905,7 +2905,8 @@ def database_unlink(pair, identity, target, *, plan_sha=None, manual_abort=False
         os.fsync(descriptor)
     finally: os.close(descriptor)
 
-def database_retirement_command(execute, snapshots, plan_sha=None, *, automatic=False, approved_hashes=None):
+def database_retirement_command(execute, snapshots, plan_sha=None, *, automatic=False, approved_hashes=None, standing=False):
+    # A standing approval (automatic or resumed) can be withdrawn while a copy is read in full.
     result = {'protocol': 1, 'operation': 'database-retirement'}
     affected = False
     try:
@@ -2994,6 +2995,7 @@ def database_retirement_command(execute, snapshots, plan_sha=None, *, automatic=
                     current, _ = database_read(rec, 32 * 1024 * 1024)
                     if current != record: raise SelectionRefused('plan-changed')
                     state = database_reconcile(plan, snap, p, verify_content=False)
+                    if (automatic or standing) and retention_mode(active)[0] != 'retire': raise SelectionRefused('retirement-approval-withdrawn')
                     if target['name'] in state['remaining']: database_unlink(pair, snap['pairIdentity'], target, plan_sha=p)
                 state = database_reconcile(plan, snap, p)
                 if state['remaining']: raise SelectionRefused('reconciliation-required')
@@ -3048,6 +3050,10 @@ def retention_candidates(records, keep, bundles):
     # so the bundle is never orphaned by removing the receipt that binds it.
     pending = {value['transactionId'] for value in bundles}
     return [value for value in records if value['transactionId'] not in keep and value['transactionId'] not in pending]
+
+def retention_effects(plan):
+    # Every field an effect depends on; the sizes of copies this cleanup leaves alone are information only.
+    return {key: value for key, value in plan.items() if key != 'uncovered'}
 
 def retention_core(plan):
     return {key: value for key, value in plan.items() if key not in RETENTION_DERIVED}
@@ -3332,8 +3338,10 @@ def install_retention_plan(in_progress=None, retiring=None, resuming=None):
     for identifier, record in warm_records.items():
         material.add(identifier)
         material.update(install_references(identifier))
+    # Startup retires warm payloads without the Retire setting, so a gap in the lineage protects them all.
+    if absent: warm_keep = sorted(warm_records)
     anchor, anchor_at = active.get('transactionId'), None
-    if isinstance(anchor, str) and anchor in records:
+    if isinstance(anchor, str) and anchor in records and finished_install(records[anchor]):
         if anchor.startswith('manual-'):
             if records[anchor]['pair'] is not None: anchor_at = launched_at[anchor]
         elif records[anchor]['journal.json'].get('phase') == 'resumed' and 'previous-pair/pair.json' in records[anchor]:
@@ -3401,6 +3409,12 @@ def install_retention_plan(in_progress=None, retiring=None, resuming=None):
     # A receipt outside the closure is removed whole, together with its copy.
     copies = superseded_database_copies(active, {identifier: record for identifier, record in records.items()
                                                  if identifier in manual_keep or identifier in warm_records}, anchor, settled_at, copy_pins, resuming)
+    # Its copy follows the same rule as every other: strictly older than a proved running install.
+    for identifier in launched_at:
+        pair = root / identifier.removeprefix('manual-') / 'previous-pair'
+        if (identifier not in manual_keep and any(database_present(pair / ('state.sqlite' + suffix)) for suffix in DATABASE_SUFFIXES)
+                and not (copies['keptBytes'] and settled_at[identifier] < settled_at[anchor])): manual_keep.add(identifier)
+    keep = sorted(identifier.removeprefix('manual-') for identifier in manual_keep)
     if holds:
         total = sum(candidate['bytes'] for candidate in bundle_candidates + copies['setAsideCandidates']) + copies['databaseBytes']
         holds[0].details.update(reclaimableBytes=total, issues=[dict(item.details, reason=str(item)) for item in holds])
@@ -3490,11 +3504,25 @@ def remove_set_aside(active, candidate):
     payload = directory / journal['setAside']['directory']
     for item in files: database_unlink(payload, retention_identity(payload), item, manual_abort=True)
 
+def settle_retention_scratch():
+    # A writer stopped while publishing leaves its scratch, alone or still linked to the record.
+    audit, manual = manifest_path.parent / 'jones-install-retention', manifest_path.parent / 'jones-manual-installs'
+    folders = [audit] if database_present(audit) else []
+    if database_present(manual): folders += [path for path in sorted(manual.iterdir()) if stat.S_ISDIR(path.lstat().st_mode)]
+    for folder in folders:
+        retention_identity(folder)
+        for path in sorted(folder.iterdir()):
+            if not durable_scratch(path) or (folder != audit and not path.name.startswith(MANUAL_BUNDLE_RETIREMENT + '.')): continue
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid(): raise RuntimeError('Unknown retention scratch; preserved.')
+            path.unlink(); sync_parent(path)
+
 def resume_install_retention():
     # Finish exactly the removal a stopped process had already published, under a fresh plan and
     # only while Retire still stands. A removal that failed is never repeated.
     require_retention_exclusion()
     active, _ = database_read(manifest_path)
+    if retention_mode(active)[0] == 'retire': settle_retention_scratch()
     audit, resumed, total = manifest_path.parent / 'jones-install-retention', [], 0
     for marker in sorted(audit.iterdir()) if database_present(audit) else []:
         if durable_scratch(marker): continue
@@ -3521,7 +3549,7 @@ def resume_install_retention():
         if current['mode'] != 'retire': raise RuntimeError('Propose mode cannot finish an interrupted cleanup.')
         snapshots = [snap['store'] + ':' + snap['transactionId'] for snap in record['plan']['snapshots']]
         if set(snapshots) - set(current['databaseCandidates']): raise RuntimeError('Interrupted database cleanup no longer matches the running install; preserved.')
-        result = database_retirement_command(True, snapshots, key)
+        result = database_retirement_command(True, snapshots, key, standing=True)
         if result['status'] != 'retired': raise RuntimeError('Interrupted database cleanup could not finish: ' + result['reason'])
         resumed.extend(snapshots); total += result['logicalBytes']
     return {'protocol': 1, 'operation': 'install-retention', 'status': 'resumed', 'effects': resumed, 'databaseBytes': total}
@@ -3538,7 +3566,7 @@ def apply_install_retention(plan):
     # Superseded external bundles go first, while their receipts still bind them.
     for candidate in plan.get('bundleCandidates', []):
         current = install_retention_plan()
-        if current != expected or candidate not in current['bundleCandidates']:
+        if retention_effects(current) != retention_effects(expected) or candidate not in current['bundleCandidates']:
             raise RuntimeError('Retention closure generation or bundle candidate changed.')
         audit.mkdir(mode=0o700, exist_ok=True)
         retention_identity(audit)
@@ -3550,7 +3578,7 @@ def apply_install_retention(plan):
         intent = {'protocol': 1, 'status': 'intent', 'effect': 'previous-bundle', 'candidate': candidate, 'closureGeneration': current['closureGeneration']}
         durable(marker, intent, True)
         try:
-            if install_retention_plan((marker, intent)) != current:
+            if retention_effects(install_retention_plan((marker, intent))) != retention_effects(current):
                 raise RuntimeError('Retention closure changed immediately before bundle removal.')
             path = pathlib.Path(candidate['path'])
             identity = [path.parent.stat().st_dev, candidate['identity']]
@@ -3561,13 +3589,13 @@ def apply_install_retention(plan):
             bundles.append(candidate['transactionId'])
             reclaimed += candidate['bytes']
             expected = retention_after_bundle(expected, candidate, sidecar_sha)
-            if install_retention_plan() != expected: raise RuntimeError('Retention closure changed after bundle removal.')
+            if retention_effects(install_retention_plan()) != retention_effects(expected): raise RuntimeError('Retention closure changed after bundle removal.')
         except Exception:
             durable(marker, dict(intent, status='held'))
             raise
     for candidate in plan['candidates']:
         current = install_retention_plan()
-        if current != expected or candidate not in current['candidates']:
+        if retention_effects(current) != retention_effects(expected) or candidate not in current['candidates']:
             raise RuntimeError('Retention closure generation or candidate changed.')
         audit.mkdir(mode=0o700, exist_ok=True)
         retention_identity(audit)
@@ -3579,7 +3607,7 @@ def apply_install_retention(plan):
         intent = {'protocol': 1, 'status': 'intent', 'candidate': candidate, 'receipt': retained_receipt, 'closureGeneration': current['closureGeneration']}
         durable(marker, intent, True)
         try:
-            if install_retention_plan((marker, intent)) != current:
+            if retention_effects(install_retention_plan((marker, intent))) != retention_effects(current):
                 raise RuntimeError('Retention closure changed immediately before removal.')
             _, receipt_raw, _ = bounded_native_json(path / 'receipt.json')
             if retention_inode(path, manual) != candidate['identity'] or hashlib.sha256(receipt_raw).hexdigest() != candidate['receiptSha256']:
@@ -3608,7 +3636,7 @@ def apply_install_retention(plan):
         intent = {'protocol': 1, 'status': 'intent', 'effect': 'set-aside', 'candidate': candidate, 'closureGeneration': current['closureGeneration']}
         durable(marker, intent, True)
         try:
-            if install_retention_plan((marker, intent)) != current: raise RuntimeError('Retention closure changed immediately before set-aside removal.')
+            if retention_effects(install_retention_plan((marker, intent))) != retention_effects(current): raise RuntimeError('Retention closure changed immediately before set-aside removal.')
             remove_set_aside(database_read(manifest_path)[0], candidate)
             durable(marker, dict(intent, status='removed'))
             set_aside_removed.append(candidate['transactionId'])
@@ -3622,7 +3650,8 @@ def apply_install_retention(plan):
 def interrupted_retention():
     # True when every open record is a published removal that its process never finished.
     audit = manifest_path.parent / 'jones-install-retention'
-    states = [database_read(path)[0].get('status') for path in audit.iterdir() if not durable_scratch(path)] if database_present(audit) else []
+    # bounded_native_json also reads a record whose publishing scratch is still linked to it.
+    states = [bounded_native_json(path)[0].get('status') for path in audit.iterdir() if not durable_scratch(path)] if database_present(audit) else []
     states += [record['status'] for record in database_records()[1].values()]
     return 'intent' in states and 'held' not in states
 
