@@ -18,8 +18,8 @@ import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttac
 import {
   COMPOSER_CONTEXT_MAX_RECORDS,
   ComposerContextId,
-  type ComposerContextRecord,
   OrchestrationMessageContext,
+  type ComposerContextRecord,
   type EnvironmentContextRecord,
 } from "@t3tools/contracts/composerContext";
 import type { ServerProviderSkill } from "@t3tools/contracts/server";

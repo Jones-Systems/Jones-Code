@@ -954,7 +954,8 @@ const clickTarget = async (
     page.once("dialog", onDialog);
   });
   try {
-    if ((await Promise.race([clicked, dialogOpened])) === "dialog") void clicked.catch(Function.constVoid);
+    if ((await Promise.race([clicked, dialogOpened])) === "dialog")
+      void clicked.catch(Function.constVoid);
   } finally {
     page.off("dialog", onDialog);
   }

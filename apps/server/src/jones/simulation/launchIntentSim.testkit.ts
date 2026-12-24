@@ -2,7 +2,9 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeWorkerThreads from "node:worker_threads";
-import * as C from "@t3tools/contracts";
+import * as BaseSchemasContract from "@t3tools/contracts/baseSchemas";
+import * as OrchestrationV2Contract from "@t3tools/contracts/orchestrationV2";
+import * as OrchestratorMcpContract from "@t3tools/contracts/orchestratorMcp";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
@@ -104,11 +106,11 @@ const encodeJson = (value: unknown) => JSON.stringify(value);
 const decodeJson = (text: string): unknown => JSON.parse(text);
 const sha256 = (text: string) => NodeCrypto.createHash("sha256").update(text).digest("hex");
 
-type Task = C.OrchestrationV2Subagent;
+type Task = OrchestrationV2Contract.OrchestrationV2Subagent;
 type Command = Parameters<Threads.ThreadManagementService["Service"]["dispatch"]>[0];
 type WireInput = { readonly clientRequestId?: string; readonly wireRequestId?: string };
 type Wire = [McpThreadInvocationScope, { readonly name: string }, unknown, WireInput];
-type Reply = Exit.Exit<unknown, C.OrchestratorMcpFailure>;
+type Reply = Exit.Exit<unknown, OrchestratorMcpContract.OrchestratorMcpFailure>;
 type Launch = { readonly threadId?: string | null; readonly runId?: string | null };
 type Row = Record<"command_id" | "created_at" | "request_json" | "envelope_json", string> & {
   readonly launch_key: string;
@@ -221,10 +223,10 @@ const history = Effect.fnUntraced(function* (database: string, seed: number, ste
     log(`owner ${approve ? "approved" : "denied"} ${remote.admission.id}`);
     if (approve) yield* createThread(remote);
   });
-  const refusal = (code: C.OrchestratorMcpFailure["code"], remote?: Remote) => {
+  const refusal = (code: OrchestratorMcpContract.OrchestratorMcpFailure["code"], remote?: Remote) => {
     // A reply carries the admission as it was when the receiver answered.
     const admission = remote?.admission && { remoteAdmission: { ...remote.admission } as never };
-    return Exit.fail(new C.OrchestratorMcpFailure({ code, message: code, ...admission }));
+    return Exit.fail(new OrchestratorMcpContract.OrchestratorMcpFailure({ code, message: code, ...admission }));
   };
   const receive = Effect.fnUntraced(function* (namespace: string, tool: string, input: WireInput) {
     if (tool === "orchestrator_capabilities") return Exit.succeed({ features: FEATURES });
@@ -273,7 +275,7 @@ const history = Effect.fnUntraced(function* (database: string, seed: number, ste
 
   // The network: seeded pre-send failures, lost replies and delays in both directions.
   const unreachable = () =>
-    new C.OrchestratorMcpFailure({ code: "orchestration_error", message: "Simulated network." });
+    new OrchestratorMcpContract.OrchestratorMcpFailure({ code: "orchestration_error", message: "Simulated network." });
   const delay = () =>
     healed ? 1 : prng.next() < profile.slow ? prng.between(1_000, 90_000) : prng.between(1, 40);
   const call = Effect.fnUntraced(function* (...[scope, tool, , input]: Wire) {
@@ -284,7 +286,7 @@ const history = Effect.fnUntraced(function* (database: string, seed: number, ste
     const fate = !sent ? "pre-send failure" : answered ? "ok" : "lost reply";
     log(`net ${id} ${tool.name} ${fate}`);
     // A request on the wire reaches the receiver even if this server crashes meanwhile.
-    const reply = yield* Deferred.make<unknown, C.OrchestratorMcpFailure>();
+    const reply = yield* Deferred.make<unknown, OrchestratorMcpContract.OrchestratorMcpFailure>();
     const deliver = Effect.suspend(() => receive(scope.requestNamespace, tool.name, input));
     const landing = Effect.flatMap(deliver, (exit) => Deferred.done(reply, exit));
     if (sent) yield* after(world, delay(), landing);
@@ -314,7 +316,7 @@ const history = Effect.fnUntraced(function* (database: string, seed: number, ste
         (subagent_id, thread_id, run_id, parent_node_id, provider, driver, origin, status, updated_at, payload_json)
         VALUES (${task.id}, ${task.threadId}, ${task.runId}, ${task.parentNodeId}, 'remote', 'remote',
           ${task.origin}, ${task.status}, ${fixture.linkedAt}, ${encodeJson(task)})`);
-    const getCommandReceipt = (commandId: C.CommandId) =>
+    const getCommandReceipt = (commandId: BaseSchemasContract.CommandId) =>
       sql`SELECT status, aggregate_id AS threadId, command_type AS commandType
         FROM orchestration_command_receipts WHERE command_id = ${commandId}`.pipe(
         Effect.map(([row]) => Option.fromUndefinedOr(row)),
@@ -460,7 +462,7 @@ const history = Effect.fnUntraced(function* (database: string, seed: number, ste
     const request = requestOf(key, variant);
     const launchKey = launchKeyOf(key);
     const [namespace, name] = [scope.requestNamespace, key].map(encodeURIComponent);
-    const commandId = C.CommandId.make(`command:mcp:${namespace}:remote-delegate:${name}`);
+    const commandId = BaseSchemasContract.CommandId.make(`command:mcp:${namespace}:remote-delegate:${name}`);
     const bound = rowFor(key);
     const same = bound?.request_json === canonicalJson(request);
     const expected = bound === undefined ? "new" : same ? "same" : "mismatch";
@@ -503,12 +505,12 @@ const history = Effect.fnUntraced(function* (database: string, seed: number, ste
     // Runtime.cancel takes this path only while the task has no bound remote child.
     if (task === undefined || task.remoteChild !== undefined) return;
     const id = count("clientCalls");
-    const commandId = C.CommandId.make(`command:remote-cancel:${task.id}:cancel:${id}`);
+    const commandId = BaseSchemasContract.CommandId.make(`command:remote-cancel:${task.id}:cancel:${id}`);
     const cancelling = server.lifecycle.cancelPending(task, commandId, "simulated");
     log(`call ${id} ${how} ${key} ${(yield* Effect.result(cancelling))._tag}`);
   });
   const noEffectClaims = new Set<string>();
-  const judge = (key: string, result: C.OrchestratorMcpDelegateTaskLookupResult, via: string) => {
+  const judge = (key: string, result: OrchestratorMcpContract.OrchestratorMcpDelegateTaskLookupResult, via: string) => {
     const created = launches.get(launchKeyOf(key)) ?? [];
     const { outcome, receiverThreadId: thread, receiverRunId: run } = result;
     if (outcome === "known_no_effect") noEffectClaims.add(launchKeyOf(key));

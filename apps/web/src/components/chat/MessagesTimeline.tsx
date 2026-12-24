@@ -36,7 +36,6 @@ import {
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
-import type { TimestampFormat } from "@t3tools/contracts/settings";
 import type { WorktreeSetupSnapshot } from "@t3tools/contracts/worktreeSetup";
 import { deriveTimelineMinimapItems } from "./timelineMinimapItems";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
@@ -132,6 +131,7 @@ import { WorktreeSetupCard } from "./WorktreeSetupCard";
 import { useOpenPrLink } from "~/lib/openPullRequestLink";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { cn } from "~/lib/utils";
+import { type TimestampFormat } from "@t3tools/contracts/settings";
 import { type HandoffTimelineRun } from "./V2LifecycleRow";
 import { TimelineSystemDivider } from "./TimelineSystemDivider";
 

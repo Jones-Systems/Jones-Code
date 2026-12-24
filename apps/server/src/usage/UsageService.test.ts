@@ -15,8 +15,8 @@ import { mergeUsage } from "@t3tools/shared/usageMerge";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   ProviderDriverKind,
-  type ProviderInstanceConfig,
   ProviderInstanceId,
+  type ProviderInstanceConfig,
 } from "@t3tools/contracts/providerInstance";
 import { SecretProviderId } from "@t3tools/contracts/secretReference";
 import {

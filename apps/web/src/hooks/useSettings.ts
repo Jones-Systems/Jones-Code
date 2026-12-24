@@ -12,10 +12,10 @@ import {
   DEFAULT_SERVER_SETTINGS,
   requiredScopesForServerSettingsPatch,
   ServerSettings,
+  DEFAULT_CLIENT_SETTINGS,
   type ServerSettingsPatch,
   type ClientSettingsPatch,
   type ClientSettings,
-  DEFAULT_CLIENT_SETTINGS,
   type EnvironmentIdentificationMode,
   type UnifiedSettings,
 } from "@t3tools/contracts/settings";

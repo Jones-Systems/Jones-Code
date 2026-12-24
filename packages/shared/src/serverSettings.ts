@@ -19,16 +19,16 @@ import {
 } from "@t3tools/contracts/server";
 import {
   type ModelPreferences,
+  type IdleCompactionMode,
+  type ProjectScopedServerSettingKey,
+  type ServerSettingsPatch,
   codexMcpToolApprovalKey,
   globalIdleCompaction,
-  type IdleCompactionMode,
   resolveProjectProviderInstanceEnabled,
   resolveTextGenerationSelectionEnabled,
   textGeneratorForSelection,
-  type ProjectScopedServerSettingKey,
   ProjectSettingsOverrides,
   ServerSettings,
-  type ServerSettingsPatch,
   withIdleCompaction,
 } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";

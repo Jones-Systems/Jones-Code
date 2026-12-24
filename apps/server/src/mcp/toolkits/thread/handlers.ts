@@ -12,8 +12,8 @@ import { graphemePrefixByCodePoints } from "@t3tools/shared/graphemes";
 import {
   type CommandId,
   type RuntimeRequestId,
-  ThreadId,
   type RunId,
+  ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2ThreadProjection,

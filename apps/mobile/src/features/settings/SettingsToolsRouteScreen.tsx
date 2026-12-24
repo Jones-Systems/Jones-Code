@@ -34,8 +34,8 @@ import {
 import { writeAgentMcpServerOff } from "@t3tools/client-runtime/state/server";
 import {
   type AgentMcpServer,
-  mcpServerTransportSummary,
   type McpServerConfig,
+  mcpServerTransportSummary,
   suggestMcpServerName,
 } from "@t3tools/contracts/agentTools";
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";

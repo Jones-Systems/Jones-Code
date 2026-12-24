@@ -15,10 +15,10 @@ import {
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   HOST_PRESSURE_KINDS,
+  hostPressureRanking,
   type HostPressure,
   type HostPressureAgent,
   type HostPressureKind,
-  hostPressureRanking,
 } from "@t3tools/contracts/resourceTelemetry";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages, plural, part } from "gt-react";

@@ -38,9 +38,9 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import {
   ChatAttachmentId,
-  type ChatAttachment,
   ChatFileAttachment,
   ChatImageAttachment,
+  type ChatAttachment,
 } from "@t3tools/contracts/chatAttachment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {

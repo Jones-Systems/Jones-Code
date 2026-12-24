@@ -11,8 +11,8 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import {
   type VcsError,
   type VcsProcessErrorContext,
-  VcsProcessExitError,
   type VcsProcessExitFailureKind,
+  VcsProcessExitError,
   VcsProcessMissingExitCodeError,
   VcsProcessOutputLimitError,
   VcsProcessOutputReadError,

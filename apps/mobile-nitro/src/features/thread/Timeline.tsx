@@ -46,7 +46,7 @@ import {
   toolGroupAction,
 } from "@t3tools/client-runtime/work-log/presentation";
 import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
-import { type EnvironmentId, MessageId, type RunId } from "@t3tools/contracts/baseSchemas";
+import { type EnvironmentId, type RunId, MessageId } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { ReviewCommentContextRecord } from "@t3tools/contracts/composerContext";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";

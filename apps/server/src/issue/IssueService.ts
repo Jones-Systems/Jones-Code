@@ -15,6 +15,7 @@ import {
   IssueOperationError,
   IssueTrackerKind,
   IssueUnavailableError,
+  issueTrackerBindingScopes,
   type IssueTrackerAccountId,
   type IssueCandidates,
   type IssueCandidatesInput,
@@ -39,7 +40,6 @@ import {
   type IssueTemplateList,
   type IssueTrackerSummary,
   type IssueTrackerProjectBinding,
-  issueTrackerBindingScopes,
   type IssueUpdateInput,
 } from "@t3tools/contracts/issue";
 import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";

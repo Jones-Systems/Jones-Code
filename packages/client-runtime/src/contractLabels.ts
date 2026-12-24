@@ -15,11 +15,11 @@ import {
 import type { ProjectCloneSnapshot, ProjectCloneStage } from "@t3tools/contracts/projectClone";
 import { isRuntimeModeAbove, type RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ProviderRuntimeModeLimit } from "@t3tools/contracts/server";
-import type { IdleCompactionMode } from "@t3tools/contracts/settings";
 import {
   type WorktreeSetupStageId,
   worktreeSetupStageLabel as contractsWorktreeSetupStageLabel,
 } from "@t3tools/contracts/worktreeSetup";
+import type { IdleCompactionMode } from "@t3tools/contracts/settings";
 import { mSource, msg, type Msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 

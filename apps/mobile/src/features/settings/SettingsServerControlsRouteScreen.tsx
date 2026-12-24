@@ -7,11 +7,11 @@ import type { ThreadEnvMode, WorktreeSubmodules } from "@t3tools/contracts/envir
 import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import {
   codexMcpToolApprovalKey,
+  PROJECT_SCOPED_SERVER_SETTING_KEYS,
   type AgentFeedbackMode,
   type ResponseStreamingMode,
   type ServerSettings,
   type ServerSettingsPatch,
-  PROJECT_SCOPED_SERVER_SETTING_KEYS,
   type ProjectScopedServerSettingKey,
 } from "@t3tools/contracts/settings";
 import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";

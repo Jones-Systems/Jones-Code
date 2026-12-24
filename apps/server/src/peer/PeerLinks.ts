@@ -18,9 +18,9 @@ import { managedCapabilityDenial } from "@t3tools/contracts/managedPolicy";
 import {
   type PeerLink,
   type PeerLinkCreateInput,
-  PeerLinkError,
   type PeerLinkName,
   type PeerLinkSummary,
+  PeerLinkError,
 } from "@t3tools/contracts/peerLink";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Cause from "effect/Cause";

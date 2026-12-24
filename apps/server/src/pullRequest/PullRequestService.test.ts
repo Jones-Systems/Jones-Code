@@ -5,7 +5,6 @@ import {
   type PullRequestReviewerCapabilities,
   PullRequestOperationError,
 } from "@t3tools/contracts/pullRequest";
-import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -22,6 +21,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import { driver as bitbucketDriver } from "@t3tools/source-control-bitbucket/server/driver";

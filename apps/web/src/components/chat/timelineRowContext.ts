@@ -9,14 +9,13 @@ import {
   type MessageId,
   type RunAttemptId,
   type RunId,
-  ThreadId,
   type TurnItemId,
+  ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ResponseContextRecord } from "@t3tools/contracts/composerContext";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
-import type { TimestampFormat } from "@t3tools/contracts/settings";
 import type { WorktreeSetupSnapshot } from "@t3tools/contracts/worktreeSetup";
 import type * as AsyncResult from "effect/reactivity/AsyncResult";
 import type * as Atom from "effect/reactivity/Atom";
@@ -30,6 +29,7 @@ import { type ChatFileAttachment } from "../../types";
 import { type ExpandedImageItem, ExpandedImagePreview } from "./ExpandedImagePreview";
 import { type AssistantCitationTarget } from "./AssistantCitationSource";
 import { type MessagesTimelineRow, type WorkGroupScrollAnchor } from "./MessagesTimeline.logic";
+import { type TimestampFormat } from "@t3tools/contracts/settings";
 import type { TurnItemDetailSource } from "../../state/queries";
 import { type HandoffTimelineRun } from "./V2LifecycleRow";
 

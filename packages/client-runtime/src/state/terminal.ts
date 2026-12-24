@@ -3,6 +3,7 @@ import { WS_METHODS } from "@t3tools/contracts/rpc";
 import {
   chunkTerminalWrite,
   DEFAULT_MAX_TERMINAL_BUFFER_BYTES,
+  terminalWritePhase,
   type TerminalAttachInput,
   type TerminalAttachStreamEvent,
   type TerminalCloseInput,
@@ -10,7 +11,6 @@ import {
   type TerminalResizeInput,
   type TerminalSummary,
   type TerminalWriteInput,
-  terminalWritePhase,
 } from "@t3tools/contracts/terminal";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

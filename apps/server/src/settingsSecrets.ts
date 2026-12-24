@@ -8,10 +8,10 @@ import {
   ClaudeSettings,
   CloudSpeechCredentials,
   CodexSettings,
-  type ServerSettings,
   TextGeneratorConfig,
   UsageLimitSourceConfig,
   secretSettingsFields,
+  type ServerSettings,
 } from "@t3tools/contracts/settings";
 import {
   type SettingsSecretValue,

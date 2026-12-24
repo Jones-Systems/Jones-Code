@@ -8,7 +8,6 @@ import type { VcsListRefsInput, VcsRef } from "@t3tools/contracts/git";
 import type { ProjectReadFileResult } from "@t3tools/contracts/project";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
-import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import type { EnvironmentPresentation } from "../../state/environments";
@@ -18,6 +17,7 @@ import {
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
 import { createModelSelection } from "@t3tools/shared/model";
+import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
 import { expect, it, onTestFinished, vi } from "vite-plus/test";
 

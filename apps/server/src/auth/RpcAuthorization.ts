@@ -16,8 +16,8 @@ import {
   AuthRelayWriteScope,
   AuthTerminalOperateScope,
   AuthTerminalReadScope,
-  type AuthEnvironmentScope,
   EnvironmentAuthorizationError,
+  type AuthEnvironmentScope,
 } from "@t3tools/contracts/auth";
 import {
   CLIENT_GUARDED_RPC_SCOPES,

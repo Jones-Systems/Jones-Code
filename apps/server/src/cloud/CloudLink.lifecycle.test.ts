@@ -17,10 +17,6 @@ import { RELAY_LINK_PROOF_TYP, signRelayJwt, verifyRelayJwt } from "@t3tools/sha
 import * as NetAddress from "effect/net/NetAddress";
 
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import {
-  RelayEnvironmentLinkProofPayload,
-  RelayManagedEndpointRecoveryRegistrationRequest,
-} from "@t3tools/contracts/relay";
 import * as EnvironmentKeys from "./environmentKeys.ts";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -37,6 +33,10 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ExternalLauncher from "../process/externalLauncher.ts";
 import { CLOUD_CLI_DESIRED_LINK_SECRET } from "./CliState.ts";
 import * as CliTokenManager from "./CliTokenManager.ts";
+import {
+  RelayEnvironmentLinkProofPayload,
+  RelayManagedEndpointRecoveryRegistrationRequest,
+} from "@t3tools/contracts/relay";
 import {
   CLOUD_ENDPOINT_CONFIRMED_ORIGIN,
   CLOUD_ENDPOINT_RUNTIME_CONFIG,

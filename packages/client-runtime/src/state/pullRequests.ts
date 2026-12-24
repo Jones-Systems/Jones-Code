@@ -13,6 +13,8 @@ import {
   PullRequestChangeBreakdown,
   PullRequestFilesViewedResult,
   PullRequestLinkedThreadsResult,
+  PullRequestOperationError,
+  PullRequestSummary,
   type PullRequestActor,
   type PullRequestActionInput,
   type PullRequestListInput,
@@ -31,8 +33,6 @@ import {
   type PullRequestRefreshScope,
   type PullRequestState,
   type PullRequestSubscribeRefreshesInput,
-  PullRequestOperationError,
-  PullRequestSummary,
 } from "@t3tools/contracts/pullRequest";
 import { PullRequestReviewGuideResult } from "@t3tools/contracts/pullRequestReviewGuide";
 import { WS_METHODS } from "@t3tools/contracts/rpc";

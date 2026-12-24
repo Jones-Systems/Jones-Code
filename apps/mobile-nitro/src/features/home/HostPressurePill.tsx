@@ -16,10 +16,10 @@ import { isAtomCommandInterrupted, runAtomCommand } from "@t3tools/client-runtim
 import type { EnvironmentId, RunId } from "@t3tools/contracts/baseSchemas";
 import {
   HOST_PRESSURE_KINDS,
+  hostPressureRanking,
   type HostPressure,
   type HostPressureAgent,
   type HostPressureKind,
-  hostPressureRanking,
 } from "@t3tools/contracts/resourceTelemetry";
 import { formatBytes } from "@t3tools/shared/formatBytes";
 import * as Atom from "effect/reactivity/Atom";

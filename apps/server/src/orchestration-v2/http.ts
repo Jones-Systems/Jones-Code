@@ -369,7 +369,9 @@ export const layer = HttpApiBuilder.group(
             }),
           };
           const json = yield* encodeBoundedThreadSnapshotJson(payload).pipe(
-            Effect.catch((cause) => Effect.die(new HttpApiError.HttpApiSchemaError({ kind: "Body", cause }))),
+            Effect.catch((cause) =>
+              Effect.die(new HttpApiError.HttpApiSchemaError({ kind: "Body", cause })),
+            ),
           );
           const hash = yield* digest.digestHex(Digest.sha256, new TextEncoder().encode(json));
           const etag = `W/"tbs-${hash.slice(0, 32)}"`;

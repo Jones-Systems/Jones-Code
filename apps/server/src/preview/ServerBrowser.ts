@@ -17,20 +17,21 @@ import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts/chatAttach
 import {
   DEFAULT_BROWSER_RECORDING_FRAME_RATE,
   FILL_PREVIEW_VIEWPORT,
-  type PreviewReportProfilesInput,
-  type PreviewReportStatusInput,
   PreviewViewportSetting as PreviewViewportSettingSchema,
   PreviewClearProfileError,
+  PREVIEW_TITLE_MAX_LENGTH,
+  truncatePreviewTitle,
+  type PreviewReportProfilesInput,
+  type PreviewReportStatusInput,
   type PreviewEvent,
   type PreviewNavStatus,
   type PreviewSessionSnapshot,
   type PreviewViewportSetting,
   type PreviewAppearancePreference,
-  PREVIEW_TITLE_MAX_LENGTH,
-  truncatePreviewTitle,
 } from "@t3tools/contracts/preview";
 import {
   PREVIEW_AUTOMATION_SERVER_OPERATIONS,
+  SERVER_BROWSER_AUTOMATION_CLIENT_ID,
   type PreviewAutomationActionEvent,
   type PreviewAutomationClickInput,
   type PreviewAutomationDialogInput,
@@ -53,7 +54,6 @@ import {
   type PreviewAutomationTypeInput,
   type PreviewAutomationUploadInput,
   type PreviewAutomationWaitForInput,
-  SERVER_BROWSER_AUTOMATION_CLIENT_ID,
 } from "@t3tools/contracts/previewAutomation";
 import { AgentScope, agentScopeLauncherScript } from "@t3tools/shared/AgentScope";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
@@ -799,7 +799,9 @@ const make = Effect.gen(function* () {
         | { response: "CancelAuth" }
         | { response: "ProvideCredentials"; username: string; password: string },
     ) =>
-      tab.cdp.send("Fetch.continueWithAuth", { requestId, authChallengeResponse }).then(Function.constVoid);
+      tab.cdp
+        .send("Fetch.continueWithAuth", { requestId, authChallengeResponse })
+        .then(Function.constVoid);
     // Only one dialog can be answered at a time.
     if (tab.closing || tab.dialog) {
       void respond({ response: "CancelAuth" }).catch(Function.constVoid);
@@ -1171,14 +1173,18 @@ const make = Effect.gen(function* () {
         ? Promise.resolve()
         : new Promise<void>((resolve) => page.once("close", () => resolve()));
       // A renderer that never finishes unloading would outlive its tab, so force it closed.
-      const forceClose = setTimeout(() => void page.close().catch(Function.constVoid), PAGE_CLOSE_GRACE_MS);
+      const forceClose = setTimeout(
+        () => void page.close().catch(Function.constVoid),
+        PAGE_CLOSE_GRACE_MS,
+      );
       void closed.then(() => clearTimeout(forceClose));
       void page
         // A crashed page never answers `beforeunload`, so that close would not finish.
         .close({ runBeforeUnload: tab.dialog === null && tab.crash === undefined })
         .catch(() => page.close())
         .catch(Function.constVoid);
-      if (tab.isolatedContext) void closed.then(() => page.context().close()).catch(Function.constVoid);
+      if (tab.isolatedContext)
+        void closed.then(() => page.context().close()).catch(Function.constVoid);
     }
     void tab.recording?.encoder.close().catch(Function.constVoid);
     void NodeFSP.rm(downloadDir(tab), { recursive: true, force: true }).catch(Function.constVoid);
@@ -3459,7 +3465,9 @@ const make = Effect.gen(function* () {
 
   const releaseViewerInput = async (viewer: ViewerState, session: CDPSession) => {
     for (const { key, code } of viewer.pressedKeys.values()) {
-      await session.send("Input.dispatchKeyEvent", { type: "keyUp", key, code }).catch(Function.constVoid);
+      await session
+        .send("Input.dispatchKeyEvent", { type: "keyUp", key, code })
+        .catch(Function.constVoid);
     }
     viewer.pressedKeys.clear();
     for (const [button, point] of viewer.pressedButtons) {

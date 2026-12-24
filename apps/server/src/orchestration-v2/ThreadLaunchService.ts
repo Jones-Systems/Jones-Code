@@ -6,11 +6,11 @@ import * as ServerConfig from "../config.ts";
 import type { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
 import {
   CommandId,
-  type MessageId,
   ProjectId,
+  ThreadId,
+  type MessageId,
   type RunId,
   type ScheduledTaskId,
-  ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import { EnvironmentAuthenticatedPrincipal } from "@t3tools/contracts/environmentHttp";
@@ -185,7 +185,9 @@ export interface ThreadLaunchInitialMessage {
     { type: "message.dispatch" }
   >["sourcePlanRef"];
   readonly attachments: ReadonlyArray<ChatAttachment>;
-  readonly context?: import("@t3tools/contracts/composerContext").OrchestrationMessageContext | undefined;
+  readonly context?:
+    | import("@t3tools/contracts/composerContext").OrchestrationMessageContext
+    | undefined;
   /** Ask the first run for a result as data matching this JSON Schema. */
   readonly outputSchema?: Readonly<Record<string, Schema.Json>> | undefined;
 }

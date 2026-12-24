@@ -68,9 +68,9 @@ import {
   type MessageId,
   type RunAttemptId,
   type RuntimeRequestId,
-  RunId,
   type ThreadId,
   type TurnItemId,
+  RunId,
 } from "@t3tools/contracts/baseSchemas";
 import {
   idleCompactionOf,
@@ -80,10 +80,10 @@ import {
   type OrchestrationV2ThreadReference,
   type OrchestrationV2ProjectedTurnItem,
 } from "@t3tools/contracts/orchestrationV2";
-import type { ToolCallVisibility } from "@t3tools/contracts/settings";
 import type { WorktreeSetupSnapshot } from "@t3tools/contracts/worktreeSetup";
 import type { ThreadRunSummary } from "@t3tools/client-runtime/state/shell";
 import type { ThreadHistoryGapSeam } from "@t3tools/client-runtime/state/threads";
+import type { ToolCallVisibility } from "@t3tools/contracts/settings";
 import { resolveT3McpToolDefinition } from "@t3tools/shared/t3McpToolPresentation";
 import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import { htmlRenderReferencesEqual, type HtmlRenderReference } from "@t3tools/shared/htmlRender";

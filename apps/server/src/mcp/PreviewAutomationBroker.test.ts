@@ -6,10 +6,10 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { PreviewTabId } from "@t3tools/contracts/preview";
 import {
   PreviewAutomationClientDisconnectedError,
+  SERVER_BROWSER_AUTOMATION_CLIENT_ID,
   type PreviewAutomationHost,
   type PreviewAutomationRequest,
   type PreviewAutomationStreamEvent,
-  SERVER_BROWSER_AUTOMATION_CLIENT_ID,
 } from "@t3tools/contracts/previewAutomation";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";

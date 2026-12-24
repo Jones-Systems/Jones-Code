@@ -70,7 +70,6 @@ import {
 } from "@t3tools/contracts/providerInstance";
 import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerProvider } from "@t3tools/contracts/server";
-import { UnifiedSettings } from "@t3tools/contracts/settings";
 import {
   lazyScopedThreadKeySet,
   parseScopedProjectKey,
@@ -148,6 +147,7 @@ import {
   toComposerContextId,
   toKindScopedComposerContextId,
 } from "@t3tools/shared/composerContextReferences";
+import { UnifiedSettings } from "@t3tools/contracts/settings";
 
 const isElementContextDetails = Schema.is(ElementContextDetails);
 import { ReviewCommentContextSchema, type ReviewCommentContext } from "./reviewCommentContext";
@@ -1066,7 +1066,9 @@ function compactModelSelectionByProvider(
       entries.push([provider, cloneModelSelection(selection)]);
     }
   }
-  return Object.fromEntries(entries) as Types.DeepMutable<Record<ProviderInstanceId, ModelSelection>>;
+  return Object.fromEntries(entries) as Types.DeepMutable<
+    Record<ProviderInstanceId, ModelSelection>
+  >;
 }
 
 function compactStickyOptionsByModel(
@@ -2468,8 +2470,9 @@ function normalizePersistedDraftsByThreadId(
     );
   }
 
-  const nextDraftsByThreadKey: Types.DeepMutable<PersistedComposerDraftStoreState["draftsByThreadKey"]> =
-    {};
+  const nextDraftsByThreadKey: Types.DeepMutable<
+    PersistedComposerDraftStoreState["draftsByThreadKey"]
+  > = {};
   for (const [threadKeyOrId, draftValue] of Object.entries(
     rawDraftMap as Record<string, unknown>,
   )) {

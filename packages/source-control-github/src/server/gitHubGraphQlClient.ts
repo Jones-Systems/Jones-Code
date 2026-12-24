@@ -376,16 +376,18 @@ export const call: {
     E | GitHubRequestPolicy.GitHubApiNotFoundError | GitHubRequestPolicy.GitHubApiResponseError,
     Exclude<R, GitHubGraphQlTarget>
   >;
-} = Function.dual(2, <A, E, R>(effect: Effect.Effect<A, E, R>, target: GitHubGraphQlTarget["Service"]) =>
-  effect.pipe(
-    Effect.mapError((error) =>
-      GraphQLClientError.isGraphQLClientError(error)
-        ? (fromClientError(target, error) as
-            | E
-            | GitHubRequestPolicy.GitHubApiNotFoundError
-            | GitHubRequestPolicy.GitHubApiResponseError)
-        : error,
+} = Function.dual(
+  2,
+  <A, E, R>(effect: Effect.Effect<A, E, R>, target: GitHubGraphQlTarget["Service"]) =>
+    effect.pipe(
+      Effect.mapError((error) =>
+        GraphQLClientError.isGraphQLClientError(error)
+          ? (fromClientError(target, error) as
+              | E
+              | GitHubRequestPolicy.GitHubApiNotFoundError
+              | GitHubRequestPolicy.GitHubApiResponseError)
+          : error,
+      ),
+      Effect.provideService(GitHubGraphQlTarget, target),
     ),
-    Effect.provideService(GitHubGraphQlTarget, target),
-  ),
 );

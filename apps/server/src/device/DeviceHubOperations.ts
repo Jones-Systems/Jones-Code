@@ -1,7 +1,7 @@
 import {
   DeviceBootError,
-  type DeviceHostId,
   DeviceOperationError,
+  type DeviceHostId,
   type DevicePlatform,
 } from "@t3tools/contracts/device";
 import * as Cause from "effect/Cause";

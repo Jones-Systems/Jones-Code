@@ -2,10 +2,10 @@ import { HomeWidgetId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   HomeWidget,
   HomeWidgetContent,
+  HomeWidgetError,
   type HomeWidgetApplyEditsInput,
   type HomeWidgetApplyEditsResult,
   type HomeWidgetElement,
-  HomeWidgetError,
   type HomeWidgetListResult,
 } from "@t3tools/contracts/homeWidget";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";

@@ -6,8 +6,8 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import {
   type MilestoneEvent as MilestoneEventValue,
-  MilestoneEvent,
   type MilestoneFilter,
+  MilestoneEvent,
 } from "@t3tools/contracts/milestones";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";

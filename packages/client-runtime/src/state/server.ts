@@ -13,9 +13,9 @@ import {
   type ServerConfig,
   type ServerFeatureFlags,
   type ServerLifecycleStreamReadyEvent,
-  ServerSelfUpdateError,
   type ServerSelfUpdateProgressEvent,
   type ServerSelfUpdateResult,
+  ServerSelfUpdateError,
 } from "@t3tools/contracts/server";
 import {
   SERVER_SETTINGS_DEFAULTS_DIGEST,

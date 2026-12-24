@@ -2,8 +2,8 @@ import {
   CommandId,
   NonNegativeInt,
   PositiveInt,
-  type ThreadId,
   TrimmedNonEmptyString,
+  type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import { GitCommandError, GitManagerError } from "@t3tools/contracts/git";
 import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
@@ -12,12 +12,12 @@ import type { ProviderApprovalPushHooks } from "@t3tools/contracts/providerPolic
 import {
   type PullRequestActivity,
   type PullRequestDetail,
-  PullRequestListCursors,
   type PullRequestRef,
   type PullRequestReviewCommentDraft,
   type PullRequestCheck,
   type PullRequestReviewThread,
   type PullRequestState,
+  PullRequestListCursors,
 } from "@t3tools/contracts/pullRequest";
 import {
   type SourceControlFailureReason,

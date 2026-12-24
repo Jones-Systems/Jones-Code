@@ -39,7 +39,7 @@ import {
   AuthTerminalOperateScope,
   AuthTerminalReadScope,
 } from "@t3tools/contracts/auth";
-import { EnvironmentId, MessageId, type RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, MessageId, ThreadId, type RunId } from "@t3tools/contracts/baseSchemas";
 import { isProviderNativeSubagentThread } from "@t3tools/contracts/orchestrationV2";
 import type { ProjectScript } from "@t3tools/contracts/project";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";

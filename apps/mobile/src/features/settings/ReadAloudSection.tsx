@@ -10,9 +10,9 @@ import {
   READ_ALOUD_LABELS,
   READ_ALOUD_SPEEDS,
   EMPTY_SPEECH_SYNTHESIS_CATALOG,
+  WORD_TIMING_MODEL_ID,
   type ReadAloudSettings,
   type SpeechSynthesisCatalog,
-  WORD_TIMING_MODEL_ID,
 } from "@t3tools/contracts/readAloud";
 import { CLOUD_SPEECH_PROVIDER_NAMES, type CloudSpeechKeys } from "@t3tools/contracts/speech";
 import {

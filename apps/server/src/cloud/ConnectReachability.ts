@@ -2,8 +2,8 @@ import * as NodeNet from "node:net";
 
 import {
   connectReachabilityHelpUrl,
-  type EnvironmentConnectReachability,
   formatConnectReachable,
+  type EnvironmentConnectReachability,
 } from "@t3tools/contracts/environmentHttp";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";

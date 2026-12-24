@@ -23,9 +23,9 @@ import {
   textGeneratorForSelection,
   ServerSettings,
   ServerSettingsError,
-  type ServerSettingsPatch,
   globalIdleCompaction,
   withIdleCompaction,
+  type ServerSettingsPatch,
 } from "@t3tools/contracts/settings";
 import { isSecretReference } from "@t3tools/contracts/settingsSecretValue";
 import * as Cache from "effect/Cache";

@@ -8,11 +8,11 @@ import { serveSimIsolation } from "../jones/device/serveSimIsolation.ts";
 import { pruneLocalDeviceTools } from "./deviceToolMaintenance.ts";
 import {
   deviceToolInstallMessage,
+  LOCAL_DEVICE_HOST_ID,
+  LOCAL_DEVICE_HOST_LABEL,
   type DeviceHostSummary,
   type DevicePlatform,
   type DevicePlatformAvailability,
-  LOCAL_DEVICE_HOST_ID,
-  LOCAL_DEVICE_HOST_LABEL,
 } from "@t3tools/contracts/device";
 // The hub runs at origin root; T3 strips its prefix and the Device panel derives stream URLs from it.
 import { waitForHttpReady } from "@t3tools/shared/httpReadiness";

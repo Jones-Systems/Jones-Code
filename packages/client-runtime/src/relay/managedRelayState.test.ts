@@ -1,8 +1,8 @@
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type {
-  RelayHostRequest,
-  RelayClientDeviceRecord,
-  RelayClientEnvironmentRecord,
+import {
+  type RelayHostRequest,
+  type RelayClientDeviceRecord,
+  type RelayClientEnvironmentRecord,
 } from "@t3tools/contracts/relay";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";

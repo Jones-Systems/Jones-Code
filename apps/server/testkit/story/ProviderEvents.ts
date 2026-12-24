@@ -5,8 +5,8 @@ import {
   ProviderThreadId,
   ProviderTurnId,
   RuntimeRequestId,
-  type ThreadId,
   TurnItemId,
+  type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {

@@ -22,8 +22,8 @@ import { TextGenerationError } from "@t3tools/contracts/git";
 import {
   SpeechSynthesisError,
   EMPTY_SPEECH_SYNTHESIS_CATALOG,
-  type SpeechSynthesisCatalog,
   SPEECH_SYNTHESIS_MAX_TEXT,
+  type SpeechSynthesisCatalog,
 } from "@t3tools/contracts/readAloud";
 import {
   CloudSpeechError,

@@ -4,8 +4,8 @@ import { DEFAULT_MODEL_BY_PROVIDER } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   defaultInstanceIdForDriver,
-  type ProviderDriverKind,
   ProviderInstanceId,
+  type ProviderDriverKind,
 } from "@t3tools/contracts/providerInstance";
 import type {
   ServerProvider,

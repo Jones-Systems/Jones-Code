@@ -34,9 +34,9 @@ import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
 import {
   type ThreadId,
   type EnvironmentId,
-  MessageId,
   type RunId,
   type ScheduledTaskId,
+  MessageId,
 } from "@t3tools/contracts/baseSchemas";
 import type {
   ChatAttachment,
@@ -55,7 +55,6 @@ import {
   type OrchestrationV2ProjectedTurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import { isThreadMoveMessage } from "@t3tools/contracts/orchestratorMcp";
-import type { ToolCallVisibility } from "@t3tools/contracts/settings";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { useWorkspaceSettledContentWidth } from "../layout/workspace-content-width";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
@@ -120,6 +119,7 @@ import {
 } from "@t3tools/client-runtime/user-message";
 import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thread-workflows";
 import type { WorkflowOpening } from "@t3tools/client-runtime/state/subagentRuntime";
+import type { ToolCallVisibility } from "@t3tools/contracts/settings";
 import { encodeComposerContextFragment } from "@t3tools/shared/composerContextClipboard";
 import {
   hasThreadLinks,

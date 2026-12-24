@@ -53,6 +53,13 @@ import {
   type WorkLogToolLifecycleStatus,
   workEntryHiddenByToolCallVisibility,
 } from "./presentation.ts";
+import type { ToolCallVisibility } from "@t3tools/contracts/settings";
+import {
+  resolveT3McpToolDefinition,
+  type T3McpToolLogo,
+  type T3McpToolPresentation,
+} from "@t3tools/shared/t3McpToolPresentation";
+import { resolveT3McpToolPresentation } from "@t3tools/shared/t3McpToolPresentationCopy";
 import {
   type EnvironmentId,
   type MessageId,
@@ -77,13 +84,6 @@ import {
   idleCompactionOf,
   isCompactionCommandMessage,
 } from "@t3tools/contracts/orchestrationV2";
-import type { ToolCallVisibility } from "@t3tools/contracts/settings";
-import {
-  resolveT3McpToolDefinition,
-  type T3McpToolLogo,
-  type T3McpToolPresentation,
-} from "@t3tools/shared/t3McpToolPresentation";
-import { resolveT3McpToolPresentation } from "@t3tools/shared/t3McpToolPresentationCopy";
 import {
   classifyToolActivity,
   collectToolFilePaths,
@@ -158,12 +158,16 @@ export interface ThreadFeedActivity {
 }
 
 export interface ThreadFeedMessage {
-  readonly context?: import("@t3tools/contracts/composerContext").OrchestrationMessageContext | undefined;
+  readonly context?:
+    | import("@t3tools/contracts/composerContext").OrchestrationMessageContext
+    | undefined;
   readonly id: MessageId;
   readonly role: "user" | "assistant";
   readonly text: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;
-  readonly mediaSizes?: import("@t3tools/contracts/orchestrationV2").OrchestrationV2MessageMediaSizes | undefined;
+  readonly mediaSizes?:
+    | import("@t3tools/contracts/orchestrationV2").OrchestrationV2MessageMediaSizes
+    | undefined;
   readonly runId: RunId | null;
   readonly streaming: boolean;
   readonly inputIntent?: OrchestrationV2UserMessageInputIntent;

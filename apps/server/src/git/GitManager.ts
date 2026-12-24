@@ -37,15 +37,15 @@ import {
   GitRunStackedActionResult,
   GitStackedAction,
   VcsStatusInput,
-  type VcsStatusLocalResult,
-  type VcsStatusRemoteResult,
   VcsStatusResult,
-  type VcsCreateWorktreeInput,
-  type VcsCreateWorktreeResult,
   GitManagerError,
   GitPullRequestMaterializationError,
-  type GitManagerFailureReason,
   GitManagerServiceError,
+  type VcsStatusLocalResult,
+  type VcsStatusRemoteResult,
+  type VcsCreateWorktreeInput,
+  type VcsCreateWorktreeResult,
+  type GitManagerFailureReason,
 } from "@t3tools/contracts/git";
 import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";

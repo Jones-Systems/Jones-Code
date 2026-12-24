@@ -2,8 +2,8 @@ import {
   CommandId,
   EventId,
   ProjectId,
-  type RunId,
   ThreadId,
+  type RunId,
 } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2AppThread,

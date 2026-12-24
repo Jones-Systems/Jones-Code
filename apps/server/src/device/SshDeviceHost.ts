@@ -1,9 +1,9 @@
 import {
   type DeviceHostSummary,
+  type SshDeviceHostConfig,
   DevicePlatformAvailability,
   DeviceToolVersions,
   deviceToolInstallMessage,
-  type SshDeviceHostConfig,
 } from "@t3tools/contracts/device";
 import { runSshCommand, baseSshArgs, resolveSshCommand } from "@t3tools/ssh/command";
 import { SshCommandError } from "@t3tools/ssh/errors";

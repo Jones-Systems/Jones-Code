@@ -41,7 +41,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthSourceControlWriteScope,
 } from "@t3tools/contracts/auth";
-import { CommandId, type EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, ProjectId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import { resolvePastedPath } from "@t3tools/shared/path";
 import * as Cause from "effect/Cause";

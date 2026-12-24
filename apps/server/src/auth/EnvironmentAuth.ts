@@ -6,6 +6,8 @@ import {
   AuthOrchestrationOperateScope,
   AuthAdministrativeClientScopes,
   AuthStandardClientScopes,
+  authScopeResponse,
+  mcpClientScopes,
   type AuthAccessTokenResult,
   type AuthBrowserSessionResult,
   type AuthClientMetadata,
@@ -16,17 +18,15 @@ import {
   type AuthPairingLink,
   type AuthPairingCredentialResult,
   type AuthSessionState,
-  authScopeResponse,
   type ServerAuthDescriptor,
   type ServerAuthSessionMethod,
   type AuthWebSocketTicketResult,
   type AuthWebSocketTicketUse,
-  mcpClientScopes,
 } from "@t3tools/contracts/auth";
 import {
   type AuthSessionId,
-  DpopFailureReason,
   type DpopFailureReason as DpopFailureReasonType,
+  DpopFailureReason,
 } from "@t3tools/contracts/baseSchemas";
 import {
   EnvironmentAuthCredentialFailureReason,

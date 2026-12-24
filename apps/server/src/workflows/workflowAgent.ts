@@ -133,7 +133,7 @@ export const settleTurn = Effect.fn("workflow.agent.settle")(function* ({
       })
       .pipe(
         watch.onFailure === "pause"
-          ? identity
+          ? Function.identity
           : Effect.catch((error) =>
               Effect.succeed<AgentResult>({ ending: "failed", detail: text(error), reply: "" }),
             ),
@@ -298,7 +298,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         })),
         // No machine, no project, no link: for a step that takes failure as an answer, that is one.
         onFailure === "pause"
-          ? identity
+          ? Function.identity
           : Effect.catchTags({
               WorkflowAgentError: (error) =>
                 Effect.succeed<AgentTurn>({ threadId: "", turnId: "", failed: text(error) }),
@@ -470,7 +470,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
             lost.environment === undefined ? Effect.retry({ times: 2 }) : Function.identity,
             Effect.as(true),
             onFailure === "pause"
-              ? identity
+              ? Function.identity
               : Effect.catchTags({ WorkflowAgentError: () => Effect.succeed(false) }),
           ),
         lost.environment !== undefined,

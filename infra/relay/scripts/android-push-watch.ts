@@ -7,8 +7,8 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
-import type { RelayAgentActivityState } from "@t3tools/contracts/relay";
 import { WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
+import type { RelayAgentActivityState } from "@t3tools/contracts/relay";
 import { projectThreadAwarenessV2 } from "@t3tools/shared/agentAwareness";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";

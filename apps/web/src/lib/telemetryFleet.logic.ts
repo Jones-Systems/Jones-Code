@@ -4,8 +4,8 @@
 
 import {
   AuthSettingsWriteScope,
-  type AuthSessionState,
   sessionGrantsScope,
+  type AuthSessionState,
 } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {

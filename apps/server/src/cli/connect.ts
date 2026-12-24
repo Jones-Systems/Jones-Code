@@ -4,11 +4,11 @@ import {
   EnvironmentHttpApi,
   formatConnectReachable,
 } from "@t3tools/contracts/environmentHttp";
-import { RelayOkResponse } from "@t3tools/contracts/relay";
 import type {
   RelayClientInstallProgressEvent,
   RelayClientInstallProgressStage,
 } from "@t3tools/contracts/relayClient";
+import { RelayOkResponse } from "@t3tools/contracts/relay";
 import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
 import * as RelayClient from "@t3tools/shared/relayClient";
 import { withRelayClientTracing } from "@t3tools/shared/relayTracing";

@@ -3,10 +3,10 @@
 import * as Function from "effect/Function";
 import {
   DesktopPendingSnapShot,
+  DesktopSnapShotSetupAction,
   type DesktopSnapShot as DesktopSnapShotValue,
   type DesktopSnapShotShortcutAvailability,
   type DesktopSnapShotState,
-  DesktopSnapShotSetupAction,
   type DesktopCaptureConfigRequest,
   type DesktopCaptureConfigPreview,
   type DesktopCaptureConfigApplied,

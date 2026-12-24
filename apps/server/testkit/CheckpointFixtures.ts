@@ -1,9 +1,9 @@
 import {
   CheckpointId,
   CheckpointRef,
-  type CheckpointScopeId,
   EventId,
   NodeId,
+  type CheckpointScopeId,
   type ProviderThreadId,
   type RunId,
   type ThreadId,

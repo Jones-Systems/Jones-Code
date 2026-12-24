@@ -2,8 +2,8 @@ import { ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts/
 import {
   type ProviderInstallCancelInput,
   type ProviderInstallState,
-  ProviderSetupError,
   type ProviderSetupInput,
+  ProviderSetupError,
 } from "@t3tools/contracts/providerSetup";
 import { AntigravitySettings, ClaudeSettings, CodexSettings } from "@t3tools/contracts/settings";
 import { resolveCommandPath } from "@t3tools/shared/shell";

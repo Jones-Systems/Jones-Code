@@ -16,9 +16,7 @@ import {
   mergeAcpChangedPaths,
   type AcpChangedPaths,
 } from "./clientPolicy.ts";
-import type {
-  OrchestrationV2ProviderThreadNativeMetadata,
-} from "@t3tools/contracts/orchestrationV2";
+import type { OrchestrationV2ProviderThreadNativeMetadata } from "@t3tools/contracts/orchestrationV2";
 import type {
   ThreadTokenUsageSnapshot,
   ToolLifecycleItemType,

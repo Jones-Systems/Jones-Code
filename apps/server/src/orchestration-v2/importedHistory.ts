@@ -1,4 +1,4 @@
-import { EventId, MessageId, type ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { EventId, MessageId, TurnItemId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2ConversationMessage,
   OrchestrationV2DomainEvent,

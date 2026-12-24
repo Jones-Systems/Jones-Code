@@ -7,9 +7,9 @@ import { ensureDeviceDirectory } from "./DeviceDirectory.ts";
  */
 import {
   DeviceBootError,
-  type DeviceHostSummary,
   DeviceHostUnavailableError,
   DeviceOperationError,
+  type DeviceHostSummary,
   type DevicePlatform,
   type EasDeviceHostConfig,
 } from "@t3tools/contracts/device";

@@ -1,12 +1,12 @@
 import {
   CommandId,
-  type CheckpointId,
-  type MessageId,
-  type ProviderTurnId,
   RunId,
   RunAttemptId,
   NodeId,
   ThreadId,
+  type CheckpointId,
+  type MessageId,
+  type ProviderTurnId,
 } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
 import { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
@@ -15,6 +15,11 @@ import {
   missingWorkspaceMessage,
   findProviderHandoffAtRewindBoundary,
   latestProviderTurnForAttempt,
+  idleCompactionOf,
+  isCompactionCommandMessage,
+  isDelegatedAppThread,
+  isDeliveredProviderTurn,
+  parseGoalCommand,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2ContextHandoff,
@@ -25,11 +30,6 @@ import {
   type OrchestrationV2RunAttempt,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
-  idleCompactionOf,
-  isCompactionCommandMessage,
-  isDelegatedAppThread,
-  isDeliveredProviderTurn,
-  parseGoalCommand,
 } from "@t3tools/contracts/orchestrationV2";
 import { isWriterRetirementWaitExpired } from "../jones/providerRetirement/admissionWait.ts";
 import { withStartFailureDiagnostic } from "../jones/provider/startFailureDiagnostics.ts";

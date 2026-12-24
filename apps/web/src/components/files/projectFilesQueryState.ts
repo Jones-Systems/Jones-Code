@@ -4,8 +4,8 @@ import { useMessages, msg } from "gt-react";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   type ProjectListEntriesResult,
-  ProjectReadFileError,
   type ProjectReadFileResult,
+  ProjectReadFileError,
 } from "@t3tools/contracts/project";
 import { T3_PROJECT_FILE_NAME } from "@t3tools/contracts/t3ProjectFile";
 import * as Cause from "effect/Cause";

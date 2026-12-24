@@ -6,9 +6,9 @@ import { scrubErrorTag, scrubModelId } from "@t3tools/shared/telemetryScrub";
 import type { ClientOs } from "@t3tools/contracts/baseSchemas";
 import {
   sendingTelemetryTier,
+  TelemetryLockedError,
   type ServerSetTelemetryTierInput,
   type ServerTelemetryStatus,
-  TelemetryLockedError,
 } from "@t3tools/contracts/server";
 import {
   isTelemetryTierBelow,

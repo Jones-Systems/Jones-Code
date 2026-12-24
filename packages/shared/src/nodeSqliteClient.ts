@@ -170,7 +170,7 @@ const checkNodeSqliteCompat = Effect.fn("checkNodeSqliteCompat")(function () {
   return Effect.void;
 });
 
-// node:sqlite supplies errcode; SqlError.classifySqliteError expects errno.
+// node:sqlite supplies errcode; classifySqliteError expects errno.
 const classifyError = (cause: unknown, message: string, operation: string) => {
   if (
     Predicate.hasProperty(cause, "errcode") &&
@@ -2994,5 +2994,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
   });
 });
 
-export const layer = (config: SqliteClientConfig): Layer.Layer<Client.SqlClient, SqlError.SqlError> =>
+export const layer = (
+  config: SqliteClientConfig,
+): Layer.Layer<Client.SqlClient, SqlError.SqlError> =>
   Layer.effect(Client.SqlClient, make(config)).pipe(Layer.provide(Reactivity.layer));

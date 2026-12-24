@@ -12,12 +12,12 @@ import {
 } from "@t3tools/contracts/browserImport";
 import {
   BROWSER_PROFILE_MAX_COUNT,
-  type BrowserProfile,
   BROWSER_PROFILE_NAME_MAX_LENGTH,
   DEFAULT_BROWSER_PROFILE_ID,
   findBrowserProfile,
   isBuiltInBrowserProfileId,
   resolveBrowserProfiles,
+  type BrowserProfile,
 } from "@t3tools/contracts/browserProfile";
 import {
   BROWSER_RECORDING_FRAME_RATES,

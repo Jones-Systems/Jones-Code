@@ -6,9 +6,9 @@
  */
 import {
   DeviceBootError,
-  type DeviceHostSummary,
   DeviceHostUnavailableError,
   DeviceOperationError,
+  type DeviceHostSummary,
   type DevicePlatform,
   type DevicePlatformAvailability,
   type SimlockDeviceHostConfig,

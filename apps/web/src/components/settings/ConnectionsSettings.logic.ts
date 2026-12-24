@@ -1,13 +1,23 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import * as DateTime from "effect/DateTime";
+import type { TimestampFormat } from "@t3tools/contracts/settings";
+import { mSource, msg, plural, part as gtPart } from "gt-react";
+
+import { resolveDesktopPairingUrl, resolveHostedPairingUrl } from "./pairingUrls";
+import { isLocalLoopbackHost, isWildcardHost } from "@t3tools/shared/hostClassification";
+import { getPairingTokenFromUrl, setPairingTokenOnUrl } from "@t3tools/shared/remote";
+import { readHostedPairingRequest } from "../../hostedPairing";
+import type { MessageResolver } from "../../i18n/messages";
+import { formatDateTimeTimestamp } from "../../timestampFormat";
+import type { ServerClientSessionRecord, ServerPairingLinkRecord } from "~/environments/primary";
 import {
   type AuthClientMetadata,
   type AuthClientSession,
   type AuthGrantScope,
   type AuthPairingLink,
+  type ServerAuthPolicy,
   AuthTerminalOperateScope,
   AuthTerminalReadScope,
-  type ServerAuthPolicy,
 } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
@@ -19,16 +29,6 @@ import type {
 } from "@t3tools/contracts/ipc";
 import type { AdvertisedEndpoint } from "@t3tools/contracts/remoteAccess";
 import type { ServerDirectEndpoint } from "@t3tools/contracts/server";
-import type { TimestampFormat } from "@t3tools/contracts/settings";
-import { mSource, msg, plural, part as gtPart } from "gt-react";
-
-import { resolveDesktopPairingUrl, resolveHostedPairingUrl } from "./pairingUrls";
-import { isLocalLoopbackHost, isWildcardHost } from "@t3tools/shared/hostClassification";
-import { getPairingTokenFromUrl, setPairingTokenOnUrl } from "@t3tools/shared/remote";
-import { readHostedPairingRequest } from "../../hostedPairing";
-import type { MessageResolver } from "../../i18n/messages";
-import { formatDateTimeTimestamp } from "../../timestampFormat";
-import type { ServerClientSessionRecord, ServerPairingLinkRecord } from "~/environments/primary";
 import {
   getDesktopUpdateDownloadedVersion,
   resolveDesktopUpdateButtonAction,

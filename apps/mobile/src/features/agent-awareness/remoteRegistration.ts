@@ -12,10 +12,10 @@ import * as Semaphore from "effect/Semaphore";
 import { AppState, Platform } from "react-native";
 import { getMessages, msg } from "gt-react-native";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type {
-  RelayDeviceRegistrationRequest,
-  RelayAgentActivitySnapshotResponse,
-  RelayLiveActivityRegistrationRequest,
+import {
+  type RelayDeviceRegistrationRequest,
+  type RelayAgentActivitySnapshotResponse,
+  type RelayLiveActivityRegistrationRequest,
 } from "@t3tools/contracts/relay";
 import { findErrorTraceId } from "@t3tools/client-runtime/errors";
 import { ManagedRelay } from "@t3tools/client-runtime/relay";

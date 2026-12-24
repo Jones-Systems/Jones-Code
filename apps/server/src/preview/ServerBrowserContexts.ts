@@ -207,7 +207,9 @@ export const pagePainting = async (page: Page) => {
   const emulateFocus = (enabled: boolean) =>
     session.send("Emulation.setFocusEmulationEnabled", { enabled }).catch(Function.constVoid);
   const setWindow = (windowState: "normal" | "minimized") =>
-    session.send("Browser.setWindowBounds", { windowId, bounds: { windowState } }).catch(Function.constVoid);
+    session
+      .send("Browser.setWindowBounds", { windowId, bounds: { windowState } })
+      .catch(Function.constVoid);
   let fullscreen = false;
   // The commands leave at once, so whatever the caller sends next finds the page as it asked.
   return (painting: boolean) => {

@@ -34,7 +34,8 @@ export function relayRequestError(cause: unknown): RelayRequestError {
 }
 
 function relayFailureReason(cause: unknown): string {
-  if (HttpClientError.isHttpClientError(cause)) return `The relay request failed (${cause.reason._tag}).`;
+  if (HttpClientError.isHttpClientError(cause))
+    return `The relay request failed (${cause.reason._tag}).`;
   if (Cause.isTimeoutError(cause)) return "The relay did not respond in time.";
   return "The relay returned an unexpected response.";
 }

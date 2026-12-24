@@ -2,9 +2,9 @@ import {
   type McpServerConfig,
   type McpServerTransport,
   type McpServerName,
+  type ResolvedMcpServer,
   mcpServerTransportSummary,
   mcpServerVariableRecord,
-  type ResolvedMcpServer,
 } from "@t3tools/contracts/agentTools";
 import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { managedCapabilityDenial } from "@t3tools/contracts/managedPolicy";
@@ -16,11 +16,11 @@ import {
   type McpServerIcons as McpServerIconsResult,
   type McpGatewaySignInCompleteInput,
   type McpGatewaySignInStartResult,
-  ProviderMcpSignInError,
   type ProviderMcpSignInCompleteInput,
   type ProviderMcpSignInCompleteResult,
   type ProviderMcpSignInStartInput,
   type ProviderMcpSignInStartResult,
+  ProviderMcpSignInError,
 } from "@t3tools/contracts/provider";
 import type {
   ServerSettings as ServerSettingsValue,

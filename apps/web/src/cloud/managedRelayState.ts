@@ -18,7 +18,6 @@ import {
   revalidateOnMount,
   runAtomCommand,
 } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_MANAGED_TUNNEL_LIMIT,
   T3CHAT_PLAN_TUNNEL_LIMITS,
@@ -27,6 +26,7 @@ import {
   type RelayHostRequest,
   type RelayT3ChatLinkResponse,
 } from "@t3tools/contracts/relay";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { deadlineAfter, secondTick } from "@t3tools/client-runtime/clock";
 import * as Schema from "effect/Schema";
 import * as Context from "effect/Context";

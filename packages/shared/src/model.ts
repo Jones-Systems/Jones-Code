@@ -1,9 +1,9 @@
 import {
   type CustomModelSetting,
-  MODEL_SLUG_ALIASES_BY_PROVIDER,
-  ModelCapabilities,
   type ProviderOptionDescriptor,
   type ProviderOptionSelection,
+  MODEL_SLUG_ALIASES_BY_PROVIDER,
+  ModelCapabilities,
 } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";

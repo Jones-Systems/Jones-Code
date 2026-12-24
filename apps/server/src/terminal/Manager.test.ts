@@ -10,14 +10,14 @@ import {
   DEFAULT_TERMINAL_ID,
   TERMINAL_BRACKETED_PASTE_START,
   TERMINAL_BRACKETED_PASTE_END,
-  type TerminalWriteInput,
   TerminalCwdNotFoundError,
   TerminalAttachStreamEvent,
-  type TerminalEvent,
-  type TerminalOpenInput,
   retainedTerminalHistory,
   terminalSequenceEnd,
   terminalSequenceStateAfter,
+  type TerminalWriteInput,
+  type TerminalEvent,
+  type TerminalOpenInput,
 } from "@t3tools/contracts/terminal";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as FfiRs from "ffi-rs";

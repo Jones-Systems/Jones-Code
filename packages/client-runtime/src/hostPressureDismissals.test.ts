@@ -2,8 +2,8 @@
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   CALM_HOST_PRESSURE,
-  type HostPressure,
   severeHostPressureKinds,
+  type HostPressure,
 } from "@t3tools/contracts/resourceTelemetry";
 import { describe, expect, it, vi } from "vite-plus/test";
 

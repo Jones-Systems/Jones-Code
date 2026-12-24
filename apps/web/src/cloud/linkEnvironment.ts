@@ -19,11 +19,11 @@ import {
   type EnvironmentCloudLinkStateResult,
   type EnvironmentConnectReachability,
 } from "@t3tools/contracts/environmentHttp";
-import type {
-  RelayEnvironmentLinkResponse,
-  RelayManagedEndpointProviderKind,
-} from "@t3tools/contracts/relay";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
+import {
+  type RelayEnvironmentLinkResponse,
+  type RelayManagedEndpointProviderKind,
+} from "@t3tools/contracts/relay";
 import { EnvironmentRegistry, EnvironmentSupervisor } from "@t3tools/client-runtime/connection";
 import { request, runStream } from "@t3tools/client-runtime/rpc";
 import { ManagedRelay, relayRequestFailureDetail } from "@t3tools/client-runtime/relay";

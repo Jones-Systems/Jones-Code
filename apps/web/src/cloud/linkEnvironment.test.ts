@@ -1,8 +1,8 @@
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { DesktopBridge } from "@t3tools/contracts/ipc";
-import { RelayWebClientId } from "@t3tools/contracts/relay";
 import type { RelayClientInstallProgressEvent } from "@t3tools/contracts/relayClient";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
+import { RelayWebClientId } from "@t3tools/contracts/relay";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

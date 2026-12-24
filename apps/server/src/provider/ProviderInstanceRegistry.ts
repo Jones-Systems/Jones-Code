@@ -12,8 +12,8 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import { providerInstanceConfigEnabledFlag } from "@t3tools/contracts/settings";
 import {
   secretReferencesInSettings,
-  type SettingsSecretSlot,
   withSettingsSecrets,
+  type SettingsSecretSlot,
 } from "@t3tools/contracts/settingsSecretValue";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";

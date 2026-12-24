@@ -10,12 +10,12 @@ import * as NodePath from "node:path";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   DeviceError,
-  type DeviceHostId,
   DeviceOperationError,
-  type DevicePlatform,
-  type DeviceSummary,
   LOCAL_DEVICE_HOST_ID,
   LOCAL_DEVICE_HOST_LABEL,
+  type DeviceHostId,
+  type DevicePlatform,
+  type DeviceSummary,
 } from "@t3tools/contracts/device";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -29,8 +29,8 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as References from "effect/References";
 import * as Schema from "effect/Schema";
-// oxlint-disable-next-line t3code/no-raw-mcp-registration -- the eval calls the device tools McpHttpServer registered and registers none.
 import * as McpSchema from "effect/ai/McpSchema";
+// oxlint-disable-next-line t3code/no-raw-mcp-registration -- the eval calls the device tools McpHttpServer registered and registers none.
 import * as McpServer from "effect/ai/McpServer";
 
 import * as ServerConfig from "../../apps/server/src/config.ts";

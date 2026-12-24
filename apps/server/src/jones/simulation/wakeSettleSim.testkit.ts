@@ -2,7 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeWorkerThreads from "node:worker_threads";
-import * as C from "@t3tools/contracts";
+import * as BaseSchemasContract from "@t3tools/contracts/baseSchemas";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -82,8 +82,8 @@ const makePrng = (seed: number) => {
   return { next, between, pick };
 };
 
-const WAITER = C.ThreadId.make("waiter");
-const RECEIVER = C.ThreadId.make("receiver");
+const WAITER = BaseSchemasContract.ThreadId.make("waiter");
+const RECEIVER = BaseSchemasContract.ThreadId.make("receiver");
 const EPOCH = DateTime.toEpochMillis(Fixture.time);
 const TERMINAL = new Set(["completed", "failed", "cancelled", "interrupted", "rolled_back"]);
 const OPEN = new Set(["sending", "awaiting", "resolved"]);
@@ -268,10 +268,10 @@ const history = Effect.fnUntraced(function* (db: Database, seed: number, steps: 
       if (command.type !== "message.dispatch" || command.notification === undefined)
         return Effect.die(`Unexpected dispatch ${command.type}`);
       const { text, notification } = command;
-      const id = C.MessageId.make(again ? `${wake.messageId}:again` : wake.messageId);
+      const id = BaseSchemasContract.MessageId.make(again ? `${wake.messageId}:again` : wake.messageId);
       const run = { ...f.run(`run:${id}`, WAITER, "queued", ++ordinal), userMessageId: id };
       const message = { ...f.message(id, run), text, notification };
-      const commandId = C.CommandId.make(again ? `${command.commandId}:again` : command.commandId);
+      const commandId = BaseSchemasContract.CommandId.make(again ? `${command.commandId}:again` : command.commandId);
       return server.sink.commitCommand({
         commandId,
         commandType: command.type,
@@ -402,7 +402,7 @@ const history = Effect.fnUntraced(function* (db: Database, seed: number, steps: 
     const base = f.requestInput(key);
     const input = { ...base, localDependency: { ...base.localDependency!, waiterGeneration } };
     const commit = sink.commitCommand({
-      commandId: C.CommandId.make(input.commandId),
+      commandId: BaseSchemasContract.CommandId.make(input.commandId),
       threadId: RECEIVER,
       commandType: "message.dispatch",
       acceptedAt: Fixture.time,
@@ -490,7 +490,7 @@ const history = Effect.fnUntraced(function* (db: Database, seed: number, steps: 
       return log(`settle ${id} blocked ${encodeJson(blocker)} ${count("settlesBlocked")}`);
     // Guard and commit hold the waiter's lock, not the receiver's: a send can land in between.
     if (roll(profile.race)) yield* pause("settleGaps", 1, 30);
-    const commandId = C.CommandId.make(`settle:${id}`);
+    const commandId = BaseSchemasContract.CommandId.make(`settle:${id}`);
     const request = { type: "terminal.cleanup" } as const;
     const cleanup = { id: `cleanup:${id}`, commandId, threadId: WAITER, request };
     const exit = yield* Effect.exit(
