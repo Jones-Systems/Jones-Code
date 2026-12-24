@@ -1206,13 +1206,12 @@
     {
       "id": "jones-word-ci-trace",
       "tests": [
-        "apps/web/src/jones/wordCiTrace.test.ts",
         "apps/web/src/components/files/AttachmentFilePreview.browser.test.tsx",
-        "apps/web/src/jones/filePreview/wordOpenTrace.test.ts"
+        "apps/web/src/jones/filePreview/wordOpenTrace.test.ts",
+        "apps/web/src/components/files/AttachmentFilePreview.office.browser.test.tsx"
       ],
       "commands": [
-        "cd apps/web && vp test run --project unit src/jones/wordCiTrace.test.ts",
-        "cd apps/web && vp test run --project browser src/components/files/AttachmentFilePreview.browser.test.tsx",
+        "cd apps/web && vp test run --project browser src/components/files/AttachmentFilePreview.browser.test.tsx src/components/files/AttachmentFilePreview.office.browser.test.tsx",
         "vp run --filter @t3tools/web typecheck",
         "node scripts/jones/check-boundary.ts --strict",
         "vp test run apps/web/src/jones/filePreview/wordOpenTrace.test.ts --maxWorkers=1 --no-file-parallelism"
