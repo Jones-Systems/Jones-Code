@@ -2,7 +2,7 @@
 import "~/index.css";
 import "~/components/ChatView";
 
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   EnvironmentId,
   NodeId,
@@ -11,32 +11,52 @@ import {
   RunId,
   ThreadId,
   TurnItemId,
+  WS_METHODS,
+  type DeviceServiceState,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { createMemoryHistory } from "@tanstack/react-router";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
-import { expect, it, vi } from "vite-plus/test";
+import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 import { AppRoot } from "../../AppRoot";
+import {
+  applyDeviceSnapshot,
+  dockFloatingPreviewInPanel,
+  resetDeviceSessionBaselinesForTests,
+} from "../../components/preview/agentOpenedPreviews";
 import { THREAD_SIDEBAR_WIDTH_STORAGE_KEY } from "../../components/threadSidebarWidth";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { isMacPlatform } from "../../lib/utils";
-import { useRightPanelStore } from "../../rightPanelStore";
+import { browserMiniPlayerSource, usePreviewMiniPlayerStore } from "../../previewMiniPlayerStore";
+import {
+  migratePersistedRightPanelState,
+  selectThreadRightPanelState,
+  useRightPanelStore,
+} from "../../rightPanelStore";
 import { getRouter } from "../../router";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { environmentShell } from "../../state/shell";
 import { waitForAtomValue } from "../../state/waitForAtomValue";
+import { type ThreadPopout, useThreadPopoutStore } from "../../threadPopoutStore";
 import {
+  answerRpc,
   ENVIRONMENT_ID,
   type FakeDriver,
   installFakeEnvironment,
   threadWithHistory,
 } from "../../../test/fakeEnvironment";
-import { render } from "../../../test/render";
+import { act, render } from "../../../test/render";
+import {
+  openFloatingDeviceInPanel,
+  showFloatingDeviceInOpenedPanel,
+} from "../device/floatingDevicePanel";
 import {
   FOCUS_MODE_PREFERENCES_KEY,
   writeFocusModePreferences,
@@ -489,4 +509,460 @@ it("shows subagent hover details beside the hovered icon in left, main, and righ
       .poll(() => document.querySelector('[data-slot="tooltip-popup"][data-open]'))
       .toBeNull();
   }
+});
+
+describe("floating device panel state", () => {
+  const ref = scopeThreadRef(EnvironmentId.make("env-1"), ThreadId.make("thread-1"));
+  const PHONE = "device:local:phone";
+  const TABLET = "device:local:tablet";
+  const PHONE_TARGET = { hostId: "local", deviceId: "phone" };
+  const float = { sheetLayout: false, autoShowFloatingPreview: true };
+  const noFloat = { ...float, autoShowFloatingPreview: false };
+
+  const session = (deviceId: string, openedAt = "2026-01-01T00:00:00.000Z") => ({
+    threadId: ref.threadId,
+    hostId: "local",
+    deviceId,
+    platform: "ios" as const,
+    openedAt,
+  });
+
+  const snapshot = (sessions: ReadonlyArray<ReturnType<typeof session>>, options = float) =>
+    applyDeviceSnapshot(
+      ref.environmentId,
+      {
+        hosts: [],
+        hostStatus: "ready",
+        hostStatuses: {},
+        devices: ["phone", "tablet"].map((id) => ({
+          hostId: "local",
+          id,
+          platform: "ios" as const,
+          name: id,
+          version: "iOS 19",
+          booted: true,
+          physical: false,
+        })),
+        sessions,
+        onboardingCompleted: true,
+        agentAccessEnabled: true,
+        hubBasePath: "/api/device-hub",
+        revision: 0,
+      } satisfies DeviceServiceState,
+      options,
+    );
+
+  const panels = () => useRightPanelStore.getState();
+  const panel = () => selectThreadRightPanelState(panels().byThreadKey, ref);
+  const tabs = () => panel().surfaces.map((surface) => surface.id);
+  const floatingSource = () =>
+    usePreviewMiniPlayerStore.getState().byThreadKey[scopedThreadKey(ref)]?.source;
+  const openPanel = (inPopout = false) => {
+    panels().toggleVisibility(ref, inPopout);
+    showFloatingDeviceInOpenedPanel(ref, inPopout);
+    dockFloatingPreviewInPanel(ref);
+  };
+
+  const devicePanelFixture = (): Disposable => {
+    const reset = () => {
+      useThreadPopoutStore.setState({ popouts: [] });
+      resetDeviceSessionBaselinesForTests();
+      usePreviewMiniPlayerStore.setState({ byThreadKey: {} });
+      useRightPanelStore.setState({ byThreadKey: {} });
+    };
+    reset();
+    snapshot([]);
+    return { [Symbol.dispose]: reset };
+  };
+
+  describe("a device an agent opens", () => {
+    it("gets a tab in the closed panel, which opens on it and ends the float", () => {
+      using _fixture = devicePanelFixture();
+      snapshot([session("phone")]);
+      expect(panel().isOpen).toBe(false);
+      expect(floatingSource()).toMatchObject({ deviceId: "phone" });
+
+      openPanel();
+      expect(panel()).toMatchObject({ isOpen: true, activeSurfaceId: PHONE });
+      expect(floatingSource()).toBeUndefined();
+    });
+
+    it.each([
+      { name: "closed", isOpen: false },
+      { name: "open", isOpen: true },
+    ])("joins the tabs of a panel that is $name without taking over", ({ isOpen }) => {
+      using _fixture = devicePanelFixture();
+      panels().open(ref, "files");
+      if (!isOpen) panels().close(ref);
+      snapshot([session("phone")]);
+      expect(panel()).toMatchObject({ isOpen, activeSurfaceId: "files" });
+      expect(tabs()).toEqual(["files", PHONE]);
+      if (!isOpen) openPanel();
+      expect(panel()).toMatchObject({ isOpen: true, activeSurfaceId: "files" });
+      expect(floatingSource()).toMatchObject({ deviceId: "phone" });
+    });
+
+    it("shows on the open launcher instead of floating, and leaves another float alone", () => {
+      using _fixture = devicePanelFixture();
+      panels().toggleVisibility(ref);
+      usePreviewMiniPlayerStore.getState().open(ref, browserMiniPlayerSource("tab_a"));
+      snapshot([session("phone")]);
+      expect(panel()).toMatchObject({ isOpen: true, activeSurfaceId: PHONE });
+      expect(floatingSource()).toEqual(browserMiniPlayerSource("tab_a"));
+    });
+
+    it("gets no tab back after the user closed it, until the user asks for the device", () => {
+      using _fixture = devicePanelFixture();
+      panels().open(ref, "files");
+      snapshot([session("phone")]);
+      panels().closeSurface(ref, PHONE);
+      snapshot([session("phone"), session("tablet")]);
+      snapshot([session("phone", "2026-01-02T00:00:00.000Z"), session("tablet")]);
+      expect(tabs()).toEqual(["files", TABLET]);
+      expect(floatingSource()).toMatchObject({ deviceId: "phone" });
+
+      expect(openFloatingDeviceInPanel(ref)).toBe(true);
+      expect(tabs()).toEqual(["files", TABLET, PHONE]);
+      expect(panel().activeSurfaceId).toBe(PHONE);
+      expect(floatingSource()).toBeUndefined();
+      // Nothing floats any more, so the next request opens the picker.
+      expect(openFloatingDeviceInPanel(ref)).toBe(false);
+    });
+
+    it("shows again when the user opens a panel whose only tab they had closed", () => {
+      using _fixture = devicePanelFixture();
+      snapshot([session("phone")]);
+      panels().closeSurface(ref, PHONE);
+      openPanel();
+      expect(panel()).toMatchObject({ isOpen: true, activeSurfaceId: PHONE });
+      expect(floatingSource()).toBeUndefined();
+    });
+  });
+
+  describe("a device an agent opens with floating previews off", () => {
+    it("opens the closed panel, and closes it again when the session ends", () => {
+      using _fixture = devicePanelFixture();
+      snapshot([session("phone")], noFloat);
+      expect(panel()).toMatchObject({ isOpen: true, activeSurfaceId: PHONE });
+      expect(tabs()).toEqual([PHONE]);
+      expect(floatingSource()).toBeUndefined();
+
+      snapshot([], noFloat);
+      expect(panel().isOpen).toBe(false);
+      expect(tabs()).toEqual([]);
+    });
+
+    it("takes over from another active tab, which returns when the session ends", () => {
+      using _fixture = devicePanelFixture();
+      panels().open(ref, "files");
+      snapshot([session("phone")], noFloat);
+      expect(panel()).toMatchObject({ isOpen: true, activeSurfaceId: PHONE });
+      expect(tabs()).toEqual(["files", PHONE]);
+
+      snapshot([], noFloat);
+      expect(panel()).toMatchObject({ isOpen: true, activeSurfaceId: "files" });
+    });
+
+    it("replaces an open device picker tab", () => {
+      using _fixture = devicePanelFixture();
+      panels().open(ref, "device");
+      snapshot([session("phone")], noFloat);
+      expect(panel().activeSurfaceId).toBe(PHONE);
+      expect(tabs()).toEqual([PHONE]);
+    });
+
+    it("changes nothing when the user closed its tab", () => {
+      using _fixture = devicePanelFixture();
+      panels().open(ref, "files");
+      snapshot([session("phone")], noFloat);
+      panels().closeSurface(ref, PHONE);
+      panels().close(ref);
+      const before = panel();
+      snapshot([session("phone", "2026-01-02T00:00:00.000Z")], noFloat);
+      expect(panel()).toEqual(before);
+      expect(tabs()).toEqual(["files"]);
+      expect(floatingSource()).toBeUndefined();
+    });
+
+    it("changes nothing when it already has a tab", () => {
+      using _fixture = devicePanelFixture();
+      snapshot([session("phone")], noFloat);
+      panels().open(ref, "files");
+      panels().close(ref);
+      const before = panel();
+      snapshot([session("phone", "2026-01-02T00:00:00.000Z")], noFloat);
+      expect(panel()).toEqual(before);
+      expect(tabs()).toEqual([PHONE, "files"]);
+    });
+
+    it("changes nothing in a sheet layout", () => {
+      using _fixture = devicePanelFixture();
+      snapshot([session("phone")], { ...noFloat, sheetLayout: true });
+      expect(panel().isOpen).toBe(false);
+      expect(tabs()).toEqual([]);
+      expect(floatingSource()).toBeUndefined();
+    });
+  });
+
+  describe("when the device session ends", () => {
+    it("closes the panel its automatic tab leaves empty, even after a reload", () => {
+      using _fixture = devicePanelFixture();
+      snapshot([session("phone")]);
+      openPanel();
+      useRightPanelStore.setState(
+        migratePersistedRightPanelState(
+          JSON.parse(JSON.stringify({ byThreadKey: panels().byThreadKey })),
+        ),
+      );
+      resetDeviceSessionBaselinesForTests();
+      snapshot([session("phone")]);
+      expect(tabs()).toEqual([PHONE]);
+
+      snapshot([]);
+      expect(tabs()).toEqual([]);
+      expect(panel().isOpen).toBe(false);
+      // The tab was not dismissed, so the next session gets one again.
+      snapshot([session("phone")]);
+      expect(tabs()).toEqual([PHONE]);
+    });
+
+    it("returns an active automatic tab to its neighbour", () => {
+      using _fixture = devicePanelFixture();
+      panels().open(ref, "files");
+      snapshot([session("phone")]);
+      panels().activateSurface(ref, PHONE);
+      snapshot([]);
+      expect(panel()).toMatchObject({ isOpen: true, activeSurfaceId: "files" });
+      expect(tabs()).toEqual(["files"]);
+    });
+
+    it("keeps the tab of a device the user opened", () => {
+      using _fixture = devicePanelFixture();
+      snapshot([session("phone")]);
+      expect(openFloatingDeviceInPanel(ref)).toBe(true);
+      snapshot([]);
+      expect(tabs()).toEqual([PHONE]);
+    });
+  });
+
+  describe("when the user powers the device off", () => {
+    const powerOff = () => panels().closeStoppedDevice(ref.environmentId, PHONE_TARGET);
+    const endSession = () => snapshot([]);
+
+    // The power-off reply and the snapshot that ends the session can arrive in either order.
+    it.each([
+      { first: "reply", steps: [powerOff, endSession] },
+      { first: "snapshot", steps: [endSession, powerOff] },
+    ])("leaves no tab or float, $first first, and an agent can open it again", ({ steps }) => {
+      using _fixture = devicePanelFixture();
+      snapshot([session("phone")]);
+      for (const step of steps) step();
+      expect(panel()).toMatchObject({ isOpen: false, surfaces: [] });
+      expect(floatingSource()).toBeUndefined();
+
+      snapshot([session("phone")]);
+      expect(tabs()).toEqual([PHONE]);
+      expect(floatingSource()).toMatchObject({ deviceId: "phone" });
+
+      // A tab the user asked for outlives its session, but not a power-off.
+      expect(openFloatingDeviceInPanel(ref)).toBe(true);
+      for (const step of steps) step();
+      expect(panel()).toMatchObject({ isOpen: false, surfaces: [] });
+
+      snapshot([session("phone")], noFloat);
+      expect(panel()).toMatchObject({ isOpen: true, activeSurfaceId: PHONE });
+    });
+  });
+
+  it("a pop-out that hides its side chat tab stays closed until the user opens it", () => {
+    using _fixture = devicePanelFixture();
+    useThreadPopoutStore.setState({
+      popouts: [{ key: scopedThreadKey(ref), threadRef: ref } as ThreadPopout],
+    });
+    const sideChat = ThreadId.make("side-chat");
+    panels().openThread(ref, sideChat);
+    snapshot([session("phone")]);
+    expect(tabs()).toEqual([`thread:${sideChat}`]);
+
+    openPanel(true);
+    expect(panel()).toMatchObject({ isOpen: true, activeSurfaceId: PHONE });
+    expect(floatingSource()).toBeUndefined();
+  });
+});
+
+describe("floating device panel in the app", () => {
+  const phone = {
+    hostId: "local",
+    id: "phone",
+    platform: "ios",
+    name: "Test iPhone",
+    version: "iOS 19",
+    booted: true,
+    physical: false,
+  } as const;
+
+  const deviceState = (threadId: DeviceServiceState["sessions"][number]["threadId"] | null) =>
+    ({
+      hosts: [
+        {
+          id: "local",
+          kind: "local",
+          label: "This Mac",
+          platforms: [{ platform: "ios", available: true }],
+          hubInstalled: true,
+          agentDeviceInstalled: true,
+        },
+      ],
+      hostStatus: "ready",
+      hostStatuses: { local: { status: "ready" } },
+      devices: [phone],
+      sessions: threadId
+        ? [
+            {
+              threadId,
+              hostId: "local",
+              deviceId: "phone",
+              platform: "ios",
+              openedAt: "2026-01-01T00:00:00.000Z",
+            },
+          ]
+        : [],
+      onboardingCompleted: true,
+      agentAccessEnabled: true,
+      hubBasePath: "/api/device-hub",
+      revision: 1,
+    }) satisfies DeviceServiceState;
+
+  /** The app on one thread, whose agent can open and close the simulator. */
+  async function openThread(name: string, autoShowFloatingPreview = true) {
+    const stack = new AsyncDisposableStack();
+    const reset = () => {
+      resetDeviceSessionBaselinesForTests();
+      usePreviewMiniPlayerStore.setState({ byThreadKey: {} });
+      useRightPanelStore.setState({ byThreadKey: {} });
+    };
+    reset();
+    stack.defer(reset);
+    const previous = { width: window.innerWidth, height: window.innerHeight };
+    await page.viewport(1400, 900);
+    stack.defer(() => page.viewport(previous.width, previous.height));
+    const thread = threadWithHistory(name, 1);
+    stack.use(installFakeEnvironment([thread]));
+    let served: DeviceServiceState = deviceState(null);
+    stack.use(
+      answerRpc(WS_METHODS.subscribeDeviceState, () =>
+        Stream.suspend(() => Stream.concat(Stream.make(served), Stream.never)),
+      ),
+    );
+    stack.use(answerRpc(WS_METHODS.deviceList, () => Effect.succeed({ devices: [phone] })));
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+      browserAutoShowFloatingPreview: autoShowFloatingPreview,
+    });
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+    );
+    await router.load();
+    stack.use(await render(<AppRoot router={router} />, { router: false }));
+    await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+    const serve = (state: DeviceServiceState) =>
+      act(() => {
+        served = state;
+        applyDeviceSnapshot(ENVIRONMENT_ID, state, {
+          sheetLayout: false,
+          autoShowFloatingPreview,
+        });
+      });
+    await serve(deviceState(null));
+    return {
+      threadKey: scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, thread.id)),
+      startDevice: () => serve(deviceState(thread.id)),
+      endDevice: () => serve(deviceState(null)),
+      [Symbol.asyncDispose]: () => stack.disposeAsync(),
+    };
+  }
+
+  const float = page.getByLabelText("Floating device preview", { exact: true });
+  const launcher = page.getByText("Open a surface", { exact: true });
+  const toggle = page.getByRole("button", { name: "Toggle right panel", exact: true });
+  const deviceTab = page.getByRole("button", { name: "Test iPhone", exact: true });
+  const filesTab = page.getByRole("button", { name: "Files", exact: true });
+
+  it("opening the panel shows the floating device, and closes again when the device ends", async () => {
+    await using app = await openThread("device-float-open");
+    await app.startDevice();
+    await expect.element(float).toBeVisible();
+    await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
+
+    await toggle.click();
+    await expect.element(deviceTab).toHaveAttribute("aria-pressed", "true");
+    await expect.element(float).not.toBeInTheDocument();
+    await expect.element(launcher).not.toBeInTheDocument();
+
+    await toggle.click();
+    await expect.element(float).toBeVisible();
+    await toggle.click();
+    await expect.element(deviceTab).toHaveAttribute("aria-pressed", "true");
+    await expect.element(float).not.toBeInTheDocument();
+
+    await app.endDevice();
+    await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
+    await expect.element(deviceTab).not.toBeInTheDocument();
+  });
+
+  it("a device that starts beside an open tab waits in its own tab until selected", async () => {
+    await using app = await openThread("device-float-tab");
+    await toggle.click();
+    await page.getByRole("button", { name: /^Files/ }).click();
+    await app.startDevice();
+    await expect.element(float).toBeVisible();
+    await expect.element(filesTab).toHaveAttribute("aria-pressed", "true");
+
+    await deviceTab.click();
+    await expect.element(deviceTab).toHaveAttribute("aria-pressed", "true");
+    await expect.element(float).not.toBeInTheDocument();
+  });
+
+  it("a device that starts while the launcher is open replaces the launcher", async () => {
+    await using app = await openThread("device-float-launcher");
+    await toggle.click();
+    await expect.element(launcher).toBeVisible();
+    await app.startDevice();
+    await expect.element(deviceTab).toHaveAttribute("aria-pressed", "true");
+    await expect.element(float).not.toBeInTheDocument();
+  });
+
+  it("with floating previews off, a device opens the closed panel until it ends", async () => {
+    await using app = await openThread("device-float-off", false);
+    await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
+    await app.startDevice();
+    await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
+    await expect.element(deviceTab).toHaveAttribute("aria-pressed", "true");
+    await expect.element(float).not.toBeInTheDocument();
+
+    await app.endDevice();
+    await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("the Device action docks the floating device, then opens the picker", async () => {
+    await using app = await openThread("device-float-action");
+    await toggle.click();
+    await page.getByRole("button", { name: /^Files/ }).click();
+    await app.startDevice();
+    await expect.element(float).toBeVisible();
+    const chooseDevice = async () => {
+      await page.getByRole("button", { name: "Add panel surface" }).click();
+      await page.getByRole("menuitem", { name: /^Device/ }).click();
+    };
+    await chooseDevice();
+    await expect.element(deviceTab).toHaveAttribute("aria-pressed", "true");
+    await expect.element(float).not.toBeInTheDocument();
+
+    await chooseDevice();
+    await expect
+      .poll(() => useRightPanelStore.getState().byThreadKey[app.threadKey]?.activeSurfaceId)
+      .toBe("device");
+    await expect.element(deviceTab).toBeInTheDocument();
+  });
 });

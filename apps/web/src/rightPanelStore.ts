@@ -11,6 +11,11 @@ import {
   parseRemoteFileHref,
   type RemoteFileReference,
 } from "./jones/remoteFileLinks/remoteFileLink";
+import {
+  asUserOpenedDeviceTab,
+  deviceSurfaceId,
+  withAutomaticDeviceTab,
+} from "./jones/device/automaticDeviceTabs";
 import { useClosedViewStore } from "./closedViewStore";
 import { resolveStorage } from "./lib/storage";
 import type { LinkedThreadTarget } from "@t3tools/client-runtime/linked-thread";
@@ -55,7 +60,14 @@ export interface DeviceTabTarget {
 export type RightPanelSurface =
   | { id: `browser:${string}`; kind: "preview"; resourceId: string }
   | { id: "browser:new"; kind: "preview"; resourceId: null }
-  | { id: "device" | `device:${string}`; kind: "device"; target?: DeviceTabTarget; title?: string }
+  | {
+      id: "device" | `device:${string}`;
+      kind: "device";
+      target?: DeviceTabTarget;
+      title?: string;
+      /** Added for an agent's device rather than by the user, so it goes when the session ends. */
+      automatic?: true;
+    }
   | {
       id: `terminal:${string}`;
       kind: "terminal";
@@ -228,7 +240,13 @@ interface RightPanelStoreState {
   openLinkedThread: (ref: ScopedThreadRef, target: LinkedThreadTarget) => void;
   /** Records the title the linked environment gave, so the tab and a reopened one show it. */
   setLinkedThreadTitle: (ref: ScopedThreadRef, surfaceId: string, title: string) => void;
+  /** `automatic` only adds the tab: see `withAutomaticDeviceTab`. */
   openDevice: (ref: ScopedThreadRef, target: DeviceTabTarget, automatic?: boolean) => void;
+  /** Not a user action, so it neither dismisses device tabs nor moves keyboard focus. */
+  updateDeviceTabs: (
+    ref: ScopedThreadRef,
+    updater: (current: ThreadRightPanelState) => ThreadRightPanelState,
+  ) => void;
   /** Drops a powered-off device's tab from every thread, so an agent can still open it again. */
   closeStoppedDevice: (
     environmentId: string,
@@ -520,9 +538,6 @@ const withoutReveal = (surface: RightPanelSurface): RightPanelSurface => {
   return rest;
 };
 
-const deviceSurfaceId = (device: Pick<DeviceTabTarget, "hostId" | "deviceId">) =>
-  `device:${encodeURIComponent(device.hostId)}:${encodeURIComponent(device.deviceId)}` as const;
-
 const upsertSurface = (
   current: ThreadRightPanelState,
   surface: RightPanelSurface,
@@ -699,7 +714,7 @@ const userActionOnThread = (
   };
 };
 
-const withoutSurfaces = (
+export const withoutSurfaces = (
   current: ThreadRightPanelState,
   closing: ReadonlySet<string>,
 ): ThreadRightPanelState => {
@@ -1145,12 +1160,14 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
       openDevice: (ref, target, automatic = false) =>
         set((state) =>
           (automatic ? automaticUpdate : userAction)(state, scopedThreadKey(ref), (current) => {
+            if (automatic) return withAutomaticDeviceTab(current, target);
             const id = deviceSurfaceId(target);
-            if (automatic && current.dismissedDeviceSurfaceIds?.includes(id)) return current;
             const surface: RightPanelSurface = { id, kind: "device", target };
             const existing = current.surfaces.find((entry) => entry.id === id);
             const surfaces = existing
-              ? current.surfaces.filter((entry) => entry.id !== "device")
+              ? current.surfaces
+                  .filter((entry) => entry.id !== "device")
+                  .map((entry) => (entry.id === id ? asUserOpenedDeviceTab(entry) : entry))
               : current.surfaces.map((entry) => (entry.id === "device" ? surface : entry));
             return upsertSurface(
               {
@@ -1164,6 +1181,8 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             );
           }),
         ),
+      updateDeviceTabs: (ref, updater) =>
+        set((state) => automaticUpdate(state, scopedThreadKey(ref), updater)),
       openThread: (ref, threadId) =>
         set((state) =>
           rightPanelHostRef(ref).threadId === threadId
@@ -1861,7 +1880,7 @@ useRightPanelStore.subscribe((next, previous) => {
   }
 });
 
-function isConversationSurface(surface: RightPanelSurface) {
+export function isConversationSurface(surface: RightPanelSurface) {
   return surface.kind === "thread" || surface.kind === "linked-thread";
 }
 
