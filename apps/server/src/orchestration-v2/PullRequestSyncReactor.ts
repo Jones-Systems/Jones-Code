@@ -11,6 +11,7 @@ import {
   type ThreadPullRequestStack,
 } from "@t3tools/contracts";
 import { canonicalizeGitCafePullRequestUrl } from "@t3tools/source-control-definitions/registry";
+import { bounded } from "../jones/pullRequestWatch/bounded.ts";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import {
@@ -30,6 +31,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
@@ -56,6 +58,9 @@ export const QUIET_SYNC_INTERVAL_MS = 5 * 60 * 1_000;
 const CLOSED_FINAL_AFTER_MS = 24 * 60 * 60 * 1_000;
 // A link whose host read failed waits a sweep, then twice as long after each further failure.
 const FAILED_READ_BACKOFF_MS = 60 * 1_000;
+// Sweeps run one at a time, so one that hangs would hold up every later one. A sweep that lasts
+// this long is given up on.
+const SWEEP_LIMIT_MS = 5 * 60 * 1_000;
 
 // Where a shell starts a command, past `NAME=value` assignments and wrappers like `timeout 60`.
 // A create command anywhere else, as in `echo "gh pr create"`, is text, not a command that runs.
@@ -525,6 +530,8 @@ export const make = Effect.gen(function* () {
   let requestedSweepQueued = false;
   const retryStacks = new Set<string>();
   const failedReads = new Map<string, { readonly retryAtMs: number; readonly backoffMs: number }>();
+  // Groups being read now. The ones left when a sweep is given up on are what it hung on.
+  const reading = new Set<string>();
   // Group keys the host answered not-found for, or this server cannot read (no CLI, signed out,
   // unsupported host); they are read on the slow cadence until a read succeeds.
   const missing = new Set<string>();
@@ -556,6 +563,12 @@ export const make = Effect.gen(function* () {
       return !quiet || sinceLastMs >= QUIET_SYNC_INTERVAL_MS;
     }
     return sinceLastMs >= SLOW_SYNC_INTERVAL_MS;
+  };
+
+  const backOff = (key: string, nowMs: number, atLeastMs = FAILED_READ_BACKOFF_MS) => {
+    const doubledMs = (failedReads.get(key)?.backoffMs ?? 0) * 2;
+    const backoffMs = Math.min(Math.max(doubledMs, atLeastMs), SLOW_SYNC_INTERVAL_MS);
+    failedReads.set(key, { retryAtMs: nowMs + backoffMs, backoffMs });
   };
 
   // Handlers do not run in a fiber that is itself being stopped, so an interrupt seen here came
@@ -787,18 +800,16 @@ export const make = Effect.gen(function* () {
 
     const skips = new Map<string, { count: number; readonly key: string }>();
     const readGroup = (key: string, entries: ReadonlyArray<LinkEntry>, pauseKey: string) =>
-      syncGroup(key, entries).pipe(
+      Effect.sync(() => reading.add(key)).pipe(
+        Effect.andThen(syncGroup(key, entries)),
+        Effect.tap(() => Effect.sync(() => reading.delete(key))),
         Effect.catchCause((cause) => {
+          reading.delete(key);
           const retryAt = rateLimitRetryAt(cause);
           if (retryAt !== undefined) {
             pausedUntil.set(pauseKey, Math.max(retryAt, pausedUntil.get(pauseKey) ?? 0));
           } else {
-            const previous = failedReads.get(key);
-            const backoffMs =
-              previous === undefined
-                ? FAILED_READ_BACKOFF_MS
-                : Math.min(previous.backoffMs * 2, SLOW_SYNC_INTERVAL_MS);
-            failedReads.set(key, { retryAtMs: nowMs + backoffMs, backoffMs });
+            backOff(key, nowMs);
           }
           const reason = skipReason(cause);
           const skip = skips.get(reason);
@@ -870,11 +881,25 @@ export const make = Effect.gen(function* () {
     }
   });
 
+  // What the sweep hung on waits at least as long as it held the others up.
+  const giveUpOnSweep = Effect.gen(function* () {
+    const nowMs = yield* Clock.currentTimeMillis;
+    const hung = [...reading];
+    reading.clear();
+    for (const key of hung) backOff(key, nowMs, SWEEP_LIMIT_MS);
+    yield* Effect.logWarning("pull request sync sweep timed out", {
+      limitMs: SWEEP_LIMIT_MS,
+      reading: hung.length,
+      keys: hung.slice(0, 5),
+    });
+  });
+
   const worker = yield* makeDrainableWorker((scope: "all" | "requested") =>
     Effect.suspend(() => {
       if (scope === "requested") requestedSweepQueued = false;
-      return pullRequests.withSharedProjectReads(sweep(scope));
+      return bounded(pullRequests.withSharedProjectReads(sweep(scope)), SWEEP_LIMIT_MS);
     }).pipe(
+      Effect.flatMap((swept) => (Option.isSome(swept) ? Effect.void : giveUpOnSweep)),
       Effect.provideService(VcsProcess.Background, true),
       Effect.catchCause(logSkipped("pull request sync sweep failed", {})),
     ),

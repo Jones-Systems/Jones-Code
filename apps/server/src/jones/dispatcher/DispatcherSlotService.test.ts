@@ -118,6 +118,8 @@ class Faults extends Context.Service<
     readonly overflow: Deferred.Deferred<void>;
     readonly firstFeedClosed: Deferred.Deferred<void>;
     readonly threadFeeds: Ref.Ref<number>;
+    /** Receives each thread event feed's number as it opens. */
+    readonly openedFeeds: Queue.Queue<number>;
     /** Silences thread event feeds, so only direct notifications reach subscribers. */
     readonly muted: Ref.Ref<boolean>;
     readonly projectEvents: PubSub.PubSub<ApplicationProjectEvent>;
@@ -131,6 +133,7 @@ const faults = Layer.effect(
     overflow: Deferred.make<void>(),
     firstFeedClosed: Deferred.make<void>(),
     threadFeeds: Ref.make(0),
+    openedFeeds: Queue.unbounded<number>(),
     muted: Ref.make(false),
     projectEvents: PubSub.unbounded<ApplicationProjectEvent>(),
   }),
@@ -166,6 +169,7 @@ const faultyFeeds = Layer.effect(
         Stream.unwrap(
           Effect.gen(function* () {
             const feed = yield* Ref.getAndUpdate(injected.threadFeeds, (count) => count + 1);
+            yield* Queue.offer(injected.openedFeeds, feed + 1);
             if (yield* Ref.get(injected.muted)) return Stream.never;
             if (feed > 0) return real.stream(input);
             const overflow = Stream.fromEffect(Deferred.await(injected.overflow)).pipe(
@@ -841,3 +845,65 @@ describe("Dispatcher child completion guards", () => {
     ).toBe(true);
   });
 });
+
+const bindDispatcher = Effect.fn("test.bindDispatcher")(function* (worktreePath: string | null) {
+  const dispatcher = yield* Dispatcher.DispatcherSlotService;
+  const orchestrator = yield* OrchestratorV2;
+  yield* seedProject;
+  yield* orchestrator.dispatch({
+    type: "thread.create",
+    commandId: CommandId.make("observed-dispatcher-thread"),
+    threadId,
+    projectId,
+    title: "Original Dispatcher",
+    modelSelection: selection,
+    runtimeMode: "approval-required",
+    interactionMode: "default",
+    branch: null,
+    worktreePath,
+    createdBy: "user",
+    creationSource: "server",
+  });
+  yield* dispatcher.bind({ threadId, clientRequestId: "bind-observed-dispatcher" });
+  return dispatcher;
+});
+
+it.effect("keeps reporting degradation after a report inherits an interrupt, until shutdown", () =>
+  Effect.gen(function* () {
+    const dispatcher = yield* bindDispatcher(process.cwd() + "/__missing_dispatcher_checkout__");
+    const reports = yield* Queue.unbounded<number>();
+    let count = 0;
+    const observer = yield* dispatcher
+      .observeDegradation(EnvironmentId.make("test-host"), () =>
+        Effect.suspend(() =>
+          Queue.offer(reports, ++count).pipe(
+            Effect.andThen(count === 1 ? Effect.interrupt : Effect.succeed(false)),
+          ),
+        ),
+      )
+      .pipe(Effect.forkScoped);
+    assert.strictEqual(yield* Queue.take(reports), 1);
+    yield* TestClock.adjust("30 seconds");
+    assert.strictEqual(yield* Queue.take(reports), 2);
+    yield* Fiber.interrupt(observer);
+    const reported = count;
+    yield* TestClock.adjust("5 minutes");
+    assert.strictEqual(count, reported);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("observes runs again after its event feed inherits an interrupt, until shutdown", () =>
+  Effect.gen(function* () {
+    const dispatcher = yield* bindDispatcher(null);
+    const injected = yield* Faults;
+    const observer = yield* dispatcher.observeRuns.pipe(Effect.forkScoped);
+    assert.strictEqual(yield* Queue.take(injected.openedFeeds), 1);
+    yield* Deferred.interrupt(injected.overflow);
+    yield* Deferred.await(injected.firstFeedClosed);
+    yield* TestClock.adjust("30 seconds");
+    assert.strictEqual(yield* Queue.take(injected.openedFeeds), 2);
+    yield* Fiber.interrupt(observer);
+    yield* TestClock.adjust("5 minutes");
+    assert.strictEqual(yield* Ref.get(injected.threadFeeds), 2);
+  }).pipe(Effect.provide(layer)),
+);

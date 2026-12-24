@@ -508,11 +508,13 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
   let activeCustom: HostStartAdmissionCustomConfig | null = null;
   let policy: HostStartAdmissionPolicy = standardPolicy;
 
-  const sampleSwap: Effect.Effect<number | null> | undefined =
+  const swapSampler =
     options.sampleSwapMiBPerSec ??
     (standardPolicy.swapHoldEnabled && Option.isSome(processRunner)
       ? makeMacosVmStatSampler(processRunner.value)
       : undefined);
+  // However a sample ends, inherited interrupts included, it is one missing reading.
+  const sampleSwap = swapSampler?.pipe(Effect.catchCause(() => Effect.succeed(null)));
 
   const mutex = yield* Semaphore.make(1);
   let policyChanged = yield* Deferred.make<void>();
@@ -598,7 +600,7 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
 
     if (policy.swapHoldEnabled && swapHoldUntilMs !== null && nowMs >= swapHoldUntilMs) {
       if (sampleOnRecheck && sampleSwap !== undefined) {
-        const reading = yield* sampleSwap.pipe(Effect.orElseSucceed(() => null));
+        const reading = yield* sampleSwap;
         if (reading !== null) pushSwapSample(nowMs, reading);
       }
       const avg = currentSwapAverage(nowMs);
@@ -702,7 +704,7 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
       options.swapSampleIntervalMs ?? HOST_ADMISSION_MACOS_SWAP_SAMPLE_INTERVAL_MS,
     );
     const sampleTick = Effect.gen(function* () {
-      const reading = yield* sampleSwap.pipe(Effect.orElseSucceed(() => null));
+      const reading = yield* sampleSwap;
       if (reading === null) return;
       const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
       yield* mutex.withPermits(1)(

@@ -2,7 +2,19 @@
   "schema": "jones.boundary-fragment/v1",
   "feature": "liveness",
   "jonesOwnedPaths": ["apps/server/src/jones/liveness/"],
-  "hookPaths": [],
+  "hookPaths": [
+    "apps/server/src/orchestration-v2/BackgroundCompactionService.ts",
+    "apps/server/src/orchestration-v2/BackgroundCompaction.test.ts"
+  ],
   "tombstones": [],
-  "allowedImports": []
+  "allowedImports": [
+    {
+      "from": "apps/server/src/orchestration-v2/BackgroundCompactionService.ts",
+      "to": "apps/server/src/jones/liveness/keepRunning.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/EffectWorker.ts",
+      "to": "apps/server/src/jones/liveness/keepRunning.ts"
+    }
+  ]
 }

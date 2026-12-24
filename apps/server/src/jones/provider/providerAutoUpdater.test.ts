@@ -12,8 +12,10 @@ import {
 } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
@@ -373,6 +375,24 @@ it.layer(Sqlite.layerMemory)("background provider updates", (it) => {
       });
       yield* f.activate;
       assert.deepEqual(f.calls, ["newest"]);
+    }),
+  );
+});
+
+it.layer(Sqlite.layerMemory)("background provider updates and inherited interrupts", (it) => {
+  it.effect("tries again after an update inherits an interrupt, and stops on shutdown", () =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.make();
+      const f = yield* fixture({ run: () => Effect.interrupt }).pipe(Scope.provide(scope));
+      yield* f.activate;
+      assert.lengthOf(f.calls, 1);
+      yield* TestClock.adjust("5 minutes");
+      yield* drain;
+      assert.lengthOf(f.calls, 2);
+      yield* Scope.close(scope, Exit.void);
+      yield* TestClock.adjust("20 minutes");
+      yield* drain;
+      assert.lengthOf(f.calls, 2);
     }),
   );
 });

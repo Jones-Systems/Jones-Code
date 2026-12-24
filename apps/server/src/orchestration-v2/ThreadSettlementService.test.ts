@@ -3599,3 +3599,52 @@ describe("worktreeUsedByOtherThread", () => {
     expect(used([childOf(archivedParent.id)], [archivedParent])).toBe(false);
   });
 });
+
+it.effect("settles later merges after a merge sweep inherits an interrupt, until shutdown", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse(NOW));
+    let interrupts = 0;
+    const thread = makeThread("merged-in-app", {
+      latestUserMessageAt: DateTime.makeUnsafe("2026-08-27T00:00:00.000Z"),
+      linkedPullRequest: {
+        projectId: PROJECT_ID,
+        repository: "Owner/Repository",
+        number: 42,
+        url: "https://example.test/owner/repository/pull/42",
+      },
+    });
+    const snapshot = makeSnapshot([thread]);
+    const fixture = yield* makeHarness({
+      snapshot,
+      projections: {
+        getSettlementCandidates: () =>
+          Effect.suspend(() =>
+            interrupts-- > 0 ? Effect.interrupt : Effect.succeed(snapshot.threads),
+          ),
+        getShellSnapshot: () => Effect.die("unused"),
+        getThread: () => Effect.die("unused"),
+      } as never,
+    });
+    yield* Effect.gen(function* () {
+      const reactor = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+      yield* startHarness(reactor, fixture.activation, fixture.snapshotReads);
+      interrupts = 1;
+      yield* fixture.publishMerge;
+      yield* Queue.take(fixture.snapshotReads);
+      assert.deepStrictEqual(yield* Ref.get(fixture.commands), []);
+
+      yield* fixture.publishMerge;
+      yield* TestClock.adjust("1 second");
+      yield* reactor.drain;
+      assert.deepStrictEqual(
+        (yield* Ref.get(fixture.commands)).map((command) => command.threadId),
+        [thread.id],
+      );
+    }).pipe(Effect.scoped, Effect.provide(fixture.layer));
+
+    yield* Queue.clear(fixture.snapshotReads);
+    yield* fixture.publishMerge;
+    yield* TestClock.adjust("10 minutes");
+    assert.strictEqual(yield* Queue.size(fixture.snapshotReads), 0);
+  }),
+);

@@ -24,6 +24,7 @@ import {
   OrchestratorMcpThreadListResult,
   OrchestratorMcpThreadReadResult,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Data from "effect/Data";
@@ -58,6 +59,7 @@ import { Replica, ReplicaCorruptError, replicaPath } from "./replica.ts";
 import * as Signals from "./signals.ts";
 import { decodeKey, mirrorKeyName, readerTicketName, verifyTicket } from "./tickets.ts";
 import { bootWorkerStarted } from "../composition/BootWorkers.ts";
+import { keepRunning } from "../liveness/keepRunning.ts";
 
 export type MirrorOperation =
   | { readonly type: "list"; readonly input: HistoryMirrorListQuery }
@@ -533,8 +535,10 @@ export const make = Effect.gen(function* () {
     },
     (effect, source) =>
       effect.pipe(
-        Effect.catch((error) =>
-          control
+        // Any cause, so a sync that inherits an interrupt from shared work backs off like any other.
+        Effect.catchCause((cause) => {
+          const error = Cause.squash(cause);
+          return control
             .patchSubscription(source, {
               syncState: "error",
               lastError:
@@ -548,8 +552,8 @@ export const make = Effect.gen(function* () {
                 Effect.logWarning("History mirror sync failed", { error: String(error) }),
               ),
               Effect.as("error" as const),
-            ),
-        ),
+            );
+        }),
       ),
   );
 
@@ -1030,10 +1034,14 @@ export const make = Effect.gen(function* () {
     }),
   );
 
-  const run = Effect.all([syncWorker, signalWorker, ticketWorker], {
-    concurrency: "unbounded",
-    discard: true,
-  }).pipe(Effect.andThen(Effect.never)) as Effect.Effect<never>;
+  // Each restarts alone, so one that ends takes neither of the others with it.
+  const run = Effect.scoped(
+    keepRunning("history-mirror.sync", syncWorker).pipe(
+      Effect.andThen(keepRunning("history-mirror.signals", signalWorker)),
+      Effect.andThen(keepRunning("history-mirror.tickets", ticketWorker)),
+      Effect.andThen(Effect.never),
+    ),
+  );
 
   yield* Effect.addFinalizer(() =>
     Effect.sync(() => {

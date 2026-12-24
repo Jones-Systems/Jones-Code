@@ -25,7 +25,6 @@ import {
   type EnvironmentSessionPrincipalShape,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
-import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as DateTime from "effect/DateTime";
@@ -642,11 +641,10 @@ const make = Effect.gen(function* () {
           else yield* finishClaim(record);
         }).pipe(
           Effect.catchCause((cause) =>
-            Cause.hasInterrupts(cause)
-              ? Effect.interrupt
-              : Effect.logWarning("Unable to reconcile a remote admission claim.", {
-                  admissionId: row.id,
-                }),
+            Effect.logWarning("Unable to reconcile a remote admission claim.", {
+              admissionId: row.id,
+              cause,
+            }),
           ),
         );
       }
@@ -685,11 +683,10 @@ const make = Effect.gen(function* () {
             )
             .pipe(
               Effect.catchCause((cause) =>
-                Cause.hasInterrupts(cause)
-                  ? Effect.interrupt
-                  : Effect.logWarning("Unable to reconcile a remote admission outcome.", {
-                      admissionId: row.id,
-                    }),
+                Effect.logWarning("Unable to reconcile a remote admission outcome.", {
+                  admissionId: row.id,
+                  cause,
+                }),
               ),
             );
         }
@@ -1154,14 +1151,16 @@ const make = Effect.gen(function* () {
       return committed;
     }, Effect.mapError(intakeError)),
     resumeApproved: Effect.fn("RemoteAdmissionIntake.resumeApproved")(function* () {
-      // Startup recovery of this receiver's own state, before approved requests resume.
+      // Startup recovery of this receiver's own state, before approved requests resume. Every step
+      // catches any cause, so an interrupt inherited from shared work neither keeps the scan from
+      // starting nor ends it.
       yield* recoverDispatching().pipe(
-        Effect.catch((cause) =>
+        Effect.catchCause((cause) =>
           Effect.logWarning("Unable to close interrupted remote admissions.", { cause }),
         ),
       );
       yield* reconcileDispatchOutcomes().pipe(
-        Effect.catch((cause) =>
+        Effect.catchCause((cause) =>
           Effect.logWarning("Unable to reconcile remote admission outcomes.", { cause }),
         ),
       );
@@ -1172,14 +1171,14 @@ const make = Effect.gen(function* () {
             Effect.andThen(pruneFinished(now)),
           ),
         ),
-        Effect.catch((cause) =>
+        Effect.catchCause((cause) =>
           Effect.logWarning("Unable to prune finished remote admissions.", { cause }),
         ),
       );
       if (!reactorStarted) {
         reactorStarted = true;
         yield* drainApproved.pipe(
-          Effect.catch((cause) =>
+          Effect.catchCause((cause) =>
             Effect.logWarning("Remote admission reactor scan deferred", { cause }),
           ),
           Effect.repeat(Schedule.spaced("1 second")),

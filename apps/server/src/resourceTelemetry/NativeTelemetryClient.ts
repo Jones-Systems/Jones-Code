@@ -906,7 +906,13 @@ export const make = Effect.fn("resourceTelemetry.nativeTelemetryClient.make")(fu
     let restartAttempt = 0;
 
     while (true) {
-      const result = yield* Effect.result(runAttempt);
+      const result = yield* runAttempt.pipe(
+        // Stopping this supervisor runs no handler, so the interrupt came from the attempt's work.
+        Effect.catchCauseIf(Cause.hasInterruptsOnly, () =>
+          Effect.fail(new NativeTelemetryStreamClosed()),
+        ),
+        Effect.result,
+      );
       if (Result.isSuccess(result)) {
         return;
       }
@@ -951,21 +957,19 @@ export const make = Effect.fn("resourceTelemetry.nativeTelemetryClient.make")(fu
     }
   }).pipe(
     Effect.catchCause((cause) =>
-      Cause.hasInterruptsOnly(cause)
-        ? Effect.void
-        : Ref.update(state, (current) => ({
-            ...current,
-            status: "unavailable" as const,
-            hello: Option.none(),
-            lastError: Option.some("Resource monitor supervisor stopped unexpectedly."),
-          })).pipe(
-            Effect.andThen(publishHealth),
-            Effect.andThen(
-              Effect.logWarning("Resource monitor supervisor failed", {
-                cause: Cause.pretty(cause),
-              }),
-            ),
-          ),
+      Ref.update(state, (current) => ({
+        ...current,
+        status: "unavailable" as const,
+        hello: Option.none(),
+        lastError: Option.some("Resource monitor supervisor stopped unexpectedly."),
+      })).pipe(
+        Effect.andThen(publishHealth),
+        Effect.andThen(
+          Effect.logWarning("Resource monitor supervisor failed", {
+            cause: Cause.pretty(cause),
+          }),
+        ),
+      ),
     ),
     Effect.forkScoped,
   );

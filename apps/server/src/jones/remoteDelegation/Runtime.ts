@@ -1276,12 +1276,9 @@ export const make = Effect.gen(function* () {
               { discard: true },
             ),
           ),
+          // Stopping the followers runs no handler, so an interrupt here is one failed pass.
           Effect.catchCause((cause) =>
-            Cause.hasInterrupts(cause)
-              ? Effect.interrupt
-              : Effect.logWarning("Remote follow-up reconciliation failed; it runs again.", {
-                  cause,
-                }),
+            Effect.logWarning("Remote follow-up reconciliation failed; it runs again.", { cause }),
           ),
           Effect.forever,
           Effect.forkIn(followers),

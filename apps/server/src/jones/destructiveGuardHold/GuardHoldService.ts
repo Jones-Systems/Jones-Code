@@ -368,7 +368,8 @@ export const layer = Layer.effect(
     const { service, sweepInterval } = yield* make();
     yield* bootWorkerStarted("destructive-guard-sweep");
     yield* service.sweep.pipe(
-      Effect.catch((error) => Effect.logWarning("destructive guard sweep failed", { error })),
+      // Any cause: an interrupt inherited from a delivery must not end the sweep.
+      Effect.catchCause((cause) => Effect.logWarning("destructive guard sweep failed", { cause })),
       Effect.repeat(Schedule.spaced(sweepInterval)),
       Effect.forkScoped,
     );

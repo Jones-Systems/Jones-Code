@@ -15,6 +15,7 @@ import * as RemoteAdmission from "../remoteAdmission/RemoteAdmission.ts";
 import * as AdmissionIntake from "../remoteAdmissionIntegration/RemoteAdmissionIntake.ts";
 import * as AdmissionCancel from "../remoteAdmissionIntegration/cancelTool.ts";
 import { syntheticReceiverLayers } from "../remoteAdmissionIntegration/receiver.testkit.ts";
+import { interruptedSql } from "../liveness/interruptedSql.testkit.ts";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
@@ -36,12 +37,14 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as SqlStatement from "effect/sql/Statement";
 import * as Digest from "effect/crypto/Digest";
 import * as Stream from "effect/Stream";
@@ -4347,4 +4350,36 @@ it.effect.each(["pass", "hold", "hold-cancel", "hold-stop"] as const)(
         });
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest), TestClock.withLive),
+);
+
+it.effect("keeps reconciling follow-ups after a pass inherits an interrupt, until shutdown", () =>
+  Effect.gen(function* () {
+    const scope = yield* Scope.make();
+    const memory = yield* SqlitePersistence.layerMemory.pipe(Layer.build, Scope.provide(scope));
+    const { client, state } = interruptedSql(
+      Context.get(memory, SqlClient.SqlClient),
+      (statement) =>
+        statement.includes("status = 'pending'") &&
+        statement.includes("= 'remote-followup/v1' ORDER BY"),
+    );
+    const offers = yield* SubscriptionRef.make<
+      ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+    >([]);
+    const a = yield* makeLaptop(Context.add(memory, SqlClient.SqlClient, client), offers).pipe(
+      Scope.provide(scope),
+    );
+    yield* a.remote.start().pipe(Scope.provide(scope));
+    yield* TestClock.adjust("1 second");
+    const started = state.statements;
+
+    state.interrupts = 1;
+    yield* TestClock.adjust("2 minutes");
+    expect(state).toEqual({ interrupts: 0, statements: started + 1 });
+    yield* TestClock.adjust("2 minutes");
+    expect(state.statements).toBe(started + 2);
+
+    yield* Scope.close(scope, Exit.void);
+    yield* TestClock.adjust("10 minutes");
+    expect(state.statements).toBe(started + 2);
+  }).pipe(Effect.provide(makeParentRegistry)),
 );

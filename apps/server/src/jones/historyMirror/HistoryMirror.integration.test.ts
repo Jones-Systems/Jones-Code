@@ -89,6 +89,8 @@ interface Network {
   readonly hits: Array<{ readonly origin: string; readonly path: string }>;
   /** Authentication failures a node answers with, by origin, instead of reading its sessions. */
   readonly authFailures: Map<string, Auth.ServerAuthInternalError>;
+  /** How many of the next link lookups end with an interrupt inherited from shared work. */
+  interruptedLookups: number;
   clock: Context.Context<never>;
 }
 
@@ -97,6 +99,7 @@ const makeNetwork = (): Network => ({
   offline: new Set(),
   hits: [],
   authFailures: new Map(),
+  interruptedLookups: 0,
   clock: Context.empty(),
 });
 
@@ -173,6 +176,10 @@ const makeNode = Effect.fn("test.makeNode")(function* (name: string, network: Ne
     Layer.mock(Links.PeerLinks)({
       get: (peer) => Effect.succeed(links.has(peer) ? Option.some({} as never) : Option.none()),
       resolve: (peer) => {
+        if (network.interruptedLookups > 0) {
+          network.interruptedLookups--;
+          return Effect.interrupt;
+        }
         const token = links.get(peer);
         return token === undefined
           ? Effect.fail(new PeerLinkError({ reason: "unknown_link", message: "Not linked." }))
@@ -1282,6 +1289,29 @@ describe("thread history mirror across synthetic environments", () => {
       yield* eventually(() => attempts() === offlineAttempts + 1, "reconnect");
       expect((yield* subscription(mirror, laptop))?.syncState).toBe("fresh");
       yield* Fiber.interrupt(worker);
+    }),
+  );
+});
+
+describe("history mirror workers", () => {
+  it.effect("sync again after a sync inherits an interrupt, and stop with their server", () =>
+    Effect.gen(function* () {
+      const { network, laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      yield* subscribe();
+      network.interruptedLookups = 1;
+      const worker = yield* Effect.forkChild(mirror.mirror.run);
+      yield* eventually(() => network.interruptedLookups === 0, "interrupted lookup");
+      yield* settle;
+      expect(syncHits(network)).toBe(0);
+      yield* TestClock.adjust("20 seconds");
+      yield* eventually(() => syncHits(network) >= 1, "sync after the interrupt");
+
+      yield* Fiber.interrupt(worker);
+      const stopped = syncHits(network);
+      yield* TestClock.adjust("1 hour");
+      for (let turn = 0; turn < 20; turn++) yield* settle;
+      expect(syncHits(network)).toBe(stopped);
     }),
   );
 });
