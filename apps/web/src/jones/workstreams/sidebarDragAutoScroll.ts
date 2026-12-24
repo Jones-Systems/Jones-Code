@@ -2,7 +2,9 @@ type Point = { x: number; y: number };
 
 /** Keep hit testing current as rows move beneath a stationary drag pointer. */
 export function createSidebarDragAutoScroll(source: HTMLElement, onScroll: (point: Point) => void) {
-  const viewport = source.closest<HTMLElement>('[data-slot="scroll-area-viewport"]');
+  const viewport = source.closest<HTMLElement>(
+    '[data-slot="scroll-area-viewport"], [data-jones-popout-workstream-sidebar]',
+  );
   const view = source.ownerDocument.defaultView!;
   let point: Point | null = null;
   let frame: number | null = null;
