@@ -28,9 +28,12 @@ import * as Result from "effect/Result";
 import * as Scope from "effect/Scope";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
-import { TestClock } from "effect/testing";
-import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as TestClock from "effect/testing/TestClock";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientError from "effect/http/HttpClientError";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { captureLauncher, captureLauncherFor, runLauncher } from "./launcherTestHarness.ts";
 import * as SshAuth from "./auth.ts";
@@ -2339,8 +2342,11 @@ const canBind = (port) =>
           Effect.map((pid) => [...launchedPids, pid]),
           Effect.orElseSucceed(() => [...launchedPids]),
           Effect.map((pids) => {
-            for (const pid of pids) {
-              if (isAlive(pid)) process.kill(pid, "SIGKILL");
+            // The managed PID is usually also in launchedPids, and it can exit between checks.
+            for (const pid of new Set(pids)) {
+              try {
+                process.kill(pid, "SIGKILL");
+              } catch {}
             }
           }),
         ),

@@ -1,4 +1,4 @@
-import type { OrchestrationV2Notification } from "@t3tools/contracts";
+import type { OrchestrationV2Notification } from "@t3tools/contracts/orchestrationV2";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";

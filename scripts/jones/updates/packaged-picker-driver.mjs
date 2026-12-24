@@ -29,9 +29,9 @@ export function run(config) {
   if (
     process.platform !== "darwin" ||
     process.arch !== "arm64" ||
-    process.versions.electron !== "44.12.2"
+    process.versions.electron !== "44.13.3"
   )
-    throw new Error("Native picker requires Electron44.12.2 darwin/arm64.");
+    throw new Error("Native picker requires Electron44.13.3 darwin/arm64.");
   if (
     process.env.HOME !== config.osHome ||
     process.env.TMPDIR !== config.temp ||

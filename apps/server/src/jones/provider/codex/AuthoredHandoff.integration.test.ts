@@ -6,21 +6,20 @@ import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { describe, expect, it } from "@effect/vitest";
 import {
-  CodexSettings,
   CommandId,
   EnvironmentId,
   EventId,
   MessageId,
   NodeId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ProviderSetupError,
   ThreadId,
-  type ModelSelection,
-  type OrchestrationV2ThreadProjection,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderSetupError } from "@t3tools/contracts/providerSetup";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { CodexSettings } from "@t3tools/contracts/settings";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -33,7 +32,8 @@ import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { FetchHttpClient, HttpClient } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
 import { ServerConfig } from "../../../config.ts";
 import { ServerEnvironmentIdentity } from "../../../environment/ServerEnvironment.ts";
 import * as Codex from "../../../orchestration-v2/Adapters/CodexAdapter.ts";

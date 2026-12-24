@@ -1,12 +1,7 @@
 import { assert, it } from "@effect/vitest";
-import {
-  AuthSessionId,
-  IsoDateTime,
-  OrchestrationV2Command,
-  NativeCreationHistoricalBinding,
-  ThreadId,
-  EventId,
-} from "@t3tools/contracts";
+import { AuthSessionId, IsoDateTime, ThreadId, EventId } from "@t3tools/contracts/baseSchemas";
+import { NativeCreationHistoricalBinding } from "@t3tools/contracts/nativeCreation";
+import { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -116,6 +111,7 @@ const fixture = Effect.gen(function* () {
     expiresAt: "2099-01-01T00:00:00Z",
     revokedAt: null,
     lastConnectedAt: null,
+    proofKeyThumbprint: null,
   });
   const grant: Authority.NativeCreationGrant = {
     grantId: guard.grantId,

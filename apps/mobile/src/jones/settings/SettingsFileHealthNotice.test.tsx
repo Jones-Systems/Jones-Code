@@ -3,7 +3,11 @@ import {
   applyServerConfigProjection,
   type ServerConfigProjection,
 } from "@t3tools/client-runtime/state/server-config-projection";
-import type { ServerConfig, ServerConfigIssue, ServerConfigStreamEvent } from "@t3tools/contracts";
+import type {
+  ServerConfig,
+  ServerConfigIssue,
+  ServerConfigStreamEvent,
+} from "@t3tools/contracts/server";
 import * as Option from "effect/Option";
 import type { ReactNode } from "react";
 import { act } from "react";

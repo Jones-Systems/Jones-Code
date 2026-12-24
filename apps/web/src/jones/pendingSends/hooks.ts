@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ChatMessage } from "../../types";
 import { pendingSends } from "./store";
 

@@ -1,4 +1,4 @@
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   compareSidebarProfileMemberships,
   compareSidebarProfiles,
@@ -11,7 +11,8 @@ import {
 } from "@t3tools/contracts/jones/sidebarProfiles";
 import { pinOrderKeyBetween, planPinnedReorder } from "@t3tools/shared/jones/pinOrder";
 import * as DateTime from "effect/DateTime";
-import { Atom, type AtomRegistry } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { personalThreadKey } from "../workstreams/personal/controller.ts";
 import type { PersonalThreadRef } from "../workstreams/personal/types.ts";
 import type { SidebarProfilesState } from "./resolve.ts";

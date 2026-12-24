@@ -5,25 +5,25 @@ import * as ServerSettings from "../../serverSettings.ts";
 import { assert, it, vi } from "@effect/vitest";
 import {
   AuthSessionId,
-  ChatAttachmentId,
-  type ChatAttachment,
   CheckpointScopeId,
   CommandId,
   MessageId,
   EventId,
-  EnvironmentAuthenticatedPrincipal,
   NodeId,
   RuntimeRequestId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
   ThreadId,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ProviderThread,
-  type OrchestrationV2Command,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ChatAttachmentId, type ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import { EnvironmentAuthenticatedPrincipal } from "@t3tools/contracts/environmentHttp";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ProviderThread,
+  OrchestrationV2Command,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

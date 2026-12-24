@@ -5,12 +5,13 @@ import type {
   Item,
   ReviewClient,
 } from "@t3tools/client-runtime/jones/remoteAdmission/controller";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   REMOTE_ADMISSION_REVIEW_VERSION,
   type RemoteAdmissionReviewCapabilities,
 } from "@t3tools/contracts/jones/remoteAdmissionReview";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { expect, it, vi } from "vite-plus/test";
 import { act, render } from "../../../test/render";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";

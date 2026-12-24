@@ -1,12 +1,7 @@
-import {
-  CommandId,
-  MessageId,
-  type RunId,
-  type ThreadId,
-  type ThreadTurnDispatchGuard,
-  type OrchestrationV2AppThread,
-  type OrchestratorMcpFailure,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadTurnDispatchGuard } from "@t3tools/contracts/legacyOrchestrationCompatibility";
+import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
+import type { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

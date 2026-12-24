@@ -1,5 +1,8 @@
 import { describe, expect, it } from "@effect/vitest";
-import { DestructiveGuardHoldError, type DestructiveGuardHold } from "@t3tools/contracts";
+import {
+  DestructiveGuardHoldError,
+  type DestructiveGuardHold,
+} from "@t3tools/contracts/jones/destructiveGuardHold";
 
 import {
   buildDestructiveDecision,

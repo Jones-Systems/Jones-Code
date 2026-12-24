@@ -1,4 +1,4 @@
-import { CommandId, type ThreadId } from "@t3tools/contracts";
+import { CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as P from "@t3tools/contracts/jones/workstreamsPersonal";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";

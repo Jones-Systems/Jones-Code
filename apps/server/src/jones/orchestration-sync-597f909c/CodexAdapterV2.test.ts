@@ -11,37 +11,40 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
   CheckpointId,
-  CodexSettings,
   EnvironmentId,
   MessageId,
-  type ModelSelection,
   NodeId,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2ProviderThread,
-  type OrchestrationV2ProviderTurn,
-  type OrchestrationV2RuntimeRequest,
-  type OrchestrationV2Subagent,
-  type OrchestrationV2TurnItem,
   ProjectId,
-  type ProviderApprovalDecision,
-  ProviderInstanceId,
   ProviderSessionId,
-  ProviderSetupError,
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
   RunId,
   ThreadId,
   TurnItemId,
-  type ServerProviderModel,
   ContextHandoffId,
-  type ContinuityDeliveryReceipt,
-  type ContinuityDispatchPermit,
-  type ContinuityPreparedTicket,
-  type DeliveryGate,
-  ProviderDriverKind,
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  ContinuityDeliveryReceipt,
+  ContinuityDispatchPermit,
+  ContinuityPreparedTicket,
+  DeliveryGate,
+} from "@t3tools/contracts/jones/goalContinuity";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
+  type OrchestrationV2AppThread,
+  type OrchestrationV2ProviderThread,
+  type OrchestrationV2ProviderTurn,
+  type OrchestrationV2RuntimeRequest,
+  type OrchestrationV2Subagent,
+  type OrchestrationV2TurnItem,
   parseGoalCommand,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
+import { ProviderSetupError } from "@t3tools/contracts/providerSetup";
+import type { ServerProviderModel } from "@t3tools/contracts/server";
+import { CodexSettings } from "@t3tools/contracts/settings";
 import { assert, describe, it } from "@effect/vitest";
 import * as CodexClient from "effect-codex-app-server/client";
 import * as CodexReplay from "effect-codex-app-server/replay";
@@ -69,8 +72,9 @@ import * as Stdio from "effect/Stdio";
 import * as Exit from "effect/Exit";
 import * as Cause from "effect/Cause";
 import * as PlatformError from "effect/PlatformError";
-import { TestClock } from "effect/testing";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as TestClock from "effect/testing/TestClock";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -16348,7 +16352,7 @@ describe("CodexAdapter post-settle continuation", () => {
     const nativeThreadId = "file-approval-thread";
     const nativeTurnId = "file-approval-turn";
     const prompt = "Edit the files.";
-    type FileUpdateChange = CodexSchema.V2ItemStartedNotification__FileUpdateChange;
+    type FileUpdateChange = CodexSchema.V2FileUpdateChange;
     const addA: FileUpdateChange = { path: "/w/a.ts", kind: { type: "add" }, diff: "export {};" };
     const updateB: FileUpdateChange = {
       path: "/w/b.ts",
@@ -16648,7 +16652,7 @@ describe("CodexAdapter post-settle continuation", () => {
         const permissionRequest = (
           id: number,
           itemId: string,
-          entries: CodexSchema.PermissionsRequestApprovalParams__AdditionalFileSystemPermissions["entries"],
+          entries: CodexSchema.V2AdditionalFileSystemPermissions["entries"],
         ): Array<CodexReplay.CodexAppServerReplayEntry> => [
           {
             type: "emit_inbound",
@@ -22700,11 +22704,18 @@ describe("CodexAdapter post-settle continuation (Jones retained)", () => {
             prompt: "€review do it",
             sentPrompt: "$review do it",
           }),
+          // Neither mention names an enabled skill, so the steer still goes out.
+          {
+            type: "expect_outbound",
+            label: "skills/list",
+            frame: { id: 4, method: "skills/list", params: { cwds: ["/workspace"] } },
+          },
+          { type: "emit_inbound", label: "skills/list", frame: { id: 4, result: { data: [] } } },
           {
             type: "expect_outbound",
             label: "turn/steer",
             frame: {
-              id: 4,
+              id: 5,
               method: "turn/steer",
               params: {
                 clientUserMessageId: "message-skill-sigil-steer",
@@ -22717,7 +22728,7 @@ describe("CodexAdapter post-settle continuation (Jones retained)", () => {
           {
             type: "emit_inbound",
             label: "turn/steer",
-            frame: { id: 4, result: { turnId: nativeTurnId } },
+            frame: { id: 5, result: { turnId: nativeTurnId } },
           },
         ],
       });

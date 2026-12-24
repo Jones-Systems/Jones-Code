@@ -1,10 +1,6 @@
-import {
-  CommandId,
-  type OrchestrationV2Run,
-  type RunId,
-  type ServerSettings,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import type * as DateTime from "effect/DateTime";
 import type { PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";

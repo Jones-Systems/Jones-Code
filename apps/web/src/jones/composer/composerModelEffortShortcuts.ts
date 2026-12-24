@@ -1,10 +1,7 @@
-import type {
-  ModelSelection,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ProviderOptionDescriptor,
-  ServerProviderModel,
-} from "@t3tools/contracts";
+import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProviderModel } from "@t3tools/contracts/server";
 import { codexModelFamily } from "@t3tools/shared/model";
 
 export type ShortcutEffort = { id: string; value: string };

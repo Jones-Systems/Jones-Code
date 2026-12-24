@@ -4,13 +4,9 @@ import { forwardedRequestId } from "../mcp/callerKeyNamespace.ts";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import { DELEGATED_LAUNCH_CANCELLATION_VERSION } from "./LaunchCancellation.ts";
 import { assert, it } from "@effect/vitest";
-import {
-  CommandId,
-  OrchestratorMcpFailure,
-  RunId,
-  ThreadId,
-  type OrchestrationV2Subagent,
-} from "@t3tools/contracts";
+import { CommandId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Subagent } from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { McpThreadInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";

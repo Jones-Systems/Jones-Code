@@ -10,7 +10,7 @@ import type {
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { HttpClientError } from "effect/http";
+import * as HttpClientError from "effect/http/HttpClientError";
 import type { ConnectionCatalogEntry } from "../../connection/catalog.ts";
 import {
   ConnectionBlockedError,

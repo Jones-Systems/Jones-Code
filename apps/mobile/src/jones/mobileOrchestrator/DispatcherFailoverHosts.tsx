@@ -1,6 +1,6 @@
 import { useGT, useMessages, msg, type Msg } from "gt-react-native";
 import { View } from "react-native";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { DispatcherHostReadiness } from "@t3tools/shared/dispatcherFailoverOrder";
 
 import { AppText as Text } from "../../components/ui/AppText";

@@ -6,13 +6,15 @@ import { expect, it } from "@effect/vitest";
 import {
   EventId,
   MessageId,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2PendingBackgroundTask,
   RunId,
   ScheduledTaskId,
-  ScheduledTaskUpsertInput,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2PendingBackgroundTask,
+} from "@t3tools/contracts/orchestrationV2";
+import { ScheduledTaskUpsertInput } from "@t3tools/contracts/scheduledTask";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";

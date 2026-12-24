@@ -1,10 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
-import {
-  MessageId,
-  ProviderThreadId,
-  ThreadId,
-  type OrchestrationV2ProviderGoalStatus,
-} from "@t3tools/contracts";
+import { MessageId, ProviderThreadId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ProviderGoalStatus } from "@t3tools/contracts/orchestrationV2";
 import { WORK_MODE_INTERVAL_MS, WORK_MODE_SENTINEL } from "@t3tools/shared/jones/workMode";
 import * as DateTime from "effect/DateTime";
 import { threadShellFromProjection } from "../../orchestration-v2/ProjectionStore.ts";

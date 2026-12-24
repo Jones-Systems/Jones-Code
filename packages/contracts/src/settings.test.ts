@@ -283,6 +283,13 @@ describe("resolveIdleCompaction", () => {
   });
 });
 
+describe("ClientSettings file links", () => {
+  it("opens chat file links in the dialog unless the panel was chosen", () => {
+    expect(decodeClientSettings({}).fileLinkOpenTarget).toBe("dialog");
+    expect(decodeClientSettings({ fileLinkOpenTarget: "panel" }).fileLinkOpenTarget).toBe("panel");
+  });
+});
+
 describe("ClientSettings quit confirmation", () => {
   it.each([
     [true, "hold"],

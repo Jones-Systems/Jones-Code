@@ -1,4 +1,4 @@
-import type { RunAttemptId, RunId } from "@t3tools/contracts";
+import type { RunAttemptId, RunId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderAdapterError } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";

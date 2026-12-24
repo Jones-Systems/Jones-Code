@@ -1,5 +1,6 @@
 import { connectionStatusText } from "@t3tools/client-runtime/connection";
-import { DEFAULT_CLIENT_SETTINGS, resolveEnvironmentMachineKind } from "@t3tools/contracts";
+import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { EnvironmentMachineIcon } from "../../components/EnvironmentMachineIcon";
 import {
   SettingsRow,

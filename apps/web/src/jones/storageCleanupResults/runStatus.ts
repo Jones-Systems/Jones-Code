@@ -1,4 +1,4 @@
-import type { StorageCleanupReport, TimestampFormat } from "@t3tools/contracts";
+import type { StorageCleanupReport, TimestampFormat } from "@t3tools/contracts/settings";
 import { formatBytes } from "../../lib/formatBytes.ts";
 import { formatDayAwareTimestamp, resolveHour12 } from "../../lib/timestampClock.ts";
 

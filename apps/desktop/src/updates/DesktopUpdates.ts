@@ -8,11 +8,13 @@ import {
   DESKTOP_UPDATE_RESTART_MARKER_FILE,
   DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE,
   DESKTOP_UPDATE_IN_PROGRESS_TTL_MS,
+} from "@t3tools/contracts/desktopBootstrap";
+import {
   DesktopUpdateChannelSchema,
   type DesktopRuntimeInfo,
   type DesktopUpdateChannel,
   type DesktopUpdateState,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ipc";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   JonesDesktopUpdateController,
@@ -38,6 +40,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { msg } from "gt-i18n";
 
+import * as DesktopAlwaysOn from "../backend/DesktopAlwaysOn.ts";
 import * as DesktopBackendManager from "../backend/DesktopBackendManager.ts";
 import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
 import * as DesktopLocalEnvironmentAuth from "../backend/DesktopLocalEnvironmentAuth.ts";
@@ -396,6 +399,7 @@ export const make = Effect.gen(function* () {
   const desktopState = yield* DesktopState.DesktopState;
   const electronUpdater = yield* ElectronUpdater.ElectronUpdater;
   const powerMonitor = yield* ElectronPowerMonitor.ElectronPowerMonitor;
+  const alwaysOn = yield* DesktopAlwaysOn.DesktopAlwaysOn;
   const networkCost = yield* DesktopNetworkCost.DesktopNetworkCost;
   const electronWindow = yield* ElectronWindow.ElectronWindow;
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
@@ -1268,22 +1272,27 @@ export const make = Effect.gen(function* () {
       (expectedVersion === undefined || retainedVersion === expectedVersion);
     // A cache cleaner can delete the archive; Squirrel.Mac would then fail every install attempt.
     if (retainsExpectedDownload && (yield* downloadedFileMissing)) {
-      const cleared = yield* stateMutex.withPermits(1)(
-        Effect.gen(function* () {
-          if (Option.isSome(yield* Ref.get(activeUpdateActionRef))) {
-            return false;
-          }
-          const current = yield* Ref.get(updateStateRef);
-          if (current.downloadedVersion !== retainedVersion) {
-            return false;
-          }
-          const nextState = reduceDesktopUpdateStateOnDownloadLost(current);
-          yield* Ref.set(updateStateRef, nextState);
-          yield* PubSub.publish(stateChanges, nextState);
-          return true;
-        }),
+      const admission = yield* Effect.scoped(
+        admitAfterCheck(
+          Effect.gen(function* () {
+            const current = yield* Ref.get(updateStateRef);
+            if (current.downloadedVersion !== retainedVersion) {
+              return "refused" as const;
+            }
+            const activeAction = yield* Ref.get(activeUpdateActionRef);
+            if (Option.isSome(activeAction)) {
+              return activeAction.value === "check"
+                ? ("wait-for-check" as const)
+                : ("refused" as const);
+            }
+            const nextState = reduceDesktopUpdateStateOnDownloadLost(current);
+            yield* Ref.set(updateStateRef, nextState);
+            yield* PubSub.publish(stateChanges, nextState);
+            return "admitted" as const;
+          }),
+        ),
       );
-      if (!cleared) {
+      if (admission === "refused") {
         return {
           accepted: false,
           completed: false,
@@ -1328,6 +1337,12 @@ export const make = Effect.gen(function* () {
     const state = yield* Ref.get(updateStateRef);
     if (state.status !== "available" || state.availableVersion === previousInstallTarget) return;
     // The offer stays on screen, so the user can still download it by hand.
+    if (!(yield* alwaysOn.isAlwaysOn())) {
+      yield* logUpdaterInfo("skipping background download on a machine that is not always on", {
+        version: state.availableVersion,
+      });
+      return;
+    }
     if (yield* networkCost.isMetered()) {
       yield* logUpdaterInfo("skipping background download on a metered network", {
         version: state.availableVersion,

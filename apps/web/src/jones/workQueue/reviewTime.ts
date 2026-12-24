@@ -1,10 +1,10 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   VOICE_REVIEW_DEFAULT_HOLD_SECONDS,
   VOICE_REVIEW_MAX_HOLD_SECONDS,
-  type EnvironmentId,
   type VoiceReviewHoldSettings,
   type VoiceReviewHoldSettingsPayload,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/voiceReview";
 import { msg } from "gt-react";
 import { createContext, useContext, useSyncExternalStore } from "react";
 import { m } from "../i18n/messages";

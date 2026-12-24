@@ -4,12 +4,13 @@ import {
   ThreadId,
   ProviderThreadId,
   ProviderSessionId,
-  ProviderInstanceId,
-  ProviderDriverKind,
-  type StopCurrentThreadRuntimeInput,
-  type ExecutionEnvironmentCapabilities,
-  type StopCurrentThreadRuntimeResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ExecutionEnvironmentCapabilities } from "@t3tools/contracts/environment";
+import type {
+  StopCurrentThreadRuntimeInput,
+  StopCurrentThreadRuntimeResult,
+} from "@t3tools/contracts/jones/runtimeStop";
+import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import {
   restartCapturedCurrentRuntime,
   type CurrentRuntimeRestartPort,

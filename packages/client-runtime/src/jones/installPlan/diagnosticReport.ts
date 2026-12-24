@@ -1,3 +1,11 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
+import type {
+  JonesInstallPlan,
+  JonesInstallPlanHostOperation,
+  JonesInstallPlanLaptopEvidence,
+} from "@t3tools/contracts/jones/installPlan";
+import type { JonesOperationReceipt } from "@t3tools/contracts/jones/jonesOperations";
 import {
   JonesDiagnosticFleet,
   JonesDiagnosticOperation,
@@ -5,15 +13,7 @@ import {
   JonesDiagnosticUpdateState,
   projectInstallDiagnostics,
   safeInstallDiagnosticText as text,
-  type DesktopUpdateState,
-  type EnvironmentId,
-} from "@t3tools/contracts";
-import type {
-  JonesInstallPlan,
-  JonesInstallPlanHostOperation,
-  JonesInstallPlanLaptopEvidence,
-} from "@t3tools/contracts/jones/installPlan";
-import type { JonesOperationReceipt } from "@t3tools/contracts/jones/jonesOperations";
+} from "@t3tools/contracts/jones/jonesUpdateDiagnostics";
 import * as DateTime from "effect/DateTime";
 import {
   evaluateDeviceJoinability,

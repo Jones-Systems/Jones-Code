@@ -1,12 +1,12 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Inventory hashing is synchronous and queue attempt IDs share this module boundary.
 import * as NodeCrypto from "node:crypto";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   QualifiedQuota,
-  type ProviderInstanceId,
   type ProviderQueueInventory,
   type ProviderQueueRefreshResult,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerQueue";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

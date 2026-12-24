@@ -1,4 +1,4 @@
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { PersonalThreadRef } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { useState, type MouseEvent } from "react";
 

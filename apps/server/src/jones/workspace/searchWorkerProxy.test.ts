@@ -5,7 +5,7 @@ import * as ServerCompute from "../serverCompute/ServerCompute.ts";
 import { ComputeFailure, isComputeFailure } from "../serverCompute/failure.ts";
 import { ComputeSupervisor } from "../serverCompute/supervisor.ts";
 import { decodeRequest, type Request } from "../serverCompute/protocol.ts";
-import type { ProjectSearchContentsInput } from "@t3tools/contracts";
+import type { ProjectSearchContentsInput } from "@t3tools/contracts/project";
 import { makeSearchWorkerProxy } from "./searchWorkerProxy.ts";
 
 const handle = { handleId: "logical", key: { cwd: "/synthetic", variant: "content" as const } };

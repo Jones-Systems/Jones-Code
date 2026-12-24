@@ -1,10 +1,10 @@
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
+import type { AuthEnvironmentScope } from "@t3tools/contracts/auth";
 import {
-  type AuthEnvironmentScope,
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
   ORCHESTRATION_PROTOCOL_VERSION,
-  WsRpcGroup,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/environment";
+import { WsRpcGroup } from "@t3tools/contracts/rpc";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -12,7 +12,7 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as References from "effect/References";
 import * as Schema from "effect/Schema";
-import { GlobalFlag } from "effect/cli";
+import * as GlobalFlag from "effect/cli/GlobalFlag";
 import * as RpcClient from "effect/rpc/RpcClient";
 import type * as RpcClientError from "effect/rpc/RpcClientError";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";

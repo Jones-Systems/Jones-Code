@@ -2,14 +2,12 @@ import {
   nativeCreationCanonicalJson,
   nativeCreationSha256,
 } from "../nativeCreation/NativeCreationPreparation.ts";
-import {
-  CommandId,
-  MessageId,
-  OrchestratorMcpFailure,
-  type TaskContinueInput,
-  type TaskContinueResult,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  TaskContinueInput,
+  TaskContinueResult,
+} from "@t3tools/contracts/jones/taskContinuation";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import * as Context from "effect/Context";

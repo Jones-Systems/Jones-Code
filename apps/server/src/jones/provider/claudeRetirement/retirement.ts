@@ -8,6 +8,8 @@ import { ProviderControlOutcomeUnknown } from "@t3tools/provider-core/server/jon
 export interface ClaudeQueryRetirement {
   readonly start: Effect.Effect<void>;
   readonly join: Effect.Effect<void, ProviderControlOutcomeUnknown>;
+  /** Completes once the exact query is retired, even after `join` failed; never on lost proof. */
+  readonly retired: Effect.Effect<void>;
 }
 
 // One record belongs to one captured query. Raw SDK observers outlive a released caller.
@@ -27,6 +29,7 @@ export function makeClaudeQueryRetirement<
   readonly fence: () => void;
 }): ClaudeQueryRetirement {
   const completion = Deferred.makeUnsafe<void, ProviderControlOutcomeUnknown>();
+  const retired = Deferred.makeUnsafe<void>();
   let started = false;
   let closeStarted = false;
   let failure: ProviderControlOutcomeUnknown | undefined;
@@ -48,7 +51,10 @@ export function makeClaudeQueryRetirement<
       Effect.exit,
       Effect.flatMap((exit) =>
         Exit.isSuccess(exit)
-          ? Deferred.succeed(completion, undefined).pipe(Effect.asVoid)
+          ? Deferred.succeed(completion, undefined).pipe(
+              Effect.andThen(Deferred.succeed(retired, undefined)),
+              Effect.asVoid,
+            )
           : fail(Cause.squash(exit.cause)),
       ),
       Effect.forkDetach({ startImmediately: true }),
@@ -56,6 +62,7 @@ export function makeClaudeQueryRetirement<
     );
   });
   return {
+    retired: Deferred.await(retired),
     start: Effect.uninterruptible(
       Effect.suspend(() => {
         if (started) return Effect.void;

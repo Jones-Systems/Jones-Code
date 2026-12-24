@@ -1,10 +1,15 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, ThreadId, type OrchestrationV2ThreadShell } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId, MessageId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ThreadShell,
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
-import { Toolkit } from "effect/ai";
+import * as Toolkit from "effect/ai/Toolkit";
 import * as Schema from "effect/Schema";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
@@ -28,11 +33,6 @@ import { HandlersLayer, toLayer } from "../../mcp/McpToolAccess.ts";
 import * as Orchestrator from "../../mcp/OrchestratorMcpService.ts";
 import * as PeerForwarding from "../../peer/PeerForwarding.ts";
 import * as DateTime from "effect/DateTime";
-import {
-  MessageId,
-  type OrchestrationV2ThreadProjection,
-  type OrchestrationV2TurnItem,
-} from "@t3tools/contracts";
 import { linkedThreadIdentity } from "./identity.ts";
 import { actorFromCaller } from "./authorization.ts";
 import * as Invocation from "../../mcp/McpInvocationContext.ts";
@@ -58,14 +58,14 @@ const insertThread = (id: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const payload = encodeThread(idleThreadProjection(liveThreadShell(ThreadId.make(id))).thread);
-    yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES (${id}, NULL, ${payload})`;
+    yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES (${id}, NULL, ${payload}, NULL)`;
   });
 const setup = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`PRAGMA journal_mode = WAL`;
   yield* migration;
   yield* mirrorRevision;
-  yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, payload_json TEXT NOT NULL)`;
+  yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, payload_json TEXT NOT NULL, updated_at TEXT)`;
   for (const id of ["a", "b", "c"]) yield* insertThread(id);
 });
 const shell = (id: ThreadId) =>

@@ -1,14 +1,6 @@
 import { msg } from "gt-react";
 import { m } from "../i18n/messages";
-import type { EnvironmentId } from "@t3tools/contracts";
-import type {
-  JonesOperationReadResult,
-  JonesOperationReceipt,
-} from "@t3tools/contracts/jones/jonesOperations";
-import {
-  isJonesOperationNotSentError,
-  JonesOperationNotSentError,
-} from "@t3tools/client-runtime/jones/updates";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   JonesInstallPlan,
   JonesInstallPlanCommandReceipt,
@@ -17,6 +9,14 @@ import type {
   JonesInstallPlanRequest,
   JonesInstallPlanResult,
 } from "@t3tools/contracts/jones/installPlan";
+import type {
+  JonesOperationReadResult,
+  JonesOperationReceipt,
+} from "@t3tools/contracts/jones/jonesOperations";
+import {
+  isJonesOperationNotSentError,
+  JonesOperationNotSentError,
+} from "@t3tools/client-runtime/jones/updates";
 import {
   executeJonesAction,
   prepareReviewedInstall,

@@ -1,15 +1,14 @@
-import {
-  McpCapabilityUnavailableError,
-  NonNegativeInt,
-  OrchestratorMcpFailure,
-  ThreadId,
-} from "@t3tools/contracts";
+import { NonNegativeInt, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   NativeInvocationContext,
   OrganizationThreadMetadataPage,
 } from "@t3tools/contracts/jones/organizationMetadata";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { McpCapabilityUnavailableError } from "@t3tools/contracts/previewAutomation";
 import * as Schema from "effect/Schema";
-import { McpSchema, Tool, Toolkit } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 import {
   McpInvocationContext,
   hiddenFromOutsideClients,

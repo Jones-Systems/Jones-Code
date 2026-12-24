@@ -16,18 +16,15 @@ import {
   threadRegistryWorkstreamsFixture,
   voiceReviewRecentFixture,
 } from "@t3tools/client-runtime/voice-review/fixtures";
-import {
-  EnvironmentId,
-  type VoiceReviewDraft,
-  type VoiceReviewRecentList,
-} from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { VoiceReviewDraft, VoiceReviewRecentList } from "@t3tools/contracts/voiceReview";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import { FetchHttpClient } from "effect/http";
-import { AtomRegistry } from "effect/reactivity";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { act, fakeTimers, render as renderScreen, type Screen } from "../../../test/render";
 import { environmentCatalog } from "../../connection/catalog";

@@ -1,8 +1,6 @@
-import {
-  OrchestratorMcpFailure,
-  ThreadId,
-  type ThreadRequestObservation,
-} from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadRequestObservation } from "@t3tools/contracts/jones/threadResultDependency";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

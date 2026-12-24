@@ -1,6 +1,6 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases written with service mocks before this rule;
    migrate them to Story or real in-memory layers before adding cases. */
-import { NodeHttpServer } from "@effect/platform-node";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -12,7 +12,7 @@ import * as ServerSettings from "../../serverSettings.ts";
 import * as InFlight from "./InFlight.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

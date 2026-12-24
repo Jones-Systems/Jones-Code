@@ -1,15 +1,11 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import type { Dispatch, SetStateAction } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import {
-  AuthProvidersManageScope,
-  type AuthEnvironmentScope,
-  type EnvironmentId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ServerProvider,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import { AuthProvidersManageScope, type AuthEnvironmentScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 import { buildLocalEnvironmentUpdateGroups } from "~/components/ProviderUpdateLaunchNotification.logic";
 import type {

@@ -1,8 +1,6 @@
-import {
-  OrchestrationV2ConversationMessageJson,
-  readMobileDispatcherEnvelope,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { readMobileDispatcherEnvelope } from "@t3tools/contracts/jones/dispatcher";
+import { OrchestrationV2ConversationMessageJson } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";

@@ -11,7 +11,7 @@ import * as NodeChildProcess from "node:child_process";
 import { incarnation } from "./OutputAttestation.ts";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
-import { SqlError, UnknownError } from "effect/sql/SqlError";
+import * as SqlError from "effect/sql/SqlError";
 import { command, completeConsumers } from "./Conformance.testkit.ts";
 import { nativePlatform } from "./Filesystem.ts";
 import { layer } from "./Receipts.ts";
@@ -85,7 +85,7 @@ async function retireAndVerify(
         Effect.tryPromise({
           try: async () =>
             db.prepare(parts.join("?")).all(...(values as (string | number | null)[])),
-          catch: (cause) => new SqlError({ reason: new UnknownError({ cause }) }),
+          catch: (cause) => new SqlError.SqlError({ reason: new SqlError.UnknownError({ cause }) }),
         }),
       {
         withTransaction: <A, E, R>(body: Effect.Effect<A, E, R>) =>

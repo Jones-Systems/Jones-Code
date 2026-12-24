@@ -1,4 +1,4 @@
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   AcknowledgeRoutedPersonalWorkstreamArrival,
   PersonalWorkstreamLifecycle,
@@ -10,7 +10,7 @@ import type {
   PersonalWorkstreamRoutedArrival,
 } from "@t3tools/contracts/jones/workstreamsPersonal";
 import type { ManagePersonalWorkstreamFleetInput } from "@t3tools/contracts/jones/workstreamsPersonalRpc";
-import type { Atom } from "effect/reactivity";
+import type * as Atom from "effect/reactivity/Atom";
 
 export type PersonalThreadRef = { readonly environmentId: EnvironmentId; readonly id: ThreadId };
 

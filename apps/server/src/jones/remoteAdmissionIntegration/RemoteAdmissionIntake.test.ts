@@ -7,27 +7,30 @@ import {
   awaitDispatched,
 } from "./receiver.testkit.ts";
 import { expect, it } from "@effect/vitest";
+import { AuthAdministrativeScopes, type AuthClientSession } from "@t3tools/contracts/auth";
 import {
   AuthSessionId,
   CommandId,
   ProjectId,
   RuntimeRequestId,
-  AuthAdministrativeScopes,
   EnvironmentId,
-  OrchestratorMcpFailure,
-  OrchestratorMcpThreadSendInput,
-  ProviderInstanceId,
-  RemoteAdmissionSnapshot,
-  publicRemoteAdmission,
   ThreadId,
-  type AuthClientSession,
-  type EnvironmentSessionPrincipalShape,
+} from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentSessionPrincipalShape } from "@t3tools/contracts/environmentHttp";
+import {
+  publicRemoteAdmission,
   type LinkedRequestContext,
-  type OrchestrationV2ThreadShell,
-  type Project,
   type RemoteAdmissionEnvelope,
   type RemoteAdmissionRecord,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/remoteAdmission";
+import { RemoteAdmissionSnapshot } from "@t3tools/contracts/jones/remoteAdmissionHttp";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import {
+  OrchestratorMcpFailure,
+  OrchestratorMcpThreadSendInput,
+} from "@t3tools/contracts/orchestratorMcp";
+import type { Project } from "@t3tools/contracts/project";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -40,7 +43,8 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
-import { Tool, Toolkit } from "effect/ai";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 import * as TestClock from "effect/testing/TestClock";
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import { McpInvocationContext, type McpInvocationScope } from "../../mcp/McpInvocationContext.ts";

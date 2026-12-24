@@ -1,12 +1,9 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 // Moved from git/linkCreatedPullRequest.test.ts, whose upstream version runs without mocks.
-import {
-  ProjectId,
-  ProviderInstanceId,
-  ThreadId,
-  type OrchestrationProjectShell,
-  SourceControlProviderKind,
-} from "@t3tools/contracts";
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

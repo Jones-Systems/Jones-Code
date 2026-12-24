@@ -16,16 +16,14 @@ import {
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { resolveProjectSettings, resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
+import { CommandId, type RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  CommandId,
   isDelegatedAppThread,
   isOrchestrationV2WorkActive,
-  type RunId,
-  ThreadId,
-  type ThreadPullRequestSnapshot,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadShell,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ThreadPullRequestSnapshot } from "@t3tools/contracts/threadPullRequest";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -76,7 +74,9 @@ import { settleProjectScript, resolveProjectScripts } from "@t3tools/shared/proj
 
 const isRetirementError = Schema.is(RetirementReceipts.RetirementError);
 
-type SettlementPullRequest = Pick<ThreadPullRequestSnapshot, "state" | "closedAt" | "mergedAt">;
+type SettlementPullRequest = Pick<ThreadPullRequestSnapshot, "state" | "closedAt" | "mergedAt"> & {
+  readonly explicitlyLinkedKey?: string;
+};
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
@@ -132,16 +132,29 @@ function branchPullRequestKey(pullRequest: GitManager.GitBranchPullRequest): str
   });
 }
 
+function branchSettlementResult(
+  pullRequest: GitManager.GitBranchPullRequest | null,
+  explicitlyLinked: ReadonlySet<string>,
+): SettlementPullRequest | null {
+  if (pullRequest === null || pullRequest.state === "open") return pullRequest;
+  const key = branchPullRequestKey(pullRequest);
+  if (key === null || !explicitlyLinked.has(key)) return pullRequest;
+  return { ...pullRequest, explicitlyLinkedKey: key };
+}
+
 type SettlementPullRequestLink = NonNullable<
   ProjectionStore.ProjectionSettlementCandidate["pullRequests"]
 >[number];
 
-/** When the linked pull request merged or closed, or -Infinity if it has not. */
-function linkTerminalAtMs(link: SettlementPullRequestLink): number {
-  const snapshot = link.snapshot;
-  const value = snapshot?.state === "merged" ? snapshot.mergedAt : snapshot?.closedAt;
-  const timestamp = Date.parse(value ?? "");
+function terminalTimeMs(value: string | null | undefined): number {
+  if (value == null) return Number.NEGATIVE_INFINITY;
+  const timestamp = Date.parse(value);
   return Number.isNaN(timestamp) ? Number.NEGATIVE_INFINITY : timestamp;
+}
+
+/** When the linked pull request merged or closed, or -Infinity if it has not. */
+function linkTerminalAtMs({ snapshot }: SettlementPullRequestLink): number {
+  return terminalTimeMs(snapshot?.state === "merged" ? snapshot.mergedAt : snapshot?.closedAt);
 }
 
 /** Exclude links added after merge or close; they record completed work rather than outcomes this thread awaits. */
@@ -157,9 +170,13 @@ function settlementPullRequestLinks(
 
 // Agents also link PRs they handle from another checkout. A branch name alone
 // can match a different repository or a fork.
-function threadOwnsPullRequest(thread: ProjectionStore.ProjectionSettlementCandidate) {
+function threadOwnsPullRequest(
+  thread: ProjectionStore.ProjectionSettlementCandidate,
+  branchLink?: SettlementPullRequestLink,
+) {
   const branch = thread.branchPullRequest && legacyThreadPullRequestKey(thread.branchPullRequest);
   return (link: SettlementPullRequestLink) =>
+    link === branchLink ||
     link.source === "created" ||
     link.source === "manual" ||
     link.reviewTarget === true ||
@@ -170,8 +187,9 @@ function threadOwnsPullRequest(thread: ProjectionStore.ProjectionSettlementCandi
 function latestOwnedPullRequestLink(
   thread: ProjectionStore.ProjectionSettlementCandidate,
   links: ReadonlyArray<SettlementPullRequestLink>,
+  branchLink: SettlementPullRequestLink | undefined,
 ): SettlementPullRequestLink | null {
-  const owns = threadOwnsPullRequest(thread);
+  const owns = threadOwnsPullRequest(thread, branchLink);
   if (!links.some(owns)) return null;
   const candidates = links.every(owns)
     ? links
@@ -307,8 +325,33 @@ function resolveAutoSettlement(input: AutoSettlementInput) {
   const { thread } = input;
   let pullRequest = input.pullRequest;
   let settlingLink: SettlementPullRequestLink | null = null;
-  const visibleLinks = visibleThreadPullRequests(thread.pullRequests ?? []);
+  let visibleLinks = visibleThreadPullRequests(thread.pullRequests ?? []);
+  let branchLink: SettlementPullRequestLink | undefined;
+  if (pullRequest?.explicitlyLinkedKey !== undefined) {
+    // Threads share a branch lookup, not its ownership. Use the lookup's terminal
+    // time before filtering late links: the saved snapshot may not have it yet.
+    const key = pullRequest.explicitlyLinkedKey;
+    const index = visibleLinks.findIndex((link) => threadPullRequestKeyOf(link) === key);
+    const link = visibleLinks[index];
+    if (!link?.snapshot || link.snapshot.state === "open") return null;
+    // Either read can predate a reopen. A merge is final; otherwise use the latest close.
+    const { snapshot } = link;
+    branchLink = {
+      ...link,
+      snapshot: {
+        ...snapshot,
+        state: snapshot.state === "merged" ? "merged" : pullRequest.state,
+        mergedAt: snapshot.mergedAt ?? pullRequest.mergedAt,
+        closedAt:
+          terminalTimeMs(snapshot.closedAt) > terminalTimeMs(pullRequest.closedAt)
+            ? snapshot.closedAt
+            : pullRequest.closedAt,
+      },
+    };
+    visibleLinks = visibleLinks.with(index, branchLink);
+  }
   const links = settlementPullRequestLinks(visibleLinks);
+  if (branchLink && !links.includes(branchLink)) return null;
   // An open or never-synced link means the pull request may not have finished,
   // so only inactivity can settle the thread, never a merged or closed lookup.
   const hasUnfinishedLink = links.some(
@@ -318,7 +361,7 @@ function resolveAutoSettlement(input: AutoSettlementInput) {
     pullRequest = null;
   } else if (links.length > 0) {
     // Upstream: the latest link the thread owns settles it; with none owned, its branch lookup does.
-    const latest = latestOwnedPullRequestLink(thread, links);
+    const latest = latestOwnedPullRequestLink(thread, links, branchLink);
     settlingLink = latest;
     pullRequest =
       latest === null || latest.snapshot === null
@@ -368,7 +411,9 @@ export class ThreadSettlementServiceV2 extends Context.Service<
   }
 >()("t3/orchestration-v2/ThreadSettlementService/ThreadSettlementServiceV2") {}
 
-function autoSettlementConfigured(settings: import("@t3tools/contracts").ServerSettings): boolean {
+function autoSettlementConfigured(
+  settings: import("@t3tools/contracts/settings").ServerSettings,
+): boolean {
   if (settings.sidebarAutoSettleOnMerge || settings.sidebarAutoSettleAfterDays !== null) {
     return true;
   }
@@ -379,7 +424,9 @@ function autoSettlementConfigured(settings: import("@t3tools/contracts").ServerS
   );
 }
 
-function autoSettlementSettingsKey(settings: import("@t3tools/contracts").ServerSettings): string {
+function autoSettlementSettingsKey(
+  settings: import("@t3tools/contracts/settings").ServerSettings,
+): string {
   return JSON.stringify([
     settings.sidebarAutoSettleOnMerge,
     settings.sidebarAutoSettleAfterDays,
@@ -849,11 +896,6 @@ export const make = Effect.gen(function* () {
             visibleThreadPullRequests(thread.pullRequests ?? []).map(threadPullRequestKeyOf),
           ),
     );
-    const ownedByAnotherThread = (pullRequest: GitManager.GitBranchPullRequest | null) => {
-      if (pullRequest === null || pullRequest.state === "open") return false;
-      const key = branchPullRequestKey(pullRequest);
-      return key !== null && explicitlyLinked.has(key);
-    };
 
     // wouldSettle and pullRequestFor run per lookup group; the git and pull request reads they make carry the spans.
     const wouldSettle = Effect.fnUntraced(function* (
@@ -971,21 +1013,17 @@ export const make = Effect.gen(function* () {
         { refresh, confirmTerminal: false },
       );
       noPullRequestRechecks.record(key, nowMs, remembered !== null);
-      if (refresh || remembered === null || remembered.state === "open") {
-        return ownedByAnotherThread(remembered) ? undefined : remembered;
-      }
+      const result = branchSettlementResult(remembered, explicitlyLinked);
+      if (refresh || result === null || result.state === "open") return result;
       // A deferred thread confirms first: a reused branch can have a new open PR.
-      if (
-        !hasDeferred &&
-        (ownedByAnotherThread(remembered) || !(yield* wouldSettle(group, remembered)))
-      ) {
+      if (!hasDeferred && !(yield* wouldSettle(group, result))) {
         return undefined;
       }
       const fresh = yield* git.branchPullRequest(
         { cwd, branch: thread.branch },
         { freshGitState: true },
       );
-      return ownedByAnotherThread(fresh) ? undefined : fresh;
+      return branchSettlementResult(fresh, explicitlyLinked);
     });
 
     // A merge, a shell close and a thread's own events read at once; only scheduled sweeps wait.

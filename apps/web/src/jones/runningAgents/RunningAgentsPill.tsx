@@ -8,7 +8,7 @@ import {
   type JarvisControlRequest,
   type JarvisDispatcherTarget,
   type JarvisStatusSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/jarvisStatus";
 import { BotIcon, MicIcon } from "lucide-react";
 import { part, plural, useGT } from "gt-react";
 import { useEffect, useId, useRef, useState, type CSSProperties } from "react";

@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   HOST_ADMISSION_MAX_BATCH_CAP,
   HOST_ADMISSION_MAX_COOLDOWN_MS,
@@ -10,11 +11,9 @@ import {
   HOST_ADMISSION_MIN_SWAP_RECHECK_MS,
   HOST_ADMISSION_MIN_SWAP_THRESHOLD_MIB_PER_SEC,
   HOST_ADMISSION_MIN_SWAP_WINDOW_MS,
-  RunId,
-  ThreadId,
   type HostStartAdmissionModeUpdateInput,
   type HostStartAdmissionSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/hostStartAdmission";
 import * as Arbitrary from "effect/Arbitrary";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

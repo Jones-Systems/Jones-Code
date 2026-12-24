@@ -1,8 +1,6 @@
-import {
-  PositiveInt,
-  SourceControlProviderKind,
-  type PullRequestCiStatusResult,
-} from "@t3tools/contracts";
+import { PositiveInt } from "@t3tools/contracts/baseSchemas";
+import type { PullRequestCiStatusResult } from "@t3tools/contracts/pullRequest";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

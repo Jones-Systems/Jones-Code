@@ -2,7 +2,7 @@
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
-import type { SuperwhisperRootResolution } from "@t3tools/contracts";
+import type { SuperwhisperRootResolution } from "@t3tools/contracts/jones/superwhisper";
 
 import {
   jsonObject,

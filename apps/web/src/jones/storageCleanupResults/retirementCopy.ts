@@ -1,4 +1,4 @@
-import type { WorkspaceRetirementOutcome } from "@t3tools/contracts";
+import type { WorkspaceRetirementOutcome } from "@t3tools/contracts/jones/workspaceRetirement";
 import { formatBytes } from "../../lib/formatBytes.ts";
 
 /** What the owner reads about a retirement before pressing Retire, or about the branch that kept it. */

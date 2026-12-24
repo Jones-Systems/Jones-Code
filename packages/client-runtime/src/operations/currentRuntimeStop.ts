@@ -1,12 +1,11 @@
-import {
-  type ExecutionEnvironmentCapabilities,
-  type StopCurrentThreadRuntimeInput,
-  type StopCurrentThreadRuntimeResult,
-  type ReadCurrentRuntimeStopTargetResult,
-  type CurrentRuntimeStopTarget,
-  CommandId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ExecutionEnvironmentCapabilities } from "@t3tools/contracts/environment";
+import type {
+  StopCurrentThreadRuntimeInput,
+  StopCurrentThreadRuntimeResult,
+  ReadCurrentRuntimeStopTargetResult,
+  CurrentRuntimeStopTarget,
+} from "@t3tools/contracts/jones/runtimeStop";
 export interface CurrentRuntimeRestartPort {
   readonly readPointer: () => StopCurrentThreadRuntimeInput | null;
   readonly reserve: (input: StopCurrentThreadRuntimeInput) => void;

@@ -1,4 +1,4 @@
-import type { DesktopBridge } from "@t3tools/contracts";
+import type { DesktopBridge } from "@t3tools/contracts/ipc";
 import { ClientCapabilities } from "@t3tools/client-runtime/platform";
 import { it as effectIt } from "@effect/vitest";
 import * as Effect from "effect/Effect";

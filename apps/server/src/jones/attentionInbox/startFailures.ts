@@ -1,10 +1,5 @@
-import {
-  type AttentionInboxStartFailureItem,
-  type EnvironmentId,
-  ProjectId,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { type EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { AttentionInboxStartFailureItem } from "@t3tools/contracts/jones/attentionInbox";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";

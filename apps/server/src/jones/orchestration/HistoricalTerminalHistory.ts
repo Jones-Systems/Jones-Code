@@ -1,15 +1,17 @@
+import type {
+  CommandId,
+  EventId,
+  ProviderSessionId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import {
-  type CommandId,
-  type EventId,
   OrchestrationV2DomainEvent,
   OrchestrationV2ProviderThreadJson,
   OrchestrationV2ExecutionNodeJson,
   OrchestrationV2RunAttemptJson,
-  type ProviderInstanceId,
-  type ProviderSessionId,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ProviderAdapterEvent } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderEventOrigin from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
 import * as Cause from "effect/Cause";

@@ -1,14 +1,12 @@
 import {
   EnvironmentId,
   IsoDateTime,
-  ModelSelection,
   NodeId,
-  OrchestrationV2ThreadLaunchWorkspaceStrategy,
   ProjectId,
-  ProviderInstanceId,
-  ProviderInteractionMode,
   RunId,
-  RuntimeMode,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
   SLOT_POOL_RECENT_EVENTS_LIMIT,
   SlotPoolEventKind,
   type SlotPoolEventRecord,
@@ -16,9 +14,12 @@ import {
   SlotPoolSlotState,
   SlotPoolState,
   SlotPoolTemplate,
-  ThreadId,
   slotPoolClientRequestId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/slotPool";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { OrchestrationV2ThreadLaunchWorkspaceStrategy } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

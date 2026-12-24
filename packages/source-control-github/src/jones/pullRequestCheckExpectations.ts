@@ -1,4 +1,4 @@
-import type { PullRequestCheckObservation } from "@t3tools/contracts";
+import type { PullRequestCheckObservation } from "@t3tools/contracts/jones/pullRequestCheckObservation";
 
 export interface ObservedWorkflow {
   readonly id: number;

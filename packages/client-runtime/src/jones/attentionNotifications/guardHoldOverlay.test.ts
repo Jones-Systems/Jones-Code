@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import type { DestructiveGuardHold } from "@t3tools/contracts";
+import type { DestructiveGuardHold } from "@t3tools/contracts/jones/destructiveGuardHold";
 
 import { applyGuardHoldOverlay, createGuardHoldOverlay } from "./guardHoldOverlay.ts";
 

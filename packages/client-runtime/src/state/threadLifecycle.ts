@@ -1,13 +1,10 @@
-import type {
-  CommandId,
-  EnvironmentId,
-  OrchestrationV2ShellSnapshot,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { CommandId, EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { GuardedThreadSettlement } from "@t3tools/contracts/jones/guardedThreadSettlement";
+import type { OrchestrationV2ShellSnapshot } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 
 import type {
   PendingThreadTriage,

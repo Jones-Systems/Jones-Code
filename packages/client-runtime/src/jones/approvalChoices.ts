@@ -1,4 +1,4 @@
-import type { OrchestrationV2UserInputQuestion } from "@t3tools/contracts";
+import type { OrchestrationV2UserInputQuestion } from "@t3tools/contracts/orchestrationV2";
 
 // Decorate old app-owned requests without changing persisted questions or retry identity.
 export function withApprovalChoices(

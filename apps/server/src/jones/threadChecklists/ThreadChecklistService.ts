@@ -1,7 +1,5 @@
+import { IsoDateTime, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  applyThreadChecklistItemChange,
-  IsoDateTime,
-  settleListedThreadChecklistOrder,
   THREAD_CHECKLIST_DEFAULT_ID,
   THREAD_CHECKLIST_MAX_CHECKLISTS,
   THREAD_CHECKLIST_MAX_ITEMS,
@@ -18,8 +16,11 @@ import {
   type ThreadChecklistSetTitleInput,
   type ThreadChecklistUpdateItemInput,
   type ThreadChecklistUpsertInput,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/threadChecklist";
+import {
+  applyThreadChecklistItemChange,
+  settleListedThreadChecklistOrder,
+} from "@t3tools/contracts/jones/threadChecklistOrdering";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";

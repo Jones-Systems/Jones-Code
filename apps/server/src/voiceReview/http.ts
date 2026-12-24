@@ -1,14 +1,15 @@
-import { EnvironmentHttpApi, EnvironmentAuthenticatedPrincipal } from "@t3tools/contracts";
+import {
+  EnvironmentHttpApi,
+  EnvironmentAuthenticatedPrincipal,
+} from "@t3tools/contracts/environmentHttp";
 import * as Effect from "effect/Effect";
 import * as ByteSize from "effect/ByteSize";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpEffect from "effect/http/HttpEffect";
-import {
-  HttpIncomingMessage,
-  HttpRouter,
-  HttpServerRequest,
-  HttpServerResponse,
-} from "effect/http";
+import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as VoiceReview from "./bridge.ts";
 
 export const voiceReviewResponseHeadersLayer = HttpRouter.middleware(

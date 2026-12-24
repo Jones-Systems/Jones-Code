@@ -1,13 +1,10 @@
-import {
-  CommandId,
-  MessageId,
-  type ModelSelection,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2StoredEvent,
-  ProjectId,
-  ProviderInstanceId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2StoredEvent,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Quiescence from "@t3tools/shared/Quiescence";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -23,6 +20,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import { withOwnerSelectionIngress } from "../../src/jones/threadConfiguration/ownerIngress.ts";
 import * as SqlitePersistence from "../../src/persistence/Sqlite.ts";
 import * as PreviewAgentActivity from "../../src/preview/PreviewAgentActivity.ts";
 import * as EffectWorker from "../../src/orchestration-v2/EffectWorker.ts";
@@ -246,7 +244,10 @@ const run = Effect.fn("Story.run")(function* (
             builder.peerId === undefined
               ? yield* builder.build(commandContext, threadId)
               : yield* builder.build(commandContext, threadId, resolve(builder.peerId));
-          const result = yield* orchestrator.dispatch(command).pipe(Effect.result);
+          const dispatched = orchestrator.dispatch(command);
+          const result = yield* (
+            builder.asOwner === true ? withOwnerSelectionIngress(dispatched) : dispatched
+          ).pipe(Effect.result);
           if (result._tag === "Success") {
             lastOutcome = { _tag: "Accepted" };
             const bound = builder.bindAlias?.(result.success.storedEvents);

@@ -4,9 +4,9 @@ import {
   seedUserInputDraftAnswers,
   derivePendingThreadRequests,
 } from "@t3tools/client-runtime/state/thread-requests";
-import {
-  type ThreadMonitorPublisherFrame,
-  type ThreadMonitorTheme,
+import type {
+  ThreadMonitorPublisherFrame,
+  ThreadMonitorTheme,
 } from "@t3tools/contracts/jones/desktopThreadMonitor";
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";

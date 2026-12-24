@@ -1,5 +1,6 @@
-import { WS_METHODS, type ProjectId } from "@t3tools/contracts";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import { RepoFreshnessUnavailableError } from "@t3tools/contracts/jones/repoFreshness";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

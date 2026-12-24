@@ -1,5 +1,5 @@
 import { expect, it } from "vite-plus/test";
-import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { render } from "../../../test/render";
 import {
   readBrowserClientSettings,

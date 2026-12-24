@@ -1,7 +1,7 @@
 import { makeJonesTablePresence } from "../jones/persistence/JonesTablePresence.ts";
 import * as DeletionWriterFence from "../jones/cleanup/DeletionWriterFence.ts";
 import type * as Statement from "effect/sql/Statement";
-import type { SqlError } from "effect/sql/SqlError";
+import type * as SqlError from "effect/sql/SqlError";
 import {
   makeStartCapacityQueue,
   type StartCapacityHold,
@@ -37,8 +37,8 @@ import {
   ThreadId,
   type RunId,
   type RunAttemptId,
-  type OrchestrationV2Run,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -253,6 +253,10 @@ export interface EffectOutboxV2Shape {
   readonly clearCancellation: (effectId: string) => Effect.Effect<void>;
   /** Resolves once the effect is neither pending nor running, or right away when it does not exist. */
   readonly awaitSettled: (effectId: string) => Effect.Effect<void, EffectOutboxError>;
+  /** Resolves once the thread's interrupted turns have been resumed or declined. */
+  readonly awaitRestartContinuations: (
+    threadId: ThreadId,
+  ) => Effect.Effect<void, EffectOutboxError>;
   readonly reconcileAfterProcessLoss: Effect.Effect<
     { readonly requeued: number; readonly cancelled: number },
     EffectOutboxError
@@ -402,14 +406,14 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
     const deletionWriterFence = yield* DeletionWriterFence.make;
     const withDeletionWriterFence = Effect.fn("EffectOutbox.withDeletionWriterFence")(function* <A>(
       column: Statement.Fragment,
-      execute: (allowed: Statement.Fragment) => Effect.Effect<A, SqlError>,
+      execute: (allowed: Statement.Fragment) => Effect.Effect<A, SqlError.SqlError>,
     ) {
       const allowed = yield* deletionWriterFence.excludeReservedThreads(column);
       return yield* execute(allowed);
     });
     const guardedRows = <A>(
       column: Statement.Fragment,
-      execute: (allowed: Statement.Fragment) => Effect.Effect<A, SqlError>,
+      execute: (allowed: Statement.Fragment) => Effect.Effect<A, SqlError.SqlError>,
     ) => sql.withTransaction(withDeletionWriterFence(column, execute));
     const available = {
       control: yield* Queue.dropping<void>(64),
@@ -941,6 +945,25 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         }
         yield* signalSettled([effectId]);
       }),
+      awaitRestartContinuations: Effect.fn("EffectOutbox.awaitRestartContinuations")(
+        function* (threadId) {
+          const rows = yield* sql<{ readonly effect_id: string }>`
+            SELECT effect_id
+            FROM orchestration_v2_effect_outbox
+            WHERE thread_id = ${threadId}
+              AND status IN ('pending', 'running')
+              AND effect_type = 'provider-runtime.continue'
+          `.pipe(NodeSqliteClient.readOnly);
+          yield* Effect.forEach(rows, ({ effect_id }) => service.awaitSettled(effect_id), {
+            discard: true,
+          });
+        },
+        Effect.mapError((cause) =>
+          isEffectOutboxError(cause)
+            ? cause
+            : new EffectOutboxError({ operation: "await-restart-continuations", cause }),
+        ),
+      ),
       reconcileAfterProcessLoss: Effect.gen(function* () {
         const now = DateTime.formatIso(yield* DateTime.now);
         const cancelledRows = yield* guardedRows(

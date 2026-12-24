@@ -13,34 +13,37 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Stream from "effect/Stream";
-import { TestClock } from "effect/testing";
+import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
 import * as Sqlite from "./persistence/Sqlite.ts";
 import { checkpointRefForScopeOrdinal } from "./orchestration-v2/CheckpointService.ts";
 import {
-  DEFAULT_SERVER_SETTINGS,
-  type WorktreeKeepWhen,
-  type StorageCleanupSettings,
-  type TerminalSummary,
   CheckpointScopeId,
   EventId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   RunId,
   RuntimeRequestId,
   ThreadId,
+  CommandId,
+  trimAsciiWhitespace,
+} from "@t3tools/contracts/baseSchemas";
+import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2ThreadShell,
-  CommandId,
-  ServerSettingsError,
-  trimAsciiWhitespace,
-  type StorageCleanupReportEntry,
   OrchestrationV2AppThread,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  type WorktreeKeepWhen,
+  type StorageCleanupSettings,
+  ServerSettingsError,
+  type StorageCleanupReportEntry,
+} from "@t3tools/contracts/settings";
+import type { TerminalSummary } from "@t3tools/contracts/terminal";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ServerConfig from "./config.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
@@ -391,7 +394,7 @@ const cleanupFixture = (
     yield* fs.makeDirectory(config.worktreesDir, { recursive: true });
     const worktree = `${config.worktreesDir}/feature`;
     yield* command(repo, ["worktree", "add", "-b", "feature", worktree]);
-    let settings: import("@t3tools/contracts").ServerSettings = {
+    let settings: import("@t3tools/contracts/settings").ServerSettings = {
       ...DEFAULT_SERVER_SETTINGS,
       storageCleanup,
     };
@@ -404,9 +407,7 @@ const cleanupFixture = (
     let pendingSettleThreadIds: ReadonlyArray<string> = [];
     let openSessionCwd: string | null = null;
     let sessionLive = true;
-    let sessionLiveChecks = 0;
     let onLiveCheck: Effect.Effect<void> = Effect.void;
-    let outboxStatus: string | null = null;
     let scheduledThreadIds: string[] = [];
     let branchPullRequests: Record<string, GitManager.GitBranchPullRequest> = {};
     let duringPullRequestLookup: (cwd: string) => Effect.Effect<unknown> = () => Effect.void;
@@ -592,8 +593,7 @@ const cleanupFixture = (
                   },
                 ],
           );
-        if (text.includes("orchestration_v2_effect_outbox"))
-          return Effect.sync(() => (outboxStatus === null ? [] : [{ status: outboxStatus }]));
+        if (text.includes("orchestration_v2_effect_outbox")) return Effect.succeed([]);
         if (text.includes("WHERE t.deleted_at IS NOT NULL"))
           return sqlOverride !== undefined
             ? Reflect.apply(sqlOverride, thisArg, argumentsList)
@@ -800,10 +800,7 @@ const cleanupFixture = (
       } as unknown as GitWorkflowService.GitWorkflowService["Service"]),
       Effect.provideService(ProviderSessionManager.ProviderSessionManagerV2, {
         isLive: () =>
-          Effect.sync(() => {
-            sessionLiveChecks++;
-            return sessionLive;
-          }).pipe(Effect.tap(() => Effect.suspend(() => onLiveCheck))),
+          Effect.sync(() => sessionLive).pipe(Effect.tap(() => Effect.suspend(() => onLiveCheck))),
       } as unknown as ProviderSessionManager.ProviderSessionManagerV2["Service"]),
       Effect.provideService(Orchestrator.OrchestratorV2, {
         recoverUsageLimitObligations: Effect.void,
@@ -878,10 +875,6 @@ const cleanupFixture = (
       setTaskFolderLookup: (lookup: typeof findTaskFolder) => {
         findTaskFolder = lookup;
       },
-      setTerminals: (next: TerminalSummary[]) =>
-        Effect.sync(() => {
-          terminals = next;
-        }),
       editBeforeRemoval: () => {
         editBeforeRemoval = true;
       },
@@ -949,9 +942,6 @@ const cleanupFixture = (
       setOnLiveCheck: (hook: Effect.Effect<void>) => {
         onLiveCheck = hook;
       },
-      setOutboxStatus: (status: string | null) => {
-        outboxStatus = status;
-      },
       setScheduledThreadIds: (next: string[]) => {
         scheduledThreadIds = next;
       },
@@ -997,7 +987,6 @@ const cleanupFixture = (
       deletionEvidence: () => ({ worktreeRemovalCalls, deletionRefusals, qualifiedDeletions }),
       snapshotReads: () => snapshotReads,
       snapshotReadPriorities: () => [...snapshotReadPriorities],
-      sessionLiveChecks: () => sessionLiveChecks,
       activate: (domainEvents: Stream.Stream<OrchestrationV2DomainEvent>) => {
         events = domainEvents;
         return Deferred.succeed(activated, undefined);

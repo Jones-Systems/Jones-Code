@@ -1,7 +1,7 @@
 import { createDescendantApprovalAtoms } from "@t3tools/client-runtime/jones/descendant-approval";
 import { threadErrorText } from "@t3tools/client-runtime/state/threads";
-import type { ScopedThreadRef } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import * as Atom from "effect/reactivity/Atom";
 
 import { m } from "../i18n/currentMessages";
 import { scopedThreadKey } from "../../lib/scopedEntities";

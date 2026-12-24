@@ -1,8 +1,9 @@
-import { OrchestratorMcpFailure, isVoiceIngressChannel } from "@t3tools/contracts";
-import type { RunId, ThreadId } from "@t3tools/contracts";
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isVoiceIngressChannel } from "@t3tools/contracts/jones/ingressProvenance";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import type { Tool } from "effect/ai";
+import type * as Tool from "effect/ai/Tool";
 
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import { IngressProvenanceService, type ResolvedRunLineage } from "./IngressProvenanceService.ts";

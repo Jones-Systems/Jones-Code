@@ -1,5 +1,6 @@
 import type { StartThreadTurnInput } from "@t3tools/client-runtime/operations";
-import type { ProjectId, ServerConfig } from "@t3tools/contracts";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import type { DraftThreadEnvMode } from "../../composerDraftStore";
 
 export function usesVerifiedDefault(

@@ -1,5 +1,8 @@
-import type { SuperwhisperArmStatus, SuperwhisperTarget } from "@t3tools/contracts";
-import { ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  SuperwhisperArmStatus,
+  SuperwhisperTarget,
+} from "@t3tools/contracts/jones/superwhisper";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { AnyRouter } from "@tanstack/react-router";
 import { msg } from "gt-react";

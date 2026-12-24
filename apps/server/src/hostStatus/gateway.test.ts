@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import * as Schema from "effect/Schema";
-import { HostStatus } from "@t3tools/contracts";
+import { HostStatus } from "@t3tools/contracts/hostStatus";
 import { hostStatusConfigFromEnv, readHostStatus } from "./gateway.ts";
 
 const guid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";

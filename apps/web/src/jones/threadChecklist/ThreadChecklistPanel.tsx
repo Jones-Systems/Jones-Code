@@ -22,16 +22,16 @@ import {
   selectThreadChecklist,
   type ThreadChecklistFilter,
 } from "@t3tools/client-runtime/jones/thread-checklist";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   summarizeThreadChecklist,
   THREAD_CHECKLIST_MAX_ITEM_TEXT_LENGTH,
   THREAD_CHECKLIST_MAX_NOTE_LENGTH,
   THREAD_CHECKLIST_MAX_SECTION_LENGTH,
   THREAD_CHECKLIST_MAX_TITLE_LENGTH,
-  type ScopedThreadRef,
   type ThreadChecklistItem,
   type ThreadChecklistItemStatus,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/threadChecklist";
 import { useGT } from "gt-react";
 import {
   ArrowDownIcon,

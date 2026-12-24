@@ -3,12 +3,12 @@ import {
   threadTurnDeliveryStatus,
 } from "@t3tools/client-runtime/jones/deliveryEvidence";
 import type { PreparedThreadTurn } from "@t3tools/client-runtime/operations";
-import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts";
 import {
   initialMessageCommandId,
   type DispatchDeliveryEvidence,
   type LaunchDeliveryEvidence,
 } from "@t3tools/contracts/jones/deliveryEvidence";
+import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 import { preparedUsesAutomaticAccounts } from "../accountRouting/outbox";

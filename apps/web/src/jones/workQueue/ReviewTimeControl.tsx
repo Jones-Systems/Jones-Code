@@ -1,4 +1,5 @@
-import type { EnvironmentId, VoiceReviewHoldSettings } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { VoiceReviewHoldSettings } from "@t3tools/contracts/voiceReview";
 import { useGT } from "gt-react";
 import { TimerIcon, TimerOffIcon } from "lucide-react";
 import { useContext, useEffect, useEffectEvent, useId, useState } from "react";

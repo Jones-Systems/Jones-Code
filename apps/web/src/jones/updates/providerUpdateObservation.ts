@@ -1,10 +1,10 @@
-import type { EnvironmentId, ProviderDriverKind, ServerProvider } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { isProviderUpdateActive } from "@t3tools/client-runtime/jones/provider-updates";
 import { compareSemverVersions } from "@t3tools/shared/semver";
-import {
-  getProviderRestartNotice,
-  getProviderUpdateRunOutcome,
-} from "~/components/ProviderUpdateLaunchNotification.logic";
+import { getProviderRestartNotice } from "@t3tools/client-runtime/provider-update";
+import { getProviderUpdateRunOutcome } from "~/components/ProviderUpdateLaunchNotification.logic";
 import { providerUpdatePresentationAttempt } from "./providerUpdateController";
 import type { useJonesProviderUpdates } from "./useProviderUpdates";
 

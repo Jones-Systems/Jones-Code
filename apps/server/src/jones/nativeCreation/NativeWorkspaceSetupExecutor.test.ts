@@ -2,13 +2,16 @@
 import * as SetupCustody from "./NativeWorkspaceSetupCustody.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
-import { NativeCreationHistoricalBinding, type NativeCreationEffect } from "@t3tools/contracts";
+import {
+  NativeCreationHistoricalBinding,
+  type NativeCreationEffect,
+} from "@t3tools/contracts/nativeCreation";
+import type { TerminalEvent } from "@t3tools/contracts/terminal";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Scope from "effect/Scope";
 import * as Exit from "effect/Exit";
-import type { TerminalEvent } from "@t3tools/contracts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ServerSettings from "../../serverSettings.ts";

@@ -1,10 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
-import {
-  type OrchestratorMcpDelegateTaskInput,
-  type ProviderInteractionMode,
-  type RuntimeMode,
-  ProviderInstanceId,
-} from "@t3tools/contracts";
+import type { OrchestratorMcpDelegateTaskInput } from "@t3tools/contracts/orchestratorMcp";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Effect from "effect/Effect";
 import { resolveInteractionMode, resolveRuntimeMode } from "../../../mcp/delegatedTaskModes.ts";
 import {

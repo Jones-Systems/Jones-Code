@@ -1,17 +1,15 @@
 import { describe, expect, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  type Project,
-  type OrchestrationV2ThreadShell,
-  type ScheduledTask,
-} from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { RemoteAdmissionRecord } from "@t3tools/contracts/jones/remoteAdmission";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import type { Project } from "@t3tools/contracts/project";
+import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as ProjectService from "../../project/ProjectService.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ScheduledTasks from "../../scheduledTasks/ScheduledTaskService.ts";
 import { resolveTarget } from "./target.ts";
-import type { RemoteAdmissionRecord } from "@t3tools/contracts";
 import { originalReturnBinding } from "./returnBinding.ts";
 
 it.effect(

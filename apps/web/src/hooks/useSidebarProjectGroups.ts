@@ -3,9 +3,10 @@ import { selectProjectGroupingSettings } from "@t3tools/client-runtime/state/pro
 import { filterVisibleThreadListThreads } from "@t3tools/client-runtime/state/thread-list";
 import { getThreadSortTimestamp } from "@t3tools/client-runtime/state/thread-sort";
 import { toSortableTimestamp } from "@t3tools/shared/jones/pinOrder";
-import type { EnvironmentId, ProjectId, ScopedProjectRef } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { SidebarProjectSortOrder } from "@t3tools/contracts/settings";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { useMessages } from "gt-react";
 
 import {

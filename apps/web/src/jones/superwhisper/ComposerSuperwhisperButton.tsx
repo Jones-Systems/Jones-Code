@@ -1,5 +1,8 @@
 import { useRouter } from "@tanstack/react-router";
-import type { SuperwhisperArmState, SuperwhisperTarget } from "@t3tools/contracts";
+import type {
+  SuperwhisperArmState,
+  SuperwhisperTarget,
+} from "@t3tools/contracts/jones/superwhisper";
 import { msg, useMessages } from "gt-react";
 import { AudioLinesIcon } from "lucide-react";
 import { useId, useRef, type PointerEvent } from "react";

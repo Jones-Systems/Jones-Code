@@ -1,4 +1,4 @@
-import { SUPERWHISPER_TIMELINE_MAX_SEGMENTS } from "@t3tools/contracts";
+import { SUPERWHISPER_TIMELINE_MAX_SEGMENTS } from "@t3tools/contracts/jones/superwhisper";
 import { describe, expect, it } from "vite-plus/test";
 
 import { recordingTimeline } from "./recordingTimeline.ts";

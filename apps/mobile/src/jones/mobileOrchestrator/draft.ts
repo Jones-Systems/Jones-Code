@@ -2,7 +2,8 @@ import {
   mobileDispatcherRequestPrefix as REQUEST_PREFIX,
   readMobileDispatcherEnvelope as readEnvelope,
 } from "@t3tools/client-runtime/jones/dispatcher";
-import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Schema from "effect/Schema";
 
 export const UNASSIGNED_ORCHESTRATOR_DRAFT = "mobile-orchestrator:draft";

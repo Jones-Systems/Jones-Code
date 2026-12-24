@@ -2,7 +2,7 @@ import {
   decodeSettlementInbox,
   encodeSettlementInbox,
 } from "@t3tools/client-runtime/jones/settlement-notifications";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
 import { createSettlementKvStore } from "./kvStore";

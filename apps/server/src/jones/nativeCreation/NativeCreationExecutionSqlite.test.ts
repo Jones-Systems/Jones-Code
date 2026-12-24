@@ -4,7 +4,7 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import type { SqlError } from "effect/sql/SqlError";
+import type * as SqlError from "effect/sql/SqlError";
 import { makeNativeExecutionMethods } from "./NativeCreationExecutionSqlite.ts";
 import { NativeCreationRepositoryError } from "./NativeCreationRepository.ts";
 import { NativeCreationExecutionReferenceV2 } from "./NativeCreationExecutionTypes.ts";
@@ -51,14 +51,10 @@ it.effect("foreign ledger history cannot reconstruct execution authority from ol
   }).pipe(Effect.provide(memory)),
 );
 
-import {
-  AuthSessionId,
-  EventId,
-  NativeCreationHistoricalBinding,
-  ProviderRuntimeBinding,
-  OrchestrationV2Command,
-  RunId,
-} from "@t3tools/contracts";
+import { AuthSessionId, EventId, RunId } from "@t3tools/contracts/baseSchemas";
+import { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import { NativeCreationHistoricalBinding } from "@t3tools/contracts/nativeCreation";
+import { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as DateTime from "effect/DateTime";
@@ -303,6 +299,7 @@ const fixture = Effect.gen(function* () {
     expiresAt: deadline,
     revokedAt: null,
     lastConnectedAt: null,
+    proofKeyThumbprint: null,
   });
   const grant: Authority.NativeCreationGrant = {
     grantId: "sql-grant",
@@ -764,8 +761,8 @@ it.effect(
       }>`SELECT payload_json FROM orchestration_v2_effect_outbox WHERE effect_id=${f.reference.effectId}`)[0]!;
       // Changes one fact for the check and always puts it back.
       const withRow = <A, E>(
-        change: Effect.Effect<unknown, SqlError>,
-        restore: Effect.Effect<unknown, SqlError>,
+        change: Effect.Effect<unknown, SqlError.SqlError>,
+        restore: Effect.Effect<unknown, SqlError.SqlError>,
         check: Effect.Effect<A, E>,
       ) =>
         Effect.acquireUseRelease(

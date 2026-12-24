@@ -1,16 +1,14 @@
+import { CommandId, type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  CommandId,
-  DEFAULT_PROVIDER_INTERACTION_MODE,
   DispatcherSlotError,
   type DispatcherDegradation,
-  type EnvironmentId,
   type DispatcherFailoverOrder,
-  ThreadId,
   type DispatcherBindInput,
   type DispatcherRotateInput,
-  type OrchestrationV2StoredEvent,
   DispatcherSlotState,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/dispatcher";
+import type { OrchestrationV2StoredEvent } from "@t3tools/contracts/orchestrationV2";
+import { DEFAULT_PROVIDER_INTERACTION_MODE } from "@t3tools/contracts/providerPolicy";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

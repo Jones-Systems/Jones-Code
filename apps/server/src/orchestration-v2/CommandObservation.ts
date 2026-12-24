@@ -4,9 +4,9 @@ import {
   type MessageId,
   type ThreadId,
   TurnId,
-  type OrchestrationCommandObservation,
-  type OrchestrationDispatchTarget,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationCommandObservation } from "@t3tools/contracts/legacyOrchestrationCompatibility";
+import type { OrchestrationDispatchTarget } from "@t3tools/contracts/providerQueue";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

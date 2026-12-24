@@ -2,7 +2,7 @@
 // database migration counts as stalled, and when a ready run has lasted long enough to forgive
 // earlier crashes. The manager owns the child and applies these decisions; nothing here touches
 // a process.
-import type { DatabaseMigrationProgress } from "@t3tools/contracts";
+import type { DatabaseMigrationProgress } from "@t3tools/contracts/server";
 
 /** A run must stay ready this long before a later crash starts the restart count again. */
 export const BACKEND_STABLE_READINESS_WINDOW_MS = 60_000;

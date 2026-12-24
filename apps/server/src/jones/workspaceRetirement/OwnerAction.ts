@@ -1,10 +1,10 @@
 import * as Schema from "effect/Schema";
+import type { WorkspaceRetirementAction } from "@t3tools/contracts/jones/workspaceRetirement";
 import {
   ServerSettingsError,
-  type WorkspaceRetirementAction,
   type StorageCleanupReport,
   type StorageCleanupReportEntry,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

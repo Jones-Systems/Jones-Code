@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import type { SettlementOriginResolver } from "@t3tools/client-runtime/jones/settlement-notifications";
 import { resolveSettlementOrigins } from "./resolveOrigins";
@@ -8,7 +8,8 @@ import { toastManager } from "../../components/ui/toast";
 import { useEnvironmentIds } from "../../state/environments";
 import { environmentShell } from "../../state/shell";
 import { threadFamilies } from "../../state/threads";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { getSettlementNotificationController } from "./controller";
 import { isRenderedToastLimited } from "./renderedToastLimit";
 import {

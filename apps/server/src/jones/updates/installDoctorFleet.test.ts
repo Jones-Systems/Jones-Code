@@ -7,11 +7,11 @@ import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
 import { it } from "@effect/vitest";
-import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts";
+import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import type { FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
 import type { PlanDocument } from "@t3tools/shared/jones/installPlanStore";
 import * as Effect from "effect/Effect";
-import { FetchHttpClient } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { afterEach, describe, expect } from "vite-plus/test";
 
 import type { DoctorFinding, RetentionInspection } from "./installDoctorFindings.ts";

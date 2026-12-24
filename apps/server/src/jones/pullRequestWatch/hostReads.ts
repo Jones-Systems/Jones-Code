@@ -1,4 +1,5 @@
-import { PullRequestOperationError, SourceControlProviderKind } from "@t3tools/contracts";
+import { PullRequestOperationError } from "@t3tools/contracts/pullRequest";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";

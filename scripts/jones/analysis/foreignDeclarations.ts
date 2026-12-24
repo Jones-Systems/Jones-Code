@@ -17,11 +17,11 @@ export const sourcePins = {
     "apps/desktop/src/snapShot/gnomeCaptureBundle.ts":
       "dd4957590444b6d96dd436abca1236316a4524cfd30d300cfe180b39a1a43531",
     "apps/desktop/src/snapShot/GnomeCaptureSetup.ts":
-      "0caeccef28de406fd45d2088497d9ca38a6fa7690227dd48c9273781b72e92cf",
+      "613cf3e834933330af03a585792df6d96cc4828f0c29bcfb306b58f335fdb2de",
     "apps/desktop/src/snapShot/DesktopSnapShot.ts":
-      "5ca3ae0ad5560bfcc27713f35dc928d04f143d51ee63d8a10e02761606afa5cf",
+      "5f3167e016d9f21ddf56ebb723131d5a86cfe6bf5597175bb37067e15d7ef4e4",
     "scripts/build-desktop-artifact.ts":
-      "482f9f768b1706c8caa146049b70fa42e91ebed8af0b2568c4ba34c1af1f98ff",
+      "93833eb28a90fec070927ddd7db77fd0dfbd266c58d7a45ff2997e2dcd491557",
   },
   pgrep: {
     "apps/desktop/scripts/electron-launcher.test.mjs":
@@ -29,7 +29,7 @@ export const sourcePins = {
   },
   hyprctl: {
     "apps/desktop/src/app/DesktopPreReadyPlatform.ts":
-      "0a2c4d17c200a9f062e243096a4465f070893618299e09eabb77f693264b156e",
+      "d95db4298fea43220aa54f3667493705200599b23dd3d67e47fe35673c8cbf6a",
     "apps/desktop/src/app/DesktopEarlyElectronStartup.ts":
       "3985233587a9852aac552461b33a80a66bf1b05b1680418b7b2f39534e4d8015",
   },

@@ -1,7 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import { createWorkspaceInspectionAtoms } from "@t3tools/client-runtime/jones/workspaceInspection";
 import { sortProjectsByGroupOrder } from "@t3tools/client-runtime/state/project-grouping";
-import { AuthAccessReadScope, type EnvironmentId, type ProjectId } from "@t3tools/contracts";
+import { AuthAccessReadScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   WORKSPACE_INSPECTION_VERSION,
   type SourceReadGrant,

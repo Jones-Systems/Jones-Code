@@ -1,4 +1,4 @@
-import { isArrayNonEmpty } from "effect/Array";
+import * as Arr from "effect/Array";
 import * as Schema from "effect/Schema";
 // oxlint-disable effecttsgo/node-builtin-import -- Opt-in synthetic diagnostic; no application state or product telemetry.
 import * as NodeConsole from "node:console";
@@ -8,12 +8,11 @@ import { assert } from "@effect/vitest";
 import {
   EventId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -647,6 +646,6 @@ export function fileBackedScenario(large: boolean) {
 }
 
 function requireNonEmptyBatch<A>(rows: Array<A>): [A, ...Array<A>] {
-  if (!isArrayNonEmpty(rows)) throw new Error("Synthetic diagnostic batch must contain rows");
+  if (!Arr.isArrayNonEmpty(rows)) throw new Error("Synthetic diagnostic batch must contain rows");
   return rows;
 }

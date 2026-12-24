@@ -9,14 +9,18 @@ import {
   ThreadId,
   ProjectId,
   EnvironmentId,
-  ProviderInstanceId,
-  ProviderDriverKind,
+} from "@t3tools/contracts/baseSchemas";
+import {
   ThreadConfigurationEvidence,
   ThreadSelfConfigurationResult,
   LiveCodexServiceTierResult,
+} from "@t3tools/contracts/jones/threadSelfConfiguration";
+import {
   withMessageSenderNote,
-  type ServerProvider,
-} from "@t3tools/contracts";
+  type OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
@@ -26,7 +30,8 @@ import * as Stream from "effect/Stream";
 import * as Schema from "effect/Schema";
 import * as FileSystem from "effect/FileSystem";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { McpServer, McpSchema } from "effect/ai";
+import * as McpServer from "effect/ai/McpServer";
+import * as McpSchema from "effect/ai/McpSchema";
 import * as Replay from "effect-codex-app-server/replay";
 import {
   decodeProviderReplayNdjson,
@@ -45,7 +50,6 @@ import * as Peer from "../../peer/PeerForwarding.ts";
 import * as Invocation from "../../mcp/McpInvocationContext.ts";
 import { buildCodexAdditionalContext } from "../../provider/CodexDeveloperInstructions.ts";
 import * as Service from "./ThreadSelfConfiguration.ts";
-import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts";
 
 const decodeEvidence = Schema.decodeUnknownEffect(ThreadConfigurationEvidence);
 const decodeReceipt = Schema.decodeUnknownEffect(ThreadSelfConfigurationResult);

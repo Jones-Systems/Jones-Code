@@ -1,7 +1,8 @@
 // oxlint-disable effecttsgo/node-builtin-import -- physical ownership requires lstat device/inode and symlink witnesses.
 import * as NodeFSP from "node:fs/promises";
 
-import { GitCommandError, T3_PROJECT_FILE_NAME } from "@t3tools/contracts";
+import { GitCommandError } from "@t3tools/contracts/git";
+import { T3_PROJECT_FILE_NAME } from "@t3tools/contracts/t3ProjectFile";
 import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
 import { resolveProjectFileBackedSetting } from "@t3tools/shared/projectSettings";
 import * as Effect from "effect/Effect";

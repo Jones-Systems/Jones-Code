@@ -1,8 +1,8 @@
+import type { DelegatedTaskNativeSession } from "@t3tools/contracts/jones/delegatedTaskNativeSession";
 import type {
-  DelegatedTaskNativeSession,
   OrchestrationV2Subagent,
   OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";

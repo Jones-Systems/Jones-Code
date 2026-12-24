@@ -6,11 +6,9 @@ import {
 } from "@t3tools/client-runtime/work-queue-metadata";
 import { voiceReviewRecentFixture } from "@t3tools/client-runtime/voice-review/fixtures";
 import * as Schema from "effect/Schema";
-import {
-  EnvironmentId,
-  WorkQueueMetadata as MetadataSchema,
-  type VoiceReviewRecentEntry,
-} from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { WorkQueueMetadata as MetadataSchema } from "@t3tools/contracts/jones/workQueueMetadata";
+import type { VoiceReviewRecentEntry } from "@t3tools/contracts/voiceReview";
 import { act, render as renderScreen, type Screen } from "../../../test/render";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { buildPromptItems, type PromptItem } from "./promptItems";

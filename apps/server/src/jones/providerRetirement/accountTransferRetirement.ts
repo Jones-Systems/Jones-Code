@@ -1,8 +1,6 @@
-import {
-  type OrchestrationV2ThreadProjection,
-  type ProviderInstanceId,
-  ProviderRuntimeBinding,
-} from "@t3tools/contracts";
+import { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

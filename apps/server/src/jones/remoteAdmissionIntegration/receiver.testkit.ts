@@ -1,6 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Independently fingerprint synthetic wire arguments.
 import * as NodeCrypto from "node:crypto";
-import { RunId, ThreadId } from "@t3tools/contracts";
+import { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";

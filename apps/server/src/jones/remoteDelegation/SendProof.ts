@@ -1,11 +1,6 @@
-import type {
-  MessageId,
-  NodeId,
-  OrchestrationV2ThreadProjection,
-  TurnItemId,
-  RemoteTaskSendProof,
-  RunId,
-} from "@t3tools/contracts";
+import type { MessageId, NodeId, TurnItemId, RunId } from "@t3tools/contracts/baseSchemas";
+import type { RemoteTaskSendProof } from "@t3tools/contracts/jones/remoteTaskObservation";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";

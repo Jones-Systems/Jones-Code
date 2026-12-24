@@ -1,5 +1,5 @@
-import type { AgentFeedbackMode } from "@t3tools/contracts";
 import type { JonesAppIdentity } from "@t3tools/contracts/jones/organizationMetadata";
+import type { AgentFeedbackMode } from "@t3tools/contracts/settings";
 
 import { buildAppIdentityInstructions } from "./jones/AppIdentity.ts";
 import type { ProviderAdapterRuntimePolicy } from "./ProviderAdapter.ts";

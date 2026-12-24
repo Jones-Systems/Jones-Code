@@ -14,7 +14,7 @@ import {
   type JarvisControlRequest,
   type JarvisControlResult,
   type JarvisStatusSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/jarvisStatus";
 import * as Schema from "effect/Schema";
 
 const FRAME_LIMIT_BYTES = 16 * 1024;

@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Migrator from "effect/sql/Migrator";
 import * as SqlClient from "effect/sql/SqlClient";
-import type { SqlError } from "effect/sql/SqlError";
+import type * as SqlError from "effect/sql/SqlError";
 import { inspectMigrationHistory } from "./migrationHistory.ts";
 import { withRuntimeUseInstallationAdmission } from "../cleanup/RuntimeUseInstallation.ts";
 import * as MigrationTiming from "../updates/migrationTiming.ts";
@@ -9,7 +9,7 @@ import * as MigrationTiming from "../updates/migrationTiming.ts";
 type Entry = readonly [
   id: number,
   name: string,
-  migration: Effect.Effect<void, SqlError, SqlClient.SqlClient>,
+  migration: Effect.Effect<void, SqlError.SqlError, SqlClient.SqlClient>,
 ];
 
 const badHistory = (message: string) =>

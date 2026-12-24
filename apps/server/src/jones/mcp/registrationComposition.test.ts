@@ -2,12 +2,16 @@
 import { expect, expectTypeOf, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import * as C from "@t3tools/contracts";
+import * as BaseSchemasContract from "@t3tools/contracts/baseSchemas";
+import * as GoalContinuityContract from "@t3tools/contracts/jones/goalContinuity";
+import * as OrchestrationV2Contract from "@t3tools/contracts/orchestrationV2";
+import * as ProviderInstanceContract from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { McpSchema, McpServer } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
 import type * as RuntimeLayer from "../../orchestration-v2/runtimeLayer.ts";
 import * as ServerConfig from "../../config.ts";
 import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
@@ -35,14 +39,14 @@ import * as HandoffTestkit from "./handoffUnused.testkit.ts";
 import * as Continuity from "../goals/continuity/GoalContinuity.ts";
 import * as ContinuityRuntime from "../goals/continuity/RuntimeIntegration.ts";
 
-const instanceId = C.ProviderInstanceId.make("codex");
-const threadId = C.ThreadId.make("registration-composition-thread");
-const owner: C.ContinuityOwner = {
-  environmentId: C.EnvironmentId.make("registration-composition-environment"),
+const instanceId = ProviderInstanceContract.ProviderInstanceId.make("codex");
+const threadId = BaseSchemasContract.ThreadId.make("registration-composition-thread");
+const owner: GoalContinuityContract.ContinuityOwner = {
+  environmentId: BaseSchemasContract.EnvironmentId.make("registration-composition-environment"),
   threadId,
   providerInstanceId: instanceId,
-  providerThreadId: C.ProviderThreadId.make("registration-composition-provider"),
-  driver: C.ProviderDriverKind.make("codex"),
+  providerThreadId: BaseSchemasContract.ProviderThreadId.make("registration-composition-provider"),
+  driver: ProviderInstanceContract.ProviderDriverKind.make("codex"),
   nativeThreadId: "synthetic-native-conversation",
 };
 const invocation: Invocation.McpInvocationScope = {
@@ -75,6 +79,9 @@ const adapter = {
   openSession: () => Effect.die("Registration tests never start a provider"),
 } as ProviderAdapterShape;
 const adapters = Registry.layerFromAdapters([adapter]);
+const serverConfig = ServerConfig.layerTest(process.cwd(), {
+  prefix: "mcp-registration-composition-",
+}).pipe(Layer.provide(NodeServices.layer), Layer.orDie);
 const runtime = Replay.layerWithRegistryAndServices(
   { name: "mcp-registration-composition" },
   adapters,
@@ -82,9 +89,7 @@ const runtime = Replay.layerWithRegistryAndServices(
     databaseLayer: database,
     runEffectWorker: false,
     configureMcp: false,
-    serverConfigLayer: ServerConfig.layerTest(process.cwd(), {
-      prefix: "mcp-registration-composition-",
-    }).pipe(Layer.provide(NodeServices.layer), Layer.orDie),
+    serverConfigLayer: serverConfig,
   },
 );
 
@@ -112,6 +117,7 @@ const registration = McpHttpServer.layerOrchestratorToolkit.pipe(
   Layer.provide(unrelatedServices),
   Layer.provideMerge(runtime),
   Layer.provide(database),
+  Layer.provide(serverConfig),
   Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 
@@ -153,9 +159,9 @@ it.effect("dispatches all four registered tools with real retained owners and sh
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     yield* orchestrator.dispatch({
       type: "thread.create",
-      commandId: C.CommandId.make("registration-create"),
+      commandId: BaseSchemasContract.CommandId.make("registration-create"),
       threadId,
-      projectId: C.ProjectId.make("registration-project"),
+      projectId: BaseSchemasContract.ProjectId.make("registration-project"),
       title: "Synthetic registration fixture",
       modelSelection: { instanceId, model: "synthetic-model" },
       runtimeMode: "full-access",
@@ -182,7 +188,7 @@ it.effect("dispatches all four registered tools with real retained owners and sh
     expect(failure(document)).toMatchObject({ code: "target_required" });
 
     const now = yield* DateTime.now;
-    const provider: C.OrchestrationV2ProviderThread = {
+    const provider: OrchestrationV2Contract.OrchestrationV2ProviderThread = {
       id: owner.providerThreadId,
       appThreadId: threadId,
       providerInstanceId: instanceId,
@@ -207,14 +213,14 @@ it.effect("dispatches all four registered tools with real retained owners and sh
     yield* (yield* EventSink.EventSinkV2).write({
       events: [
         {
-          id: C.EventId.make("registration-provider"),
+          id: BaseSchemasContract.EventId.make("registration-provider"),
           type: "provider-thread.updated",
           threadId,
           occurredAt: now,
           payload: provider,
         },
         {
-          id: C.EventId.make("registration-active-provider"),
+          id: BaseSchemasContract.EventId.make("registration-active-provider"),
           type: "thread.metadata-updated",
           threadId,
           occurredAt: now,
@@ -231,8 +237,8 @@ it.effect("dispatches all four registered tools with real retained owners and sh
 
     yield* orchestrator.dispatch({
       type: "message.dispatch",
-      commandId: C.CommandId.make("registration-active-caller"),
-      messageId: C.MessageId.make("registration-active-caller"),
+      commandId: BaseSchemasContract.CommandId.make("registration-active-caller"),
+      messageId: BaseSchemasContract.MessageId.make("registration-active-caller"),
       threadId,
       text: "Synthetic live caller; the effect worker stays stopped",
       attachments: [],
@@ -244,7 +250,7 @@ it.effect("dispatches all four registered tools with real retained owners and sh
     const task = yield* call(
       "t3_task_continue",
       {
-        taskId: C.NodeId.make("missing-task"),
+        taskId: BaseSchemasContract.NodeId.make("missing-task"),
         message: "Continue the original conversation",
         clientRequestId: "registration-continue",
       },

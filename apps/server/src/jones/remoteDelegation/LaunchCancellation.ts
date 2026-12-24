@@ -1,10 +1,13 @@
 import { LookupDelegatedLaunchTool, lookupDelegatedLaunchHandler } from "./LaunchLookup.ts";
-import { CommandId, OrchestratorMcpFailure, ProjectId, RunId, ThreadId } from "@t3tools/contracts";
+import { CommandId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { initialMessageCommandId } from "@t3tools/contracts/jones/deliveryEvidence";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { McpSchema, Tool, Toolkit } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 import { McpInvocationContext } from "../../mcp/McpInvocationContext.ts";
 import * as Access from "../../mcp/McpToolAccess.ts";
 import { CommandReceiptStoreV2 } from "../../orchestration-v2/CommandReceiptStore.ts";

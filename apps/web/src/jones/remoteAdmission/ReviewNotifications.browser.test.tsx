@@ -1,7 +1,7 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import "../../index.css";
 import type { ReactNode } from "react";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { personalThreadKey } from "@t3tools/client-runtime/jones/workstreams/personal";
 import type {
   ChangeBatch,

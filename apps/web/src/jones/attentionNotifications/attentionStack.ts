@@ -4,14 +4,12 @@ import {
   dismissedNotificationKey,
 } from "@t3tools/client-runtime/jones/attention-notifications";
 import type { DestructiveBatchView } from "@t3tools/client-runtime/jones/attention-notifications";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   AttentionInboxItem,
   AttentionInboxStartFailureItem,
-  DestructiveGuardHold,
-  EnvironmentId,
-  ProjectId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/attentionInbox";
+import type { DestructiveGuardHold } from "@t3tools/contracts/jones/destructiveGuardHold";
 
 /** One thing waiting for the user in the notification stack. */
 export type AttentionEntry =

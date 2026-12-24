@@ -1,4 +1,8 @@
-import type { ServerConfig, ServerConfigIssue, ServerConfigStreamEvent } from "@t3tools/contracts";
+import type {
+  ServerConfig,
+  ServerConfigIssue,
+  ServerConfigStreamEvent,
+} from "@t3tools/contracts/server";
 import * as Option from "effect/Option";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -16,7 +20,7 @@ const settingsIssue: ServerConfigIssue = {
 
 const projection = (issues: ReadonlyArray<ServerConfigIssue>) =>
   Option.some({
-    config: { settings: {}, keybindings: [], issues } as unknown as ServerConfig,
+    config: { settings: {}, keybindings: [], observability: {}, issues } as unknown as ServerConfig,
     latestEvent: {} as ServerConfigStreamEvent,
     source: "live" as const,
   });

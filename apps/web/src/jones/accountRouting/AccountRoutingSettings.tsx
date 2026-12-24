@@ -2,12 +2,12 @@ import {
   AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
   AuthProvidersManageScope,
-  AutoRoutingFamily,
-  PROVIDER_DISPLAY_NAMES,
-  ProviderDriverKind,
-  type EnvironmentId,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { AutoRoutingFamily } from "@t3tools/contracts/jones/accountRouting";
+import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import { useGT } from "gt-react";
 

@@ -1,5 +1,6 @@
-import { REMOTE_ADMISSION_POLICY_PATH, VOICE_REVIEW_SETTINGS_PATH } from "@t3tools/contracts";
 import { FLEET_UPDATES_HTTP_BASE } from "@t3tools/contracts/jones/fleet-updates";
+import { REMOTE_ADMISSION_POLICY_PATH } from "@t3tools/contracts/jones/remoteAdmissionHttp";
+import { VOICE_REVIEW_SETTINGS_PATH } from "@t3tools/contracts/voiceReview";
 
 const putPaths = new Set([
   REMOTE_ADMISSION_POLICY_PATH,

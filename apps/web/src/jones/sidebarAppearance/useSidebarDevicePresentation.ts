@@ -1,5 +1,5 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { resolveMachineIdentity } from "@t3tools/contracts/jones/devicePresentation";
-import type { EnvironmentId } from "@t3tools/contracts";
 import { useSidebarAppearancePresentation } from "./SidebarAppearanceContext";
 import { useEnvironmentBadgeAppearance } from "./environmentBadgeAppearance";
 import { deviceLabelHidden } from "./model";

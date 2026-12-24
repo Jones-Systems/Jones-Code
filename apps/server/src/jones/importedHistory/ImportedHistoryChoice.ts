@@ -1,15 +1,13 @@
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { CommandId, ThreadId, RunId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentSessionPrincipalShape } from "@t3tools/contracts/environmentHttp";
 import {
-  AuthOrchestrationOperateScope,
-  OrchestrationV2ConversationMessageJson,
   ImportedHistoryStart,
   ImportedHistoryOutcome,
   type ImportedHistoryDelivery,
   type ImportedHistoryReview,
-  type EnvironmentSessionPrincipalShape,
-  type CommandId,
-  type ThreadId,
-  type RunId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/importedHistory";
+import { OrchestrationV2ConversationMessageJson } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

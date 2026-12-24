@@ -5,13 +5,9 @@ import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
 import * as TerminalManager from "../../../terminal/Manager.ts";
 import * as CheckpointStore from "../../../checkpointing/CheckpointStore.ts";
 import { vi } from "@effect/vitest";
-import {
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ThreadId,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as GitDriver from "../../../vcs/GitVcsDriver.ts";
 import * as ServerConfig from "../../../config.ts";
@@ -88,7 +84,7 @@ interface ClientLaunchHarnessOptions {
   readonly hasCommit?: GitWorkflow.GitWorkflowService["Service"]["hasCommit"];
   readonly gitDriver?: GitDriver.GitVcsDriver["Service"];
   readonly isGitRepository?: CheckpointStore.CheckpointStore["Service"]["isGitRepository"];
-  readonly projectRecord?: import("@t3tools/contracts").Project;
+  readonly projectRecord?: import("@t3tools/contracts/project").Project;
   readonly readProject?: ProjectService.ProjectService["Service"]["getById"];
   readonly adapters?: ReadonlyArray<ProviderAdapterShape>;
   readonly serverConfigLayer?: Layer.Layer<ServerConfig.ServerConfig>;

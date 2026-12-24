@@ -5,16 +5,16 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import {
-  EnvironmentId,
-  INSTALL_STATUS_TOOL,
-  OrchestratorMcpFailure,
-  type JonesInstallDiagnosticsReport,
-  type PeerLink,
-} from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { FleetHostError } from "@t3tools/contracts/jones/fleet-updates";
 import type { JonesInstallPlan } from "@t3tools/contracts/jones/installPlan";
+import {
+  INSTALL_STATUS_TOOL,
+  type JonesInstallDiagnosticsReport,
+} from "@t3tools/contracts/jones/jonesUpdateDiagnostics";
 import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { PeerLink } from "@t3tools/contracts/peerLink";
 import { readPrivateJson, replacePrivateJson } from "@t3tools/shared/jones/privateJournal";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

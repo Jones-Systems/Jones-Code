@@ -1,4 +1,7 @@
-import type { ContinuityOwner, ContinuityRecoveryCapability } from "@t3tools/contracts";
+import type {
+  ContinuityOwner,
+  ContinuityRecoveryCapability,
+} from "@t3tools/contracts/jones/goalContinuity";
 import type { ContinuityRequirement } from "@t3tools/provider-core/server/jones/GoalContinuityContext";
 
 /** Delivery history is checked even when the current record was retired. */

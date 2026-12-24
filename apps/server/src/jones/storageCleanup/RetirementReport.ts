@@ -1,8 +1,5 @@
-import type {
-  StorageCleanupReport,
-  StorageCleanupReportEntry,
-  WorkspaceRetirementAction,
-} from "@t3tools/contracts";
+import type { WorkspaceRetirementAction } from "@t3tools/contracts/jones/workspaceRetirement";
+import type { StorageCleanupReport, StorageCleanupReportEntry } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 

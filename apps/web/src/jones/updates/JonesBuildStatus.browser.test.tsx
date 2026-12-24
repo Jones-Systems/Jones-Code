@@ -2,13 +2,13 @@
 import { act, render } from "../../../test/render";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
 import { unresolvedJonesExecution } from "../installStatus/execution";
 import { JonesBuildStatus } from "./JonesBuildStatus";
 import type { ExactSourceHost, ExactSourceTarget } from "./ExactSourceUpdateAction";
 import { page } from "vite-plus/test/browser";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import "../../index.css";
 
 const alternativeHost = vi.hoisted(() => ({ value: undefined as ExactSourceHost | undefined }));

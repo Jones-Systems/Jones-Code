@@ -1,10 +1,7 @@
 import { withLegacyUltracodeEffort } from "@t3tools/shared/model";
-import type {
-  ModelSelection,
-  ProviderOptionDescriptor,
-  ProviderOptionSelection,
-  ServerProvider,
-} from "@t3tools/contracts";
+import type { ProviderOptionDescriptor, ProviderOptionSelection } from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ServerProvider } from "@t3tools/contracts/server";
 
 const isBooleanText = (value: ProviderOptionSelection["value"]): value is "true" | "false" =>
   value === "true" || value === "false";

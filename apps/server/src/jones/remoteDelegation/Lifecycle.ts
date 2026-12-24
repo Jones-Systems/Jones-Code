@@ -4,11 +4,13 @@ import {
   MessageId,
   type NodeId,
   type RunId,
-  OrchestratorMcpFailure,
-  type OrchestrationV2RemoteTaskChild,
-  type OrchestrationV2Subagent,
   type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2RemoteTaskChild,
+  OrchestrationV2Subagent,
+} from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

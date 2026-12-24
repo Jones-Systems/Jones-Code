@@ -1,4 +1,4 @@
-import type { ProviderReplayTranscript } from "@t3tools/contracts";
+import type { ProviderReplayTranscript } from "@t3tools/contracts/orchestrationV2";
 import { buildAppIdentityInstructions } from "./AppIdentity.ts";
 
 /** Materializes current app identity in legacy fixtures; replay still compares exact frames. */

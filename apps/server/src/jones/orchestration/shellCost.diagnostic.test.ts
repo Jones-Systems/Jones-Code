@@ -2,14 +2,9 @@ import * as Arr from "effect/Array";
 // oxlint-disable effecttsgo/node-builtin-import -- Synthetic diagnostic JSON goes to stdout; the caller owns retention outside the repository.
 import * as NodeConsole from "node:console";
 import { assert, it } from "@effect/vitest";
-import {
-  EventId,
-  ProjectId,
-  ProviderInstanceId,
-  RunId,
-  ThreadId,
-  type ApplicationStoredEvent,
-} from "@t3tools/contracts";
+import type { ApplicationStoredEvent } from "@t3tools/contracts/applicationEvent";
+import { EventId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -260,6 +255,7 @@ function scenario(clients: number, ending: "complete" | "cancel" | "failure", hi
     const applicationEvents = boundedService<
       OrchestrationEventStore.OrchestrationEventStore["Service"]
     >({
+      eventLogId: "test-event-log",
       latestApplicationSequence: Effect.sync(() => committedSequence),
       streamProjectedApplicationEvents: ({ project }) =>
         Stream.unwrap(

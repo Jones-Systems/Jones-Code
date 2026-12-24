@@ -1,5 +1,5 @@
 import * as CodexErrors from "effect-codex-app-server/errors";
-import type { ProviderRuntimeBinding } from "@t3tools/contracts";
+import type { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";

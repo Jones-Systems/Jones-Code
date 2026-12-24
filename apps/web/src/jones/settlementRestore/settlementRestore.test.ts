@@ -1,12 +1,8 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import {
-  CommandId,
-  EnvironmentId,
-  ThreadId,
-  type SettlementRestoreInspection,
-} from "@t3tools/contracts";
+import { CommandId, EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { SettlementRestoreInspection } from "@t3tools/contracts/jones/settlementRestore";
 import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vite-plus/test";
 
 import { toastManager } from "../../components/ui/toast";

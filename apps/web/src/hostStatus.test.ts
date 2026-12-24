@@ -1,5 +1,6 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import { EnvironmentId, type HostStatus, type HostStatusSnapshot } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { HostStatus, HostStatusSnapshot } from "@t3tools/contracts/hostStatus";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {

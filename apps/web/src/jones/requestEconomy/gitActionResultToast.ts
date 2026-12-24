@@ -1,8 +1,5 @@
-import type {
-  GitRunStackedActionResult,
-  GitStackedAction,
-  ScopedThreadRef,
-} from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { GitRunStackedActionResult, GitStackedAction } from "@t3tools/contracts/git";
 import { stackedThreadToast, toastManager } from "../../components/ui/toast";
 import { resolveGitActionResultToastTiming } from "../../components/GitActionsControl.logic";
 

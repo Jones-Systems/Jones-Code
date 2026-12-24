@@ -4,15 +4,11 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import {
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
-  AuthSessionId,
-  EnvironmentHttpApi,
-  EnvironmentId,
-  type JonesUpdateState,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { AuthSessionId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
 import type { FleetEnrollment } from "@t3tools/contracts/jones/fleet-updates";
+import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
 import type { JonesActionsCandidate } from "@t3tools/shared/jones/jonesActions";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

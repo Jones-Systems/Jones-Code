@@ -1,7 +1,8 @@
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { dispatcherSlotFailure } from "@t3tools/client-runtime/jones/dispatcher";
 import { msg, type Msg } from "gt-react";
-import { EnvironmentId, type DispatcherSlotState, type ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { DispatcherSlotState } from "@t3tools/contracts/jones/dispatcher";
 import {
   dispatcherHostReadiness,
   type DispatcherHostReadiness,

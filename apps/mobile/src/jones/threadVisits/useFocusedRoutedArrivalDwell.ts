@@ -1,8 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import { createRoutedArrivalDwell } from "@t3tools/client-runtime/jones/routed-arrival-dwell";
 import { getPersonalThreadRoutedUnseen } from "@t3tools/client-runtime/jones/workstreams/personal";
-import type { ScopedThreadRef } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import * as Atom from "effect/reactivity/Atom";
 import { useLayoutEffect, useState } from "react";
 
 import { environmentCatalog } from "../../connection/catalog";

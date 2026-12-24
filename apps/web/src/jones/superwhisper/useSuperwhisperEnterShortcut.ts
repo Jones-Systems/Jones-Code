@@ -1,5 +1,8 @@
 import type { AnyRouter } from "@tanstack/react-router";
-import type { DesktopSuperwhisperBridge, SuperwhisperTarget } from "@t3tools/contracts";
+import type {
+  DesktopSuperwhisperBridge,
+  SuperwhisperTarget,
+} from "@t3tools/contracts/jones/superwhisper";
 import { use, useEffect, useEffectEvent, type RefObject } from "react";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { HiddenThreadContext } from "../../components/chat/backgroundThread";

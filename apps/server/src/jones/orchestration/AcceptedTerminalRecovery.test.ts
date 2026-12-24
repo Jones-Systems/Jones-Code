@@ -8,8 +8,6 @@ import {
   MessageId,
   NodeId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
@@ -17,10 +15,14 @@ import {
   RunId,
   RuntimeRequestId,
   ThreadId,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2Run,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2Run,
+  OrchestrationV2StoredEvent,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { SqliteReaderAdmissionError } from "@t3tools/shared/jones/sqliteReaders/admissionFailure";
 import * as Cause from "effect/Cause";
@@ -51,7 +53,6 @@ import {
   recoverAcceptedTerminal,
   makeTerminalNormalizer,
 } from "./AcceptedTerminalRecovery.ts";
-import type { OrchestrationV2StoredEvent } from "@t3tools/contracts";
 import * as Arbitrary from "effect/Arbitrary";
 import * as Logger from "effect/Logger";
 import * as Schema from "effect/Schema";
@@ -632,7 +633,9 @@ it.effect(
   "provider-owner terminal publication reconciles the exact batch after a lost commit reply",
   () => {
     let writes = 0;
-    let retained: ReadonlyArray<import("@t3tools/contracts").OrchestrationV2StoredEvent> = [];
+    let retained: ReadonlyArray<
+      import("@t3tools/contracts/orchestrationV2").OrchestrationV2StoredEvent
+    > = [];
     const sink = Layer.mock(EventSink.EventSinkV2)({
       supersededTerminalTrace: SupersededTerminalTrace.make(),
       writeIfProviderThreadOwner: (input) =>

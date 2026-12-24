@@ -1,15 +1,12 @@
+import type { MessageId, RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type IngressChannel,
   type IngressProvenance,
   type IngressTrustTier,
-  type MessageId,
   type MessageOrigin,
   type MessageOriginsEvent,
-  type RunId,
-  type RuntimeRequestId,
-  type ThreadId,
   isTaintedIngressTrustTier,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/ingressProvenance";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

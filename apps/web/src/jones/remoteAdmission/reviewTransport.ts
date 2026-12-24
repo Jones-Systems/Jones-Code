@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { reviewHttp } from "@t3tools/client-runtime/jones/remoteAdmission/reviewHttp";
 import type { ReviewTransport } from "@t3tools/client-runtime/jones/remoteAdmission/adapter";
 import { createEnvironmentCommand, runAtomCommand } from "@t3tools/client-runtime/state/runtime";

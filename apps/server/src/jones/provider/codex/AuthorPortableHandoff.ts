@@ -5,7 +5,7 @@ import {
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
   type OrchestrationV2HistoricalMessage,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
@@ -506,7 +506,11 @@ export const revalidatePortableHandoffs = Effect.fn(
           ...history,
           messages,
           coverage,
-          omittedItems: changed ? omittedItemIds.length : history.omittedItems,
+          // Tool items covered by `omittedRuns` are counted there without an ID.
+          omittedItems: changed
+            ? omittedItemIds.length +
+              Math.max(0, history.omittedItems - (history.omittedItemIds?.length ?? 0))
+            : history.omittedItems,
           omittedItemIds,
           ...(summaryCurrent ? { authoredSummary } : {}),
         },

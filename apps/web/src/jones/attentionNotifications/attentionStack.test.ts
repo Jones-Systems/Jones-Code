@@ -5,9 +5,9 @@ import {
   RunId,
   RuntimeRequestId,
   ThreadId,
-  type AttentionInboxItem,
-  type DestructiveGuardHold,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { AttentionInboxItem } from "@t3tools/contracts/jones/attentionInbox";
+import type { DestructiveGuardHold } from "@t3tools/contracts/jones/destructiveGuardHold";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

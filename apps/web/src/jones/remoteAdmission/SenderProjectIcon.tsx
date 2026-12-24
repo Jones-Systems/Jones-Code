@@ -1,4 +1,4 @@
-import type { ProjectIconOverride } from "@t3tools/contracts";
+import type { ProjectIconOverride } from "@t3tools/contracts/project";
 import { FolderCodeIcon } from "lucide-react";
 import { createElement, lazy, Suspense } from "react";
 import { ProjectMonogram } from "../../components/ProjectMonogram";

@@ -1,4 +1,5 @@
-import type { ContextMenuSource, ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ContextMenuSource } from "@t3tools/contracts/ipc";
 
 export interface HeaderThreadMenuActions {
   readonly onFind?: ((threadRef: ScopedThreadRef) => void) | undefined;

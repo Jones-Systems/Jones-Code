@@ -12,7 +12,18 @@ import {
   resolveFirstSendWorktreePreparation,
   usesVerifiedDefault,
 } from "../../jones/composer/firstSendWorktree";
-import type { EnvironmentContextRecord } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { CommandId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  EnvironmentContextRecord,
+  ResponseContextRecord,
+  ThreadContextRecord,
+} from "@t3tools/contracts/composerContext";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { PreviewAnnotationPayload } from "@t3tools/contracts/ipc";
+import { DEFAULT_MODEL } from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { pendingSends } from "../../jones/pendingSends/store";
 import { usePendingTurn } from "../../jones/pendingSends/usePendingTurn";
 import { createPendingComposerRecovery } from "../../jones/pendingSends/composerRecovery";
@@ -28,6 +39,7 @@ import {
   composerSelectionForDispatch,
 } from "../../jones/threadConfiguration/composerSelection";
 import { useImportedHistoryComposer } from "../../jones/importedHistory/useImportedHistoryComposer";
+import { presentLaunchedThreadShell } from "../../jones/pendingSends/launchedThreadShell";
 import { clearSubmittedComposer } from "./composerSendRecovery";
 import {
   mergeDirectPreviewAnnotation,
@@ -39,27 +51,12 @@ import {
   formatOutgoingPrompt,
   optimisticMessageAttachments,
   planComposerTurn,
-  presentThreadShellFromProjection,
   deriveComposerSendTitle,
   snapshotComposerSend,
   makeThreadErrorSetter,
 } from "../ChatView.logic";
 import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
 import { isSkillReloadCommand } from "@t3tools/client-runtime/providerSkills";
-import {
-  CommandId,
-  AuthOrchestrationOperateScope,
-  DEFAULT_MODEL,
-  type EnvironmentId,
-  type ModelSelection,
-  type PreviewAnnotationPayload,
-  type ResponseContextRecord,
-  type ScopedThreadRef,
-  type ThreadContextRecord,
-  type ThreadId,
-  ProviderInteractionMode,
-  RuntimeMode,
-} from "@t3tools/contracts";
 import { wasBootstrapThreadDeleted, wasLaunchThreadIdTaken } from "@t3tools/client-runtime/errors";
 import {
   declinePendingApprovals,
@@ -2389,15 +2386,7 @@ export function useComposerSend(input: ComposerSendInput) {
           pendingSends.attachThread(
             environmentId,
             accepted.threadId,
-            presentThreadShellFromProjection(
-              environmentId,
-              accepted.threadId,
-              accepted.projection,
-              {
-                updatedAt: accepted.projection.updatedAt,
-                lastVisitedAt: accepted.projection.thread.lastVisitedAt,
-              },
-            ),
+            presentLaunchedThreadShell(environmentId, accepted.projection),
           );
           pendingSends.confirmThreadCreation(environmentId, accepted.threadId, messageIdForSend);
         }

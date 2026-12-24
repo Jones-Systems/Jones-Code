@@ -1,13 +1,7 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { RegistryContext } from "@effect/atom-react";
-import {
-  AuthAccessReadScope,
-  AuthOrchestrationReadScope,
-  AuthSessionId,
-  EnvironmentId,
-  ProjectId,
-  type PeerLinkSummary,
-} from "@t3tools/contracts";
+import { AuthAccessReadScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { AuthSessionId, EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   HistoryMirrorError,
   THREAD_HISTORY_MIRROR_VERSION,
@@ -15,9 +9,12 @@ import {
   type HistoryMirrorRoute,
   type HistoryMirrorSubscription,
 } from "@t3tools/contracts/jones/historyMirror";
+import type { PeerLinkSummary } from "@t3tools/contracts/peerLink";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 

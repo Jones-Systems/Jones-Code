@@ -1,14 +1,12 @@
 import { changed } from "./ChangeTracking.ts";
-import {
-  MessageId,
-  ThreadId,
-  RunId,
-  OrchestratorMcpFailure,
-  type ThreadResultDependency,
-  type ThreadResultRequest,
-  type ThreadResultOutcome,
-  type ThreadResultObservation,
-} from "@t3tools/contracts";
+import { MessageId, ThreadId, RunId } from "@t3tools/contracts/baseSchemas";
+import type {
+  ThreadResultDependency,
+  ThreadResultRequest,
+  ThreadResultOutcome,
+  ThreadResultObservation,
+} from "@t3tools/contracts/jones/threadResultDependency";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

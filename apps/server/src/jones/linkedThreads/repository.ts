@@ -1,11 +1,11 @@
-import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
-import { formatThreadLink } from "@t3tools/shared/threadLinks";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   LinkedThreadHandoff,
   LinkedThreadLink,
   LinkedThreadsError,
+  type ThreadEndpointRef,
 } from "@t3tools/contracts/jones/linkedThreads";
-import type { ThreadEndpointRef } from "@t3tools/contracts/jones/linkedThreads";
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -51,7 +51,7 @@ export const sideChats = Effect.fn("LinkedThreadsRepository.sideChats")(function
       AND deleted_at IS NULL
       AND json_extract(payload_json, '$.lineage.sideChat') = 1
       AND json_extract(payload_json, '$.lineage.parentThreadId') = ${parent.threadId}
-    ORDER BY json_extract(payload_json, '$.updatedAt') DESC, thread_id DESC
+    ORDER BY updated_at DESC, thread_id DESC
     LIMIT ${limit}`;
   return rows.map((row) => {
     const threadId = ThreadId.make(row.thread_id);

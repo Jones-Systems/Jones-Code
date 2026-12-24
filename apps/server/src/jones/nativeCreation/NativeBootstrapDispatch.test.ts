@@ -3,15 +3,14 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeBuffer from "node:buffer";
+import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentAuthenticatedPrincipal } from "@t3tools/contracts/environmentHttp";
 import {
-  AuthSessionId,
-  EnvironmentAuthenticatedPrincipal,
   NativeCreationHistoricalBinding,
   NativeBootstrapSubmission,
-  OrchestrationV2Command,
-  ProviderDriverKind,
-  ProviderInstanceId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nativeCreation";
+import { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -120,7 +119,7 @@ const fixture = Effect.gen(function* () {
     server: {
       bootId: "synthetic-boot",
       worktreesDir: "/synthetic/worktrees",
-      deriveRunId: (threadId: import("@t3tools/contracts").ThreadId) =>
+      deriveRunId: (threadId: import("@t3tools/contracts/baseSchemas").ThreadId) =>
         ids.derive.run({ threadId, ordinal: 1 }),
     },
   };

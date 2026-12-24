@@ -4,16 +4,8 @@ import { useEffect, useState, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 import "../../index.css";
-import {
-  EnvironmentId,
-  ThreadId,
-  type VoiceReviewDraft,
-  type VoiceReviewRecentEntry,
-  type WorkQueueMetadataResult,
-  type VoiceReviewRecentList,
-} from "@t3tools/contracts";
-import type { WsRpcProtocolClient } from "@t3tools/client-runtime/rpc";
-import { recordServerClock } from "@t3tools/client-runtime/clock";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { WorkQueueMetadataResult } from "@t3tools/contracts/jones/workQueueMetadata";
 import {
   newPersonalWorkstream,
   WorkstreamsPersonalError,
@@ -21,6 +13,13 @@ import {
   type AssignResult,
   type PersonalWorkstreamsSnapshot,
 } from "@t3tools/contracts/jones/workstreamsPersonal";
+import type {
+  VoiceReviewDraft,
+  VoiceReviewRecentEntry,
+  VoiceReviewRecentList,
+} from "@t3tools/contracts/voiceReview";
+import type { WsRpcProtocolClient } from "@t3tools/client-runtime/rpc";
+import { recordServerClock } from "@t3tools/client-runtime/clock";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { toastManager } from "../../components/ui/toast";

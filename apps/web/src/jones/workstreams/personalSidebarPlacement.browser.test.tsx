@@ -13,12 +13,12 @@ import { personalThreadKey } from "@t3tools/client-runtime/jones/workstreams/per
 import type { PersonalWorkstreamsState } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { pinOrderKeyBetween } from "@t3tools/client-runtime/state/thread-sort";
 import { derivePhysicalProjectKeyFromPath } from "@t3tools/client-runtime/state/project-grouping";
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
-import type { Context } from "effect";
+import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { useRef } from "react";
 import { expect, it, type Mock, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";

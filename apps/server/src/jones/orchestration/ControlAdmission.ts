@@ -1,4 +1,5 @@
-import type { OrchestrationV2ProviderThread, ProviderRuntimeBinding } from "@t3tools/contracts";
+import type { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

@@ -1,7 +1,7 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { act, render } from "../../../test/render";
 import { expect, it, vi } from "vite-plus/test";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { TooltipProvider } from "../../components/ui/tooltip";
 import { EnvironmentRequests, RequestsPage } from "./RequestsPage";
 import { renderRequestsRouter } from "./requestsRouterTestHarness";

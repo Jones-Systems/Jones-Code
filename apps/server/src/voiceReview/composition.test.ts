@@ -1,14 +1,10 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { describe, expect, vi } from "vite-plus/test";
 import { it } from "@effect/vitest";
-import {
-  AuthSessionId,
-  EnvironmentId,
-  ThreadId,
-  type EnvironmentSessionPrincipalShape,
-  type ThreadRegistryThread,
-} from "@t3tools/contracts";
+import { AuthSessionId, EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentSessionPrincipalShape } from "@t3tools/contracts/environmentHttp";
 import { WorkstreamsPersonalError } from "@t3tools/contracts/jones/workstreamsPersonalRpc";
+import type { ThreadRegistryThread } from "@t3tools/contracts/threadRegistry";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";

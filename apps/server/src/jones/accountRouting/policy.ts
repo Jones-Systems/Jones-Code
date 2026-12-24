@@ -1,4 +1,4 @@
-import type { ProviderInstanceId } from "@t3tools/contracts";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 
 const ACCOUNT_EVIDENCE_MAX_AGE_MS = 120_000;
 const HOUR_MS = 3_600_000;

@@ -1,4 +1,4 @@
-import { CommandId, NodeId, RuntimeRequestId, TurnItemId } from "@t3tools/contracts";
+import { CommandId, NodeId, RuntimeRequestId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 import { makeThreadProjectionFixture } from "../../test-fixtures";
 const v2Projection = makeThreadProjectionFixture();

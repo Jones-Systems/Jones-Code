@@ -3,7 +3,7 @@ import type {
   RecoveryCode,
   WaitActionability,
   WaitPrimary,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/threadWait";
 
 /**
  * The taxonomy behind a thread's wait state. Each map is keyed by a closed contract union, so a

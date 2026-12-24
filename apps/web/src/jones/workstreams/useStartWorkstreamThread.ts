@@ -3,11 +3,9 @@ import type {
   PersonalWorkstreamsState,
   PersonalWorkstreamView,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
-import {
-  AuthOrchestrationOperateScope,
-  type EnvironmentId,
-  type ScopedProjectRef,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import { useRouter } from "@tanstack/react-router";
 import { msg, useMessages } from "gt-react";
 import { stackedThreadToast, toastManager } from "../../components/ui/toast";

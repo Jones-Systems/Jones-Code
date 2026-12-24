@@ -7,7 +7,36 @@ import {
   type RecordedLifecycleEvent as OrchestrationV2DomainEvent,
   type RecordedStoredLifecycleEvent as OrchestrationV2StoredEvent,
 } from "./RecordedTypes.ts";
-import type { OrchestrationV2PrivateEvent } from "@t3tools/contracts";
+import {
+  type MessageId,
+  CommandId,
+  ProviderThreadId,
+  type ProviderSessionId,
+  RunAttemptId,
+  RunId,
+  RuntimeRequestId,
+  NodeId,
+  type ProjectId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  ProviderRuntimeEvidenceCapture,
+  RequestedRuntimeIdentity,
+} from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
+  type OrchestrationV2PrivateEvent,
+  type OrchestrationV2Run,
+  type OrchestrationV2RunAttempt,
+  type OrchestrationV2ProviderThread,
+  OrchestrationV2ProviderRef,
+  type OrchestrationV2Subagent,
+  type OrchestrationV2TurnItem,
+  OrchestrationV2ProviderGoal,
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
+import { ThreadTokenUsageSnapshot } from "@t3tools/contracts/providerRuntime";
 import {
   LegacyStorageError,
   type LegacyPreflightReceipt,
@@ -68,7 +97,6 @@ import {
 import { makeAccountBindingStore } from "../jones/accountRouting/accountBindingStore.ts";
 import type { ThreadSelfConfigurationCommitContext } from "../jones/threadConfiguration/ThreadSelfConfiguration.ts";
 import * as CodexFailoverStore from "../jones/codexFailover/CodexFailoverStore.ts";
-import type { ModelSelection, MessageId, ProviderInstanceId } from "@t3tools/contracts";
 import type { HoldReservation, RefusalReason } from "../jones/startRefusal/model.ts";
 import {
   bindRecreatedCheckout,
@@ -138,27 +166,6 @@ import * as UpdateAdmissionFence from "../jones/updates/UpdateAdmissionFence.ts"
 import * as NativeCreationRepository from "../jones/nativeCreation/NativeCreationRepository.ts";
 import { refusePublicNativeReservation } from "../jones/nativeCreation/NativeCreationStageDispatch.ts";
 import { identityForRequest } from "@t3tools/provider-core/server/ProviderAdapter";
-import {
-  CommandId,
-  type OrchestrationV2Run,
-  type OrchestrationV2RunAttempt,
-  type OrchestrationV2ProviderThread,
-  OrchestrationV2ProviderRef,
-  type ProviderRuntimeEvidenceCapture,
-  type RequestedRuntimeIdentity,
-  type OrchestrationV2Subagent,
-  type OrchestrationV2TurnItem,
-  ProviderThreadId,
-  type ProviderSessionId,
-  RunAttemptId,
-  RunId,
-  RuntimeRequestId,
-  NodeId,
-  type ProjectId,
-  ProviderUserInputAnswers,
-  ThreadId,
-  ThreadTokenUsageSnapshot,
-} from "@t3tools/contracts";
 import * as ProviderCommitBatch from "./ProviderCommitBatch.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 import * as Context from "effect/Context";
@@ -316,18 +323,27 @@ export interface EventSinkV2Shape {
   ) => Effect.Effect<void, EventSinkV2Error>;
   readonly reviewImportedHistory?: (
     input: Parameters<typeof ImportedChoice.reviewImportedHistory>[0],
-  ) => Effect.Effect<import("@t3tools/contracts").ImportedHistoryReview, EventSinkV2Error>;
+  ) => Effect.Effect<
+    import("@t3tools/contracts/jones/importedHistory").ImportedHistoryReview,
+    EventSinkV2Error
+  >;
   readonly readImportedHistoryChoice?: (
     input: Parameters<typeof ImportedChoice.readImportedHistoryChoice>[0],
-  ) => Effect.Effect<import("@t3tools/contracts").ImportedHistoryOutcome | null, EventSinkV2Error>;
+  ) => Effect.Effect<
+    import("@t3tools/contracts/jones/importedHistory").ImportedHistoryOutcome | null,
+    EventSinkV2Error
+  >;
   readonly assertImportedHistoryStartAllowed?: (
     input: Parameters<typeof ImportedChoice.claimImportedHistoryStart>[0],
   ) => Effect.Effect<void, EventSinkV2Error>;
   readonly readStoppedRuntime: (
     provider: OrchestrationV2ProviderThread,
-  ) => Effect.Effect<import("@t3tools/contracts").ProviderRuntimeBinding | null, EventSinkV2Error>;
+  ) => Effect.Effect<
+    import("@t3tools/contracts/jones/providerRuntimeIdentity").ProviderRuntimeBinding | null,
+    EventSinkV2Error
+  >;
   readonly hasStoppedRuntime: (
-    binding: import("@t3tools/contracts").ProviderRuntimeBinding,
+    binding: import("@t3tools/contracts/jones/providerRuntimeIdentity").ProviderRuntimeBinding,
   ) => Effect.Effect<boolean, EventSinkV2Error>;
   readonly hasAttributedRuntimeStop: (
     threadId: ThreadId,
@@ -358,7 +374,7 @@ export interface EventSinkV2Shape {
   >;
   readonly startRuntimeStop: (
     commandId: CommandId,
-    target: import("@t3tools/contracts").CurrentRuntimeStopTarget,
+    target: import("@t3tools/contracts/jones/runtimeStop").CurrentRuntimeStopTarget,
     revalidate: Effect.Effect<void, RuntimeStop.RuntimeStopError>,
   ) => Effect.Effect<boolean, EventSinkV2Error>;
   readonly completeRuntimeStop: (
@@ -402,6 +418,8 @@ export interface EventSinkV2Shape {
       readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
       readonly onlyIf?: Effect.Effect<boolean>;
       readonly moveTurnItemToEnd?: OrchestrationV2TurnItem["id"];
+      /** Superseded provider-session.updated sequences deleted in the same transaction after insert. */
+      readonly replaceProviderSessionSequences?: ReadonlyArray<number>;
     },
   ) => Effect.Effect<ReadonlyArray<OrchestrationV2StoredEvent>, EventSinkV2Error>;
   readonly writeWithEffects: (
@@ -532,7 +550,7 @@ export interface EventSinkV2Shape {
     };
     readonly nativeCreation?: {
       readonly claimId: string;
-      readonly command: import("@t3tools/contracts").OrchestrationV2Command;
+      readonly command: import("@t3tools/contracts/orchestrationV2").OrchestrationV2Command;
     };
     readonly selfSettlementRevalidate?: Effect.Effect<void, unknown>;
     readonly selfSettlementProjectRemaining?: SelfSettlementProjectRemaining;
@@ -1420,6 +1438,27 @@ const layerBase: Layer.Layer<
       };
     });
 
+    const decodeStoredGoal = Schema.decodeUnknownEffect(
+      Schema.fromJsonString(OrchestrationV2ProviderGoal),
+    );
+    // Stop settles from a snapshot it read before the agent's goal change was stored. Only the
+    // agent knows whether its goal survives Stop, so the stored goal wins.
+    const keepStoredGoal = Effect.fnUntraced(function* (
+      event: OrchestrationV2DomainEvent,
+    ): Effect.fn.Return<OrchestrationV2DomainEvent, unknown> {
+      if (event.type !== "provider-thread.updated" || event.payload.goal == null) return event;
+      const rows = yield* sql<{ readonly goal: string | null }>`
+        SELECT json_extract(payload_json, '$.goal') AS goal
+        FROM orchestration_v2_projection_provider_threads
+        WHERE provider_thread_id = ${event.payload.id}
+        LIMIT 1
+      `;
+      const stored = rows[0];
+      if (stored === undefined) return event;
+      const goal = stored.goal === null ? null : yield* decodeStoredGoal(stored.goal);
+      return { ...event, payload: { ...event.payload, goal } };
+    });
+
     const normalizeEvents = (
       events: ReadonlyArray<OrchestrationV2DomainEvent>,
       moveTurnItemToEnd?: OrchestrationV2TurnItem["id"],
@@ -1671,7 +1710,10 @@ const layerBase: Layer.Layer<
 
     const writeEffect = Effect.fn("orchestrationV2.EventSink.write")(function* (
       input: Parameters<EventSinkV2Shape["writeWithEffects"]>[0] &
-        Pick<Parameters<EventSinkV2Shape["write"]>[0], "moveTurnItemToEnd" | "decoded">,
+        Pick<
+          Parameters<EventSinkV2Shape["write"]>[0],
+          "moveTurnItemToEnd" | "decoded" | "replaceProviderSessionSequences"
+        >,
     ) {
       yield* Effect.annotateCurrentSpan({
         "orchestration_v2.command_id": input.commandId ?? null,
@@ -1850,6 +1892,18 @@ const layerBase: Layer.Layer<
                   : normalized,
             })
             .pipe(Effect.map((stored) => stored.filter(isPublicStoredOrchestrationEvent)));
+          if (committed.length > 0 && input.replaceProviderSessionSequences?.length) {
+            const minSeq = Math.min(...committed.map((stored) => stored.sequence));
+            const threads = [...new Set(committed.map((stored) => stored.event.threadId))];
+            yield* sql`
+              DELETE FROM orchestration_events
+              WHERE sequence IN ${sql.in(input.replaceProviderSessionSequences)}
+                AND sequence < ${minSeq}
+                AND aggregate_kind = 'thread'
+                AND stream_id IN ${sql.in(threads)}
+                AND event_type = 'provider-session.updated'
+            `;
+          }
           const outcomes = yield* applyStoredEvents(committed, { queueHold: input.queueHold });
           if (input.runtimeEvidence !== undefined)
             yield* taskStops.recordClosedShellRoster(
@@ -2779,10 +2833,14 @@ const layerBase: Layer.Layer<
           )
             yield* startRefusals.value.admit(input.events);
           const runId = input.updateDelegatedCompletionOnlyRunId;
+          const events =
+            input.commandType === "thread.background-work.settle"
+              ? yield* Effect.forEach(input.events, keepStoredGoal)
+              : input.events;
           const normalized = yield* normalizeEvents(
             runId === undefined
-              ? input.events
-              : yield* updateDelegatedCompletionOnly(input.events, (id) => id === runId),
+              ? events
+              : yield* updateDelegatedCompletionOnly(events, (id) => id === runId),
           );
           if (prDecision?.verifiedState != null) {
             // Keep the settlement itself at the stream head for restore and history pruning.

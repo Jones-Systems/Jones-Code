@@ -1,12 +1,12 @@
-import { AuthSessionId, EnvironmentId, ProjectId } from "@t3tools/contracts";
-import type {
-  HistoryMirrorGrant,
-  HistoryMirrorReaderPolicy,
-  HistoryMirrorSubscriptionState,
-  SetHistoryMirrorGrantInput,
-  SetHistoryMirrorSubscriptionInput,
+import { AuthSessionId, EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import {
+  type HistoryMirrorGrant,
+  type HistoryMirrorReaderPolicy,
+  type HistoryMirrorSubscriptionState,
+  type SetHistoryMirrorGrantInput,
+  type SetHistoryMirrorSubscriptionInput,
+  HISTORY_MIRROR_LIMITS,
 } from "@t3tools/contracts/jones/historyMirror";
-import { HISTORY_MIRROR_LIMITS } from "@t3tools/contracts/jones/historyMirror";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

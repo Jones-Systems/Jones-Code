@@ -1,4 +1,7 @@
-import type { AccountRoutingPhase, AccountRoutingRule } from "@t3tools/contracts";
+import type {
+  AccountRoutingPhase,
+  AccountRoutingRule,
+} from "@t3tools/contracts/jones/accountRouting";
 import { ArrowDownIcon, ArrowUpIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { useGT } from "gt-react";
 

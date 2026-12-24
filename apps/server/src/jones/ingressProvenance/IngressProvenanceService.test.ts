@@ -1,15 +1,15 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { assert, describe, it } from "@effect/vitest";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import {
-  AuthOrchestrationOperateScope,
   CommandId,
   MessageId,
   RunId,
   RuntimeRequestId,
   ThreadId,
-  type IngressProvenance,
-  type OrchestrationV2Command,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { IngressProvenance } from "@t3tools/contracts/jones/ingressProvenance";
+import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { formatQueuedSteerBatch } from "@t3tools/shared/jones/queuedSteerBatch";
 import * as Effect from "effect/Effect";

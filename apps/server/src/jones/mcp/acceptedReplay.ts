@@ -1,12 +1,10 @@
-import {
-  type OrchestrationV2Command,
-  type OrchestrationV2ThreadProjection,
-  type MessageId,
-  type ProviderInstanceId,
-  type RunId,
-  ThreadId,
-  OrchestratorMcpFailure,
-} from "@t3tools/contracts";
+import { type MessageId, type RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Command,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import * as Effect from "effect/Effect";
 import * as Digest from "effect/crypto/Digest";

@@ -1,17 +1,19 @@
+import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import {
-  applyThreadChecklistItemChange,
-  settleThreadChecklistOrder,
-  THREAD_CHECKLIST_RPC_METHODS,
   ThreadChecklistError,
   threadChecklistsFromSnapshot,
-  type ExecutionEnvironmentDescriptor,
   type ThreadChecklist,
   type ThreadChecklistItem,
   type ThreadChecklistItemStatus,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/threadChecklist";
+import {
+  applyThreadChecklistItemChange,
+  settleThreadChecklistOrder,
+} from "@t3tools/contracts/jones/threadChecklistOrdering";
+import { THREAD_CHECKLIST_RPC_METHODS } from "@t3tools/contracts/jones/threadChecklistRpc";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
-import type { Atom } from "effect/reactivity";
+import type * as Atom from "effect/reactivity/Atom";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { requestGuarded } from "../rpc/client.ts";

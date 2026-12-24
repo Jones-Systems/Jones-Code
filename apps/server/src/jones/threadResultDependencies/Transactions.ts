@@ -1,5 +1,5 @@
 import { ChangedThreads } from "./ChangeTracking.ts";
-import type { ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type { makeDependencyStore } from "./DependencyStore.ts";

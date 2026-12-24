@@ -1,12 +1,10 @@
-import {
-  type CommandId,
-  type EnvironmentId,
-  type ThreadId,
-  type ImportedHistoryDelivery,
-  type ImportedHistoryReview,
-  type ImportedHistoryStart,
-  type ImportedHistoryOutcome,
-} from "@t3tools/contracts";
+import type { CommandId, EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  ImportedHistoryDelivery,
+  ImportedHistoryReview,
+  ImportedHistoryStart,
+  ImportedHistoryOutcome,
+} from "@t3tools/contracts/jones/importedHistory";
 import {
   createImportedHistoryChoiceController,
   resolveImportedHistoryReview,

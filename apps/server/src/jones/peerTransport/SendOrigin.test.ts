@@ -1,19 +1,16 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
+import { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { LinkedSendReceiptInput } from "@t3tools/contracts/jones/linkedSendReceipt";
 import {
-  EnvironmentId,
   LINKED_SEND_RECEIPT_VERSION,
   LinkedSendPeerReceipt,
-  LinkedSendReceiptInput,
-  MessageId,
   OrchestratorMcpFailure,
   OrchestratorMcpThreadSendReceiptLookupResult,
-  PeerLinkError,
-  ProviderInstanceId,
   REMOTE_FOLLOW_UP_RECEIPT_VERSION,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
+import { PeerLinkError } from "@t3tools/contracts/peerLink";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

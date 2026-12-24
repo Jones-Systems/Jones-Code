@@ -11,7 +11,12 @@ import {
   jonesUpdatePresentation,
 } from "@t3tools/client-runtime/jones/updates";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import {
+  JonesOperationReceipt,
+  JonesOperationReadResult,
+  JonesRecoveryPreflight,
+} from "@t3tools/contracts/jones/jonesOperations";
 import { useGT } from "gt-react-native";
 import {
   useContext,
@@ -22,11 +27,6 @@ import {
   useSyncExternalStore,
 } from "react";
 import * as Schema from "effect/Schema";
-import {
-  JonesOperationReceipt,
-  JonesOperationReadResult,
-  JonesRecoveryPreflight,
-} from "@t3tools/contracts/jones/jonesOperations";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 import {
   jonesCheckOutcome,

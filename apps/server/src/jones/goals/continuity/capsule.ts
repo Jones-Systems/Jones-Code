@@ -4,7 +4,7 @@ import type {
   ContinuityRecoveryPoint,
   ContinuitySnapshot,
   RecoveryProjection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/goalContinuity";
 import {
   canonicalJson,
   continuityDigest,

@@ -4,7 +4,7 @@ import {
   type SettlementOriginDetails,
 } from "@t3tools/client-runtime/jones/settlement-notifications";
 import { createEnvironmentCommand, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Cause from "effect/Cause";
 import { appAtomRegistry } from "../../state/atom-registry";
 

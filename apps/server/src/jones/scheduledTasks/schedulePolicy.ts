@@ -1,4 +1,4 @@
-import type { ScheduledTask, ScheduledTaskSchedule } from "@t3tools/contracts";
+import type { ScheduledTask, ScheduledTaskSchedule } from "@t3tools/contracts/scheduledTask";
 import * as DateTime from "effect/DateTime";
 
 /** A row left `running` this long with no in-process run is recovered without a restart. */

@@ -4,8 +4,6 @@
   "jonesOwnedPaths": [
     "apps/web/src/jones/navigation/navigationEntries.ts",
     "apps/web/src/jones/navigation/navigationEntries.test.ts",
-    "apps/web/src/jones/settings/mcpToolsAvailability.ts",
-    "apps/web/src/jones/settings/mcpToolsAvailability.test.ts",
     "apps/web/src/jones/workstreams/sendAndAdvance.ts",
     "apps/web/src/jones/workstreams/sendAndAdvance.test.ts",
     "apps/desktop/src/jones/sshRunner.test.ts"
@@ -14,7 +12,10 @@
     "apps/web/src/components/settings/SidebarNavigationSettings.tsx",
     "apps/web/src/hooks/useHiddenNavigationEntries.ts"
   ],
-  "tombstones": [],
+  "tombstones": [
+    "apps/web/src/jones/settings/mcpToolsAvailability.test.ts",
+    "apps/web/src/jones/settings/mcpToolsAvailability.ts"
+  ],
   "allowedImports": [
     {
       "from": "apps/web/src/components/Sidebar.tsx",
@@ -23,10 +24,6 @@
     {
       "from": "apps/web/src/components/settings/SettingsPanels.tsx",
       "to": "apps/web/src/jones/sidebarAppearance/boardAppearanceRestore.ts"
-    },
-    {
-      "from": "apps/web/src/components/settings/useAvailableSettingsSearchItems.ts",
-      "to": "apps/web/src/jones/settings/mcpToolsAvailability.ts"
     },
     {
       "from": "apps/web/src/components/settings/SidebarNavigationSettings.tsx",
