@@ -122,6 +122,44 @@ export const sourceCases = {
         NodeAssert.equal(await disposeConversationDirectory(directory), "disposed");
       }),
 
+  "a start without a base prefers the local default branch once it contains the tracking ref": () =>
+    fixture(async (repo) => {
+      git(repo, "init", "--template=");
+      const addCommit = (name: string) => {
+        git(repo, "commit", "--allow-empty", "-qm", name);
+        return git(repo, "rev-parse", "HEAD");
+      };
+      const first = addCommit("first");
+      // No remote: the checked-out branch.
+      NodeAssert.equal((await resolveSource(repo)).baseRef, "refs/heads/main");
+
+      const track = (sha: string) => git(repo, "update-ref", "refs/remotes/origin/main", sha);
+      track(first);
+      git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+      const second = addCommit("second");
+      git(repo, "checkout", "-q", "-b", "task", first);
+      const fork = addCommit("fork");
+      const selected = async () => {
+        const { baseRef, commit } = await resolveSource(repo);
+        return { baseRef, commit };
+      };
+
+      // Auto-pull moved local main ahead of the tracking ref.
+      const local = { baseRef: "refs/heads/main", commit: second };
+      NodeAssert.deepEqual(await selected(), local);
+      track(second);
+      NodeAssert.deepEqual(await selected(), local);
+
+      // Local main is behind, diverged, then missing.
+      git(repo, "update-ref", "refs/heads/main", first);
+      const tracking = { baseRef: "refs/remotes/origin/main", commit: second };
+      NodeAssert.deepEqual(await selected(), tracking);
+      git(repo, "update-ref", "refs/heads/main", fork);
+      NodeAssert.deepEqual(await selected(), tracking);
+      git(repo, "update-ref", "-d", "refs/heads/main");
+      NodeAssert.deepEqual(await selected(), tracking);
+    }),
+
   "source output and child lifetime are bounded, with no uncancelled background reader": () =>
     fixture(async (root) => {
       const repo = NodePath.join(root, "repo");
